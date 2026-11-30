@@ -138,5 +138,51 @@ class BlackChpokSecurityAuditTests(unittest.TestCase):
         self.assertEqual(dht_discovery.parse_compact_peers([compact]), ["http://" + ".".join(["8","8","8","8"]) + ":38901"])
 
 
+
+    def test_stub_worker_and_wash_mining_blocked(self) -> None:
+        # 1. ???????? ??????-???????? (200 ??????? ?? 1 ?? = 200 000 tok/s)
+        ok_fast, r_fast = swarm_mesh.verify_proof_of_inference_work(
+            prompt="Write code",
+            response_text=" ".join(f"word{i}" for i in range(150)),
+            tokens_computed=200,
+            elapsed_sec=0.001,
+        )
+        self.assertFalse(ok_fast)
+        self.assertIn("Implausible physical speed", r_fast)
+
+        # 2. ????????????????? ???? ("spam spam spam...")
+        ok_spam, r_spam = swarm_mesh.verify_proof_of_inference_work(
+            prompt="Analyze architecture",
+            response_text="spam " * 40,
+            tokens_computed=40,
+            elapsed_sec=1.5,
+        )
+        self.assertFalse(ok_spam)
+        self.assertIn("Low-entropy", r_spam)
+
+        # 3. ?????????????? (Wash Mining: ??? ????? ????????)
+        ok_wash, r_wash = swarm_mesh.verify_proof_of_inference_work(
+            prompt="Explain consensus",
+            response_text="This is a valid distinct technical explanation of consensus.",
+            tokens_computed=12,
+            elapsed_sec=0.5,
+            requester_addr="chpok1samewallet0000000000000000000000000000",
+            worker_addr="chpok1samewallet0000000000000000000000000000",
+        )
+        self.assertFalse(ok_wash)
+        self.assertIn("Wash mining blocked", r_wash)
+
+        # 4. ????? ?????? GPU (15 ??????? ?? 0.4 ??? = 37.5 tok/s, ????? ??????)
+        ok_legit, r_legit = swarm_mesh.verify_proof_of_inference_work(
+            prompt="Explain consensus",
+            response_text="Ed25519 deterministic signatures ensure verifiable block integrity.",
+            tokens_computed=15,
+            elapsed_sec=0.4,
+            requester_addr="chpok1requester0000000000000000000000000000",
+            worker_addr="chpok1worker0000000000000000000000000000000",
+        )
+        self.assertTrue(ok_legit, r_legit)
+
+
 if __name__ == "__main__":
     unittest.main()

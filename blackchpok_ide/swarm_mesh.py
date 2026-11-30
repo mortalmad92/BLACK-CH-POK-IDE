@@ -27,6 +27,38 @@ HALVING_INTERVAL_CHPOK = 2_100_000.0
 OWNER_PUBLIC_KEY_HEX = "5cb2b8cf81eddc588a73904103ec59556d1df82f9a9d43ff97fac99968eb3bce"
 
 
+
+MAX_PHYSICAL_TPS = 350.0
+
+
+def verify_proof_of_inference_work(
+    prompt: str,
+    response_text: str,
+    tokens_computed: int,
+    elapsed_sec: float,
+    requester_addr: str = "",
+    worker_addr: str = "",
+    requester_ip: str = "",
+    worker_ip: str = "",
+) -> tuple[bool, str]:
+    """Anti-cheat physics & entropy gate blocking stub workers and wash mining."""
+    if requester_addr and worker_addr and requester_addr == worker_addr:
+        return False, "Wash mining blocked: requester and worker share the same wallet"
+    if requester_ip and worker_ip and not requester_ip.startswith("127.") and requester_ip == worker_ip:
+        return False, "Wash mining blocked: requester and worker share the same WAN IP"
+    txt = str(response_text or "").strip()
+    if len(txt) < 8:
+        return False, "Stub output rejected: response too short"
+    words = [w.lower() for w in txt.split() if w.strip()]
+    if len(words) >= 6 and (len(set(words)) / len(words)) < 0.25:
+        return False, "Low-entropy repetitive spam rejected"
+    tok = int(tokens_computed or 0)
+    dt = max(float(elapsed_sec or 0.0), 1e-6)
+    if tok >= 30 and (tok / dt) > MAX_PHYSICAL_TPS:
+        return False, f"Implausible physical speed ({tok / dt:.1f} tok/s > {MAX_PHYSICAL_TPS} tok/s): stub worker suspected"
+    return True, "OK"
+
+
 def verify_governance_command(payload: str, signature_hex: str) -> bool:
     """Verifies that a network governance update was signed by the canonical Owner Ed25519 key."""
     if not OWNER_PUBLIC_KEY_HEX or len(OWNER_PUBLIC_KEY_HEX) != 64:
