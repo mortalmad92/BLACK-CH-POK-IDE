@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import os
 import tkinter as tk
@@ -440,7 +441,7 @@ class WalletCabinetDialog(tk.Toplevel):
             r_act = tk.Frame(co, bg=theme.BG_CARD)
             r_act.pack(fill="x", padx=14, pady=(8, 6))
             ttk.Button(r_act, text="\U0001f4e1 " + _t("Publish Swarm Seed to GitHub"), style="Icon.TButton", command=lambda: self._publish_seed_to_gh(st)).pack(side="left")
-            ttk.Label(tab_owner, text="? ??????? ???? swarm_seed_peers.json ?? GitHub ????? ?????????? IP:Port ???????, ??? ???? ?? ????????? ??? ????? ???????????.", foreground="#94a3b8", wraplength=640).pack(anchor="w", padx=12, pady=(2, 8))
+            ttk.Label(r_act.master, text="\u2139 \u041e\u043d\u043e\u0432\u043b\u044e\u0454 swarm_seed_peers.json \u043d\u0430 GitHub \u0432\u0430\u0448\u043e\u044e IP:Port \u0430\u0434\u0440\u0435\u0441\u043e\u044e, \u0449\u043e\u0431 \u0456\u043d\u0448\u0456 \u041f\u041a \u0437\u043d\u0430\u0445\u043e\u0434\u0438\u043b\u0438 \u0432\u0443\u0437\u043e\u043b \u0430\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u043d\u043e.", foreground="#94a3b8", wraplength=640).pack(anchor="w", padx=12, pady=(2, 8))
             ttk.Button(r_act, text=_t("Save & Broadcast to Network"), style="Accent.TButton", command=_save_and_broadcast).pack(side="right")
 
             c_mint = tk.Frame(t_own, bg=theme.BG_CARD, highlightthickness=1, highlightbackground=theme.BORDER)
