@@ -680,7 +680,7 @@ class ChatPanel(tk.Frame):
         )
         self.thoughts_dock.grid(row=1, column=0, sticky="ew", padx=theme.SPACE_MD, pady=(4, 4))
         self.thoughts_dock.columnconfigure(0, weight=1)
-        self.thoughts_dock.grid()
+        self.thoughts_dock.grid_remove()
 
         _td_head = tk.Frame(self.thoughts_dock, bg=theme.BG_CARD)
         _td_head.grid(row=1, column=0, columnspan=2, sticky="ew", padx=6, pady=(2, 0))
@@ -698,7 +698,7 @@ class ChatPanel(tk.Frame):
         widgets.Tip(self._thoughts_grip, "\u041f\u043e\u0442\u044f\u0433\u043d\u0456\u0442\u044c \u0432\u0433\u043e\u0440\u0443/\u0432\u043d\u0438\u0437, \u0449\u043e\u0431 \u0437\u043c\u0456\u043d\u0438\u0442\u0438 \u0432\u0438\u0441\u043e\u0442\u0443 \u0432\u0456\u043a\u043d\u0430 \u0434\u0443\u043c\u043e\u043a")
 
         self._thoughts_canvas = tk.Canvas(
-            self.thoughts_dock, bg=theme.BG_CARD, height=130,
+            self.thoughts_dock, bg=theme.BG_CARD, height=96,
             bd=0, highlightthickness=0,
         )
         from tkinter import ttk as _ttk
