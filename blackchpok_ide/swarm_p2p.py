@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from . import swarm_mesh
+from . import dht_discovery, swarm_mesh
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict
@@ -574,32 +574,18 @@ class SwarmP2PEngine:
             pass
 
     def _sync_dynamic_seed_to_github(self) -> None:
-        """Updates swarm_seed_peers.json on GitHub when local dynamic IP changes or a new peer announces itself."""
+        """Announces this node's dynamic endpoint exclusively to ephemeral Mainline DHT RAM (never writes IPs to GitHub)."""
         if self.disable_background_discovery:
             return
         try:
-            root_dir = Path(__file__).resolve().parent.parent
-            seed_file = root_dir / "swarm_seed_peers.json"
-            if not (root_dir / ".git").exists():
-                self._register_via_github_issue(self.public_url)
-                return
-            live_peers = []
+            dht = dht_discovery.MainlineDhtClient(service_port=self.port)
+            res = dht.discover_and_announce(timeout=2.5, max_hops=2)
             now_t = time.time()
-            if self.public_url and self.public_url.startswith("http://"):
-                live_peers.append({"url": self.public_url, "network": "BlackChpok Chain", "token": "$CHPOK", "last_seen": now_t})
-            for purl, meta in list(self.peers.items()):
-                if purl.startswith("http://") and purl != self.public_url and "127.0.0.1" not in purl:
-                    if now_t - float(meta.get("last_seen") or 0.0) < 86400:
-                        live_peers.append({"url": purl, "network": "BlackChpok Chain", "token": "$CHPOK", "last_seen": meta.get("last_seen", now_t)})
-            if not live_peers:
-                return
-            new_json = json.dumps({"network": "BlackChpok Chain ($CHPOK)", "updated_at": now_t, "peers": live_peers}, indent=2, ensure_ascii=False) + "\n"
-            if seed_file.is_file() and seed_file.read_text(encoding="utf-8") == new_json:
-                return
-            seed_file.write_text(new_json, encoding="utf-8")
-            subprocess.run(["git", "add", "swarm_seed_peers.json"], cwd=str(root_dir), capture_output=True, timeout=8, creationflags=0x08000000 if platform.system() == "Windows" else 0)
-            subprocess.run(["git", "commit", "-m", "Auto-sync dynamic IP peer endpoints in swarm_seed_peers.json"], cwd=str(root_dir), capture_output=True, timeout=8, creationflags=0x08000000 if platform.system() == "Windows" else 0)
-            subprocess.run(["git", "push", "origin", "main"], cwd=str(root_dir), capture_output=True, timeout=15, creationflags=0x08000000 if platform.system() == "Windows" else 0)
+            for purl in res.get("peers") or []:
+                if purl != self.public_url and purl not in self.peers:
+                    self.peers[purl] = {"url": purl, "last_seen": now_t, "source": "mainline_dht"}
+            if res.get("peers"):
+                self._save_peers()
         except Exception:
             pass
 

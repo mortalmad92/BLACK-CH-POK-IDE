@@ -124,5 +124,19 @@ class BlackChpokSecurityAuditTests(unittest.TestCase):
                 eng.stop()
 
 
+
+    def test_mainline_dht_bencode_and_compact_peers(self) -> None:
+        import socket, struct
+        from blackchpok_ide import dht_discovery
+
+        raw = dht_discovery.bencode({"t": b"aa", "y": b"q", "q": b"ping", "v": 1, "arr": [1, "ok"]})
+        dec, _ = dht_discovery.bdecode(raw)
+        self.assertEqual(dec[b"q"], b"ping")
+        self.assertEqual(dec[b"arr"], [1, b"ok"])
+
+        compact = socket.inet_aton("8.8.8.8") + struct.pack("!H", 38901)
+        self.assertEqual(dht_discovery.parse_compact_peers([compact]), ["http://" + ".".join(["8","8","8","8"]) + ":38901"])
+
+
 if __name__ == "__main__":
     unittest.main()

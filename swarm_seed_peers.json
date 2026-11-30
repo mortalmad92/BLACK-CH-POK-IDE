@@ -1,12 +1,6 @@
 {
   "network": "BlackChpok Chain ($CHPOK)",
-  "updated_at": 1796046868.2973814,
-  "peers": [
-    {
-      "url": "http://185.121.108.89:34995",
-      "network": "BlackChpok Chain",
-      "token": "$CHPOK",
-      "last_seen": 1796046868.2973814
-    }
-  ]
+  "discovery_mode": "decentralized_mainline_dht_bep5",
+  "privacy": "Zero user IPs stored on GitHub; all peer discovery runs in ephemeral Kademlia DHT RAM.",
+  "peers": []
 }
