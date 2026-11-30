@@ -245,26 +245,54 @@ class WalletCabinetDialog(tk.Toplevel):
         nb.add(t_exp, text="   \U0001f50d " + _t("Explorer") + "   ")
         nb.add(t_gpu, text="   " + _t("GPU Swarm Network") + "   ")
 
-        #  Tab 1: Wallet & Real P2P Transfers 
-        c_addr = tk.Frame(t_wal, bg=theme.BG_CARD, highlightthickness=1, highlightbackground=theme.BORDER)
-        c_addr.pack(fill="x", padx=8, pady=(10, 6))
-        tk.Label(c_addr, text=_t("Your Wallet Address:"), bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(8)).pack(anchor="w", padx=14, pady=(8, 2))
-        r_a = tk.Frame(c_addr, bg=theme.BG_CARD)
-        r_a.pack(fill="x", padx=14, pady=(0, 10))
-        tk.Entry(r_a, textvariable=tk.StringVar(value=st["wallet"]), state="readonly", readonlybackground=theme.BG_INPUT, fg=theme.FG_BRIGHT, bd=0, font=theme.font(9, "bold")).pack(side="left", fill="x", expand=True, ipady=5)
-        ttk.Button(r_a, text=_t("Copy"), style="Icon.TButton", command=lambda: (self.clipboard_clear(), self.clipboard_append(st["wallet"]), messagebox.showinfo("Copied", "Address copied.", parent=self))).pack(side="left", padx=(8, 4))
-        ttk.Button(r_a, text="\U0001f4c2 " + _t("Key Folder"), style="Icon.TButton", command=lambda: os.startfile(str(chain_dir))).pack(side="left")
+        #  Tab 1: Wallet & Real P2P Transfers (Modern 2-Column Web3 Layout)
+        t_wal.configure(bg="#0b1120")
+        w_cols = tk.Frame(t_wal, bg="#0b1120")
+        w_cols.pack(fill="both", expand=True, padx=14, pady=12)
+        w_cols.columnconfigure(0, weight=1, uniform="wcol")
+        w_cols.columnconfigure(1, weight=1, uniform="wcol")
 
-        c_tx = tk.Frame(t_wal, bg=theme.BG_CARD, highlightthickness=1, highlightbackground=theme.BORDER)
-        c_tx.pack(fill="x", padx=8, pady=6)
-        tk.Label(c_tx, text=_t("Send CHPOK Tokens:"), bg=theme.BG_CARD, fg=theme.FG_BRIGHT, font=theme.font(9, "bold")).pack(anchor="w", padx=14, pady=(8, 4))
+        # ???? ??????: ??? Ed25519 ????????
+        c_addr = tk.Frame(w_cols, bg="#111827", highlightbackground="#1f2937", highlightthickness=1)
+        c_addr.grid(row=0, column=0, sticky="nsew", padx=5)
+        tk.Frame(c_addr, bg="#38bdf8", height=3).pack(fill="x")
+        tk.Label(c_addr, text="\u26bf \u041c\u0456\u0439 Ed25519 \u0433\u0430\u043c\u0430\u043d\u0435\u0446\u044c BlackChpok Chain", bg="#111827", fg="#f8fafc", font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=14, pady=(12, 4))
+        tk.Label(c_addr, text="\u041f\u0443\u0431\u043b\u0456\u0447\u043d\u0430 \u0430\u0434\u0440\u0435\u0441\u0430 \u0434\u043b\u044f \u043e\u0442\u0440\u0438\u043c\u0430\u043d\u043d\u044f $CHPOK \u0442\u0430 P2P-\u0432\u0438\u043d\u0430\u0433\u043e\u0440\u043e\u0434:", bg="#111827", fg="#94a3b8", font=("Segoe UI", 8)).pack(anchor="w", padx=14, pady=(0, 8))
 
-        r_peers_sel = tk.Frame(c_tx, bg=theme.BG_CARD)
-        r_peers_sel.pack(fill="x", padx=14, pady=(0, 4))
-        tk.Label(r_peers_sel, text="\u0410\u043a\u0442\u0438\u0432\u043d\u0456 \u043a\u043e\u0440\u0438\u0441\u0442\u0443\u0432\u0430\u0447\u0456 \u043e\u043d\u043b\u0430\u0439\u043d:", bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(8)).pack(side="left")
+        addr_box = tk.Frame(c_addr, bg="#0f172a", highlightbackground="#1e293b", highlightthickness=1)
+        addr_box.pack(fill="x", padx=14, pady=(0, 10))
+        tk.Entry(addr_box, textvariable=tk.StringVar(value=st["wallet"]), state="readonly", readonlybackground="#0f172a", fg="#38bdf8", bd=0, font=("Consolas", 9, "bold")).pack(fill="x", padx=10, pady=8)
+
+        btn_w_row = tk.Frame(c_addr, bg="#111827")
+        btn_w_row.pack(fill="x", padx=14, pady=(0, 12))
+        tk.Button(
+            btn_w_row, text="\u2398 \u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0430\u0434\u0440\u0435\u0441\u0443",
+            command=lambda: (self.clipboard_clear(), self.clipboard_append(st["wallet"]), messagebox.showinfo("BlackChpok Chain", "\u0410\u0434\u0440\u0435\u0441\u0443 \u0433\u0430\u043c\u0430\u043d\u0446\u044f \u0441\u043a\u043e\u043f\u0456\u0439\u043e\u0432\u0430\u043d\u043e.", parent=self)),
+            bg="#1e293b", fg="#38bdf8", activebackground="#334155", font=("Segoe UI", 9, "bold"), relief="flat", padx=12, pady=7, cursor="hand2",
+        ).pack(side="left", fill="x", expand=True, padx=(0, 5))
+        tk.Button(
+            btn_w_row, text="\u25a3 \u0422\u0435\u043a\u0430 \u043a\u043b\u044e\u0447\u0456\u0432",
+            command=lambda: os.startfile(str(chain_dir)),
+            bg="#1e293b", fg="#cbd5e1", activebackground="#334155", font=("Segoe UI", 9, "bold"), relief="flat", padx=12, pady=7, cursor="hand2",
+        ).pack(side="left", fill="x", expand=True, padx=(5, 0))
+
+        tk.Frame(c_addr, bg="#1f2937", height=1).pack(fill="x", padx=14, pady=4)
+        sec_badge = tk.Frame(c_addr, bg="#0f172a", highlightbackground="#1e293b", highlightthickness=1)
+        sec_badge.pack(fill="x", padx=14, pady=(8, 14))
+        tk.Label(sec_badge, text="\u2713 \u041a\u0440\u0438\u043f\u0442\u043e\u0433\u0440\u0430\u0444\u0456\u044f: Ed25519 + SHA-256 Ledger\n\u2713 \u041f\u0440\u0438\u0432\u0430\u0442\u043d\u0456\u0441\u0442\u044c: Mainline DHT (Zero-IP)\n\u2713 \u0417\u0430\u0445\u0438\u0441\u0442: Anti-Replay, Double-Spend & 21M Hard Cap", bg="#0f172a", fg="#10b981", font=("Segoe UI", 8), justify="left", padx=10, pady=8).pack(anchor="w")
+
+        # ????? ??????: ??????? ??????? CHPOK
+        c_tx = tk.Frame(w_cols, bg="#111827", highlightbackground="#1f2937", highlightthickness=1)
+        c_tx.grid(row=0, column=1, sticky="nsew", padx=5)
+        tk.Frame(c_tx, bg="#10b981", height=3).pack(fill="x")
+        tk.Label(c_tx, text="\u21c4 \u041d\u0430\u0434\u0456\u0441\u043b\u0430\u0442\u0438 \u0442\u043e\u043a\u0435\u043d\u0438 $CHPOK (P2P)", bg="#111827", fg="#f8fafc", font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=14, pady=(12, 6))
+
+        r_peers_sel = tk.Frame(c_tx, bg="#111827")
+        r_peers_sel.pack(fill="x", padx=14, pady=(0, 6))
+        tk.Label(r_peers_sel, text="\u0412\u0443\u0437\u043e\u043b \u043e\u043d\u043b\u0430\u0439\u043d:", bg="#111827", fg="#94a3b8", font=("Segoe UI", 8)).pack(side="left")
         rcp_v, amt_v = tk.StringVar(), tk.StringVar(value="1.0")
-        peer_combo = ttk.Combobox(r_peers_sel, state="readonly", width=36)
-        peer_combo.pack(side="left", padx=6)
+        peer_combo = ttk.Combobox(r_peers_sel, state="readonly", width=28)
+        peer_combo.pack(side="left", fill="x", expand=True, padx=6)
 
         def _refresh_online_peers():
             import json as _js, urllib.request as _ur
@@ -280,7 +308,7 @@ class WalletCabinetDialog(tk.Toplevel):
                                 opts.append(f"{w_addr} ({purl})")
                     except Exception:
                         pass
-            peer_combo["values"] = opts if opts else ["\u041d\u0435\u043c\u0430\u0454 \u0456\u043d\u0448\u0438\u0445 \u043e\u043d\u043b\u0430\u0439\u043d-\u0432\u0443\u0437\u043b\u0456\u0432 (\u0432\u0432\u0435\u0434\u0456\u0442\u044c \u0430\u0434\u0440\u0435\u0441\u0443 \u0432\u0440\u0443\u0447\u043d\u0443)"]
+            peer_combo["values"] = opts if opts else ["\u041d\u0435\u043c\u0430\u0454 \u0456\u043d\u0448\u0438х \u043e\u043d\u043b\u0430\u0439\u043d-\u0432\u0443\u0437\u043b\u0456\u0432"]
 
         def _on_peer_pick(_ev=None):
             val = peer_combo.get()
@@ -288,20 +316,22 @@ class WalletCabinetDialog(tk.Toplevel):
                 rcp_v.set(val.split(" ", 1))
 
         peer_combo.bind("<<ComboboxSelected>>", _on_peer_pick)
-        ttk.Button(r_peers_sel, text="\u041e\u043d\u043e\u0432\u0438\u0442\u0438", style="Icon.TButton", command=_refresh_online_peers).pack(side="left", padx=4)
+        tk.Button(r_peers_sel, text="\u21bb", command=_refresh_online_peers, bg="#1e293b", fg="#38bdf8", relief="flat", font=("Segoe UI", 9, "bold"), padx=8, pady=2, cursor="hand2").pack(side="left")
         _refresh_online_peers()
 
-        r_rcp_in = tk.Frame(c_tx, bg=theme.BG_CARD)
-        r_rcp_in.pack(fill="x", padx=14, pady=3)
-        tk.Label(r_rcp_in, text="\u0410\u0434\u0440\u0435\u0441\u0430 \u043e\u0442\u0440\u0438\u043c\u0443\u0432\u0430\u0447\u0430 (chpok1...):", bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(8)).pack(side="left")
-        ttk.Button(r_rcp_in, text="\U0001f4cb \u0412\u0441\u0442\u0430\u0432\u0438\u0442\u0438 \u0430\u0434\u0440\u0435\u0441\u0443", style="Icon.TButton", command=lambda: rcp_v.set(self.clipboard_get().strip())).pack(side="right")
-        tk.Entry(c_tx, textvariable=rcp_v, bg=theme.BG_INPUT, fg=theme.FG_BRIGHT, insertbackground=theme.FG_BRIGHT, bd=1, font=theme.font(9, "bold")).pack(fill="x", padx=14, pady=(2, 4), ipady=5)
-        r_tx = tk.Frame(c_tx, bg=theme.BG_CARD)
-        r_tx.pack(fill="x", padx=14, pady=(4, 10))
-        tk.Label(r_tx, text=_t("Amount (CHPOK):"), bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(8)).pack(side="left")
-        tk.Entry(r_tx, textvariable=amt_v, width=14, bg=theme.BG_INPUT, fg=theme.FG_BRIGHT, bd=1, font=theme.font(9)).pack(side="left", padx=8, ipady=3)
+        r_rcp_in = tk.Frame(c_tx, bg="#111827")
+        r_rcp_in.pack(fill="x", padx=14, pady=(2, 2))
+        tk.Label(r_rcp_in, text="\u0410\u0434\u0440\u0435\u0441\u0430 \u043e\u0442\u0440\u0438\u043c\u0443\u0432\u0430\u0447\u0430 (chpok1...):", bg="#111827", fg="#cbd5e1", font=("Segoe UI", 8)).pack(side="left")
+        tk.Button(r_rcp_in, text="\u0412\u0441\u0442\u0430\u0432\u0438\u0442\u0438", command=lambda: rcp_v.set(self.clipboard_get().strip()), bg="#1e293b", fg="#cbd5e1", relief="flat", font=("Segoe UI", 8), padx=8, pady=1, cursor="hand2").pack(side="right")
+
+        tk.Entry(c_tx, textvariable=rcp_v, bg="#0f172a", fg="#f8fafc", insertbackground="#38bdf8", font=("Consolas", 9, "bold"), relief="flat", highlightbackground="#334155", highlightthickness=1).pack(fill="x", padx=14, pady=(2, 8), ipady=5)
+
+        r_tx = tk.Frame(c_tx, bg="#111827")
+        r_tx.pack(fill="x", padx=14, pady=(0, 8))
+        tk.Label(r_tx, text="\u0421\u0443\u043c\u0430:", bg="#111827", fg="#cbd5e1", font=("Segoe UI", 9)).pack(side="left")
+        tk.Entry(r_tx, textvariable=amt_v, width=11, bg="#0f172a", fg="#f8fafc", insertbackground="#38bdf8", font=("Consolas", 10, "bold"), relief="flat", highlightbackground="#334155", highlightthickness=1).pack(side="left", padx=8, ipady=3)
         for _q in ("10", "50", "100", "500"):
-            ttk.Button(r_tx, text=_q, style="Icon.TButton", command=lambda v=_q: amt_v.set(v)).pack(side="left", padx=2)
+            tk.Button(r_tx, text=_q, command=lambda v=_q: amt_v.set(v), bg="#1e293b", fg="#cbd5e1", relief="flat", font=("Consolas", 8, "bold"), padx=7, pady=3, cursor="hand2").pack(side="left", padx=2)
 
         def _send():
             try:
@@ -309,44 +339,60 @@ class WalletCabinetDialog(tk.Toplevel):
                 p2p = getattr(self.master, "swarm_p2p", None)
                 sent_n = p2p.broadcast_block(blk) if p2p is not None else 0
                 self._refresh_live_views()
-                messagebox.showinfo("P2P ??????? ????????????", f"???? #{blk.index} ???????? ?? ????????? {sent_n} ??????!\n???: {blk.block_hash}", parent=self)
+                messagebox.showinfo("BlackChpok Chain", f"\u0411\u043b\u043e\u043a #{blk.index} \u043f\u0456\u0434\u043f\u0438\u0441\u0430\u043d\u043e \u0442\u0430 \u0440\u043e\u0437\u0456\u0441\u043b\u0430\u043d\u043e {sent_n} \u0432\u0443\u0437\u043b\u0430\u043c!\nSHA-256: {blk.block_hash}", parent=self)
             except Exception as exc:
-                messagebox.showerror("??????? ????????", str(exc), parent=self)
+                messagebox.showerror("BlackChpok Chain", str(exc), parent=self)
 
-        ttk.Button(r_tx, text=_t("Send CHPOK"), style="Accent.TButton", command=_send).pack(side="right")
+        tk.Button(c_tx, text="\u27a4 \u041d\u0430\u0434\u0456\u0441\u043b\u0430\u0442\u0438 $CHPOK", command=_send, bg="#059669", fg="#ffffff", activebackground="#047857", font=("Segoe UI", 9, "bold"), relief="flat", padx=14, pady=8, cursor="hand2").pack(fill="x", padx=14, pady=(6, 14))
 
+        #  Tab Explorer: Real-Time Blockchain Explorer (Modern Web3 Cards + Table)
+        t_exp.configure(bg="#0b1120")
+        exp_kpi = tk.Frame(t_exp, bg="#0b1120")
+        exp_kpi.pack(fill="x", padx=14, pady=(12, 8))
+        for _ci in range(3):
+            exp_kpi.columnconfigure(_ci, weight=1, uniform="ekpi")
 
-        #  Tab Explorer: Real-Time Blockchain Explorer + Search + Scrollbars 
-        c_exp = tk.Frame(t_exp, bg=theme.BG_CARD, highlightthickness=1, highlightbackground=theme.BORDER)
-        c_exp.pack(fill="both", expand=True, padx=8, pady=(10, 6))
+        def _exp_card(col: int, title: str, val: str, accent: str) -> None:
+            c = tk.Frame(exp_kpi, bg="#111827", highlightbackground="#1f2937", highlightthickness=1)
+            c.grid(row=0, column=col, sticky="nsew", padx=5)
+            tk.Frame(c, bg=accent, height=3).pack(fill="x")
+            tk.Label(c, text=title, bg="#111827", fg="#94a3b8", font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=10, pady=(6, 1))
+            tk.Label(c, text=val, bg="#111827", fg="#f8fafc", font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=10, pady=(0, 7))
 
-        r_srch = tk.Frame(c_exp, bg=theme.BG_CARD)
-        r_srch.pack(fill="x", padx=12, pady=(8, 6))
-        tk.Label(r_srch, text="\U0001f50d " + _t("Search hash / block / type:"), bg=theme.BG_CARD, fg=theme.FG_BRIGHT, font=theme.font(8, "bold")).pack(side="left")
+        _exp_card(0, "LEDGER HEIGHT", f"{len(self.node.chain.blocks)} \u0431\u043b\u043e\u043a\u0456\u0432", "#38bdf8")
+        _exp_card(1, "TOTAL MINTED SUPPLY", f"{self.node.chain.total_minted_supply():,.2f} / 21M $CHPOK", "#10b981")
+        _exp_card(2, "CONSENSUS & HASHING", "Ed25519 + SHA-256", "#a78bfa")
+
+        c_exp = tk.Frame(t_exp, bg="#111827", highlightbackground="#1f2937", highlightthickness=1)
+        c_exp.pack(fill="both", expand=True, padx=19, pady=(0, 12))
+
+        r_srch = tk.Frame(c_exp, bg="#111827")
+        r_srch.pack(fill="x", padx=12, pady=(10, 8))
+        tk.Label(r_srch, text="\U0001f50d \u041f\u043e\u0448\u0443\u043a (\u0445\u0435\u0448 / \u0431\u043b\u043e\u043a / \u0442\u0438\u043f):", bg="#111827", fg="#cbd5e1", font=("Segoe UI", 9, "bold")).pack(side="left")
         self.exp_search_v = tk.StringVar()
-        srch_ent = tk.Entry(r_srch, textvariable=self.exp_search_v, bg=theme.BG_INPUT, fg=theme.FG_BRIGHT, insertbackground=theme.FG_BRIGHT, bd=1, font=theme.font(9))
-        srch_ent.pack(side="left", fill="x", expand=True, padx=(8, 6), ipady=3)
-        ttk.Button(r_srch, text="\u2715", style="Icon.TButton", command=lambda: (self.exp_search_v.set(""), self._refresh_live_views(force=True))).pack(side="left")
+        srch_ent = tk.Entry(r_srch, textvariable=self.exp_search_v, bg="#0f172a", fg="#f8fafc", insertbackground="#38bdf8", font=("Consolas", 9), relief="flat", highlightbackground="#334155", highlightthickness=1)
+        srch_ent.pack(side="left", fill="x", expand=True, padx=(8, 6), ipady=4)
+        tk.Button(r_srch, text="\u2715", command=lambda: (self.exp_search_v.set(""), self._refresh_live_views(force=True)), bg="#1e293b", fg="#94a3b8", relief="flat", padx=8, pady=2, cursor="hand2").pack(side="left")
         self.exp_search_v.trace_add("write", lambda *_a: self._refresh_live_views(force=True))
 
-        tree_wrap = tk.Frame(c_exp, bg=theme.BG_CARD)
-        tree_wrap.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+        tree_wrap = tk.Frame(c_exp, bg="#111827")
+        tree_wrap.pack(fill="both", expand=True, padx=12, pady=(0, 6))
 
         cols = ("idx", "type", "reason", "amount", "hash")
-        self.exp_tree = ttk.Treeview(tree_wrap, columns=cols, show="headings", height=10)
+        self.exp_tree = ttk.Treeview(tree_wrap, columns=cols, show="headings", height=9)
         ysb = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.exp_tree.yview)
         xsb = ttk.Scrollbar(tree_wrap, orient="horizontal", command=self.exp_tree.xview)
         self.exp_tree.configure(yscrollcommand=ysb.set, xscrollcommand=xsb.set)
 
         self.exp_tree.heading("idx", text="#")
-        self.exp_tree.heading("type", text=_t("Operation"))
-        self.exp_tree.heading("reason", text=_t("Details / Reason"))
-        self.exp_tree.heading("amount", text=_t("Amount CHPOK"))
-        self.exp_tree.heading("hash", text=_t("Block SHA-256 Hash"))
+        self.exp_tree.heading("type", text="\u041e\u043f\u0435\u0440\u0430\u0446\u0456\u044f")
+        self.exp_tree.heading("reason", text="\u0414\u0435\u0442\u0430\u043b\u0456 / \u041f\u0440\u0438\u0447\u0438\u043d\u0430")
+        self.exp_tree.heading("amount", text="\u0421\u0443\u043c\u0430 $CHPOK")
+        self.exp_tree.heading("hash", text="SHA-256 \u0425\u0435\u0448 \u0431\u043b\u043e\u043a\u0443")
         self.exp_tree.column("idx", width=44, minwidth=40, anchor="center", stretch=False)
         self.exp_tree.column("type", width=145, minwidth=120, anchor="w", stretch=False)
         self.exp_tree.column("reason", width=185, minwidth=140, anchor="w", stretch=False)
-        self.exp_tree.column("amount", width=115, minwidth=95, anchor="e", stretch=False)
+        self.exp_tree.column("amount", width=120, minwidth=95, anchor="e", stretch=False)
         self.exp_tree.column("hash", width=420, minwidth=220, anchor="w", stretch=True)
 
         ysb.pack(side="right", fill="y")
@@ -361,20 +407,61 @@ class WalletCabinetDialog(tk.Toplevel):
             if len(vals) >= 5:
                 self.clipboard_clear()
                 self.clipboard_append(str(vals))
-                messagebox.showinfo("SHA-256", f"Block #{vals} SHA-256 copied:\n{vals}", parent=self)
+                messagebox.showinfo("SHA-256", f"\u0425\u0435\u0448 \u0431\u043b\u043e\u043a\u0443 #{vals} \u0441\u043a\u043e\u043f\u0456\u0439\u043e\u0432\u0430\u043d\u043e:\n{vals}", parent=self)
 
         self.exp_tree.bind("<Double-1>", _copy_blk_hash)
 
-        #  Tab 2: GPU Swarm Network 
-        c_gpu = tk.Frame(t_gpu, bg=theme.BG_CARD, highlightthickness=1, highlightbackground=theme.BORDER)
-        c_gpu.pack(fill="x", padx=8, pady=(12, 8))
-        g_info = f"Verified GPU:  {st['gpu']} ({st['vram_gb']} GB  {st['backend']})\nNode Status:   {'ACTIVE IN SWARM' if st['eligible'] else st['reason']}\nLedger Height: {st['chain_height']} blocks  |  Total Supply: {st['total_supply']} CHPOK"
-        tk.Label(c_gpu, text=g_info, justify="left", bg=theme.BG_CARD, fg=theme.FG, font=theme.font(9)).pack(anchor="w", padx=14, pady=12)
+        exp_foot = tk.Frame(c_exp, bg="#111827")
+        exp_foot.pack(fill="x", padx=12, pady=(2, 10))
+        tk.Label(exp_foot, text="\u2139 \u041f\u043e\u0434\u0432\u0456\u0439\u043d\u0438\u0439 \u043a\u043b\u0456\u043a \u043f\u043e \u0440\u044f\u0434\u043a\u0443 \u043a\u043e\u043f\u0456\u044e\u0454 SHA-256 \u0445\u0435\u0448 \u0431\u043b\u043e\u043a\u0443", bg="#111827", fg="#64748b", font=("Segoe UI", 8)).pack(side="left")
+        tk.Button(exp_foot, text="\u2398 \u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 SHA-256", command=_copy_blk_hash, bg="#1e293b", fg="#38bdf8", relief="flat", font=("Segoe UI", 8, "bold"), padx=10, pady=4, cursor="hand2").pack(side="right", padx=(6, 0))
+        tk.Button(exp_foot, text="\u21bb \u041e\u043d\u043e\u0432\u0438\u0442\u0438", command=lambda: self._refresh_live_views(force=True), bg="#1e293b", fg="#cbd5e1", relief="flat", font=("Segoe UI", 8, "bold"), padx=10, pady=4, cursor="hand2").pack(side="right")
+
+        #  Tab 2: GPU Swarm Network (Modern 3-Card Hardware & P2P Telemetry Dashboard)
+        t_gpu.configure(bg="#0b1120")
+        g_kpi = tk.Frame(t_gpu, bg="#0b1120")
+        g_kpi.pack(fill="x", padx=14, pady=(12, 8))
+        for _gi in range(3):
+            g_kpi.columnconfigure(_gi, weight=1, uniform="gkpi")
+
+        def _gpu_card(col: int, title: str, val: str, sub: str, accent: str) -> None:
+            c = tk.Frame(g_kpi, bg="#111827", highlightbackground="#1f2937", highlightthickness=1)
+            c.grid(row=0, column=col, sticky="nsew", padx=5)
+            tk.Frame(c, bg=accent, height=3).pack(fill="x")
+            tk.Label(c, text=title, bg="#111827", fg="#94a3b8", font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=10, pady=(7, 1))
+            tk.Label(c, text=val, bg="#111827", fg="#f8fafc", font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=10)
+            tk.Label(c, text=sub, bg="#111827", fg=accent, font=("Segoe UI", 8)).pack(anchor="w", padx=10, pady=(1, 8))
 
         p2p = getattr(self.master, "swarm_p2p", None)
         peers_n = len(getattr(p2p, "peers", {})) if p2p is not None else 0
-        net_state = f"{_t('Auto-Discovery:')} ACTIVE (Port {getattr(p2p, 'port', 41920)}  {peers_n} peers)" if (p2p and getattr(p2p, "_running", False)) else "Auto-Discovery: OFFLINE"
-        tk.Label(c_gpu, text=net_state, bg=theme.BG_CARD, fg=theme.ACCENT, font=theme.font(9, "bold")).pack(anchor="w", padx=14, pady=(0, 12))
+        vram_val = float(st.get("vram_gb") or 12.0)
+        med_g = swarm_mesh.GLOBAL_TPS_TELEMETRY.median_tps(vram_val)
+        lim_g = swarm_mesh.GLOBAL_TPS_TELEMETRY.dynamic_max_tps(vram_val)
+        tps_g_txt = f"{med_g:.1f} tok/s" if med_g is not None else "\u041e\u0447\u0456\u043a\u0443\u0432\u0430\u043d\u043d\u044f \u0437\u0430\u043c\u0456\u0440\u0456\u0432"
+
+        _gpu_card(0, "VERIFIED GPU NODE", f"{st['gpu']}", f"{st['vram_gb']} GB VRAM  {str(st['backend']).upper()}  {'ACTIVE' if st['eligible'] else st['reason']}", "#10b981")
+        _gpu_card(1, "ADAPTIVE GPU TELEMETRY", tps_g_txt, f"\u0410\u043d\u0442\u0438-\u0447\u0456\u0442 \u043b\u0456\u043c\u0456\u0442: {lim_g:.0f} tok/s ({swarm_mesh.gpu_vram_tier(vram_val)})", "#38bdf8")
+        _gpu_card(2, "MAINLINE DHT & P2P PORT", f"Port {getattr(p2p, 'port', 38901)}  {peers_n} \u043f\u0456\u0440\u0456\u0432", "BEP-5 Kademlia UDP  Zero-IP Privacy", "#a78bfa")
+
+        c_gpu = tk.Frame(t_gpu, bg="#111827", highlightbackground="#1f2937", highlightthickness=1)
+        c_gpu.pack(fill="both", expand=True, padx=19, pady=(0, 12))
+        tk.Label(c_gpu, text="\u26a1 \u0421\u0442\u0430\u0442\u0443\u0441 \u0432\u0443\u0437\u043b\u0430 \u0442\u0430 \u0441\u0438\u043d\u0445\u0440\u043e\u043d\u0456\u0437\u0430\u0446\u0456\u044f BlackChpok Chain ($CHPOK)", bg="#111827", fg="#f8fafc", font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=14, pady=(12, 6))
+
+        g_info = (
+            f"\u2022 \u0421\u0442\u0430\u0442\u0443\u0441 \u043c\u0430\u0439\u043d\u0456\u043d\u0433\u0443 Proof-of-Inference:  {'\u0410\u041a\u0422\u0418\u0412\u041d\u0418\u0419 (GPU >= 6 GB VRAM)' if st['eligible'] else st['reason']}\n"
+            f"\u2022 \u0412\u0438\u0441\u043e\u0442\u0430 \u0440\u0435\u0454\u0441\u0442\u0440\u0443 / \u0417\u0430\u0433\u0430\u043b\u044c\u043d\u0430 \u0435\u043c\u0456\u0441\u0456\u044f:  {st['chain_height']} \u0431\u043b\u043e\u043a\u0456\u0432  |  {self.node.chain.total_minted_supply():,.2f} / 21,000,000.00 $CHPOK\n"
+            f"\u2022 \u0412\u0438\u044f\u0432\u043b\u0435\u043d\u043d\u044f \u0432\u0443\u0437\u043b\u0456\u0432:  Decentralized Mainline DHT (BEP-5) + STUN / UPnP / UDP Hole Punching"
+        )
+        tk.Label(c_gpu, text=g_info, justify="left", bg="#111827", fg="#cbd5e1", font=("Segoe UI", 9)).pack(anchor="w", padx=14, pady=(0, 12))
+
+        gpu_dht_lbl = tk.Label(c_gpu, text="\u2713 \u0416\u043e\u0434\u043d\u0430 IP-\u0430\u0434\u0440\u0435\u0441\u0430 \u043d\u0435 \u043f\u0443\u0431\u043b\u0456\u043a\u0443\u0454\u0442\u044c\u0441\u044f \u043d\u0430 GitHub \u2014 \u043e\u0431\u043c\u0456\u043d \u0442\u0456\u043b\u044c\u043a\u0438 \u0432 RAM Kademlia DHT.", bg="#0f172a", fg="#38bdf8", font=("Segoe UI", 8, "bold"), padx=10, pady=6)
+        gpu_dht_lbl.pack(fill="x", padx=14, pady=(0, 10))
+
+        tk.Button(
+            c_gpu, text="\u21bb \u041f\u0435\u0440\u0435\u0432\u0456\u0440\u0438\u0442\u0438 \u0437'\u0454\u0434\u043d\u0430\u043d\u043d\u044f \u0437 Mainline DHT \u0442\u0430 \u043e\u043d\u043e\u0432\u0438\u0442\u0438 \u043f\u0456\u0440\u0456\u0432",
+            command=lambda: self._publish_seed_to_gh(gpu_dht_lbl),
+            bg="#0284c7", fg="#ffffff", activebackground="#0369a1", font=("Segoe UI", 9, "bold"), relief="flat", padx=14, pady=8, cursor="hand2",
+        ).pack(fill="x", padx=14, pady=(0, 14))
 
         #  Tab 3 (ONLY FOR OWNER): Full Economics & Minting 
         if st["is_owner"]:
