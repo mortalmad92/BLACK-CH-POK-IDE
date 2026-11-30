@@ -20,7 +20,7 @@ import tkinter as tk
 from typing import Callable, Optional
 
 from . import icons, theme, widgets
-from . import i18n
+from . import i18n, model_caps
 
 #: Висота шапки: один рядок із великими іконками.
 #:
@@ -170,7 +170,7 @@ class HeaderBar(tk.Frame):
 
         # ── файли: створити / відкрити / зберегти / скасувати / повторити
         files = tk.Frame(self, bg=theme.BG_ALT)
-        files.grid(row=0, column=1, sticky="w", padx=(6, 6))
+        # clean-2026: files.grid(row=0, column=1, sticky="w", padx=(6, 6))
         groups = [
             [("file.new", "\uff0b", "New (Ctrl+N)"), ("file.open_dialog", "\u2398", "Open (Ctrl+O)"), ("file.save_all", "\u2913", "Save All (Ctrl+S)"),
              ("side.explorer", "\u25a4", "Files"), ("edit.search_project", "\u2315", "Search (Ctrl+Shift+F)"), ("side.changes", "\u00b1", "Changes (Git)")],
@@ -253,7 +253,7 @@ class HeaderBar(tk.Frame):
 
         # ── git
         git = tk.Frame(self, bg=theme.BG_ALT)
-        git.grid(row=0, column=4, sticky="w", padx=(4, 4))
+        # moved git to col 3
         self.net_status = widgets.HoverLabel(
             git, text="\u25cf Internet: \u2026", command=self._refresh_internet_async,
             bg=theme.BG_CARD, fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
@@ -297,7 +297,45 @@ class HeaderBar(tk.Frame):
 
         # ── праворуч: палітра команд, налаштування, «⋯»
         right = tk.Frame(self, bg=theme.BG_ALT)
-        # hidden right duplicate block: right.grid(...)
+        git.grid(row=0, column=3, sticky="w", padx=(4, 4))
+        _spacer = tk.Frame(self, bg=theme.BG_ALT)
+        _spacer.grid(row=0, column=4, sticky="ew")
+        self.columnconfigure(4, weight=1)
+        right.grid(row=0, column=5, sticky="e", padx=(6, 10))
+
+        self.swarm_status_lbl = tk.Label(
+            right, text="\u25cb Swarm Offline",
+            bg=theme.BG_ELEVATED, fg=theme.FG_DIM,
+            font=(UI_FONT, max(8, TEXT_SIZE - 1), "bold"),
+            padx=8, pady=4)
+        self.swarm_status_lbl.pack(side="left", padx=(0, 6))
+        widgets.Tip(self.swarm_status_lbl, "Global NeuroMesh & CHPOK Network Status (Auto-Discovery)")
+
+        def _poll_swarm_header():
+            try:
+                if not self.winfo_exists():
+                    return
+                top = self.winfo_toplevel()
+                p2p = getattr(top, "swarm_p2p", None)
+                node = getattr(top, "swarm_node", None)
+                if p2p is not None and getattr(p2p, "_running", False) and node is not None and node.verification.eligible:
+                    cnt = len(getattr(p2p, "peers", {}))
+                    self.swarm_status_lbl.configure(text=f"\u25cf Swarm Online ({cnt})", fg="#34D399")
+                else:
+                    self.swarm_status_lbl.configure(text="\u25cb Swarm Offline", fg="#FBBF24")
+            except Exception:
+                pass
+            self.after(3000, _poll_swarm_header)
+
+        self.after(800, _poll_swarm_header)
+
+        self.wallet_btn = widgets.HoverLabel(
+            right, text="\U0001f48e Wallet",
+            command=lambda: getattr(self.winfo_toplevel(), "open_wallet_cabinet", lambda: None)(),
+            bg=theme.ACCENT_SOFT, fg=theme.ACCENT, hover_bg=theme.BG_HOVER,
+            hover_fg=theme.FG_BRIGHT, font=(UI_FONT, TEXT_SIZE, "bold"),
+            padx=theme.SPACE_MD, pady=4)
+        self.wallet_btn.pack(side="left", padx=(0, theme.SPACE_SM))
 
         self.palette_btn = widgets.HoverLabel(
             right, text="⌕ Команди", command=self._on_palette,
@@ -348,8 +386,9 @@ class HeaderBar(tk.Frame):
         )
         self.lang_btn._flag_img = _init_flag
         self.lang_btn.pack(side="right", padx=(8, 4))
-        widgets.Tip(self.lang_btn, "Language / ???? (UA / EN)")
+        widgets.Tip(self.lang_btn, "Language / ...? (UA / EN)")
         self._buttons["lang"] = self.lang_btn
+        self.lang_btn.configure(cursor="hand2")
 
         widgets.Tip(self.settings_btn, "Налаштування (Ctrl+,)")
         # keep visible view.settings
@@ -395,7 +434,7 @@ class HeaderBar(tk.Frame):
         self._on_command(key)
 
     def _bind_hover_dropdowns(self) -> None:
-        """??????????? ??????????? ???? ?????????? ???? ??? ?????????? ??????? ? ????-????? ????????."""
+        """BlackChpok IDE 3.0.0."""
         self._active_dd_key = ""
         self._dd_timer = None
         dd_keys = ("cat_file", "cat_edit", "cat_view", "cat_mode", "agent", "model", "project", "git")
@@ -503,7 +542,9 @@ class HeaderBar(tk.Frame):
                                 if hasattr(top, "_select_model_path"): top._select_model_path(ps)
                                 elif hasattr(top, "switch_model"): top.switch_model(ms)
                                 elif hasattr(top, "show_model_selector"): top.show_model_selector()
-                            items_m.append((f"{mark}{stem}", _pick_local))
+                            _badges_l = model_caps.detect(stem, filename=gp.name, local_path=gp).icon_text()
+                            _suffix_l = f"  {_badges_l}" if _badges_l else ""
+                            items_m.append((f"{mark}{stem}{_suffix_l}", _pick_local))
 
                         items_m.append(("", None))
                         items_m.append(("\u0425\u041c\u0410\u0420\u041d\u0406 \u041c\u041e\u0414\u0415\u041b\u0406 (CLOUD API)", None))
@@ -515,7 +556,9 @@ class HeaderBar(tk.Frame):
                                 if hasattr(top, "switch_model"): top.switch_model(c)
                                 elif hasattr(top, "_set_cloud_model"): top._set_cloud_model(c)
                                 elif hasattr(top, "show_model_selector"): top.show_model_selector()
-                            items_m.append((f"{cm}{ctitle}", _pick_cloud))
+                            _badges_c = model_caps.detect(cid).icon_text()
+                            _suffix_c = f"  {_badges_c}" if _badges_c else ""
+                            items_m.append((f"{cm}{ctitle}{_suffix_c}", _pick_cloud))
 
                         items_m.append(("", None))
                         items_m.append(("\U0001f4e6  \u0412\u0456\u0434\u043a\u0440\u0438\u0442\u0438 \u0425\u0430\u0431 \u043c\u043e\u0434\u0435\u043b\u0435\u0439", lambda: self._command("view.model_hub")))
@@ -547,7 +590,7 @@ class HeaderBar(tk.Frame):
             except Exception:
                 pass
 
-        # ?????? <Enter> ?? ????? ?????? (??????????? ?????? ???? ???? ?? Windows HWND)
+        # BlackChpok IDE 3.0.0
         for k in dd_keys:
             b = self._buttons.get(k)
             if b is not None:
@@ -653,7 +696,7 @@ class HeaderBar(tk.Frame):
 
 
     def start_busy_animation(self) -> None:
-        """????????? ?????????????? ??????? ??????????? ??????????? ? ????? ??? ??? ?????? ??????."""
+        """BlackChpok IDE 3.0.0."""
         if getattr(self, "_busy_anim_on", False):
             return
         self._busy_anim_on = True
@@ -661,7 +704,7 @@ class HeaderBar(tk.Frame):
         self._tick_busy_animation()
 
     def stop_busy_animation(self) -> None:
-        """???????? ???????? ?? ????????? ????????? ??????."""
+        """BlackChpok IDE 3.0.0."""
         self._busy_anim_on = False
         try:
             if hasattr(self, "_neon_bar_canvas"):
@@ -720,7 +763,7 @@ class HeaderBar(tk.Frame):
             self._busy_anim_on = False
 
     def update_pipeline_scheme(self, net_ok: Optional[bool] = None) -> None:
-        """??????? ? ????? ???? ?????:  NEUROMESH ?? ?????? ????? ? ???? ???????."""
+        """BlackChpok IDE 3.0.0."""
         lbl = getattr(self, "pipeline_scheme_lbl", None)
         if lbl is None:
             return

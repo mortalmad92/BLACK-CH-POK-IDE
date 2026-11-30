@@ -78,59 +78,51 @@ PALETTES: dict[str, dict[str, str]] = {
         "ON_ACCENT": "#f7f6f2",
     },
     "dark": {
-        # Глибокий графіт із ледь помітним синім підтоном: робоча область
-        # найтемніша, панелі трохи світліші, картки ще світліші. Така
-        # драбина дає глибину без рамок — як у сучасних AI-IDE зі скриншотів.
-        "BG": "#0d0d11",            # робоча область (полотно)
-        "BG_ALT": "#111116",        # бічні панелі, шапка
-        "BG_EDITOR": "#0a0a0e",     # полотно редактора (найтемніше)
-        "BG_INPUT": "#17171d",      # поля вводу, композер
-        "BG_HOVER": "#1e1e26",      # наведення
-        "BG_ACTIVE": "#26262f",     # активний елемент
-        "BG_CARD": "#141419",       # картка повідомлення
-        "BG_ELEVATED": "#1b1b22",   # спливні картки, меню
-        "FG": "#e4e4ea",
-        "FG_DIM": "#9c9caa",
-        # Другорядний текст мусить читатись: раніше тут стояв #6e6e7c із
-        # контрастом 3.9 — нижче порогу WCAG AA (4.5) для дрібних підписів,
-        # якими й були лічильники токенів, розміри файлів і назви кнопок.
-        "FG_FAINT": "#8a8a99",
-        "FG_BRIGHT": "#ffffff",
-        # Акцент — холодна бірюза: позначає лише головну дію й живий стан.
-        "ACCENT": "#2dd4bf",
-        "ACCENT_HOVER": "#5eead4",
-        "ACCENT_SOFT": "#10322f",
-        "BTN_BG": "#e8eaf0",
-        "BTN_FG": "#0b0b0f",
-        "BTN_HOVER": "#ffffff",
-        "SUCCESS": "#3ecf8e",
-        "WARN": "#f5b544",
-        "ERROR": "#ff6b6b",
-        "PURPLE": "#a78bfa",
-        "STATUS_WORKING": "#2dd4bf",
-        "STATUS_DONE": "#6e6e7c",
-        "STATUS_QUEUED": "#f5b544",
-        "LINE_HL": "#15151b",
-        "SELECTION": "#123b38",
-        "GUTTER_FG": "#4a4a56",
-        "RAIL_BG": "#0a0a0e",
-        "SCROLL": "#33333d",
-        "BORDER": "#1e1e26",
-        "BORDER_SOFT": "#2a2a34",
-        "DIFF_ADD_BG": "#0f2b21",
-        "DIFF_ADD_FG": "#3ecf8e",
-        "DIFF_DEL_BG": "#2e1618",
-        "DIFF_DEL_FG": "#ff6b6b",
-        "CHAT_USER": "#8ab4ff",
-        "CHAT_TOOL": "#f5b544",
-        "CHAT_ERR": "#ff6b6b",
-        "CHAT_OK": "#3ecf8e",
-        # Текст на бірюзовому акценті — майже чорний, інакше контраст падає.
-        "ON_ACCENT": "#04120f",
+        # BlackChpok IDE 3.0.0 (2026 Midnight Cyber-Obsidian Palette)
+        "BG": "#0A0E17",
+        "BG_ALT": "#0F1420",
+        "BG_EDITOR": "#06080D",
+        "BG_INPUT": "#131A29",
+        "BG_HOVER": "#1B2438",
+        "BG_ACTIVE": "#212D45",
+        "BG_CARD": "#141B2B",
+        "BG_ELEVATED": "#192236",
+        "FG": "#E6EDF7",
+        "FG_DIM": "#94A3B8",
+        "FG_FAINT": "#7C8BA1",
+        "FG_BRIGHT": "#FFFFFF",
+        "ACCENT": "#38BDF8",
+        "ACCENT_HOVER": "#7DD3FC",
+        "ACCENT_SOFT": "#0C2D48",
+        "BTN_BG": "#38BDF8",
+        "BTN_FG": "#04111D",
+        "BTN_HOVER": "#7DD3FC",
+        "SUCCESS": "#10B981",
+        "WARN": "#F59E0B",
+        "ERROR": "#F43F5E",
+        "PURPLE": "#A78BFA",
+        "STATUS_WORKING": "#38BDF8",
+        "STATUS_DONE": "#64748B",
+        "STATUS_QUEUED": "#F59E0B",
+        "LINE_HL": "#111827",
+        "SELECTION": "#163A5F",
+        "GUTTER_FG": "#475569",
+        "RAIL_BG": "#080B12",
+        "SCROLL": "#28354D",
+        "BORDER": "#233047",
+        "BORDER_SOFT": "#334155",
+        "DIFF_ADD_BG": "#0B2920",
+        "DIFF_ADD_FG": "#34D399",
+        "DIFF_DEL_BG": "#2F131B",
+        "DIFF_DEL_FG": "#FB7185",
+        "CHAT_USER": "#38BDF8",
+        "CHAT_TOOL": "#F59E0B",
+        "CHAT_ERR": "#F43F5E",
+        "CHAT_OK": "#10B981",
+        "ON_ACCENT": "#04111D",
     },
 }
 
-#: Тема, яку отримує новий користувач (без збереженого вибору).
 DEFAULT_MODE = "dark"
 
 #: Активний режим: "light" | "dark".
@@ -774,3 +766,71 @@ __all__ = [
     "retheme", "role_any", "role_of",
     "set_mode", "switch_mode", "value_of",
 ]
+
+def apply_modern_ttk_2026(root: tk.Misc | None = None) -> None:
+    """BlackChpok IDE 3.0.0."""
+    try:
+        style = ttk.Style(root)
+        style.configure("TNotebook", background=BG_ALT, borderwidth=0, tabmargins=[4, 4, 4, 0])
+        style.configure(
+            "TNotebook.Tab",
+            background=BG_CARD,
+            foreground=FG_DIM,
+            padding=[14, 6],
+            borderwidth=0,
+            font=font(9, "bold"),
+        )
+        style.map(
+            "TNotebook.Tab",
+            background=[("selected", BG_ELEVATED), ("active", BG_HOVER)],
+            foreground=[("selected", ACCENT), ("active", FG_BRIGHT)],
+        )
+        style.configure(
+            "Treeview",
+            background=BG_EDITOR,
+            foreground=FG,
+            fieldbackground=BG_EDITOR,
+            rowheight=28,
+            borderwidth=0,
+            font=font(9),
+        )
+        style.configure(
+            "Treeview.Heading",
+            background=BG_ALT,
+            foreground=FG_DIM,
+            relief="flat",
+            padding=[8, 6],
+            font=font(8, "bold"),
+        )
+        style.map(
+            "Treeview",
+            background=[("selected", SELECTION)],
+            foreground=[("selected", FG_BRIGHT)],
+        )
+        style.configure(
+            "Accent.TButton",
+            background=ACCENT,
+            foreground=ON_ACCENT,
+            padding=[14, 6],
+            borderwidth=0,
+            font=font(9, "bold"),
+        )
+        style.map(
+            "Accent.TButton",
+            background=[("active", ACCENT_HOVER)],
+        )
+        style.configure(
+            "Icon.TButton",
+            background=BG_CARD,
+            foreground=FG,
+            padding=[10, 6],
+            borderwidth=1,
+            font=font(9),
+        )
+        style.map(
+            "Icon.TButton",
+            background=[("active", BG_HOVER)],
+            foreground=[("active", ACCENT)],
+        )
+    except Exception:
+        pass

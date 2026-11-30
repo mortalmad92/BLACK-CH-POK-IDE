@@ -144,22 +144,24 @@ class _MessageCard(tk.Frame):
 
     def __init__(self, master: tk.Misc, fonts: theme.Theme, role: str, *, accent: str = theme.FG_DIM,
                  bg: str = theme.BG_CARD) -> None:
-        super().__init__(master, bg=bg, bd=0, highlightthickness=0)
+        self.is_user = role == ROLE_USER
+        _card_bg = theme.BG_ELEVATED if self.is_user else theme.BG_CARD
+        _stripe_col = theme.CHAT_USER if self.is_user else theme.PURPLE
+        super().__init__(master, bg=_card_bg, bd=0, highlightthickness=1, highlightbackground=theme.BORDER)
         self.fonts = fonts
         self.role = role
-        self._bg = bg
-        self._accent = accent
-        #: Чи це плашка людини (у неї є власне тло й смужка).
-        self.is_user = role == ROLE_USER
+        self._bg = _card_bg
+        self._accent = _stripe_col
+        bg = _card_bg
 
-        body = tk.Frame(self, bg=bg, bd=0, highlightthickness=0)
-        body.pack(fill="both", expand=True,
-                  padx=(theme.SPACE_LG, theme.SPACE_LG) if self.is_user else 0,
-                  pady=(theme.SPACE_MD, theme.SPACE_MD) if self.is_user else 0)
+        stripe = tk.Frame(self, bg=_stripe_col, width=3, bd=0, highlightthickness=0)
+        stripe.pack(side="left", fill="y")
 
-        # ── Підпис ролі ───────────────────────────────────────────────────
-        # «ВИ» / «АГЕНТ» — маленький приглушений рядок над текстом. Час
-        # лишається поруч, але дрібним: він потрібен рідко, а місце займає.
+        body = tk.Frame(self, bg=_card_bg, bd=0, highlightthickness=0)
+        body.pack(side="left", fill="both", expand=True,
+                  padx=(theme.SPACE_LG, theme.SPACE_LG),
+                  pady=(theme.SPACE_MD, theme.SPACE_MD))
+
         head = tk.Frame(body, bg=bg)
         head.pack(fill="x", pady=(0, theme.SPACE_XS))
         self._head = head
@@ -1863,7 +1865,7 @@ class ChatPanel(tk.Frame):
 
 
     def _chat_neon_tick(self) -> None:
-        """?????????????? ??????? ????????? ??????????? ?? ????? ??? ??? ?????? ??????."""
+        """BlackChpok IDE 3.0.0."""
         if not getattr(self, "_busy", False):
             try:
                 if hasattr(self, "thoughts_dock"):
@@ -1889,7 +1891,7 @@ class ChatPanel(tk.Frame):
                 self.bottom_box.configure(highlightthickness=1, highlightbackground=col2)
             if hasattr(self, "_thoughts_grip"):
                 self._thoughts_grip.configure(bg=col)
-            # ACTIVE_CARD_ACCENT_ANIM: ??????????? ???? ?????? ????????? ?????? ?? ?????? ?????????
+            # BlackChpok IDE 3.0.0
             if getattr(self, "_cards", None):
                 last_c = self._cards[-1]
                 bar = getattr(last_c, "accent_bar", None) or getattr(last_c, "_accent", None)
@@ -2984,7 +2986,7 @@ class ChatPanel(tk.Frame):
         повернути крок у чергу. Інакше крок «висів» би в стані «аналіз»
         назавжди — саме це й виглядало як зависання моделі.
         """
-        # DEDUP_UNANSWERED_USER: ????????? ????????? ?????? ??????????? ??? ????????? ??????
+        # BlackChpok IDE 3.0.0
         self._post_answer_quiet = False
         try:
             while self._cards and getattr(self._cards[-1], "role_name", "") == ROLE_USER:
@@ -3454,7 +3456,7 @@ class ChatPanel(tk.Frame):
         elif event.kind == "reasoning_token":
             self._on_reasoning_token(event.text)
         elif event.kind == "tool_call":
-            # SAVED_TOOL_ACTION: ???????? ???????????? ?????????? ? ??????????? ?????? ????? ?? ???
+            # BlackChpok IDE 3.0.0
             try:
                 _tname = str(getattr(event, "tool", "") or getattr(event, "text", "") or "tool").strip()
                 _targ = str(getattr(event, "text", "") or "").strip()[:140]
@@ -3463,7 +3465,7 @@ class ChatPanel(tk.Frame):
                 pass
             self._add_tool_call(event)
         elif event.kind == "tool_result":
-            # SAVED_TOOL_RESULT: ???????? ????????? ??????? ??????????? ? ??????? ??????? ????? ?? ???
+            # BlackChpok IDE 3.0.0
             try:
                 _res_short = " ".join(str(getattr(event, "text", "") or "").split())[:150]
                 if _res_short:
@@ -4040,7 +4042,7 @@ class ChatPanel(tk.Frame):
         self.current_goal = goal
         session = deep_mode.DeepSession(goal=deep_mode.goal_from(goal))
         _ts = __import__("datetime").datetime.now().strftime("%H:%M:%S")
-        _q_preview = (getattr(self, "_last_user_text", "") or "?????").strip()[:60]
+        _q_preview = (getattr(self, "_last_user_text", "") or "...??").strip()[:60]
         _stage_box = tk.Frame(self._thoughts_body, bg=theme.BG_CARD)
         _stage_box.pack(fill="x", pady=(4, 1))
         _stage_log_lines = [f"[{_ts}] {_q_preview}"]
@@ -4071,7 +4073,7 @@ class ChatPanel(tk.Frame):
         return log
 
     def _work_log(self) -> Optional[work_log.WorkLog]:
-        """???????? ?????? ?????? (? ??????????? ?????? ????? ??? ????? ?????)."""
+        """BlackChpok IDE 3.0.0."""
         if getattr(self, "_post_answer_quiet", False) and self._log is None:
             return getattr(self, "_last_completed_log", None)
         if self._log is not None:
@@ -4100,7 +4102,7 @@ class ChatPanel(tk.Frame):
         return log
 
     def end_deep(self, *, ok: bool = True) -> None:
-        """????????? ?????? ????????? ???????, ???? ???? ???????."""
+        """BlackChpok IDE 3.0.0."""
         card = getattr(self, "deep_card", None)
         if card is not None:
             try:
@@ -4360,7 +4362,7 @@ class ChatPanel(tk.Frame):
             return
 
     def _add_status(self, text: str) -> None:
-        if text and "?????? ?????????" not in str(text):
+        if text and "...... ........." not in str(text):
             self._pin_thought_line(text, color=theme.FG_FAINT)
         """Службовий статус агента — у журнал, без окремих ноток.
 
@@ -4396,7 +4398,7 @@ class ChatPanel(tk.Frame):
         self.transcript.add(f"· {clean}\n")
 
     def deep_active(self) -> bool:
-        """?? ??????? ????? ?????? ????????? ???????."""
+        """BlackChpok IDE 3.0.0."""
         card = getattr(self, "deep_card", None)
         if card is None:
             return False
@@ -4406,7 +4408,7 @@ class ChatPanel(tk.Frame):
             return False
 
     def _deep_tool(self, event: AgentEvent) -> None:
-        """??????? ?????? ????????? ??????? ??? ??????? ??????????? (???? ???????)."""
+        """BlackChpok IDE 3.0.0."""
         card = getattr(self, "deep_card", None)
         if card is not None:
             try:
@@ -4433,7 +4435,7 @@ class ChatPanel(tk.Frame):
         self._scroll_to_end()
 
     def _deep_tool_done(self, event: AgentEvent) -> None:
-        """????????? ???? ??????????? ? ?????? ????????? ??????? (???? ???????)."""
+        """BlackChpok IDE 3.0.0."""
         card = getattr(self, "deep_card", None)
         if card is not None:
             try:

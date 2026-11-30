@@ -1,4 +1,4 @@
-# BlackChpok IDE 3.0.0
+# BlackChpok IDE 2.0
 
 [English](README.md) | **Українська**
 
@@ -10,5 +10,6 @@
 git clone https://github.com/mortalmad92/BlackChpokIDE.git
 cd BlackChpokIDE
 install.bat
-run_ide.bat
+run\\\_ide.bat
 ```
+

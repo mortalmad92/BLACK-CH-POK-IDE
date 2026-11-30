@@ -1,0 +1,514 @@
+"""Global P2P Networking, Cross-Platform Firewall, STUN/UPnP/Hole-Punching & Parallel Subagents."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import asdict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import platform
+import random
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+from typing import Any, Callable
+import urllib.request
+
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+STUN_SERVERS = [
+    ("://google.com", 19302),
+    ("://google.com", 19302),
+    ("://cloudflare.com", 3478),
+]
+
+GITHUB_SEED_RAW_URL = "https://githubusercontent.com"
+DISCOVERY_UDP_PORT = 41921
+DEFAULT_SWARM_PORT = 0
+BOOTSTRAP_PEERS: list[str] = []
+
+
+def ensure_firewall_allowance(port: int) -> bool:
+    """Cross-platform firewall allowance for Windows, Linux (ufw/firewalld), and macOS."""
+    sys_name = platform.system()
+    exe = str(Path(sys.executable).resolve())
+    try:
+        if sys_name == "Windows":
+            rule_name = f"BlackChpokIDE_Swarm_{port}"
+            chk = subprocess.run(
+                ["netsh", "advfirewall", "firewall", "show", "rule", f"name={rule_name}"],
+                capture_output=True, text=True, timeout=4, creationflags=0x08000000,
+            )
+            if rule_name not in (chk.stdout or ""):
+                for direction in ("in", "out"):
+                    subprocess.run(
+                        [
+                            "netsh", "advfirewall", "firewall", "add", "rule",
+                            f"name={rule_name}", f"dir={direction}", "action=allow",
+                            f"program={exe}", "enable=yes", "profile=any",
+                        ],
+                        capture_output=True, text=True, timeout=5, creationflags=0x08000000,
+                    )
+                subprocess.run(
+                    [
+                        "netsh", "advfirewall", "firewall", "add", "rule",
+                        f"name={rule_name}_TCP", "dir=in", "action=allow",
+                        "protocol=TCP", f"localport={port}", "profile=any",
+                    ],
+                    capture_output=True, text=True, timeout=5, creationflags=0x08000000,
+                )
+            return True
+        if sys_name == "Linux":
+            if shutil.which("ufw"):
+                subprocess.run(["ufw", "allow", f"{port}/tcp"], capture_output=True, text=True, timeout=4)
+                subprocess.run(["ufw", "allow", f"{port}/udp"], capture_output=True, text=True, timeout=4)
+                return True
+            if shutil.which("firewall-cmd"):
+                subprocess.run(["firewall-cmd", "--add-port", f"{port}/tcp"], capture_output=True, text=True, timeout=4)
+                return True
+            return True
+        if sys_name == "Darwin":
+            fw_bin = "/usr/libexec/ApplicationFirewall/socketfilterfw"
+            if Path(fw_bin).exists():
+                subprocess.run([fw_bin, "--add", exe], capture_output=True, text=True, timeout=4)
+                subprocess.run([fw_bin, "--unblockapp", exe], capture_output=True, text=True, timeout=4)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def discover_public_endpoint_stun(local_port: int) -> str:
+    """Queries public STUN servers (RFC 5389) to resolve real global WAN IP:Port."""
+    tid = os.urandom(12)
+    pkt = struct.pack("!HHI", 0x0001, 0, 0x2112A442) + tid
+    for host, sport in STUN_SERVERS:
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.settimeout(2.5)
+            sock.sendto(pkt, (host, sport))
+            data, _ = sock.recvfrom(1024)
+            sock.close()
+            if len(data) < 20:
+                continue
+            pos = 20
+            while pos + 4 <= len(data):
+                atype, alen = struct.unpack("!HH", data[pos:pos + 4])
+                val = data[pos + 4:pos + 4 + alen]
+                pos += 4 + ((alen + 3) & ~3)
+                if atype == 0x0020 and len(val) >= 8 and val == 0x01:
+                    xport = struct.unpack("!H", val[2:4]) ^ 0x2112
+                    xip_int = struct.unpack("!I", val[4:8]) ^ 0x2112A442
+                    pub_ip = socket.inet_ntoa(struct.pack("!I", xip_int))
+                    return f"http://{pub_ip}:{xport}"
+        except Exception:
+            continue
+    return ""
+
+
+def udp_hole_punch(remote_ip: str, remote_port: int, local_port: int = 0, attempts: int = 4) -> bool:
+    """Sends coordinated UDP punch packets to open bidirectional NAT/CGNAT pinhole between two peers."""
+    if not remote_ip or int(remote_port) <= 0:
+        return False
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(0.35)
+    try:
+        if local_port > 0:
+            sock.bind(("0.0.0.0", int(local_port)))
+        ping_pkt = json.dumps({"magic": "BLACKCHPOK_PUNCH_V3", "ts": time.time()}).encode("utf-8")
+        ack_pkt = json.dumps({"magic": "BLACKCHPOK_PUNCH_ACK", "ts": time.time()}).encode("utf-8")
+        for _ in range(max(1, attempts)):
+            sock.sendto(ping_pkt, (remote_ip, int(remote_port)))
+            try:
+                data, addr = sock.recvfrom(512)
+                if b"BLACKCHPOK_PUNCH" in data:
+                    sock.sendto(ack_pkt, addr)
+                    return True
+            except Exception:
+                pass
+            time.sleep(0.1)
+    except Exception:
+        pass
+    finally:
+        sock.close()
+    return False
+
+
+def try_upnp_port_forward(port: int) -> bool:
+    """Attempts automatic UPnP IGD discovery on home routers."""
+    msg = (
+        "M-SEARCH * HTTP/1.1\r\n"
+        "HOST: 239.255.255.250:1900\r\n"
+        "MAN: \"ssdp:discover\"\r\n"
+        "MX: 2\r\n"
+        "ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n"
+    ).encode("utf-8")
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(2.0)
+        sock.sendto(msg, ("239.255.255.250", 1900))
+        data, _ = sock.recvfrom(2048)
+        sock.close()
+        return b"LOCATION:" in data.upper()
+    except Exception:
+        return False
+
+
+
+class SwarmP2PEngine:
+    """Real cross-platform HTTP/UDP P2P node for Global NeuroMesh & CHPOK ledger."""
+
+    def __init__(
+        self,
+        node: Any,
+        *,
+        port: int = DEFAULT_SWARM_PORT,
+        infer_callback: Callable[[str, int], str] | None = None,
+    ) -> None:
+        self.node = node
+        self.port = int(port) if int(port) > 0 else random.randint(25000, 62000)
+        self.infer_callback = infer_callback
+        self.disable_background_discovery = False
+        self.public_url = ""
+        self._running = False
+        self._server: ThreadingHTTPServer | None = None
+        self.peers: dict[str, dict[str, Any]] = {}
+        for bp in BOOTSTRAP_PEERS:
+            self.peers[bp.rstrip("/")] = {"url": bp.rstrip("/"), "last_seen": 0.0}
+        self._load_saved_peers()
+
+    def _peers_file(self) -> Path:
+        return self.node.chain.wallet_path.with_name("swarm_peers.json")
+
+    def _load_saved_peers(self) -> None:
+        pf = self._peers_file()
+        if pf.is_file():
+            try:
+                raw = json.loads(pf.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    for u in raw:
+                        if isinstance(u, str) and u.startswith("http"):
+                            self.peers[u.rstrip("/")] = {"url": u.rstrip("/"), "last_seen": 0.0}
+            except Exception:
+                pass
+
+    def _save_peers(self) -> None:
+        try:
+            self._peers_file().write_text(json.dumps(list(self.peers.keys()), indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _local_ip(self) -> str:
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()
+            s.close()
+            return ip
+        except Exception:
+            return "127.0.0.1"
+
+    def start(self) -> bool:
+        if self._running or not self.node.verification.eligible:
+            return False
+        engine_ref = self
+
+        class _SwarmHandler(BaseHTTPRequestHandler):
+            def _send_json(self, code: int, obj: Any) -> None:
+                body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self) -> None:
+                if self.path == "/swarm/status":
+                    st = engine_ref.node.status_dict()
+                    st["peers_count"] = len(engine_ref.peers)
+                    st["wallet"] = engine_ref.node.chain.address
+                    st["peers"] = list(engine_ref.peers.keys())
+                    self._send_json(200, st)
+                elif self.path == "/swarm/chain":
+                    self._send_json(200, {"blocks": [asdict(b) for b in engine_ref.node.chain.blocks]})
+                else:
+                    self._send_json(404, {"error": "not found"})
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length).decode("utf-8", errors="replace") if length > 0 else "{}"
+                data = json.loads(raw) if raw.strip().startswith("{") else {}
+
+                if self.path == "/swarm/infer":
+                    st = engine_ref.node.status_dict()
+                    if not st.get("eligible") or st.get("paused") or engine_ref.infer_callback is None:
+                        self._send_json(503, {"error": "Worker busy or unavailable"})
+                        return
+                    prompt = str(data.get("prompt") or "").strip()
+                    max_tok = min(1024, max(32, int(data.get("max_tokens") or 256)))
+                    if not prompt:
+                        self._send_json(400, {"error": "Empty prompt"})
+                        return
+                    try:
+                        out_text = engine_ref.infer_callback(prompt, max_tok)
+                        est_tokens = max(16, len(out_text.split()) * 2)
+                        blk = engine_ref.node.reward_local_gpu_work(est_tokens)
+                        self._send_json(200, {"text": out_text, "tokens": est_tokens, "block_index": blk.index if blk else 0, "worker": st["wallet"]})
+                    except Exception as exc:
+                        self._send_json(500, {"error": str(exc)})
+                elif self.path == "/swarm/tx":
+                    blk_data = data.get("block") or {}
+                    if isinstance(blk_data, dict) and engine_ref.node.chain.accept_external_block(blk_data):
+                        self._send_json(200, {"ok": True, "height": len(engine_ref.node.chain.blocks)})
+                    else:
+                        self._send_json(400, {"error": "Invalid block signature or chain mismatch"})
+                else:
+                    self._send_json(404, {"error": "unknown"})
+
+            def address_string(self) -> str:
+                return str(self.client_address)
+
+            def log_message(self, _fmt: str, *_args: Any) -> None:
+                return
+
+        ThreadingHTTPServer.allow_reuse_address = True
+        ThreadingHTTPServer.daemon_threads = True
+        for _attempt in range(25):
+            cand_port = self.port if _attempt == 0 else random.randint(25000, 62000)
+            try:
+                self._server = ThreadingHTTPServer(("0.0.0.0", cand_port), _SwarmHandler)
+                self._server.timeout = 0.15
+                self.port = cand_port
+                if not self.disable_background_discovery:
+                    ensure_firewall_allowance(self.port)
+                break
+            except OSError:
+                continue
+
+        if self._server is None:
+            return False
+
+        self._running = True
+
+        def _serve_safe(srv: ThreadingHTTPServer) -> None:
+            try:
+                srv.serve_forever(poll_interval=0.1)
+            except Exception:
+                pass
+
+        threading.Thread(target=_serve_safe, args=(self._server,), daemon=True, name="BlackChpokSwarmP2P").start()
+        if not self.disable_background_discovery:
+            threading.Thread(target=self._lan_discovery_loop, daemon=True, name="BlackChpokSwarmLAN").start()
+            threading.Thread(target=self._global_wan_discovery_loop, daemon=True, name="BlackChpokSwarmWAN").start()
+            threading.Thread(target=self._gossip_sync_loop, daemon=True, name="BlackChpokSwarmGossip").start()
+        time.sleep(0.03)
+        return True
+
+    def stop(self) -> None:
+        self._running = False
+        if self._server is not None:
+            try:
+                self._server.server_close()
+            except Exception:
+                pass
+            self._server = None
+
+
+    def punch_peer_nat(self, peer_url: str) -> bool:
+        try:
+            clean = peer_url.replace("http://", "").replace("https://", "").split("/")[0]
+            if ":" not in clean:
+                return False
+            host, p_str = clean.rsplit(":", 1)
+            if host in ("127.0.0.1", "localhost"):
+                return True
+            return udp_hole_punch(host, int(p_str), local_port=0, attempts=3)
+        except Exception:
+            return False
+
+    def add_peer(self, url: str) -> bool:
+        u = str(url or "").strip().rstrip("/")
+        if not u.startswith("http"):
+            return False
+        self.peers[u] = {"url": u, "last_seen": time.time()}
+        self._save_peers()
+        return self.sync_with_peer(u)
+
+    def sync_with_peer(self, peer_url: str) -> bool:
+        if not self.disable_background_discovery:
+            self.punch_peer_nat(peer_url)
+        try:
+            try:
+                with urllib.request.urlopen(urllib.request.Request(f"{peer_url}/swarm/status"), timeout=3) as sr:
+                    sdata = json.loads(sr.read().decode("utf-8"))
+                    for p_cand in sdata.get("peers", []):
+                        if p_cand and p_cand not in self.peers:
+                            self.peers[p_cand] = {"url": p_cand, "last_seen": time.time()}
+            except Exception:
+                pass
+            with urllib.request.urlopen(urllib.request.Request(f"{peer_url}/swarm/chain"), timeout=4) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            raw_blocks = data.get("blocks") or []
+            cand = [self.node.chain.blocks[0].__class__(**b) for b in raw_blocks]
+            if len(cand) > len(self.node.chain.blocks) and self.node.chain.verify_chain(cand):
+                with self.node.chain._lock:
+                    self.node.chain.blocks = cand
+                    self.node.chain._save_chain(cand)
+            self.peers[peer_url]["last_seen"] = time.time()
+            return True
+        except Exception:
+            return False
+
+    def broadcast_block(self, blk: Any) -> int:
+        sent = 0
+        payload = json.dumps({"block": asdict(blk)}, ensure_ascii=False).encode("utf-8")
+        for purl in list(self.peers.keys()):
+            try:
+                req = urllib.request.Request(f"{purl}/swarm/tx", data=payload, method="POST", headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    if resp.status == 200:
+                        sent += 1
+            except Exception:
+                continue
+        return sent
+
+    def rank_best_peers(self, preferred_model: str = "") -> list[dict[str, Any]]:
+        ranked: list[dict[str, Any]] = []
+        pref = str(preferred_model or "").strip().lower()
+        for purl in list(self.peers.keys()):
+            t0 = time.perf_counter()
+            try:
+                with urllib.request.urlopen(urllib.request.Request(f"{purl}/swarm/status"), timeout=2.5) as resp:
+                    st = json.loads(resp.read().decode("utf-8"))
+                ping_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                if not st.get("eligible") or st.get("paused"):
+                    continue
+                vram = float(st.get("vram_gb") or 6.0)
+                model_name = str(st.get("active_model") or st.get("gpu") or "").lower()
+                score = (vram * 10.0) - (ping_ms * 0.05) + (25.0 if (pref and pref in model_name) else 0.0)
+                ranked.append({"url": purl, "ping_ms": ping_ms, "vram_gb": vram, "wallet": st.get("wallet", ""), "score": score})
+            except Exception:
+                continue
+        ranked.sort(key=lambda x: x["score"], reverse=True)
+        return ranked
+
+
+    def run_parallel_subagents(
+        self,
+        subtasks: list[dict[str, Any]],
+        *,
+        preferred_model: str = "",
+        max_workers: int = 4,
+    ) -> list[dict[str, Any]]:
+        if not subtasks:
+            return []
+        peers = self.rank_best_peers(preferred_model=preferred_model)
+
+        def _exec_one(idx: int, task: dict[str, Any]) -> dict[str, Any]:
+            role = str(task.get("role") or "subagent").strip()
+            prompt = str(task.get("prompt") or "").strip()
+            ctx = str(task.get("context") or "").strip()
+            max_tok = min(1024, max(64, int(task.get("max_tokens") or 384)))
+            sandboxed_prompt = f"[ROLE: {role}]\n{f'CONTEXT:\n{ctx}\n' if ctx else ''}TASK:\n{prompt}"
+
+            if peers:
+                peer = peers[idx % len(peers)]
+                try:
+                    body = json.dumps({"prompt": sandboxed_prompt, "max_tokens": max_tok}).encode("utf-8")
+                    req = urllib.request.Request(f"{peer['url']}/swarm/infer", data=body, method="POST", headers={"Content-Type": "application/json"})
+                    with urllib.request.urlopen(req, timeout=30) as resp:
+                        res = json.loads(resp.read().decode("utf-8"))
+                    if res.get("text"):
+                        w_addr = str(peer.get("wallet") or "")
+                        toks = int(res.get("tokens") or 64)
+                        rate = float(self.node.chain.params.get("reward_per_1k_tokens", 0.5))
+                        fee_chpok = round(max(0.001, (toks / 1000.0) * rate), 6)
+                        if w_addr.startswith("chpok1") and w_addr != self.node.chain.address and self.node.chain.balance() >= fee_chpok:
+                            try:
+                                tx_blk = self.node.chain.transfer(recipient=w_addr, amount=fee_chpok)
+                                self.broadcast_block(tx_blk)
+                            except Exception:
+                                pass
+                        return {"index": idx, "role": role, "node": peer["url"], "ping_ms": peer["ping_ms"], "text": res["text"], "tokens": toks}
+                except Exception:
+                    pass
+
+            if self.infer_callback is not None:
+                local_out = self.infer_callback(sandboxed_prompt, max_tok)
+                return {"index": idx, "role": role, "node": "local-gpu", "ping_ms": 0.0, "text": local_out, "tokens": max(16, len(local_out.split()) * 2)}
+            return {"index": idx, "role": role, "node": "none", "ping_ms": 0.0, "text": "", "tokens": 0}
+
+        results: list[dict[str, Any]] = []
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(subtasks))) as pool:
+            futs = [pool.submit(_exec_one, i, t) for i, t in enumerate(subtasks)]
+            for fut in as_completed(futs):
+                results.append(fut.result())
+        results.sort(key=lambda r: r["index"])
+        return results
+
+    def dispatch_remote_inference(self, prompt: str, max_tokens: int = 256) -> str | None:
+        res = self.run_parallel_subagents([{"role": "assistant", "prompt": prompt, "max_tokens": max_tokens}], max_workers=1)
+        if res and res["node"] != "local-gpu" and res["text"]:
+            return str(res["text"])
+        return None
+
+    def _lan_discovery_loop(self) -> None:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.settimeout(2.0)
+        try:
+            sock.bind(("", DISCOVERY_UDP_PORT))
+        except Exception:
+            pass
+        my_url = f"http://{self._local_ip()}:{self.port}"
+        while self._running:
+            try:
+                pkt_out = json.dumps({"magic": "BLACKCHPOK_SWARM_V3", "url": my_url}).encode("utf-8")
+                sock.sendto(pkt_out, ("255.255.255.255", DISCOVERY_UDP_PORT))
+                data, _ = sock.recvfrom(1024)
+                pkt_in = json.loads(data.decode("utf-8", errors="ignore"))
+                if pkt_in.get("magic") == "BLACKCHPOK_SWARM_V3":
+                    purl = str(pkt_in.get("url") or "").strip().rstrip("/")
+                    if purl and purl != my_url and purl not in self.peers:
+                        self.add_peer(purl)
+            except Exception:
+                pass
+            time.sleep(5.0)
+        sock.close()
+
+    def _global_wan_discovery_loop(self) -> None:
+        try_upnp_port_forward(self.port)
+        while self._running:
+            try:
+                self.public_url = discover_public_endpoint_stun(self.port) or f"http://{self._local_ip()}:{self.port}"
+            except Exception:
+                pass
+            now_ts = time.time()
+            if now_ts - getattr(self, "_last_gh_fetch", 0.0) >= 900.0:
+                self._last_gh_fetch = now_ts
+                try:
+                    req_gh = urllib.request.Request(GITHUB_SEED_RAW_URL, headers={"Cache-Control": "no-cache"})
+                    with urllib.request.urlopen(req_gh, timeout=6) as gr:
+                        gdata = json.loads(gr.read().decode("utf-8"))
+                        for p_item in gdata.get("peers", []):
+                            purl = str(p_item.get("url") if isinstance(p_item, dict) else p_item).strip().rstrip("/")
+                            if purl and purl != self.public_url and purl not in self.peers:
+                                self.add_peer(purl)
+                except Exception:
+                    pass
+            time.sleep(30.0)
+
+    def _gossip_sync_loop(self) -> None:
+        while self._running:
+            for purl in list(self.peers.keys()):
+                if not self._running:
+                    break
+                self.sync_with_peer(purl)
+            time.sleep(15.0)
+

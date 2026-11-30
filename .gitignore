@@ -117,3 +117,8 @@ __pycache__/
 *.tmp.txt
 *.tmp.*
 *.bak*
+
+# Private cryptographic keys (never push to GitHub)
+*.key
+*_secret.json
+owner_master*

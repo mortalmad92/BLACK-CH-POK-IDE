@@ -198,7 +198,7 @@ class LoadOptions:
 
     n_ctx: int = 0
     n_gpu_layers: int = 0
-    n_batch: int = 512
+    n_batch: int = 1024
     n_ubatch: int = 512
     n_threads: int = 0
     n_threads_batch: int = 0
@@ -230,7 +230,7 @@ class LoadOptions:
     #: показати прогрес, а не «зависнути».
     verify_tensors: bool = False
     #: MTP-шари (speculative) — вмикаємо лише якщо модель їх має.
-    load_mtp: bool = False
+    load_mtp: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return {

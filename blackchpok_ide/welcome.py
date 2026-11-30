@@ -10,7 +10,7 @@ import tkinter as tk
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import theme, widgets
+from . import i18n, theme, widgets
 
 
 class WelcomeScreen(tk.Frame):
@@ -75,7 +75,7 @@ class WelcomeScreen(tk.Frame):
 
         # ── композер
         card = tk.Frame(inner, bg=theme.BORDER_SOFT, bd=0, highlightthickness=0)
-        card.grid(row=1, column=0, sticky="ew")
+        card.grid(row=2, column=0, sticky="ew")
         card.columnconfigure(0, weight=1)
         self.card = card
 
@@ -126,7 +126,7 @@ class WelcomeScreen(tk.Frame):
 
         # ── підказки
         hints = tk.Frame(inner, bg=theme.BG)
-        hints.grid(row=2, column=0, sticky="ew", pady=(14, 0))
+        hints.grid(row=3, column=0, sticky="ew", pady=(16, 0))
 
         for icon, title, subtitle, prompt in (
             ("🎨", "Збери з дизайну", "Перетвори макет на робочий інтерфейс",
@@ -198,11 +198,19 @@ class WelcomeScreen(tk.Frame):
         return bool(self.box.get("1.0", "end-1c").strip())
 
     def _on_focus_in(self, _event=None) -> None:
+        try:
+            self.card.configure(bg=theme.ACCENT)
+        except Exception:
+            pass
         # Плейсхолдер лишається видимим і у фокусі — як на макеті; він
         # зникає лише тоді, коли користувач справді почне друкувати.
         return None
 
     def _on_focus_out(self, _event=None) -> None:
+        try:
+            self.card.configure(bg=theme.BORDER_SOFT)
+        except Exception:
+            pass
         if not self._has_text():
             self._set_placeholder(True)
 

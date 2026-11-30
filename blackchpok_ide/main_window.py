@@ -524,6 +524,53 @@ class BlackChpokIDE(tk.Tk):
         self._build_layout()
         self._build_menu()
         self._build_status()
+        try:
+            from . import swarm_mesh as _sm_init
+            self.swarm_node = _sm_init.GlobalNeuroMeshNode(max_gpu_share_pct=30)
+            self.swarm_node.start()
+            from . import swarm_p2p as _sp2p
+            def _swarm_local_infer(prompt: str, max_tok: int) -> str:
+                srv = getattr(self, "_native_srv", None) or getattr(self, "server", None)
+                if srv is not None and hasattr(srv, "complete_simple"):
+                    return str(srv.complete_simple(prompt, max_tokens=max_tok))
+                return f"[Swarm Node {self.swarm_node.verification.gpu_name}] Processed: {prompt[:120]}"
+            self.swarm_p2p = _sp2p.SwarmP2PEngine(self.swarm_node, infer_callback=_swarm_local_infer)
+            self.swarm_p2p.start()
+        except Exception:
+            self.swarm_node = None
+
+        try:
+            from . import i18n as _i18n_reg
+            _i18n_reg.register_window(self)
+        except Exception:
+            pass
+
+        # BlackChpok 3.0.0: Real-Time Diagnostic Log Stream inside built-in Terminal
+        try:
+            import logging as _log_rt
+            class _LiveTermDiagHandler(_log_rt.Handler):
+                def __init__(self, win):
+                    super().__init__(level=_log_rt.INFO)
+                    self._win = win
+                def emit(self, record):
+                    try:
+                        msg = f"[DIAG {record.levelname}] {record.name}: {record.getMessage()}\n"
+                        term = getattr(self._win, "terminal", None) or getattr(self._win, "shell", None)
+                        if term is not None and hasattr(term, "append_output"):
+                            self._win.after(0, lambda m=msg: term.append_output(m))
+                        elif term is not None and hasattr(term, "write"):
+                            self._win.after(0, lambda m=msg: term.write(m))
+                    except Exception:
+                        pass
+            _rt_h = _LiveTermDiagHandler(self)
+            _log_rt.getLogger("blackchpok").addHandler(_rt_h)
+        except Exception:
+            pass
+
+        try:
+            theme.apply_modern_ttk_2026(self)
+        except Exception:
+            pass
 
         self.agent = AgentRunner(self.registry, settings.llm, settings.agent, root)
         self.agent.skill_book = self.skill_book
@@ -1757,12 +1804,18 @@ class BlackChpokIDE(tk.Tk):
         # «Live Preview» або автоматично, коли агент запускає застосунок.
         self._preview_shown = False
 
+    def open_wallet_cabinet(self) -> None:
+        from . import wallet_dialog
+        wallet_dialog.WalletCabinetDialog(self, getattr(self, "swarm_node", None))
+
     def _build_status(self) -> None:
         bar = tk.Frame(self, bg=theme.BG_ALT, height=24, bd=0, highlightthickness=0)
         bar.grid(row=1, column=0, sticky="ew")
         bar.grid_propagate(False)
         self.status_bar = bar
 
+        tk.Label(bar, text="\u25c8 BlackChpok 3.0.0 \u00b7 NEUROMESH \u221e", bg=theme.BG_ALT,
+                 fg=theme.ACCENT, font=theme.font(8, "bold")).pack(side="left", padx=(theme.SPACE_LG, 6))
         self.status_label = tk.Label(bar, text="Готово", bg=theme.BG_ALT, fg=theme.FG_DIM,
                                      font=theme.font(8), anchor="w")
         self.status_label.pack(side="left", padx=theme.SPACE_LG)
@@ -2360,7 +2413,7 @@ class BlackChpokIDE(tk.Tk):
         modes.remember_base_steps(self.settings.agent.max_steps)
         # Режим роботи: дозволи, ліміт кроків і підказка моделі.
         self.set_agent_mode(self.agent_mode, notify=False)
-        # ?????'???????? ??????? ??????? ?????? ???????????: ?? ??????????? ???????? ?????? ?????? ?? ??????
+        # BlackChpok IDE 3.0.0
         if not str(getattr(getattr(self.settings, "llm", None), "model", "") or "").strip():
             self._apply_cloud_provider()
         # Якщо модель не вибрана, а GGUF лежить на диску — підхопити її.
@@ -2375,6 +2428,7 @@ class BlackChpokIDE(tk.Tk):
             icons.apply_to_tree(self, size=18)
             self.after(1500, _sweep_vec_icons)
         self.after(10, _sweep_vec_icons)
+        from . import icons
         self.bind_all("<<NotebookTabChanged>>", lambda _e: self.after(1, lambda: icons.apply_to_tree(self, size=18)), add="+")
         # Без вибраного проєкту не показуємо вміст домашньої теки: у
         # провіднику й панелі «Зміни» з'являлись ``AppData``, ``NTUSER.DAT``
@@ -3293,7 +3347,7 @@ class BlackChpokIDE(tk.Tk):
 
 
     def _sync_custom_theme_widgets(self) -> None:
-        """????? ????????????? ???? ????????? ??????, ??????, ????? ? ????? ??? ????? ????."""
+        """BlackChpok IDE 3.0.0."""
         try:
             is_light = (theme.current_mode() == "light")
             chip_bg = "#E2E8F0" if is_light else "#161B22"
@@ -3302,7 +3356,7 @@ class BlackChpokIDE(tk.Tk):
             btn_fg = "#0F172A" if is_light else "#F8FAFC"
             btn_brd = "#3B82F6" if is_light else "#38BDF8"
 
-            # 1. ?????? ????? ?? ??????????
+            # BlackChpok IDE 3.0.0
             hb = getattr(self, "header_bar", None)
             if hb is not None:
                 hb.configure(bg=theme.BG_ALT)
@@ -3315,14 +3369,14 @@ class BlackChpokIDE(tk.Tk):
                 if hasattr(hb, "update_pipeline_scheme"):
                     hb.update_pipeline_scheme()
 
-            # 2. ???? ?????? ????? ?? ?????? "+ ????? ???"
+            # BlackChpok IDE 3.0.0
             cl = getattr(self, "chat_list", None) or getattr(self, "sidebar", None)
             if cl is not None:
                 nb = getattr(cl, "new_btn", None)
                 if nb is not None and nb.winfo_exists():
                     nb.configure(bg=btn_bg, fg=btn_fg, highlightbackground=btn_brd)
 
-            # 3. ????? ????? ?? ???? ???????? ? chat
+            # BlackChpok IDE 3.0.0
             cp = getattr(self, "chat", None)
             if cp is not None:
                 if hasattr(cp, "thoughts_dock") and cp.thoughts_dock.winfo_exists():
@@ -3339,7 +3393,7 @@ class BlackChpokIDE(tk.Tk):
                 if hasattr(cp, "input_box") and cp.input_box.winfo_exists():
                     cp.input_box.configure(bg=theme.BG_CARD, fg=theme.FG, insertbackground=theme.FG_BRIGHT)
 
-            # 4. ????? ???????????? PanedWindow
+            # BlackChpok IDE 3.0.0
             style = ttk.Style()
             style.configure("TPanedwindow", background=theme.BORDER)
             style.configure("Sash", background=theme.BORDER_LIGHT)
@@ -7257,9 +7311,9 @@ class BlackChpokIDE(tk.Tk):
         if Path(folder).resolve() == _ide_root:
             from tkinter import messagebox
             messagebox.showwarning(
-                "???????? ????? IDE",
-                "????? ????? BlackChpok IDE ???????? ??? ????????? ????? ????????.\n"
-                "???? ?????, ???????? ??? ???????? ?????? ????? ??? ?????? ??????? (?????????, C:\\AI\\projects\\my_app)."
+                "......?? ...?? IDE",
+                "...?? ...?? BlackChpok IDE ......?? ... ......... ...?? ......??.\n"
+                "...? ...??, ......?? ... ......?? ...... ...?? ... ...... ......? (........., C:\\AI\\projects\\my_app)."
             )
             return
         self.set_workspace(Path(folder))

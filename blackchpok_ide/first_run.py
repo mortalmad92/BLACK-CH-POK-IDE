@@ -73,6 +73,10 @@ class FirstRunWizard(tk.Toplevel):
         self.transient(master)
         self.protocol("WM_DELETE_WINDOW", self._skip)
 
+        try:
+            theme.apply_modern_ttk_2026(self)
+        except Exception:
+            pass
         self._build()
         self._center(master)
         threading.Thread(target=self._detect, daemon=True).start()
@@ -81,6 +85,32 @@ class FirstRunWizard(tk.Toplevel):
 
     # ── побудова ───────────────────────────────────────────────────────────
     def _build(self) -> None:
+
+        top_wiz = tk.Frame(self, bg=theme.BG_ELEVATED, highlightthickness=1, highlightbackground=theme.ACCENT)
+        top_wiz.pack(fill="x", padx=16, pady=(12, 4))
+        tk.Label(
+            top_wiz,
+            text="\u25c8 2026 EDITION  \u00b7  CUDA + NEUROMESH \u221e  \u00b7  UNCENSORED DEBUG READY",
+            bg=theme.BG_ELEVATED, fg=theme.ACCENT, font=theme.font(8, "bold"),
+        ).pack(side="left", padx=10, pady=6)
+
+        def _fr_lang():
+            from . import i18n as _i18n_fr
+            nl = _i18n_fr.toggle_lang()
+            _fr_btn.configure(text=f"Language: {nl.upper()}")
+            try:
+                _i18n_fr.apply_to_widget_tree(self, nl)
+            except Exception:
+                pass
+
+        from . import i18n as _i18n_f0
+        _fr_btn = widgets.HoverLabel(
+            top_wiz, text=f"Language: {_i18n_f0.get_lang().upper()}", command=_fr_lang,
+            bg=theme.BG_CARD, fg=theme.FG_BRIGHT, hover_bg=theme.BG_HOVER, hover_fg=theme.ACCENT,
+            font=theme.font(8, "bold"), padx=8, pady=3,
+        )
+        _fr_btn.pack(side="right", padx=8, pady=4)
+
         body = ttk.Frame(self, padding=20)
         body.pack(fill="both", expand=True)
         body.columnconfigure(0, weight=1)

@@ -71,7 +71,8 @@ class _SessionRow(tk.Frame):
         narrow: bool = False,
     ) -> None:
         bg = theme.BG_ACTIVE if active else theme.BG_CARD
-        super().__init__(master, bg=bg, bd=0, highlightthickness=0, cursor="hand2")
+        super().__init__(master, bg=bg, bd=0, highlightthickness=1 if active else 0,
+                         highlightbackground=theme.ACCENT if active else theme.BORDER, cursor="hand2")
         self.chat = chat
         self._bg = bg
         self._active = active
@@ -475,7 +476,7 @@ class ChatListPanel(tk.Frame):
 
 
     def _animate_working_labels(self) -> None:
-        """?'??? ????????? ???????? ?????????? Working ? ?????? ????? ?????."""
+        """BlackChpok IDE 3.0.0."""
         try:
             if not self.winfo_exists():
                 return

@@ -1,0 +1,471 @@
+"""Clean 2026 Personal Account & CHPOK Wallet Cabinet with Live Google Drive Sync."""
+
+from __future__ import annotations
+import os
+import tkinter as tk
+from tkinter import messagebox, ttk
+from . import i18n, swarm_mesh, theme
+
+
+
+_CAB_TR = {
+    "Publish Swarm Seed to GitHub": "\u041e\u043f\u0443\u0431\u043b\u0456\u043a\u0443\u0432\u0430\u0442\u0438 \u0432\u0443\u0437\u043b\u0438 \u043d\u0430 GitHub",
+    "Save & Broadcast to Network": "\u0417\u0431\u0435\u0440\u0435\u0433\u0442\u0438 \u0442\u0430 \u0440\u043e\u0437\u0456\u0441\u043b\u0430\u0442\u0438 \u0432 \u043c\u0435\u0440\u0435\u0436\u0443",
+    "Reward / 1k tok:": "\u0412\u0438\u043d\u0430\u0433\u043e\u0440\u043e\u0434\u0430 / 1k \u0442\u043e\u043a.:",
+    "Token Burn %:": "\u0421\u043f\u0430\u043b\u044e\u0432\u0430\u043d\u043d\u044f \u0442\u043e\u043a\u0435\u043d\u0456\u0432 %:",
+    "Owner Treasury %:": "\u0421\u043a\u0430\u0440\u0431\u043d\u0438\u0446\u044f \u0432\u043b\u0430\u0441\u043d\u0438\u043a\u0430 %:",
+    "Worker GPU %:": "\u0427\u0430\u0441\u0442\u043a\u0430 GPU \u0432\u043e\u0440\u043a\u0435\u0440\u0430 %:",
+    "BlackChpok Wallet": "\u0413\u0430\u043c\u0430\u043d\u0435\u0446\u044c BlackChpok",
+    "Automatic Key Sync & Sovereign Login via Google Drive": "\u0410\u0432\u0442\u043e\u0441\u0438\u043d\u0445\u0440\u043e\u043d\u0456\u0437\u0430\u0446\u0456\u044f \u043a\u043b\u044e\u0447\u0456\u0432 \u0442\u0430 \u0432\u0445\u0456\u0434 \u0447\u0435\u0440\u0435\u0437 Google Drive",
+    "Sign in with Google Drive": "\u0423\u0432\u0456\u0439\u0442\u0438 \u0447\u0435\u0440\u0435\u0437 Google Drive",
+    "Google Drive Synced (Live)": "Google Drive \u0441\u0438\u043d\u0445\u0440\u043e\u043d\u0456\u0437\u043e\u0432\u0430\u043d\u043e (Live)",
+    "Google Drive Offline": "Google Drive \u043d\u0435 \u0432 \u043c\u0435\u0440\u0435\u0436\u0456",
+    "Sign in to Google Drive on your PC first so your keys can sync automatically.": "\u0421\u043f\u043e\u0447\u0430\u0442\u043a\u0443 \u0443\u0432\u0456\u0439\u0434\u0456\u0442\u044c \u0443 Google Drive \u043d\u0430 \u041f\u041a, \u0449\u043e\u0431 \u0432\u0430\u0448\u0456 \u043a\u043b\u044e\u0447\u0456 \u0441\u0438\u043d\u0445\u0440\u043e\u043d\u0456\u0437\u0443\u0432\u0430\u043b\u0438\u0441\u044f \u0430\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u043d\u043e.",
+    "Wallet & Key": "\u0413\u0430\u043c\u0430\u043d\u0435\u0446\u044c \u0456 \u043a\u043b\u044e\u0447",
+    "GPU Swarm Network": "GPU-\u043c\u0435\u0440\u0435\u0436\u0430 Swarm",
+    "Owner Governance": "\u041a\u0435\u0440\u0443\u0432\u0430\u043d\u043d\u044f \u0432\u043b\u0430\u0441\u043d\u0438\u043a\u0430",
+    "Your Wallet Address:": "\u0410\u0434\u0440\u0435\u0441\u0430 \u0432\u0430\u0448\u043e\u0433\u043e \u0433\u0430\u043c\u0430\u043d\u0446\u044f:",
+    "Copy": "\u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438",
+    "Key Folder": "\u0422\u0435\u043a\u0430 \u043a\u043b\u044e\u0447\u0456\u0432",
+    "Send CHPOK Tokens:": "\u041d\u0430\u0434\u0456\u0441\u043b\u0430\u0442\u0438 \u0442\u043e\u043a\u0435\u043d\u0438 CHPOK:",
+    "Amount (CHPOK):": "\u0421\u0443\u043c\u0430 (CHPOK):",
+    "Send CHPOK": "\u041d\u0430\u0434\u0456\u0441\u043b\u0430\u0442\u0438 CHPOK",
+    "Connect Peer (IP:Port):": "\u041f\u0456\u0434\u043a\u043b\u044e\u0447\u0438\u0442\u0438 \u043f\u0456\u0440 (IP:\u041f\u043e\u0440\u0442):",
+    "Connect": "\u041f\u0456\u0434\u043a\u043b\u044e\u0447\u0438\u0442\u0438",
+    "Save Percentages": "\u0417\u0431\u0435\u0440\u0435\u0433\u0442\u0438 \u0432\u0456\u0434\u0441\u043e\u0442\u043a\u0438",
+    "Mint To:": "\u0412\u0438\u043f\u0443\u0441\u0442\u0438\u0442\u0438 \u043d\u0430:",
+        "Explorer": "\u041e\u0433\u043b\u044f\u0434\u0430\u0447 \u043c\u0435\u0440\u0435\u0436\u0456",
+    "Network Rate:": "\u0421\u0442\u0430\u0432\u043a\u0430 \u043c\u0435\u0440\u0435\u0436\u0456:",
+    "Search hash / block / type:": "\u041f\u043e\u0448\u0443\u043a (\u0445\u0435\u0448 / \u0431\u043b\u043e\u043a / \u0442\u0438\u043f):",
+    "Operation": "\u041e\u043f\u0435\u0440\u0430\u0446\u0456\u044f",
+    "Details / Reason": "\u0414\u0435\u0442\u0430\u043b\u0456 / \u041f\u0440\u0438\u0447\u0438\u043d\u0430",
+    "Amount CHPOK": "\u0421\u0443\u043c\u0430 CHPOK",
+    "Block SHA-256 Hash": "SHA-256 \u0425\u0435\u0448 \u0431\u043b\u043e\u043a\u0443",
+    "GPU Reward": "\u0412\u0438\u043d\u0430\u0433\u043e\u0440\u043e\u0434\u0430 GPU",
+    "Owner Mint": "\u041a\u0430\u0440\u0431\u0443\u0432\u0430\u043d\u043d\u044f \u0432\u043b\u0430\u0441\u043d\u0438\u043a\u0430",
+    "Genesis Reserve": "Genesis-\u0440\u0435\u0437\u0435\u0440\u0432",
+    "P2P Transfer": "P2P-\u043f\u0435\u0440\u0435\u043a\u0430\u0437",
+    "Initial network reserve": "\u041f\u043e\u0447\u0430\u0442\u043a\u043e\u0432\u0438\u0439 \u0440\u0435\u0437\u0435\u0440\u0432 \u043c\u0435\u0440\u0435\u0436\u0456",
+    "Mint CHPOK": "\u0412\u0438\u043f\u0443\u0441\u0442\u0438\u0442\u0438 CHPOK",
+}
+
+
+def _t(en_text: str) -> str:
+    cur_lang = getattr(i18n, "_CURRENT_LANG", None) or (i18n.get_lang() if hasattr(i18n, "get_lang") else "uk")
+    if str(cur_lang).lower().startswith("uk"):
+        for en, uk in _CAB_TR.items():
+            if en in en_text:
+                en_text = en_text.replace(en, uk)
+    return en_text
+
+
+class WalletCabinetDialog(tk.Toplevel):
+    def __init__(self, master: tk.Misc, node: swarm_mesh.GlobalNeuroMeshNode | None = None) -> None:
+        super().__init__(master)
+        self.node = node or swarm_mesh.GlobalNeuroMeshNode()
+        self.title("BlackChpok 3.0.0  CHPOK Wallet & Account")
+        self.configure(bg=theme.BG)
+        self.minsize(680, 520)
+        self.resizable(True, True)
+        self._alive = True
+        self._state_file = self.node.chain.wallet_path.with_name("wallet_window_state.json")
+        self._restore_window_geometry()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind("<Escape>", lambda _e: self._on_close())
+        self.bind("<F11>", self._toggle_maximize)
+        self.bind("<Configure>", self._on_window_configure)
+        try:
+            theme.apply_modern_ttk_2026(self)
+        except Exception:
+            pass
+        chain_dir = self.node.chain.wallet_path.parent
+        self.node.chain.ensure_user_identity_key()
+        swarm_mesh.sync_keys_with_desktop_gdrive(chain_dir)
+        self._build()
+
+    def _restore_window_geometry(self) -> None:
+        default_geom = "840x620"
+        if self._state_file.is_file():
+            try:
+                st = json.loads(self._state_file.read_text(encoding="utf-8"))
+                geom = str(st.get("geometry") or default_geom)
+                self.geometry(geom)
+                if st.get("zoomed"):
+                    self.after(50, lambda: self.state("zoomed"))
+                return
+            except Exception:
+                pass
+        self.geometry(default_geom)
+
+    def _save_window_geometry(self) -> None:
+        try:
+            is_zoomed = (self.state() == "zoomed")
+            data = {"zoomed": is_zoomed}
+            if not is_zoomed:
+                data["geometry"] = self.geometry()
+            elif self._state_file.is_file():
+                prev = json.loads(self._state_file.read_text(encoding="utf-8"))
+                data["geometry"] = prev.get("geometry", "840x620")
+            else:
+                data["geometry"] = "780x600"
+            self._state_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _on_window_configure(self, event: tk.Event) -> None:
+        if event.widget is self and getattr(self, "_alive", False):
+            if getattr(self, "_save_job", None) is not None:
+                try:
+                    self.after_cancel(self._save_job)
+                except Exception:
+                    pass
+            self._save_job = self.after(400, self._save_window_geometry)
+
+    def _toggle_maximize(self, _ev=None) -> None:
+        try:
+            self.state("normal" if self.state() == "zoomed" else "zoomed")
+            self._save_window_geometry()
+        except Exception:
+            pass
+
+    def _on_close(self) -> None:
+        self._save_window_geometry()
+        self._alive = False
+        self.destroy()
+
+    def _publish_seed_to_gh(self, st: dict) -> None:
+        import subprocess as _sp, time as _tm
+        p2p = getattr(self.master, "swarm_p2p", None)
+        peers_list = []
+        if p2p is not None:
+            wan = getattr(p2p, "public_url", "") or f"http://{p2p._local_ip()}:{p2p.port}"
+            peers_list.append({"url": wan, "gpu": st["gpu"], "vram": st["vram_gb"]})
+            for u in list(getattr(p2p, "peers", {}).keys()):
+                if u != wan:
+                    peers_list.append({"url": u})
+        Path("swarm_seed_peers.json").write_text(
+            json.dumps({"network": "BlackChpok Global NeuroMesh v3", "updated_at": _tm.time(), "peers": peers_list}, indent=2),
+            encoding="utf-8",
+        )
+        try:
+            _sp.run(["git", "add", "swarm_seed_peers.json"], check=True)
+            _sp.run(["git", "commit", "-m", "Update global swarm_seed_peers.json"], check=True)
+            _sp.run(["git", "push"], check=True)
+            messagebox.showinfo("GitHub Seed Published", f"Published {len(peers_list)} active nodes to GitHub!", parent=self)
+        except Exception:
+            messagebox.showinfo("Seed Saved Locally", f"Updated swarm_seed_peers.json locally ({len(peers_list)} nodes).", parent=self)
+
+    def _refresh_live_views(self, force: bool = False) -> None:
+        try:
+            st = self.node.status_dict()
+            p_net = st["params"]
+            if hasattr(self, "bal_lbl"):
+                self.bal_lbl.configure(text=f"{st['balance_chpok']:.4f} CHPOK")
+            if hasattr(self, "rate_badge"):
+                self.rate_badge.configure(text=f"{_t('Network Rate:')} {p_net['reward_per_1k_tokens']:.2f} CHPOK / 1k tok  (GPU: {p_net['worker_share_pct']:.1f}%)")
+            if hasattr(self, "exp_tree"):
+                q = self.exp_search_v.get().strip().lower() if hasattr(self, "exp_search_v") else ""
+                blocks = self.node.chain.blocks
+                cache_sig = (len(blocks), q)
+                if force or getattr(self, "_last_exp_sig", None) != cache_sig:
+                    self._last_exp_sig = cache_sig
+                    for item in self.exp_tree.get_children():
+                        self.exp_tree.delete(item)
+                    for b in reversed(blocks[-200:]):
+                        if b.sender == "COINBASE_POI":
+                            op_lbl = _t("GPU Reward")
+                            rsn = f"{b.tokens_computed} tok ({b.gpu_fingerprint[:8]})"
+                        elif b.sender == "OWNER_MINT":
+                            op_lbl = _t("Owner Mint")
+                            rsn = f"-> {b.recipient[:16]}..."
+                        elif b.sender == "GENESIS":
+                            op_lbl = _t("Genesis Reserve")
+                            rsn = _t("Initial network reserve")
+                        else:
+                            op_lbl = _t("P2P Transfer")
+                            rsn = f"{b.sender[:10]}.. -> {b.recipient[:10]}.."
+                        amt_s = f"+{b.amount_chpok:.4f}"
+                        if q and q not in f"{b.index} {op_lbl} {rsn} {amt_s} {b.block_hash}".lower():
+                            continue
+                        self.exp_tree.insert("", "end", values=(b.index, op_lbl, rsn, amt_s, b.block_hash))
+        except Exception:
+            pass
+
+    def _poll_gdrive_live(self) -> None:
+        if not getattr(self, "_alive", False):
+            return
+        try:
+            synced_path = swarm_mesh.sync_keys_with_desktop_gdrive(self.node.chain.wallet_path.parent)
+            if synced_path:
+                self.gd_badge.configure(text="\u25cf Google Drive Synced (Live)", fg="#34D399")
+            else:
+                self.gd_badge.configure(text="\u25cb Google Drive Offline", fg="#FBBF24")
+            self._refresh_live_views()
+        except Exception:
+            pass
+        if self._alive:
+            self.after(2000, self._poll_gdrive_live)
+
+    def _build(self) -> None:
+        st = self.node.status_dict()
+        chain_dir = self.node.chain.wallet_path.parent
+        p_net = st["params"]
+
+        hero = tk.Frame(self, bg=theme.BG_ELEVATED, highlightthickness=1, highlightbackground=theme.ACCENT)
+        hero.pack(fill="x", padx=16, pady=(12, 8))
+
+        left_h = tk.Frame(hero, bg=theme.BG_ELEVATED)
+        left_h.pack(side="left", padx=14, pady=8)
+        title_txt = "\u25c8 " + _t("BlackChpok Account") + ("  [\U0001f451 OWNER]" if st["is_owner"] else "")
+        tk.Label(left_h, text=title_txt, bg=theme.BG_ELEVATED, fg=theme.FG_BRIGHT, font=theme.font(12, "bold")).pack(anchor="w")
+        self.gd_badge = tk.Label(left_h, text="\u25cf Checking Google Drive...", bg=theme.BG_ELEVATED, fg=theme.FG_DIM, font=theme.font(8, "bold"))
+        self.gd_badge.pack(anchor="w", pady=(2, 0))
+        rate_str = f"{_t('Network Rate:')} {p_net['reward_per_1k_tokens']:.2f} CHPOK / 1k tok  (GPU: {p_net['worker_share_pct']:.1f}%)"
+        self.rate_badge = tk.Label(left_h, text=rate_str, bg=theme.BG_ELEVATED, fg=theme.ACCENT, font=theme.font(8))
+        self.rate_badge.pack(anchor="w", pady=(2, 0))
+
+        self.bal_lbl = tk.Label(hero, text=f"{st['balance_chpok']:.4f} CHPOK", bg=theme.ACCENT_SOFT, fg=theme.ACCENT, font=theme.font(12, "bold"), padx=14, pady=6)
+        self.bal_lbl.pack(side="right", padx=14, pady=10)
+
+        nb = ttk.Notebook(self)
+        nb.pack(fill="both", expand=True, padx=16, pady=(2, 12))
+        for _idx in range(1, 5):
+            self.bind(f"<Control-Key-{_idx}>", lambda _e, i=_idx - 1: nb.select(i) if i < nb.index("end") else None)
+        t_wal = tk.Frame(nb, bg=theme.BG)
+        t_exp = tk.Frame(nb, bg=theme.BG)
+        t_gpu = tk.Frame(nb, bg=theme.BG)
+        nb.add(t_wal, text="   " + _t("Wallet & Key") + "   ")
+        nb.add(t_exp, text="   \U0001f50d " + _t("Explorer") + "   ")
+        nb.add(t_gpu, text="   " + _t("GPU Swarm Network") + "   ")
+
+        #  Tab 1: Wallet & Real P2P Transfers 
+        c_addr = tk.Frame(t_wal, bg=theme.BG_CARD, highlightthickness=1, highlightbackground=theme.BORDER)
+        c_addr.pack(fill="x", padx=8, pady=(10, 6))
+        tk.Label(c_addr, text=_t("Your Wallet Address:"), bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(8)).pack(anchor="w", padx=14, pady=(8, 2))
+        r_a = tk.Frame(c_addr, bg=theme.BG_CARD)
+        r_a.pack(fill="x", padx=14, pady=(0, 10))
+        tk.Entry(r_a, textvariable=tk.StringVar(value=st["wallet"]), state="readonly", readonlybackground=theme.BG_INPUT, fg=theme.FG_BRIGHT, bd=0, font=theme.font(9, "bold")).pack(side="left", fill="x", expand=True, ipady=5)
+        ttk.Button(r_a, text=_t("Copy"), style="Icon.TButton", command=lambda: (self.clipboard_clear(), self.clipboard_append(st["wallet"]), messagebox.showinfo("Copied", "Address copied.", parent=self))).pack(side="left", padx=(8, 4))
+        ttk.Button(r_a, text="\U0001f4c2 " + _t("Key Folder"), style="Icon.TButton", command=lambda: os.startfile(str(chain_dir))).pack(side="left")
+
+        c_tx = tk.Frame(t_wal, bg=theme.BG_CARD, highlightthickness=1, highlightbackground=theme.BORDER)
+        c_tx.pack(fill="x", padx=8, pady=6)
+        tk.Label(c_tx, text=_t("Send CHPOK Tokens:"), bg=theme.BG_CARD, fg=theme.FG_BRIGHT, font=theme.font(9, "bold")).pack(anchor="w", padx=14, pady=(8, 4))
+
+        r_peers_sel = tk.Frame(c_tx, bg=theme.BG_CARD)
+        r_peers_sel.pack(fill="x", padx=14, pady=(0, 4))
+        tk.Label(r_peers_sel, text="\u0410\u043a\u0442\u0438\u0432\u043d\u0456 \u043a\u043e\u0440\u0438\u0441\u0442\u0443\u0432\u0430\u0447\u0456 \u043e\u043d\u043b\u0430\u0439\u043d:", bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(8)).pack(side="left")
+        rcp_v, amt_v = tk.StringVar(), tk.StringVar(value="1.0")
+        peer_combo = ttk.Combobox(r_peers_sel, state="readonly", width=36)
+        peer_combo.pack(side="left", padx=6)
+
+        def _refresh_online_peers():
+            import json as _js, urllib.request as _ur
+            p2p = getattr(self.master, "swarm_p2p", None)
+            opts = []
+            if p2p is not None:
+                for purl in list(getattr(p2p, "peers", {}).keys()):
+                    try:
+                        with _ur.urlopen(_ur.Request(f"{purl}/swarm/status"), timeout=2) as resp:
+                            sd = _js.loads(resp.read().decode("utf-8"))
+                            w_addr = sd.get("wallet") or ""
+                            if w_addr:
+                                opts.append(f"{w_addr} ({purl})")
+                    except Exception:
+                        pass
+            peer_combo["values"] = opts if opts else ["\u041d\u0435\u043c\u0430\u0454 \u0456\u043d\u0448\u0438\u0445 \u043e\u043d\u043b\u0430\u0439\u043d-\u0432\u0443\u0437\u043b\u0456\u0432 (\u0432\u0432\u0435\u0434\u0456\u0442\u044c \u0430\u0434\u0440\u0435\u0441\u0443 \u0432\u0440\u0443\u0447\u043d\u0443)"]
+
+        def _on_peer_pick(_ev=None):
+            val = peer_combo.get()
+            if val.startswith("chpok1"):
+                rcp_v.set(val.split(" ", 1))
+
+        peer_combo.bind("<<ComboboxSelected>>", _on_peer_pick)
+        ttk.Button(r_peers_sel, text="\u041e\u043d\u043e\u0432\u0438\u0442\u0438", style="Icon.TButton", command=_refresh_online_peers).pack(side="left", padx=4)
+        _refresh_online_peers()
+
+        r_rcp_in = tk.Frame(c_tx, bg=theme.BG_CARD)
+        r_rcp_in.pack(fill="x", padx=14, pady=3)
+        tk.Label(r_rcp_in, text="\u0410\u0434\u0440\u0435\u0441\u0430 \u043e\u0442\u0440\u0438\u043c\u0443\u0432\u0430\u0447\u0430 (chpok1...):", bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(8)).pack(side="left")
+        ttk.Button(r_rcp_in, text="\U0001f4cb \u0412\u0441\u0442\u0430\u0432\u0438\u0442\u0438 \u0430\u0434\u0440\u0435\u0441\u0443", style="Icon.TButton", command=lambda: rcp_v.set(self.clipboard_get().strip())).pack(side="right")
+        tk.Entry(c_tx, textvariable=rcp_v, bg=theme.BG_INPUT, fg=theme.FG_BRIGHT, insertbackground=theme.FG_BRIGHT, bd=1, font=theme.font(9, "bold")).pack(fill="x", padx=14, pady=(2, 4), ipady=5)
+        r_tx = tk.Frame(c_tx, bg=theme.BG_CARD)
+        r_tx.pack(fill="x", padx=14, pady=(4, 10))
+        tk.Label(r_tx, text=_t("Amount (CHPOK):"), bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(8)).pack(side="left")
+        tk.Entry(r_tx, textvariable=amt_v, width=14, bg=theme.BG_INPUT, fg=theme.FG_BRIGHT, bd=1, font=theme.font(9)).pack(side="left", padx=8, ipady=3)
+        for _q in ("10", "50", "100", "500"):
+            ttk.Button(r_tx, text=_q, style="Icon.TButton", command=lambda v=_q: amt_v.set(v)).pack(side="left", padx=2)
+
+        def _send():
+            try:
+                blk = self.node.chain.transfer(recipient=rcp_v.get(), amount=float(amt_v.get()))
+                p2p = getattr(self.master, "swarm_p2p", None)
+                sent_n = p2p.broadcast_block(blk) if p2p is not None else 0
+                self._refresh_live_views()
+                messagebox.showinfo("P2P ??????? ????????????", f"???? #{blk.index} ???????? ?? ????????? {sent_n} ??????!\n???: {blk.block_hash}", parent=self)
+            except Exception as exc:
+                messagebox.showerror("??????? ????????", str(exc), parent=self)
+
+        ttk.Button(r_tx, text=_t("Send CHPOK"), style="Accent.TButton", command=_send).pack(side="right")
+
+
+        #  Tab Explorer: Real-Time Blockchain Explorer + Search + Scrollbars 
+        c_exp = tk.Frame(t_exp, bg=theme.BG_CARD, highlightthickness=1, highlightbackground=theme.BORDER)
+        c_exp.pack(fill="both", expand=True, padx=8, pady=(10, 6))
+
+        r_srch = tk.Frame(c_exp, bg=theme.BG_CARD)
+        r_srch.pack(fill="x", padx=12, pady=(8, 6))
+        tk.Label(r_srch, text="\U0001f50d " + _t("Search hash / block / type:"), bg=theme.BG_CARD, fg=theme.FG_BRIGHT, font=theme.font(8, "bold")).pack(side="left")
+        self.exp_search_v = tk.StringVar()
+        srch_ent = tk.Entry(r_srch, textvariable=self.exp_search_v, bg=theme.BG_INPUT, fg=theme.FG_BRIGHT, insertbackground=theme.FG_BRIGHT, bd=1, font=theme.font(9))
+        srch_ent.pack(side="left", fill="x", expand=True, padx=(8, 6), ipady=3)
+        ttk.Button(r_srch, text="\u2715", style="Icon.TButton", command=lambda: (self.exp_search_v.set(""), self._refresh_live_views(force=True))).pack(side="left")
+        self.exp_search_v.trace_add("write", lambda *_a: self._refresh_live_views(force=True))
+
+        tree_wrap = tk.Frame(c_exp, bg=theme.BG_CARD)
+        tree_wrap.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+
+        cols = ("idx", "type", "reason", "amount", "hash")
+        self.exp_tree = ttk.Treeview(tree_wrap, columns=cols, show="headings", height=10)
+        ysb = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.exp_tree.yview)
+        xsb = ttk.Scrollbar(tree_wrap, orient="horizontal", command=self.exp_tree.xview)
+        self.exp_tree.configure(yscrollcommand=ysb.set, xscrollcommand=xsb.set)
+
+        self.exp_tree.heading("idx", text="#")
+        self.exp_tree.heading("type", text=_t("Operation"))
+        self.exp_tree.heading("reason", text=_t("Details / Reason"))
+        self.exp_tree.heading("amount", text=_t("Amount CHPOK"))
+        self.exp_tree.heading("hash", text=_t("Block SHA-256 Hash"))
+        self.exp_tree.column("idx", width=44, minwidth=40, anchor="center", stretch=False)
+        self.exp_tree.column("type", width=145, minwidth=120, anchor="w", stretch=False)
+        self.exp_tree.column("reason", width=185, minwidth=140, anchor="w", stretch=False)
+        self.exp_tree.column("amount", width=115, minwidth=95, anchor="e", stretch=False)
+        self.exp_tree.column("hash", width=420, minwidth=220, anchor="w", stretch=True)
+
+        ysb.pack(side="right", fill="y")
+        xsb.pack(side="bottom", fill="x")
+        self.exp_tree.pack(side="left", fill="both", expand=True)
+
+        def _copy_blk_hash(_ev=None):
+            sel = self.exp_tree.selection()
+            if not sel:
+                return
+            vals = self.exp_tree.item(sel, "values")
+            if len(vals) >= 5:
+                self.clipboard_clear()
+                self.clipboard_append(str(vals))
+                messagebox.showinfo("SHA-256", f"Block #{vals} SHA-256 copied:\n{vals}", parent=self)
+
+        self.exp_tree.bind("<Double-1>", _copy_blk_hash)
+
+        #  Tab 2: GPU Swarm Network 
+        c_gpu = tk.Frame(t_gpu, bg=theme.BG_CARD, highlightthickness=1, highlightbackground=theme.BORDER)
+        c_gpu.pack(fill="x", padx=8, pady=(12, 8))
+        g_info = f"Verified GPU:  {st['gpu']} ({st['vram_gb']} GB  {st['backend']})\nNode Status:   {'ACTIVE IN SWARM' if st['eligible'] else st['reason']}\nLedger Height: {st['chain_height']} blocks  |  Total Supply: {st['total_supply']} CHPOK"
+        tk.Label(c_gpu, text=g_info, justify="left", bg=theme.BG_CARD, fg=theme.FG, font=theme.font(9)).pack(anchor="w", padx=14, pady=12)
+
+        p2p = getattr(self.master, "swarm_p2p", None)
+        peers_n = len(getattr(p2p, "peers", {})) if p2p is not None else 0
+        net_state = f"{_t('Auto-Discovery:')} ACTIVE (Port {getattr(p2p, 'port', 41920)}  {peers_n} peers)" if (p2p and getattr(p2p, "_running", False)) else "Auto-Discovery: OFFLINE"
+        tk.Label(c_gpu, text=net_state, bg=theme.BG_CARD, fg=theme.ACCENT, font=theme.font(9, "bold")).pack(anchor="w", padx=14, pady=(0, 12))
+
+        #  Tab 3 (ONLY FOR OWNER): Full Economics & Minting 
+        if st["is_owner"]:
+            t_own = tk.Frame(nb, bg=theme.BG)
+            nb.add(t_own, text="   \U0001f451 " + _t("Owner Governance") + "   ")
+            co = tk.Frame(t_own, bg=theme.BG_CARD, highlightthickness=1, highlightbackground=theme.ACCENT)
+            co.pack(fill="x", padx=8, pady=(10, 6))
+            p = st["params"]
+            tk.Label(co, text=f"{_t('Treasury:')} {st['treasury_balance']:.4f} CHPOK   |   {_t('Total Supply:')} {st['total_supply']:.4f} CHPOK", bg=theme.BG_CARD, fg=theme.ACCENT, font=theme.font(9, "bold")).pack(anchor="w", padx=14, pady=(10, 6))
+
+            w_var = tk.DoubleVar(value=float(p["worker_share_pct"]))
+            t_var = tk.DoubleVar(value=float(p["treasury_fee_pct"]))
+            b_var = tk.DoubleVar(value=float(p["burn_pct"]))
+            r_var = tk.DoubleVar(value=float(p["reward_per_1k_tokens"]))
+
+            def _rebalance(changed: str) -> None:
+                w, t, b = round(w_var.get(), 1), round(t_var.get(), 1), round(b_var.get(), 1)
+                if changed == "w":
+                    rem = max(0.0, round(100.0 - w, 1))
+                    ratio = (t / (t + b)) if (t + b) > 0 else 0.7
+                    t_var.set(round(rem * ratio, 1))
+                    b_var.set(round(100.0 - w - t_var.get(), 1))
+                elif changed == "t":
+                    rem = max(0.0, round(100.0 - t, 1))
+                    b_max = min(b, rem)
+                    b_var.set(round(b_max, 1))
+                    w_var.set(round(100.0 - t - b_max, 1))
+                else:
+                    rem = max(0.0, round(100.0 - b, 1))
+                    t_max = min(t, rem)
+                    t_var.set(round(t_max, 1))
+                    w_var.set(round(100.0 - b - t_max, 1))
+
+            def _make_slider(parent: tk.Misc, label_key: str, var: tk.DoubleVar, lo: float, hi: float, res: float, tag: str = "") -> None:
+                row = tk.Frame(parent, bg=theme.BG_CARD)
+                row.pack(fill="x", padx=14, pady=2)
+                tk.Label(row, text=_t(label_key), width=23, anchor="w", bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(8)).pack(side="left")
+                val_lbl = tk.Label(row, text=f"{var.get():.2f}" if res < 0.1 else f"{var.get():.1f}%", width=7, bg=theme.BG_CARD, fg=theme.FG_BRIGHT, font=theme.font(8, "bold"))
+                val_lbl.pack(side="right")
+                def _on_slide(v: str) -> None:
+                    var.set(round(float(v) / res) * res)
+                    if tag:
+                        _rebalance(tag)
+                    val_lbl.configure(text=f"{var.get():.2f}" if res < 0.1 else f"{var.get():.1f}%")
+                sc = ttk.Scale(row, from_=lo, to=hi, orient="horizontal", variable=var, command=_on_slide)
+                sc.pack(side="left", fill="x", expand=True, padx=6)
+
+            _make_slider(co, "Worker GPU %:", w_var, 50.0, 98.0, 0.5, "w")
+            _make_slider(co, "Owner Treasury %:", t_var, 1.0, 40.0, 0.5, "t")
+            _make_slider(co, "Token Burn %:", b_var, 0.0, 20.0, 0.5, "b")
+            _make_slider(co, "Reward / 1k tok:", r_var, 0.05, 5.0, 0.05, "")
+
+            def _save_and_broadcast():
+                try:
+                    new_p = self.node.chain.owner_update_economics(
+                        worker_pct=w_var.get(), treasury_pct=t_var.get(), burn_pct=b_var.get(), reward_per_1k=r_var.get(), min_vram=6.0
+                    )
+                    p2p = getattr(self.master, "swarm_p2p", None)
+                    if p2p is not None:
+                        for purl in list(getattr(p2p, "peers", {}).keys()):
+                            p2p.sync_with_peer(purl)
+                    self._refresh_live_views(force=True)
+                    messagebox.showinfo("Network Updated", f"Saved & synced:\nWorker {new_p['worker_share_pct']}% | Treasury {new_p['treasury_fee_pct']}% | Burn {new_p['burn_pct']}%", parent=self)
+                except Exception as exc:
+                    messagebox.showerror("Error", str(exc), parent=self)
+
+            r_act = tk.Frame(co, bg=theme.BG_CARD)
+            r_act.pack(fill="x", padx=14, pady=(8, 6))
+            ttk.Button(r_act, text="\U0001f4e1 " + _t("Publish Swarm Seed to GitHub"), style="Icon.TButton", command=lambda: self._publish_seed_to_gh(st)).pack(side="left")
+            ttk.Button(r_act, text=_t("Save & Broadcast to Network"), style="Accent.TButton", command=_save_and_broadcast).pack(side="right")
+
+            c_mint = tk.Frame(t_own, bg=theme.BG_CARD, highlightthickness=1, highlightbackground=theme.BORDER)
+            c_mint.pack(fill="x", padx=8, pady=6)
+            tk.Label(c_mint, text="\u041a\u0430\u0440\u0431\u0443\u0432\u0430\u043d\u043d\u044f \u043d\u043e\u0432\u0438\u0445 CHPOK (\u0442\u0456\u043b\u044c\u043a\u0438 \u043d\u0430 \u0432\u0430\u0448\u0443 \u0430\u0434\u0440\u0435\u0441\u0443 \u0432\u043b\u0430\u0441\u043d\u0438\u043a\u0430):", bg=theme.BG_CARD, fg=theme.FG_BRIGHT, font=theme.font(9, "bold")).pack(anchor="w", padx=14, pady=(8, 4))
+
+            r_maddr = tk.Frame(c_mint, bg=theme.BG_CARD)
+            r_maddr.pack(fill="x", padx=14, pady=(2, 4))
+            tk.Entry(r_maddr, textvariable=tk.StringVar(value=st["wallet"]), state="readonly", readonlybackground=theme.BG_INPUT, fg=theme.ACCENT, bd=0, font=theme.font(9, "bold")).pack(fill="x", expand=True, ipady=5)
+
+            rm = tk.Frame(c_mint, bg=theme.BG_CARD)
+            rm.pack(fill="x", padx=14, pady=(2, 10))
+            m_amt = tk.StringVar(value="1000.0")
+            tk.Label(rm, text="\u041a\u0456\u043b\u044c\u043a\u0456\u0441\u0442\u044c CHPOK:", bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(8)).pack(side="left")
+            tk.Entry(rm, textvariable=m_amt, width=12, bg=theme.BG_INPUT, fg=theme.FG_BRIGHT, bd=1, font=theme.font(9)).pack(side="left", padx=6, ipady=4)
+            for _mq in ("1000", "10000", "50000"):
+                ttk.Button(rm, text=_mq, style="Icon.TButton", command=lambda v=_mq: m_amt.set(v)).pack(side="left", padx=2)
+
+            def _mint_self():
+                try:
+                    blk = self.node.chain.owner_mint_tokens(recipient=st["wallet"], amount=float(m_amt.get()))
+                    p2p = getattr(self.master, "swarm_p2p", None)
+                    if p2p is not None:
+                        p2p.broadcast_block(blk)
+                    self._refresh_live_views(force=True)
+                    messagebox.showinfo("Minted", f"Minted {m_amt.get()} CHPOK to your Owner wallet (Block #{blk.index})!", parent=self)
+                except Exception as exc:
+                    messagebox.showerror("Error", str(exc), parent=self)
+
+            ttk.Button(rm, text=_t("Mint CHPOK"), style="Accent.TButton", command=_mint_self).pack(side="right")
+
+        self._poll_gdrive_live()

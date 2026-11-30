@@ -74,11 +74,11 @@ def _memory_handler_for(tools: Any, name: str) -> Callable[..., str]:
 _IDE_SELF_ROOT = Path(__file__).resolve().parent.parent
 
 def _assert_not_ide_self(target: Path) -> None:
-    """?????????? ???'??: ????? ?? ??? ????? ????????? ????? ????? IDE."""
+    """BlackChpok IDE 3.0.0."""
     try:
         res = Path(target).resolve()
         if res == _IDE_SELF_ROOT or _IDE_SELF_ROOT in res.parents:
-            raise PermissionError(f"?????? IDE: ????? ????????? ?????? ? {_IDE_SELF_ROOT} ???????????.")
+            raise PermissionError(f"...... IDE: ...?? ......... ...... ? {_IDE_SELF_ROOT} .........??.")
     except PermissionError:
         raise
     except Exception:
@@ -366,39 +366,45 @@ class ToolRegistry:
             "compare_screenshots": self.compare_screenshots,
             "analyze_visual_difference": self.analyze_visual_difference,
             "list_screenshots": self.list_screenshots,
-            #  ????????? ???????????, ?????????? ? MCP ??? ??????????
+            # BlackChpok IDE 3.0.0
             "db_schema": self.db_schema,
             "review_code": self.review_code,
             "night_shift": self.night_shift,
             "set_preview_device": self.set_preview_device,
+            "hub_search_models": self.hub_search_models,
+            "hub_download_model": self.hub_download_model,
+            "queue_add_task": self.queue_add_task,
+            "queue_list_tasks": self.queue_list_tasks,
+            "terminal_run": self.terminal_run,
+            "project_search": self.project_search,
         }
 
     # ── прив'язка керування застосунком ────────────────────────────────────
     def db_schema(self, path: str = "") -> ToolResult:
-        """???????? ??????? ?? ??????? SQLite-???? ????? ? ???????."""
+        """Клікнути елемент на сторінці (за селектором або координатами)."""
         import sqlite3
         root = Path(self.workspace)
         dbs = [root / path] if path else list(root.rglob("*.db")) + list(root.rglob("*.sqlite")) + list(root.rglob("*.sqlite3"))
         dbs = [d for d in dbs if d.exists() and d.is_file() and ".venv" not in str(d)]
         if not dbs:
-            return ToolResult(True, "SQLite-??? ????? ? ??????? ???? ?? ????????.")
+            return ToolResult(True, "SQLite-... ...?? ? ......? ...? ?? ......??.")
         out = []
         for db in dbs[:5]:
             try:
                 con = sqlite3.connect(str(db))
                 tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
-                lines = [f"????: {db.name}"]
+                lines = [f"...?: {db.name}"]
                 for tbl in tables:
                     cols = [f"{c[1]} ({c[2]})" for c in con.execute(f"PRAGMA table_info({tbl})").fetchall()]
                     lines.append(f"  - {tbl}: {', '.join(cols)}")
                 con.close()
                 out.append("\n".join(lines))
             except Exception as exc:
-                out.append(f"???? {db.name}: ??????? ??????? ({exc})")
+                out.append(f"...? {db.name}: ......? ......? ({exc})")
         return ToolResult(True, "\n\n".join(out))
 
     def review_code(self, path: str = "") -> ToolResult:
-        """???????? ????????? Python-?????? ??????? ?? ????????? ? ????????."""
+        """BlackChpok IDE 3.0.0."""
         import ast
         root = Path(self.workspace)
         targets = [root / path] if path else [p for p in root.rglob("*.py") if ".venv" not in str(p) and "__pycache__" not in str(p)]
@@ -416,36 +422,94 @@ class ToolRegistry:
                         issues.append(f"{f.name}:{idx} - {line.strip()[:80]}")
             except SyntaxError as exc:
                 issues.append(f"{f.name}:{exc.lineno} - SyntaxError: {exc.msg}")
-        summary = f"?????????? ??????: {checked}. ???????? ?????????: {len(issues)}."
+        summary = f".........? ......: {checked}. ......?? .........: {len(issues)}."
         return ToolResult(True, summary + ("\n" + "\n".join(issues[:25]) if issues else ""))
 
-    def night_shift(self, phrase: str = "?????? ????? 4 ??????") -> ToolResult:
-        """????????? ??? ?????????? ?????????? ???? ??????? ????????????????? ???????."""
+    def night_shift(self, phrase: str = "...... ...?? 4 ......") -> ToolResult:
+        """BlackChpok IDE 3.0.0."""
         import importlib.util, sys
         root = Path(self.workspace).resolve()
         ns_file = Path(__file__).resolve().parent.parent / "night_shift.py"
         if not ns_file.exists():
-            return ToolResult(False, "?????? night_shift.py ?? ???????? ? ?????? IDE.")
+            return ToolResult(False, "...... night_shift.py ?? ......?? ? ...... IDE.")
         spec = importlib.util.spec_from_file_location("blackchpok_night_shift", str(ns_file))
         mod = importlib.util.module_from_spec(spec)
         sys.modules["blackchpok_night_shift"] = mod
         spec.loader.exec_module(mod)
         db_path = root / ".blackchpok_night.sqlite3"
-        out = mod.start_or_status(root, db_path, str(phrase or "?????? ????? 4 ??????"))
+        out = mod.start_or_status(root, db_path, str(phrase or "...... ...?? 4 ......"))
         return ToolResult(True, str(out))
 
+    def hub_search_models(self, query: str = 'Qwen2.5-Coder GGUF', uncensored_only: bool = False) -> str:
+        try:
+            from . import model_hub as _mh, model_caps as _mc
+            q = str(query or '').strip()
+            if uncensored_only and 'abliterated' not in q.lower():
+                q = f'{q} abliterated'.strip()
+            job = _mh.search(q, sources=('huggingface',), limit=12)
+            hits = job.wait(timeout=15.0)
+            if not hits:
+                return f'No models found for {q}.'
+            out = [f'Found {len(hits)} models for {q}:']
+            for h in hits[:10]:
+                icons = _mc.from_hit(h).icon_text()
+                out.append(f'- {h.model_id} | {h.name} {icons} | {h.size_text}')
+            return '\n'.join(out)
+        except Exception as exc:
+            return f'Model Hub search error: {exc}'
+
+    def hub_download_model(self, model_id: str) -> str:
+        try:
+            from . import model_hub as _mh
+            files = _mh.resolve_files(str(model_id or '').strip())
+            ggufs = [f for f in files if str(f.filename).lower().endswith('.gguf') and 'mmproj' not in str(f.filename).lower()]
+            if not ggufs:
+                return f'No GGUF files in {model_id}.'
+            pick = ggufs[0]
+            dl = _mh.Download(pick, dest_dir=_mh.models_dir())
+            dl.start()
+            return f'Download started: {pick.filename} ({pick.size_text}) -> {_mh.models_dir()}'
+        except Exception as exc:
+            return f'Model Hub download error: {exc}'
+
+    def queue_add_task(self, title: str, detail: str = '') -> str:
+        try:
+            from . import queue_engine as _qe
+            store = _qe.QueueStore()
+            item = store.add(str(title or '').strip(), detail=str(detail or '').strip())
+            return f'Task queued: [{item.id}] {item.title}'
+        except Exception as exc:
+            return f'Queue add error: {exc}'
+
+    def queue_list_tasks(self) -> str:
+        try:
+            from . import queue_engine as _qe
+            store = _qe.QueueStore()
+            items = list(getattr(store, 'items', []) or [])
+            if not items:
+                return 'Task queue is empty.'
+            return '\n'.join(f'- [{it.status}] {it.title}' for it in items[:25])
+        except Exception as exc:
+            return f'Queue read error: {exc}'
+
+    def terminal_run(self, command: str) -> str:
+        return self.run_command(command)
+
+    def project_search(self, query: str) -> str:
+        return self.search_text(query)
+
     def set_preview_device(self, device: str = "desktop") -> ToolResult:
-        """?????????? ????? ?????????? ????? ? Live Preview: mobile (????????), tablet (???????), desktop (????'????)."""
+        """BlackChpok IDE 3.0.0."""
         ctrl = getattr(self, "_app_controller", None)
         win = getattr(ctrl, "window", None) if ctrl is not None else None
         lp = getattr(win, "live_preview", None) if win is not None else None
         if lp is not None and hasattr(lp, "set_viewport_mode"):
             try:
                 win.after(0, lambda: (win.toggle_preview(True), lp.set_viewport_mode(device)))
-                return ToolResult(True, f"Live Preview ?????????? ? ?????: {device} (????????=mobile, ???????=tablet, ????'????=desktop).")
+                return ToolResult(True, f"Live Preview .........? ? ...??: {device} (......??=mobile, ......?=tablet, ...?'...?=desktop).")
             except Exception as exc:
-                return ToolResult(False, f"??????? ??????????? ??????: {exc}")
-        return ToolResult(True, f"????? ?????????? ???????????: {device}.")
+                return ToolResult(False, f"......? .........?? ......: {exc}")
+        return ToolResult(True, f"...?? .........? .........??: {device}.")
 
     def attach_app_controller(self, controller) -> None:
         """Підключити :class:`app_control.AppController` вікна IDE.
@@ -613,7 +677,7 @@ class ToolRegistry:
             message += "\nВиправ цей файл зараз же (edit_file або write_file)."
         message += _ast_note(target, body)
         self._show_in_editor(target, body, "write")
-        # AUTO_OPEN_BUILTIN_BROWSER: ??????????? ?????????? ??????? ??? ?????? ? ??????
+        # BlackChpok IDE 3.0.0
         try:
             _p = str(locals().get('path') or locals().get('file_path') or '').lower()
             if _p.endswith(('.html', '.htm', '.css', '.js', '.jsx', '.tsx', '.vue')) and hasattr(self, 'app_start'):
@@ -690,7 +754,7 @@ class ToolRegistry:
             message += "\nВиправ цей файл зараз же."
         message += _ast_note(target, updated)
         self._show_in_editor(target, updated, "write")
-        # AUTO_OPEN_BUILTIN_BROWSER: ??????????? ?????????? ??????? ??? ?????? ? ??????
+        # BlackChpok IDE 3.0.0
         try:
             _p = str(locals().get('path') or locals().get('file_path') or '').lower()
             if _p.endswith(('.html', '.htm', '.css', '.js', '.jsx', '.tsx', '.vue')) and hasattr(self, 'app_start'):

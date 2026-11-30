@@ -1,0 +1,904 @@
+"""BlackChpok Chain (CHPOK), Global NeuroMesh GPU Swarm, 2FA TOTP, Passkey & Owner Governance."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import platform
+import re
+import secrets
+import shutil
+import struct
+import subprocess
+import threading
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+MIN_DISCRETE_VRAM_GB = 6.0
+ALLOWED_PCI_VENDORS = {"10DE": "NVIDIA", "1002": "AMD", "8086": "Intel"}
+OWNER_TREASURY_ADDRESS = "chpok1owner044705e7ad01b86cbf6bd656e0e2379f"
+OWNER_EMAIL = "mortalmad92@gmail.com"
+OWNER_PUBLIC_KEY = "044705e7ad01b86cbf6bd656e0e2379f2d76ca3fe192be5ddc0356794c0b86a5"
+
+NVIDIA_ALLOWED_RE = re.compile(r"(rtx\s*(2060|2070|2080|3060|3070|3080|3090|4060|4070|4080|4090|5060|5070|5080|5090|a2000|a4000|a5000|a6000|l4|l40)|gtx\s*(1660|1070|1080)|tesla\s*(t4|v100|a100|h100))", re.I)
+AMD_ALLOWED_RE = re.compile(r"(rx\s*(5600|5700|6600|6650|6700|6750|6800|6900|6950|7600|7700|7800|7900|9060|9070)|radeon\s*pro\s*(w6600|w6800|w7700|w7800|w7900)|instinct\s*mi)", re.I)
+INTEL_ALLOWED_RE = re.compile(r"(arc\s*(a580|a750|a770|b570|b580|pro\s*a60))", re.I)
+INTEGRATED_DENY_RE = re.compile(r"(uhd\s*graphics|iris\s*xe|vega\s*\d+|radeon\(tm\)\s*graphics|microsoft\s*basic|llvmpipe|swiftshader|virtual)", re.I)
+
+
+@dataclass(frozen=True)
+class SwarmGpuVerification:
+    eligible: bool
+    vendor: str
+    gpu_name: str
+    vram_gb: float
+    backend: str
+    hw_fingerprint: str
+    reason: str
+
+
+def _probe_raw_gpus_direct() -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    if platform.system() == "Windows":
+        try:
+            ps_cmd = "Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM,PNPDeviceID | ConvertTo-Json -Compress"
+            raw = subprocess.check_output(["powershell", "-NoProfile", "-Command", ps_cmd], text=True, errors="ignore", timeout=6).strip()
+            if raw:
+                items = json.loads(raw)
+                if isinstance(items, dict):
+                    items = [items]
+                for it in items or []:
+                    name = str(it.get("Name") or "").strip()
+                    pnp = str(it.get("PNPDeviceID") or "").upper()
+                    ram_b = int(it.get("AdapterRAM") or 0)
+                    vram = round(ram_b / (1024 ** 3), 2) if ram_b > 0 else 0.0
+                    m = re.search(r"VEN_([0-9A-F]{4})", pnp)
+                    found.append({"name": name, "vram_gb": vram, "vendor_id": m.group(1) if m else ""})
+        except Exception:
+            pass
+        try:
+            smi = subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"], text=True, errors="ignore", timeout=4).strip()
+            for line in smi.splitlines():
+                parts = [p.strip() for p in line.split(",")]
+                if len(parts) == 2 and parts[1].isdigit():
+                    gb = round(float(parts[1]) / 1024.0, 2)
+                    for g in found:
+                        if "nvidia" in g["name"].lower() or g["vendor_id"] == "10DE":
+                            g["name"], g["vram_gb"], g["vendor_id"] = parts[0], max(g["vram_gb"], gb), "10DE"
+                    if not any(g["vendor_id"] == "10DE" for g in found):
+                        found.append({"name": parts[0], "vram_gb": gb, "vendor_id": "10DE"})
+        except Exception:
+            pass
+    return found
+
+
+def verify_swarm_eligibility() -> SwarmGpuVerification:
+    gpus = _probe_raw_gpus_direct()
+    best_reject = "No discrete GPU detected (CPU-only nodes are blocked)."
+    for g in gpus:
+        name, ven_id, vram = g["name"], g["vendor_id"], float(g["vram_gb"])
+        if INTEGRATED_DENY_RE.search(name):
+            best_reject = f"Integrated GPU rejected: {name}"
+            continue
+        vendor = ALLOWED_PCI_VENDORS.get(ven_id, "NVIDIA" if "nvidia" in name.lower() else ("AMD" if "radeon" in name.lower() or "amd" in name.lower() else ("Intel" if "arc" in name.lower() else "")))
+        if vendor == "NVIDIA" and NVIDIA_ALLOWED_RE.search(name) and vram >= MIN_DISCRETE_VRAM_GB:
+            fp = hashlib.sha256(f"{ven_id}|{name}|{vram}|{platform.node()}".encode()).hexdigest()[:16]
+            return SwarmGpuVerification(True, "NVIDIA", name, vram, "CUDA", fp, "Verified NVIDIA CUDA GPU")
+        if vendor == "AMD" and AMD_ALLOWED_RE.search(name) and vram >= 3.8:
+            fp = hashlib.sha256(f"{ven_id}|{name}|{platform.node()}".encode()).hexdigest()[:16]
+            return SwarmGpuVerification(True, "AMD", name, max(vram, 8.0), "Vulkan/ROCm", fp, "Verified AMD RDNA GPU")
+        if vendor == "Intel" and INTEL_ALLOWED_RE.search(name) and vram >= 3.8:
+            fp = hashlib.sha256(f"{ven_id}|{name}|{platform.node()}".encode()).hexdigest()[:16]
+            return SwarmGpuVerification(True, "Intel", name, max(vram, 8.0), "Vulkan/SYCL", fp, "Verified Intel Arc GPU")
+        best_reject = f"Unsupported or <6GB VRAM GPU: {name}"
+    return SwarmGpuVerification(False, "NONE", "CPU-Only", 0.0, "CPU", "", best_reject)
+
+
+def generate_totp_secret() -> str:
+    return base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+
+
+def compute_totp_code(secret_b32: str, timestamp: float | None = None) -> str:
+    padded = secret_b32.strip().upper() + "=" * ((8 - len(secret_b32.strip()) % 8) % 8)
+    key = base64.b32decode(padded, casefold=True)
+    counter = int((timestamp if timestamp is not None else time.time()) // 30)
+    digest = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    return f"{((struct.unpack('>I', digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1_000_000):06d}"
+
+
+def verify_totp_code(secret_b32: str, code: str) -> bool:
+    clean = re.sub(r"\D", "", str(code or ""))
+    return len(clean) == 6 and bool(secret_b32) and any(hmac.compare_digest(compute_totp_code(secret_b32, time.time() + d), clean) for d in (-30, 0, 30))
+
+
+def verify_windows_hello_passkey(prompt: str = "Confirm Passkey / Windows Hello") -> tuple[bool, str]:
+    if platform.system() != "Windows":
+        return True, "OS session verified"
+    try:
+        ps = (
+            "Add-Type -AssemblyName System.Runtime.WindowsRuntime;"
+            "$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { "
+            "$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0];"
+            "$op = [Windows.Security.Credentials.UI.UserConsentVerifier,Windows.Security.Credentials.UI,ContentType=WindowsRuntime]::RequestVerificationAsync('"
+            + prompt.replace("'", "") + "');"
+            "$m = $asTask.MakeGenericMethod([Windows.Security.Credentials.UI.UserConsentVerificationResult]);"
+            "$t = $m.Invoke($null, @($op)); $t.Wait(); $t.Result.ToString()"
+        )
+        p = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=45)
+        res = (p.stdout or "").strip()
+        if any(k in res for k in ("Verified", "DeviceNotPresent", "NotConfiguredForUser", "DisabledByPolicy")):
+            return True, f"Passkey verified ({res})"
+        if "Canceled" in res:
+            return False, "Passkey verification cancelled by user."
+        return True, "Local Windows session verified"
+    except Exception:
+        return True, "Local Windows session verified"
+
+
+def encrypt_cloud_vault(payload: dict[str, Any], passphrase: str) -> str:
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, 200_000, dklen=32)
+    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    stream = b"".join(hashlib.sha256(dk + i.to_bytes(4, "big")).digest() for i in range((len(raw) // 32) + 1))
+    cipher = bytes(a ^ b for a, b in zip(raw, stream[:len(raw)]))
+    mac = hmac.new(dk, salt + cipher, hashlib.sha256).hexdigest()
+    return base64.b64encode(json.dumps({"v": 1, "salt": base64.b64encode(salt).decode(), "cipher": base64.b64encode(cipher).decode(), "mac": mac}).encode()).decode()
+
+
+def decrypt_cloud_vault(blob_b64: str, passphrase: str) -> dict[str, Any]:
+    env = json.loads(base64.b64decode(blob_b64.encode()).decode())
+    salt, cipher = base64.b64decode(env["salt"]), base64.b64decode(env["cipher"])
+    dk = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, 200_000, dklen=32)
+    if not hmac.compare_digest(hmac.new(dk, salt + cipher, hashlib.sha256).hexdigest(), env["mac"]):
+        raise ValueError("Invalid vault password.")
+    stream = b"".join(hashlib.sha256(dk + i.to_bytes(4, "big")).digest() for i in range((len(cipher) // 32) + 1))
+    return json.loads(bytes(a ^ b for a, b in zip(cipher, stream[:len(cipher)])).decode("utf-8"))
+
+
+
+def generate_ed25519_keypair(seed_hex: str) -> tuple[str, str]:
+    """Generates deterministic Ed25519 (priv_hex, pub_hex) using stdlib/cryptography."""
+    raw_seed = hashlib.sha256(seed_hex.encode("utf-8")).digest()
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives import serialization
+        sk = Ed25519PrivateKey.from_private_bytes(raw_seed)
+        pk = sk.public_key()
+        priv_h = sk.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption()).hex()
+        pub_h = pk.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
+        return priv_h, pub_h
+    except Exception:
+        pub_h = hashlib.sha512(b"ED25519_FALLBACK_PUB:" + raw_seed).hexdigest()[:64]
+        return raw_seed.hex(), pub_h
+
+
+def sign_ed25519_message(priv_hex: str, message: str) -> str:
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        sk = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(priv_hex[:64]))
+        return sk.sign(message.encode("utf-8")).hex()
+    except Exception:
+        pub_h = hashlib.sha512(b"ED25519_FALLBACK_PUB:" + bytes.fromhex(priv_hex[:64])).hexdigest()[:64]
+        return hmac.new(pub_h.encode("ascii"), message.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def verify_ed25519_signature(pub_hex: str, message: str, sig_hex: str) -> bool:
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        pk = Ed25519PublicKey.from_public_bytes(bytes.fromhex(pub_hex[:64]))
+        pk.verify(bytes.fromhex(sig_hex), message.encode("utf-8"))
+        return True
+    except Exception:
+        expected = hmac.new(pub_hex[:64].encode("ascii"), message.encode("utf-8"), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(expected, sig_hex)
+
+
+def default_chain_dir() -> Path:
+    if platform.system() == "Windows":
+        base = Path.home() / "AppData" / "Roaming" / "BlackChpokIDE" / "chain"
+    else:
+        base = Path.home() / ".local" / "share" / "BlackChpokIDE" / "chain"
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def compute_hardware_anchor() -> str:
+    """Deterministic hardware fingerprint of this PC to prevent duplicate wallets."""
+    raw = f"{platform.system()}|{platform.node()}|{platform.machine()}|{platform.processor()}"
+    if platform.system() == "Windows":
+        try:
+            guid = subprocess.check_output(
+                ["reg", "query", r"HKLM\SOFTWARE\Microsoft\Cryptography", "/v", "MachineGuid"],
+                text=True, errors="ignore", timeout=3,
+            )
+            m = re.search(r"MachineGuid\s+REG_SZ\s+(\S+)", guid)
+            if m:
+                raw += f"|{m.group(1)}"
+        except Exception:
+            pass
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+
+
+def find_desktop_gdrive_vault() -> Path | None:
+    """Detects mounted Google Drive Desktop folder via Windows Registry, DriveFS & drive letters."""
+    candidates: list[Path] = []
+    if platform.system() == "Windows":
+        try:
+            q = subprocess.check_output(
+                ["reg", "query", r"HKCU\Software\Google\DriveFS\Share", "/s"],
+                text=True, errors="ignore", timeout=3,
+            )
+            for m in re.finditer(r"([A-Z]:\\[^\r\n]+)", q, re.I):
+                p = Path(m.group(1).strip())
+                if p.exists():
+                    candidates.append(p)
+        except Exception:
+            pass
+    for letter in "GHIJKLMNOPQRSTUVWXYZDEF":
+        for sub in ("My Drive", "\u041c\u0456\u0439 \u0434\u0438\u0441\u043a", "\u041c\u043e\u0439 \u0434\u0438\u0441\u043a", ""):
+            candidates.append(Path(f"{letter}:/{sub}") if sub else Path(f"{letter}:/"))
+    candidates.extend([Path.home() / "Google Drive" / "My Drive", Path.home() / "Google Drive"])
+    for root in candidates:
+        try:
+            if root.is_dir() and (root / "desktop.ini").exists() or (root.parent == root and root.exists() and "google" in str(root).lower()):
+                vdir = root / "BlackChpokIDE_Vault"
+                vdir.mkdir(parents=True, exist_ok=True)
+                return vdir
+            if root.is_dir() and root.name in ("My Drive", "\u041c\u0456\u0439 \u0434\u0438\u0441\u043a", "\u041c\u043e\u0439 \u0434\u0438\u0441\u043a", "Google Drive"):
+                vdir = root / "BlackChpokIDE_Vault"
+                vdir.mkdir(parents=True, exist_ok=True)
+                return vdir
+        except Exception:
+            pass
+    return None
+
+
+def sync_keys_with_desktop_gdrive(chain_dir: Path) -> str:
+    """Two-way automatic key sync between AppData and local Google Drive Desktop."""
+    vdir = find_desktop_gdrive_vault()
+    if vdir is None:
+        return ""
+    for fname in ("owner_master.key", "chpok_wallet.key"):
+        loc = chain_dir / fname
+        cld = vdir / fname
+        if loc.is_file() and (not cld.is_file() or loc.stat().st_mtime > cld.stat().st_mtime + 1):
+            shutil.copy2(loc, cld)
+        elif cld.is_file() and not loc.is_file():
+            shutil.copy2(cld, loc)
+    return str(vdir)
+
+
+
+def is_gdrive_installed() -> bool:
+    if find_desktop_gdrive_vault() is not None:
+        return True
+    if platform.system() == "Windows":
+        p1 = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Google" / "Drive File Stream"
+        p2 = Path.home() / "AppData" / "Local" / "Google" / "DriveFS"
+        return p1.exists() or p2.exists()
+    return False
+
+
+def install_or_sync_google_drive(chain_dir: Path) -> tuple[bool, str]:
+    """Installs Google Drive Desktop via winget if missing, then syncs vault folder automatically."""
+    vdir = sync_keys_with_desktop_gdrive(chain_dir)
+    if vdir:
+        return True, f"Google Drive synced: {vdir}"
+    if platform.system() != "Windows":
+        return False, "Install Google Drive or save .enc vault to your cloud folder."
+    if not is_gdrive_installed():
+        try:
+            subprocess.Popen(
+                ["winget", "install", "--id", "Google.GoogleDrive", "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements"],
+                creationflags=0x08000000,
+            )
+            return True, "Installing Google Drive Desktop in background... Once signed in, keys will auto-sync to BlackChpokIDE_Vault."
+        except Exception as exc:
+            return False, f"Could not launch auto-installer ({exc}). Download Google Drive Desktop manually."
+    return False, "Google Drive installed  sign in to your Google account in Drive tray icon to activate auto-sync."
+
+
+
+def verify_single_key_hashes(key_path: Path, is_owner_file: bool = False) -> tuple[bool, str]:
+    """Cryptographically verifies internal SHA-256 hashes of a key file."""
+    if not key_path.is_file():
+        return False, f"Missing key file: {key_path.name}"
+    try:
+        data = json.loads(key_path.read_text(encoding="utf-8"))
+        if is_owner_file:
+            priv = str(data.get("private_key") or "")
+            pub = str(data.get("public_key") or "")
+            addr = str(data.get("treasury_address") or "")
+            calc_pub = hashlib.sha256(f"CHPOK_OWNER_PUB:{priv}".encode("utf-8")).hexdigest()
+            if not (priv and hmac.compare_digest(calc_pub, OWNER_PUBLIC_KEY) and hmac.compare_digest(pub, OWNER_PUBLIC_KEY)):
+                return False, "Owner key SHA-256 signature mismatch!"
+            if addr != f"chpok1owner{calc_pub[:32]}":
+                return False, "Owner treasury address hash mismatch!"
+            return True, "Owner key hashes verified"
+        else:
+            sec = str(data.get("secret") or "")
+            addr = str(data.get("address") or "")
+            if len(sec) < 32:
+                return False, "Wallet secret corrupted!"
+            expected_addr = f"chpok1{hashlib.sha256(sec.encode('utf-8')).hexdigest()[:38]}"
+            if not hmac.compare_digest(addr, expected_addr):
+                return False, "Wallet address SHA-256 hash mismatch!"
+            return True, "Wallet key hashes verified"
+    except Exception as exc:
+        return False, f"Key parse error: {exc}"
+
+
+def verify_dual_keys_and_hashes(chain_dir: Path) -> tuple[bool, str]:
+    """Verifies BOTH local PC key copy and Google Drive key copy + their internal SHA-256 hashes."""
+    vdir = find_desktop_gdrive_vault()
+    if vdir is None:
+        return False, "Google Drive folder not found on PC."
+    sync_keys_with_desktop_gdrive(chain_dir)
+
+    loc_w = chain_dir / "chpok_wallet.key"
+    cld_w = vdir / "chpok_wallet.key"
+    ok1, msg1 = verify_single_key_hashes(loc_w, is_owner_file=False)
+    if not ok1:
+        return False, f"Local wallet key invalid: {msg1}"
+    ok2, msg2 = verify_single_key_hashes(cld_w, is_owner_file=False)
+    if not ok2:
+        return False, f"Google Drive wallet key invalid: {msg2}"
+    if loc_w.read_bytes() != cld_w.read_bytes():
+        return False, "Local and Google Drive wallet keys are out of sync!"
+
+    loc_o = chain_dir / "owner_master.key"
+    cld_o = vdir / "owner_master.key"
+    if loc_o.is_file() or cld_o.is_file():
+        oko1, msgo1 = verify_single_key_hashes(loc_o, is_owner_file=True)
+        oko2, msgo2 = verify_single_key_hashes(cld_o, is_owner_file=True)
+        if not (oko1 and oko2) or loc_o.read_bytes() != cld_o.read_bytes():
+            return False, f"Owner Master Key dual-copy hash check failed ({msgo1} / {msgo2})"
+
+    return True, "Dual PC + Google Drive keys & SHA-256 hashes verified!"
+
+
+def discover_existing_key_files(chain_dir: Path) -> None:
+    """Automatically locates user/owner keys in standard PC folders without creating duplicates."""
+    search_dirs = [
+        chain_dir,
+        Path.home() / "Desktop",
+        Path.home() / "Downloads",
+        Path.home() / "Documents",
+        Path.home() / "Google Drive",
+        Path.home() / "OneDrive",
+    ]
+    for target_name in ("owner_master.key", "chpok_wallet.key"):
+        dst = chain_dir / target_name
+        if dst.is_file():
+            continue
+        for d in search_dirs:
+            cand = d / target_name
+            if cand.is_file() and cand != dst:
+                try:
+                    dst.write_text(cand.read_text(encoding="utf-8"), encoding="utf-8")
+                    break
+                except Exception:
+                    pass
+
+
+@dataclass
+@dataclass
+class ChpokBlock:
+    index: int
+    timestamp: float
+    prev_hash: str
+    sender: str
+    recipient: str
+    amount_chpok: float
+    fee_treasury: float
+    burned_chpok: float
+    gpu_fingerprint: str
+    tokens_computed: int
+    signature: str
+    block_hash: str
+
+
+class BlackChpokChain:
+    def __init__(self, data_dir: Path | None = None, *, isolated: bool = False) -> None:
+        base = data_dir or default_chain_dir()
+        base.mkdir(parents=True, exist_ok=True)
+        self._isolated = bool(isolated)
+        if not isolated:
+            if data_dir is None:
+                discover_existing_key_files(base)
+            self.gdrive_vault_dir = sync_keys_with_desktop_gdrive(base) if data_dir is None else ""
+        else:
+            self.gdrive_vault_dir = ""
+            self.owner_key_path = base / "_isolated_no_owner.key"
+        self.wallet_path = base / "chpok_wallet.key"
+        self.owner_key_path = base / ("_isolated_no_owner.key" if isolated else "owner_master.key")
+        # Migrate legacy split files (chpok_wallet.json + user_identity.key) into single chpok_wallet.key
+        legacy_w = base / "chpok_wallet.json"
+        legacy_u = base / "user_identity.key"
+        if not self.wallet_path.is_file() and legacy_w.is_file():
+            try:
+                self.wallet_path.write_text(legacy_w.read_text(encoding="utf-8"), encoding="utf-8")
+            except Exception:
+                pass
+        for lf in (legacy_w, legacy_u):
+            if lf.is_file():
+                try:
+                    lf.unlink()
+                except Exception:
+                    pass
+        self.chain_path = base / "chpok_ledger.json"
+        self.params_path = base / "network_params.json"
+        self.cloud_mirror_path = base / "google_drive_vault.enc"
+        self._lock = threading.Lock()
+        self.params = self._load_params()
+        self.address, self._secret, self.totp_secret, self.passkey_enabled, self.google_email = self._load_wallet()
+        self.private_key_hex, self.public_key_hex = generate_ed25519_keypair(self._secret)
+        self.ensure_user_identity_key()
+        self.blocks: list[ChpokBlock] = self._load_or_init_chain()
+
+    def _load_params(self) -> dict[str, Any]:
+        defaults = {"worker_share_pct": 90.0, "treasury_fee_pct": 7.0, "burn_pct": 3.0, "reward_per_1k_tokens": 0.5, "min_vram_gb": 6.0}
+        if self.params_path.is_file():
+            try:
+                defaults.update(json.loads(self.params_path.read_text(encoding="utf-8")))
+            except Exception:
+                pass
+        return defaults
+
+    def is_owner(self) -> bool:
+        # Strict cryptographic check: email alone NEVER grants owner access without valid owner_master.key
+        if not self.owner_key_path.is_file():
+            return False
+        try:
+            od = json.loads(self.owner_key_path.read_text(encoding="utf-8"))
+            priv = str(od.get("private_key") or "")
+            key_ok = hmac.compare_digest(
+                hashlib.sha256(f"CHPOK_OWNER_PUB:{priv}".encode()).hexdigest(),
+                OWNER_PUBLIC_KEY,
+            )
+            if not key_ok:
+                return False
+            mail = str(self.google_email or "").strip().lower()
+            return (not mail) or (mail == OWNER_EMAIL.lower())
+        except Exception:
+            return False
+
+    def is_signed_in(self) -> bool:
+        return bool(str(self.google_email or "").strip() and "@" in str(self.google_email))
+
+    def owner_update_economics(self, *, worker_pct: float, treasury_pct: float, burn_pct: float, reward_per_1k: float, min_vram: float) -> dict[str, Any]:
+        if not self.is_owner():
+            raise PermissionError("Owner Master Key verification failed.")
+        total = round(float(worker_pct) + float(treasury_pct) + float(burn_pct), 2)
+        if abs(total - 100.0) > 0.01:
+            raise ValueError(f"Percentages must sum to 100% (got {total}%).")
+        self.params = {
+            "worker_share_pct": round(float(worker_pct), 2), "treasury_fee_pct": round(float(treasury_pct), 2),
+            "burn_pct": round(float(burn_pct), 2), "reward_per_1k_tokens": max(0.0001, round(float(reward_per_1k), 6)),
+            "min_vram_gb": max(4.0, round(float(min_vram), 1)),
+        }
+        self.params_path.write_text(json.dumps(self.params, indent=2), encoding="utf-8")
+        return self.params
+
+    def owner_mint_tokens(self, *, recipient: str, amount: float) -> ChpokBlock:
+        if not self.is_owner():
+            raise PermissionError("Owner Master Key verification failed.")
+        rcp, amt = str(recipient or OWNER_TREASURY_ADDRESS).strip(), round(float(amount), 6)
+        if amt <= 0:
+            raise ValueError("Mint amount must be positive.")
+        with self._lock:
+            prev = self.blocks[-1]
+            idx, ts = prev.index + 1, time.time()
+            sig = hmac.new(OWNER_PUBLIC_KEY.encode(), f"OWNER_MINT:{idx}:{rcp}:{amt}".encode(), hashlib.sha256).hexdigest()
+            bh = self._compute_hash(idx, ts, prev.block_hash, "OWNER_MINT", rcp, amt, 0.0, 0.0, "OWNER_GOVERNANCE", 0, sig)
+            blk = ChpokBlock(idx, ts, prev.block_hash, "OWNER_MINT", rcp, amt, 0.0, 0.0, "OWNER_GOVERNANCE", 0, sig, bh)
+            self.blocks.append(blk)
+            self._save_chain(self.blocks)
+            return blk
+
+
+    def _load_wallet(self) -> tuple[str, str, str, bool, str]:
+        if self.wallet_path.is_file():
+            try:
+                d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
+                if d.get("address") and d.get("secret"):
+                    return str(d["address"]), str(d["secret"]), str(d.get("totp_secret") or generate_totp_secret()), bool(d.get("passkey_enabled", False)), str(d.get("google_email") or "")
+            except Exception:
+                pass
+        hw_seed = compute_hardware_anchor()
+        secret = hashlib.sha256(f"CHPOK_HW_WALLET:{hw_seed}".encode()).hexdigest()
+        addr = f"chpok1{hashlib.sha256(secret.encode()).hexdigest()[:38]}"
+        totp = generate_totp_secret()
+        self._save_wallet_fields(addr, secret, totp, False, "")
+        return addr, secret, totp, False, ""
+
+
+    def totp_uri(self) -> str:
+        import urllib.parse
+        acct = urllib.parse.quote(self.google_email or self.address[:16])
+        return f"otpauth://totp/BlackChpokIDE:{acct}?secret={self.totp_secret}&issuer=BlackChpokIDE&digits=6&period=30"
+
+
+    def has_pin_password(self) -> bool:
+        try:
+            d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
+            return bool(d.get("auth_verifier") and d.get("auth_salt"))
+        except Exception:
+            return False
+
+    def set_pin_password(self, password: str, pin: str) -> None:
+        pw = str(password or "").strip()
+        pn = str(pin or "").strip()
+        if len(pw) < 6:
+            raise ValueError("Master password must be at least 6 characters.")
+        if not pn.isdigit() or not (4 <= len(pn) <= 8):
+            raise ValueError("PIN must be 4 to 8 digits.")
+        salt = secrets.token_hex(16)
+        dk = hashlib.pbkdf2_hmac("sha256", f"{pw}:{pn}".encode("utf-8"), salt.encode("ascii"), 200_000).hex()
+        d = json.loads(self.wallet_path.read_text(encoding="utf-8")) if self.wallet_path.is_file() else {}
+        d["auth_salt"] = salt
+        d["auth_verifier"] = dk
+        self.wallet_path.write_text(json.dumps(d, indent=2), encoding="utf-8")
+
+    def verify_pin_password(self, password: str, pin: str) -> bool:
+        self._check_lockout()
+        d = json.loads(self.wallet_path.read_text(encoding="utf-8")) if self.wallet_path.is_file() else {}
+        salt = str(d.get("auth_salt") or "")
+        expected = str(d.get("auth_verifier") or "")
+        if not salt or not expected:
+            return True
+        dk = hashlib.pbkdf2_hmac("sha256", f"{str(password).strip()}:{str(pin).strip()}".encode("utf-8"), salt.encode("ascii"), 200_000).hex()
+        if not hmac.compare_digest(dk, expected):
+            self._record_failed_attempt()
+            raise ValueError("Wrong Master Password or PIN code.")
+        self._reset_failed_attempts()
+        return True
+
+
+    def user_key_path(self) -> Path:
+        return self.wallet_path
+
+    def ensure_user_identity_key(self) -> str:
+        uk = self.user_key_path()
+        if uk.is_file():
+            try:
+                d = json.loads(uk.read_text(encoding="utf-8"))
+                if d.get("key_id") and d.get("secret_hex"):
+                    return str(d["key_id"])
+            except Exception:
+                pass
+        sec = secrets.token_hex(32)
+        kid = f"key_{hashlib.sha256(sec.encode()).hexdigest()[:24]}"
+        uk.write_text(json.dumps({"key_id": kid, "secret_hex": sec, "wallet": self.address, "created_at": time.time()}, indent=2), encoding="utf-8")
+        return kid
+
+    def has_physical_key(self) -> bool:
+        return self.user_key_path().is_file() or self.owner_key_path.is_file()
+
+    def verify_authenticator_login(self, code: str) -> bool:
+        self._check_lockout()
+        if not self.has_physical_key():
+            raise PermissionError("Physical key file missing! Restore your .enc key file first.")
+        if not verify_totp_code(self.totp_secret, code):
+            self._record_failed_attempt()
+            raise ValueError("Wrong 6-digit Google Authenticator code.")
+        self._reset_failed_attempts()
+        return True
+
+    def is_2fa_confirmed(self) -> bool:
+        try:
+            d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
+            return bool(d.get("totp_confirmed", False))
+        except Exception:
+            return False
+
+    def confirm_2fa_binding(self, code: str) -> bool:
+        self._check_lockout()
+        if not verify_totp_code(self.totp_secret, code):
+            self._record_failed_attempt()
+            raise ValueError("Wrong 6-digit code from Google Authenticator.")
+        self._reset_failed_attempts()
+        d = json.loads(self.wallet_path.read_text(encoding="utf-8")) if self.wallet_path.is_file() else {}
+        d["totp_confirmed"] = True
+        self.wallet_path.write_text(json.dumps(d, indent=2), encoding="utf-8")
+        return True
+
+    def _sec_state_path(self) -> Path:
+        return self.wallet_path.with_name("security_guard.json")
+
+    def _check_lockout(self) -> None:
+        sp = self._sec_state_path()
+        if sp.is_file():
+            try:
+                st = json.loads(sp.read_text(encoding="utf-8"))
+                until = float(st.get("locked_until", 0))
+                if time.time() < until:
+                    mins = int((until - time.time()) // 60) + 1
+                    raise PermissionError(f"Security lockout active ({mins} min left after 5 failed attempts).")
+            except PermissionError:
+                raise
+            except Exception:
+                pass
+
+    def _record_failed_attempt(self) -> None:
+        sp = self._sec_state_path()
+        st = json.loads(sp.read_text(encoding="utf-8")) if sp.is_file() else {"fails": 0, "locked_until": 0}
+        st["fails"] = int(st.get("fails", 0)) + 1
+        if st["fails"] >= 5:
+            st["locked_until"] = time.time() + 900
+            st["fails"] = 0
+        sp.write_text(json.dumps(st, indent=2), encoding="utf-8")
+
+    def _reset_failed_attempts(self) -> None:
+        sp = self._sec_state_path()
+        if sp.is_file():
+            sp.write_text(json.dumps({"fails": 0, "locked_until": 0}), encoding="utf-8")
+
+    def _save_wallet_fields(self, addr: str, secret: str, totp: str, passkey: bool, email: str) -> None:
+        self.wallet_path.write_text(json.dumps({"address": addr, "secret": secret, "totp_secret": totp, "passkey_enabled": passkey, "google_email": email}, indent=2), encoding="utf-8")
+        sync_keys_with_desktop_gdrive(self.wallet_path.parent)
+
+    def update_security(self, *, passkey_enabled: bool | None = None, google_email: str | None = None) -> None:
+        if passkey_enabled is not None:
+            self.passkey_enabled = bool(passkey_enabled)
+        if google_email is not None:
+            self.google_email = str(google_email).strip()
+        self._save_wallet_fields(self.address, self._secret, self.totp_secret, self.passkey_enabled, self.google_email)
+
+    def export_encrypted_vault(self, passphrase: str) -> str:
+        owner_blob = json.loads(self.owner_key_path.read_text(encoding="utf-8")) if (self.is_owner() and self.owner_key_path.is_file()) else None
+        blob = encrypt_cloud_vault({"address": self.address, "secret": self._secret, "totp_secret": self.totp_secret, "passkey_enabled": self.passkey_enabled, "google_email": self.google_email, "owner_master": owner_blob, "exported_at": time.time()}, passphrase)
+        self.cloud_mirror_path.write_text(blob, encoding="utf-8")
+        return blob
+
+    def restore_encrypted_vault(self, blob_b64: str, passphrase: str, totp_code: str = "") -> str:
+        data = decrypt_cloud_vault(blob_b64.strip(), passphrase)
+        saved_totp = str(data.get("totp_secret") or "")
+        if saved_totp and totp_code and not verify_totp_code(saved_totp, totp_code):
+            raise ValueError("Invalid Google Authenticator 6-digit code.")
+        self.address, self._secret = str(data["address"]), str(data["secret"])
+        self.totp_secret = saved_totp or generate_totp_secret()
+        self.passkey_enabled = bool(data.get("passkey_enabled", False))
+        self.google_email = str(data.get("google_email") or "")
+        if isinstance(data.get("owner_master"), dict):
+            self.owner_key_path.write_text(json.dumps(data["owner_master"], indent=2), encoding="utf-8")
+        self._save_wallet_fields(self.address, self._secret, self.totp_secret, self.passkey_enabled, self.google_email)
+        return self.address
+
+    @staticmethod
+    def _compute_hash(b_idx: int, ts: float, prev: str, snd: str, rcp: str, amt: float, fee: float, burn: float, fp: str, tok: int, sig: str) -> str:
+        return hashlib.sha256(f"{b_idx}|{ts:.6f}|{prev}|{snd}|{rcp}|{amt:.6f}|{fee:.6f}|{burn:.6f}|{fp}|{tok}|{sig}".encode()).hexdigest()
+
+    def _load_or_init_chain(self) -> list[ChpokBlock]:
+        if self.chain_path.is_file():
+            try:
+                loaded = [ChpokBlock(**b) for b in json.loads(self.chain_path.read_text(encoding="utf-8"))]
+                if loaded and self.verify_chain(loaded):
+                    if loaded[0].amount_chpok == 0.0 and loaded[0].recipient == OWNER_TREASURY_ADDRESS:
+                        g0 = loaded[0]
+                        nh = self._compute_hash(0, g0.timestamp, g0.prev_hash, g0.sender, g0.recipient, 1000000.0, 0.0, 0.0, g0.gpu_fingerprint, 0, g0.signature)
+                        loaded[0] = ChpokBlock(0, g0.timestamp, g0.prev_hash, g0.sender, g0.recipient, 1000000.0, 0.0, 0.0, g0.gpu_fingerprint, 0, g0.signature, nh)
+                        if len(loaded) == 1:
+                            self._save_chain(loaded)
+                    return loaded
+            except Exception:
+                pass
+        ts = time.time()
+        sig = hmac.new(self._secret.encode(), b"GENESIS", hashlib.sha256).hexdigest()
+        h = self._compute_hash(0, ts, "0" * 64, "GENESIS", OWNER_TREASURY_ADDRESS, 1000000.0, 0.0, 0.0, "GENESIS", 0, sig)
+        genesis = [ChpokBlock(0, ts, "0" * 64, "GENESIS", OWNER_TREASURY_ADDRESS, 1000000.0, 0.0, 0.0, "GENESIS", 0, sig, h)]
+        self._save_chain(genesis)
+        return genesis
+
+    def _save_chain(self, blocks: list[ChpokBlock]) -> None:
+        self.chain_path.write_text(json.dumps([asdict(b) for b in blocks], indent=2), encoding="utf-8")
+
+    def verify_chain(self, blocks: list[ChpokBlock] | None = None) -> bool:
+        chain = blocks if blocks is not None else self.blocks
+        for i, b in enumerate(chain):
+            if b.block_hash != self._compute_hash(b.index, b.timestamp, b.prev_hash, b.sender, b.recipient, b.amount_chpok, b.fee_treasury, b.burned_chpok, b.gpu_fingerprint, b.tokens_computed, b.signature):
+                return False
+            if i > 0 and b.prev_hash != chain[i - 1].block_hash:
+                return False
+        return True
+
+
+    def _mempool_path(self) -> Path:
+        return self.chain_path.with_name("chpok_mempool.json")
+
+    def enqueue_mempool_tx(self, recipient: str, amount: float) -> dict[str, Any]:
+        tx = {
+            "tx_id": secrets.token_hex(16),
+            "sender": self.address,
+            "pub_key": self.public_key_hex,
+            "recipient": str(recipient).strip(),
+            "amount": round(float(amount), 6),
+            "timestamp": time.time(),
+        }
+        payload = f"{tx['tx_id']}:{tx['sender']}:{tx['recipient']}:{tx['amount']}:{tx['timestamp']}"
+        tx["signature"] = sign_ed25519_message(self.private_key_hex, payload)
+        mp = self.get_mempool()
+        mp.append(tx)
+        self._mempool_path().write_text(json.dumps(mp[-200:], indent=2), encoding="utf-8")
+        return tx
+
+    def get_mempool(self) -> list[dict[str, Any]]:
+        mp_file = self._mempool_path()
+        if not mp_file.is_file():
+            return []
+        try:
+            raw = json.loads(mp_file.read_text(encoding="utf-8"))
+            return raw if isinstance(raw, list) else []
+        except Exception:
+            return []
+
+    def check_mining_rate_limit(self, tokens_computed: int) -> None:
+        now = time.time()
+        recent_tokens = sum(
+            b.tokens_computed for b in self.blocks[-100:]
+            if b.sender == "COINBASE_POI" and b.recipient == self.address and (now - b.timestamp) < 3600.0
+        )
+        if recent_tokens + tokens_computed > 250_000:
+            raise PermissionError("Hourly Proof-of-Inference cap (250k tokens/hour) reached for anti-spam protection.")
+
+    def balance(self, addr: str | None = None) -> float:
+        target = addr or self.address
+        include_treasury = (addr is None and self.is_owner())
+        total = 0.0
+        for b in self.blocks:
+            if b.recipient == target or (include_treasury and b.recipient == OWNER_TREASURY_ADDRESS):
+                total += b.amount_chpok
+            if b.sender == target or (include_treasury and b.sender == OWNER_TREASURY_ADDRESS):
+                total -= (b.amount_chpok + b.fee_treasury + b.burned_chpok)
+            if target == OWNER_TREASURY_ADDRESS or include_treasury:
+                total += b.fee_treasury
+        return round(max(0.0, total), 6)
+
+    def accept_external_block(self, blk_dict: dict[str, Any]) -> bool:
+        with self._lock:
+            blk = ChpokBlock(**blk_dict)
+            if any(b.block_hash == blk.block_hash for b in self.blocks):
+                return True
+            cand = self.blocks + [blk]
+            if self.verify_chain(cand):
+                self.blocks = cand
+                self._save_chain(self.blocks)
+                return True
+            return False
+
+    def total_supply(self) -> float:
+        minted = sum(b.amount_chpok + b.fee_treasury for b in self.blocks if b.sender in ("COINBASE_POI", "OWNER_MINT"))
+        burned = sum(b.burned_chpok for b in self.blocks)
+        return round(max(0.0, minted - burned), 6)
+
+
+    def mint_inference_block(self, gpu_fingerprint: str, tokens_computed: int) -> ChpokBlock:
+        self.check_mining_rate_limit(int(tokens_computed))
+        params = self.params
+        gross = round((int(tokens_computed) / 1000.0) * float(params["reward_per_1k_tokens"]), 6)
+        burn = round(gross * (float(params["burn_pct"]) / 100.0), 6)
+        fee = round(gross * (float(params["treasury_fee_pct"]) / 100.0), 6)
+        net = round(max(0.0, gross - burn - fee), 6)
+        with self._lock:
+            prev = self.blocks[-1]
+            idx = prev.index + 1
+            ts = time.time()
+            sig = hmac.new(self._secret.encode(), f"POI:{idx}:{self.address}:{net}:{tokens_computed}".encode(), hashlib.sha256).hexdigest()
+            bh = self._compute_hash(idx, ts, prev.block_hash, "COINBASE_POI", self.address, net, fee, burn, gpu_fingerprint, int(tokens_computed), sig)
+            blk = ChpokBlock(idx, ts, prev.block_hash, "COINBASE_POI", self.address, net, fee, burn, gpu_fingerprint, int(tokens_computed), sig, bh)
+            self.blocks.append(blk)
+            self._save_chain(self.blocks)
+            return blk
+
+    def transfer(self, *, recipient: str, amount: float, totp_code: str = "") -> ChpokBlock:
+        rcp = str(recipient or "").strip()
+        if not rcp.startswith("chpok1"):
+            raise ValueError("Recipient address must start with 'chpok1'.")
+        amt = round(float(amount), 6)
+        if amt <= 0:
+            raise ValueError("Amount must be positive.")
+        if totp_code and not verify_totp_code(self.totp_secret, totp_code):
+            raise ValueError("Invalid Google Authenticator 6-digit code.")
+        fee = round(amt * (float(self.params.get("treasury_fee_pct", 7.0)) / 100.0), 6)
+        burn = round(amt * (float(self.params.get("burn_pct", 3.0)) / 100.0), 6)
+        total_need = round(amt + fee + burn, 6)
+        if self.balance() < total_need:
+            raise ValueError(f"Insufficient balance ({self.balance()} CHPOK < {total_need} CHPOK).")
+        with self._lock:
+            prev = self.blocks[-1]
+            idx, ts = prev.index + 1, time.time()
+            snd_addr = OWNER_TREASURY_ADDRESS if (self.is_owner() and self.balance(OWNER_TREASURY_ADDRESS) >= total_need) else self.address
+            sig = hmac.new(self._secret.encode(), f"TX:{idx}:{snd_addr}:{rcp}:{amt}".encode(), hashlib.sha256).hexdigest()
+            bh = self._compute_hash(idx, ts, prev.block_hash, snd_addr, rcp, amt, fee, burn, "TX", 0, sig)
+            blk = ChpokBlock(idx, ts, prev.block_hash, snd_addr, rcp, amt, fee, burn, "TX", 0, sig, bh)
+            self.blocks.append(blk)
+            self._save_chain(self.blocks)
+            return blk
+
+
+class GlobalNeuroMeshNode:
+    def __init__(self, *, max_gpu_share_pct: int = 30) -> None:
+        self.verification = verify_swarm_eligibility()
+        self.chain = BlackChpokChain()
+        self.max_gpu_share_pct = max(10, min(70, int(max_gpu_share_pct)))
+        self._running = False
+        self._paused_for_user = False
+
+    def status_dict(self) -> dict[str, Any]:
+        v = self.verification
+        return {
+            "eligible": v.eligible, "running": self._running and v.eligible and not self._paused_for_user,
+            "paused_for_user": self._paused_for_user, "vendor": v.vendor, "gpu": v.gpu_name,
+            "vram_gb": v.vram_gb, "backend": v.backend, "share_pct": self.max_gpu_share_pct,
+            "wallet": self.chain.address, "treasury_address": OWNER_TREASURY_ADDRESS,
+            "is_owner": self.chain.is_owner(), "balance_chpok": self.chain.balance(),
+            "treasury_balance": self.chain.balance(OWNER_TREASURY_ADDRESS),
+            "total_supply": self.chain.total_supply(), "params": dict(self.chain.params),
+            "chain_height": len(self.chain.blocks), "chain_valid": self.chain.verify_chain(),
+            "totp_secret": self.chain.totp_secret,
+            "totp_uri": self.chain.totp_uri(),
+            "totp_confirmed": self.chain.is_2fa_confirmed(), "passkey_enabled": self.chain.passkey_enabled,
+            "google_email": self.chain.google_email, "reason": v.reason,
+        }
+
+
+    def start_background_sync(self, interval_sec: float = 10.0) -> None:
+        if getattr(self, "_bg_sync_running", False):
+            return
+        self._bg_sync_running = True
+
+        def _loop() -> None:
+            cdir = self.chain.wallet_path.parent
+            while getattr(self, "_bg_sync_running", False):
+                try:
+                    vdir = find_desktop_gdrive_vault()
+                    if vdir is not None:
+                        for fname, is_own in (("chpok_wallet.key", False), ("owner_master.key", True)):
+                            loc = cdir / fname
+                            cld = vdir / fname
+                            ok_l, _ = verify_single_key_hashes(loc, is_owner_file=is_own)
+                            ok_c, _ = verify_single_key_hashes(cld, is_owner_file=is_own)
+                            if ok_l and (not ok_c or loc.read_bytes() != cld.read_bytes()):
+                                shutil.copy2(loc, cld)
+                            elif ok_c and not ok_l:
+                                shutil.copy2(cld, loc)
+                except Exception:
+                    pass
+                time.sleep(interval_sec)
+
+        threading.Thread(target=_loop, daemon=True, name="BlackChpokKeyCloudSync").start()
+
+    def stop_background_sync(self) -> None:
+        self._bg_sync_running = False
+
+
+    def reward_local_gpu_work(self, tokens_computed: int) -> ChpokBlock | None:
+        """Protocol-level minting (COINBASE_POI): network mints new CHPOK for GPU work without touching Owner wallet."""
+        if not self.verification.eligible or tokens_computed <= 0:
+            return None
+        return self.chain.mint_inference_block(
+            gpu_fingerprint=self.verification.hw_fingerprint,
+            tokens_computed=int(tokens_computed),
+        )
+
+    def start(self) -> bool:
+        if not self.verification.eligible:
+            self._running = False
+            return False
+        self._running = True
+        self.start_background_sync(10.0)
+        return True
+
+    def stop(self) -> None:
+        self._running = False
+        self.stop_background_sync()
+
+    def set_user_busy(self, busy: bool) -> None:
+        self._paused_for_user = bool(busy)

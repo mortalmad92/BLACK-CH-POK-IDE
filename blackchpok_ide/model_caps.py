@@ -27,23 +27,24 @@ TOOLS = "tools"
 REASONING = "reasoning"
 VISION = "vision"
 AUDIO = "audio"
+UNCENSORED = "uncensored"
 
 ICONS: dict[str, str] = {
-    TOOLS: "🔨",
-    REASONING: "🧠",
-    VISION: "🖼",
+    TOOLS: "\U0001f6e0",
+    REASONING: "\U0001f9e0",
+    VISION: "\U0001f441",
     AUDIO: "🎙",
 }
 
 LABELS: dict[str, str] = {
-    TOOLS: "Підтримує інструменти",
-    REASONING: "Думаюча модель",
-    VISION: "Читає зображення",
+    TOOLS: "\U0001f6e0",
+    REASONING: "\U0001f9e0",
+    VISION: "\U0001f441",
     AUDIO: "Працює з голосом",
 }
 
 #: Порядок показу позначок.
-ORDER: tuple[str, ...] = (TOOLS, REASONING, VISION, AUDIO)
+ORDER: tuple[str, ...] = (TOOLS, REASONING, VISION, AUDIO, UNCENSORED)
 
 
 # ── Ознаки в назві ──────────────────────────────────────────────────────────
@@ -58,13 +59,13 @@ TOOL_FAMILIES: tuple[str, ...] = (
 
 #: Ознаки «думаючих» моделей.
 REASONING_MARKERS: tuple[str, ...] = (
-    "reasoner", "reasoning", "thinking", "-r1", "deepseek-r1", "qwq",
+    "reasoner", "reasoning", "thinking", "-r1", "gemini-2.5-pro", "deepseek-r1", "qwq",
     "o1-", "o3-", "o4-", "magistral", "marco-o", "reflection",
 )
 
 #: Ознаки моделей, що читають зображення.
 VISION_MARKERS: tuple[str, ...] = (
-    "vision", "-vl", "vl-", "llava", "bakllava", "pixtral", "moondream",
+    "vision", "-vl", "vl-", "ministral-3", "ministral3", "qwen3-vl", "gemini-2.5", "gemini-2.0", "llava", "bakllava", "pixtral", "moondream",
     "minicpm-v", "internvl", "qwen2-vl", "qwen2.5-vl", "gemma3", "gemma-3",
     "idefics",
     "cogvlm", "paligemma", "florence", "smolvlm", "phi-3.5-vision",
@@ -72,6 +73,12 @@ VISION_MARKERS: tuple[str, ...] = (
 )
 
 #: Ознаки голосових моделей.
+
+UNCENSORED_MARKERS: tuple[str, ...] = (
+    "abliterated", "uncensored", "lorablated", "heretic", "dolphin-",
+    "lexi-", "wizardlm-uncensored", "nous-hermes", "mythomax",
+)
+
 AUDIO_MARKERS: tuple[str, ...] = (
     "whisper", "audio", "speech", "voice", "bark", "tortoise", "coqui",
     "parakeet", "wav2vec", "hubert", "seamless", "moshi", "qwen-audio",
@@ -302,12 +309,12 @@ __all__ = [
 
 
 def resolve_tool_protocol(model_name: str, base_url: str = "") -> str:
-    """??????????? ????????? ??????????? ???????? ??????? ???????????? ??? ??????? ??????.
+    """.........?? ......... .........?? ......?? ......? ............ ... ......? .......
 
-    ????????:
-    - "native_cloud"  ??? ??????? API (Gemini, OpenAI, Anthropic, OpenRouter ????);
-    - "local_jinja"   ??? ????????? ??????? ?? ?????????? Jinja tool-calling ? llama.cpp;
-    - "prompt_xml"    ????????? ????????? ???????? <tool_call> ??? ?????? GGUF ??? ???????.
+    ......??:
+    - "native_cloud"  ... ......? API (Gemini, OpenAI, Anthropic, OpenRouter ...?);
+    - "local_jinja"   ... ......... ......? ?? .........? Jinja tool-calling ? llama.cpp;
+    - "prompt_xml"    ......... ......... ......?? <tool_call> ... ...... GGUF ... ......?.
     """
     m = str(model_name or "").strip().lower()
     u = str(base_url or "").strip().lower()

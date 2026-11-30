@@ -698,14 +698,14 @@ def _uah_rate() -> Optional[float]:
 
 
 def _google_pages(query: str, *, limit: int = 5) -> list[Source]:
-    """????? ???????? ? Google Search (??? API-?????) ? ???????? ?? DDG."""
+    """BlackChpok IDE 3.0.0."""
     q = urllib.parse.quote_plus(query)
     url = "https://" + "www.google.com" + "/search?q=" + q + f"&hl=uk&num={limit}"
     body, code = http_get(url, timeout=12, limit=180_000)
     if code >= 400 or not body:
         return []
     out: list[Source] = []
-    # ????????? ????????? <h3> ?? ???????? ????????? ? ?????? Google
+    # BlackChpok IDE 3.0.0
     for m in re.finditer(r'<a[^>]+href="(?:/url\?q=)?(https?://[^"&]+)[^"]*"[^>]*>.*?<h3[^>]*>(.*?)</h3>', body, re.S | re.I):
         href = html_module.unescape(m.group(1))
         if any(d in href for d in ("google.com", "gstatic.com", "accounts.google")):
@@ -717,7 +717,7 @@ def _google_pages(query: str, *, limit: int = 5) -> list[Source]:
         out.append(Source(
             title=title[:140],
             url=href,
-            snippet=f"????????? Google: {title}",
+            snippet=f"......... Google: {title}",
             kind="google",
         ))
         if len(out) >= limit:
@@ -727,7 +727,7 @@ def _google_pages(query: str, *, limit: int = 5) -> list[Source]:
 
 
 def _multi_web_pages(query: str, *, limit: int = 5) -> list[Source]:
-    """??????? ??????-?????: Bing ?? Brave Search ??? ????????? ?? ???? ?????????."""
+    """BlackChpok IDE 3.0.0."""
     q = urllib.parse.quote_plus(query)
     out: list[Source] = []
     seen: set[str] = set()
@@ -820,7 +820,7 @@ def search(query: str, *, timeout: int = DEFAULT_TIMEOUT,
             for source in g_sources:
                 result.sources.append(source)
         except Exception:  # noqa: BLE001
-            LOG.debug("Google Search ???????????", exc_info=True)
+            LOG.debug("Google Search .........??", exc_info=True)
         try:
             for source in _multi_web_pages(clean):
                 result.sources.append(source)

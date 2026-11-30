@@ -565,7 +565,7 @@ class ChatStore:
         active = _as_text(raw_active)
         self.active_id = active if any(chat.id == active for chat in restored) else ""
 
-    def save(self) -> None:
+    def _save_sync(self) -> None:
         """Записати стан атомарно (``.tmp`` + :func:`os.replace`)."""
         payload = {
             "version": 1,
@@ -591,6 +591,33 @@ class ChatStore:
                 pass
 
     # ── доступ ─────────────────────────────────────────────────────────────
+
+    def save(self) -> None:
+        """BlackChpok IDE 3.0.0."""
+        import threading as _th_cs
+        lock = getattr(self, "_save_lock", None)
+        if lock is None:
+            lock = _th_cs.Lock()
+            self._save_lock = lock
+        timer = getattr(self, "_save_timer", None)
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:
+                pass
+
+        def _worker():
+            with lock:
+                try:
+                    self._save_sync()
+                except Exception:
+                    pass
+
+        t = _th_cs.Timer(0.25, _worker)
+        t.daemon = True
+        self._save_timer = t
+        t.start()
+
     def get(self, chat_id: str) -> Chat | None:
         """Знайти розмову за ідентифікатором."""
         if not chat_id:

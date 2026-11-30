@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import tkinter as tk
+from tkinter import ttk
 
 _LANG_FILE = Path.home() / ".blackchpok_lang"
 _CURRENT_LANG = "uk"
@@ -12,7 +13,13 @@ _FLAG_CACHE: dict[str, tk.PhotoImage] = {}
 def get_lang() -> str:
     global _CURRENT_LANG
     try:
-        if _LANG_FILE.is_file():
+        for _cand_f in (_APPDATA_LANG_FILE, _LANG_FILE):
+            if _cand_f.is_file():
+                val = _cand_f.read_text(encoding="utf-8").strip().lower()
+                if val in ("uk", "en"):
+                    _CURRENT_LANG = val
+                    return _CURRENT_LANG
+        if False:
             val = _LANG_FILE.read_text(encoding="utf-8").strip().lower()
             if val in ("uk", "en"):
                 _CURRENT_LANG = val
@@ -26,13 +33,22 @@ def set_lang(lang: str) -> str:
     val = "en" if str(lang or "").strip().lower().startswith("en") else "uk"
     _CURRENT_LANG = val
     try:
-        _LANG_FILE.write_text(val, encoding="utf-8")
+        _persist_lang_everywhere(val)
+        notify_all_windows(val)
     except Exception:
         pass
     return val
 
 
+import time as _time_i18n
+_LAST_TOGGLE_TS = 0.0
+
 def toggle_lang() -> str:
+    global _LAST_TOGGLE_TS
+    now = _time_i18n.monotonic()
+    if now - _LAST_TOGGLE_TS < 0.25:
+        return get_lang()
+    _LAST_TOGGLE_TS = now
     return set_lang("en" if get_lang() == "uk" else "uk")
 
 
@@ -132,7 +148,11 @@ def translate_text(text: str, target_lang: str | None = None) -> str:
     stripped = text.strip()
     if stripped in mapping:
         return text.replace(stripped, mapping[stripped], 1)
-    return text
+    out = text
+    for src, dst in sorted(mapping.items(), key=lambda kv: -len(kv)):
+        if len(src) >= 6 and src in out:
+            out = out.replace(src, dst)
+    return out
 
 
 def tr(key: str) -> str:
@@ -162,6 +182,16 @@ def apply_to_widget_tree(root: tk.Misc | None, target_lang: str | None = None) -
                                     w.entryconfigure(idx, label=nl)
                         except Exception:
                             pass
+            elif isinstance(w, ttk.Notebook):
+                for tab_id in w.tabs():
+                    try:
+                        tt = w.tab(tab_id, "text")
+                        if isinstance(tt, str) and tt.strip():
+                            nt = translate_text(tt, lang)
+                            if nt != tt:
+                                w.tab(tab_id, text=nt)
+                    except Exception:
+                        pass
             else:
                 cur_txt = w.cget("text")
                 if isinstance(cur_txt, str) and cur_txt.strip():
@@ -177,3 +207,130 @@ def apply_to_widget_tree(root: tk.Misc | None, target_lang: str | None = None) -
             pass
 
     _walk(root)
+
+import weakref as _weakref_i18n
+
+_APPDATA_LANG_FILE = Path.home() / "AppData" / "Roaming" / "BlackChpokIDE" / "lang.txt"
+_OPEN_WINDOWS: list = []
+_LANG_LISTENERS: list = []
+
+
+def _persist_lang_everywhere(val: str) -> None:
+    for fp in (_LANG_FILE, _APPDATA_LANG_FILE):
+        try:
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_text(val, encoding="utf-8")
+        except Exception:
+            pass
+
+
+def on_lang_change(callback) -> None:
+    if callback not in _LANG_LISTENERS:
+        _LANG_LISTENERS.append(callback)
+
+
+def register_window(win: tk.Misc | None) -> None:
+    if win is None:
+        return
+    try:
+        _OPEN_WINDOWS.append(_weakref_i18n.ref(win))
+        lang = get_lang()
+        apply_to_widget_tree(win, lang)
+        win.after(120, lambda w=win, l=lang: apply_to_widget_tree(w, l))
+    except Exception:
+        pass
+
+
+def notify_all_windows(target_lang: str | None = None) -> None:
+    lang = target_lang or get_lang()
+    alive = []
+    for ref in _OPEN_WINDOWS:
+        w = ref()
+        if w is not None:
+            try:
+                if w.winfo_exists():
+                    alive.append(ref)
+                    apply_to_widget_tree(w, lang)
+            except Exception:
+                pass
+    _OPEN_WINDOWS[:] = alive
+    for cb in list(_LANG_LISTENERS):
+        try:
+            cb(lang)
+        except Exception:
+            pass
+
+
+_ORIG_TOPLEVEL_INIT = tk.Toplevel.__init__
+
+
+def _patched_toplevel_init(self, *args, **kwargs):
+    _ORIG_TOPLEVEL_INIT(self, *args, **kwargs)
+    try:
+        register_window(self)
+    except Exception:
+        pass
+
+
+if getattr(tk.Toplevel.__init__, "__name__", "") != "_patched_toplevel_init":
+    tk.Toplevel.__init__ = _patched_toplevel_init
+
+import json as _json_i18n
+
+def _load_full_locale_json() -> None:
+    try:
+        jp = Path(__file__).with_name("locale_uk_en.json")
+        if jp.is_file():
+            raw = _json_i18n.loads(jp.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for uk, en in raw.items():
+                    if isinstance(uk, str) and isinstance(en, str) and uk and en and uk != en:
+                        _UK_TO_EN.setdefault(uk, en)
+                        _EN_TO_UK.setdefault(en, uk)
+    except Exception:
+        pass
+
+_load_full_locale_json()
+
+_ORIG_WIDGET_INIT = tk.Widget.__init__
+_ORIG_WIDGET_CONF = tk.Widget.configure
+_ORIG_NB_ADD = ttk.Notebook.add
+_ORIG_WM_TITLE = tk.Wm.wm_title
+
+def _tr_kw(kw: dict) -> None:
+    try:
+        if "text" in kw and isinstance(kw["text"], str) and kw["text"].strip():
+            kw["text"] = translate_text(kw["text"])
+    except Exception:
+        pass
+
+def _patched_widget_init(self, master, widgetName, cnf={}, kw={}, extra=()):
+    if isinstance(cnf, dict):
+        _tr_kw(cnf)
+    if isinstance(kw, dict):
+        _tr_kw(kw)
+    _ORIG_WIDGET_INIT(self, master, widgetName, cnf, kw, extra)
+
+def _patched_widget_conf(self, cnf=None, **kw):
+    if isinstance(cnf, dict):
+        _tr_kw(cnf)
+    if kw:
+        _tr_kw(kw)
+    return _ORIG_WIDGET_CONF(self, cnf, **kw)
+
+def _patched_nb_add(self, child, **kw):
+    _tr_kw(kw)
+    return _ORIG_NB_ADD(self, child, **kw)
+
+def _patched_wm_title(self, string=None):
+    if isinstance(string, str) and string.strip():
+        string = translate_text(string)
+    return _ORIG_WM_TITLE(self, string)
+
+if getattr(tk.Widget.__init__, "__name__", "") != "_patched_widget_init":
+    tk.Widget.__init__ = _patched_widget_init
+    tk.Widget.configure = _patched_widget_conf
+    tk.Widget.config = _patched_widget_conf
+    ttk.Notebook.add = _patched_nb_add
+    tk.Wm.wm_title = _patched_wm_title
+    tk.Wm.title = _patched_wm_title

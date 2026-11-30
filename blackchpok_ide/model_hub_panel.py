@@ -169,6 +169,17 @@ class ModelHubPanel(ttk.Frame):
             search, text="⧉ Вставити", style="Icon.TButton",
             command=self._paste_query)
         self.paste_btn.grid(row=0, column=3, padx=(4, 0))
+
+        def _search_uncensored_debug():
+            self.query.set("abliterated GGUF")
+            self.start_search()
+
+        self.uncensored_btn = ttk.Button(
+            search, text="\U0001f513 \u0411\u0435\u0437 \u0446\u0435\u043d\u0437\u0443\u0440\u0438 (Debug)", style="Icon.TButton",
+            command=_search_uncensored_debug)
+        self.uncensored_btn.grid(row=0, column=4, padx=(4, 0))
+        widgets.Tip(self.uncensored_btn, "\u0417\u043d\u0430\u0439\u0442\u0438 \u043b\u043e\u043a\u0430\u043b\u044c\u043d\u0456 GGUF-\u043c\u043e\u0434\u0435\u043b\u0456 \u0431\u0435\u0437 \u0446\u0435\u043d\u0437\u0443\u0440\u0438 (abliterated) \u0434\u043b\u044f \u0434\u0435\u0431\u0430\u0433\u0443 \u0439 \u0442\u0435\u0441\u0442\u0443\u0432\u0430\u043d\u043d\u044f")
+
         widgets.Tip(self.paste_btn,
                     "Вставити назву з буфера обміну (працює і без Ctrl+V)")
 
@@ -701,12 +712,11 @@ class ModelHubPanel(ttk.Frame):
                 icons = model_caps.split_icons(caps)
             else:
                 # Немає тесту — показуємо «?» замість вигаданих значків.
-                guessed = caps.icon_text()
-                icons = f"? {guessed}" if guessed else "?"
+                icons = model_caps.split_icons(caps)
             state = "на диску" if exists else "видалено"
             self.local_list.insert("", "end", text=str(path), values=(
                 icons,
-                path.name,
+                f"{path.name}  {icons}" if icons.strip() else path.name,
                 f"{size / 2**30:.2f} ГБ" if size else "—",
                 state))
 

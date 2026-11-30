@@ -139,6 +139,10 @@ class SettingsDialog(tk.Toplevel):
             if existing is not None:
                 widgets.lift_modal(existing)
             return
+        try:
+            theme.apply_modern_ttk_2026(self)
+        except Exception:
+            pass
         self._build()
         self.bind("<Escape>", lambda _e: self.destroy())
         # Журнал налаштувань наповнюється з фонових потоків (завантаження
@@ -157,6 +161,39 @@ class SettingsDialog(tk.Toplevel):
         footer.pack(side="bottom", fill="x", padx=12, pady=12)
         ttk.Button(footer, text="Скасувати", command=self.destroy).pack(side="right", padx=(6, 0))
         ttk.Button(footer, text="Зберегти", style="Accent.TButton", command=self._save).pack(side="right")
+
+        
+        hero_sd = tk.Frame(self, bg=theme.BG_ELEVATED, highlightthickness=1, highlightbackground=theme.BORDER)
+        hero_sd.pack(fill="x", padx=12, pady=(10, 4))
+        tk.Label(
+            hero_sd,
+            text="\u25c8 BlackChpok IDE 3.0.0  \u00b7  Control Center",
+            bg=theme.BG_ELEVATED, fg=theme.FG_BRIGHT, font=theme.font(11, "bold"),
+        ).pack(side="left", padx=12, pady=8)
+        tk.Label(
+            hero_sd,
+            text="NEUROMESH \u221e  \u00b7  2026 Cyber-Obsidian",
+            bg=theme.ACCENT_SOFT, fg=theme.ACCENT, font=theme.font(8, "bold"), padx=8, pady=3,
+        ).pack(side="left", padx=(4, 8))
+
+        def _sd_toggle_lang():
+            from . import i18n as _i18n_sd
+            nl = _i18n_sd.toggle_lang()
+            _sd_lang_btn.configure(text=f"Lang: {nl.upper()}")
+            try:
+                _i18n_sd.apply_to_widget_tree(self, nl)
+                if self.master is not None:
+                    _i18n_sd.apply_to_widget_tree(self.master.winfo_toplevel(), nl)
+            except Exception:
+                pass
+
+        from . import i18n as _i18n_init
+        _sd_lang_btn = widgets.HoverLabel(
+            hero_sd, text=f"Lang: {_i18n_init.get_lang().upper()}", command=_sd_toggle_lang,
+            bg=theme.BG_CARD, fg=theme.ACCENT, hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
+            font=theme.font(9, "bold"), padx=10, pady=4,
+        )
+        _sd_lang_btn.pack(side="right", padx=10, pady=6)
 
         notebook = ttk.Notebook(self)
         notebook.pack(side="top", fill="both", expand=True, padx=12, pady=(12, 0))
