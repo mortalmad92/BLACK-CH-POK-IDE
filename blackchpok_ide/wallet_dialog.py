@@ -137,27 +137,30 @@ class WalletCabinetDialog(tk.Toplevel):
         self.destroy()
 
     # ?????????? ?? ????? ???????? v3.0
-    def _publish_seed_to_gh(self, st: dict) -> None:
-        import subprocess as _sp, time as _tm
-        p2p = getattr(self.master, "swarm_p2p", None)
-        peers_list = []
-        if p2p is not None:
-            wan = getattr(p2p, "public_url", "") or f"http://{p2p._local_ip()}:{p2p.port}"
-            peers_list.append({"url": wan, "gpu": st["gpu"], "vram": st["vram_gb"]})
-            for u in list(getattr(p2p, "peers", {}).keys()):
-                if u != wan:
-                    peers_list.append({"url": u})
-        Path("swarm_seed_peers.json").write_text(
-            json.dumps({"network": "BlackChpok Global NeuroMesh v3", "updated_at": _tm.time(), "peers": peers_list}, indent=2),
-            encoding="utf-8",
-        )
-        try:
-            _sp.run(["git", "add", "swarm_seed_peers.json"], check=True)
-            _sp.run(["git", "commit", "-m", "Update global swarm_seed_peers.json"], check=True)
-            _sp.run(["git", "push"], check=True)
-            messagebox.showinfo("GitHub Seed Published", f"Published {len(peers_list)} active nodes to GitHub!", parent=self)
-        except Exception:
-            messagebox.showinfo("Seed Saved Locally", f"Updated swarm_seed_peers.json locally ({len(peers_list)} nodes).", parent=self)
+    def _publish_seed_to_gh(self, status_lbl: Any = None) -> None:
+        """Runs zero-IP Mainline DHT (BEP-5) discovery & ephemeral RAM announce without touching GitHub."""
+        def _run_dht() -> None:
+            p2p = getattr(self.master, "swarm_p2p", None)
+            port = int(getattr(p2p, "port", 38901))
+            res = dht_discovery.MainlineDhtClient(service_port=port).discover_and_announce(timeout=2.5, max_hops=2)
+            cnt = int(res.get("dht_nodes_responded", 0))
+            peers = res.get("peers") or []
+            if p2p is not None and peers:
+                import time as _tm
+                for purl in peers:
+                    if purl != getattr(p2p, "public_url", ""):
+                        p2p.peers[purl] = {"url": purl, "last_seen": _tm.time(), "source": "mainline_dht"}
+                p2p._save_peers()
+            msg = f"Mainline DHT (Zero-IP): {cnt} ?????? Kademlia ?????????  ???????? {len(peers)} ????? BlackChpok Chain"
+            def _ui() -> None:
+                if status_lbl is not None:
+                    try:
+                        status_lbl.configure(text=msg)
+                    except Exception:
+                        pass
+                messagebox.showinfo("BlackChpok Chain  Mainline DHT (BEP-5)", msg, parent=self)
+            self.after(0, _ui)
+        threading.Thread(target=_run_dht, daemon=True).start()
 
     def _refresh_live_views(self, force: bool = False) -> None:
         try:
@@ -440,8 +443,8 @@ class WalletCabinetDialog(tk.Toplevel):
 
             r_act = tk.Frame(co, bg=theme.BG_CARD)
             r_act.pack(fill="x", padx=14, pady=(8, 6))
-            ttk.Button(r_act, text="\U0001f4e1 " + _t("Publish Swarm Seed to GitHub"), style="Icon.TButton", command=lambda: self._publish_seed_to_gh(st)).pack(side="left")
-            ttk.Label(r_act.master, text="\u2139 \u041e\u043d\u043e\u0432\u043b\u044e\u0454 swarm_seed_peers.json \u043d\u0430 GitHub \u0432\u0430\u0448\u043e\u044e IP:Port \u0430\u0434\u0440\u0435\u0441\u043e\u044e, \u0449\u043e\u0431 \u0456\u043d\u0448\u0456 \u041f\u041a \u0437\u043d\u0430\u0445\u043e\u0434\u0438\u043b\u0438 \u0432\u0443\u0437\u043e\u043b \u0430\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u043d\u043e.", foreground="#94a3b8", wraplength=640).pack(anchor="w", padx=12, pady=(2, 8))
+            ttk.Button(r_act, text="\U0001f4e1 " + "\u041e\u043f\u0438\u0442\u0430\u0442\u0438 \u043c\u0435\u0440\u0435\u0436\u0443 Mainline DHT (Zero-IP)", style="Icon.TButton", command=lambda: self._publish_seed_to_gh(st)).pack(side="left")
+            ttk.Label(r_act.master, text=f"\u2139 \u0415\u043c\u0456\u0441\u0456\u044f: {self.node.chain.total_minted_supply():,.2f} / 21,000,000 $CHPOK \u00b7 \u0421\u0442\u0430\u0432\u043a\u0430 (Halving): {self.node.chain.effective_reward_rate()} $CHPOK/1k \u00b7 \u041c\u0435\u0434\u0456\u0430\u043d\u0430 GPU (12GB): {swarm_mesh.GLOBAL_TPS_TELEMETRY.median_tps(12.0)} tok/s (\u043b\u0456\u043c\u0456\u0442 {swarm_mesh.GLOBAL_TPS_TELEMETRY.dynamic_max_tps(12.0)} tok/s) \u00b7 Zero-IP Mainline DHT", foreground="#94a3b8", wraplength=640).pack(anchor="w", padx=12, pady=(2, 8))
             ttk.Button(r_act, text=_t("Save & Broadcast to Network"), style="Accent.TButton", command=_save_and_broadcast).pack(side="right")
 
             c_mint = tk.Frame(t_own, bg=theme.BG_CARD, highlightthickness=1, highlightbackground=theme.BORDER)
