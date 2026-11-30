@@ -45,3 +45,6 @@ def run(workspace: str = "") -> int:
         return launch(settings)
     finally:
         lock.release()
+
+from .self_diagnostics import start_background_diagnostics
+start_background_diagnostics()

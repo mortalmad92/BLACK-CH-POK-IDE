@@ -1,0 +1,84 @@
+"""Silent startup self-diagnostics for BlackChpok IDE 3.0.0.
+Prints ONLY errors to stdout/stderr and writes full tracebacks to diagnostic_report.log.
+"""
+
+from __future__ import annotations
+
+import datetime
+import importlib
+from pathlib import Path
+import py_compile
+import sys
+import traceback
+
+
+MODULES_TO_CHECK = (
+    "blackchpok_ide.config",
+    "blackchpok_ide.hardware",
+    "blackchpok_ide.swarm_mesh",
+    "blackchpok_ide.swarm_p2p",
+    "blackchpok_ide.wallet_dialog",
+)
+
+
+def run_startup_diagnostics(log_path: Path | None = None) -> list[str]:
+    """Runs fast syntax, module import, and blockchain integrity checks at startup."""
+    errors: list[str] = []
+    pkg_dir = Path(__file__).resolve().parent
+    root_dir = pkg_dir.parent
+    report_file = log_path or (root_dir / "diagnostic_report.log")
+
+    # 1. Bytecode compile check across all .py files in blackchpok_ide
+    for py_file in sorted(pkg_dir.glob("*.py")):
+        try:
+            py_compile.compile(str(py_file), doraise=True)
+        except Exception as exc:
+            errors.append(f"[SYNTAX/COMPILE] {py_file.name}: {exc}")
+
+    # 2. Import core modules
+    for mod_name in MODULES_TO_CHECK:
+        try:
+            importlib.import_module(mod_name)
+        except Exception:
+            errors.append(f"[IMPORT] {mod_name}:\n{traceback.format_exc().strip()}")
+
+    # 3. Verify local CHPOK blockchain & Ed25519 crypto
+    try:
+        from blackchpok_ide import swarm_mesh
+        priv, pub = swarm_mesh.generate_ed25519_keypair("startup_diag_probe")
+        sig = swarm_mesh.sign_ed25519_message(priv, "ping")
+        if not swarm_mesh.verify_ed25519_signature(pub, "ping", sig):
+            errors.append("[CRYPTO] Ed25519 signature self-check failed.")
+        chain = swarm_mesh.BlackChpokChain()
+        if not chain.verify_chain(chain.blocks):
+            errors.append(f"[BLOCKCHAIN] Chain verification failed (height={len(chain.blocks)}).")
+    except Exception:
+        errors.append(f"[BLOCKCHAIN] Exception during chain check:\n{traceback.format_exc().strip()}")
+
+    ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if errors:
+        header = f"=== BlackChpok IDE 3.0.0 DIAGNOSTIC ERRORS ({ts}) ===\n"
+        body = header + "\n\n".join(errors) + "\n"
+        try:
+            report_file.write_text(body, encoding="utf-8")
+        except Exception:
+            pass
+        print(body, file=sys.stderr, flush=True)
+    else:
+        try:
+            report_file.write_text(f"[{ts}] OK: 0 errors detected.\n", encoding="utf-8")
+        except Exception:
+            pass
+    return errors
+
+import threading
+
+
+def start_background_diagnostics(log_path: Path | None = None) -> None:
+    """Runs startup diagnostics in a non-blocking daemon thread so IDE starts immediately."""
+    threading.Thread(
+        target=run_startup_diagnostics,
+        args=(log_path,),
+        daemon=True,
+        name="BlackChpokSelfDiag",
+    ).start()

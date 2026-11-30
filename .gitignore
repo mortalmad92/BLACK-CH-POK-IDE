@@ -122,3 +122,5 @@ __pycache__/
 *.key
 *_secret.json
 owner_master*
+
+diagnostic_report.log
