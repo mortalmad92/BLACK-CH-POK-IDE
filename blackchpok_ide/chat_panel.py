@@ -802,6 +802,42 @@ class ChatPanel(tk.Frame):
         self.feed = self.scroll.inner
         self._feed_host_container = self.scroll
 
+        # ??????????? ????????? Hero Hub ??? ?????????? ????
+        self.chat_hero_hub = tk.Frame(self.scroll, bg=theme.BG, bd=0, highlightthickness=0)
+        self.chat_hero_hub.place(relx=0.5, rely=0.45, anchor="center")
+
+        tk.Label(self.chat_hero_hub, text="\u2726  BlackChpok AI Assistant", bg=theme.BG, fg="#f8fafc", font=("Segoe UI", 15, "bold")).pack(anchor="center")
+        tk.Label(self.chat_hero_hub, text="Autonomous Agent \u00b7 Native Tool Selection \u00b7 BlackChpok Chain ($CHPOK)", bg=theme.BG, fg="#38bdf8", font=("Segoe UI", 8, "bold")).pack(anchor="center", pady=(2, 14))
+
+        hero_grid = tk.Frame(self.chat_hero_hub, bg=theme.BG)
+        hero_grid.pack(fill="x")
+        hero_grid.columnconfigure(0, weight=1, uniform="hchat")
+        hero_grid.columnconfigure(1, weight=1, uniform="hchat")
+
+        def _use_prompt(txt: str) -> None:
+            try:
+                self.input_box.delete("1.0", "end")
+                self.input_box.insert("1.0", txt)
+                self.input_box.focus_set()
+            except Exception:
+                pass
+
+        def _prompt_card(r: int, c: int, icon: str, title: str, subtitle: str, prompt_txt: str, accent: str) -> None:
+            card = tk.Frame(hero_grid, bg="#131c31", highlightbackground="#24324d", highlightthickness=1, cursor="hand2")
+            card.grid(row=r, column=c, sticky="nsew", padx=5, pady=5)
+            tk.Frame(card, bg=accent, height=2).pack(fill="x")
+            lbl_t = tk.Label(card, text=f"{icon}  {title}", bg="#131c31", fg="#f8fafc", font=("Segoe UI", 9, "bold"), anchor="w")
+            lbl_t.pack(fill="x", padx=12, pady=(8, 2))
+            lbl_s = tk.Label(card, text=subtitle, bg="#131c31", fg="#94a3b8", font=("Segoe UI", 8), anchor="w")
+            lbl_s.pack(fill="x", padx=12, pady=(0, 8))
+            for w in (card, lbl_t, lbl_s):
+                w.bind("<Button-1>", lambda _e, p=prompt_txt: _use_prompt(p))
+
+        _prompt_card(0, 0, "\u25c8", "\u0410\u043d\u0430\u043b\u0456\u0437 \u043f\u0440\u043e\u0454\u043a\u0442\u0443", "\u0421\u0442\u0440\u0443\u043a\u0442\u0443\u0440\u0430 \u0444\u0430\u0439\u043b\u0456\u0432 \u0456 \u0430\u0440\u0445\u0456\u0442\u0435\u043a\u0442\u0443\u0440\u0430", "\u041f\u0440\u043e\u0430\u043d\u0430\u043b\u0456\u0437\u0443\u0439 \u0441\u0442\u0440\u0443\u043a\u0442\u0443\u0440\u0443 \u0446\u044c\u043e\u0433\u043e \u043f\u0440\u043e\u0454\u043a\u0442\u0443 \u0442\u0430 \u043e\u043f\u0438\u0448\u0438 \u0433\u043e\u043b\u043e\u0432\u043d\u0456 \u043c\u043e\u0434\u0443\u043b\u0456.", "#38bdf8")
+        _prompt_card(0, 1, "\u2726", "\u0421\u0442\u0432\u043e\u0440\u0438\u0442\u0438 \u0432\u0435\u0431-\u0434\u043e\u0434\u0430\u0442\u043e\u043a", "HTML / CSS / JS \u0437 Live Preview", "\u0421\u0442\u0432\u043e\u0440\u0438 \u0441\u0443\u0447\u0430\u0441\u043d\u0438\u0439 \u0430\u0434\u0430\u043f\u0442\u0438\u0432\u043d\u0438\u0439 \u043b\u0435\u043d\u0434\u0456\u043d\u0433 \u0456 \u043f\u043e\u043a\u0430\u0436\u0438 \u0439\u043e\u0433\u043e \u0432 Live Preview.", "#10b981")
+        _prompt_card(1, 0, "\u2699", "\u041f\u043e\u0448\u0443\u043a \u0456 \u0432\u0438\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u043d\u044f \u0431\u0430\u0433\u0456\u0432", "\u0410\u0443\u0434\u0438\u0442 \u043a\u043e\u0434\u0443 \u0442\u0430 \u0437\u0430\u043f\u0443\u0441\u043a \u0442\u0435\u0441\u0442\u0456\u0432", "\u041f\u0435\u0440\u0435\u0432\u0456\u0440 \u043a\u043e\u0434 \u043f\u0440\u043e\u0454\u043a\u0442\u0443 \u043d\u0430 \u043f\u043e\u043c\u0438\u043b\u043a\u0438 \u0442\u0430 \u0437\u0430\u043f\u0443\u0441\u0442\u0438 \u0442\u0435\u0441\u0442\u0438.", "#f59e0b")
+        _prompt_card(1, 1, "\u26a1", "P2P \u0421\u0443\u0431\u0430\u0433\u0435\u043d\u0442\u0438 ($CHPOK)", "\u041f\u0430\u0440\u0430\u043b\u0435\u043b\u044c\u043d\u0435 \u0432\u0438\u043a\u043e\u043d\u0430\u043d\u043d\u044f \u0432 \u043c\u0435\u0440\u0435\u0436\u0456", "/swarm_plan \u041f\u0440\u043e\u0432\u0435\u0434\u0438 \u043a\u043e\u043c\u043f\u043b\u0435\u043a\u0441\u043d\u0438\u0439 \u0430\u0443\u0434\u0438\u0442 \u043f\u0440\u043e\u0454\u043a\u0442\u0443 \u0442\u0430 \u043f\u0456\u0434\u0433\u043e\u0442\u0443\u0439 \u043f\u043b\u0430\u043d \u043f\u043e\u043a\u0440\u0430\u0449\u0435\u043d\u044c", "#a78bfa")
+
         # 1б. Кнопка «вниз» по центру стрічки (вимога користувача 21.11.2026).
         #
         # Навіщо. У довгому чаті користувач читає відповідь вище, а нові
@@ -1009,7 +1045,7 @@ class ChatPanel(tk.Frame):
             )
             ch_btn.pack(side="left", padx=(0, 6))
         self.input_box = tk.Text(
-            box, height=2, width=30, wrap="word", bd=0, highlightthickness=0,
+            box, height=4, width=30, wrap="word", bd=0, highlightthickness=0,
             background=theme.BG_INPUT, foreground=theme.FG, insertbackground=theme.FG_BRIGHT,
             font=self.fonts.chat, padx=theme.SPACE_LG, pady=theme.SPACE_MD,
             spacing1=1, spacing3=2,
@@ -1231,6 +1267,11 @@ class ChatPanel(tk.Frame):
         )
         label.pack(anchor="w")
         card.wrap_label = label  # type: ignore[attr-defined]
+        if getattr(self, 'chat_hero_hub', None) is not None:
+            try:
+                self.chat_hero_hub.place_forget()
+            except Exception:
+                pass
         self._cards.append(card)
 
     def _wrap_width(self) -> int:
@@ -1270,6 +1311,11 @@ class ChatPanel(tk.Frame):
         card.pack(fill="x", padx=side, pady=(2, _MessageCard.GAP))
         if is_user:
             tk.Frame(card, bg=theme.CHAT_USER, width=2).place(x=0, y=2, relheight=0.96)
+        if getattr(self, 'chat_hero_hub', None) is not None:
+            try:
+                self.chat_hero_hub.place_forget()
+            except Exception:
+                pass
         self._cards.append(card)
         self._trim_cards()
         card.role_name = role
@@ -1977,6 +2023,11 @@ class ChatPanel(tk.Frame):
             except tk.TclError:
                 pass
         self._cards.clear()
+        if getattr(self, 'chat_hero_hub', None) is not None:
+            try:
+                self.chat_hero_hub.place(relx=0.5, rely=0.45, anchor='center')
+            except Exception:
+                pass
         self.transcript.clear()
         self.set_busy(False)
         self.stats_bar.reset()
@@ -2045,6 +2096,11 @@ class ChatPanel(tk.Frame):
             except tk.TclError:
                 pass
         self._cards.clear()
+        if getattr(self, 'chat_hero_hub', None) is not None:
+            try:
+                self.chat_hero_hub.place(relx=0.5, rely=0.45, anchor='center')
+            except Exception:
+                pass
         self.transcript.clear()
         self.set_busy(False)
         if getattr(self, "stats_bar", None) is not None:
@@ -4574,6 +4630,11 @@ class ChatPanel(tk.Frame):
                        bg=theme.BG, fg=colour, font=theme.font(8), anchor="w",
                        justify="left", wraplength=self._wrap_width() - 10)
         row.pack(fill="x", padx=(8, 4), pady=(0, 3))
+        if getattr(self, 'chat_hero_hub', None) is not None:
+            try:
+                self.chat_hero_hub.place_forget()
+            except Exception:
+                pass
         self._cards.append(row)
         self.transcript.add(f"· {text}\n")
 
