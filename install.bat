@@ -46,6 +46,5 @@ echo ============================================
 echo   IDE (з коду):      run_ide.bat
 echo   IDE (.exe):        build_exe.bat  ->  dist\BlackChpok.exe
 echo   Тести:             run_tests.bat
-echo   MCP-сервер:        run_server.bat (вручну) або конфіг вашого MCP-клієнта
 echo.
 pause
