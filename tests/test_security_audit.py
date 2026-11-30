@@ -184,5 +184,40 @@ class BlackChpokSecurityAuditTests(unittest.TestCase):
         self.assertTrue(ok_legit, r_legit)
 
 
+
+    def test_adaptive_telemetry_rtx3060_and_anti_poisoning(self) -> None:
+        tel = swarm_mesh.AdaptiveTpsTelemetry()
+        self.assertEqual(tel.median_tps(12.0), 23.0)
+        self.assertEqual(tel.dynamic_max_tps(12.0), 50.6)
+
+        # ????????? 10 ???????? ??????? RTX 3060 12GB (~23 tok/s) ?? ??????????? ??????? ???????? ?? 300 tok/s
+        for s in [22.4, 23.1, 23.5, 22.8, 23.2, 23.0, 22.9, 23.4, 23.1, 22.7]:
+            tel.record_sample(12.0, s)
+        for _ in range(10):
+            tel.record_sample(12.0, 300.0)
+        self.assertLess(tel.dynamic_max_tps(12.0), 55.0)
+
+        # ????????? ???????? 120 tok/s ?? RTX 3060 12GB ??? ???? ???????????!
+        ok_stub, r_stub = swarm_mesh.verify_proof_of_inference_work(
+            prompt="Generate unit tests",
+            response_text=" ".join(f"token_{i}" for i in range(120)),
+            tokens_computed=120,
+            elapsed_sec=1.0,
+            vram_gb=12.0,
+        )
+        self.assertFalse(ok_stub)
+        self.assertIn("tier_12gb", r_stub)
+
+        # ????? ????????? 23.5 tok/s ?? RTX 3060 12GB ?????????
+        ok_real, r_real = swarm_mesh.verify_proof_of_inference_work(
+            prompt="Generate unit tests",
+            response_text=" ".join(f"token_{i}" for i in range(47)),
+            tokens_computed=47,
+            elapsed_sec=2.0,
+            vram_gb=12.0,
+        )
+        self.assertTrue(ok_real, r_real)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -31,6 +31,88 @@ OWNER_PUBLIC_KEY_HEX = "5cb2b8cf81eddc588a73904103ec59556d1df82f9a9d43ff97fac999
 MAX_PHYSICAL_TPS = 350.0
 
 
+
+def gpu_vram_tier(vram_gb: float) -> str:
+    v = float(vram_gb or 0.0)
+    if v >= 40.0:
+        return "tier_48gb_plus"
+    if v >= 20.0:
+        return "tier_24gb"
+    if v >= 15.0:
+        return "tier_16gb"
+    if v >= 10.0:
+        return "tier_12gb"
+    return "tier_8gb"
+
+
+class AdaptiveTpsTelemetry:
+    """Global & local median-based GPU inference speed tracker (resistant to outlier poisoning)."""
+
+    TIER_BASELINES = {
+        "tier_8gb": 18.0,
+        "tier_12gb": 23.0,      # Real-world RTX 3060 12GB baseline
+        "tier_16gb": 38.0,
+        "tier_24gb": 85.0,
+        "tier_48gb_plus": 150.0,
+    }
+
+    def __init__(self, max_samples: int = 200) -> None:
+        self._lock = threading.Lock()
+        self.max_samples = int(max_samples)
+        self._samples: dict[str, list[float]] = {k: [v] for k, v in self.TIER_BASELINES.items()}
+
+    def record_sample(self, vram_gb: float, tps: float) -> None:
+        val = float(tps or 0.0)
+        if val <= 0.5 or val > MAX_PHYSICAL_TPS:
+            return
+        tier = gpu_vram_tier(vram_gb)
+        with self._lock:
+            arr = self._samples.setdefault(tier, [self.TIER_BASELINES.get(tier, 23.0)])
+            # Reject single-sample spikes > 3x current median to prevent telemetry poisoning
+            cur_med = self._median_unlocked(tier)
+            if len(arr) >= 5 and val > cur_med * 3.0:
+                return
+            arr.append(round(val, 2))
+            if len(arr) > self.max_samples:
+                del arr[0 : len(arr) - self.max_samples]
+
+    def _median_unlocked(self, tier: str) -> float:
+        arr = sorted(self._samples.get(tier) or [self.TIER_BASELINES.get(tier, 23.0)])
+        n = len(arr)
+        mid = n // 2
+        if n % 2 == 1:
+            return float(arr[mid])
+        return float((arr[mid - 1] + arr[mid]) / 2.0)
+
+    def median_tps(self, vram_gb: float) -> float:
+        tier = gpu_vram_tier(vram_gb)
+        with self._lock:
+            return round(self._median_unlocked(tier), 2)
+
+    def dynamic_max_tps(self, vram_gb: float) -> float:
+        med = self.median_tps(vram_gb)
+        return round(min(MAX_PHYSICAL_TPS, max(med * 2.2, 35.0)), 2)
+
+    def export_summary(self) -> dict[str, float]:
+        with self._lock:
+            return {t: round(self._median_unlocked(t), 2) for t in self._samples}
+
+    def merge_peer_summary(self, summary: dict[str, Any]) -> None:
+        if not isinstance(summary, dict):
+            return
+        for tier, med_val in summary.items():
+            if tier in self.TIER_BASELINES:
+                try:
+                    v = float(med_val)
+                    vram_hint = {"tier_8gb": 8.0, "tier_12gb": 12.0, "tier_16gb": 16.0, "tier_24gb": 24.0, "tier_48gb_plus": 48.0}[tier]
+                    self.record_sample(vram_hint, v)
+                except Exception:
+                    continue
+
+
+GLOBAL_TPS_TELEMETRY = AdaptiveTpsTelemetry()
+
+
 def verify_proof_of_inference_work(
     prompt: str,
     response_text: str,
@@ -40,6 +122,7 @@ def verify_proof_of_inference_work(
     worker_addr: str = "",
     requester_ip: str = "",
     worker_ip: str = "",
+    vram_gb: float = 12.0,
 ) -> tuple[bool, str]:
     """Anti-cheat physics & entropy gate blocking stub workers and wash mining."""
     if requester_addr and worker_addr and requester_addr == worker_addr:
@@ -54,8 +137,9 @@ def verify_proof_of_inference_work(
         return False, "Low-entropy repetitive spam rejected"
     tok = int(tokens_computed or 0)
     dt = max(float(elapsed_sec or 0.0), 1e-6)
-    if tok >= 30 and (tok / dt) > MAX_PHYSICAL_TPS:
-        return False, f"Implausible physical speed ({tok / dt:.1f} tok/s > {MAX_PHYSICAL_TPS} tok/s): stub worker suspected"
+    dyn_cap = GLOBAL_TPS_TELEMETRY.dynamic_max_tps(vram_gb)
+    if tok >= 30 and (tok / dt) > dyn_cap:
+        return False, f"Implausible physical speed for {gpu_vram_tier(vram_gb)} ({tok / dt:.1f} tok/s > dynamic limit {dyn_cap} tok/s): stub worker suspected"
     return True, "OK"
 
 
