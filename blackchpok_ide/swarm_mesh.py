@@ -798,14 +798,14 @@ class BlackChpokChain:
             if amt < 0.0 or fee < 0.0 or burn < 0.0:
                 return False, f"Negative value exploit at #{b.index}"
 
-            if b.tx_type in ("GENESIS", "COINBASE_POI"):
+            if b.sender in ("GENESIS", "COINBASE_POI"):
                 total_minted = round(total_minted + amt + fee + burn, 6)
                 if total_minted > MAX_SUPPLY_CHPOK + 1e-6:
                     return False, f"Hard cap exceeded ({total_minted} > {MAX_SUPPLY_CHPOK})"
                 balances[b.recipient] = round(balances.get(b.recipient, 0.0) + amt, 6)
                 if fee > 0.0:
                     balances[OWNER_TREASURY_ADDRESS] = round(balances.get(OWNER_TREASURY_ADDRESS, 0.0) + fee, 6)
-            elif b.tx_type == "TRANSFER":
+            elif b.sender == "TRANSFER":
                 total_debit = round(amt + fee + burn, 6)
                 sender_bal = round(balances.get(b.sender, 0.0), 6)
                 if sender_bal + 1e-9 < total_debit:
@@ -836,7 +836,7 @@ class BlackChpokChain:
 
 
     def total_minted_supply(self) -> float:
-        return round(sum(float(b.amount) + float(b.fee) + float(b.burn) for b in self.blocks if b.tx_type in ("GENESIS", "COINBASE_POI")), 6)
+        return round(sum(float(b.amount) + float(b.fee) + float(b.burn) for b in self.blocks if b.sender in ("GENESIS", "COINBASE_POI")), 6)
 
     def effective_reward_rate(self) -> float:
         base_rate = float(self.params.get("reward_per_1k_tokens", 0.5))
