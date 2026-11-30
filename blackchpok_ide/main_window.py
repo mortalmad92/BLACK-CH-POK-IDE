@@ -3968,6 +3968,8 @@ class BlackChpokIDE(tk.Tk):
         self.set_status("Код із чату вставлено в редактор. Перевір і збережи (Ctrl+S).")
 
     def send_to_agent(self, text: str, *, submit: bool = True) -> None:
+        if self._try_swarm_plan_command(text):
+            return
         self.show_chat(True)
         if submit:
             self._set_agent_state("працює")
