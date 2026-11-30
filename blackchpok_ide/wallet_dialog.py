@@ -1,6 +1,8 @@
 """Clean 2026 Personal Account & CHPOK Wallet Cabinet with Live Google Drive Sync."""
 
 from __future__ import annotations
+
+from pathlib import Path
 import os
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -133,6 +135,7 @@ class WalletCabinetDialog(tk.Toplevel):
         self._alive = False
         self.destroy()
 
+    # ?????????? ?? ????? ???????? v3.0
     def _publish_seed_to_gh(self, st: dict) -> None:
         import subprocess as _sp, time as _tm
         p2p = getattr(self.master, "swarm_p2p", None)
@@ -437,6 +440,7 @@ class WalletCabinetDialog(tk.Toplevel):
             r_act = tk.Frame(co, bg=theme.BG_CARD)
             r_act.pack(fill="x", padx=14, pady=(8, 6))
             ttk.Button(r_act, text="\U0001f4e1 " + _t("Publish Swarm Seed to GitHub"), style="Icon.TButton", command=lambda: self._publish_seed_to_gh(st)).pack(side="left")
+        ttk.Label(tab_owner, text="? ??????? ???? swarm_seed_peers.json ?? GitHub ????? ?????????? IP:Port ???????, ??? ???? ?? ????????? ??? ????? ???????????.", foreground="#94a3b8", wraplength=640).pack(anchor="w", padx=12, pady=(2, 8))
             ttk.Button(r_act, text=_t("Save & Broadcast to Network"), style="Accent.TButton", command=_save_and_broadcast).pack(side="right")
 
             c_mint = tk.Frame(t_own, bg=theme.BG_CARD, highlightthickness=1, highlightbackground=theme.BORDER)
