@@ -46,20 +46,18 @@ def gpu_vram_tier(vram_gb: float) -> str:
 
 
 class AdaptiveTpsTelemetry:
-    """Global & local median-based GPU inference speed tracker (resistant to outlier poisoning)."""
-
-    TIER_BASELINES = {
-        "tier_8gb": 18.0,
-        "tier_12gb": 23.0,      # Real-world RTX 3060 12GB baseline
-        "tier_16gb": 38.0,
-        "tier_24gb": 85.0,
-        "tier_48gb_plus": 150.0,
-    }
+    """Real-time median GPU inference speed tracker (strictly real measurements, zero hardcoded baselines)."""
 
     def __init__(self, max_samples: int = 200) -> None:
         self._lock = threading.Lock()
         self.max_samples = int(max_samples)
-        self._samples: dict[str, list[float]] = {k: [v] for k, v in self.TIER_BASELINES.items()}
+        self._samples: dict[str, list[float]] = {}
+
+    def sample_count(self, vram_gb: float | None = None) -> int:
+        with self._lock:
+            if vram_gb is None:
+                return sum(len(v) for v in self._samples.values())
+            return len(self._samples.get(gpu_vram_tier(vram_gb)) or [])
 
     def record_sample(self, vram_gb: float, tps: float) -> None:
         val = float(tps or 0.0)
@@ -67,45 +65,53 @@ class AdaptiveTpsTelemetry:
             return
         tier = gpu_vram_tier(vram_gb)
         with self._lock:
-            arr = self._samples.setdefault(tier, [self.TIER_BASELINES.get(tier, 23.0)])
-            # Reject single-sample spikes > 3x current median to prevent telemetry poisoning
+            arr = self._samples.setdefault(tier, [])
             cur_med = self._median_unlocked(tier)
-            if len(arr) >= 5 and val > cur_med * 3.0:
+            if cur_med is not None and len(arr) >= 5 and val > cur_med * 3.0:
                 return
             arr.append(round(val, 2))
             if len(arr) > self.max_samples:
                 del arr[0 : len(arr) - self.max_samples]
 
-    def _median_unlocked(self, tier: str) -> float:
-        arr = sorted(self._samples.get(tier) or [self.TIER_BASELINES.get(tier, 23.0)])
+    def _median_unlocked(self, tier: str) -> float | None:
+        arr = sorted(self._samples.get(tier) or [])
         n = len(arr)
+        if n == 0:
+            return None
         mid = n // 2
         if n % 2 == 1:
             return float(arr[mid])
         return float((arr[mid - 1] + arr[mid]) / 2.0)
 
-    def median_tps(self, vram_gb: float) -> float:
+    def median_tps(self, vram_gb: float) -> float | None:
         tier = gpu_vram_tier(vram_gb)
         with self._lock:
-            return round(self._median_unlocked(tier), 2)
+            med = self._median_unlocked(tier)
+            return round(med, 2) if med is not None else None
 
     def dynamic_max_tps(self, vram_gb: float) -> float:
         med = self.median_tps(vram_gb)
+        if med is None:
+            return MAX_PHYSICAL_TPS
         return round(min(MAX_PHYSICAL_TPS, max(med * 2.2, 35.0)), 2)
 
     def export_summary(self) -> dict[str, float]:
         with self._lock:
-            return {t: round(self._median_unlocked(t), 2) for t in self._samples}
+            out: dict[str, float] = {}
+            for t in self._samples:
+                m = self._median_unlocked(t)
+                if m is not None:
+                    out[t] = round(m, 2)
+            return out
 
     def merge_peer_summary(self, summary: dict[str, Any]) -> None:
         if not isinstance(summary, dict):
             return
+        vram_map = {"tier_8gb": 8.0, "tier_12gb": 12.0, "tier_16gb": 16.0, "tier_24gb": 24.0, "tier_48gb_plus": 48.0}
         for tier, med_val in summary.items():
-            if tier in self.TIER_BASELINES:
+            if tier in vram_map:
                 try:
-                    v = float(med_val)
-                    vram_hint = {"tier_8gb": 8.0, "tier_12gb": 12.0, "tier_16gb": 16.0, "tier_24gb": 24.0, "tier_48gb_plus": 48.0}[tier]
-                    self.record_sample(vram_hint, v)
+                    self.record_sample(vram_map[tier], float(med_val))
                 except Exception:
                     continue
 

@@ -48,3 +48,9 @@ def run(workspace: str = "") -> int:
 
 from .self_diagnostics import start_background_diagnostics
 start_background_diagnostics()
+
+try:
+    from .cli_logger import setup_clean_terminal_logging
+    setup_clean_terminal_logging()
+except Exception:
+    pass

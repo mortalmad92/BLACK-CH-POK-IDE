@@ -80,25 +80,31 @@ class DeduplicatingStreamHandler(logging.StreamHandler):
 
 def setup_clean_terminal_logging(level: int = logging.INFO) -> None:
     use_color = _enable_win_vt() and hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
-    root = logging.getLogger()
-    root.setLevel(level)
-    for h in list(root.handlers):
-        root.removeHandler(h)
     handler = DeduplicatingStreamHandler(sys.stdout, cooldown_sec=5.0)
     handler.setFormatter(CleanCliFormatter(use_color=use_color))
-    root.addHandler(handler)
+    for logger_name in ("", "blackchpok"):
+        lg = logging.getLogger(logger_name)
+        lg.setLevel(level)
+        for h in list(lg.handlers):
+            lg.removeHandler(h)
+        if logger_name == "blackchpok":
+            lg.propagate = False
+            lg.addHandler(handler)
+        elif not lg.handlers:
+            lg.addHandler(handler)
 
 
-def print_startup_banner(chain_address: str = "", vram_baseline_tps: float = 23.0) -> None:
+def print_startup_banner(chain_address: str = "", measured_tps: float | None = None, samples: int = 0) -> None:
     use_color = _enable_win_vt()
     c1 = "\033[96m" if use_color else ""
     c2 = "\033[92m" if use_color else ""
     dim = "\033[90m" if use_color else ""
     rst = "\033[0m" if use_color else ""
     addr_short = f"{chain_address[:14]}...{chain_address[-6:]}" if len(chain_address) > 22 else chain_address
+    tps_str = f"{measured_tps:.1f} tok/s ({samples} ???????)" if measured_tps is not None else "?????????? ???????? ???????"
     print(f"{c1}===================================================================={rst}")
     print(f"{c1}  BlackChpok IDE 3.0.0{rst}  |  {c2}BlackChpok Chain ($CHPOK){rst}")
-    print(f"{dim}  P2P: Mainline DHT (Zero-IP) | Hard Cap: 21M | GPU Tier: {vram_baseline_tps:.1f} tok/s{rst}")
+    print(f"{dim}  P2P: Mainline DHT (Zero-IP) | Hard Cap: 21M | GPU: {tps_str}{rst}")
     if addr_short:
         print(f"{dim}  Wallet: {addr_short}{rst}")
     print(f"{c1}===================================================================={rst}")

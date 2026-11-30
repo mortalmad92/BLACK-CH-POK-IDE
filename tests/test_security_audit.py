@@ -186,9 +186,10 @@ class BlackChpokSecurityAuditTests(unittest.TestCase):
 
 
     def test_adaptive_telemetry_rtx3060_and_anti_poisoning(self) -> None:
-        tel = swarm_mesh.AdaptiveTpsTelemetry()
-        self.assertEqual(tel.median_tps(12.0), 23.0)
-        self.assertEqual(tel.dynamic_max_tps(12.0), 50.6)
+        tel = swarm_mesh.GLOBAL_TPS_TELEMETRY
+        tel._samples.clear()
+        self.assertIsNone(tel.median_tps(12.0))
+        self.assertEqual(tel.dynamic_max_tps(12.0), swarm_mesh.MAX_PHYSICAL_TPS)
 
         # ????????? 10 ???????? ??????? RTX 3060 12GB (~23 tok/s) ?? ??????????? ??????? ???????? ?? 300 tok/s
         for s in [22.4, 23.1, 23.5, 22.8, 23.2, 23.0, 22.9, 23.4, 23.1, 22.7]:
