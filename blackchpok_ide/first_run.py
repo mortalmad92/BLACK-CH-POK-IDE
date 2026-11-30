@@ -90,7 +90,7 @@ class FirstRunWizard(tk.Toplevel):
         top_wiz.pack(fill="x", padx=16, pady=(12, 4))
         tk.Label(
             top_wiz,
-            text="\u25c8 2026 EDITION  \u00b7  CUDA + NEUROMESH \u221e  \u00b7  UNCENSORED DEBUG READY",
+            text="\u25c8 BLACKCHPOK IDE 3.0.0  \u00b7  CUDA + NEUROMESH \u221e  \u00b7  UNCENSORED DEBUG READY",
             bg=theme.BG_ELEVATED, fg=theme.ACCENT, font=theme.font(8, "bold"),
         ).pack(side="left", padx=10, pady=6)
 
@@ -528,7 +528,7 @@ class FirstRunWizard(tk.Toplevel):
             child.destroy()
         if not rows:
             tk.Label(host, text="Перевіряю…", bg=theme.BG, fg=theme.FG_FAINT,
-                     font=theme.font(9), anchor="w").pack(fill="x", padx=6, pady=6)
+                     font=theme.font(9), anchor="w").pack(fill="x", padx=6, pady=6, ipady=3)
             return
         for item in rows:
             row = tk.Frame(host, bg=theme.BG_CARD, highlightthickness=1,

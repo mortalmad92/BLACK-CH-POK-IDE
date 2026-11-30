@@ -240,7 +240,7 @@ class ModelHubPanel(ttk.Frame):
             selectmode="browse",
         )
         self.results.heading("source", text="")
-        self.results.column("source", width=36, anchor="center", stretch=False)
+        self.results.column("source", width=68, anchor="center", stretch=False)
         # Позначки можливостей: 🔨 інструменти · 🧠 міркування · 🖼 зображення · 🎙 голос
         self.results.heading("caps", text="🔨🧠🖼🎙")
         self.results.column("caps", width=74, anchor="center", stretch=False)

@@ -172,7 +172,7 @@ class SettingsDialog(tk.Toplevel):
         ).pack(side="left", padx=12, pady=8)
         tk.Label(
             hero_sd,
-            text="NEUROMESH \u221e  \u00b7  2026 Cyber-Obsidian",
+            text="NEUROMESH \u221e  \u00b7  BlackChpok Chain ($CHPOK)  Mainline DHT",
             bg=theme.ACCENT_SOFT, fg=theme.ACCENT, font=theme.font(8, "bold"), padx=8, pady=3,
         ).pack(side="left", padx=(4, 8))
 
