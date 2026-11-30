@@ -843,6 +843,7 @@ class ChatPanel(tk.Frame):
 
         self.bottom_box = tk.Frame(host, bg=theme.BG_ALT)
         self.bottom_box.columnconfigure(0, weight=1)
+        self.bottom_box.rowconfigure(5, weight=1)
 
         # 2a. Рядок швидких підказок над полем вводу.
         #
@@ -931,7 +932,9 @@ class ChatPanel(tk.Frame):
             vs = getattr(top, "v_split", None)
             if vs is not None:
                 try:
-                    self._grip_start_sash = int(vs.sashpos(0))
+                    idx = max(0, len(vs.panes()) - 2)
+                    self._grip_sash_idx = idx
+                    self._grip_start_sash = int(vs.sashpos(idx))
                 except Exception:
                     self._grip_start_sash = 0
 
@@ -941,10 +944,11 @@ class ChatPanel(tk.Frame):
             if vs is None or self._grip_start_sash <= 0:
                 return
             try:
+                idx = getattr(self, "_grip_sash_idx", max(0, len(vs.panes()) - 2))
                 total_h = int(vs.winfo_height())
                 dy = ev.y_root - self._grip_start_y
-                new_sash = max(140, min(total_h - 110, self._grip_start_sash + dy))
-                vs.sashpos(0, new_sash)
+                new_sash = max(160, min(total_h - 95, self._grip_start_sash + dy))
+                vs.sashpos(idx, new_sash)
                 if hasattr(top, "layout"):
                     top.layout.set("composer_height", total_h - new_sash)
             except Exception:

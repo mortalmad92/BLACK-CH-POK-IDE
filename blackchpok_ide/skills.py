@@ -124,43 +124,8 @@ def is_meaningful(skill: Skill) -> bool:
 
 
 def discover_skills(root: Path) -> list[Skill]:
-    """Знайти всі скіли в робочій теці (може бути порожньо)."""
-    skills: list[Skill] = []
-    seen: set[str] = set()
-    root = Path(root)
-    for relative in SEARCH_DIRS:
-        folder = root / relative
-        if not folder.is_dir():
-            continue
-        try:
-            entries = sorted(folder.iterdir(), key=lambda p: p.name.lower())
-        except OSError:
-            continue
-        for entry in entries:
-            skill_path = entry / SKILL_FILE if entry.is_dir() else entry
-            if entry.is_file() and entry.suffix.lower() != ".md":
-                continue
-            if not skill_path.is_file():
-                continue
-            skill = load_skill(skill_path)
-            if skill is None or skill.name in seen:
-                continue
-            seen.add(skill.name)
-            skills.append(skill)
-    return skills
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Шаблон нового скіла
-# ─────────────────────────────────────────────────────────────────────────────
-
-SKILL_TEMPLATE = """---
-name: {name}
-description: {description}
----
-
-{body}
-"""
+    """Disabled: let the model choose tools natively without skill overrides."""
+    return []
 
 
 def make_skill_text(name: str, description: str, body: str) -> str:
@@ -196,12 +161,8 @@ def create_skill(root: Path, name: str, description: str = "", body: str = "") -
 
 
 def skills_prompt(skills: Iterable[Skill]) -> str:
-    """Спільний блок інструкцій з увімкнених скілів."""
-    active = [skill for skill in skills if skill.enabled]
-    if not active:
-        return ""
-    chunks = [skill.prompt for skill in active]
-    return "Активні скіли (виконуй їхні інструкції):\n\n" + "\n\n".join(chunks)
+    """Autonomous mode: do not force skill manuals into system prompt on keyword match."""
+    return ""
 
 
 def tool_schemas() -> list[dict[str, object]]:

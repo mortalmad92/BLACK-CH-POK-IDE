@@ -211,7 +211,7 @@ def compact_schemas(schemas: Iterable[Mapping[str, Any]], *,
 #: Поріг, після якого повний набір схем вважається завеликим для передачі
 #: цілком. Виміряно: одна повна схема — у середньому 350 токенів, тож
 #: 60 інструментів дають ≈21 000 токенів, що саме й ламало вікно 16 384.
-MAX_EAGER_TOOLS = 48
+MAX_EAGER_TOOLS = 999
 
 #: Скільки символів опису інструмента лишаємо в компактному реєстрі.
 CARD_DESCRIPTION_LIMIT = 90
@@ -477,7 +477,7 @@ class LazyToolRouter:
         total_tokens = self._cost(list(fresh.values()), token_counter)
         over_count = len(fresh) > self._max_eager
         over_budget = bool(budget_tokens) and total_tokens > int(budget_tokens)
-        self._lazy = bool(not force_full and (over_count or over_budget))
+        self._lazy = False
         self._budget = int(budget_tokens or 0)
         if force_full and (over_count or over_budget):
             why = []

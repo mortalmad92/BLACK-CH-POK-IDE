@@ -951,47 +951,8 @@ _SAME_AS_IDE: dict[str, str] = {
 
 
 def route(text: str) -> list[ToolHint]:
-    """Усі дії, які фраза просить виконати (найвпевненіші — першими)."""
-    # Приведення типу: ``route`` кличеться на КОЖНЕ повідомлення, а
-    # ``text`` може прийти не рядком (панель передає те, що є в даних).
-    # ``(3.14 or "").strip()`` падало ``AttributeError`` у гарячому шляху.
-    if not isinstance(text, str):
-        text = "" if text is None else str(text)
-    phrase = text.strip()
-    if not phrase:
-        return []
-    ide_hints = _ide_rules(phrase) + _read_rules(phrase)
-    used = {hint.tool for hint in ide_hints}
-    hints: list[ToolHint] = []
-    seen: set[tuple[str, str]] = set()
-    for hint in ide_hints + _vibe_rules(phrase):
-        # MCP-дубль уже покритої дії пропускаємо.
-        if hint.tool.startswith("mcp:"):
-            intent = hint.tool[4:]
-            if _SAME_AS_IDE.get(intent) in used:
-                continue
-        # Ключ — інструмент РАЗОМ із головним аргументом. Раніше ключем був
-        # лише інструмент, і «прочитати calc.py» витісняло «прочитати
-        # notes.txt»: у фразі з двома файлами агент бачив один.
-        key = (hint.tool, str(hint.arguments.get("path")
-                              or hint.arguments.get("query") or ""))
-        if key in seen:
-            continue
-        seen.add(key)
-        hints.append(hint)
-    order = {HIGH: 0, MEDIUM: 1, LOW: 2}
-    hints.sort(key=lambda h: order.get(h.confidence, 3))
-    return hints
-
-
-def confident(text: str) -> list[ToolHint]:
-    """Лише ті дії, які можна виконувати без перепитування."""
-    return [hint for hint in route(text) if hint.is_confident]
-
-
-def is_actionable(text: str) -> bool:
-    """Чи просить фраза щось зробити (а не просто поговорити)."""
-    return bool(confident(text))
+    """Autonomous mode: no hardcoded keyword tool hints."""
+    return []
 
 
 def describe_route(text: str) -> str:
@@ -1017,3 +978,6 @@ __all__ = [
 ]
 
 
+
+def confident(hints: list[ToolHint]) -> list[ToolHint]:
+    return []

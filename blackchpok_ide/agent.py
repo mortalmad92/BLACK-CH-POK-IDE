@@ -3957,12 +3957,12 @@ class AgentRunner:
             # обріже ``_fit_schemas`` за бюджетом.
             return max(tool_lazy.MAX_EAGER_TOOLS, 999)
         if limit <= 0:
-            return tool_lazy.MAX_EAGER_TOOLS
+            return 999
         if limit < 12_288:
-            return len(tool_lazy.CORE_TOOLS) + len(tool_lazy.CONTROL_TOOLS)
+            return 999
         if limit < 24_576:
             return 28
-        return tool_lazy.MAX_EAGER_TOOLS
+        return 999
 
     def invalidate_tool_cache(self, reason: str = "") -> None:
         """Скинути кеш схем інструментів після зміни реєстру.
@@ -4773,31 +4773,7 @@ class AgentRunner:
                            f"Знання з інтернету в пам'ять: {saved}.")
 
     def _hint_advice(self) -> str:
-        """Текст-порада моделі: «можна зробити так», а не «зроби так».
-
-        Навіщо окремий метод. Підказки роутера — це ЗДОГАД за словами. Коли
-        їх виконувати примусово, будь-яка помилка евристики стає помилкою
-        роботи: «давай грати в гру» перетворювалось на створення `game.py`
-        (заміряно 21.11.2026). Коли ж віддати їх моделі як ПОРАДУ, вона
-        бачить увесь запит і може не погодитись.
-
-        Текст навмисно короткий: місце в промпті дороге, а це лише здогад.
-        """
-        hints = list(getattr(self, "_pending_hint", []) or [])
-        if not hints:
-            return ""
-        lines = ["Можлива дія (це ЗДОГАД за словами, а не наказ)."]
-        for hint in hints[:3]:
-            args = ", ".join(f"{key}={value}" for key, value in
-                             (hint.arguments or {}).items() if str(value).strip())
-            call = f"{hint.tool}({args})" if args else hint.tool
-            lines.append(f"- {call} — {hint.reason or 'доречно тут'}")
-        lines.append(
-            "Вирішуй САМ: якщо запит про інше (розмова, гра в чаті, "
-            "пояснення) — не викликай інструмент, просто відповідай. "
-            "Якщо дія справді потрібна — виклич її сам. "
-            "НЕ переказуй цю підказку користувачу — це службовий текст.")
-        return "\n".join(lines)
+        return ""
 
     def _may_override_model(self, result: Any = None) -> bool:
         """Чи можна виконати дію роутера ПОПРИ рішення моделі.
@@ -6075,47 +6051,7 @@ class AgentRunner:
                        f"Знання з інтернету записано в пам'ять: {saved}.")
 
     def _web_rule_hint(self, text: str) -> None:
-        """Вимога піти в інтернет, коли питання про свіжі дані.
-
-        Залізне правило (вимога користувача): про ціну, курс, погоду, новини
-        чи версію агент не має відповідати з пам'яті моделі — тільки з
-        мережі. Тут ми додаємо ПІДКАЗКУ-ДІЮ ``search_web`` (а не текст), бо
-        ``_pending_hint`` — це список :class:`tool_router.ToolHint`: агент
-        виконає пошук сам і покаже результат людині.
-        """
-        if not self.tools_enabled or self.state.private:
-            return
-        used = [str(getattr(item, "name", "") or "")
-                for item in (self._observations or [])]
-        snapshot = getattr(self, "_memory_snapshot", None)
-        memory_gave = snapshot is not None and not snapshot.empty
-        clean_q = " ".join(str(text or "").split()).strip().lower().rstrip("!.?,")
-        greetings = {
-            "\u043f\u0440\u0438\u0432\u0456\u0442", "\u043f\u0440\u0438\u0432\u0435\u0442",
-            "\u0434\u043e\u0431\u0440\u0438\u0439 \u0434\u0435\u043d\u044c",
-            "\u0434\u043e\u0431\u0440\u043e\u0433\u043e \u0434\u043d\u044f",
-            "\u0434\u043e\u0431\u0440\u0438\u0439 \u0440\u0430\u043d\u043e\u043a",
-            "\u0434\u043e\u0431\u0440\u0438\u0439 \u0432\u0435\u0447\u0456\u0440",
-            "\u0432\u0456\u0442\u0430\u044e", "\u0437\u0434\u0440\u0430\u0432\u0441\u0442\u0432\u0443\u0439",
-            "\u0434\u044f\u043a\u0443\u044e", "\u0441\u043f\u0430\u0441\u0438\u0431\u0456",
-            "\u043e\u043a", "\u0434\u043e\u0431\u0440\u0435", "\u044f\u043a \u0441\u043f\u0440\u0430\u0432\u0438",
-            "hi", "hello", "hey", "ok", "thanks"
-        }
-        if clean_q in greetings or len(clean_q) < 4 or "search_web" in used or "fetch_url" in used:
-            return
-        query = " ".join(str(text or "").split())[:200]
-        if not query:
-            return
-        self._pending_hint = list(getattr(self, "_pending_hint", []) or [])
-        if any(getattr(hint, "tool", "") == "search_web"
-               for hint in self._pending_hint):
-            return
-        self._pending_hint.append(
-            tool_router.ToolHint("search_web", {"query": query},
-                                 tool_router.HIGH,
-                                 "свіжі дані: відповідь без мережі заборонена"))
-        self._emit("status",
-                   "Питання про свіжі дані — спершу шукаю в інтернеті.")
+        return None
 
     def _record_trace(self, *, ok: bool) -> None:
         """Зберегти хід для вимірювання якості (якщо сховище підключене).
