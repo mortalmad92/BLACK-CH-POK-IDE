@@ -7,7 +7,7 @@ from __future__ import annotations
 import datetime
 import importlib
 from pathlib import Path
-import py_compile
+import ast
 import sys
 import traceback
 
@@ -31,7 +31,7 @@ def run_startup_diagnostics(log_path: Path | None = None) -> list[str]:
     # 1. Bytecode compile check across all .py files in blackchpok_ide
     for py_file in sorted(pkg_dir.glob("*.py")):
         try:
-            py_compile.compile(str(py_file), doraise=True)
+            ast.parse(py_file.read_text(encoding='utf-8'), filename=py_file.name)
         except Exception as exc:
             errors.append(f"[SYNTAX/COMPILE] {py_file.name}: {exc}")
 
