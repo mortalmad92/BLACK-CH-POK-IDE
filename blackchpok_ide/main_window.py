@@ -5751,6 +5751,8 @@ class BlackChpokIDE(tk.Tk):
 
     # ── крок плану виконує справжній агент ─────────────────────────────────
     def _run_plan_step(self, task: queue_engine.QueueTask, prompt: str) -> bool:
+        if self._auto_dispatch_plan_to_swarm(task):
+            return
         """Запустити один крок плану реальним агентським циклом.
 
         Викликається виконавцем: він уже позначив крок як активний. Тут ми
@@ -6337,6 +6339,27 @@ class BlackChpokIDE(tk.Tk):
             pass
 
 
+
+
+    def _auto_dispatch_plan_to_swarm(self, steps: list[Any]) -> bool:
+        """Automatically runs multi-step plans via P2P Swarm subagents when online peers are available."""
+        p2p = getattr(self, "swarm_p2p", None)
+        if p2p is None or not steps or len(steps) < 2:
+            return False
+        online_peers = p2p.rank_best_peers()
+        if not online_peers:
+            return False
+        self.set_status(f"Swarm P2P: ????-???????? {len(steps)} ?????? ??? {len(online_peers)} ???????...")
+
+        def _bg_plan() -> None:
+            report = self.run_planned_steps_with_swarm(steps, project_context=str(getattr(self.settings, "workspace", "")))
+            def _ui_ok() -> None:
+                self.chat.transcript.add(f"\n **Swarm P2P Auto-Plan ({len(steps)} ??????, {len(online_peers)} ??????):**\n{report}\n")
+                self.set_status("Swarm P2P: ???? ???????? ??????????")
+            self._ui_call(_ui_ok)
+
+        threading.Thread(target=_bg_plan, daemon=True, name="BlackChpokAutoPlanSwarm").start()
+        return True
 
     def _try_swarm_plan_command(self, user_text: str) -> bool:
         """Handles /swarm_plan <goal> in chat by splitting into steps and running P2P subagents in parallel."""
