@@ -236,6 +236,14 @@ def run_selftest() -> int:
     return 0 if failures == 0 else 1
 
 
+try:
+    from blackchpok_ide.cli_logger import setup_clean_terminal_logging, print_startup_banner
+    setup_clean_terminal_logging()
+    print_startup_banner()
+except Exception:
+    pass
+
+
 def main(argv: list[str] | None = None) -> int:
     _ensure_stdio()
     _ensure_repo_on_path()
