@@ -3040,3 +3040,19 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         },
     },
 ]
+
+
+def delegate_to_swarm_subagents(subtasks: list[str] | None = None, **kwargs: Any) -> dict[str, Any]:
+    """Native tool allowing the local LLM to autonomously dispatch parallel subtasks to Swarm P2P GPU peers."""
+    tasks = [str(s).strip() for s in (subtasks or []) if str(s).strip()]
+    if not tasks:
+        return {"ok": False, "error": "No subtasks provided"}
+    try:
+        from . import swarm_p2p
+        eng = getattr(swarm_p2p, "ACTIVE_SWARM_ENGINE", None)
+        if eng is None or not getattr(eng, "peers", None):
+            return {"ok": False, "error": "No online BlackChpok Chain P2P peers available right now; solve locally."}
+        results = eng.execute_plan_parallel(tasks[:6])
+        return {"ok": True, "peers_used": len(eng.peers), "subtasks_count": len(results), "results": results}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}

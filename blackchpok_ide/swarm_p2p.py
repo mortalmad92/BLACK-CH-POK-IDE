@@ -163,6 +163,9 @@ def try_upnp_port_forward(port: int) -> bool:
 
 
 
+ACTIVE_SWARM_ENGINE = None
+
+
 class SwarmP2PEngine:
     """Real cross-platform HTTP/UDP P2P node for Global NeuroMesh & CHPOK ledger."""
 
@@ -314,6 +317,8 @@ class SwarmP2PEngine:
             return False
 
         self._running = True
+        global ACTIVE_SWARM_ENGINE
+        ACTIVE_SWARM_ENGINE = self
 
         def _serve_safe(srv: ThreadingHTTPServer) -> None:
             try:

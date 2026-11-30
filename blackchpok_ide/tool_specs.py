@@ -37,6 +37,29 @@ __all__ = [
     "spec_for",
     "specs_for_schemas",
     "unknown_arguments",
+    {
+        "type": "function",
+        "function": {
+            "name": "delegate_to_swarm_subagents",
+            "description": (
+                "Delegates a list of independent subtasks to parallel remote GPU subagents in the "
+                "BlackChpok Chain ($CHPOK) P2P network when online peers are available. Use this "
+                "autonomously for multi-part analysis, parallel code/security audits, or heavy research."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "subtasks": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "List of 2 to 6 focused subtask prompts to execute in parallel across Swarm GPU nodes.",
+                    }
+                },
+                "required": ["subtasks"],
+            },
+        },
+    },
+
 ]
 
 # ── Рівні ризику ────────────────────────────────────────────────────────────
