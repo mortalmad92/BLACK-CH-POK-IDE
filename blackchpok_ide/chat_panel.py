@@ -920,28 +920,40 @@ class ChatPanel(tk.Frame):
             widget.bind("<Button-1>", lambda _e: self._thought_toggle())
 
         # 2b. Сам композер: одна компактна картка, без «стіни» на весь екран.
-        self._composer_grip = tk.Frame(self.bottom_box, bg=theme.BORDER_SOFT, height=4, cursor="sb_v_double_arrow")
+        self._composer_grip = tk.Frame(self.bottom_box, bg=theme.BORDER_SOFT, height=5, cursor="sb_v_double_arrow")
         self._composer_grip.grid(row=3, column=0, sticky="ew", padx=theme.SPACE_MD, pady=(2, 2))
         self._grip_start_y = 0
-        self._grip_start_h = 4
+        self._grip_start_sash = 0
+
         def _on_grip_press(ev) -> None:
             self._grip_start_y = ev.y_root
-            try:
-                self._grip_start_h = int(self.input_box.cget("height"))
-            except Exception:
-                self._grip_start_h = 4
+            top = self.winfo_toplevel()
+            vs = getattr(top, "v_split", None)
+            if vs is not None:
+                try:
+                    self._grip_start_sash = int(vs.sashpos(0))
+                except Exception:
+                    self._grip_start_sash = 0
+
         def _on_grip_drag(ev) -> None:
-            dy = self._grip_start_y - ev.y_root
-            delta_lines = int(round(dy / 18.0))
-            new_h = max(2, min(14, self._grip_start_h + delta_lines))
+            top = self.winfo_toplevel()
+            vs = getattr(top, "v_split", None)
+            if vs is None or self._grip_start_sash <= 0:
+                return
             try:
-                if int(self.input_box.cget("height")) != new_h:
-                    self.input_box.configure(height=new_h)
-                    self.update_idletasks()
+                total_h = int(vs.winfo_height())
+                dy = ev.y_root - self._grip_start_y
+                new_sash = max(140, min(total_h - 110, self._grip_start_sash + dy))
+                vs.sashpos(0, new_sash)
+                if hasattr(top, "layout"):
+                    top.layout.set("composer_height", total_h - new_sash)
             except Exception:
                 pass
+
         self._composer_grip.bind("<ButtonPress-1>", _on_grip_press)
         self._composer_grip.bind("<B1-Motion>", _on_grip_drag)
+        self._composer_grip.bind("<Enter>", lambda _e: self._composer_grip.configure(bg=theme.ACCENT))
+        self._composer_grip.bind("<Leave>", lambda _e: self._composer_grip.configure(bg=theme.BORDER_SOFT))
         widgets.Tip(self._composer_grip, "\u041f\u043e\u0442\u044f\u0433\u043d\u0456\u0442\u044c \u0432\u0433\u043e\u0440\u0443 \u0430\u0431\u043e \u0432\u043d\u0438\u0437, \u0449\u043e\u0431 \u0437\u043c\u0456\u043d\u0438\u0442\u0438 \u0432\u0438\u0441\u043e\u0442\u0443 \u043f\u043e\u043b\u044f \u0432\u0432\u043e\u0434\u0443")
 
         composer = widgets.Card(self.bottom_box, bg=theme.BG_INPUT, border=theme.BORDER_SOFT)
