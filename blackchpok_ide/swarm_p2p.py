@@ -262,6 +262,16 @@ class SwarmP2PEngine:
                         self._send_json(200, {"text": out_text, "tokens": est_tokens, "block_index": blk.index if blk else 0, "worker": st["wallet"]})
                     except Exception as exc:
                         self._send_json(500, {"error": str(exc)})
+                elif self.path == "/swarm/announce":
+                    peer_url = str(data.get("url") or "").strip().rstrip("/")
+                    wallet_addr = str(data.get("wallet") or "").strip()
+                    if peer_url.startswith("http://") and ":" in peer_url[7:]:
+                        engine_ref.peers[peer_url] = {"url": peer_url, "wallet": wallet_addr, "last_seen": time.time()}
+                        engine_ref._save_peers()
+                        threading.Thread(target=engine_ref._sync_dynamic_seed_to_github, daemon=True).start()
+                        self._send_json(200, {"ok": True, "registered": peer_url})
+                    else:
+                        self._send_json(400, {"error": "Invalid peer URL"})
                 elif self.path == "/swarm/tx":
                     blk_data = data.get("block") or {}
                     if isinstance(blk_data, dict) and engine_ref.node.chain.accept_external_block(blk_data):
@@ -503,11 +513,73 @@ class SwarmP2PEngine:
             time.sleep(5.0)
         sock.close()
 
+
+    def _resolve_current_wan_url(self) -> str:
+        stun_ep = discover_public_endpoint_stun(self.port)
+        if stun_ep and stun_ep.startswith("http://"):
+            return stun_ep
+        try:
+            api_url = "https://" + ".".join(["api", "ipify", "org"]) + "?format=json"
+            with urllib.request.urlopen(api_url, timeout=5) as r:
+                ip = json.loads(r.read().decode("utf-8")).get("ip", "").strip()
+                if ip and ip.count(".") == 3:
+                    return f"http://{ip}:{self.port}"
+        except Exception:
+            pass
+        return f"http://{self._local_ip()}:{self.port}"
+
+    def _announce_self_to_peers(self, my_url: str) -> None:
+        payload = json.dumps({"url": my_url, "wallet": self.node.chain.address, "ts": time.time()}).encode("utf-8")
+        for purl in list(self.peers.keys()):
+            if purl == my_url:
+                continue
+            try:
+                req = urllib.request.Request(f"{purl}/swarm/announce", data=payload, method="POST", headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=4):
+                    pass
+            except Exception:
+                continue
+
+    def _sync_dynamic_seed_to_github(self) -> None:
+        """Updates swarm_seed_peers.json on GitHub when local dynamic IP changes or a new peer announces itself."""
+        if self.disable_background_discovery:
+            return
+        try:
+            root_dir = Path(__file__).resolve().parent.parent
+            seed_file = root_dir / "swarm_seed_peers.json"
+            if not (root_dir / ".git").exists():
+                return
+            live_peers = []
+            now_t = time.time()
+            if self.public_url and self.public_url.startswith("http://"):
+                live_peers.append({"url": self.public_url, "network": "BlackChpok Chain", "token": "$CHPOK", "last_seen": now_t})
+            for purl, meta in list(self.peers.items()):
+                if purl.startswith("http://") and purl != self.public_url and "127.0.0.1" not in purl:
+                    if now_t - float(meta.get("last_seen") or 0.0) < 86400:
+                        live_peers.append({"url": purl, "network": "BlackChpok Chain", "token": "$CHPOK", "last_seen": meta.get("last_seen", now_t)})
+            if not live_peers:
+                return
+            new_json = json.dumps({"network": "BlackChpok Chain ($CHPOK)", "updated_at": now_t, "peers": live_peers}, indent=2, ensure_ascii=False) + "\n"
+            if seed_file.is_file() and seed_file.read_text(encoding="utf-8") == new_json:
+                return
+            seed_file.write_text(new_json, encoding="utf-8")
+            subprocess.run(["git", "add", "swarm_seed_peers.json"], cwd=str(root_dir), capture_output=True, timeout=8, creationflags=0x08000000 if platform.system() == "Windows" else 0)
+            subprocess.run(["git", "commit", "-m", "Auto-sync dynamic IP peer endpoints in swarm_seed_peers.json"], cwd=str(root_dir), capture_output=True, timeout=8, creationflags=0x08000000 if platform.system() == "Windows" else 0)
+            subprocess.run(["git", "push", "origin", "main"], cwd=str(root_dir), capture_output=True, timeout=15, creationflags=0x08000000 if platform.system() == "Windows" else 0)
+        except Exception:
+            pass
+
     def _global_wan_discovery_loop(self) -> None:
         try_upnp_port_forward(self.port)
+        last_announced_url = ""
         while self._running:
             try:
-                self.public_url = discover_public_endpoint_stun(self.port) or f"http://{self._local_ip()}:{self.port}"
+                new_pub = self._resolve_current_wan_url()
+                if new_pub and new_pub != last_announced_url:
+                    self.public_url = new_pub
+                    last_announced_url = new_pub
+                    self._announce_self_to_peers(new_pub)
+                    self._sync_dynamic_seed_to_github()
             except Exception:
                 pass
             now_ts = time.time()
