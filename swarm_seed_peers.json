@@ -1,12 +1,12 @@
 {
   "network": "BlackChpok Chain ($CHPOK)",
-  "updated_at": 1796044239.9589097,
+  "updated_at": 1796046868.2973814,
   "peers": [
     {
-      "url": "http://185.121.108.89:38901",
-      "scope": "wan",
+      "url": "http://185.121.108.89:34995",
       "network": "BlackChpok Chain",
-      "token": "$CHPOK"
+      "token": "$CHPOK",
+      "last_seen": 1796046868.2973814
     }
   ]
 }
