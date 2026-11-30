@@ -452,6 +452,27 @@ class SwarmP2PEngine:
         results.sort(key=lambda r: r["index"])
         return results
 
+
+    def execute_plan_parallel(
+        self,
+        steps: list[Any],
+        *,
+        project_context: str = "",
+        max_workers: int = 4,
+    ) -> list[dict[str, Any]]:
+        """Maps PlanStep items from task_planner into parallel P2P subagent tasks and aggregates outputs."""
+        subtasks: list[dict[str, Any]] = []
+        for idx, st in enumerate(steps):
+            title = getattr(st, "title", None) or (st.get("title") if isinstance(st, dict) else f"Step {idx + 1}")
+            detail = getattr(st, "detail", None) or (st.get("detail") if isinstance(st, dict) else str(st))
+            subtasks.append({
+                "role": str(title).strip(),
+                "prompt": str(detail or title).strip(),
+                "context": project_context,
+                "max_tokens": 512,
+            })
+        return self.run_parallel_subagents(subtasks, max_workers=max_workers)
+
     def dispatch_remote_inference(self, prompt: str, max_tokens: int = 256) -> str | None:
         res = self.run_parallel_subagents([{"role": "assistant", "prompt": prompt, "max_tokens": max_tokens}], max_workers=1)
         if res and res["node"] != "local-gpu" and res["text"]:

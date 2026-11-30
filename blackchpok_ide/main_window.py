@@ -6334,6 +6334,47 @@ class BlackChpokIDE(tk.Tk):
         except AttributeError:
             pass
 
+
+
+    def _try_swarm_plan_command(self, user_text: str) -> bool:
+        """Handles /swarm_plan <goal> in chat by splitting into steps and running P2P subagents in parallel."""
+        clean = str(user_text or "").strip()
+        if not clean.lower().startswith("/swarm_plan"):
+            return False
+        goal = clean[len("/swarm_plan"):].strip()
+        if not goal:
+            self.set_status("??????? ?????? ????? /swarm_plan")
+            return True
+        from . import planner
+        raw_steps = planner.parse_steps(goal) or [goal]
+        steps = [{"title": f"Subagent #{i+1}", "detail": s} for i, s in enumerate(raw_steps)]
+        self.set_status(f"Swarm P2P: ??????????? ?????? {len(steps)} ??????????...")
+
+        def _bg_swarm() -> None:
+            report = self.run_planned_steps_with_swarm(steps, project_context=str(getattr(self.settings, "workspace", "")))
+            def _ui_done() -> None:
+                self.chat.transcript.add(f"\n **Swarm P2P Map-Reduce ({len(steps)} ??????????):**\n{report}\n")
+                self.set_status("Swarm P2P: ???????? ?????????? ?????????")
+            self._ui_call(_ui_done)
+
+        threading.Thread(target=_bg_swarm, daemon=True, name="BlackChpokSwarmPlan").start()
+        return True
+
+    def run_planned_steps_with_swarm(self, steps: list[Any], project_context: str = "") -> str:
+        """Executes planned task steps in parallel across P2P Swarm subagents (Fan-out / Map-Reduce)."""
+        p2p = getattr(self, "swarm_p2p", None)
+        if p2p is None or not steps:
+            return ""
+        results = p2p.execute_plan_parallel(steps, project_context=project_context, max_workers=4)
+        blocks: list[str] = []
+        for item in results:
+            node_lbl = item.get("node", "local-gpu")
+            ping = item.get("ping_ms", 0.0)
+            role = item.get("role", "subagent")
+            txt = str(item.get("text") or "").strip()
+            blocks.append(f"### [{role}] ({node_lbl}, {ping} ms)\n{txt}")
+        return "\n\n".join(blocks)
+
     def _on_agent_finished(self, ok: bool, text: str) -> None:
         """Агент завершив роботу — закриваємо поточний крок плану.
 

@@ -76,5 +76,23 @@ class SwarmBlockchainTests(unittest.TestCase):
                 w.stop()
 
 
+
+    def test_execute_plan_parallel(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            hw = swarm_mesh.SwarmGpuVerification(
+                eligible=True, vendor="NVIDIA", gpu_name="NVIDIA GeForce RTX 3060",
+                vram_gb=12.0, backend="cuda", hw_fingerprint="fp_rtx3060", reason="OK",
+            )
+            n = swarm_mesh.GlobalNeuroMeshNode()
+            n.chain = swarm_mesh.BlackChpokChain(data_dir=Path(tmp), isolated=True)
+            n.verification = hw
+            eng = swarm_p2p.SwarmP2PEngine(n, infer_callback=lambda p, _m: f"STEP_OK:{p[:24]}")
+            eng.disable_background_discovery = True
+            steps = [{"title": "Backend API", "detail": "Build endpoint"}, {"title": "Tests", "detail": "Write unit tests"}]
+            out = eng.execute_plan_parallel(steps, project_context="BlackChpokIDE")
+            self.assertEqual(len(out), 2)
+            self.assertTrue(all("STEP_OK:" in x["text"] for x in out))
+
+
 if __name__ == "__main__":
     unittest.main()
