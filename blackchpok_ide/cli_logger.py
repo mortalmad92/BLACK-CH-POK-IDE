@@ -101,7 +101,7 @@ def print_startup_banner(chain_address: str = "", measured_tps: float | None = N
     dim = "\033[90m" if use_color else ""
     rst = "\033[0m" if use_color else ""
     addr_short = f"{chain_address[:14]}...{chain_address[-6:]}" if len(chain_address) > 22 else chain_address
-    tps_str = f"{measured_tps:.1f} tok/s ({samples} ???????)" if measured_tps is not None else "?????????? ???????? ???????"
+    tps_str = f"{measured_tps:.1f} tok/s ({samples} \u0437\u0430\u043c\u0456\u0440\u0456\u0432)" if measured_tps is not None else "\u043e\u0447\u0456\u043a\u0443\u0432\u0430\u043d\u043d\u044f \u0440\u0435\u0430\u043b\u044c\u043d\u0438\u0445 \u0437\u0430\u043c\u0456\u0440\u0456\u0432"
     print(f"{c1}===================================================================={rst}")
     print(f"{c1}  BlackChpok IDE 3.0.0{rst}  |  {c2}BlackChpok Chain ($CHPOK){rst}")
     print(f"{dim}  P2P: Mainline DHT (Zero-IP) | Hard Cap: 21M | GPU: {tps_str}{rst}")
