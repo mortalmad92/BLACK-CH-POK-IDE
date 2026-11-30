@@ -17,12 +17,12 @@ class BlackChpokSecurityAuditTests(unittest.TestCase):
             self.assertEqual(swarm_mesh.MAX_SUPPLY_CHPOK, 21_000_000.0)
             self.assertEqual(chain.effective_reward_rate(), 0.5)
 
-            b1 = copy.deepcopy(chain.blocks)
+            b1 = copy.deepcopy(chain.blocks[0])
             b1.index = 1
             b1.prev_hash = chain.blocks[-1].block_hash
-            b1.amount = 2_100_000.0
-            b1.fee = 0.0
-            b1.burn = 0.0
+            b1.amount_chpok = 2_100_000.0
+            b1.fee_treasury = 0.0
+            b1.burned_chpok = 0.0
             b1.signature = "sig_halving_1"
             chain.blocks.append(b1)
             self.assertEqual(chain.effective_reward_rate(), 0.25)
@@ -30,17 +30,17 @@ class BlackChpokSecurityAuditTests(unittest.TestCase):
     def test_hard_cap_overflow_blocked(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             chain = swarm_mesh.BlackChpokChain(data_dir=Path(tmp), isolated=True)
-            b_over = copy.deepcopy(chain.blocks)
+            b_over = copy.deepcopy(chain.blocks[0])
             b_over.index = 1
             b_over.timestamp = chain.blocks[-1].timestamp + 1
             b_over.prev_hash = chain.blocks[-1].block_hash
-            b_over.amount = 20_000_005.0
-            b_over.fee = 0.0
-            b_over.burn = 0.0
+            b_over.amount_chpok = 20_000_005.0
+            b_over.fee_treasury = 0.0
+            b_over.burned_chpok = 0.0
             b_over.signature = "sig_over_cap"
             b_over.block_hash = chain._compute_hash(
-                b_over.index, b_over.timestamp, b_over.prev_hash, getattr(b_over, "kind", b_over.sender),
-                b_over.sender, b_over.recipient, b_over.amount, b_over.fee, b_over.burn,
+                b_over.index, b_over.timestamp, b_over.prev_hash, b_over.sender,
+                b_over.recipient, b_over.amount_chpok, b_over.fee_treasury, b_over.burned_chpok,
                 b_over.gpu_fingerprint, b_over.tokens_computed, b_over.signature,
             )
             ok, reason = chain.validate_ledger_security(chain.blocks + [b_over])
@@ -68,9 +68,9 @@ class BlackChpokSecurityAuditTests(unittest.TestCase):
             replay_blk.index = 2
             replay_blk.prev_hash = blk.block_hash
             replay_blk.block_hash = chain._compute_hash(
-                replay_blk.index, replay_blk.timestamp, replay_blk.prev_hash, getattr(replay_blk, "kind", replay_blk.sender),
-                replay_blk.sender, replay_blk.recipient, replay_blk.amount, replay_blk.fee,
-                replay_blk.burn, replay_blk.gpu_fingerprint, replay_blk.tokens_computed, replay_blk.signature,
+                replay_blk.index, replay_blk.timestamp, replay_blk.prev_hash, replay_blk.sender,
+                replay_blk.recipient, replay_blk.amount_chpok, replay_blk.fee_treasury,
+                replay_blk.burned_chpok, replay_blk.gpu_fingerprint, replay_blk.tokens_computed, replay_blk.signature,
             )
             ok_rep, _ = chain.validate_ledger_security(chain.blocks + [replay_blk])
             self.assertFalse(ok_rep)

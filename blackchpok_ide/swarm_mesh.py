@@ -792,9 +792,9 @@ class BlackChpokChain:
                 seen_sigs.add(b.signature)
             if float(b.timestamp) > now_ts + 90.0:
                 return False, f"Future timestamp manipulation at #{b.index}"
-            amt = float(b.amount)
-            fee = float(b.fee)
-            burn = float(b.burn)
+            amt = float(b.amount_chpok)
+            fee = float(b.fee_treasury)
+            burn = float(b.burned_chpok)
             if amt < 0.0 or fee < 0.0 or burn < 0.0:
                 return False, f"Negative value exploit at #{b.index}"
 
@@ -835,8 +835,27 @@ class BlackChpokChain:
 
 
 
+    def accept_external_block(self, blk_dict: dict[str, Any]) -> bool:
+        with self._lock:
+            blk = ChpokBlock(**blk_dict)
+            if any(b.block_hash == blk.block_hash for b in self.blocks):
+                return True
+            cand = self.blocks + [blk]
+            if self.verify_chain(cand):
+                self.blocks = cand
+                self._save_chain(self.blocks)
+                return True
+            return False
+
+    def total_supply(self) -> float:
+        minted = sum(b.amount_chpok + b.fee_treasury for b in self.blocks if b.sender in ("COINBASE_POI", "OWNER_MINT"))
+        burned = sum(b.burned_chpok for b in self.blocks)
+        return round(max(0.0, minted - burned), 6)
+
+
+
     def total_minted_supply(self) -> float:
-        return round(sum(float(b.amount) + float(b.fee) + float(b.burn) for b in self.blocks if b.sender in ("GENESIS", "COINBASE_POI")), 6)
+        return round(sum(float(b.amount_chpok) + float(b.fee_treasury) + float(b.burned_chpok) for b in self.blocks if b.sender in ("GENESIS", "COINBASE_POI")), 6)
 
     def effective_reward_rate(self) -> float:
         base_rate = float(self.params.get("reward_per_1k_tokens", 0.5))
