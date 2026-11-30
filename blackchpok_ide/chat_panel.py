@@ -908,6 +908,7 @@ class ChatPanel(tk.Frame):
         self.queue_strip = _QueueStrip(self.bottom_box, self.fonts)
         self.queue_strip.grid(row=1, column=0, sticky="ew", padx=theme.SPACE_SM,
                               pady=(0, theme.SPACE_SM))
+        self.queue_strip.grid_remove()
 
         # 2a3. Етапи поточної задачі — там само, над композером: людина
         # бачить поділ великого завдання й те, на чому агент зараз стоїть,
@@ -916,6 +917,7 @@ class ChatPanel(tk.Frame):
         self.stage_strip.grid(row=2, column=0, sticky="ew", padx=theme.SPACE_SM,
                               pady=(0, theme.SPACE_SM))
         self.stage_strip.on_open = self._open_stage_details
+        self.stage_strip.grid_remove()
 
         # 2a4. Глибоке мислення — ОКРЕМА зона над формою, не в стрічці чату.
         # Раніше картка аналізу росла в чаті й витісняла форму вводу за
@@ -962,8 +964,30 @@ class ChatPanel(tk.Frame):
             widget.bind("<Button-1>", lambda _e: self._thought_toggle())
 
         # 2b. Сам композер: одна компактна картка, без «стіни» на весь екран.
+        self._composer_grip = tk.Frame(self.bottom_box, bg=theme.BORDER_SOFT, height=4, cursor="sb_v_double_arrow")
+        self._composer_grip.grid(row=3, column=0, sticky="ew", padx=theme.SPACE_MD, pady=(2, 2))
+        self._grip_start_y = 0
+        self._grip_start_h = 4
+        def _on_grip_press(ev) -> None:
+            self._grip_start_y = ev.y_root
+            try:
+                self._grip_start_h = int(self.input_box.cget("height"))
+            except Exception:
+                self._grip_start_h = 4
+        def _on_grip_drag(ev) -> None:
+            dy = self._grip_start_y - ev.y_root
+            delta_lines = int(round(dy / 18.0))
+            new_h = max(2, min(20, self._grip_start_h + delta_lines))
+            try:
+                self.input_box.configure(height=new_h)
+            except Exception:
+                pass
+        self._composer_grip.bind("<ButtonPress-1>", _on_grip_press)
+        self._composer_grip.bind("<B1-Motion>", _on_grip_drag)
+        widgets.Tip(self._composer_grip, "\u041f\u043e\u0442\u044f\u0433\u043d\u0456\u0442\u044c \u0432\u0433\u043e\u0440\u0443 \u0430\u0431\u043e \u0432\u043d\u0438\u0437, \u0449\u043e\u0431 \u0437\u043c\u0456\u043d\u0438\u0442\u0438 \u0432\u0438\u0441\u043e\u0442\u0443 \u043f\u043e\u043b\u044f \u0432\u0432\u043e\u0434\u0443")
+
         composer = widgets.Card(self.bottom_box, bg=theme.BG_INPUT, border=theme.BORDER_SOFT)
-        composer.grid(row=4, column=0, sticky="nsew", padx=theme.SPACE_SM, pady=(0, 0))
+        composer.grid(row=5, column=0, sticky="nsew", padx=theme.SPACE_SM, pady=(0, 0))
         self.composer_card = composer
         box = composer.inner
         box.columnconfigure(0, weight=1)
