@@ -20,6 +20,18 @@ from pathlib import Path
 from typing import Any
 
 MIN_DISCRETE_VRAM_GB = 6.0
+
+MAX_SUPPLY_CHPOK = 21_000_000.0
+HALVING_INTERVAL_CHPOK = 2_100_000.0
+
+
+def address_from_pubkey(pub_hex: str) -> str:
+    """Derives canonical chpok1... address strictly from Ed25519 public key hex."""
+    raw = str(pub_hex or "").strip().lower()
+    if len(raw) != 64:
+        return ""
+    return "chpok1" + hashlib.sha256(bytes.fromhex(raw)).hexdigest()[:38]
+
 ALLOWED_PCI_VENDORS = {"10DE": "NVIDIA", "1002": "AMD", "8086": "Intel"}
 OWNER_TREASURY_ADDRESS = "chpok1owner044705e7ad01b86cbf6bd656e0e2379f"
 OWNER_EMAIL = "mortalmad92@gmail.com"
@@ -761,6 +773,49 @@ class BlackChpokChain:
                 total += b.fee_treasury
         return round(max(0.0, total), 6)
 
+
+    def validate_ledger_security(self, chain_blocks: list[ChpokBlock]) -> tuple[bool, str]:
+        """Full anti-dupe, anti-replay, hard-cap and historical balance audit."""
+        if not chain_blocks or not self.verify_chain(chain_blocks):
+            return False, "Broken cryptographic hash link"
+        seen_hashes: set[str] = set()
+        seen_sigs: set[str] = set()
+        balances: dict[str, float] = {}
+        total_minted = 0.0
+        now_ts = time.time()
+
+        for b in chain_blocks:
+            if b.block_hash in seen_hashes or (b.signature and b.signature in seen_sigs):
+                return False, f"Replay/Duplicate block detected at #{b.index}"
+            seen_hashes.add(b.block_hash)
+            if b.signature:
+                seen_sigs.add(b.signature)
+            if float(b.timestamp) > now_ts + 90.0:
+                return False, f"Future timestamp manipulation at #{b.index}"
+            amt = float(b.amount)
+            fee = float(b.fee)
+            burn = float(b.burn)
+            if amt < 0.0 or fee < 0.0 or burn < 0.0:
+                return False, f"Negative value exploit at #{b.index}"
+
+            if b.tx_type in ("GENESIS", "COINBASE_POI"):
+                total_minted = round(total_minted + amt + fee + burn, 6)
+                if total_minted > MAX_SUPPLY_CHPOK + 1e-6:
+                    return False, f"Hard cap exceeded ({total_minted} > {MAX_SUPPLY_CHPOK})"
+                balances[b.recipient] = round(balances.get(b.recipient, 0.0) + amt, 6)
+                if fee > 0.0:
+                    balances[OWNER_TREASURY_ADDRESS] = round(balances.get(OWNER_TREASURY_ADDRESS, 0.0) + fee, 6)
+            elif b.tx_type == "TRANSFER":
+                total_debit = round(amt + fee + burn, 6)
+                sender_bal = round(balances.get(b.sender, 0.0), 6)
+                if sender_bal + 1e-9 < total_debit:
+                    return False, f"Double-spend / insufficient balance for {b.sender} at #{b.index}"
+                balances[b.sender] = round(sender_bal - total_debit, 6)
+                balances[b.recipient] = round(balances.get(b.recipient, 0.0) + amt, 6)
+                if fee > 0.0:
+                    balances[OWNER_TREASURY_ADDRESS] = round(balances.get(OWNER_TREASURY_ADDRESS, 0.0) + fee, 6)
+        return True, "OK"
+
     def accept_external_block(self, blk_dict: dict[str, Any]) -> bool:
         with self._lock:
             blk = ChpokBlock(**blk_dict)
@@ -779,10 +834,27 @@ class BlackChpokChain:
         return round(max(0.0, minted - burned), 6)
 
 
+
+    def total_minted_supply(self) -> float:
+        return round(sum(float(b.amount) + float(b.fee) + float(b.burn) for b in self.blocks if b.tx_type in ("GENESIS", "COINBASE_POI")), 6)
+
+    def effective_reward_rate(self) -> float:
+        base_rate = float(self.params.get("reward_per_1k_tokens", 0.5))
+        minted = max(0.0, self.total_minted_supply() - 1_000_000.0)
+        halvings = int(minted // HALVING_INTERVAL_CHPOK)
+        return round(base_rate / (2 ** min(halvings, 20)), 8)
+
     def mint_inference_block(self, gpu_fingerprint: str, tokens_computed: int) -> ChpokBlock:
         self.check_mining_rate_limit(int(tokens_computed))
+        rate = self.effective_reward_rate()
+        gross = round((int(tokens_computed) / 1000.0) * rate, 6)
+        current_supply = self.total_minted_supply()
+        remaining = round(max(0.0, MAX_SUPPLY_CHPOK - current_supply), 6)
+        if remaining <= 0.0 or gross <= 0.0:
+            raise PermissionError(f"Hard cap reached: {MAX_SUPPLY_CHPOK} $CHPOK maximum supply.")
+        if gross > remaining:
+            gross = remaining
         params = self.params
-        gross = round((int(tokens_computed) / 1000.0) * float(params["reward_per_1k_tokens"]), 6)
         burn = round(gross * (float(params["burn_pct"]) / 100.0), 6)
         fee = round(gross * (float(params["treasury_fee_pct"]) / 100.0), 6)
         net = round(max(0.0, gross - burn - fee), 6)
