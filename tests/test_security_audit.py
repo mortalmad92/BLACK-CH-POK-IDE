@@ -76,5 +76,53 @@ class BlackChpokSecurityAuditTests(unittest.TestCase):
             self.assertFalse(ok_rep)
 
 
+
+    def test_governance_spoofing_blocked(self) -> None:
+        attacker_priv, _ = swarm_mesh.generate_ed25519_keypair("attacker_fake_owner")
+        forged_sig = swarm_mesh.sign_ed25519_message(attacker_priv, "SET_REWARD:99.0")
+        self.assertFalse(swarm_mesh.verify_governance_command("SET_REWARD:99.0", forged_sig))
+
+    def test_forged_inference_requester_rejected(self) -> None:
+        import json, urllib.error, urllib.request
+        from blackchpok_ide import swarm_p2p
+
+        with tempfile.TemporaryDirectory() as tmp:
+            hw = swarm_mesh.SwarmGpuVerification(
+                eligible=True, vendor="NVIDIA", gpu_name="NVIDIA GeForce RTX 3060",
+                vram_gb=12.0, backend="cuda", hw_fingerprint="fp_rtx3060", reason="OK",
+            )
+            node = swarm_mesh.GlobalNeuroMeshNode()
+            node.chain = swarm_mesh.BlackChpokChain(data_dir=Path(tmp), isolated=True)
+            node.verification = hw
+            node._running = True
+            node._paused_for_user = False
+
+            eng = swarm_p2p.SwarmP2PEngine(node, infer_callback=lambda p, _m: "OK")
+            eng.disable_background_discovery = True
+            self.assertTrue(eng.start())
+            try:
+                _, legit_pub = swarm_mesh.generate_ed25519_keypair("legit_user")
+                attacker_priv, _ = swarm_mesh.generate_ed25519_keypair("attacker_user")
+                legit_addr = swarm_mesh.address_from_pubkey(legit_pub)
+                bad_sig = swarm_mesh.sign_ed25519_message(attacker_priv, f"INFER:{legit_addr}:hack")
+                payload = json.dumps({
+                    "prompt": "hack",
+                    "requester": legit_addr,
+                    "requester_pub_key": legit_pub,
+                    "requester_sig": bad_sig,
+                }).encode("utf-8")
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{eng.port}/swarm/infer",
+                    data=payload,
+                    method="POST",
+                    headers={"Content-Type": "application/json"},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req, timeout=3.0)
+                self.assertEqual(ctx.exception.code, 403)
+            finally:
+                eng.stop()
+
+
 if __name__ == "__main__":
     unittest.main()

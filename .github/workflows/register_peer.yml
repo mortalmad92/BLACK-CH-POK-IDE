@@ -17,13 +17,13 @@ jobs:
         with:
           ref: main
 
-      - name: Validate and update swarm_seed_peers.json
+      - name: Probe live node & update swarm_seed_peers.json
         env:
           ISSUE_TITLE: ${{ github.event.issue.title }}
           ISSUE_BODY: ${{ github.event.issue.body }}
         run: |
           python3 - <<'PY'
-          import json, os, re, time
+          import json, os, re, time, urllib.request
           from pathlib import Path
 
           raw = os.environ.get("ISSUE_TITLE", "") + "\n" + os.environ.get("ISSUE_BODY", "")
@@ -31,11 +31,22 @@ jobs:
           if not m:
               raise SystemExit(0)
           ip, port = m.group(1), int(m.group(2))
-          if ip.startswith(("127.", "10.", "192.168.")) or not (1024 <= port <= 65535):
+          if ip.startswith(("127.", "10.", "192.168.", "172.")) or not (1024 <= port <= 65535):
               raise SystemExit(0)
           peer_url = f"http://{ip}:{port}"
+
+          # Anti-spam: live HTTP probe to verify this is an active BlackChpok Chain node
+          try:
+              with urllib.request.urlopen(f"{peer_url}/swarm/status", timeout=5) as resp:
+                  st = json.loads(resp.read().decode("utf-8"))
+                  if not isinstance(st, dict) or "chain_height" not in st:
+                      raise SystemExit(0)
+          except Exception:
+              raise SystemExit(0)
+
           wm = re.search(r"(chpok1[a-z0-9]{16,64})", raw)
-          wallet = wm.group(1) if wm else ""
+          wallet = wm.group(1) if wm else str(st.get("wallet") or "")
+          subnet24 = ".".join(ip.split(".")[:3])
 
           seed_p = Path("swarm_seed_peers.json")
           data = json.loads(seed_p.read_text(encoding="utf-8")) if seed_p.is_file() else {"network": "BlackChpok Chain ($CHPOK)", "peers": []}
@@ -44,8 +55,11 @@ jobs:
           for item in data.get("peers", []):
               u = item.get("url") if isinstance(item, dict) else str(item)
               ts = float(item.get("last_seen", now_t)) if isinstance(item, dict) else now_t
-              if u and u != peer_url and (now_t - ts) < 86400:
-                  kept.append({"url": u, "network": "BlackChpok Chain", "token": "$CHPOK", "wallet": item.get("wallet", "") if isinstance(item, dict) else "", "last_seen": ts})
+              if not u or u == peer_url or (now_t - ts) >= 86400:
+                  continue
+              if subnet24 in u:
+                  continue
+              kept.append({"url": u, "network": "BlackChpok Chain", "token": "$CHPOK", "wallet": item.get("wallet", "") if isinstance(item, dict) else "", "last_seen": ts})
           kept.append({"url": peer_url, "network": "BlackChpok Chain", "token": "$CHPOK", "wallet": wallet, "last_seen": now_t})
           out = {"network": "BlackChpok Chain ($CHPOK)", "updated_at": now_t, "peers": kept[-50:]}
           seed_p.write_text(json.dumps(out, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -56,7 +70,7 @@ jobs:
           git config user.name "blackchpok-chain-bot"
           git config user.email "bot@://github.com"
           git add swarm_seed_peers.json
-          git diff --cached --quiet || (git commit -m "Bot: register dynamic peer endpoint in swarm_seed_peers.json" && git push origin main)
+          git diff --cached --quiet || (git commit -m "Bot: register verified live peer in swarm_seed_peers.json" && git push origin main)
 
       - name: Close registration issue
         uses: actions/github-script@v7

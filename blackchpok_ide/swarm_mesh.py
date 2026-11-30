@@ -24,6 +24,16 @@ MIN_DISCRETE_VRAM_GB = 6.0
 MAX_SUPPLY_CHPOK = 21_000_000.0
 HALVING_INTERVAL_CHPOK = 2_100_000.0
 
+OWNER_PUBLIC_KEY_HEX = "5cb2b8cf81eddc588a73904103ec59556d1df82f9a9d43ff97fac99968eb3bce"
+
+
+def verify_governance_command(payload: str, signature_hex: str) -> bool:
+    """Verifies that a network governance update was signed by the canonical Owner Ed25519 key."""
+    if not OWNER_PUBLIC_KEY_HEX or len(OWNER_PUBLIC_KEY_HEX) != 64:
+        return False
+    return verify_ed25519_signature(OWNER_PUBLIC_KEY_HEX, payload, signature_hex)
+
+
 
 def address_from_pubkey(pub_hex: str) -> str:
     """Derives canonical chpok1... address strictly from Ed25519 public key hex."""

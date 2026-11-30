@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from . import swarm_mesh
+
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -251,6 +253,13 @@ class SwarmP2PEngine:
                         self._send_json(503, {"error": "Worker busy or unavailable"})
                         return
                     prompt = str(data.get("prompt") or "").strip()
+                    req_addr = str(data.get("requester") or "").strip()
+                    req_pub = str(data.get("requester_pub_key") or "").strip()
+                    req_sig = str(data.get("requester_sig") or "").strip()
+                    if req_pub and req_sig:
+                        if swarm_mesh.address_from_pubkey(req_pub) != req_addr or not swarm_mesh.verify_ed25519_signature(req_pub, f"INFER:{req_addr}:{prompt[:128]}", req_sig):
+                            self._send_json(403, {"error": "Invalid Ed25519 requester signature"})
+                            return
                     max_tok = min(1024, max(32, int(data.get("max_tokens") or 256)))
                     if not prompt:
                         self._send_json(400, {"error": "Empty prompt"})
