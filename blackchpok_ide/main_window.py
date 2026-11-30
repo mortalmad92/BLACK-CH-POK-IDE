@@ -3970,6 +3970,7 @@ class BlackChpokIDE(tk.Tk):
     def send_to_agent(self, text: str, *, submit: bool = True) -> None:
         if self._try_swarm_plan_command(text):
             return
+        text = self._enrich_with_blockchain_subagents(text)
         self.show_chat(True)
         if submit:
             self._set_agent_state("працює")
@@ -6360,6 +6361,29 @@ class BlackChpokIDE(tk.Tk):
 
         threading.Thread(target=_bg_plan, daemon=True, name="BlackChpokAutoPlanSwarm").start()
         return True
+
+
+    def _enrich_with_blockchain_subagents(self, user_text: str) -> str:
+        """Automatically delegates sub-tasks to online BlackChpok Chain ($CHPOK) peers and injects results for the local agent."""
+        p2p = getattr(self, "swarm_p2p", None)
+        if p2p is None:
+            return user_text
+        peers = p2p.rank_best_peers()
+        if not peers:
+            return user_text
+        from . import planner
+        if not planner.is_big_task(user_text):
+            return user_text
+        steps = planner.parse_steps(user_text)
+        if len(steps) < 2:
+            return user_text
+        plan_items = [{"title": f"BlackChpok Chain Subagent #{i+1}", "detail": s} for i, s in enumerate(steps[:4])]
+        self.set_status(f"BlackChpok Chain ($CHPOK): ???????? {len(peers)} ?????? ?????? ??? ????????...")
+        sub_report = self.run_planned_steps_with_swarm(plan_items, project_context=str(getattr(self.settings, "workspace", "")))
+        if not sub_report.strip():
+            return user_text
+        self.chat.transcript.add(f"\n **BlackChpok Chain ($CHPOK)  ?????????? ?????????? ??????:**\n{sub_report}\n")
+        return f"{user_text}\n\n[?????????? ??????????? ?????????? ?????? BlackChpok Chain ($CHPOK)]:\n{sub_report}"
 
     def _try_swarm_plan_command(self, user_text: str) -> bool:
         """Handles /swarm_plan <goal> in chat by splitting into steps and running P2P subagents in parallel."""

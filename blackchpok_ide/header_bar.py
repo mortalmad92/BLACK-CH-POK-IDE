@@ -304,7 +304,7 @@ class HeaderBar(tk.Frame):
         right.grid(row=0, column=5, sticky="e", padx=(6, 10))
 
         self.swarm_status_lbl = tk.Label(
-            right, text="\u25cb Swarm Offline",
+            right, text="\u25cb BlackChpok Chain ($CHPOK) Offline",
             bg=theme.BG_ELEVATED, fg=theme.FG_DIM,
             font=(UI_FONT, max(8, TEXT_SIZE - 1), "bold"),
             padx=8, pady=4)
@@ -320,9 +320,9 @@ class HeaderBar(tk.Frame):
                 node = getattr(top, "swarm_node", None)
                 if p2p is not None and getattr(p2p, "_running", False) and node is not None and node.verification.eligible:
                     cnt = len(getattr(p2p, "peers", {}))
-                    self.swarm_status_lbl.configure(text=f"\u25cf Swarm Online ({cnt})", fg="#34D399")
+                    self.swarm_status_lbl.configure(text=f"\u25cf BlackChpok Chain ($CHPOK) Online ({cnt})", fg="#34D399")
                 else:
-                    self.swarm_status_lbl.configure(text="\u25cb Swarm Offline", fg="#FBBF24")
+                    self.swarm_status_lbl.configure(text="\u25cb BlackChpok Chain ($CHPOK) Offline", fg="#FBBF24")
             except Exception:
                 pass
             self.after(3000, _poll_swarm_header)

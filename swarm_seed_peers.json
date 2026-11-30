@@ -1,11 +1,11 @@
 {
-  "network": "BlackChpok Global NeuroMesh v3",
-  "updated_at": 1796043740.708941,
+  "network": "BlackChpok Chain ($CHPOK)",
+  "updated_at": 1796044147.6745753,
   "peers": [
     {
-      "url": "http://('192.168.0.226', 56406):38717",
-      "gpu": "NVIDIA GeForce RTX 3060",
-      "vram": 12.0
+      "url": "http://('192.168.0.226', 56815):38901",
+      "network": "BlackChpok Chain",
+      "token": "$CHPOK"
     }
   ]
 }
