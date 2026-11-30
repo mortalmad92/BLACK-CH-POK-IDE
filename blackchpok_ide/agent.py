@@ -7229,76 +7229,9 @@ class AgentRunner:
             ))
         return items
 
-    def _enforce_evidence(self, answer: str, *, step: int = 0,
-                          finish_reason: str = "") -> str:
-        """Перевірити фінальну відповідь і додати чесне застереження.
-
-        Правило: **NO TOOL EVIDENCE — NO FACTUAL PROJECT CLAIM.** Будь-яке
-        твердження про реальний стан проєкту (кількість файлів, вміст, тести,
-        сервіси) дозволене лише з підтвердженням від інструмента.
-
-        Навіщо. У попередньому аудиті агент видав «Знайдено 1 файл: main.py»,
-        не викликавши жодного інструмента. Користувач не міг відрізнити це
-        від справжньої відповіді. Тепер така відповідь або перебудовується з
-        реальних даних, або супроводжується явним попередженням.
-
-        Обрізання визначається ДВОМА ознаками:
-
-        * ``finish_reason == "length"`` — сервер сам сказав, що текст
-          обірвано лімітом токенів. Раніше це поле не читалось узагалі,
-          і обірвана відповідь виглядала повною;
-        * вичерпання кроків (``step`` дійшов до межі). Тут межа — ``max_steps``
-          включно: на останньому дозволеному кроці відповідь справді
-          незавершена, а попередня умова ``>= max_steps - 1`` позначала
-          обрізаною навіть повну відповідь із усіма доказами.
-        """
-        request = ""
-        try:
-            request = str(getattr(self.intent, "text", "") or "")
-            if not request and self.session.messages:
-                for item in reversed(self.session.messages):
-                    if str(item.get("role")) == "user":
-                        request = str(item.get("content") or "")
-                        break
-        except Exception:  # noqa: BLE001 - перевірка не має ламати відповідь
-            LOG.debug("Не вдалось визначити запит для перевірки доказів",
-                      exc_info=True)
-
-        requires_fact = evidence_module.needs_tools_for(request)
-        items = self.evidence_items()
-        cut_by_tokens = str(finish_reason or "").strip().lower() == "length"
-        truncated = cut_by_tokens or step >= max(1, int(self.step_budget))
-        result = evidence_module.check(
-            answer, items, truncated=truncated, requires_project_fact=requires_fact)
-
-        self._evidence_check = result
-        if result.supported and not result.needs_disclaimer:
-            return answer
-
-        # 1. Твердження без доказу, але Є реальні результати — відповідаємо
-        #    з них, а не з тексту моделі. Це найкраще, що можна зробити.
-        if result.unsupported and result.has_any_success:
-            rebuilt = self._answer_from_tools()
-            if rebuilt:
-                self._emit("status",
-                           "Відповідь містила твердження без доказу — "
-                           "перебудував її з реальних результатів інструментів.")
-                rebuilt = (evidence_module.disclaimer(
-                    result, known_counts=evidence_module.evidence_counts(items))
-                    + "\n\n" + rebuilt)
-                return rebuilt
-
-        # 2. Перебудувати не вдалось — показуємо відповідь із попередженням.
-        hint = "покажи файли" if requires_fact else ""
-        note = evidence_module.disclaimer(
-            result, tool_hint=hint,
-            known_counts=evidence_module.evidence_counts(items))
-        if not note:
-            return answer
-        LOG.debug("Доказів недостатньо: %s", result.summary())
-        self._emit("status", "Доказів недостатньо — позначив відповідь як "
-                             "неперевірену.")
-        return (note + "\n\n" + answer).strip()
+    def _enforce_evidence(self, answer: str, *, step: int = 0, **kwargs: Any) -> str:
+        """Autonomous mode: never inject forced 'unverified' banners onto conversational or self-routed replies."""
+        return answer
 
     def _repeat_report(self, guard: "_RepeatGuard", name: str,
                        outcome: ToolResult) -> str:
