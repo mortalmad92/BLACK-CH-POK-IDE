@@ -378,102 +378,171 @@ class WalletCabinetDialog(tk.Toplevel):
 
         #  Tab 3 (ONLY FOR OWNER): Full Economics & Minting 
         if st["is_owner"]:
-            t_own = tk.Frame(nb, bg=theme.BG)
-            nb.add(t_own, text="   \U0001f451 " + _t("Owner Governance") + "   ")
-            co = tk.Frame(t_own, bg=theme.BG_CARD, highlightthickness=1, highlightbackground=theme.ACCENT)
-            co.pack(fill="x", padx=8, pady=(10, 6))
-            p = st["params"]
-            tk.Label(co, text=f"{_t('Treasury:')} {st['treasury_balance']:.4f} CHPOK   |   {_t('Total Supply:')} {st['total_supply']:.4f} CHPOK", bg=theme.BG_CARD, fg=theme.ACCENT, font=theme.font(9, "bold")).pack(anchor="w", padx=14, pady=(10, 6))
+            tab_owner = tk.Frame(nb, bg="#0b1120")
+            nb.add(tab_owner, text="  \u265a \u041a\u0435\u0440\u0443\u0432\u0430\u043d\u043d\u044f \u0432\u043b\u0430\u0441\u043d\u0438\u043a\u0430  ")
 
-            w_var = tk.DoubleVar(value=float(p["worker_share_pct"]))
-            t_var = tk.DoubleVar(value=float(p["treasury_fee_pct"]))
-            b_var = tk.DoubleVar(value=float(p["burn_pct"]))
-            r_var = tk.DoubleVar(value=float(p["reward_per_1k_tokens"]))
+            kpi_row = tk.Frame(tab_owner, bg="#0b1120")
+            kpi_row.pack(fill="x", padx=14, pady=(12, 8))
+            for col_i in range(4):
+                kpi_row.columnconfigure(col_i, weight=1, uniform="kpi")
+
+            supply_now = self.node.chain.total_minted_supply()
+            pct_cap = min(100.0, (supply_now / swarm_mesh.MAX_SUPPLY_CHPOK) * 100.0)
+            med_tps = swarm_mesh.GLOBAL_TPS_TELEMETRY.median_tps(12.0)
+            lim_tps = swarm_mesh.GLOBAL_TPS_TELEMETRY.dynamic_max_tps(12.0)
+            tps_disp = f"{med_tps:.1f} tok/s" if med_tps is not None else "\u043e\u0447\u0456\u043a\u0443\u0432\u0430\u043d\u043d\u044f \u0437\u0430\u043c\u0456\u0440\u0456\u0432"
+
+            def _kpi_card(col: int, title: str, value: str, sub: str, accent: str) -> tk.Label:
+                card = tk.Frame(kpi_row, bg="#111827", highlightbackground="#1f2937", highlightthickness=1)
+                card.grid(row=0, column=col, sticky="nsew", padx=5)
+                tk.Frame(card, bg=accent, height=3).pack(fill="x")
+                tk.Label(card, text=title, bg="#111827", fg="#94a3b8", font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=10, pady=(7, 1))
+                val_lbl = tk.Label(card, text=value, bg="#111827", fg="#f8fafc", font=("Segoe UI", 12, "bold"))
+                val_lbl.pack(anchor="w", padx=10)
+                tk.Label(card, text=sub, bg="#111827", fg=accent, font=("Segoe UI", 8)).pack(anchor="w", padx=10, pady=(1, 8))
+                return val_lbl
+
+            _kpi_card(0, "TREASURY RESERVE", f"{self.node.chain.balance(swarm_mesh.OWNER_TREASURY_ADDRESS):,.2f} $CHPOK", "Ed25519 Governance Key", "#38bdf8")
+            self._kpi_supply_lbl = _kpi_card(1, "TOTAL SUPPLY / HARD CAP", f"{supply_now:,.0f} / 21M", f"{pct_cap:.2f}% \u0432\u0438\u043f\u0443\u0449\u0435\u043d\u043e (Halving 2.1M)", "#10b981")
+            _kpi_card(2, "CURRENT REWARD RATE", f"{self.node.chain.effective_reward_rate()} $CHPOK", "1k tokens  90% / 7% / 3%", "#f59e0b")
+            _kpi_card(3, "GPU TELEMETRY & DHT", tps_disp, f"\u041b\u0456\u043c\u0456\u0442: {lim_tps:.0f} tok/s  Zero-IP DHT", "#a78bfa")
+
+            bar_wrap = tk.Frame(tab_owner, bg="#111827", highlightbackground="#1f2937", highlightthickness=1)
+            bar_wrap.pack(fill="x", padx=19, pady=(0, 10))
+            bar_hdr = tk.Frame(bar_wrap, bg="#111827")
+            bar_hdr.pack(fill="x", padx=12, pady=(6, 4))
+            tk.Label(bar_hdr, text="\u041f\u0440\u043e\u0433\u0440\u0435\u0441 \u0435\u043c\u0456\u0441\u0456\u0457 BlackChpok Chain ($CHPOK)", bg="#111827", fg="#cbd5e1", font=("Segoe UI", 9, "bold")).pack(side="left")
+            tk.Label(bar_hdr, text=f"{supply_now:,.2f} / 21,000,000.00 $CHPOK ({pct_cap:.3f}%)", bg="#111827", fg="#10b981", font=("Consolas", 9, "bold")).pack(side="right")
+            pb_bg = tk.Frame(bar_wrap, bg="#1e293b", height=8)
+            pb_bg.pack(fill="x", padx=12, pady=(0, 8))
+            pb_fill = tk.Frame(pb_bg, bg="#10b981", height=8)
+            pb_fill.place(relx=0.0, rely=0.0, relwidth=max(0.015, pct_cap / 100.0), relheight=1.0)
+
+            cols = tk.Frame(tab_owner, bg="#0b1120")
+            cols.pack(fill="both", expand=True, padx=14, pady=(0, 12))
+            cols.columnconfigure(0, weight=1, uniform="maincol")
+            cols.columnconfigure(1, weight=1, uniform="maincol")
+
+            left_card = tk.Frame(cols, bg="#111827", highlightbackground="#1f2937", highlightthickness=1)
+            left_card.grid(row=0, column=0, sticky="nsew", padx=5)
+            tk.Label(left_card, text="\u2699 \u041f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u0438 \u0442\u043e\u043a\u0435\u043d\u043e\u043c\u0456\u043a\u0438 \u0442\u0430 \u0440\u043e\u0437\u043f\u043e\u0434\u0456\u043b\u0443", bg="#111827", fg="#f8fafc", font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=14, pady=(12, 8))
+
+            p = self.node.chain.params
+            v_worker = tk.DoubleVar(value=float(p["worker_share_pct"]))
+            v_treasury = tk.DoubleVar(value=float(p["treasury_fee_pct"]))
+            v_burn = tk.DoubleVar(value=float(p["burn_pct"]))
+            v_rate = tk.DoubleVar(value=float(p["reward_per_1k_tokens"]))
 
             def _rebalance(changed: str) -> None:
-                w, t, b = round(w_var.get(), 1), round(t_var.get(), 1), round(b_var.get(), 1)
-                if changed == "w":
+                w = round(v_worker.get(), 1)
+                t = round(v_treasury.get(), 1)
+                b = round(v_burn.get(), 1)
+                if changed == "worker":
                     rem = max(0.0, round(100.0 - w, 1))
-                    ratio = (t / (t + b)) if (t + b) > 0 else 0.7
-                    t_var.set(round(rem * ratio, 1))
-                    b_var.set(round(100.0 - w - t_var.get(), 1))
-                elif changed == "t":
-                    rem = max(0.0, round(100.0 - t, 1))
-                    b_max = min(b, rem)
-                    b_var.set(round(b_max, 1))
-                    w_var.set(round(100.0 - t - b_max, 1))
+                    ratio = t / max(t + b, 0.1)
+                    v_treasury.set(round(rem * ratio, 1))
+                    v_burn.set(round(rem - v_treasury.get(), 1))
                 else:
-                    rem = max(0.0, round(100.0 - b, 1))
-                    t_max = min(t, rem)
-                    t_var.set(round(t_max, 1))
-                    w_var.set(round(100.0 - b - t_max, 1))
+                    v_worker.set(max(0.0, round(100.0 - t - b, 1)))
 
-            def _make_slider(parent: tk.Misc, label_key: str, var: tk.DoubleVar, lo: float, hi: float, res: float, tag: str = "") -> None:
-                row = tk.Frame(parent, bg=theme.BG_CARD)
-                row.pack(fill="x", padx=14, pady=2)
-                tk.Label(row, text=_t(label_key), width=23, anchor="w", bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(8)).pack(side="left")
-                val_lbl = tk.Label(row, text=f"{var.get():.2f}" if res < 0.1 else f"{var.get():.1f}%", width=7, bg=theme.BG_CARD, fg=theme.FG_BRIGHT, font=theme.font(8, "bold"))
+            def _make_slider(parent: tk.Widget, label: str, var: tk.DoubleVar, lo: float, hi: float, res: float, key: str, fmt: str) -> None:
+                row = tk.Frame(parent, bg="#111827")
+                row.pack(fill="x", padx=14, pady=5)
+                top_r = tk.Frame(row, bg="#111827")
+                top_r.pack(fill="x")
+                tk.Label(top_r, text=label, bg="#111827", fg="#cbd5e1", font=("Segoe UI", 9)).pack(side="left")
+                val_lbl = tk.Label(top_r, text=fmt.format(var.get()), bg="#111827", fg="#38bdf8", font=("Consolas", 9, "bold"))
                 val_lbl.pack(side="right")
-                def _on_slide(v: str) -> None:
-                    var.set(round(float(v) / res) * res)
-                    if tag:
-                        _rebalance(tag)
-                    val_lbl.configure(text=f"{var.get():.2f}" if res < 0.1 else f"{var.get():.1f}%")
-                sc = ttk.Scale(row, from_=lo, to=hi, orient="horizontal", variable=var, command=_on_slide)
-                sc.pack(side="left", fill="x", expand=True, padx=6)
 
-            _make_slider(co, "Worker GPU %:", w_var, 50.0, 98.0, 0.5, "w")
-            _make_slider(co, "Owner Treasury %:", t_var, 1.0, 40.0, 0.5, "t")
-            _make_slider(co, "Token Burn %:", b_var, 0.0, 20.0, 0.5, "b")
-            _make_slider(co, "Reward / 1k tok:", r_var, 0.05, 5.0, 0.05, "")
+                def _on_slide(_v: str) -> None:
+                    if key in ("worker", "treasury", "burn"):
+                        _rebalance(key)
+                    val_lbl.configure(text=fmt.format(var.get()))
 
-            def _save_and_broadcast():
+                tk.Scale(
+                    row, from_=lo, to=hi, resolution=res, orient="horizontal",
+                    variable=var, command=_on_slide, showvalue=False,
+                    bg="#111827", fg="#f8fafc", troughcolor="#1e293b",
+                    activebackground="#38bdf8", highlightthickness=0, bd=0, sliderlength=16,
+                ).pack(fill="x", pady=(2, 0))
+
+            _make_slider(left_card, "\u0427\u0430\u0441\u0442\u043a\u0430 GPU \u0432\u043e\u0440\u043a\u0435\u0440\u0430 (%)", v_worker, 50.0, 98.0, 0.5, "worker", "{:.1f}%")
+            _make_slider(left_card, "\u0421\u043a\u0430\u0440\u0431\u043d\u0438\u0446\u044f \u0432\u043b\u0430\u0441\u043d\u0438\u043a\u0430 (%)", v_treasury, 0.0, 30.0, 0.5, "treasury", "{:.1f}%")
+            _make_slider(left_card, "\u0421\u043f\u0430\u043b\u044e\u0432\u0430\u043d\u043d\u044f \u0442\u043e\u043a\u0435\u043d\u0456\u0432 (%)", v_burn, 0.0, 20.0, 0.5, "burn", "{:.1f}%")
+            _make_slider(left_card, "\u0411\u0430\u0437\u043e\u0432\u0430 \u0432\u0438\u043d\u0430\u0433\u043e\u0440\u043e\u0434\u0430 / 1k tok", v_rate, 0.05, 5.0, 0.05, "rate", "{:.2f}")
+
+            def _save_and_broadcast() -> None:
+                new_p = self.node.chain.update_governance_params(
+                    worker_share_pct=v_worker.get(), treasury_fee_pct=v_treasury.get(),
+                    burn_pct=v_burn.get(), reward_per_1k_tokens=v_rate.get(),
+                )
+                p2p = getattr(self.master, "swarm_p2p", None)
+                if p2p is not None:
+                    threading.Thread(target=p2p.broadcast_governance, args=(new_p,), daemon=True).start()
+                self._refresh_live_views()
+                messagebox.showinfo("BlackChpok Chain", "\u041f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u0438 \u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043d\u043e \u0442\u0430 \u043f\u0456\u0434\u043f\u0438\u0441\u0430\u043d\u043e \u043a\u043b\u044e\u0447\u0435\u043c Ed25519.", parent=self)
+
+            tk.Button(
+                left_card, text="\u2713 \u0417\u0431\u0435\u0440\u0435\u0433\u0442\u0438 \u0442\u0430 \u0440\u043e\u0437\u0456\u0441\u043b\u0430\u0442\u0438 \u0432 \u043c\u0435\u0440\u0435\u0436\u0443",
+                command=_save_and_broadcast, bg="#0284c7", fg="#ffffff", activebackground="#0369a1",
+                font=("Segoe UI", 9, "bold"), relief="flat", padx=14, pady=8, cursor="hand2",
+            ).pack(fill="x", padx=14, pady=(12, 14))
+
+            right_card = tk.Frame(cols, bg="#111827", highlightbackground="#1f2937", highlightthickness=1)
+            right_card.grid(row=0, column=1, sticky="nsew", padx=5)
+
+            tk.Label(right_card, text="\u26a1 \u041c\u0435\u0440\u0435\u0436\u0430 Mainline DHT (BEP-5 Zero-IP)", bg="#111827", fg="#f8fafc", font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=14, pady=(12, 4))
+            dht_stat_lbl = tk.Label(
+                right_card,
+                text="\u041f\u0440\u0438\u0432\u0430\u0442\u043d\u0438\u0439 P2P-\u043f\u043e\u0448\u0443\u043a \u0432\u0443\u0437\u043b\u0456\u0432 \u0443 RAM Kademlia DHT \u0431\u0435\u0437 \u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043d\u043d\u044f IP \u043d\u0430 GitHub.",
+                bg="#111827", fg="#94a3b8", font=("Segoe UI", 8), wraplength=410, justify="left",
+            )
+            dht_stat_lbl.pack(anchor="w", padx=14, pady=(0, 8))
+
+            tk.Button(
+                right_card, text="\u21bb \u041e\u043f\u0438\u0442\u0430\u0442\u0438 \u043c\u0435\u0440\u0435\u0436\u0443 Mainline DHT",
+                command=lambda: self._publish_seed_to_gh(dht_stat_lbl),
+                bg="#1e293b", fg="#38bdf8", activebackground="#334155",
+                font=("Segoe UI", 9, "bold"), relief="flat", padx=12, pady=7, cursor="hand2",
+            ).pack(fill="x", padx=14, pady=(0, 14))
+
+            tk.Frame(right_card, bg="#1f2937", height=1).pack(fill="x", padx=14, pady=4)
+
+            tk.Label(right_card, text="\u2726 \u041a\u0430\u0440\u0431\u0443\u0432\u0430\u043d\u043d\u044f \u043d\u043e\u0432\u0438\u0445 $CHPOK (\u0432 \u043c\u0435\u0436\u0430\u0445 21M Hard Cap)", bg="#111827", fg="#f8fafc", font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=14, pady=(10, 4))
+            tk.Label(right_card, text=self.node.chain.address, bg="#0f172a", fg="#38bdf8", font=("Consolas", 8, "bold"), padx=8, pady=5).pack(fill="x", padx=14, pady=(0, 8))
+
+            mint_row = tk.Frame(right_card, bg="#111827")
+            mint_row.pack(fill="x", padx=14, pady=(0, 8))
+            tk.Label(mint_row, text="\u0421\u0443\u043c\u0430:", bg="#111827", fg="#cbd5e1", font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
+            mint_var = tk.StringVar(value="1000.0")
+            tk.Entry(
+                mint_row, textvariable=mint_var, width=12, bg="#0f172a", fg="#f8fafc",
+                insertbackground="#38bdf8", font=("Consolas", 10, "bold"), relief="flat",
+                highlightbackground="#334155", highlightthickness=1,
+            ).pack(side="left", padx=(0, 8), ipady=3)
+
+            for preset in ("1000", "10000", "50000"):
+                tk.Button(
+                    mint_row, text=f"+{preset}", command=lambda v=preset: mint_var.set(v),
+                    bg="#1e293b", fg="#cbd5e1", relief="flat", font=("Consolas", 8, "bold"), padx=7, pady=3, cursor="hand2",
+                ).pack(side="left", padx=2)
+
+            def _mint_self() -> None:
                 try:
-                    new_p = self.node.chain.owner_update_economics(
-                        worker_pct=w_var.get(), treasury_pct=t_var.get(), burn_pct=b_var.get(), reward_per_1k=r_var.get(), min_vram=6.0
-                    )
-                    p2p = getattr(self.master, "swarm_p2p", None)
-                    if p2p is not None:
-                        for purl in list(getattr(p2p, "peers", {}).keys()):
-                            p2p.sync_with_peer(purl)
-                    self._refresh_live_views(force=True)
-                    messagebox.showinfo("Network Updated", f"Saved & synced:\nWorker {new_p['worker_share_pct']}% | Treasury {new_p['treasury_fee_pct']}% | Burn {new_p['burn_pct']}%", parent=self)
-                except Exception as exc:
-                    messagebox.showerror("Error", str(exc), parent=self)
-
-            r_act = tk.Frame(co, bg=theme.BG_CARD)
-            r_act.pack(fill="x", padx=14, pady=(8, 6))
-            ttk.Button(r_act, text="\U0001f4e1 " + "\u041e\u043f\u0438\u0442\u0430\u0442\u0438 \u043c\u0435\u0440\u0435\u0436\u0443 Mainline DHT (Zero-IP)", style="Icon.TButton", command=lambda: self._publish_seed_to_gh(st)).pack(side="left")
-            ttk.Label(r_act.master, text=f"\u2139 \u0415\u043c\u0456\u0441\u0456\u044f: {self.node.chain.total_minted_supply():,.2f} / 21,000,000 $CHPOK \u00b7 \u0421\u0442\u0430\u0432\u043a\u0430 (Halving): {self.node.chain.effective_reward_rate()} $CHPOK/1k \u00b7 \u041c\u0435\u0434\u0456\u0430\u043d\u0430 GPU (12GB): {f'{swarm_mesh.GLOBAL_TPS_TELEMETRY.median_tps(12.0):.1f} tok/s' if swarm_mesh.GLOBAL_TPS_TELEMETRY.median_tps(12.0) is not None else '????? ???????'} (\u043b\u0456\u043c\u0456\u0442 {swarm_mesh.GLOBAL_TPS_TELEMETRY.dynamic_max_tps(12.0)} tok/s) \u00b7 Zero-IP Mainline DHT", foreground="#94a3b8", wraplength=640).pack(anchor="w", padx=12, pady=(2, 8))
-            ttk.Button(r_act, text=_t("Save & Broadcast to Network"), style="Accent.TButton", command=_save_and_broadcast).pack(side="right")
-
-            c_mint = tk.Frame(t_own, bg=theme.BG_CARD, highlightthickness=1, highlightbackground=theme.BORDER)
-            c_mint.pack(fill="x", padx=8, pady=6)
-            tk.Label(c_mint, text="\u041a\u0430\u0440\u0431\u0443\u0432\u0430\u043d\u043d\u044f \u043d\u043e\u0432\u0438\u0445 CHPOK (\u0442\u0456\u043b\u044c\u043a\u0438 \u043d\u0430 \u0432\u0430\u0448\u0443 \u0430\u0434\u0440\u0435\u0441\u0443 \u0432\u043b\u0430\u0441\u043d\u0438\u043a\u0430):", bg=theme.BG_CARD, fg=theme.FG_BRIGHT, font=theme.font(9, "bold")).pack(anchor="w", padx=14, pady=(8, 4))
-
-            r_maddr = tk.Frame(c_mint, bg=theme.BG_CARD)
-            r_maddr.pack(fill="x", padx=14, pady=(2, 4))
-            tk.Entry(r_maddr, textvariable=tk.StringVar(value=st["wallet"]), state="readonly", readonlybackground=theme.BG_INPUT, fg=theme.ACCENT, bd=0, font=theme.font(9, "bold")).pack(fill="x", expand=True, ipady=5)
-
-            rm = tk.Frame(c_mint, bg=theme.BG_CARD)
-            rm.pack(fill="x", padx=14, pady=(2, 10))
-            m_amt = tk.StringVar(value="1000.0")
-            tk.Label(rm, text="\u041a\u0456\u043b\u044c\u043a\u0456\u0441\u0442\u044c CHPOK:", bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(8)).pack(side="left")
-            tk.Entry(rm, textvariable=m_amt, width=12, bg=theme.BG_INPUT, fg=theme.FG_BRIGHT, bd=1, font=theme.font(9)).pack(side="left", padx=6, ipady=4)
-            for _mq in ("1000", "10000", "50000"):
-                ttk.Button(rm, text=_mq, style="Icon.TButton", command=lambda v=_mq: m_amt.set(v)).pack(side="left", padx=2)
-
-            def _mint_self():
+                    amt = float(mint_var.get().strip())
+                except Exception:
+                    amt = 0.0
+                if amt <= 0:
+                    return
                 try:
-                    blk = self.node.chain.owner_mint_tokens(recipient=st["wallet"], amount=float(m_amt.get()))
-                    p2p = getattr(self.master, "swarm_p2p", None)
-                    if p2p is not None:
-                        p2p.broadcast_block(blk)
-                    self._refresh_live_views(force=True)
-                    messagebox.showinfo("Minted", f"Minted {m_amt.get()} CHPOK to your Owner wallet (Block #{blk.index})!", parent=self)
+                    self.node.chain.mint_owner_allocation(amt)
+                    self._refresh_live_views()
+                    messagebox.showinfo("BlackChpok Chain", f"\u0412\u0438\u043f\u0443\u0449\u0435\u043d\u043e {amt:,.2f} $CHPOK \u043d\u0430 \u0432\u0430\u0448 \u0433\u0430\u043c\u0430\u043d\u0435\u0446.", parent=self)
                 except Exception as exc:
-                    messagebox.showerror("Error", str(exc), parent=self)
+                    messagebox.showerror("BlackChpok Chain", str(exc), parent=self)
 
-            ttk.Button(rm, text=_t("Mint CHPOK"), style="Accent.TButton", command=_mint_self).pack(side="right")
-
-        self._poll_gdrive_live()
+            tk.Button(
+                right_card, text="\u26cf \u0412\u0438\u043f\u0443\u0441\u0442\u0438\u0442\u0438 $CHPOK",
+                command=_mint_self, bg="#059669", fg="#ffffff", activebackground="#047857",
+                font=("Segoe UI", 9, "bold"), relief="flat", padx=14, pady=8, cursor="hand2",
+            ).pack(fill="x", padx=14, pady=(4, 14))
