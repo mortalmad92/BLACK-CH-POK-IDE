@@ -409,7 +409,11 @@ class HeaderBar(tk.Frame):
                     peers = dict(getattr(p2p, "peers", {})) if p2p is not None else {}
                     port = getattr(p2p, "port", 0) if p2p is not None else 0
                     st_word = "ONLINE" if p_run else "OFFLINE"
-                    cards["net"].configure(text=f"Status: {st_word} (Port {port})\nConnected Peers: {len(peers)}\nDiscovery: Mainline DHT Zero-IP + LAN")
+                    wan_ep = str(getattr(p2p, "wan_endpoint", "") or "Resolving STUN...")
+                    upnp_s = "Mapped" if getattr(p2p, "upnp_mapped", False) else "NAT/Auto"
+                    dht_st = getattr(p2p, "dht_stats", {}) or {}
+                    dht_n = int(dht_st.get("nodes_queried", 0))
+                    cards["net"].configure(text=f"Status: {st_word} (Port {port} | UPnP: {upnp_s})\nWAN (STUN): {wan_ep.replace('http://', '')}\nConnected Peers: {len(peers)} (DHT Nodes: {dht_n})")
                     if node is not None:
                         ch = node.chain
                         st = node.status_dict()

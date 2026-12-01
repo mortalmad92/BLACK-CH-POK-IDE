@@ -315,6 +315,7 @@ class SwarmP2PEngine:
                 self._server.timeout = 0.15
                 self.port = cand_port
                 if not self.disable_background_discovery:
+                    threading.Thread(target=self._sync_dynamic_seed_to_github, daemon=True).start()
                     ensure_firewall_allowance(self.port)
                 break
             except OSError:
@@ -621,17 +622,35 @@ class SwarmP2PEngine:
             pass
 
     def _sync_dynamic_seed_to_github(self) -> None:
-        """Announces this node's dynamic endpoint exclusively to ephemeral Mainline DHT RAM (never writes IPs to GitHub)."""
+        """Global Zero-IP discovery: UPnP port map -> STUN public endpoint -> Mainline DHT (4 hops) -> NAT punch & sync."""
         if self.disable_background_discovery:
             return
         try:
-            dht = dht_discovery.MainlineDhtClient(service_port=self.port)
-            res = dht.discover_and_announce(timeout=2.5, max_hops=2)
+            self.upnp_mapped = bool(try_upnp_port_forward(self.port))
+            wan = self._resolve_current_wan_url()
+            self.wan_endpoint = wan
+            ext_port = self.port
+            if ":" in wan.rsplit("://", 1)[-1]:
+                try:
+                    ext_port = int(wan.rsplit(":", 1)[-1])
+                except Exception:
+                    ext_port = self.port
+            dht = dht_discovery.MainlineDhtClient(service_port=ext_port)
+            res = dht.discover_and_announce(timeout=3.5, max_hops=4)
+            self.dht_stats = {
+                "nodes_queried": int(res.get("nodes_queried", 0)),
+                "peers_found": len(res.get("peers") or []),
+                "last_scan": time.time(),
+            }
             now_t = time.time()
+            found_new = False
             for purl in res.get("peers") or []:
-                if purl != self.public_url and purl not in self.peers:
-                    self.peers[purl] = {"url": purl, "last_seen": now_t, "source": "mainline_dht"}
-            if res.get("peers"):
+                if purl and purl != wan and purl != self.public_url and self._allow_peer_subnet(purl):
+                    if purl not in self.peers:
+                        self.peers[purl] = {"url": purl, "last_seen": now_t, "source": "mainline_dht"}
+                        found_new = True
+                    threading.Thread(target=self.sync_with_peer, args=(purl,), daemon=True).start()
+            if found_new:
                 self._save_peers()
         except Exception:
             pass
