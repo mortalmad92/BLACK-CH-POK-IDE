@@ -406,6 +406,10 @@ class WalletCabinetDialog(tk.Toplevel):
                     t_dir = Path(tmp)
                     w_node = swarm_mesh.GlobalNeuroMeshNode()
                     w_node.chain = swarm_mesh.BlackChpokChain(data_dir=t_dir / "w_chain", isolated=True)
+                    _w_priv, _w_pub = swarm_mesh.generate_ed25519_keypair(f"sim_worker_{time.time_ns()}")
+                    w_node.chain.private_key_hex = _w_priv
+                    w_node.chain.public_key_hex = _w_pub
+                    w_node.chain.address = swarm_mesh.address_from_pubkey(_w_pub)
                     w_node.chain.params = dict(self.node.chain.params)
                     alloc_now = self.node.chain.get_gpu_allocation_pct() if hasattr(self.node.chain, "get_gpu_allocation_pct") else 100
                     w_node.chain.set_gpu_allocation_pct(alloc_now)
