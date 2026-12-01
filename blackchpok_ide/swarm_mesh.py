@@ -1125,14 +1125,16 @@ class BlackChpokChain:
             if amt < 0.0 or fee < 0.0 or burn < 0.0:
                 return False, f"Negative value exploit at #{b.index}"
 
-            if b.sender in ("GENESIS", "COINBASE_POI"):
+            if b.sender in ("GENESIS", "COINBASE_POI", "OWNER_MINT"):
                 total_minted = round(total_minted + amt + fee + burn, 6)
                 if total_minted > MAX_SUPPLY_CHPOK + 1e-6:
                     return False, f"Hard cap exceeded ({total_minted} > {MAX_SUPPLY_CHPOK})"
                 balances[b.recipient] = round(balances.get(b.recipient, 0.0) + amt, 6)
                 if fee > 0.0:
                     balances[OWNER_TREASURY_ADDRESS] = round(balances.get(OWNER_TREASURY_ADDRESS, 0.0) + fee, 6)
-            elif b.sender == "TRANSFER":
+            elif b.sender.startswith("chpok1"):
+                if b.sender == b.recipient:
+                    return False, f"Self-transfer exploit blocked at #{b.index}"
                 total_debit = round(amt + fee + burn, 6)
                 sender_bal = round(balances.get(b.sender, 0.0), 6)
                 if sender_bal + 1e-9 < total_debit:
@@ -1141,6 +1143,8 @@ class BlackChpokChain:
                 balances[b.recipient] = round(balances.get(b.recipient, 0.0) + amt, 6)
                 if fee > 0.0:
                     balances[OWNER_TREASURY_ADDRESS] = round(balances.get(OWNER_TREASURY_ADDRESS, 0.0) + fee, 6)
+            else:
+                return False, f"Unknown block sender '{b.sender}' at #{b.index}"
         return True, "OK"
 
     def accept_external_block(self, blk_dict: dict[str, Any]) -> bool:
@@ -1149,40 +1153,22 @@ class BlackChpokChain:
             if any(b.block_hash == blk.block_hash for b in self.blocks):
                 return True
             cand = self.blocks + [blk]
-            if self.verify_chain(cand):
-                self.blocks = cand
-                self._save_chain(self.blocks)
-                return True
-            return False
+            ok_sec, _ = self.validate_ledger_security(cand)
+            if not ok_sec:
+                return False
+            self.blocks = cand
+            self._save_chain(self.blocks)
+            return True
 
     def total_supply(self) -> float:
-        minted = sum(b.amount_chpok + b.fee_treasury for b in self.blocks if b.sender in ("COINBASE_POI", "OWNER_MINT"))
-        burned = sum(b.burned_chpok for b in self.blocks)
-        return round(max(0.0, minted - burned), 6)
-
-
-
-    def accept_external_block(self, blk_dict: dict[str, Any]) -> bool:
-        with self._lock:
-            blk = ChpokBlock(**blk_dict)
-            if any(b.block_hash == blk.block_hash for b in self.blocks):
-                return True
-            cand = self.blocks + [blk]
-            if self.verify_chain(cand):
-                self.blocks = cand
-                self._save_chain(self.blocks)
-                return True
-            return False
-
-    def total_supply(self) -> float:
-        minted = sum(b.amount_chpok + b.fee_treasury for b in self.blocks if b.sender in ("COINBASE_POI", "OWNER_MINT"))
+        minted = sum(b.amount_chpok + b.fee_treasury for b in self.blocks if b.sender in ("GENESIS", "COINBASE_POI", "OWNER_MINT"))
         burned = sum(b.burned_chpok for b in self.blocks)
         return round(max(0.0, minted - burned), 6)
 
 
 
     def total_minted_supply(self) -> float:
-        return round(sum(float(b.amount_chpok) + float(b.fee_treasury) + float(b.burned_chpok) for b in self.blocks if b.sender in ("GENESIS", "COINBASE_POI")), 6)
+        return round(sum(float(b.amount_chpok) + float(b.fee_treasury) + float(b.burned_chpok) for b in self.blocks if b.sender in ("GENESIS", "COINBASE_POI", "OWNER_MINT")), 6)
 
     def effective_reward_rate(self) -> float:
         base_rate = float(self.params.get("reward_per_1k_tokens", 0.5))
@@ -1233,6 +1219,10 @@ class BlackChpokChain:
             prev = self.blocks[-1]
             idx, ts = prev.index + 1, time.time()
             snd_addr = OWNER_TREASURY_ADDRESS if (self.is_owner() and self.balance(OWNER_TREASURY_ADDRESS) >= total_need) else self.address
+            if rcp == snd_addr:
+                raise ValueError("Cannot transfer $CHPOK to your own active address.")
+            if self.balance(snd_addr) + 1e-9 < total_need:
+                raise ValueError(f"Insufficient balance on {snd_addr} (need {total_need} $CHPOK).")
             sig = hmac.new(self._secret.encode(), f"TX:{idx}:{snd_addr}:{rcp}:{amt}".encode(), hashlib.sha256).hexdigest()
             bh = self._compute_hash(idx, ts, prev.block_hash, snd_addr, rcp, amt, fee, burn, "TX", 0, sig)
             blk = ChpokBlock(idx, ts, prev.block_hash, snd_addr, rcp, amt, fee, burn, "TX", 0, sig, bh)

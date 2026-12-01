@@ -220,5 +220,34 @@ class BlackChpokSecurityAuditTests(unittest.TestCase):
         self.assertTrue(ok_real, r_real)
 
 
+
+    def test_external_block_inflation_and_self_transfer_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            chain = swarm_mesh.BlackChpokChain(data_dir=Path(tmp), isolated=True)
+            # 1. ?????? ????????? ????????? ???? ?? ???????????? Hard Cap 21M ????? accept_external_block
+            prev = chain.blocks[-1]
+            ts = prev.timestamp + 1.0
+            sig = "forged_sig_inflation"
+            bh = chain._compute_hash(prev.index + 1, ts, prev.block_hash, "COINBASE_POI", chain.address, 25_000_000.0, 0.0, 0.0, "FAKE_GPU", 1000, sig)
+            fake_blk = {
+                "index": prev.index + 1,
+                "timestamp": ts,
+                "prev_hash": prev.block_hash,
+                "sender": "COINBASE_POI",
+                "recipient": chain.address,
+                "amount_chpok": 25_000_000.0,
+                "fee_treasury": 0.0,
+                "burned_chpok": 0.0,
+                "gpu_fingerprint": "FAKE_GPU",
+                "tokens_computed": 1000,
+                "signature": sig,
+                "block_hash": bh,
+            }
+            self.assertFalse(chain.accept_external_block(fake_blk))
+            # 2. ?????? ???????????? ?? ?????? ??????
+            with self.assertRaises(ValueError):
+                chain.transfer(recipient=chain.address, amount=1.0)
+
+
 if __name__ == "__main__":
     unittest.main()

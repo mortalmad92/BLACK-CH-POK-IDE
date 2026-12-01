@@ -380,10 +380,14 @@ class SwarmP2PEngine:
                 data = json.loads(resp.read().decode("utf-8"))
             raw_blocks = data.get("blocks") or []
             cand = [self.node.chain.blocks[0].__class__(**b) for b in raw_blocks]
-            if len(cand) > len(self.node.chain.blocks) and self.node.chain.verify_chain(cand):
-                with self.node.chain._lock:
-                    self.node.chain.blocks = cand
-                    self.node.chain._save_chain(cand)
+            if len(cand) > len(self.node.chain.blocks):
+                ok_sec, _ = self.node.chain.validate_ledger_security(cand)
+                fin_h = getattr(getattr(self.node.chain, "fork_consensus", None), "finalized_hash", "")
+                fin_ok = (not fin_h) or any(getattr(b, "block_hash", "") == fin_h for b in cand)
+                if ok_sec and fin_ok:
+                    with self.node.chain._lock:
+                        self.node.chain.blocks = cand
+                        self.node.chain._save_chain(cand)
             self.peers[peer_url]["last_seen"] = time.time()
             return True
         except Exception:
