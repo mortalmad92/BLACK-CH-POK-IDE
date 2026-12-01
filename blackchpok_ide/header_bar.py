@@ -28,7 +28,7 @@ from . import i18n, model_caps
 #: (``tk.Menu`` у ``main_window._build_menu``) — Файл / Правка / Вигляд /
 #: Агент / Git / Довідка. Другий такий самий рядок у шапці лише дублював
 #: його й з'їдав 22 px висоти.
-HEADER_HEIGHT = 60
+HEADER_HEIGHT = 52
 
 #: Ширина, вужче за яку шапка переходить у компактний режим (лишаються
 #: логотип, проєкт, агент, запуск і «⋯»).
@@ -43,11 +43,11 @@ NARROW_WIDTH = 860
 # збільшити іконки було неможливо без пошуку кожного місця.
 UI_FONT = "Segoe UI"
 #: Значки дій (＋ ▤ ⤓ ↶ ↷ ▶ ■ ⟳) — великі, бо це основна взаємодія.
-ICON_SIZE = 28
+ICON_SIZE = 22
 #: Підписи меню (Агент, модель, проєкт) — читабельні, не дрібні.
-TEXT_SIZE = 13
+TEXT_SIZE = 12
 #: Службові підписи (стан сервера) — трохи менші, але не 8 pt.
-SMALL_SIZE = 12
+SMALL_SIZE = 11
 
 
 class HeaderBar(tk.Frame):
@@ -500,8 +500,8 @@ class HeaderBar(tk.Frame):
                     if b is not None:
                         class _EvM:
                             x_root = b.winfo_rootx()
-                            y_root = b.winfo_rooty() + b.winfo_height() + 2
-                        from . import widgets
+                            y_root = b.winfo_rooty() + b.winfo_height() + 4
+                        from . import widgets, providers
                         from pathlib import Path as _P
                         top = self.winfo_toplevel()
                         state_file = _P.home() / "AppData" / "Roaming" / "BlackChpokIDE" / "last_model.txt"
@@ -509,60 +509,96 @@ class HeaderBar(tk.Frame):
                         cur_m = (
                             getattr(top, "_last_selected_model", "")
                             or saved_m
-                            or str(getattr(getattr(top, "settings", None), "model_name", "") or "")
+                            or str(getattr(getattr(getattr(top, "settings", None), "llm", None), "model", "") or "")
                         ).strip().lower()
 
-                        def _remember_choice(name_str: str):
-                            setattr(top, "_last_selected_model", name_str)
+                        def _apply_direct(entry_obj: providers.ModelEntry, display_name: str):
+                            setattr(top, "_last_selected_model", display_name)
                             try:
                                 state_file.parent.mkdir(parents=True, exist_ok=True)
-                                state_file.write_text(name_str, encoding="utf-8")
+                                state_file.write_text(display_name, encoding="utf-8")
                             except Exception:
                                 pass
                             try:
-                                b.configure(text=f"\u229f {name_str[:22]} \u25be")
+                                b.configure(text=f"⊟  {display_name[:26]}  ▾")
                             except Exception:
                                 pass
+                            if hasattr(top, "_on_model_selected"):
+                                top._on_model_selected(entry_obj)
 
-                        items_m = [("\u041b\u041e\u041a\u0410\u041b\u042c\u041d\u0406 \u041c\u041e\u0414\u0415\u041b\u0406 (\u041f\u041a / GPU)", None)]
+                        items_m = []
+                        # 1. ?????? ??????? ?????? / ??????????? ???????? ?????? (.gguf)
                         ggufs = []
-                        for d_cand in (_P.cwd() / "models", _P.cwd() / "userdata" / "models", _P.home() / "AppData" / "Roaming" / "BlackChpokIDE" / "models"):
+                        for d_cand in (
+                            _P.cwd() / "models",
+                            _P.cwd() / "userdata" / "models",
+                            _P.home() / "AppData" / "Roaming" / "BlackChpokIDE" / "models",
+                        ):
                             if d_cand.exists():
                                 ggufs.extend(sorted(d_cand.rglob("*.gguf")))
                         seen = set()
+                        local_items = []
                         for gp in ggufs:
                             stem = gp.stem
                             if "mmproj" in stem.lower() or stem in seen:
                                 continue
                             seen.add(stem)
                             is_cur = bool(cur_m) and (stem.lower() == cur_m or stem.lower() in cur_m or cur_m in stem.lower())
-                            mark = "\u2713  " if is_cur else "\u229f  "
-                            def _pick_local(ps=str(gp), ms=stem):
-                                _remember_choice(ms)
-                                if hasattr(top, "_select_model_path"): top._select_model_path(ps)
-                                elif hasattr(top, "switch_model"): top.switch_model(ms)
-                                elif hasattr(top, "show_model_selector"): top.show_model_selector()
-                            _badges_l = model_caps.detect(stem, filename=gp.name, local_path=gp).icon_text()
-                            _suffix_l = f"  {_badges_l}" if _badges_l else ""
-                            items_m.append((f"{mark}{stem}{_suffix_l}", _pick_local))
+                            mark = "✓  " if is_cur else "⊟  "
+                            caps = model_caps.detect(stem, filename=gp.name, local_path=gp)
+                            _badges_l = caps.icon_text()
+                            _suffix_l = f"   {_badges_l}" if _badges_l else ""
+                            import inspect as _insp_m
+                            _me_params = _insp_m.signature(providers.ModelEntry).parameters
+                            _me_kw = {
+                                "name": stem,
+                                "provider_key": "native",
+                "kind": "local",
+                                "kind": "local",
+                "kind": "local",
+                                "kind": "local",
+                                "provider_label": "Local GPU",
+                                "base_url": "",
+                                "api_key": "",
+                                "path": str(gp),
+                                "is_local": True,
+                                "online": True,
+                                "vision": bool(getattr(caps, "vision", False)),
+                            }
+                            entry_l = providers.ModelEntry(**{k: v for k, v in _me_kw.items() if k in _me_params})
+                            local_items.append((f"{mark}{stem}{_suffix_l}", lambda e=entry_l, n=stem: _apply_direct(e, n)))
+
+                        if local_items:
+                            items_m.append(("ЛОКАЛЬНІ МОДЕЛІ (GPU / RAM)", None))
+                            items_m.extend(local_items)
+
+                        # 2. ?????? ??????? ??????????? ?????? ?????? (?? ??????? API-????)
+                        cloud_items = []
+                        try:
+                            st_obj = getattr(top, "settings", None)
+                            if st_obj is not None:
+                                for ce in providers.catalogue(st_obj, probed=getattr(top, "_probe_state", None)):
+                                    if not ce.is_local and str(getattr(ce, "api_key", "") or "").strip():
+                                        is_c = bool(cur_m) and (ce.name.lower() == cur_m or ce.name.lower() in cur_m)
+                                        cm = "✓  " if is_c else "☁  "
+                                        _badges_c = model_caps.detect(ce.name).icon_text()
+                                        _suffix_c = f"   {_badges_c}" if _badges_c else ""
+                                        cloud_items.append((f"{cm}{ce.name}  ({ce.provider_label}){_suffix_c}", lambda e=ce, n=ce.name: _apply_direct(e, n)))
+                        except Exception:
+                            pass
+
+                        if cloud_items:
+                            if items_m:
+                                items_m.append(("", None))
+                            items_m.append(("ДОДАНІ ХМАРНІ МОДЕЛІ", None))
+                            items_m.extend(cloud_items)
+
+                        if not items_m:
+                            items_m.append(("Немає доданих моделей (.gguf або API-ключів)", None))
 
                         items_m.append(("", None))
-                        items_m.append(("\u0425\u041c\u0410\u0420\u041d\u0406 \u041c\u041e\u0414\u0415\u041b\u0406 (CLOUD API)", None))
-                        for cid, ctitle in (("gemini-2.5-pro", "Gemini 2.5 Pro"), ("gemini-2.5-flash", "Gemini 2.5 Flash")):
-                            is_c = bool(cur_m) and (cid in cur_m or ctitle.lower() in cur_m)
-                            cm = "\u2713  " if is_c else "\u2601  "
-                            def _pick_cloud(c=cid, ct=ctitle):
-                                _remember_choice(ct)
-                                if hasattr(top, "switch_model"): top.switch_model(c)
-                                elif hasattr(top, "_set_cloud_model"): top._set_cloud_model(c)
-                                elif hasattr(top, "show_model_selector"): top.show_model_selector()
-                            _badges_c = model_caps.detect(cid).icon_text()
-                            _suffix_c = f"  {_badges_c}" if _badges_c else ""
-                            items_m.append((f"{cm}{ctitle}{_suffix_c}", _pick_cloud))
-
-                        items_m.append(("", None))
-                        items_m.append(("\U0001f4e6  \u0412\u0456\u0434\u043a\u0440\u0438\u0442\u0438 \u0425\u0430\u0431 \u043c\u043e\u0434\u0435\u043b\u0435\u0439", lambda: self._command("view.model_hub")))
-                        items_m.append(("\u27f3  \u041f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0438 \u0441\u0435\u0440\u0432\u0435\u0440 \u043c\u043e\u0434\u0435\u043b\u0456", lambda: top._restart_model_server() if hasattr(top, "_restart_model_server") else None))
+                        items_m.append(("📦  Керувати моделями (Хаб)", lambda: self._command("view.model_hub")))
+                        items_m.append(("⟳  Перезапустити рушій моделі", lambda: top._restart_model_server() if hasattr(top, "_restart_model_server") else None))
                         widgets.context_menu(self, items_m, _EvM())
                         return
                 self._menu(k)

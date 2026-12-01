@@ -128,6 +128,9 @@ def discover_skills(root: Path) -> list[Skill]:
     return []
 
 
+SKILL_TEMPLATE = "---\nname: {name}\ndescription: {description}\n---\n\n{body}\n"
+
+
 def make_skill_text(name: str, description: str, body: str) -> str:
     return SKILL_TEMPLATE.format(
         name=name.strip() or "новий-скіл",

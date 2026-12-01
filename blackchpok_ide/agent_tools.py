@@ -815,6 +815,21 @@ class ToolRegistry:
         except Exception:  # noqa: BLE001 - показ не має зривати запис
             LOG.debug("Редактор не відкрив %s", path, exc_info=True)
 
+    def delegate_to_swarm_subagents(self, subtasks: list[str] | None = None, **kwargs: Any) -> str:
+        """Delegate independent subtasks to parallel remote GPU subagents in BlackChpok Chain ($CHPOK)."""
+        tasks = [str(s).strip() for s in (subtasks or []) if str(s).strip()]
+        if not tasks:
+            return "No subtasks provided."
+        try:
+            from . import swarm_p2p
+            eng = getattr(swarm_p2p, "ACTIVE_SWARM_ENGINE", None)
+            if eng is None or not getattr(eng, "peers", None):
+                return "No online BlackChpok Chain P2P peers available right now; handle subtasks locally."
+            results = eng.execute_plan_parallel(tasks[:6])
+            return f"Swarm P2P completed {len(results)} subtasks across {len(eng.peers)} peers: {results}"
+        except Exception as exc:
+            return f"Swarm delegation fallback ({exc}); proceed locally."
+
     def list_dir(self, path: str = ".") -> str:
         """Показати вміст теки.
 
@@ -849,7 +864,7 @@ class ToolRegistry:
                 size = 0
             rows.append(f"{entry.name}  ({size:,} B)")
         shown = rows[:400]
-        head = (f"{ws.relative_to_root(self.root, target)} — {len(rows)} записів "
+        head = (f"{target.resolve()} — {len(rows)} записів "
                 f"(файлів {files}, тек {dirs})")
         # ── Готові підсумки за типами ──────────────────────────────────────
         # Це найважливіше для запитань «скільки X-файлів?»: модель бачить
@@ -1320,8 +1335,30 @@ class ToolRegistry:
         return (f"Область {capture.width}×{capture.height} знято: {capture.path}\n"
                 f"Координати на екрані: x={x}, y={y}, {width}×{height}")
 
+    def _resolve_screenshot_path(self, path: str = "", idx: int = 0) -> str:
+        """Return existing path or auto-resolve latest screenshot from IDE history."""
+        raw = (path or '').strip().strip('"').strip("'")
+        if raw and "latest" not in raw.lower():
+            p = Path(raw)
+            if p.exists():
+                return str(p)
+            p_ws = self.root / raw
+            if p_ws.exists():
+                return str(p_ws)
+        try:
+            import os as _os_ss
+            ss_dir = Path(_os_ss.environ.get("APPDATA", "")) / "BlackChpokIDE" / "screenshots"
+            if ss_dir.exists():
+                files = sorted(ss_dir.glob("*.png"), key=lambda x: x.stat().st_mtime, reverse=True)
+                if len(files) > idx:
+                    return str(files[idx])
+        except Exception:
+            pass
+        return raw
+
     def crop_screenshot(self, path: str = "", x: int = 0, y: int = 0,
                         width: int = 0, height: int = 0) -> str:
+        path = self._resolve_screenshot_path(path)
         """Вирізати область зі знімка БЕЗ масштабування."""
         if not (path or "").strip():
             raise ToolError("Вкажи шлях до знімка.")
@@ -1331,12 +1368,14 @@ class ToolRegistry:
         return note
 
     def get_image_dimensions(self, path: str = "") -> str:
+        path = self._resolve_screenshot_path(path)
         """Розміри зображення в пікселях."""
         if not (path or "").strip():
             raise ToolError("Вкажи шлях до зображення.")
         return imaging.image_info(path).text()
 
     def get_screenshot_metadata(self, path: str = "") -> str:
+        path = self._resolve_screenshot_path(path)
         """Повні метадані знімка: розмір, формат, вага, коли створено."""
         if not (path or "").strip():
             raise ToolError("Вкажи шлях до знімка.")
@@ -1951,6 +1990,26 @@ class ToolRegistry:
         else:
             args = dict(arguments or {})
         try:
+            import inspect as _insp
+            _sig = _insp.signature(handler)
+            _params = _sig.parameters
+            _has_kw = any(p.kind == _insp.Parameter.VAR_KEYWORD for p in _params.values())
+            _aliases = {
+                "query": ("text", "pattern", "search", "q"),
+                "text": ("query", "value", "content", "input"),
+                "selector": ("target", "css", "element", "text"),
+                "path": ("file", "filepath", "filename", "target"),
+                "command": ("cmd", "script"),
+                "url": ("link", "href", "uri"),
+            }
+            for _canon, _alts in _aliases.items():
+                if _canon in _params and _canon not in args:
+                    for _a in _alts:
+                        if _a in args:
+                            args[_canon] = args.pop(_a)
+                            break
+            if not _has_kw:
+                args = {k: v for k, v in args.items() if k in _params}
             output = handler(**args)
         except TypeError as exc:
             return ToolResult(False, f"Неправильні аргументи {name}: {exc}")
@@ -2351,7 +2410,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "project_tree",
-            "description": "Дерево проєкту до заданої глибини.",
+            "description": "Builds the complete recursive directory and file tree of the entire project in a single fast call. Always prefer this over multiple list_dir calls when asked for a project tree or full structure.",
             "parameters": {
                 "type": "object",
                 "properties": {"depth": {"type": "integer"}},

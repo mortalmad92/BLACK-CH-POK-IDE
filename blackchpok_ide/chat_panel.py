@@ -685,7 +685,7 @@ class ChatPanel(tk.Frame):
         _td_head = tk.Frame(self.thoughts_dock, bg=theme.BG_CARD)
         _td_head.grid(row=1, column=0, columnspan=2, sticky="ew", padx=6, pady=(2, 0))
 
-        self._thoughts_grip = tk.Frame(self.thoughts_dock, bg=theme.BORDER, height=4, cursor="sb_v_double_arrow")
+        self._thoughts_grip = tk.Frame(self.thoughts_dock, bg=theme.BORDER, height=3, cursor="sb_v_double_arrow")
         self._thoughts_grip.grid(row=0, column=0, columnspan=2, sticky="ew")
         def _drag_thoughts(e):
             try:
@@ -1158,7 +1158,8 @@ class ChatPanel(tk.Frame):
         self.mode_label = tk.Label(tools_row, text="Черга: 0", bg=theme.BG_INPUT, fg=theme.FG_FAINT,
                                    font=theme.font(8), cursor="hand2")
         self.mode_label.grid(row=0, column=4, sticky="e", padx=(0, theme.SPACE_SM))
-        self.mode_label.bind("<Button-1>", lambda _e: self.on_open_queue and self.on_open_queue())
+        self.mode_label.bind("<Button-1>", lambda _e: self._show_hot_queue_popup())
+        self.after(500, self._refresh_queue_badge)
 
         self.queue_btn = widgets.IconButton(tools_row, "≡", self._queue_current, bg=theme.BG_INPUT,
                                             fg=theme.FG_DIM, font=theme.font(11),
@@ -2976,6 +2977,79 @@ class ChatPanel(tk.Frame):
         if self.on_status:
             self.on_status("Запит у черзі — стартує після поточного кроку.")
 
+    def _refresh_queue_badge(self) -> None:
+        try:
+            hot_cnt = len(getattr(self, "_hot_queue", []) or [])
+            q_cnt = 0
+            top = self.winfo_toplevel()
+            _ex = getattr(top, "executor", None)
+            q_obj = getattr(top, "queue", None) or getattr(_ex, "queue", None)
+            if q_obj is not None and hasattr(q_obj, "counts"):
+                _cts = q_obj.counts() or {}
+                q_cnt = int(_cts.get("pending", 0) or 0) + int(_cts.get("running", 0) or 0)
+            total = hot_cnt + q_cnt
+            if getattr(self, "mode_label", None) is not None and self.mode_label.winfo_exists():
+                self.mode_label.configure(
+                    text=f"\u0427\u0435\u0440\u0433\u0430: {total}",
+                    fg=(theme.ACCENT if total > 0 else theme.FG_FAINT),
+                )
+        except Exception:
+            pass
+        try:
+            if self.winfo_exists():
+                self.after(600, self._refresh_queue_badge)
+        except Exception:
+            pass
+
+    def _show_hot_queue_popup(self) -> None:
+        hot_list = list(getattr(self, "_hot_queue", []) or [])
+        menu = tk.Menu(
+            self, tearoff=0, bg=theme.BG_CARD, fg=theme.FG,
+            activebackground=theme.ACCENT, activeforeground=theme.FG_BRIGHT,
+            font=theme.font(9), bd=1,
+        )
+        if hot_list:
+            menu.add_command(
+                label=f"\u0423 \u0433\u0430\u0440\u044f\u0447\u0456\u0439 \u0447\u0435\u0440\u0437\u0456 ({len(hot_list)}):",
+                state="disabled",
+            )
+            menu.add_separator()
+            for idx, item in enumerate(hot_list):
+                short = str(item).replace("\n", " ").strip()
+                if len(short) > 54:
+                    short = short[:51] + "..."
+                def _remove_idx(i=idx):
+                    try:
+                        reqs = getattr(self, "_hot_queue", None)
+                        if isinstance(reqs, list) and 0 <= i < len(reqs):
+                            reqs.pop(i)
+                        self._refresh_queue_badge()
+                    except Exception:
+                        pass
+                menu.add_command(label=f"{idx + 1}. {short}  [\u2715]", command=_remove_idx)
+            menu.add_separator()
+            def _clear_all():
+                try:
+                    reqs = getattr(self, "_hot_queue", None)
+                    if isinstance(reqs, list):
+                        reqs.clear()
+                    self._refresh_queue_badge()
+                except Exception:
+                    pass
+            menu.add_command(label="\u041e\u0447\u0438\u0441\u0442\u0438\u0442\u0438 \u0433\u0430\u0440\u044f\u0447\u0443 \u0447\u0435\u0440\u0433\u0443", command=_clear_all)
+        else:
+            menu.add_command(label="\u0413\u0430\u0440\u044f\u0447\u0430 \u0447\u0435\u0440\u0433\u0430 \u043f\u043e\u0440\u043e\u0436\u043d\u044f (0)", state="disabled")
+        if self.on_open_queue:
+            menu.add_separator()
+            menu.add_command(label="\u0412\u0456\u0434\u043a\u0440\u0438\u0442\u0438 \u043f\u0430\u043d\u0435\u043b\u044c \u0437\u0430\u0432\u0434\u0430\u043d\u044c \u2192", command=self.on_open_queue)
+        try:
+            x = self.mode_label.winfo_rootx()
+            y = self.mode_label.winfo_rooty() - 8
+            menu.tk_popup(x, y)
+        except Exception:
+            if self.on_open_queue:
+                self.on_open_queue()
+
     def take_hot_request(self) -> str:
         """Узяти наступний «гарячий» запит (порожній рядок — черга пуста)."""
         pending = getattr(self, "_hot_queue", None)
@@ -3055,7 +3129,7 @@ class ChatPanel(tk.Frame):
         # Перевіряємо ПЕРЕД стартом роботи: якщо модель пішла з пам'яті,
         # оболонка підніме її, і запит не впаде з «модель недоступна».
         safe.call_quiet(self.before_send, where="підйом моделі перед запитом")
-        guard = getattr(self, "folder_guard", None)
+        guard = None if plan_step else getattr(self, "folder_guard", None)
         if guard is not None:
             try:
                 allowed = guard()

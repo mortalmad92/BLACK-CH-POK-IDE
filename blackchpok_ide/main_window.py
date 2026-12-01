@@ -429,7 +429,7 @@ class BlackChpokIDE(tk.Tk):
         self.registry.attach_browser_hwnd_provider(self._browser_hwnd)
         # Показ сторінки людині: агент може відкрити посилання в панелі
         # «Сайт» і показати, де саме він знайшов інформацію.
-        self.registry.attach_page_opener(self.open_url_in_browser)
+        self.registry.attach_page_opener(self.open_live_browser)
 
         self._active_side = "chats"
         self._mcp_busy = False
@@ -5752,8 +5752,6 @@ class BlackChpokIDE(tk.Tk):
 
     # ── крок плану виконує справжній агент ─────────────────────────────────
     def _run_plan_step(self, task: queue_engine.QueueTask, prompt: str) -> bool:
-        if self._auto_dispatch_plan_to_swarm(task):
-            return
         """Запустити один крок плану реальним агентським циклом.
 
         Викликається виконавцем: він уже позначив крок як активний. Тут ми
@@ -8945,6 +8943,10 @@ class BlackChpokIDE(tk.Tk):
     def _on_model_selected(self, entry: providers.ModelEntry) -> None:
         """Користувач вибрав модель у селекторі."""
         providers.apply_choice(self.settings, entry)
+        try:
+            self.settings.save()
+        except Exception:
+            pass
         self.agent.llm_settings = self.settings.llm
         chat = self.chat_store.active()
         if chat is not None:
@@ -9770,6 +9772,9 @@ class BlackChpokIDE(tk.Tk):
             loaded = ""
         if loaded and bridge.same_model(loaded, target):
             return
+        _thr = getattr(self.agent, "_thread", None)
+        if self.agent.busy and (_thr is None or not _thr.is_alive()):
+            self.agent.busy = False
         if self.agent.busy:
             bridge.remember_model(target)
             self.set_status(
@@ -10451,5 +10456,9 @@ class BlackChpokIDE(tk.Tk):
 def launch(settings: Settings) -> int:
     """Запустити застосунок і повернути код виходу."""
     app = BlackChpokIDE(settings)
+    import os as _os_aud
+    if _os_aud.environ.get("BLACKCHPOK_AUDIT_LIMIT") is not None:
+        from . import in_app_audit as _ia
+        _ia.attach_to_window(app, limit=int(_os_aud.environ["BLACKCHPOK_AUDIT_LIMIT"] or 0))
     app.mainloop()
     return 0

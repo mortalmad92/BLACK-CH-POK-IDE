@@ -1,6 +1,0 @@
-{
-  "network": "BlackChpok Chain ($CHPOK)",
-  "discovery_mode": "decentralized_mainline_dht_bep5",
-  "privacy": "Zero user IPs stored on GitHub; all peer discovery runs in ephemeral Kademlia DHT RAM.",
-  "peers": []
-}

@@ -7,6 +7,10 @@
 
 from __future__ import annotations
 
+import os as _os_u8
+_os_u8.environ.setdefault("PYTHONUTF8", "1")
+_os_u8.environ.setdefault("PYTHONIOENCODING", "utf-8")
+
 import argparse
 import sys
 from pathlib import Path
@@ -251,6 +255,7 @@ def main(argv: list[str] | None = None) -> int:
     _ensure_repo_on_path()
     parser = argparse.ArgumentParser(prog="blackchpok", description="BlackChpok IDE")
     parser.add_argument("workspace", nargs="?", default="", help="Папка проєкту")
+    parser.add_argument("--audit-tools", nargs="?", const=0, type=int, default=None, help="Run in-app E2E tool audit")
     parser.add_argument("--selftest", action="store_true", help="Консольна перевірка без вікна")
     parser.add_argument("--version", action="store_true", help="Показати версію")
     args = parser.parse_args(argv)
@@ -292,6 +297,17 @@ def main(argv: list[str] | None = None) -> int:
         else:
             _ws_arg = (Path.home() / "BlackChpokProjects")
             _ws_arg.mkdir(parents=True, exist_ok=True)
+    if getattr(args, "audit_tools", None) is not None:
+        import os
+        from blackchpok_ide import in_app_audit
+        from blackchpok_ide.config import Settings as _AudSettings
+        os.environ["BLACKCHPOK_AUDIT_LIMIT"] = str(int(args.audit_tools or 0))
+        _ws_arg = in_app_audit.prepare_sandbox()
+        _st_aud = _AudSettings.load()
+        _st_aud.workspace = str(_ws_arg)
+        if hasattr(_st_aud, "project_chosen"):
+            _st_aud.project_chosen = True
+        _st_aud.save()
     return run(_ws_arg)
 
 

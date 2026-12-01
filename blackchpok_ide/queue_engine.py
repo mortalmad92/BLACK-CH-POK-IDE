@@ -322,7 +322,15 @@ class TaskQueue:
         except OSError as exc:
             LOG.warning("Не вдалось зберегти чергу: %s", exc)
 
+    def _mark_own_disk_write(self) -> None:
+        try:
+            if self.path and self.path.exists():
+                self._last_disk_mtime = self.path.stat().st_mtime
+        except Exception:
+            pass
+
     def _changed(self) -> None:
+        self._mark_own_disk_write()
         self.save()
         if self.on_change:
             try:
@@ -693,7 +701,34 @@ class TaskQueue:
                 result.append(task)
         return result
 
+    def _hot_sync_disk(self) -> int:
+        """Hot-reload newly appended external tasks from queue.json without losing RAM state."""
+        try:
+            if not self.path or not self.path.exists():
+                return 0
+            mtime = self.path.stat().st_mtime
+            last_m = getattr(self, "_last_disk_mtime", 0.0)
+            if mtime <= last_m:
+                return 0
+            self._last_disk_mtime = mtime
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            items = raw if isinstance(raw, list) else raw.get("tasks", [])
+            known = {t.id for t in self.tasks}
+            added = 0
+            for item in items:
+                tid = str(item.get("id") or "")
+                if tid and tid not in known:
+                    self.tasks.append(QueueTask.from_dict(item))
+                    known.add(tid)
+                    added += 1
+            if added:
+                self._changed()
+            return added
+        except Exception:
+            return 0
+
     def next_pending(self, *, chat_id: str = "") -> Optional[QueueTask]:
+        self._hot_sync_disk()
         """Наступна задача: спершу задачі користувача, далі задачі агента.
 
         Пріоритет користувача — вимога автономного режиму: агент сам
