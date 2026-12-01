@@ -5153,6 +5153,22 @@ class AgentRunner:
         self._publish_stats(result, messages, schemas=None,
                             duration=time.perf_counter() - started)
         text = response_engine.clean_for_chat(result.content or "").strip()
+        _c_cont = 0
+        while result is not None and str(getattr(result, "finish_reason", "") or "").strip().lower() == "length" and text and _c_cont < 4:
+            _c_cont += 1
+            try:
+                self._render_digest()
+                cont_msgs = list(messages) + [
+                    {"role": "assistant", "content": text},
+                    {"role": "user", "content": "??????? ????????? ????? ? ???? ?????, ?? ???? ??????????, ?? ?????????? ?????????? ?????."},
+                ]
+                result = client.chat(cont_msgs, tools=None, temperature=0.6, max_tokens=answer_budget)
+                more = response_engine.clean_for_chat(result.content or "").strip()
+                if not more:
+                    break
+                text = text + ("\n" if not text.endswith((" ", "\n")) and not more.startswith((" ", "\n", ",", ".")) else "") + more
+            except Exception:
+                break
         if not text:
             # Усі спроби дали порожнечу. Раніше тут підставлявся ГОТОВИЙ
             # рядок «Привіт! Готовий допомогти з кодом — напиши, що
@@ -6584,6 +6600,19 @@ class AgentRunner:
                         visible, step=step,
                         finish_reason=str(getattr(result, "finish_reason", "") or ""))
                     self._last_answer = visible
+                _fr = str(getattr(result, "finish_reason", "") or "").strip().lower()
+                _len_cont = int(getattr(self, "_length_continue_cnt", 0))
+                if final and _fr == "length" and visible and _len_cont < 4 and step < budget - 1:
+                    self._length_continue_cnt = _len_cont + 1
+                    self._render_digest()
+                    self.session.messages.append({"role": "assistant", "content": visible})
+                    self.session.messages.append({
+                        "role": "user",
+                        "content": "??????? ????????? ????? ? ???? ???????, ?? ????????? ?????, ??? ?????????? ??? ??????????.",
+                    })
+                    self._emit("status", f"????????? ??????? ?????? ?????  ????????? ???????? ? NEUROMESH ? ?????????? ??????? #{self._length_continue_cnt + 1}")
+                    continue
+                self._length_continue_cnt = 0
                 self._emit("assistant", visible, step=step, final=final)
                 if final:
                     try:
