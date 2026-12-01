@@ -303,13 +303,121 @@ class HeaderBar(tk.Frame):
         self.columnconfigure(4, weight=1)
         right.grid(row=0, column=5, sticky="e", padx=(6, 10))
 
-        self.swarm_status_lbl = tk.Label(
-            right, text="\u25cb BlackChpok Chain ($CHPOK) Offline",
+        def _open_live_network_monitor():
+            top = self.winfo_toplevel()
+            existing = getattr(top, "_chpok_net_mon", None)
+            if existing is not None and existing.winfo_exists():
+                existing.lift()
+                return
+            win = tk.Toplevel(top)
+            top._chpok_net_mon = win
+            win.title("BlackChpok Chain ($CHPOK)  Live Network & Ledger Monitor")
+            win.configure(bg="#0b1120")
+            win.geometry("680x490")
+            win.transient(top)
+
+            hdr = tk.Frame(win, bg="#111827", pady=10, padx=14)
+            hdr.pack(fill="x")
+            tk.Label(hdr, text="\u26d3  BlackChpok Chain ($CHPOK)  Live Telemetry", bg="#111827", fg="#38bdf8", font=("Segoe UI", 12, "bold")).pack(side="left")
+            tk.Label(hdr, text="\u25cf LIVE", bg="#111827", fg="#34d399", font=("Consolas", 9, "bold")).pack(side="right")
+
+            grid_f = tk.Frame(win, bg="#0b1120", padx=14, pady=10)
+            grid_f.pack(fill="x")
+            grid_f.columnconfigure(0, weight=1)
+            grid_f.columnconfigure(1, weight=1)
+
+            cards = {}
+            for key, title, r, c in [
+                ("net", "\U0001f310 P2P Network & DHT", 0, 0),
+                ("chain", "\U0001f9f1 Blockchain State", 0, 1),
+                ("econ", "\U0001f48e Supply & Economics", 1, 0),
+                ("gpu", "\u26a1 Local GPU PoI Worker", 1, 1),
+            ]:
+                box = tk.Frame(grid_f, bg="#111827", highlightbackground="#1e293b", highlightthickness=1, padx=10, pady=8)
+                box.grid(row=r, column=c, sticky="nsew", padx=4, pady=4)
+                tk.Label(box, text=title, bg="#111827", fg="#94a3b8", font=("Segoe UI", 9, "bold")).pack(anchor="w")
+                lbl = tk.Label(box, text="...", bg="#111827", fg="#f8fafc", font=("Consolas", 9), justify="left", anchor="w")
+                lbl.pack(fill="x", pady=(4, 0))
+                cards[key] = lbl
+
+            peers_box = tk.Frame(win, bg="#111827", highlightbackground="#1e293b", highlightthickness=1, padx=10, pady=8)
+            peers_box.pack(fill="both", expand=True, padx=18, pady=(0, 8))
+            tk.Label(peers_box, text="\U0001f4e1 Active P2P Peers (Real-Time)", bg="#111827", fg="#94a3b8", font=("Segoe UI", 9, "bold")).pack(anchor="w")
+            peers_txt = tk.Text(peers_box, height=5, bg="#0f172a", fg="#cbd5e1", font=("Consolas", 9), relief="flat", state="disabled")
+            peers_txt.pack(fill="both", expand=True, pady=(4, 0))
+
+            foot = tk.Frame(win, bg="#0b1120", padx=18, pady=8)
+            foot.pack(fill="x")
+            sync_lbl = tk.Label(foot, text="", bg="#0b1120", fg="#34d399", font=("Segoe UI", 9))
+            sync_lbl.pack(side="left")
+
+            def _sync_now():
+                p2p = getattr(top, "swarm_p2p", None)
+                if p2p is None:
+                    sync_lbl.configure(text="P2P engine inactive", fg="#fbbf24")
+                    return
+                sync_lbl.configure(text="Syncing with DHT & peers...", fg="#38bdf8")
+                def _bg():
+                    try:
+                        for u in list(getattr(p2p, "peers", {}).keys()):
+                            p2p.sync_with_peer(u)
+                        if win.winfo_exists():
+                            win.after(0, lambda: sync_lbl.configure(text="Sync complete", fg="#34d399"))
+                    except Exception as exc:
+                        if win.winfo_exists():
+                            win.after(0, lambda e=exc: sync_lbl.configure(text=f"Sync error: {e}", fg="#f87171"))
+                threading.Thread(target=_bg, daemon=True).start()
+
+            tk.Button(foot, text="\U0001f504 Sync Now", command=_sync_now, bg="#1e293b", fg="#38bdf8", relief="flat", padx=10, pady=4, cursor="hand2").pack(side="right", padx=(6, 0))
+            tk.Button(foot, text="\U0001f48e Open Wallet", command=lambda: (win.destroy(), getattr(top, "open_wallet_cabinet", lambda: None)()), bg="#0284c7", fg="#ffffff", relief="flat", padx=10, pady=4, cursor="hand2").pack(side="right")
+
+            def _tick_mon():
+                if not win.winfo_exists():
+                    return
+                try:
+                    p2p = getattr(top, "swarm_p2p", None)
+                    node = getattr(top, "swarm_node", None)
+                    p_run = bool(p2p is not None and getattr(p2p, "_running", False))
+                    peers = dict(getattr(p2p, "peers", {})) if p2p is not None else {}
+                    port = getattr(p2p, "port", 0) if p2p is not None else 0
+                    st_word = "ONLINE" if p_run else "OFFLINE"
+                    cards["net"].configure(text=f"State: {st_word} (Port {port})\nConnected Peers: {len(peers)}\nMode: Mainline DHT Zero-IP + LAN")
+                    if node is not None:
+                        ch = node.chain
+                        st = node.status_dict()
+                        last_b = ch.blocks[-1]
+                        ok_sec, _ = ch.validate_ledger_security(ch.blocks)
+                        aud_w = "PASS (Ed25519)" if ok_sec else "ALERT"
+                        fin_h = getattr(getattr(ch, "fork_consensus", None), "finalized_hash", "") or last_b.block_hash
+                        cards["chain"].configure(text=f"Height: #{last_b.index} ({len(ch.blocks)} blocks)\nSecurity Audit: {aud_w}\nHead: {last_b.block_hash[:18]}..\nFinalized: {fin_h[:18]}..")
+                        cards["econ"].configure(text=f"Circulating: {ch.total_supply():,.2f} $CHPOK\nHard Cap: 21,000,000 $CHPOK\nPoI Rate: {ch.effective_reward_rate():.4f} / 1k tok\nMy Balance: {ch.balance():,.4f} $CHPOK")
+                        elig_w = "YES" if st.get("eligible") else "NO"
+                        cards["gpu"].configure(text=f"GPU: {str(st.get('gpu', 'N/A'))[:28]}\nVRAM: {st.get('vram_gb', 0)} GB ({st.get('backend', 'cpu')})\nPoI Eligible: {elig_w}\nWallet: {ch.address[:18]}..")
+                    peers_txt.configure(state="normal")
+                    peers_txt.delete("1.0", "end")
+                    if not peers:
+                        peers_txt.insert("end", "No external peers connected yet (Solo Local Node active  waiting for DHT/LAN peers).\n")
+                    else:
+                        for purl, info in peers.items():
+                            w_short = str(info.get("wallet") or "unknown")[:18]
+                            age = max(0, int(time.time() - float(info.get("last_seen", time.time()))))
+                            peers_txt.insert("end", f"\u25cf {purl}  |  wallet={w_short}  |  seen {age}s ago\n")
+                    peers_txt.configure(state="disabled")
+                except Exception:
+                    pass
+                win.after(1000, _tick_mon)
+
+            _tick_mon()
+
+        self.swarm_status_lbl = widgets.HoverLabel(
+            right, text="⛓ $CHPOK Syncing...",
+            command=_open_live_network_monitor,
             bg=theme.BG_ELEVATED, fg=theme.FG_DIM,
+            hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
             font=(UI_FONT, max(8, TEXT_SIZE - 1), "bold"),
-            padx=8, pady=4)
+            padx=10, pady=4)
         self.swarm_status_lbl.pack(side="left", padx=(0, 6))
-        widgets.Tip(self.swarm_status_lbl, "Global NeuroMesh & CHPOK Network Status (Auto-Discovery)")
+        widgets.Tip(self.swarm_status_lbl, "Click to open Live BlackChpok Chain ($CHPOK) Telemetry & Ledger Monitor")
 
         def _poll_swarm_header():
             try:
@@ -318,16 +426,20 @@ class HeaderBar(tk.Frame):
                 top = self.winfo_toplevel()
                 p2p = getattr(top, "swarm_p2p", None)
                 node = getattr(top, "swarm_node", None)
-                if p2p is not None and getattr(p2p, "_running", False) and node is not None and node.verification.eligible:
+                h_num = len(node.chain.blocks) - 1 if (node is not None and getattr(node, "chain", None)) else 0
+                if p2p is not None and getattr(p2p, "_running", False):
                     cnt = len(getattr(p2p, "peers", {}))
-                    self.swarm_status_lbl.configure(text=f"\u25cf BlackChpok Chain ($CHPOK) Online ({cnt})", fg="#34D399")
+                    if cnt > 0:
+                        self.swarm_status_lbl.configure(text=f"⛓ $CHPOK Online · {cnt} peers · #{h_num}", fg="#34D399")
+                    else:
+                        self.swarm_status_lbl.configure(text=f"⛓ $CHPOK Solo Node · 0 peers · #{h_num}", fg="#38BDF8")
                 else:
-                    self.swarm_status_lbl.configure(text="\u25cb BlackChpok Chain ($CHPOK) Offline", fg="#FBBF24")
+                    self.swarm_status_lbl.configure(text=f"⛓ $CHPOK Offline · #{h_num}", fg="#94A3B8")
             except Exception:
                 pass
-            self.after(3000, _poll_swarm_header)
+            self.after(2000, _poll_swarm_header)
 
-        self.after(800, _poll_swarm_header)
+        self.after(600, _poll_swarm_header)
 
         self.wallet_btn = widgets.HoverLabel(
             right, text="\U0001f48e Wallet",
@@ -1002,3 +1114,4 @@ class HeaderBar(tk.Frame):
 
 
 __all__ = ["COMPACT_WIDTH", "HEADER_HEIGHT", "HeaderBar", "NARROW_WIDTH"]
+
