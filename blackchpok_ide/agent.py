@@ -160,6 +160,7 @@ _TINY_WINDOW_TOKENS = 3_000
 #: Разом із трьома схемами контролю реєстру це вміщається в залишок після
 #: системного промпту; решта доступна через ``run_tool``.
 _TINY_WINDOW_TOOLS: frozenset[str] = frozenset({
+    "ask_free_ai",
     "read_file", "write_file", "edit_file", "run_command",
 })
 
@@ -3229,6 +3230,18 @@ class AgentRunner:
     def _context_block(self) -> str:
         """Підказка моделі: мета, обмеження, згадки, профіль, формат виклику."""
         parts: list[str] = []
+        try:
+            _msgs = getattr(self.session, "messages", None) or []
+            for _m in reversed(_msgs):
+                if isinstance(_m, dict) and _m.get("role") == "user":
+                    _lu = str(_m.get("content") or "").lower()
+                    if any(k in _lu for k in ("gemini", "???????", "??????", "ask_free_ai")):
+                        return True
+                    break
+        except Exception:
+            pass
+        if self._is_conversational_query():
+            return False
         intent = self.intent
         if intent is not None:
             try:
@@ -5184,6 +5197,33 @@ class AgentRunner:
                        breakdown=self.stats.breakdown)
         except Exception:                        # noqa: BLE001
             LOG.debug("Статистику кроку не опубліковано", exc_info=True)
+
+    def _is_conversational_query(self) -> bool:
+        """True when the user sent a greeting or casual chat message without code/file task."""
+        try:
+            msgs = getattr(self.session, "messages", None) or []
+            last_u = ""
+            for m in reversed(msgs):
+                if isinstance(m, dict) and m.get("role") == "user":
+                    last_u = str(m.get("content") or "").strip().lower()
+                    break
+            if not last_u:
+                return False
+            # ???? ? ?????????? ??????, ????? ?? ????? ????  ?? ?????? ??????, ?? ???????
+            if any(tok in last_u for tok in (".py", ".js", ".ts", ".json", ".md", "/", "\\", "```", "def ", "class ", "git ", "pytest")):
+                return False
+            clean = "".join(ch if ch.isalnum() or ch.isspace() else " " for ch in last_u).strip()
+            words = clean.split()
+            if not words or len(words) > 7:
+                return False
+            greet_prefixes = (
+                "??????", "??????", "?????", "?????? ????", "?????? ?????", "??????? ?????",
+                "?? ?????", "?? ?????", "?? ??????", "??? ????", "?? ?????", "??? ??",
+                "hello", "hi", "hey", "yo", "sup", "?????", "???????", "??", "????", "????", "test",
+            )
+            return any(clean == p or clean.startswith(p + " ") for p in greet_prefixes)
+        except Exception:
+            return False
 
     def _expects_action(self) -> bool:
         """Чи чекає користувач ДІЇ (а не відповіді словами).
