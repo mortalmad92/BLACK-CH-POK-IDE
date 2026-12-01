@@ -397,7 +397,7 @@ class HeaderBar(tk.Frame):
 
             tk.Button(foot, text="\U0001f504 Sync Now", command=_sync_now, bg="#1e293b", fg="#38bdf8", activebackground="#334155", activeforeground="#7dd3fc", relief="flat", font=("Segoe UI", 9, "bold"), padx=11, pady=5, cursor="hand2").pack(side="right", padx=(6, 0))
             tk.Button(foot, text="\U0001f48e Open Wallet", command=lambda: (win.destroy(), getattr(top, "open_wallet_cabinet", lambda: None)()), bg="#0284c7", fg="#ffffff", activebackground="#0369a1", activeforeground="#ffffff", relief="flat", font=("Segoe UI", 9, "bold"), padx=11, pady=5, cursor="hand2").pack(side="right", padx=(6, 0))
-            tk.Button(foot, text="\U0001f4cb Copy Address", command=_copy_wallet, bg="#1e293b", fg="#cbd5e1", activebackground="#334155", activeforeground="#f8fafc", relief="flat", font=("Segoe UI", 9), padx=10, pady=5, cursor="hand2").pack(side="right")
+            tk.Button(foot, text="\U0001f4cb \u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0430\u0434\u0440\u0435\u0441\u0443", command=_copy_wallet, bg="#1e293b", fg="#cbd5e1", activebackground="#334155", activeforeground="#f8fafc", relief="flat", font=("Segoe UI", 9), padx=10, pady=5, cursor="hand2").pack(side="right")
 
             def _tick_mon():
                 if not win.winfo_exists():
@@ -426,7 +426,7 @@ class HeaderBar(tk.Frame):
                     peers_txt.configure(state="normal")
                     peers_txt.delete("1.0", "end")
                     if not peers:
-                        peers_txt.insert("end", "Solo Local Node active  ????????? ????? ???? ?? ????????.\n????????? Sync Now ??? ?????????? Mainline DHT ?? ????????? ??????.\n")
+                        peers_txt.insert("end", "Solo Local Node active \u2014 \u0437\u043e\u0432\u043d\u0456\u0448\u043d\u0456\u0445 \u043f\u0456\u0440\u0456\u0432 \u043f\u043e\u043a\u0438 \u043d\u0435 \u0432\u0438\u044f\u0432\u043b\u0435\u043d\u043e.\n\u041d\u0430\u0442\u0438\u0441\u043d\u0456\u0442\u044c \u00abSync Now\u00bb \u0434\u043b\u044f \u0441\u043a\u0430\u043d\u0443\u0432\u0430\u043d\u043d\u044f Mainline DHT \u0442\u0430 \u043b\u043e\u043a\u0430\u043b\u044c\u043d\u043e\u0457 \u043c\u0435\u0440\u0435\u0436\u0456.\n")
                     else:
                         for purl, info in peers.items():
                             w_short = str(info.get("wallet") or "unknown")[:18]
