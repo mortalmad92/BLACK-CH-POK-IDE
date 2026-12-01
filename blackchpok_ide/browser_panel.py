@@ -1148,6 +1148,15 @@ class BrowserView(tk.Frame):
                 return existing
             self._close_cdp()
         if not self.debug_port:
+            try:
+                target_u = (self.url or "").strip() or "https://example.com"
+                self.after(0, lambda u=target_u: self.open_url(u))
+                _w_end = time.monotonic() + 4.5
+                while not self.debug_port and time.monotonic() < _w_end:
+                    time.sleep(0.1)
+            except Exception:
+                pass
+        if not self.debug_port:
             return None
         if not cdp.wait_for_devtools(self.debug_port, timeout=timeout):
             self._notify("Сторінка недоступна для інспектора: "

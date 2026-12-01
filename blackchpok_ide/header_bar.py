@@ -563,7 +563,7 @@ class HeaderBar(tk.Frame):
                                 "path": str(gp),
                                 "is_local": True,
                                 "online": True,
-                                "vision": bool(getattr(caps, "vision", False)),
+                                "vision": bool(getattr(caps, "images", False)),
                             }
                             entry_l = providers.ModelEntry(**{k: v for k, v in _me_kw.items() if k in _me_params})
                             local_items.append((f"{mark}{stem}{_suffix_l}", lambda e=entry_l, n=stem: _apply_direct(e, n)))
