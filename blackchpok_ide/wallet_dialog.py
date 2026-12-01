@@ -1382,6 +1382,38 @@ class WalletCabinetDialog(tk.Toplevel):
             v_rate = tk.DoubleVar(value=float(p["reward_per_1k_tokens"]))
             _slider_lbls: dict[str, tuple[tk.Label, str]] = {}
 
+            def _rebalance_owner_sliders(changed_key: str) -> None:
+                w = round(v_worker.get(), 1)
+                t = round(v_treasury.get(), 1)
+                b = round(v_burn.get(), 1)
+                if changed_key == "worker":
+                    rem = max(0.0, round(100.0 - w, 1))
+                    ratio = t / max(t + b, 0.1)
+                    t_new = min(30.0, round(rem * ratio, 1))
+                    b_new = min(20.0, round(rem - t_new, 1))
+                    w_new = round(100.0 - t_new - b_new, 1)
+                    v_treasury.set(t_new)
+                    v_burn.set(b_new)
+                    v_worker.set(w_new)
+                elif changed_key in ("treasury", "burn"):
+                    w_new = round(100.0 - t - b, 1)
+                    if w_new < 50.0:
+                        w_new = 50.0
+                        if changed_key == "treasury":
+                            b = round(100.0 - w_new - t, 1)
+                            v_burn.set(max(0.0, b))
+                        else:
+                            t = round(100.0 - w_new - b, 1)
+                            v_treasury.set(max(0.0, t))
+                    v_worker.set(w_new)
+                for sk, (slbl, sfmt) in _slider_lbls.items():
+                    if sk == "worker":
+                        slbl.configure(text=sfmt.format(v_worker.get()))
+                    elif sk == "treasury":
+                        slbl.configure(text=sfmt.format(v_treasury.get()))
+                    elif sk == "burn":
+                        slbl.configure(text=sfmt.format(v_burn.get()))
+
             def _update_tokenomics_sim(*_args) -> None:
                 w_pct = float(v_worker.get())
                 t_pct = float(v_treasury.get())
@@ -1434,6 +1466,8 @@ class WalletCabinetDialog(tk.Toplevel):
                 _slider_lbls[key] = (val_lbl, fmt)
 
                 def _on_slide(_v: str) -> None:
+                    if key in ("worker", "treasury", "burn"):
+                        _rebalance_owner_sliders(key)
                     val_lbl.configure(text=fmt.format(var.get()))
                     _update_tokenomics_sim()
 
