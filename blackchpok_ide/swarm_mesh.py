@@ -335,12 +335,17 @@ def sign_ed25519_message(priv_hex: str, message: str) -> str:
 def verify_ed25519_signature(pub_hex: str, message: str, sig_hex: str) -> bool:
     try:
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-        pk = Ed25519PublicKey.from_public_bytes(bytes.fromhex(pub_hex[:64]))
-        pk.verify(bytes.fromhex(sig_hex), message.encode("utf-8"))
-        return True
-    except Exception:
+    except ImportError:
         expected = hmac.new(pub_hex[:64].encode("ascii"), message.encode("utf-8"), hashlib.sha256).hexdigest()
         return hmac.compare_digest(expected, sig_hex)
+    try:
+        if not pub_hex or len(pub_hex.strip()) != 64 or not sig_hex:
+            return False
+        pk = Ed25519PublicKey.from_public_bytes(bytes.fromhex(pub_hex.strip()))
+        pk.verify(bytes.fromhex(sig_hex.strip()), message.encode("utf-8"))
+        return True
+    except Exception:
+        return False
 
 
 def default_chain_dir() -> Path:
@@ -1124,6 +1129,21 @@ class BlackChpokChain:
             burn = float(b.burned_chpok)
             if amt < 0.0 or fee < 0.0 or burn < 0.0:
                 return False, f"Negative value exploit at #{b.index}"
+            if isinstance(b.signature, str) and b.signature.startswith("ed25519:"):
+                _parts = b.signature.split(":", 2)
+                if len(_parts) != 3:
+                    return False, f"Malformed Ed25519 signature at #{b.index}"
+                _, _pub_h, _sig_h = _parts
+                if b.sender == "COINBASE_POI":
+                    if address_from_pubkey(_pub_h) != b.recipient:
+                        return False, f"PoI pubkey/recipient mismatch at #{b.index}"
+                    _msg = f"POI:{b.index}:{b.prev_hash}:{b.recipient}:{amt}:{fee}:{burn}:{int(b.tokens_computed)}"
+                else:
+                    if address_from_pubkey(_pub_h) != b.sender:
+                        return False, f"TX pubkey/sender mismatch at #{b.index}"
+                    _msg = f"TX:{b.index}:{b.prev_hash}:{b.sender}:{b.recipient}:{amt}:{fee}:{burn}"
+                if not verify_ed25519_signature(_pub_h, _msg, _sig_h):
+                    return False, f"Invalid Ed25519 signature at #{b.index}"
 
             if b.sender in ("GENESIS", "COINBASE_POI", "OWNER_MINT"):
                 total_minted = round(total_minted + amt + fee + burn, 6)
@@ -1194,7 +1214,9 @@ class BlackChpokChain:
             prev = self.blocks[-1]
             idx = prev.index + 1
             ts = time.time()
-            sig = hmac.new(self._secret.encode(), f"POI:{idx}:{self.address}:{net}:{tokens_computed}".encode(), hashlib.sha256).hexdigest()
+            _poi_msg = f"POI:{idx}:{prev.block_hash}:{self.address}:{net}:{fee}:{burn}:{int(tokens_computed)}"
+            _poi_ed = sign_ed25519_message(self.private_key_hex, _poi_msg)
+            sig = f"ed25519:{self.public_key_hex}:{_poi_ed}"
             bh = self._compute_hash(idx, ts, prev.block_hash, "COINBASE_POI", self.address, net, fee, burn, gpu_fingerprint, int(tokens_computed), sig)
             blk = ChpokBlock(idx, ts, prev.block_hash, "COINBASE_POI", self.address, net, fee, burn, gpu_fingerprint, int(tokens_computed), sig, bh)
             self.blocks.append(blk)
@@ -1223,7 +1245,14 @@ class BlackChpokChain:
                 raise ValueError("Cannot transfer $CHPOK to your own active address.")
             if self.balance(snd_addr) + 1e-9 < total_need:
                 raise ValueError(f"Insufficient balance on {snd_addr} (need {total_need} $CHPOK).")
-            sig = hmac.new(self._secret.encode(), f"TX:{idx}:{snd_addr}:{rcp}:{amt}".encode(), hashlib.sha256).hexdigest()
+            _tx_msg = f"TX:{idx}:{prev.block_hash}:{snd_addr}:{rcp}:{amt}:{fee}:{burn}"
+            if snd_addr == OWNER_TREASURY_ADDRESS and self.owner_key_path.is_file():
+                _od = json.loads(self.owner_key_path.read_text(encoding="utf-8"))
+                _tx_ed = hmac.new(str(_od.get("private_key") or "").encode("utf-8"), _tx_msg.encode("utf-8"), hashlib.sha256).hexdigest()
+                sig = f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:{_tx_ed}"
+            else:
+                _tx_ed = sign_ed25519_message(self.private_key_hex, _tx_msg)
+                sig = f"ed25519:{self.public_key_hex}:{_tx_ed}"
             bh = self._compute_hash(idx, ts, prev.block_hash, snd_addr, rcp, amt, fee, burn, "TX", 0, sig)
             blk = ChpokBlock(idx, ts, prev.block_hash, snd_addr, rcp, amt, fee, burn, "TX", 0, sig, bh)
             self.blocks.append(blk)

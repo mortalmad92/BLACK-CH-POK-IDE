@@ -172,29 +172,63 @@ class WalletCabinetDialog(tk.Toplevel):
                 self.rate_badge.configure(text=f"{_t('Network Rate:')} {p_net['reward_per_1k_tokens']:.2f} CHPOK / 1k tok  (GPU: {p_net['worker_share_pct']:.1f}%)")
             if hasattr(self, "exp_tree"):
                 q = self.exp_search_v.get().strip().lower() if hasattr(self, "exp_search_v") else ""
+                scope = self.exp_scope_v.get() if hasattr(self, "exp_scope_v") else "mine"
+                my_addrs = {self.node.chain.address}
+                if self.node.chain.is_owner():
+                    my_addrs.add(swarm_mesh.OWNER_TREASURY_ADDRESS)
                 blocks = self.node.chain.blocks
-                cache_sig = (len(blocks), q)
+                cache_sig = (len(blocks), q, scope, self.node.chain.address)
                 if force or getattr(self, "_last_exp_sig", None) != cache_sig:
                     self._last_exp_sig = cache_sig
                     for item in self.exp_tree.get_children():
                         self.exp_tree.delete(item)
-                    for b in reversed(blocks[-200:]):
-                        if b.sender == "COINBASE_POI":
-                            op_lbl = _t("GPU Reward")
-                            rsn = f"{b.tokens_computed} tok ({b.gpu_fingerprint[:8]})"
-                        elif b.sender == "OWNER_MINT":
-                            op_lbl = _t("Owner Mint")
-                            rsn = f"-> {b.recipient[:16]}..."
-                        elif b.sender == "GENESIS":
-                            op_lbl = _t("Genesis Reserve")
-                            rsn = _t("Initial network reserve")
-                        else:
-                            op_lbl = _t("P2P Transfer")
-                            rsn = f"{b.sender[:10]}.. -> {b.recipient[:10]}.."
-                        amt_s = f"+{b.amount_chpok:.4f}"
-                        if q and q not in f"{b.index} {op_lbl} {rsn} {amt_s} {b.block_hash}".lower():
+                    in_sum, out_sum, shown_cnt = 0.0, 0.0, 0
+                    for b in reversed(blocks[-300:]):
+                        is_mine = (b.sender in my_addrs) or (b.recipient in my_addrs)
+                        if scope == "mine" and not is_mine:
                             continue
+                        sig_s = str(getattr(b, "signature", "") or "")
+                        sig_tag = "Ed25519" if sig_s.startswith("ed25519:") else ("OwnerKey" if sig_s.startswith("owner_") else "Genesis")
+                        if b.sender == "COINBASE_POI":
+                            op_lbl = f"⛏ {_t('GPU Reward')} [{sig_tag}]"
+                            rsn = f"{b.tokens_computed} tok ({b.gpu_fingerprint[:8]}) -> {b.recipient[:12]}.."
+                            amt_s = f"+{b.amount_chpok:.4f}"
+                            if b.recipient in my_addrs:
+                                in_sum += float(b.amount_chpok)
+                        elif b.sender == "OWNER_MINT":
+                            op_lbl = f"👑 {_t('Owner Mint')} [{sig_tag}]"
+                            rsn = f"-> {b.recipient[:18]}..."
+                            amt_s = f"+{b.amount_chpok:.4f}"
+                            if b.recipient in my_addrs:
+                                in_sum += float(b.amount_chpok)
+                        elif b.sender == "GENESIS":
+                            op_lbl = f"🌐 {_t('Genesis Reserve')}"
+                            rsn = _t("Initial network reserve")
+                            amt_s = f"+{b.amount_chpok:.4f}"
+                            if b.recipient in my_addrs:
+                                in_sum += float(b.amount_chpok)
+                        elif b.sender in my_addrs:
+                            op_lbl = f"⬆ {_t('Sent')} [{sig_tag}]"
+                            rsn = f"-> {b.recipient[:18]}.."
+                            amt_s = f"-{b.amount_chpok:.4f}"
+                            out_sum += float(b.amount_chpok)
+                        elif b.recipient in my_addrs:
+                            op_lbl = f"⬇ {_t('Received')} [{sig_tag}]"
+                            rsn = f"від {b.sender[:18]}.."
+                            amt_s = f"+{b.amount_chpok:.4f}"
+                            in_sum += float(b.amount_chpok)
+                        else:
+                            op_lbl = f"⇄ {_t('P2P Transfer')} [{sig_tag}]"
+                            rsn = f"{b.sender[:10]}.. -> {b.recipient[:10]}.."
+                            amt_s = f"{b.amount_chpok:.4f}"
+                        if q and q not in f"{b.index} {op_lbl} {rsn} {amt_s} {b.sender} {b.recipient} {b.block_hash}".lower():
+                            continue
+                        shown_cnt += 1
                         self.exp_tree.insert("", "end", values=(b.index, op_lbl, rsn, amt_s, b.block_hash))
+                    if hasattr(self, "exp_summary_lbl"):
+                        self.exp_summary_lbl.configure(
+                            text=f"Показано: {shown_cnt}  |  Вхід/Майнінг: +{in_sum:.4f} $CHPOK  |  Вихід: -{out_sum:.4f} $CHPOK"
+                        )
         except Exception:
             pass
 
@@ -369,6 +403,9 @@ class WalletCabinetDialog(tk.Toplevel):
         r_srch = tk.Frame(c_exp, bg="#111827")
         r_srch.pack(fill="x", padx=12, pady=(10, 8))
         tk.Label(r_srch, text="\U0001f50d \u041f\u043e\u0448\u0443\u043a (\u0445\u0435\u0448 / \u0431\u043b\u043e\u043a / \u0442\u0438\u043f):", bg="#111827", fg="#cbd5e1", font=("Segoe UI", 9, "bold")).pack(side="left")
+        self.exp_scope_v = tk.StringVar(value="mine")
+        tk.Radiobutton(r_srch, text="👤 Мої транзакції", variable=self.exp_scope_v, value="mine", command=lambda: self._refresh_live_views(force=True), bg="#111827", fg="#38bdf8", selectcolor="#0f172a", activebackground="#111827", activeforeground="#38bdf8", font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 8))
+        tk.Radiobutton(r_srch, text="🌐 Всі блоки", variable=self.exp_scope_v, value="all", command=lambda: self._refresh_live_views(force=True), bg="#111827", fg="#94a3b8", selectcolor="#0f172a", activebackground="#111827", activeforeground="#e2e8f0", font=("Segoe UI", 9)).pack(side="left", padx=(0, 12))
         self.exp_search_v = tk.StringVar()
         srch_ent = tk.Entry(r_srch, textvariable=self.exp_search_v, bg="#0f172a", fg="#f8fafc", insertbackground="#38bdf8", font=("Consolas", 9), relief="flat", highlightbackground="#334155", highlightthickness=1)
         srch_ent.pack(side="left", fill="x", expand=True, padx=(8, 6), ipady=4)
@@ -411,6 +448,8 @@ class WalletCabinetDialog(tk.Toplevel):
 
         self.exp_tree.bind("<Double-1>", _copy_blk_hash)
 
+        self.exp_summary_lbl = tk.Label(c_exp, text="", bg="#0f172a", fg="#34d399", font=("Consolas", 9, "bold"), anchor="w", padx=12, pady=4)
+        self.exp_summary_lbl.pack(fill="x", padx=12, pady=(0, 4))
         exp_foot = tk.Frame(c_exp, bg="#111827")
         exp_foot.pack(fill="x", padx=12, pady=(2, 10))
         tk.Label(exp_foot, text="\u2139 \u041f\u043e\u0434\u0432\u0456\u0439\u043d\u0438\u0439 \u043a\u043b\u0456\u043a \u043f\u043e \u0440\u044f\u0434\u043a\u0443 \u043a\u043e\u043f\u0456\u044e\u0454 SHA-256 \u0445\u0435\u0448 \u0431\u043b\u043e\u043a\u0443", bg="#111827", fg="#64748b", font=("Segoe UI", 8)).pack(side="left")

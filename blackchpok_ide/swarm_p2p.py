@@ -246,7 +246,14 @@ class SwarmP2PEngine:
                     self._send_json(404, {"error": "not found"})
 
             def do_POST(self) -> None:
+                client_ip = str(self.client_address[0] if self.client_address else "")
+                if not engine_ref._check_ip_rate_limit(client_ip):
+                    self._send_json(429, {"error": "Rate limit exceeded (Anti-Flood)"})
+                    return
                 length = int(self.headers.get("Content-Length") or 0)
+                if length < 0 or length > 262144:
+                    self._send_json(413, {"error": "Payload too large (max 256 KB)"})
+                    return
                 raw = self.rfile.read(length).decode("utf-8", errors="replace") if length > 0 else "{}"
                 data = json.loads(raw) if raw.strip().startswith("{") else {}
 
@@ -277,7 +284,7 @@ class SwarmP2PEngine:
                 elif self.path == "/swarm/announce":
                     peer_url = str(data.get("url") or "").strip().rstrip("/")
                     wallet_addr = str(data.get("wallet") or "").strip()
-                    if peer_url.startswith("http://") and ":" in peer_url[7:]:
+                    if peer_url.startswith("http://") and ":" in peer_url[7:] and engine_ref._allow_peer_subnet(peer_url):
                         engine_ref.peers[peer_url] = {"url": peer_url, "wallet": wallet_addr, "last_seen": time.time()}
                         engine_ref._save_peers()
                         threading.Thread(target=engine_ref._sync_dynamic_seed_to_github, daemon=True).start()
@@ -356,9 +363,40 @@ class SwarmP2PEngine:
         except Exception:
             return False
 
+    def _allow_peer_subnet(self, peer_url: str) -> bool:
+        try:
+            host = peer_url.split("://", 1)[-1].split(":", 1)[0].strip("[]")
+            if host in ("127.0.0.1", "localhost", "::1"):
+                return True
+            parts = host.split(".")
+            if len(parts) == 4 and all(p.isdigit() for p in parts):
+                prefix24 = ".".join(parts[:3]) + "."
+                same_net = sum(1 for u in self.peers if f"://{prefix24}" in u)
+                if same_net >= 3 and peer_url not in self.peers:
+                    return False
+            return len(self.peers) < 128 or peer_url in self.peers
+        except Exception:
+            return False
+
+    def _check_ip_rate_limit(self, client_ip: str) -> bool:
+        now = time.monotonic()
+        if not hasattr(self, '_rate_lock'):
+            self._rate_lock = threading.Lock()
+        with self._rate_lock:
+            hist = getattr(self, "_ip_hits", {})
+            stamps = [t for t in hist.get(client_ip, []) if now - t < 10.0]
+            if len(stamps) >= 20:
+                hist[client_ip] = stamps
+                self._ip_hits = hist
+                return False
+            stamps.append(now)
+            hist[client_ip] = stamps
+            self._ip_hits = hist
+            return True
+
     def add_peer(self, url: str) -> bool:
         u = str(url or "").strip().rstrip("/")
-        if not u.startswith("http"):
+        if not u.startswith("http") or not self._allow_peer_subnet(u):
             return False
         self.peers[u] = {"url": u, "last_seen": time.time()}
         self._save_peers()
@@ -372,7 +410,7 @@ class SwarmP2PEngine:
                 with urllib.request.urlopen(urllib.request.Request(f"{peer_url}/swarm/status"), timeout=3) as sr:
                     sdata = json.loads(sr.read().decode("utf-8"))
                     for p_cand in sdata.get("peers", []):
-                        if p_cand and p_cand not in self.peers:
+                        if p_cand and p_cand not in self.peers and self._allow_peer_subnet(p_cand):
                             self.peers[p_cand] = {"url": p_cand, "last_seen": time.time()}
             except Exception:
                 pass
