@@ -2034,7 +2034,11 @@ class AgentRunner:
                 used += int(counter(text)) if counter is not None else len(text) // 3
             except Exception:  # noqa: BLE001 - оцінка не має ламати хід
                 used += len(text) // 3
-        if allowed <= 0 or used <= allowed * max(0.1, min(1.0, threshold)):
+        _bd = getattr(self.stats, "breakdown", None)
+        _overhead = int(getattr(_bd, "tools", 0) or 0) + int(getattr(_bd, "system_prompt", 0) or 0)
+        _total_fill = used + _overhead
+        _win_trigger = _total_fill >= int(window * 0.72) and used > 256
+        if not _win_trigger and (allowed <= 0 or used <= allowed * max(0.1, min(1.0, threshold))):
             return 0
         LOG.info("Автозвільнення контексту: історія %s токенів із %s "
                  "дозволених — переношу в пам'ять", used, allowed)
