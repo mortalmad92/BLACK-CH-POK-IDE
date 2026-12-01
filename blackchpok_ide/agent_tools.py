@@ -1928,7 +1928,7 @@ class ToolRegistry:
                         parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
                         ans_txt = "".join(str(p.get("text") or "") for p in parts).strip()
                         if ans_txt:
-                            return f"[Gemini API ({g_mod})]:" + chr(10) + ans_txt
+                            return f"[Gemini API (??????? ??????: {g_mod})]:" + chr(10) + ans_txt
                     except Exception as g_exc:
                         LOG.info("Gemini API %s fallback: %s", g_mod, g_exc)
 
