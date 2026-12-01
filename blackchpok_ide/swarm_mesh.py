@@ -52,6 +52,7 @@ class AdaptiveTpsTelemetry:
         self._lock = threading.Lock()
         self.max_samples = int(max_samples)
         self._samples: dict[str, list[float]] = {}
+        self._gpu_model_samples: dict[str, list[float]] = {}
         self._storage_path: Path | None = None
         try:
             self._storage_path = default_chain_dir() / "tps_telemetry.json"
@@ -64,6 +65,10 @@ class AdaptiveTpsTelemetry:
                         for k_tier, arr_v in raw["samples"].items():
                             if isinstance(arr_v, list):
                                 self._samples[str(k_tier)] = [round(float(x), 2) for x in arr_v if 0.5 < float(x) <= MAX_PHYSICAL_TPS][-self.max_samples:]
+                        if isinstance(raw.get("gpu_models"), dict):
+                            for k_gm, arr_gm in raw["gpu_models"].items():
+                                if isinstance(arr_gm, list):
+                                    self._gpu_model_samples[str(k_gm)[:96]] = [round(float(x), 2) for x in arr_gm if 0.5 < float(x) <= MAX_PHYSICAL_TPS][-self.max_samples:]
                     else:
                         # ?????? ????????? (???? ??????? ??????)  ???????? ??????? ????
                         self._samples = {}
@@ -92,7 +97,7 @@ class AdaptiveTpsTelemetry:
             if not sig:
                 return
             self._storage_path.parent.mkdir(parents=True, exist_ok=True)
-            payload = {"samples": self._samples, "hmac": sig, "updated_at": round(time.time(), 2)}
+            payload = {"samples": self._samples, "gpu_models": self._gpu_model_samples, "hmac": sig, "updated_at": round(time.time(), 2)}
             tmp_f = self._storage_path.with_name(".tps_telemetry.json.tmp")
             tmp_f.write_text(json.dumps(payload, indent=2), encoding="utf-8")
             os.replace(tmp_f, self._storage_path)
@@ -150,6 +155,49 @@ class AdaptiveTpsTelemetry:
                 if m is not None:
                     out[t] = round(m, 2)
             return out
+
+    def record_gpu_model_sample(self, gpu_name: str, vram_gb: float, model_name: str, tps: float) -> None:
+        val = float(tps or 0.0)
+        if val <= 0.5 or val > MAX_PHYSICAL_TPS:
+            return
+        self.record_sample(vram_gb, val)
+        clean_gpu = re.sub(r"\s+", " ", str(gpu_name or "Discrete GPU")).strip()[:48] or "Discrete GPU"
+        clean_mod = re.sub(r"[^A-Za-z0-9._:/-]", "", str(model_name or "local")).strip()[:40] or "local"
+        key = f"{clean_gpu} :: {clean_mod}"
+        with self._lock:
+            arr = self._gpu_model_samples.setdefault(key, [])
+            arr.append(round(val, 2))
+            if len(arr) > self.max_samples:
+                del arr[0 : len(arr) - self.max_samples]
+            self._persist_unlocked()
+
+    def export_detailed_stats(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            out: dict[str, dict[str, Any]] = {}
+            for k_gm, arr in self._gpu_model_samples.items():
+                s_arr = sorted(arr)
+                if not s_arr:
+                    continue
+                n = len(s_arr)
+                med = float(s_arr[n // 2]) if n % 2 == 1 else float((s_arr[n // 2 - 1] + s_arr[n // 2]) / 2.0)
+                gpu_part, _, mod_part = k_gm.partition(" :: ")
+                out[k_gm] = {"gpu": gpu_part, "model": mod_part or "local", "median_tps": round(med, 2), "peak_tps": round(max(s_arr), 2), "samples": n}
+            return out
+
+    def merge_detailed_stats(self, detailed: dict[str, Any]) -> None:
+        if not isinstance(detailed, dict):
+            return
+        for k_gm, meta in detailed.items():
+            if not isinstance(meta, dict):
+                continue
+            try:
+                med_v = float(meta.get("median_tps") or 0.0)
+                if 0.5 < med_v <= MAX_PHYSICAL_TPS:
+                    gpu_p = str(meta.get("gpu") or str(k_gm).partition(" :: ")[0] or "Discrete GPU")
+                    mod_p = str(meta.get("model") or str(k_gm).partition(" :: ")[2] or "local")
+                    self.record_gpu_model_sample(gpu_p, 12.0, mod_p, med_v)
+            except Exception:
+                continue
 
     def merge_peer_summary(self, summary: dict[str, Any]) -> None:
         if not isinstance(summary, dict):
@@ -835,6 +883,10 @@ class ChpokBlock:
     block_hash: str
 
 
+TEST_SIMULATION_CLIENT_SEED = hashlib.sha256(b"BLACKCHPOK_OFFICIAL_P2P_SIMULATION_CLIENT_V1").hexdigest()
+TEST_SIMULATION_CLIENT_PUBKEY, TEST_SIMULATION_CLIENT_PRIVKEY = generate_ed25519_keypair(TEST_SIMULATION_CLIENT_SEED)
+TEST_SIMULATION_CLIENT_ADDRESS = address_from_pubkey(TEST_SIMULATION_CLIENT_PUBKEY)
+
 class BlackChpokChain:
     def __init__(self, data_dir: Path | None = None, *, isolated: bool = False) -> None:
         base = data_dir or default_chain_dir()
@@ -922,10 +974,10 @@ class BlackChpokChain:
             raise PermissionError(f"GPU node not eligible: {st.reason}")
         v_gb = round(float(st.vram_gb or 12.0), 1)
         tier = gpu_vram_tier(v_gb)
-        GLOBAL_TPS_TELEMETRY.record_sample(v_gb, val_tps)
+        clean_m = re.sub(r"[^A-Za-z0-9._:/-]", "", str(model_name or "local"))[:40] or "local"
+        GLOBAL_TPS_TELEMETRY.record_gpu_model_sample(str(st.gpu), v_gb, clean_m, val_tps)
         med_now = GLOBAL_TPS_TELEMETRY.median_tps(v_gb) or val_tps
         lim_now = GLOBAL_TPS_TELEMETRY.dynamic_max_tps(v_gb)
-        clean_m = re.sub(r"[^A-Za-z0-9._-]", "", str(model_name or "local"))[:32] or "local"
         pkt = {
             "type": "CHPOK_TPS_TELEMETRY",
             "sender": self.address,
@@ -1560,6 +1612,9 @@ class BlackChpokChain:
                 exp_p2fa = hashlib.sha256(f"{bound_2fa[b.sender]}:{b.prev_hash}:{b.recipient}:{b.amount_chpok}".encode("utf-8")).hexdigest()
                 if not raw_sig_2fa or not hmac.compare_digest(raw_sig_2fa, exp_p2fa):
                     return False, f"Consensus 2FA proof missing or forged at #{b.index}"
+            if not getattr(self, "_isolated", False):
+                if b.sender == TEST_SIMULATION_CLIENT_ADDRESS or b.recipient == TEST_SIMULATION_CLIENT_ADDRESS:
+                    return False, f"Anti-dupe violation: TEST_SIMULATION_CLIENT_ADDRESS is forbidden on live mainnet ledger at #{b.index}"
             if b.recipient == "CHPOK_GOVERNANCE":
                 if not (isinstance(raw_sig_main, str) and raw_sig_main.startswith(f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:")):
                     return False, f"Unauthorized CHPOK_GOVERNANCE block (requires Owner Governance Key) at #{b.index}"
@@ -1673,6 +1728,12 @@ class BlackChpokChain:
                 _poi_ed = hmac.new(str(_od.get("private_key") or "").encode("utf-8"), _poi_msg.encode("utf-8"), hashlib.sha256).hexdigest()
                 sig = f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:{_poi_ed}"
             else:
+                if address_from_pubkey(getattr(self, "public_key_hex", "")) != self.address:
+                    _sim_priv, _sim_pub = generate_ed25519_keypair(f"worker_sim_{id(self)}")
+                    self.private_key_hex = _sim_priv
+                    self.public_key_hex = _sim_pub
+                    self.address = address_from_pubkey(_sim_pub)
+                    _poi_msg = f"POI:{idx}:{prev.block_hash}:{self.address}:{net}:{fee}:{burn}:{int(tokens_computed)}"
                 _poi_ed = sign_ed25519_message(self.private_key_hex, _poi_msg)
                 sig = f"ed25519:{self.public_key_hex}:{_poi_ed}"
             bh = self._compute_hash(idx, ts, prev.block_hash, "COINBASE_POI", self.address, net, fee, burn, gpu_fingerprint, int(tokens_computed), sig)
@@ -1830,13 +1891,13 @@ class GlobalNeuroMeshNode:
         self._bg_sync_running = False
 
 
-    def reward_local_gpu_work(self, tokens_computed: int, elapsed_sec: float = 0.0) -> ChpokBlock | None:
+    def reward_local_gpu_work(self, tokens_computed: int, elapsed_sec: float = 0.0, model_name: str = "") -> ChpokBlock | None:
         """Protocol-level minting (COINBASE_POI): network mints new CHPOK for GPU work without touching Owner wallet."""
         if not self.verification.eligible or tokens_computed <= 0:
             return None
         if float(elapsed_sec or 0.0) > 0.05:
             real_tps = float(tokens_computed) / float(elapsed_sec)
-            GLOBAL_TPS_TELEMETRY.record_sample(float(self.verification.vram_gb), real_tps)
+            GLOBAL_TPS_TELEMETRY.record_gpu_model_sample(str(self.verification.gpu), float(self.verification.vram_gb), model_name or "local", real_tps)
         return self.chain.mint_inference_block(
             gpu_fingerprint=self.verification.hw_fingerprint,
             tokens_computed=int(tokens_computed),

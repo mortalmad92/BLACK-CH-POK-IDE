@@ -461,6 +461,10 @@ class SwarmP2PEngine:
                             entry["balance_chpok"] = float(sdata.get("balance_chpok") or 0.0)
                         if sdata.get("gpu"):
                             entry["gpu"] = str(sdata["gpu"])
+                        if isinstance(sdata.get("telemetry_summary"), dict):
+                            swarm_mesh.GLOBAL_TPS_TELEMETRY.merge_peer_summary(sdata["telemetry_summary"])
+                        if isinstance(sdata.get("telemetry_gpu_models"), dict):
+                            swarm_mesh.GLOBAL_TPS_TELEMETRY.merge_detailed_stats(sdata["telemetry_gpu_models"])
                     for p_cand in sdata.get("peers", []):
                         if p_cand and p_cand not in self.peers and self._allow_peer_subnet(p_cand):
                             self.peers[p_cand] = {"url": p_cand, "last_seen": time.time()}
@@ -609,8 +613,9 @@ class SwarmP2PEngine:
 
     def dispatch_remote_inference(self, prompt: str, max_tokens: int = 256) -> str | None:
         res = self.run_parallel_subagents([{"role": "assistant", "prompt": prompt, "max_tokens": max_tokens}], max_workers=1)
-        if res and res["node"] != "local-gpu" and res["text"]:
-            return str(res["text"])
+        item = next(iter(res), None) if isinstance(res, list) else (res if isinstance(res, dict) else None)
+        if item and item.get("node") != "local-gpu" and item.get("text"):
+            return str(item["text"])
         return None
 
     def _lan_discovery_loop(self) -> None:

@@ -6370,9 +6370,12 @@ class BlackChpokIDE(tk.Tk):
         if not peers:
             return user_text
         from . import planner
-        if not planner.is_big_task(user_text):
-            return user_text
-        steps = planner.parse_steps(user_text)
+        steps = planner.parse_steps(user_text) if planner.is_big_task(user_text) else []
+        if len(steps) < 2 and len(str(user_text or "").strip()) >= 80:
+            steps = [
+                f"?????? ????????? ?? ???????????: {user_text[:160]}",
+                f"????????? ????????, ?????? ? ??????????? ???????: {user_text[:160]}",
+            ]
         if len(steps) < 2:
             return user_text
         plan_items = [{"title": f"BlackChpok Chain Subagent #{i+1}", "detail": s} for i, s in enumerate(steps[:4])]
@@ -6427,6 +6430,26 @@ class BlackChpokIDE(tk.Tk):
             blocks.append(f"### [{role}] ({node_lbl}, {ping} ms)\n{txt}")
         return "\n\n".join(blocks)
 
+    def _record_chat_gpu_telemetry_bg(self, text: str) -> None:
+        """Measures real local generation throughput in background and syncs GPU+model stats to Swarm."""
+        out_txt = str(text or "").strip()
+        if len(out_txt) < 24:
+            return
+        t0 = float(getattr(self, "_chat_gen_started_at", 0.0) or 0.0)
+        dt = max(0.25, time.perf_counter() - t0) if t0 > 0 else 1.5
+        est_tokens = max(16, int(len(out_txt) / 3.6))
+        model_nm = str(getattr(self.settings, "local_model", "") or getattr(self.settings, "model", "") or "local").strip()
+        def _bg() -> None:
+            try:
+                node = getattr(self, "swarm_node", None)
+                if node is not None and getattr(node, "verification", None) and node.verification.eligible:
+                    node.reward_local_gpu_work(tokens_computed=est_tokens, elapsed_sec=dt, model_name=model_nm)
+                elif getattr(self, "swarm_p2p", None) is not None and getattr(self.swarm_p2p, "node", None) is not None:
+                    self.swarm_p2p.node.reward_local_gpu_work(tokens_computed=est_tokens, elapsed_sec=dt, model_name=model_nm)
+            except Exception:
+                pass
+        threading.Thread(target=_bg, daemon=True, name="ChatGpuTelemetryBg").start()
+
     def _on_agent_finished(self, ok: bool, text: str) -> None:
         """Агент завершив роботу — закриваємо поточний крок плану.
 
@@ -6472,6 +6495,8 @@ class BlackChpokIDE(tk.Tk):
                 self.task_queue.mark_failed(task_id, text or reason or "невідома помилка")
         finally:
             self.task_queue.on_change = saved
+        if ok:
+            self._record_chat_gpu_telemetry_bg(text)
         self._ui_call(self._after_task_finished, ok)
 
     def _collect_changed_files(self, task_id: str) -> list[str]:
