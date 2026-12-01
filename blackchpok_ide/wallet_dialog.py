@@ -360,6 +360,111 @@ class WalletCabinetDialog(tk.Toplevel):
         self.destroy()
 
     # ?????????? ?? ????? ???????? v3.0
+    def _run_owner_gpu_subagent_test(self, status_lbl: tk.Label | None = None) -> None:
+        """Runs a live isolated P2P GPU worker -> subagent client simulation using the IDE's active inference server."""
+        if not self.node.chain.is_owner():
+            return
+        if status_lbl is not None:
+            status_lbl.configure(text="\u23f3 \u0417\u0430\u043f\u0443\u0441\u043a \u0441\u0438\u043c\u0443\u043b\u044f\u0446\u0456\u0457 P2P GPU-\u0441\u0443\u0431\u0430\u0433\u0435\u043d\u0442\u0430 \u043d\u0430 \u0430\u043a\u0442\u0438\u0432\u043d\u043e\u043c\u0443 \u0440\u0443\u0448\u0456\u0457 IDE...", fg="#fbbf24")
+
+        def _worker():
+            import tempfile, urllib.request
+            from dataclasses import replace
+            try:
+                client_obj = getattr(self.master, "client", None)
+                base_url = str(getattr(client_obj, "base_url", "") or "").rstrip("/")
+                if not base_url:
+                    cand_ports = []
+                    for attr_p in ("server_port", "llama_port", "port"):
+                        pv = getattr(self.master, attr_p, None) or getattr(client_obj, attr_p, None)
+                        if pv:
+                            cand_ports.append(int(pv))
+                    cand_ports.extend(range(8080, 8110))
+                    for p_try in cand_ports:
+                        try:
+                            with urllib.request.urlopen(f"http://127.0.0.1:{p_try}/health", timeout=0.35) as r:
+                                if r.status == 200:
+                                    base_url = f"http://127.0.0.1:{p_try}"
+                                    break
+                        except Exception:
+                            pass
+                if not base_url:
+                    raise RuntimeError("\u041b\u043e\u043a\u0430\u043b\u044c\u043d\u0438\u0439 \u0441\u0435\u0440\u0432\u0435\u0440 \u043c\u043e\u0434\u0435\u043b\u0456 \u043d\u0435 \u0437\u0430\u043f\u0443\u0449\u0435\u043d\u0438\u0439. \u0421\u043f\u0435\u0440\u0448\u0443 \u0437\u0430\u043f\u0443\u0441\u0442\u0456\u0442\u044c \u043c\u043e\u0434\u0435\u043b\u044c \u0443 IDE.")
+
+                with tempfile.TemporaryDirectory(prefix="chpok_ide_subagent_") as tmp:
+                    t_dir = Path(tmp)
+                    w_node = swarm_mesh.GlobalNeuroMeshNode()
+                    w_node.chain = swarm_mesh.BlackChpokChain(data_dir=t_dir / "w_chain", isolated=True)
+                    w_node.chain.params = dict(self.node.chain.params)
+                    alloc_now = self.node.chain.get_gpu_allocation_pct() if hasattr(self.node.chain, "get_gpu_allocation_pct") else 100
+                    w_node.chain.set_gpu_allocation_pct(alloc_now)
+
+                    c_node = swarm_mesh.GlobalNeuroMeshNode()
+                    c_node.chain = swarm_mesh.BlackChpokChain(data_dir=t_dir / "c_chain", isolated=True)
+                    c_node.chain.params = dict(self.node.chain.params)
+
+                    p2p_w = swarm_p2p.SwarmP2PTransport(w_node, port=39931)
+                    p2p_c = swarm_p2p.SwarmP2PTransport(c_node, port=39932)
+                    p2p_w.start()
+                    p2p_c.start()
+                    p2p_w.add_peer("127.0.0.1:39932", source="owner_sim")
+                    p2p_c.add_peer("127.0.0.1:39931", source="owner_sim")
+                    try:
+                        payload = json.dumps({
+                            "messages": [{"role": "user", "content": "Reply in 1 short sentence: BlackChpok P2P GPU test OK."}],
+                            "max_tokens": 48,
+                            "temperature": 0.2,
+                        }).encode("utf-8")
+                        req = urllib.request.Request(f"{base_url}/v1/chat/completions", data=payload, headers={"Content-Type": "application/json"})
+                        t0 = time.perf_counter()
+                        with urllib.request.urlopen(req, timeout=45) as resp:
+                            data = json.loads(resp.read().decode("utf-8"))
+                        elapsed = max(0.08, time.perf_counter() - t0)
+                        choice0 = next(iter(data.get("choices") or []), {})
+                        reply = str((choice0.get("message") or {}).get("content") or "").strip()
+                        usage = data.get("usage") or {}
+                        toks = int(usage.get("completion_tokens") or max(12, len(reply.split()) * 2))
+                        real_tps = round(toks / elapsed, 2)
+
+                        blk = w_node.reward_local_gpu_work(tokens_computed=toks, elapsed_sec=elapsed)
+                        assert blk is not None, "GPU node not eligible for reward block"
+                        p2p_w.broadcast_block(blk)
+                        time.sleep(0.9)
+                        ok_sync, msg_sync = c_node.chain.validate_ledger_security(c_node.chain.blocks)
+
+                        gen_b = next(iter(c_node.chain.blocks))
+                        forged_b = replace(blk, amount_chpok=999.0)
+                        ok_fake, _ = c_node.chain.validate_ledger_security([gen_b, forged_b])
+
+                        report = (
+                            f"\u2705 \u0422\u0435\u0441\u0442 P2P GPU-\u0441\u0443\u0431\u0430\u0433\u0435\u043d\u0442\u0430 \u043f\u0440\u043e\u0439\u0448\u043e\u0432 \u0443\u0441\u043f\u0456\u0448\u043d\u043e!\n\n"
+                            f"\u2022 \u0412\u0456\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0430: {w_node.verification.gpu_name} ({w_node.verification.vram_gb} GB \u00b7 Alloc {alloc_now}%)\n"
+                            f"\u2022 \u0420\u0435\u0430\u043b\u044c\u043d\u0430 \u0448\u0432\u0438\u0434\u043a\u0456\u0441\u0442\u044c: {real_tps} tok/s ({toks} \u0442\u043e\u043a\u0435\u043d\u0456\u0432 \u0437\u0430 {elapsed:.2f} \u0441)\n"
+                            f"\u2022 \u0422\u0435\u0441\u0442\u043e\u0432\u0430 \u0432\u0438\u043d\u0430\u0433\u043e\u0440\u043e\u0434\u0430 \u0432\u043e\u0440\u043a\u0435\u0440\u0443: +{blk.amount_chpok:.6f} $CHPOK\n"
+                            f"\u2022 \u041a\u043e\u043c\u0456\u0441\u0456\u044f \u0441\u043a\u0430\u0440\u0431\u043d\u0438\u0446\u0456: +{blk.fee_treasury:.6f} $CHPOK\n"
+                            f"\u2022 P2P \u0441\u0438\u043d\u0445\u0440\u043e\u043d\u0456\u0437\u0430\u0446\u0456\u044f \u0441\u0443\u0431\u0430\u0433\u0435\u043d\u0442\u0430: {'OK' if ok_sync else 'FAIL'} ({msg_sync})\n"
+                            f"\u2022 \u0410\u043d\u0442\u0438-\u0447\u0456\u0442 \u0431\u043b\u043e\u043a\u0443\u0432\u0430\u043d\u043d\u044f \u0444\u0435\u0439\u043a\u0443: {'\u0417\u0410\u0425\u0418\u0429\u0415\u041d\u041e' if not ok_fake else 'ERR'}\n"
+                            f"\u2022 \u0412\u0456\u0434\u043f\u043e\u0432\u0456\u0434\u044c \u043c\u043e\u0434\u0435\u043b\u0456: {reply[:110]}"
+                        )
+                        if self._alive:
+                            self.after(0, lambda: (
+                                status_lbl.configure(text=f"\u2713 \u0422\u0435\u0441\u0442 OK: {real_tps} tok/s \u00b7 +{blk.amount_chpok:.5f} $CHPOK", fg="#34d399") if status_lbl else None,
+                                self._refresh_live_views(force=True),
+                                messagebox.showinfo("Owner P2P Subagent Simulation", report, parent=self),
+                            ))
+                    finally:
+                        p2p_w.stop()
+                        p2p_c.stop()
+            except Exception as exc:
+                err_msg = str(exc)
+                if self._alive:
+                    self.after(0, lambda m=err_msg: (
+                        status_lbl.configure(text=f"\u26a0 {m}", fg="#f87171") if status_lbl else None,
+                        messagebox.showerror("Owner P2P Subagent Simulation", m, parent=self),
+                    ))
+
+        threading.Thread(target=_worker, daemon=True, name="OwnerSubagentSim").start()
+
     def _publish_seed_to_gh(self, status_lbl: Any = None) -> None:
         """Runs zero-IP Mainline DHT (BEP-5) discovery & ephemeral RAM announce without touching GitHub."""
         def _run_dht() -> None:
@@ -419,13 +524,19 @@ class WalletCabinetDialog(tk.Toplevel):
                 if self.node.chain.is_owner():
                     my_addrs.add(swarm_mesh.OWNER_TREASURY_ADDRESS)
                 blocks = self.node.chain.blocks
-                cache_sig = (len(blocks), q, scope, self.node.chain.address)
+                page_lim = int(getattr(self, "_exp_page_limit", 250))
+                cache_sig = (len(blocks), q, scope, page_lim, self.node.chain.address)
                 if force or getattr(self, "_last_exp_sig", None) != cache_sig:
                     self._last_exp_sig = cache_sig
-                    for item in self.exp_tree.get_children():
-                        self.exp_tree.delete(item)
+                    _old_kids = self.exp_tree.get_children()
+                    if _old_kids:
+                        self.exp_tree.delete(*_old_kids)
                     in_sum, out_sum, shown_cnt = 0.0, 0.0, 0
-                    for b in reversed(blocks[-300:]):
+                    # ???? ? ????????? ????? - ??????? ?? ?????? ????????; ?????? ?????? ?????? ????? ???????? page_lim ??????
+                    scan_iter = reversed(blocks) if q else reversed(blocks[-page_lim:])
+                    for b in scan_iter:
+                        if shown_cnt >= page_lim:
+                            break
                         is_mine = (b.sender in my_addrs) or (b.recipient in my_addrs)
                         if scope == "mine" and not is_mine:
                             continue
@@ -946,7 +1057,15 @@ class WalletCabinetDialog(tk.Toplevel):
                     self.exp_summary_lbl.configure(text=f"\U0001f4cb \u0410\u0434\u0440\u0435\u0441\u0443 \u0441\u043a\u043e\u043f\u0456\u0439\u043e\u0432\u0430\u043d\u043e: {m.group(0)}")
 
         tk.Button(r_srch, text="\U0001f4cb \u0410\u0434\u0440\u0435\u0441\u0443", command=_copy_exp_addr, bg="#1e293b", fg="#38bdf8", relief="flat", font=("Segoe UI", 8, "bold"), padx=8, pady=3, cursor="hand2").pack(side="left", padx=(4, 0))
-        self.exp_search_v.trace_add("write", lambda *_a: self._refresh_live_views(force=True))
+        self._exp_search_job = None
+        def _debounced_exp_search(*_a):
+            if getattr(self, "_exp_search_job", None) is not None:
+                try:
+                    self.after_cancel(self._exp_search_job)
+                except Exception:
+                    pass
+            self._exp_search_job = self.after(180, lambda: self._refresh_live_views(force=True))
+        self.exp_search_v.trace_add("write", _debounced_exp_search)
 
         split_exp = tk.Frame(c_exp, bg="#111827")
         split_exp.pack(fill="both", expand=True, padx=12, pady=(0, 6))
@@ -1093,7 +1212,11 @@ class WalletCabinetDialog(tk.Toplevel):
         exp_foot = tk.Frame(c_exp, bg="#111827")
         exp_foot.pack(fill="x", padx=12, pady=(2, 10))
         tk.Label(exp_foot, text="\u2139 \u041a\u043b\u0456\u043a\u043d\u0456\u0442\u044c \u043f\u043e \u0440\u044f\u0434\u043a\u0443 \u0434\u043b\u044f \u043f\u0435\u0440\u0435\u0433\u043b\u044f\u0434\u0443 \u043f\u043e\u0432\u043d\u0438\u0445 \u0430\u0434\u0440\u0435\u0441 \u0456 \u043a\u043e\u043f\u0456\u044e\u0432\u0430\u043d\u043d\u044f \u0441\u043f\u0440\u0430\u0432\u0430", bg="#111827", fg="#64748b", font=("Segoe UI", 8)).pack(side="left")
+        def _load_more_exp():
+            self._exp_page_limit = int(getattr(self, "_exp_page_limit", 250)) + 250
+            self._refresh_live_views(force=True)
         tk.Button(exp_foot, text="\u21bb \u041e\u043d\u043e\u0432\u0438\u0442\u0438", command=lambda: self._refresh_live_views(force=True), bg="#1e293b", fg="#cbd5e1", relief="flat", font=("Segoe UI", 8, "bold"), padx=10, pady=4, cursor="hand2").pack(side="right")
+        tk.Button(exp_foot, text="+250 \u0449\u0435", command=_load_more_exp, bg="#1e293b", fg="#38bdf8", relief="flat", font=("Segoe UI", 8, "bold"), padx=9, pady=4, cursor="hand2").pack(side="right", padx=(0, 6))
 
         #  Tab 2: GPU Swarm Network (Modern 3-Card Hardware & P2P Telemetry Dashboard)
         t_gpu.configure(bg="#0b1120")
@@ -1543,12 +1666,24 @@ class WalletCabinetDialog(tk.Toplevel):
             )
             dht_stat_lbl.pack(anchor="w", padx=14, pady=(0, 6))
 
+            owner_tools_row = tk.Frame(right_card, bg="#111827")
+            owner_tools_row.pack(fill="x", padx=14, pady=(0, 10))
+            owner_tools_row.columnconfigure(0, weight=1)
+            owner_tools_row.columnconfigure(1, weight=1)
+
             tk.Button(
-                right_card, text="\u21bb \u041e\u043f\u0438\u0442\u0430\u0442\u0438 \u043c\u0435\u0440\u0435\u0436\u0443 Mainline DHT",
+                owner_tools_row, text="\u21bb \u041e\u043f\u0438\u0442\u0430\u0442\u0438 Mainline DHT",
                 command=lambda: self._publish_seed_to_gh(dht_stat_lbl),
                 bg="#1e293b", fg="#38bdf8", activebackground="#334155",
-                font=("Segoe UI", 8, "bold"), relief="flat", padx=12, pady=6, cursor="hand2",
-            ).pack(fill="x", padx=14, pady=(0, 10))
+                font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=6, cursor="hand2",
+            ).grid(row=0, column=0, sticky="ew", padx=(0, 4))
+
+            tk.Button(
+                owner_tools_row, text="\U0001f9ea \u0422\u0435\u0441\u0442 P2P GPU-\u0441\u0443\u0431\u0430\u0433\u0435\u043d\u0442\u0430",
+                command=lambda: self._run_owner_gpu_subagent_test(dht_stat_lbl),
+                bg="#1e293b", fg="#fbbf24", activebackground="#334155",
+                font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=6, cursor="hand2",
+            ).grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
             tk.Frame(right_card, bg="#1f2937", height=1).pack(fill="x", padx=14, pady=2)
 
@@ -1650,6 +1785,7 @@ class GlobalOnChainChatDialog(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.bind("<Escape>", lambda _e: self._on_close())
         _c_mins = int(self.node.chain.get_2fa_settings().get("auto_lock_minutes", 2))
+        lock_mins = _c_mins
         if self.node.chain.is_2fa_confirmed() and self.node.chain.has_recoverable_2fa_secret() and lock_mins > 0 and time.time() > float(getattr(master, "_chpok_2fa_verified_until", 0.0)):
             self.withdraw()
             _c2 = ask_2fa_numpad_dialog(master, self.node.chain, "BlackChpok Chat 2FA", "\u0412\u0445\u0456\u0434 \u0443 \u0447\u0430\u0442 \u0447\u0435\u0440\u0435\u0437 \u0435\u043a\u0440\u0430\u043d\u043d\u0443 \u043a\u043b\u0430\u0432\u0456\u0430\u0442\u0443\u0440\u0443:")

@@ -52,6 +52,52 @@ class AdaptiveTpsTelemetry:
         self._lock = threading.Lock()
         self.max_samples = int(max_samples)
         self._samples: dict[str, list[float]] = {}
+        self._storage_path: Path | None = None
+        try:
+            self._storage_path = default_chain_dir() / "tps_telemetry.json"
+            if self._storage_path.is_file():
+                raw = json.loads(self._storage_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and isinstance(raw.get("samples"), dict):
+                    sig_in = str(raw.get("hmac") or "")
+                    exp_sig = self._sign_samples(raw["samples"])
+                    if exp_sig and hmac.compare_digest(sig_in, exp_sig):
+                        for k_tier, arr_v in raw["samples"].items():
+                            if isinstance(arr_v, list):
+                                self._samples[str(k_tier)] = [round(float(x), 2) for x in arr_v if 0.5 < float(x) <= MAX_PHYSICAL_TPS][-self.max_samples:]
+                    else:
+                        # ?????? ????????? (???? ??????? ??????)  ???????? ??????? ????
+                        self._samples = {}
+        except Exception:
+            self._samples = {}
+
+    def _sign_samples(self, samples_dict: dict[str, list[float]]) -> str:
+        try:
+            kp = default_chain_dir() / "chpok_wallet.key"
+            if not kp.is_file():
+                return ""
+            kd = json.loads(kp.read_text(encoding="utf-8"))
+            sec = str(kd.get("secret_hex") or kd.get("secret") or "").strip()
+            if not sec:
+                return ""
+            canon = json.dumps(samples_dict, sort_keys=True, separators=(",", ":"))
+            return hmac.new(sec.encode("utf-8"), f"TPS_TELEMETRY:{canon}".encode("utf-8"), hashlib.sha256).hexdigest()
+        except Exception:
+            return ""
+
+    def _persist_unlocked(self) -> None:
+        if self._storage_path is None:
+            return
+        try:
+            sig = self._sign_samples(self._samples)
+            if not sig:
+                return
+            self._storage_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {"samples": self._samples, "hmac": sig, "updated_at": round(time.time(), 2)}
+            tmp_f = self._storage_path.with_name(".tps_telemetry.json.tmp")
+            tmp_f.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            os.replace(tmp_f, self._storage_path)
+        except Exception:
+            pass
 
     def sample_count(self, vram_gb: float | None = None) -> int:
         with self._lock:
@@ -72,6 +118,7 @@ class AdaptiveTpsTelemetry:
             arr.append(round(val, 2))
             if len(arr) > self.max_samples:
                 del arr[0 : len(arr) - self.max_samples]
+            self._persist_unlocked()
 
     def _median_unlocked(self, tier: str) -> float | None:
         arr = sorted(self._samples.get(tier) or [])
@@ -422,8 +469,28 @@ def verify_node_runtime_requirements(chain_dir: Path) -> tuple[bool, list[str]]:
     return (len(missing) == 0), missing
 
 
+def _wallet_2fa_security_rank(p: Path) -> int:
+    """Ranks 2FA protection level so an unconfirmed/plain copy can NEVER overwrite a 2FA-bound vault."""
+    try:
+        if not p.is_file():
+            return -1
+        d = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(d, dict) or not d.get("address") or not d.get("secret"):
+            return -1
+        rank = 1
+        if bool(d.get("totp_confirmed")):
+            rank += 10
+        if str(d.get("totp_secret_enc") or "").strip():
+            rank += 20
+        if str(d.get("onchain_2fa_commitment") or "").strip():
+            rank += 15
+        return rank
+    except Exception:
+        return -1
+
+
 def sync_keys_with_desktop_gdrive(chain_dir: Path) -> str:
-    """Anti-dupe canonical key sync: Google Drive Vault is the single source of truth without creating .bak spam."""
+    """Anti-dupe canonical key sync with strict 2FA anti-downgrade protection."""
     vdir = find_desktop_gdrive_vault()
     if vdir is None:
         return ""
@@ -436,16 +503,27 @@ def sync_keys_with_desktop_gdrive(chain_dir: Path) -> str:
             else:
                 try:
                     if loc.read_bytes() != cld.read_bytes():
-                        # ???? ?? wallet.json, ????????? ???????? ?? ???????? ????? ??????????? (????. ????????????? 2FA)
-                        if fname == "wallet.json" and loc.stat().st_mtime > cld.stat().st_mtime + 1.0:
+                        if fname in ("chpok_wallet.key", "wallet.json"):
+                            r_loc = _wallet_2fa_security_rank(loc)
+                            r_cld = _wallet_2fa_security_rank(cld)
+                            if r_loc > r_cld:
+                                shutil.copy2(loc, cld)
+                            elif r_cld > r_loc:
+                                shutil.copy2(cld, loc)
+                            elif loc.stat().st_mtime > cld.stat().st_mtime + 1.0:
+                                shutil.copy2(loc, cld)
+                            elif cld.stat().st_mtime > loc.stat().st_mtime + 1.0:
+                                shutil.copy2(cld, loc)
+                        elif loc.stat().st_mtime > cld.stat().st_mtime + 1.0:
                             shutil.copy2(loc, cld)
-                        else:
+                        elif cld.stat().st_mtime > loc.stat().st_mtime + 1.0:
                             shutil.copy2(cld, loc)
                 except Exception:
                     pass
         elif loc.is_file():
             shutil.copy2(loc, cld)
     return str(vdir)
+
 
 def is_gdrive_installed() -> bool:
     if find_desktop_gdrive_vault() is not None:
@@ -833,6 +911,38 @@ class BlackChpokChain:
 
     def is_signed_in(self) -> bool:
         return bool(str(self.google_email or "").strip() and "@" in str(self.google_email))
+
+    def record_measured_gpu_tps(self, tps: float, model_name: str = "") -> dict[str, Any]:
+        """Records real GPU tok/s into HMAC-signed local telemetry & returns signed P2P telemetry packet (zero ledger bloat)."""
+        val_tps = round(float(tps or 0.0), 2)
+        if val_tps <= 0.5 or val_tps > MAX_PHYSICAL_TPS:
+            raise ValueError(f"Invalid measured GPU speed: {val_tps} tok/s.")
+        st = verify_local_gpu_node()
+        if not st.eligible:
+            raise PermissionError(f"GPU node not eligible: {st.reason}")
+        v_gb = round(float(st.vram_gb or 12.0), 1)
+        tier = gpu_vram_tier(v_gb)
+        GLOBAL_TPS_TELEMETRY.record_sample(v_gb, val_tps)
+        med_now = GLOBAL_TPS_TELEMETRY.median_tps(v_gb) or val_tps
+        lim_now = GLOBAL_TPS_TELEMETRY.dynamic_max_tps(v_gb)
+        clean_m = re.sub(r"[^A-Za-z0-9._-]", "", str(model_name or "local"))[:32] or "local"
+        pkt = {
+            "type": "CHPOK_TPS_TELEMETRY",
+            "sender": self.address,
+            "gpu": str(st.gpu),
+            "tier": tier,
+            "vram_gb": v_gb,
+            "measured_tps": val_tps,
+            "median_tps": med_now,
+            "dynamic_limit_tps": lim_now,
+            "samples": GLOBAL_TPS_TELEMETRY.sample_count(v_gb),
+            "model": clean_m,
+            "timestamp": round(time.time(), 2),
+        }
+        if self.private_key_hex:
+            msg = f"TPS:{pkt['sender']}:{pkt['tier']}:{pkt['vram_gb']}:{pkt['measured_tps']}:{pkt['timestamp']}"
+            pkt["signature"] = f"ed25519:{self.public_key_hex}:{sign_ed25519_message(self.private_key_hex, msg)}"
+        return pkt
 
     def sync_params_from_chain(self, chain_blocks: list[ChpokBlock] | None = None) -> dict[str, Any]:
         """Reads the latest verified CHPOK_GOVERNANCE block from the ledger and applies network parameters."""
@@ -1720,10 +1830,13 @@ class GlobalNeuroMeshNode:
         self._bg_sync_running = False
 
 
-    def reward_local_gpu_work(self, tokens_computed: int) -> ChpokBlock | None:
+    def reward_local_gpu_work(self, tokens_computed: int, elapsed_sec: float = 0.0) -> ChpokBlock | None:
         """Protocol-level minting (COINBASE_POI): network mints new CHPOK for GPU work without touching Owner wallet."""
         if not self.verification.eligible or tokens_computed <= 0:
             return None
+        if float(elapsed_sec or 0.0) > 0.05:
+            real_tps = float(tokens_computed) / float(elapsed_sec)
+            GLOBAL_TPS_TELEMETRY.record_sample(float(self.verification.vram_gb), real_tps)
         return self.chain.mint_inference_block(
             gpu_fingerprint=self.verification.hw_fingerprint,
             tokens_computed=int(tokens_computed),

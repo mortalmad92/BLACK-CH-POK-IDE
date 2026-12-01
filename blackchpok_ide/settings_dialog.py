@@ -1617,6 +1617,14 @@ class SettingsDialog(tk.Toplevel):
         def work() -> None:
             try:
                 data = bridge.runtime().benchmark_model(runs=1, max_tokens=32)
+                try:
+                    from . import swarm_mesh as _sm_sd
+                    _tps_sd = float(data.get('tokens_per_second') or 0.0)
+                    if _tps_sd > 0.5:
+                        _vram_sd = float(_sm_sd.verify_local_gpu_node().vram_gb or 12.0)
+                        _sm_sd.GLOBAL_TPS_TELEMETRY.record_sample(_vram_sd, _tps_sd)
+                except Exception:
+                    pass
                 self._ui_text(
                     f"✓ {data.get('tokens_per_second')} tok/s · TTFT "
                     f"{data.get('time_to_first_token_ms')} мс · ctx "
