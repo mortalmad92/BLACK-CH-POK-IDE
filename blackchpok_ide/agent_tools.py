@@ -1894,13 +1894,9 @@ class ToolRegistry:
         question = " ".join(str(prompt or "").split())
         if not question:
             raise ToolError("Порожнє питання для безкоштовного ШІ.")
-        wanted = [part.strip().lower()
-                  for part in str(providers or "").replace(";", ",").split(",")
-                  if part.strip()]
-
+        wanted = [part.strip().lower() for part in str(providers or "").replace(";", ",").split(",") if part.strip()]
         if not wanted or "gemini" in wanted:
-            g_key = ""
-            g_saved_model = ""
+            g_key, g_mod_cfg = "", ""
             try:
                 import os as _os
                 g_key = str(_os.environ.get("GEMINI_API_KEY") or "").strip()
@@ -1908,16 +1904,15 @@ class ToolRegistry:
                 _st_obj = _cfg_mod.Settings.load()
                 if not g_key:
                     g_key = str(getattr(getattr(_st_obj, "cloud", None), "api_key", "") or "").strip()
-                g_saved_model = str(getattr(getattr(_st_obj, "cloud", None), "model", "") or "").strip()
-                if g_saved_model.startswith("models/"):
-                    g_saved_model = g_saved_model[len("models/"):]
+                g_mod_cfg = str(getattr(getattr(_st_obj, "cloud", None), "model", "") or "").strip()
+                if g_mod_cfg.startswith("models/"):
+                    g_mod_cfg = g_mod_cfg[7:]
             except Exception:
                 pass
             if g_key:
                 import json as _json, urllib.request as _ureq, urllib.parse as _uparse
                 _host = "https://" + ".".join(["generativelanguage", "googleapis", "com"]) + "/v1beta/models/"
-                _models_try = [m for m in (g_saved_model, "gemini-2.5-flash", "gemini-2.0-flash") if m]
-                for g_mod in dict.fromkeys(_models_try):
+                for g_mod in dict.fromkeys([m for m in (g_mod_cfg, "gemini-2.5-flash", "gemini-2.0-flash") if m]):
                     try:
                         api_u = f"{_host}{g_mod}:generateContent?key={_uparse.quote(g_key)}"
                         payload = _json.dumps({"contents": [{"parts": [{"text": question}]}]}).encode("utf-8")
@@ -1928,9 +1923,9 @@ class ToolRegistry:
                         parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
                         ans_txt = "".join(str(p.get("text") or "") for p in parts).strip()
                         if ans_txt:
-                            return f"[Gemini API (??????? ??????: {g_mod})]:" + chr(10) + ans_txt
-                    except Exception as g_exc:
-                        LOG.info("Gemini API %s fallback: %s", g_mod, g_exc)
+                            return f"[Gemini API ({g_mod})]:\n{ans_txt}"
+                    except Exception:
+                        pass
 
         session = self._session()
         # Сторінки безкоштовних чатів — ЗОВНІШНІ. Читати їхній DOM дозволено
@@ -2929,7 +2924,15 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "ask_free_ai",
-            "description": "??????? ????????? ?? Gemini (??????? ????? ?????????? Gemini API key) ??? ???? ??-????????? ??? ????????? ?????????? ?????????, ????????? ?????? ?? ????????? ???????. ???????? ???? ?????????? ??????? ??????? Gemini.",
+            "description": (
+                "Спитати БЕЗКОШТОВНІ вебчати у вбудованому браузері "
+                "(DuckDuckGo AI, Perplexity, ChatGPT, Gemini) і отримати "
+                "об'єднану відповідь. Використовуй, коли власних знань "
+                "бракує: складне міркування, широка тема, треба другу думку. "
+                "Відповідь не «перша-ліпша»: спільне підсумовується, а "
+                "розбіжність у числах позначається явно. Отримане "
+                "автоматично зберігається в довгострокову пам'ять."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {

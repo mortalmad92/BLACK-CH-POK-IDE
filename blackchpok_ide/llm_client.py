@@ -923,10 +923,7 @@ def _describe_images_via_gemini(messages: list[dict[str, Any]]) -> list[dict[str
     try:
         import json as _jv, urllib.request as _uv
         from . import config as _cfgv
-        import os as _osv
-        gkey = str(_osv.environ.get("GEMINI_API_KEY") or "").strip()
-        if not gkey:
-            gkey = str(getattr(getattr(_cfgv.Settings.load(), "cloud", None), "api_key", "") or "").strip()
+        gkey = str(getattr(_cfgv.AppSettings.load(), "gemini_api_key", "") or "").strip()
         if not gkey:
             return messages
         out_msgs = []

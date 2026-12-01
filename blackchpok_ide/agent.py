@@ -160,7 +160,6 @@ _TINY_WINDOW_TOKENS = 3_000
 #: Разом із трьома схемами контролю реєстру це вміщається в залишок після
 #: системного промпту; решта доступна через ``run_tool``.
 _TINY_WINDOW_TOOLS: frozenset[str] = frozenset({
-    "ask_free_ai",
     "read_file", "write_file", "edit_file", "run_command",
 })
 
@@ -3230,18 +3229,6 @@ class AgentRunner:
     def _context_block(self) -> str:
         """Підказка моделі: мета, обмеження, згадки, профіль, формат виклику."""
         parts: list[str] = []
-        try:
-            _msgs = getattr(self.session, "messages", None) or []
-            for _m in reversed(_msgs):
-                if isinstance(_m, dict) and _m.get("role") == "user":
-                    _lu = str(_m.get("content") or "").lower()
-                    if any(k in _lu for k in ("gemini", "???????", "??????", "ask_free_ai")):
-                        return True
-                    break
-        except Exception:
-            pass
-        if self._is_conversational_query():
-            return False
         intent = self.intent
         if intent is not None:
             try:
@@ -3511,9 +3498,6 @@ class AgentRunner:
         chosen = set(selection.names)
         if not chosen:
             return available
-        # ????????? ?????? ?????? ????? ???? ????????? ???????????? ??? ???????? ????????
-        self._last_tool_names = [name for name in names if name]
-        return available
         narrowed = [schema for schema, name in zip(available, names)
                     if name in chosen]
         # Якщо звуження не дало нічого (назви не збіглись) — лишаємо як є:
@@ -5153,22 +5137,6 @@ class AgentRunner:
         self._publish_stats(result, messages, schemas=None,
                             duration=time.perf_counter() - started)
         text = response_engine.clean_for_chat(result.content or "").strip()
-        _c_cont = 0
-        while result is not None and str(getattr(result, "finish_reason", "") or "").strip().lower() == "length" and text and _c_cont < 4:
-            _c_cont += 1
-            try:
-                self._render_digest()
-                cont_msgs = list(messages) + [
-                    {"role": "assistant", "content": text},
-                    {"role": "user", "content": "??????? ????????? ????? ? ???? ?????, ?? ???? ??????????, ?? ?????????? ?????????? ?????."},
-                ]
-                result = client.chat(cont_msgs, tools=None, temperature=0.6, max_tokens=answer_budget)
-                more = response_engine.clean_for_chat(result.content or "").strip()
-                if not more:
-                    break
-                text = text + ("\n" if not text.endswith((" ", "\n")) and not more.startswith((" ", "\n", ",", ".")) else "") + more
-            except Exception:
-                break
         if not text:
             # Усі спроби дали порожнечу. Раніше тут підставлявся ГОТОВИЙ
             # рядок «Привіт! Готовий допомогти з кодом — напиши, що
@@ -5216,33 +5184,6 @@ class AgentRunner:
                        breakdown=self.stats.breakdown)
         except Exception:                        # noqa: BLE001
             LOG.debug("Статистику кроку не опубліковано", exc_info=True)
-
-    def _is_conversational_query(self) -> bool:
-        """True when the user sent a greeting or casual chat message without code/file task."""
-        try:
-            msgs = getattr(self.session, "messages", None) or []
-            last_u = ""
-            for m in reversed(msgs):
-                if isinstance(m, dict) and m.get("role") == "user":
-                    last_u = str(m.get("content") or "").strip().lower()
-                    break
-            if not last_u:
-                return False
-            # ???? ? ?????????? ??????, ????? ?? ????? ????  ?? ?????? ??????, ?? ???????
-            if any(tok in last_u for tok in (".py", ".js", ".ts", ".json", ".md", "/", "\\", "```", "def ", "class ", "git ", "pytest")):
-                return False
-            clean = "".join(ch if ch.isalnum() or ch.isspace() else " " for ch in last_u).strip()
-            words = clean.split()
-            if not words or len(words) > 7:
-                return False
-            greet_prefixes = (
-                "??????", "??????", "?????", "?????? ????", "?????? ?????", "??????? ?????",
-                "?? ?????", "?? ?????", "?? ??????", "??? ????", "?? ?????", "??? ??",
-                "hello", "hi", "hey", "yo", "sup", "?????", "???????", "??", "????", "????", "test",
-            )
-            return any(clean == p or clean.startswith(p + " ") for p in greet_prefixes)
-        except Exception:
-            return False
 
     def _expects_action(self) -> bool:
         """Чи чекає користувач ДІЇ (а не відповіді словами).
@@ -6018,7 +5959,6 @@ class AgentRunner:
         # одному чаті, підкладається в контекст іншого — і локальна модель
         # не шукає те саме вдруге.
         self._learn_from_web(observations)
-        self._learn_from_conversation(bridge, task)
         # Історія задач: потрібна інструменту ``memory_task_history``.
         bridge.record_turn(
             task=task or "поточне завдання",
@@ -6026,33 +5966,6 @@ class AgentRunner:
             status="ok" if ok else "error",
             files=changed,
             tools=[item.name for item in observations if item.name])
-
-    def _learn_from_conversation(self, bridge: Any, task: str) -> None:
-        """??????????? ???????? ? ???????? ?????, ?????????? ?? ??????? ??????????? ? ???????."""
-        try:
-            last_user = ""
-            for msg in reversed(self.session.messages or []):
-                if isinstance(msg, dict) and msg.get("role") == "user":
-                    last_user = " ".join(str(msg.get("content") or "").split()).strip()
-                    break
-            if len(last_user) < 10 or last_user.endswith("?"):
-                return
-            low = last_user.lower()
-            fact_markers = (
-                "???? ?????", "??? ??'?", "? ? ", "??? ", "??? ", "??? ",
-                "?????? ", "?????? ??", "?????'????", "???????:", "????????????",
-                "????? ????????", "??? ??????????", "??? ??", "??? ????",
-            )
-            if any(m in low for m in fact_markers):
-                bridge.remember_fact(
-                    f"???? ??? ???????????: {last_user[:400]}",
-                    kind="fact",
-                    source="?????? ? ????????????",
-                    task=task,
-                    confidence=0.92,
-                )
-        except Exception:
-            LOG.debug("????????? ????? ? ??????? ?????????", exc_info=True)
 
     def _learn_from_web(self, observations: list[Any]) -> None:
         """Зберегти знання з результатів ``search_web``/``fetch_url``.
@@ -6600,19 +6513,6 @@ class AgentRunner:
                         visible, step=step,
                         finish_reason=str(getattr(result, "finish_reason", "") or ""))
                     self._last_answer = visible
-                _fr = str(getattr(result, "finish_reason", "") or "").strip().lower()
-                _len_cont = int(getattr(self, "_length_continue_cnt", 0))
-                if final and _fr == "length" and visible and _len_cont < 4 and step < budget - 1:
-                    self._length_continue_cnt = _len_cont + 1
-                    self._render_digest()
-                    self.session.messages.append({"role": "assistant", "content": visible})
-                    self.session.messages.append({
-                        "role": "user",
-                        "content": "??????? ????????? ????? ? ???? ???????, ?? ????????? ?????, ??? ?????????? ??? ??????????.",
-                    })
-                    self._emit("status", f"????????? ??????? ?????? ?????  ????????? ???????? ? NEUROMESH ? ?????????? ??????? #{self._length_continue_cnt + 1}")
-                    continue
-                self._length_continue_cnt = 0
                 self._emit("assistant", visible, step=step, final=final)
                 if final:
                     try:
