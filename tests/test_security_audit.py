@@ -14,6 +14,8 @@ class BlackChpokSecurityAuditTests(unittest.TestCase):
     def test_hard_cap_and_halving_math(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             chain = swarm_mesh.BlackChpokChain(data_dir=Path(tmp), isolated=True)
+            chain._force_non_owner = True
+            chain.address = swarm_mesh.address_from_pubkey(chain.public_key_hex)
             self.assertEqual(swarm_mesh.MAX_SUPPLY_CHPOK, 21_000_000.0)
             self.assertEqual(chain.effective_reward_rate(), 0.5)
 
@@ -247,6 +249,60 @@ class BlackChpokSecurityAuditTests(unittest.TestCase):
             # 2. ?????? ???????????? ?? ?????? ??????
             with self.assertRaises(ValueError):
                 chain.transfer(recipient=chain.address, amount=1.0)
+
+
+
+    def test_onchain_global_chat_antispam_and_owner_treasury_routing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            chain = swarm_mesh.BlackChpokChain(data_dir=Path(tmp), isolated=True)
+            chain._force_non_owner = True
+            chain.address = swarm_mesh.address_from_pubkey(chain.public_key_hex)
+            # ??? ??????? ????????? ??????????
+            with self.assertRaises(ValueError):
+                chain.post_chat_message("Hello without balance")
+            # ????????? ????? GPU PoI
+            chain.mint_inference_block("RTX3060_CHAT_TEST", 1000)
+            tr_before = chain.balance(swarm_mesh.OWNER_TREASURY_ADDRESS)
+            # ????? 3 ???????????? ?? ??????? ??????? 0.0000034 $CHPOK (x1)
+            for i in range(3):
+                f, mult, _ = chain.get_chat_fee_quote()
+                self.assertEqual(mult, 1)
+                self.assertAlmostEqual(f, 0.0000034, places=8)
+                chain.post_chat_message(f"Msg {i}")
+            # 4-?? ?? 5-?? ???????????? ??????? ????????? x2 ?? x4 ?????, ? 100% ??? ????????
+            f4, mult4, _ = chain.get_chat_fee_quote()
+            self.assertEqual(mult4, 2)
+            chain.post_chat_message("Burst 4")
+            f5, mult5, _ = chain.get_chat_fee_quote()
+            self.assertEqual(mult5, 4)
+            chain.post_chat_message("Burst 5")
+            tr_after = chain.balance(swarm_mesh.OWNER_TREASURY_ADDRESS)
+            expected_gain = round(0.0000034 * (1 + 1 + 1 + 2 + 4), 8)
+            self.assertAlmostEqual(tr_after - tr_before, expected_gain, places=8)
+            ok_sec, msg = chain.validate_ledger_security(chain.blocks)
+            self.assertTrue(ok_sec, msg)
+
+
+
+    def test_onchain_2fa_blocks_stolen_key_withdrawal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            chain = swarm_mesh.BlackChpokChain(data_dir=Path(tmp), isolated=True)
+            chain._force_non_owner = True
+            chain.address = swarm_mesh.address_from_pubkey(chain.public_key_hex)
+            chain.mint_inference_block("RTX3060_2FA_TEST", 2000)
+            valid_code = swarm_mesh.compute_totp_code(chain.totp_secret)
+            self.assertTrue(chain.confirm_2fa_binding(valid_code))
+            self.assertTrue(bool(chain.get_onchain_2fa_commitment(chain.address)))
+            # ????? ????? ????? ? ??????????? ??????? ??? ???? ??? ? ???????????? ????? -> ???????????!
+            with self.assertRaises(PermissionError):
+                chain.transfer(recipient="chpok1recipient0000000000000000000000000001", amount=10.0)
+            with self.assertRaises(PermissionError):
+                chain.transfer(recipient="chpok1recipient0000000000000000000000000001", amount=10.0, totp_code="000000")
+            # ? ?????????? 6-??????? ????? ? Google Authenticator ??????? ?????????!
+            blk = chain.transfer(recipient="chpok1recipient0000000000000000000000000001", amount=0.5, totp_code=valid_code)
+            self.assertEqual(blk.amount_chpok, 0.5)
+            ok_sec, msg_sec = chain.validate_ledger_security(chain.blocks)
+            self.assertTrue(ok_sec, msg_sec)
 
 
 if __name__ == "__main__":

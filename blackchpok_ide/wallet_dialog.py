@@ -3,6 +3,44 @@
 from __future__ import annotations
 
 import json
+import time
+
+def format_chpok_amount(val: float) -> str:
+    """Formats $CHPOK with 1k/10k/1M suffixes for large amounts and full precision up to 8 decimals for micro-amounts (0.0000001)."""
+    try:
+        v = float(val)
+    except Exception:
+        return "0.0000"
+    av = abs(v)
+    if av == 0.0:
+        return "0.0000"
+    if av >= 1_000_000_000:
+        s = f"{v / 1_000_000_000:.2f}".rstrip("0").rstrip(".")
+        return f"{s}B"
+    if av >= 1_000_000:
+        s = f"{v / 1_000_000:.2f}".rstrip("0").rstrip(".")
+        return f"{s}M"
+    if av >= 1_000:
+        s = f"{v / 1_000:.2f}".rstrip("0").rstrip(".")
+        return f"{s}k"
+    if av >= 1.0:
+        return f"{v:,.4f}".replace(",", " ")
+    # ???? ???? ???? 0.0000001 ??? 0.0000034 ????????? ???????? ??? ????????? ? ????
+    s_small = f"{v:.8f}".rstrip("0").rstrip(".")
+    return s_small if s_small not in ("", "-0") else "0.0000"
+
+
+def _center_toplevel_on_screen(win, w: int, h: int) -> None:
+    try:
+        win.update_idletasks()
+        sw = win.winfo_screenwidth()
+        sh = win.winfo_screenheight()
+        x = max(0, (sw - w) // 2)
+        y = max(0, (sh - h) // 2)
+        win.geometry(f"{w}x{h}+{x}+{y}")
+    except Exception:
+        pass
+
 import threading
 from pathlib import Path
 import os
@@ -63,13 +101,160 @@ def _t(en_text: str) -> str:
     return en_text
 
 
+
+def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str) -> str:
+    """Secure dark modal with on-screen numeric keypad (anti-keylogger) for Vault PIN + Google Authenticator 6-digit code."""
+    need_pin = False
+    _has_any_secret = bool(getattr(chain, "totp_secret", ""))
+    try:
+        if chain.wallet_path.is_file():
+            _wd0 = json.loads(chain.wallet_path.read_text(encoding="utf-8"))
+            if str(_wd0.get("totp_secret") or "").strip() or str(_wd0.get("totp_secret_enc") or "").strip():
+                _has_any_secret = True
+    except Exception:
+        pass
+    if not _has_any_secret:
+        return "REBIND_NEEDED"
+    try:
+        if chain.wallet_path.is_file():
+            _wd = json.loads(chain.wallet_path.read_text(encoding="utf-8"))
+            if not getattr(chain, "totp_secret", "") and str(_wd.get("totp_secret") or "").strip():
+                chain.totp_secret = str(_wd.get("totp_secret")).strip()
+            need_pin = bool(str(_wd.get("totp_secret_enc") or "").strip()) and not bool(getattr(chain, "totp_secret", ""))
+    except Exception:
+        pass
+
+    dlg = tk.Toplevel(parent)
+    dlg.title(title)
+    dlg.configure(bg="#090e1a")
+    _dw, _dh = 370, (555 if need_pin else 490)
+    dlg.update_idletasks()
+    _dx = max(0, (dlg.winfo_screenwidth() - _dw) // 2)
+    _dy = max(0, (dlg.winfo_screenheight() - _dh) // 2)
+    dlg.geometry(f"{_dw}x{_dh}+{_dx}+{_dy}")
+    dlg.resizable(False, False)
+    dlg.transient(parent)
+    dlg.grab_set()
+
+    res_code = {"val": ""}
+    pin_v = tk.StringVar()
+    code_v = tk.StringVar()
+    active_var = pin_v if need_pin else code_v
+
+    tk.Label(dlg, text="\U0001f6e1  " + title, bg="#0f172a", fg="#38bdf8", font=("Segoe UI", 11, "bold"), pady=10).pack(fill="x")
+    tk.Label(dlg, text=subtitle, bg="#090e1a", fg="#cbd5e1", font=("Segoe UI", 9), wraplength=320, justify="center").pack(pady=(10, 8), padx=14)
+
+    entries_box = tk.Frame(dlg, bg="#090e1a")
+    entries_box.pack(fill="x", padx=24)
+
+    def _set_focus(v_obj: tk.StringVar, e_widget: tk.Entry):
+        nonlocal active_var
+        active_var = v_obj
+        e_widget.focus_set()
+
+    e_pin = None
+    if need_pin:
+        tk.Label(entries_box, text="1. PIN-\u043a\u043e\u0434 \u0441\u0435\u0439\u0444\u0443 (\u0437 \u0433\u043e\u043b\u043e\u0432\u0438):", bg="#090e1a", fg="#94a3b8", font=("Segoe UI", 8, "bold")).pack(anchor="w")
+        e_pin = tk.Entry(entries_box, textvariable=pin_v, show="\u2022", bg="#111827", fg="#fbbf24", insertbackground="#fbbf24", font=("Consolas", 13, "bold"), relief="flat", highlightbackground="#334155", highlightthickness=1, justify="center")
+        e_pin.pack(fill="x", pady=(2, 6), ipady=4)
+
+    tk.Label(entries_box, text=("2. " if need_pin else "") + "6-\u0437\u043d\u0430\u0447\u043d\u0438\u0439 \u043a\u043e\u0434 Google Authenticator:", bg="#090e1a", fg="#94a3b8", font=("Segoe UI", 8, "bold")).pack(anchor="w")
+    e_code = tk.Entry(entries_box, textvariable=code_v, bg="#111827", fg="#38bdf8", insertbackground="#38bdf8", font=("Consolas", 14, "bold"), relief="flat", highlightbackground="#38bdf8", highlightthickness=1, justify="center")
+    e_code.pack(fill="x", pady=(2, 8), ipady=5)
+
+    if e_pin is not None:
+        e_pin.bind("<FocusIn>", lambda _e: _set_focus(pin_v, e_pin))
+        e_pin.focus_set()
+    else:
+        e_code.focus_set()
+    e_code.bind("<FocusIn>", lambda _e: _set_focus(code_v, e_code))
+
+    err_lbl = tk.Label(dlg, text="", bg="#090e1a", fg="#f87171", font=("Segoe UI", 8, "bold"))
+    err_lbl.pack()
+
+    # On-screen anti-keylogger numeric keypad
+    pad = tk.Frame(dlg, bg="#090e1a")
+    pad.pack(pady=6)
+    for c_i in range(3):
+        pad.columnconfigure(c_i, weight=1)
+
+    def _press_digit(d_ch: str):
+        cur = active_var.get()
+        if d_ch == "CLR":
+            active_var.set("")
+        elif d_ch == "DEL":
+            active_var.set(cur[:-1])
+        else:
+            if len(cur) < 8:
+                active_var.set(cur + d_ch)
+            if need_pin and active_var is pin_v and len(active_var.get()) >= 4 and e_code is not None:
+                _set_focus(code_v, e_code)
+
+    keys_grid = [
+        ("1", "2", "3"),
+        ("4", "5", "6"),
+        ("7", "8", "9"),
+        ("CLR", "0", "DEL"),
+    ]
+    for r_i, row_k in enumerate(keys_grid):
+        for c_i, k_txt in enumerate(row_k):
+            lbl_k = "\u041e\u0447\u0438\u0441\u0442." if k_txt == "CLR" else ("\u232b" if k_txt == "DEL" else k_txt)
+            bg_k = "#1e293b" if k_txt not in ("CLR", "DEL") else "#172033"
+            tk.Button(
+                pad, text=lbl_k, width=8, height=1, command=lambda ch_v=k_txt: _press_digit(ch_v),
+                bg=bg_k, fg="#f8fafc", activebackground="#0284c7", activeforeground="#ffffff",
+                font=("Consolas", 11, "bold"), relief="flat", pady=6, cursor="hand2",
+            ).grid(row=r_i, column=c_i, padx=4, pady=3)
+
+    def _submit(_ev=None):
+        if need_pin:
+            if not chain.unlock_2fa_with_pin(pin_v.get().strip()):
+                err_lbl.configure(text="\u274c \u041d\u0435\u0432\u0456\u0440\u043d\u0438\u0439 PIN-\u043a\u043e\u0434 \u0441\u0435\u0439\u0444\u0443!")
+                return
+        c_clean = "".join(ch for ch in code_v.get() if ch.isdigit())
+        if len(c_clean) != 6 or not swarm_mesh.verify_totp_code(chain.totp_secret, c_clean):
+            err_lbl.configure(text="\u274c \u041d\u0435\u0432\u0456\u0440\u043d\u0438\u0439 6-\u0437\u043d\u0430\u0447\u043d\u0438\u0439 \u043a\u043e\u0434 Google Authenticator!")
+            return
+        res_code["val"] = c_clean
+        dlg.destroy()
+
+    tk.Button(
+        pad,
+        text="\u21b5  Enter (\u0423\u0432\u0456\u0439\u0442\u0438)",
+        command=_submit,
+        bg="#16a34a",
+        fg="#ffffff",
+        activebackground="#22c55e",
+        activeforeground="#ffffff",
+        font=("Segoe UI", 11, "bold"),
+        relief="flat",
+        pady=8,
+        cursor="hand2",
+    ).grid(row=4, column=0, columnspan=3, sticky="ew", padx=4, pady=(8, 4))
+    tk.Button(
+        pad,
+        text="\u0421\u043a\u0430\u0441\u0443\u0432\u0430\u0442\u0438",
+        command=dlg.destroy,
+        bg="#1e293b",
+        fg="#94a3b8",
+        font=("Segoe UI", 9, "bold"),
+        relief="flat",
+        pady=5,
+        cursor="hand2",
+    ).grid(row=5, column=0, columnspan=3, sticky="ew", padx=4, pady=(2, 4))
+    dlg.bind("<Return>", _submit)
+    dlg.bind("<Escape>", lambda _e: dlg.destroy())
+    dlg.wait_window()
+    return res_code["val"]
+
+
 class WalletCabinetDialog(tk.Toplevel):
     def __init__(self, master: tk.Misc, node: swarm_mesh.GlobalNeuroMeshNode | None = None) -> None:
         super().__init__(master)
         self.node = node or swarm_mesh.GlobalNeuroMeshNode()
         self.title("BlackChpok 3.0.0  CHPOK Wallet & Account")
         self.configure(bg=theme.BG)
-        self.minsize(680, 520)
+        self.minsize(960, 640)
         self.resizable(True, True)
         self._alive = True
         self._state_file = self.node.chain.wallet_path.with_name("wallet_window_state.json")
@@ -84,11 +269,43 @@ class WalletCabinetDialog(tk.Toplevel):
             pass
         chain_dir = self.node.chain.wallet_path.parent
         self.node.chain.ensure_user_identity_key()
-        swarm_mesh.sync_keys_with_desktop_gdrive(chain_dir)
+        swarm_mesh.smart_sync_existing_gdrive_keys(chain_dir)
+        cfg_2fa = self.node.chain.get_2fa_settings()
+        lock_mins = int(cfg_2fa.get("auto_lock_minutes", 0))
+        if self.node.chain.is_2fa_confirmed() and self.node.chain.has_recoverable_2fa_secret() and lock_mins > 0 and time.time() > float(getattr(master, "_chpok_2fa_verified_until", 0.0)):
+            code_in = ask_2fa_numpad_dialog(master, self.node.chain, "BlackChpok On-Chain 2FA", "\u0412\u0445\u0456\u0434 \u0443 \u043a\u0430\u0431\u0456\u043d\u0435\u0442 \u0447\u0435\u0440\u0435\u0437 \u0435\u043a\u0440\u0430\u043d\u043d\u0443 \u043a\u043b\u0430\u0432\u0456\u0430\u0442\u0443\u0440\u0443:")
+            if not code_in:
+                self._alive = False
+                self.destroy()
+                return
+            if code_in == "REBIND_NEEDED":
+                pass
+            master._chpok_2fa_verified_until = time.time() + ((lock_mins * 60 if lock_mins > 0 else 86400 * 365))
+            try:
+                self.transient(master)
+            except Exception:
+                pass
+            self.deiconify()
+            self.lift()
+            self.focus_force()
+        try:
+            self.master._wallet_logged_in = True
+        except Exception:
+            pass
         self._build()
+        self.after(150, self._poll_gdrive_live)
+        self.after(150, self._poll_gdrive_live)
+        try:
+            self.transient(master)
+            self.deiconify()
+            self.lift()
+            self.focus_force()
+            self.after(40, lambda: (self.deiconify(), self.lift(), self.focus_force()) if getattr(self, "_alive", False) else None)
+        except Exception:
+            pass
 
     def _restore_window_geometry(self) -> None:
-        default_geom = "840x620"
+        default_geom = "1180x760"
         if self._state_file.is_file():
             try:
                 st = json.loads(self._state_file.read_text(encoding="utf-8"))
@@ -109,9 +326,9 @@ class WalletCabinetDialog(tk.Toplevel):
                 data["geometry"] = self.geometry()
             elif self._state_file.is_file():
                 prev = json.loads(self._state_file.read_text(encoding="utf-8"))
-                data["geometry"] = prev.get("geometry", "840x620")
+                data["geometry"] = prev.get("geometry", "1180x760")
             else:
-                data["geometry"] = "780x600"
+                data["geometry"] = "1180x760"
             self._state_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
         except Exception:
             pass
@@ -135,12 +352,18 @@ class WalletCabinetDialog(tk.Toplevel):
     def _on_close(self) -> None:
         self._save_window_geometry()
         self._alive = False
+        try:
+            if getattr(self.master, "_wallet_cabinet_win", None) is self:
+                self.master._wallet_cabinet_win = None
+        except Exception:
+            pass
         self.destroy()
 
     # ?????????? ?? ????? ???????? v3.0
     def _publish_seed_to_gh(self, status_lbl: Any = None) -> None:
         """Runs zero-IP Mainline DHT (BEP-5) discovery & ephemeral RAM announce without touching GitHub."""
         def _run_dht() -> None:
+            from . import dht_discovery
             p2p = getattr(self.master, "swarm_p2p", None)
             port = int(getattr(p2p, "port", 38901))
             res = dht_discovery.MainlineDhtClient(service_port=port).discover_and_announce(timeout=2.5, max_hops=2)
@@ -152,7 +375,7 @@ class WalletCabinetDialog(tk.Toplevel):
                     if purl != getattr(p2p, "public_url", ""):
                         p2p.peers[purl] = {"url": purl, "last_seen": _tm.time(), "source": "mainline_dht"}
                 p2p._save_peers()
-            msg = f"Mainline DHT (Zero-IP): {cnt} ?????? Kademlia ?????????  ???????? {len(peers)} ????? BlackChpok Chain"
+            msg = f"Mainline DHT (Zero-IP): {cnt} \u0432\u0443\u0437\u043b\u0456\u0432 Kademlia \u043e\u043f\u0438\u0442\u0430\u043d\u043e \u00b7 \u0437\u043d\u0430\u0439\u0434\u0435\u043d\u043e {len(peers)} \u043f\u0456\u0440\u0456\u0432 BlackChpok Chain"
             def _ui() -> None:
                 if status_lbl is not None:
                     try:
@@ -163,12 +386,30 @@ class WalletCabinetDialog(tk.Toplevel):
             self.after(0, _ui)
         threading.Thread(target=_run_dht, daemon=True).start()
 
+    def open_chat_tab(self) -> None:
+        try:
+            if hasattr(self, "nb") and hasattr(self, "tab_chat"):
+                self.nb.select(self.tab_chat)
+            self._refresh_live_views(force=True)
+        except Exception:
+            pass
+
+    def focus_explorer_address(self, addr: str) -> None:
+        try:
+            if hasattr(self, "exp_scope_v"):
+                self.exp_scope_v.set("all")
+            if hasattr(self, "exp_search_v"):
+                self.exp_search_v.set(str(addr or "").strip())
+            self._refresh_live_views(force=True)
+        except Exception:
+            pass
+
     def _refresh_live_views(self, force: bool = False) -> None:
         try:
             st = self.node.status_dict()
             p_net = st["params"]
             if hasattr(self, "bal_lbl"):
-                self.bal_lbl.configure(text=f"{st['balance_chpok']:.4f} CHPOK")
+                self.bal_lbl.configure(text=self._render_balance_text(st["balance_chpok"]))
             if hasattr(self, "rate_badge"):
                 self.rate_badge.configure(text=f"{_t('Network Rate:')} {p_net['reward_per_1k_tokens']:.2f} CHPOK / 1k tok  (GPU: {p_net['worker_share_pct']:.1f}%)")
             if hasattr(self, "exp_tree"):
@@ -196,6 +437,10 @@ class WalletCabinetDialog(tk.Toplevel):
                             amt_s = f"+{b.amount_chpok:.4f}"
                             if b.recipient in my_addrs:
                                 in_sum += float(b.amount_chpok)
+                        elif b.recipient == "CHPOK_GOVERNANCE":
+                            op_lbl = f"\u265a Governance [{sig_tag}]"
+                            rsn = str(b.gpu_fingerprint or "GOV").replace("GOV:", "")
+                            amt_s = "0.0000"
                         elif b.sender == "OWNER_MINT":
                             op_lbl = f"👑 {_t('Owner Mint')} [{sig_tag}]"
                             rsn = f"-> {b.recipient[:18]}..."
@@ -222,31 +467,184 @@ class WalletCabinetDialog(tk.Toplevel):
                             op_lbl = f"⇄ {_t('P2P Transfer')} [{sig_tag}]"
                             rsn = f"{b.sender[:10]}.. -> {b.recipient[:10]}.."
                             amt_s = f"{b.amount_chpok:.4f}"
-                        if q and q not in f"{b.index} {op_lbl} {rsn} {amt_s} {b.sender} {b.recipient} {b.block_hash}".lower():
+                        import datetime as _dt_exp
+                        try:
+                            dt_str = _dt_exp.datetime.fromtimestamp(float(b.timestamp)).strftime("%d.%m.%Y %H:%M:%S")
+                        except Exception:
+                            dt_str = "-"
+                        s_short = b.sender if len(str(b.sender)) <= 20 else f"{b.sender[:10]}..{b.sender[-6:]}"
+                        r_short = b.recipient if len(str(b.recipient)) <= 20 else f"{b.recipient[:10]}..{b.recipient[-6:]}"
+                        if q and q not in f"{b.index} {dt_str} {op_lbl} {b.sender} {b.recipient} {rsn} {amt_s} {b.block_hash}".lower():
                             continue
                         shown_cnt += 1
-                        self.exp_tree.insert("", "end", values=(b.index, op_lbl, rsn, amt_s, b.block_hash))
+                        _row_tag = "tx_out" if (str(amt_s).startswith("-") and float(b.amount_chpok) > 0) else ("tx_in" if str(amt_s).startswith("+") else "tx_sys")
+                        self.exp_tree.insert("", "end", values=(b.index, dt_str, op_lbl, s_short, r_short, amt_s, b.block_hash), tags=(str(b.sender), str(b.recipient), str(rsn), _row_tag))
+                    if hasattr(self, "_apply_exp_sort"):
+                        try:
+                            self._apply_exp_sort(keep_dir=True)
+                            kids = self.exp_tree.get_children("")
+                            if kids and not self.exp_tree.selection():
+                                self.exp_tree.selection_set(kids)
+                                self.exp_tree.event_generate("<<TreeviewSelect>>")
+                        except Exception:
+                            pass
                     if hasattr(self, "exp_summary_lbl"):
                         self.exp_summary_lbl.configure(
                             text=f"Показано: {shown_cnt}  |  Вхід/Майнінг: +{in_sum:.4f} $CHPOK  |  Вихід: -{out_sum:.4f} $CHPOK"
                         )
+            if hasattr(self, "chat_feed_txt"):
+                fee_now, mult_now, burst_now = self.node.chain.get_chat_fee_quote()
+                if hasattr(self, "chat_fee_banner"):
+                    if mult_now > 1:
+                        self.chat_fee_banner.configure(
+                            text=f"⚠ АНТИСПАМ (тариф збільшено x{mult_now}): {fee_now:.8f} $CHPOK (штрафи йдуть власнику · скидання через 60с)",
+                            bg="#451a03", fg="#fbbf24",
+                        )
+                    else:
+                        self.chat_fee_banner.configure(
+                            text=f"✓ Тариф повідомлення: {fee_now:.8f} $CHPOK (x1 базовий · при спамі >3/хв тариф зростає x2, x4, x8...)",
+                            bg="#064e3b", fg="#34d399",
+                        )
+                chat_blks = [b for b in self.node.chain.blocks if b.recipient == "CHPOK_GLOBAL_CHAT"]
+                c_sig = (len(chat_blks), chat_blks[-1].block_hash if chat_blks else "")
+                if force or getattr(self, "_last_chat_sig", None) != c_sig:
+                    self._last_chat_sig = c_sig
+                    self.chat_feed_txt.configure(state="normal")
+                    self.chat_feed_txt.delete("1.0", "end")
+                    if not chat_blks:
+                        self.chat_feed_txt.insert("end", "\U0001f4ac \u0413\u043b\u043e\u0431\u0430\u043b\u044c\u043d\u0438\u0439 on-chain \u0447\u0430\u0442 BlackChpok Chain ($CHPOK) \u0433\u043e\u0442\u043e\u0432\u0438\u0439!\n\u041d\u0430\u043f\u0438\u0448\u0456\u0442\u044c \u043f\u0435\u0440\u0448\u0435 \u043f\u043e\u0432\u0456\u0434\u043e\u043c\u043b\u0435\u043d\u043d\u044f \u2014 \u0432\u043e\u043d\u043e \u043f\u0456\u0434\u043f\u0438\u0448\u0435\u0442\u044c\u0441\u044f Ed25519 \u0456 \u0440\u043e\u0437\u0456\u0439\u0434\u0435\u0442\u044c\u0441\u044f \u043f\u043e P2P-\u043c\u0435\u0440\u0435\u0436\u0456.\n")
+                    else:
+                        import datetime as _dt
+                        for b in chat_blks[-150:]:
+                            ts_s = _dt.datetime.fromtimestamp(float(b.timestamp)).strftime("%H:%M:%S")
+                            role_s = "\U0001f451 OWNER" if b.sender == swarm_mesh.OWNER_TREASURY_ADDRESS else f"{b.sender[:10]}..{b.sender[-6:]}"
+                            msg_body = str(b.gpu_fingerprint or "")
+                            if msg_body.startswith("CHAT:"):
+                                msg_body = msg_body[5:]
+                            self.chat_feed_txt.insert("end", f"[{ts_s}] {role_s}  ({b.fee_treasury:.7f} $CHPOK):\n  {msg_body}\n\n")
+                    self.chat_feed_txt.see("end")
+                    self.chat_feed_txt.configure(state="disabled")
         except Exception:
             pass
+
+    def _run_live_header_save_sync(self, action_fn=None) -> None:
+        """Shows real-time step-by-step save & Google Drive sync progress in the header bar with a final success banner."""
+        import datetime as _dt
+        self._gd_anim_active = True
+
+        def _set_hdr(msg: str, color: str) -> None:
+            if not getattr(self, "_alive", False):
+                return
+            try:
+                self.gd_badge.configure(text=msg, fg=color)
+            except Exception:
+                pass
+            # ????? ???????? ? ??????? ????? IDE, ???? ??? ? ????? ???????
+            try:
+                for attr in ("set_status", "update_status", "_set_status_text"):
+                    fn = getattr(self.master, attr, None)
+                    if callable(fn):
+                        fn(msg)
+                        break
+            except Exception:
+                pass
+
+        # ???? 1: ????? ? ????????? wallet.json
+        _set_hdr("\u21bb [1/3] \u0417\u0431\u0435\u0440\u0435\u0436\u0435\u043d\u043d\u044f \u043d\u0430\u043b\u0430\u0448\u0442\u0443\u0432\u0430\u043d\u044c \u0443 \u043b\u043e\u043a\u0430\u043b\u044c\u043d\u0438\u0439 \u0441\u0435\u0439\u0444...", "#38BDF8")
+
+        def _step2() -> None:
+            if not getattr(self, "_alive", False):
+                return
+            if callable(action_fn):
+                try:
+                    action_fn()
+                except Exception as _err:
+                    _set_hdr(f"\u274c \u041f\u043e\u043c\u0438\u043b\u043a\u0430 \u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043d\u043d\u044f: {_err}", "#F87171")
+                    self._gd_anim_active = False
+                    return
+            _set_hdr("\u21bb [2/3] \u041f\u0435\u0440\u0435\u0432\u0456\u0440\u043a\u0430 SHA-256 \u0442\u0430 \u0441\u0438\u043d\u0445\u0440\u043e\u043d\u0456\u0437\u0430\u0446\u0456\u044f \u0437 Google Drive...", "#A78BFA")
+            self.after(320, _step3)
+
+        def _step3() -> None:
+            if not getattr(self, "_alive", False):
+                return
+            now_s = _dt.datetime.now().strftime("%H:%M:%S")
+            res = swarm_mesh.smart_sync_existing_gdrive_keys(self.node.chain.wallet_path.parent)
+            if not res.get("connected"):
+                _set_hdr(f"\u2705 \u0423\u0441\u043f\u0456\u0445! \u0417\u0431\u0435\u0440\u0435\u0436\u0435\u043d\u043e \u043b\u043e\u043a\u0430\u043b\u044c\u043d\u043e (Google Drive \u043d\u0435 \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u043e) \u00b7 {now_s}", "#34D399")
+            else:
+                chk = int(res.get("checked", 0))
+                upd = int(res.get("updated", 0))
+                if upd > 0:
+                    _set_hdr(f"\u2705 \u0423\u0441\u043f\u0456\u0445! \u0417\u0431\u0435\u0440\u0435\u0436\u0435\u043d\u043e \u0442\u0430 \u0441\u0438\u043d\u0445\u0440\u043e\u043d\u0456\u0437\u043e\u0432\u0430\u043d\u043e \u0437 Google Drive ({upd}/{chk}) \u00b7 {now_s}", "#10B981")
+                else:
+                    _set_hdr(f"\u2705 \u0423\u0441\u043f\u0456\u0445! \u041d\u0430\u043b\u0430\u0448\u0442\u0443\u0432\u0430\u043d\u043d\u044f \u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043d\u043e \u00b7 Google Drive \u0430\u043a\u0442\u0443\u0430\u043b\u044c\u043d\u0438\u0439 ({chk}/{chk}) \u00b7 {now_s}", "#10B981")
+
+            def _finish_anim() -> None:
+                self._gd_anim_active = False
+
+            self.after(4000, _finish_anim)
+
+        self.after(180, _step2)
 
     def _poll_gdrive_live(self) -> None:
         if not getattr(self, "_alive", False):
             return
+        if getattr(self, "_gd_anim_active", False):
+            self.after(1000, self._poll_gdrive_live)
+            return
         try:
-            synced_path = swarm_mesh.sync_keys_with_desktop_gdrive(self.node.chain.wallet_path.parent)
-            if synced_path:
-                self.gd_badge.configure(text="\u25cf Google Drive Synced (Live)", fg="#34D399")
+            import datetime as _dt
+            now_s = _dt.datetime.now().strftime("%H:%M:%S")
+            res = swarm_mesh.smart_sync_existing_gdrive_keys(self.node.chain.wallet_path.parent)
+            if not res.get("connected"):
+                self.gd_badge.configure(
+                    text="\u25cb Google Drive Offline (\u043b\u043e\u043a\u0430\u043b\u044c\u043d\u0438\u0439 \u0434\u0438\u0441\u043a \u043d\u0435 \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u043e)",
+                    fg="#FBBF24",
+                )
             else:
-                self.gd_badge.configure(text="\u25cb Google Drive Offline", fg="#FBBF24")
+                chk = int(res.get("checked", 0))
+                upd = int(res.get("updated", 0))
+                gdir = str(res.get("dir", ""))
+                if chk == 0:
+                    self.gd_badge.configure(
+                        text=f"\u25cf Google Drive Connected ({gdir}) \u00b7 \u0444\u0430\u0439\u043b\u0456\u0432 \u043d\u0435\u043c\u0430\u0454 (\u043d\u043e\u0432\u0456 \u043d\u0435 \u0441\u0442\u0432\u043e\u0440\u044e\u044e\u0442\u044c\u0441\u044f) \u00b7 {now_s}",
+                        fg="#38BDF8",
+                    )
+                elif upd > 0:
+                    self.gd_badge.configure(
+                        text=f"\u21bb Google Drive Synced \u00b7 \u043e\u043d\u043e\u0432\u043b\u0435\u043d\u043e {upd}/{chk} (SHA-256) \u00b7 {now_s}",
+                        fg="#34D399",
+                    )
+                else:
+                    self.gd_badge.configure(
+                        text=f"\u25cf Google Drive Synced \u00b7 \u0430\u043a\u0442\u0443\u0430\u043b\u044c\u043d\u043e ({chk}/{chk} \u0444\u0430\u0439\u043b\u0456\u0432, \u0431\u0435\u0437 \u0437\u043c\u0456\u043d) \u00b7 {now_s}",
+                        fg="#34D399",
+                    )
+        except Exception as _gd_err:
+            try:
+                self.gd_badge.configure(text=f"\u26a0 Google Drive Error: {_gd_err}", fg="#F87171")
+            except Exception:
+                pass
+        try:
             self._refresh_live_views()
         except Exception:
             pass
         if self._alive:
-            self.after(2000, self._poll_gdrive_live)
+            self.after(3000, self._poll_gdrive_live)
+
+    def _render_balance_text(self, val: float) -> str:
+        self._last_bal_val = float(val)
+        if getattr(self, "_bal_exact_mode", False):
+            return f"{self._last_bal_val:,.8f}".replace(",", " ") + " CHPOK"
+        return f"{format_chpok_amount(self._last_bal_val)} CHPOK"
+
+    def _toggle_balance_precision(self, _ev=None) -> None:
+        self._bal_exact_mode = not getattr(self, "_bal_exact_mode", False)
+        try:
+            self.bal_lbl.configure(text=self._render_balance_text(getattr(self, "_last_bal_val", 0.0)))
+        except Exception:
+            pass
 
     def _build(self) -> None:
         st = self.node.status_dict()
@@ -266,8 +664,11 @@ class WalletCabinetDialog(tk.Toplevel):
         self.rate_badge = tk.Label(left_h, text=rate_str, bg=theme.BG_ELEVATED, fg=theme.ACCENT, font=theme.font(8))
         self.rate_badge.pack(anchor="w", pady=(2, 0))
 
-        self.bal_lbl = tk.Label(hero, text=f"{st['balance_chpok']:.4f} CHPOK", bg=theme.ACCENT_SOFT, fg=theme.ACCENT, font=theme.font(12, "bold"), padx=14, pady=6)
+        self._bal_exact_mode = False
+        self._last_bal_val = float(st["balance_chpok"])
+        self.bal_lbl = tk.Label(hero, text=f"{format_chpok_amount(st['balance_chpok'])} CHPOK", bg=theme.ACCENT_SOFT, fg=theme.ACCENT, font=theme.font(12, "bold"), padx=14, pady=6, cursor="hand2")
         self.bal_lbl.pack(side="right", padx=14, pady=10)
+        self.bal_lbl.bind("<Button-1>", self._toggle_balance_precision)
 
         nb = ttk.Notebook(self)
         nb.pack(fill="both", expand=True, padx=16, pady=(2, 12))
@@ -313,8 +714,121 @@ class WalletCabinetDialog(tk.Toplevel):
 
         tk.Frame(c_addr, bg="#1f2937", height=1).pack(fill="x", padx=14, pady=4)
         sec_badge = tk.Frame(c_addr, bg="#0f172a", highlightbackground="#1e293b", highlightthickness=1)
-        sec_badge.pack(fill="x", padx=14, pady=(8, 14))
-        tk.Label(sec_badge, text="\u2713 \u041a\u0440\u0438\u043f\u0442\u043e\u0433\u0440\u0430\u0444\u0456\u044f: Ed25519 + SHA-256 Ledger\n\u2713 \u041f\u0440\u0438\u0432\u0430\u0442\u043d\u0456\u0441\u0442\u044c: Mainline DHT (Zero-IP)\n\u2713 \u0417\u0430\u0445\u0438\u0441\u0442: Anti-Replay, Double-Spend & 21M Hard Cap", bg="#0f172a", fg="#10b981", font=("Segoe UI", 8), justify="left", padx=10, pady=8).pack(anchor="w")
+        sec_badge.pack(fill="both", expand=True, padx=14, pady=(6, 12))
+        tk.Label(sec_badge, text="\U0001f6e1 Google Authenticator (On-Chain 2FA \u0437\u0430\u0445\u0438\u0441\u0442 \u0432\u0438\u0432\u043e\u0434\u0443)", bg="#0f172a", fg="#38bdf8", font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=10, pady=(8, 4))
+
+        qr_holder = tk.Frame(sec_badge, bg="#0f172a")
+        qr_holder.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+
+        def _render_2fa_box():
+            for w_ch in qr_holder.winfo_children():
+                w_ch.destroy()
+            if self.node.chain.is_2fa_confirmed():
+                tk.Label(qr_holder, text="\u2705 On-Chain 2FA ACTIVE (\u0421\u0435\u043a\u0440\u0435\u0442 \u0441\u0442\u0435\u0440\u0442\u043e \u0437 \u0434\u0438\u0441\u043a\u0430 \u00b7 AES-256-GCM)", bg="#064e3b", fg="#34d399", font=("Segoe UI", 8, "bold"), justify="left", wraplength=330, padx=8, pady=5).pack(fill="x", pady=(0, 6))
+                cur_cfg = self.node.chain.get_2fa_settings()
+                lock_v = tk.IntVar(value=int(cur_cfg.get("auto_lock_minutes", 2)))
+                chat2fa_v = tk.BooleanVar(value=bool(cur_cfg.get("chat_require_2fa", False)))
+
+                r_tm = tk.Frame(qr_holder, bg="#0f172a")
+                r_tm.pack(fill="x", pady=(0, 4))
+                tk.Label(r_tm, text="\u23f1 \u0410\u0432\u0442\u043e\u0432\u0438\u0445\u0456\u0434:", bg="#0f172a", fg="#cbd5e1", font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 4))
+                for m_opt, m_lbl in ((1, "1 \u0445\u0432"), (2, "2 \u0445\u0432"), (3, "3 \u0445\u0432"), (0, "\u0412\u0438\u043c\u043a\u043d\u0435\u043d\u043e")):
+                    tk.Radiobutton(r_tm, text=m_lbl, variable=lock_v, value=m_opt, bg="#0f172a", fg="#38bdf8", selectcolor="#111827", activebackground="#0f172a", activeforeground="#38bdf8", font=("Segoe UI", 8)).pack(side="left", padx=2)
+
+                tk.Checkbutton(qr_holder, text="\U0001f4ac \u0412\u0438\u043c\u0430\u0433\u0430\u0442\u0438 2FA-\u043a\u043e\u0434 \u0434\u043b\u044f \u0432\u0456\u0434\u043f\u0440\u0430\u0432\u043a\u0438 \u043f\u043e\u0432\u0456\u0434\u043e\u043c\u043b\u0435\u043d\u044c \u0443 \u0447\u0430\u0442", variable=chat2fa_v, bg="#0f172a", fg="#cbd5e1", selectcolor="#111827", activebackground="#0f172a", activeforeground="#38bdf8", font=("Segoe UI", 8)).pack(anchor="w", pady=(0, 4))
+
+                def _save_sec_prefs():
+                    saved = self.node.chain.save_2fa_settings(auto_lock_minutes=lock_v.get(), chat_require_2fa=chat2fa_v.get())
+                    self.master._chpok_2fa_verified_until = float("inf") if saved["auto_lock_minutes"] == 0 else (time.time() + saved["auto_lock_minutes"] * 60)
+                    self._run_live_header_save_sync()
+
+                tk.Button(qr_holder, text="\U0001f4be \u0417\u0431\u0435\u0440\u0435\u0433\u0442\u0438 \u043d\u0430\u043b\u0430\u0448\u0442\u0443\u0432\u0430\u043d\u043d\u044f 2FA", command=_save_sec_prefs, bg="#1e293b", fg="#38bdf8", relief="flat", font=("Segoe UI", 8, "bold"), padx=10, pady=4, cursor="hand2").pack(anchor="w")
+                return
+
+            row_qr = tk.Frame(qr_holder, bg="#0f172a")
+            row_qr.pack(fill="x")
+            cv = tk.Canvas(row_qr, width=112, height=112, bg="#ffffff", highlightthickness=0)
+            cv.pack(side="left", padx=(0, 10))
+            uri_s = self.node.chain.totp_uri()
+            try:
+                import qrcode as _qr
+                q_obj = _qr.QRCode(border=1, box_size=3)
+                q_obj.add_data(uri_s)
+                q_obj.make(fit=True)
+                mat = q_obj.get_matrix()
+                cell = max(2, 108 // max(1, len(mat)))
+                off = (112 - cell * len(mat)) // 2
+                for r_i, row_m in enumerate(mat):
+                    for c_i, val_m in enumerate(row_m):
+                        if val_m:
+                            cv.create_rectangle(off + c_i * cell, off + r_i * cell, off + (c_i + 1) * cell, off + (r_i + 1) * cell, fill="#000000", outline="")
+            except Exception:
+                pass
+
+            r_ctrl = tk.Frame(row_qr, bg="#0f172a")
+            r_ctrl.pack(side="left", fill="both", expand=True)
+            tk.Label(r_ctrl, text="1. PIN \u0441\u0435\u0439\u0444\u0443 + \u043f\u0456\u0434\u0442\u0432\u0435\u0440\u0434\u0436\u0435\u043d\u043d\u044f (4-8 \u0446\u0438\u0444\u0440):", bg="#0f172a", fg="#fbbf24", font=("Segoe UI", 8, "bold")).pack(anchor="w")
+            pin_row = tk.Frame(r_ctrl, bg="#0f172a")
+            pin_row.pack(fill="x", pady=(2, 4))
+            pin_bind_v = tk.StringVar()
+            pin_confirm_v = tk.StringVar()
+            e_p1 = tk.Entry(pin_row, textvariable=pin_bind_v, show="\u2022", width=9, bg="#111827", fg="#fbbf24", insertbackground="#fbbf24", font=("Consolas", 9, "bold"), relief="flat", highlightbackground="#334155", highlightthickness=1, justify="center")
+            e_p1.pack(side="left", padx=(0, 5), ipady=2)
+            e_p2 = tk.Entry(pin_row, textvariable=pin_confirm_v, show="\u2022", width=9, bg="#111827", fg="#fbbf24", insertbackground="#fbbf24", font=("Consolas", 9, "bold"), relief="flat", highlightbackground="#334155", highlightthickness=1, justify="center")
+            e_p2.pack(side="left", padx=(0, 6), ipady=2)
+            pin_match_lbl = tk.Label(pin_row, text="", bg="#0f172a", fg="#94a3b8", font=("Segoe UI", 8, "bold"))
+            pin_match_lbl.pack(side="left")
+
+            def _check_pin_match(*_args):
+                p1 = pin_bind_v.get().strip()
+                p2 = pin_confirm_v.get().strip()
+                if not p1 and not p2:
+                    pin_match_lbl.configure(text="", fg="#94a3b8")
+                    e_p1.configure(highlightbackground="#334155")
+                    e_p2.configure(highlightbackground="#334155")
+                elif len(p1) < 4 or not p1.isdigit():
+                    pin_match_lbl.configure(text="4-8 \u0446\u0438\u0444\u0440", fg="#fbbf24")
+                    e_p1.configure(highlightbackground="#f59e0b")
+                    e_p2.configure(highlightbackground="#334155")
+                elif p1 == p2:
+                    pin_match_lbl.configure(text="OK \u00b7 PIN \u0437\u0431\u0456\u0433\u0430\u0454\u0442\u044c\u0441\u044f", fg="#10b981")
+                    e_p1.configure(highlightbackground="#10b981")
+                    e_p2.configure(highlightbackground="#10b981")
+                else:
+                    pin_match_lbl.configure(text="\u2717 \u041d\u0435 \u0437\u0431\u0456\u0433\u0430\u0454\u0442\u044c\u0441\u044f", fg="#f87171")
+                    e_p1.configure(highlightbackground="#334155")
+                    e_p2.configure(highlightbackground="#ef4444")
+
+            pin_bind_v.trace_add("write", _check_pin_match)
+            pin_confirm_v.trace_add("write", _check_pin_match)
+
+            tk.Label(r_ctrl, text="2. 6-\u0437\u043d\u0430\u0447\u043d\u0438\u0439 \u043a\u043e\u0434 Google Authenticator:", bg="#0f172a", fg="#cbd5e1", font=("Segoe UI", 8)).pack(anchor="w")
+            code_row = tk.Frame(r_ctrl, bg="#0f172a")
+            code_row.pack(fill="x", pady=(2, 0))
+            c2fa_v = tk.StringVar()
+            tk.Entry(code_row, textvariable=c2fa_v, width=9, bg="#111827", fg="#38bdf8", insertbackground="#38bdf8", font=("Consolas", 10, "bold"), relief="flat", highlightbackground="#334155", highlightthickness=1, justify="center").pack(side="left", padx=(0, 6), ipady=3)
+
+            def _bind_2fa():
+                p_txt = pin_bind_v.get().strip()
+                p_conf = pin_confirm_v.get().strip()
+                if len(p_txt) < 4 or len(p_txt) > 8 or not p_txt.isdigit():
+                    messagebox.showwarning("BlackChpok 2FA", "\u0417\u0430\u0434\u0430\u0439\u0442\u0435 PIN \u0441\u0435\u0439\u0444\u0443 (4-8 \u0446\u0438\u0444\u0440)!", parent=self)
+                    return
+                if p_txt != p_conf:
+                    messagebox.showerror("BlackChpok 2FA", "\u274c PIN-\u043a\u043e\u0434\u0438 \u043d\u0435 \u0437\u0431\u0456\u0433\u0430\u044e\u0442\u044c\u0441\u044f! \u041f\u0435\u0440\u0435\u0432\u0456\u0440\u0442\u0435 \u043e\u0431\u0438\u0434\u0432\u0430 \u043f\u043e\u043b\u044f.", parent=self)
+                    return
+                if self.node.chain.confirm_2fa_binding(c2fa_v.get(), vault_pin=p_txt):
+                    p2p = getattr(self.master, "swarm_p2p", None)
+                    if p2p is not None and self.node.chain.blocks:
+                        threading.Thread(target=p2p.broadcast_block, args=(self.node.chain.blocks[-1],), daemon=True).start()
+                    _render_2fa_box()
+                    messagebox.showinfo("BlackChpok On-Chain 2FA", "\u2705 2FA \u043f\u0440\u0438\u0432'\u044f\u0437\u0430\u043d\u043e, \u0430 \u0432\u0456\u0434\u043a\u0440\u0438\u0442\u0438\u0439 \u0441\u0435\u043a\u0440\u0435\u0442 \u0441\u0442\u0435\u0440\u0442\u043e \u0437 \u0434\u0438\u0441\u043a\u0430!", parent=self)
+                else:
+                    messagebox.showerror("BlackChpok On-Chain 2FA", "\u274c \u041d\u0435\u0432\u0456\u0440\u043d\u0438\u0439 6-\u0437\u043d\u0430\u0447\u043d\u0438\u0439 \u043a\u043e\u0434 Google Authenticator.", parent=self)
+
+            tk.Button(code_row, text="\u2713 \u041f\u0440\u0438\u0432'\u044f\u0437\u0430\u0442\u0438", command=_bind_2fa, bg="#059669", fg="#ffffff", relief="flat", font=("Segoe UI", 8, "bold"), padx=8, pady=3, cursor="hand2").pack(side="left")
+
+        _render_2fa_box()
 
         # ????? ??????: ??????? ??????? CHPOK
         c_tx = tk.Frame(w_cols, bg="#111827", highlightbackground="#1f2937", highlightthickness=1)
@@ -340,7 +854,7 @@ class WalletCabinetDialog(tk.Toplevel):
                             sd = _js.loads(resp.read().decode("utf-8"))
                             w_addr = sd.get("wallet") or ""
                             if w_addr:
-                                opts.append(f"{w_addr} ({purl})")
+                                opts.append(f"{w_addr}")
                     except Exception:
                         pass
             peer_combo["values"] = opts if opts else ["\u041d\u0435\u043c\u0430\u0454 \u0456\u043d\u0448\u0438х \u043e\u043d\u043b\u0430\u0439\u043d-\u0432\u0443\u0437\u043b\u0456\u0432"]
@@ -370,7 +884,10 @@ class WalletCabinetDialog(tk.Toplevel):
 
         def _send():
             try:
-                blk = self.node.chain.transfer(recipient=rcp_v.get(), amount=float(amt_v.get()))
+                t_code = ""
+                if self.node.chain.is_2fa_confirmed():
+                    t_code = ask_2fa_numpad_dialog(self, self.node.chain, "BlackChpok On-Chain 2FA", "\u041e\u0431\u043e\u0432'\u044f\u0437\u043a\u043e\u0432\u0435 \u043f\u0456\u0434\u0442\u0432\u0435\u0440\u0434\u0436\u0435\u043d\u043d\u044f \u0432\u0438\u0432\u043e\u0434\u0443 $CHPOK:")
+                blk = self.node.chain.transfer(recipient=rcp_v.get(), amount=float(amt_v.get()), totp_code=t_code)
                 p2p = getattr(self.master, "swarm_p2p", None)
                 sent_n = p2p.broadcast_block(blk) if p2p is not None else 0
                 self._refresh_live_views()
@@ -411,50 +928,171 @@ class WalletCabinetDialog(tk.Toplevel):
         srch_ent = tk.Entry(r_srch, textvariable=self.exp_search_v, bg="#0f172a", fg="#f8fafc", insertbackground="#38bdf8", font=("Consolas", 9), relief="flat", highlightbackground="#334155", highlightthickness=1)
         srch_ent.pack(side="left", fill="x", expand=True, padx=(8, 6), ipady=4)
         tk.Button(r_srch, text="\u2715", command=lambda: (self.exp_search_v.set(""), self._refresh_live_views(force=True)), bg="#1e293b", fg="#94a3b8", relief="flat", padx=8, pady=2, cursor="hand2").pack(side="left")
+        self.exp_autoscroll_v = tk.BooleanVar(value=True)
+        tk.Checkbutton(r_srch, text="\u0410\u0432\u0442\u043e\u043f\u0440\u043e\u043a\u0440\u0443\u0442\u043a\u0430", variable=self.exp_autoscroll_v, bg="#111827", fg="#38bdf8", selectcolor="#0f172a", activebackground="#111827", activeforeground="#38bdf8", font=("Segoe UI", 8, "bold")).pack(side="left", padx=(8, 4))
+
+        def _copy_exp_addr():
+            sel = self.exp_tree.selection()
+            if not sel:
+                return
+            vals = self.exp_tree.item(sel[0], "values")
+            blob = " ".join(str(x) for x in vals)
+            import re as _re
+            m = _re.search(r"chpok1[0-9a-zA-Z]+", blob)
+            if m:
+                self.clipboard_clear()
+                self.clipboard_append(m.group(0))
+                if hasattr(self, "exp_summary_lbl"):
+                    self.exp_summary_lbl.configure(text=f"\U0001f4cb \u0410\u0434\u0440\u0435\u0441\u0443 \u0441\u043a\u043e\u043f\u0456\u0439\u043e\u0432\u0430\u043d\u043e: {m.group(0)}")
+
+        tk.Button(r_srch, text="\U0001f4cb \u0410\u0434\u0440\u0435\u0441\u0443", command=_copy_exp_addr, bg="#1e293b", fg="#38bdf8", relief="flat", font=("Segoe UI", 8, "bold"), padx=8, pady=3, cursor="hand2").pack(side="left", padx=(4, 0))
         self.exp_search_v.trace_add("write", lambda *_a: self._refresh_live_views(force=True))
 
-        tree_wrap = tk.Frame(c_exp, bg="#111827")
-        tree_wrap.pack(fill="both", expand=True, padx=12, pady=(0, 6))
+        split_exp = tk.Frame(c_exp, bg="#111827")
+        split_exp.pack(fill="both", expand=True, padx=12, pady=(0, 6))
+        split_exp.columnconfigure(0, weight=3)
+        split_exp.columnconfigure(1, weight=2, minsize=340)
+        split_exp.rowconfigure(0, weight=1)
 
-        cols = ("idx", "type", "reason", "amount", "hash")
-        self.exp_tree = ttk.Treeview(tree_wrap, columns=cols, show="headings", height=9)
+        tree_wrap = tk.Frame(split_exp, bg="#0f172a", highlightbackground="#1e293b", highlightthickness=1)
+        tree_wrap.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+
+        cols = ("idx", "time", "type", "sender", "recipient", "amount", "hash")
+        self.exp_tree = ttk.Treeview(tree_wrap, columns=cols, show="headings", height=11)
         ysb = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.exp_tree.yview)
         xsb = ttk.Scrollbar(tree_wrap, orient="horizontal", command=self.exp_tree.xview)
         self.exp_tree.configure(yscrollcommand=ysb.set, xscrollcommand=xsb.set)
 
-        self.exp_tree.heading("idx", text="#")
-        self.exp_tree.heading("type", text="\u041e\u043f\u0435\u0440\u0430\u0446\u0456\u044f")
-        self.exp_tree.heading("reason", text="\u0414\u0435\u0442\u0430\u043b\u0456 / \u041f\u0440\u0438\u0447\u0438\u043d\u0430")
-        self.exp_tree.heading("amount", text="\u0421\u0443\u043c\u0430 $CHPOK")
-        self.exp_tree.heading("hash", text="SHA-256 \u0425\u0435\u0448 \u0431\u043b\u043e\u043a\u0443")
-        self.exp_tree.column("idx", width=44, minwidth=40, anchor="center", stretch=False)
-        self.exp_tree.column("type", width=145, minwidth=120, anchor="w", stretch=False)
-        self.exp_tree.column("reason", width=185, minwidth=140, anchor="w", stretch=False)
-        self.exp_tree.column("amount", width=120, minwidth=95, anchor="e", stretch=False)
-        self.exp_tree.column("hash", width=420, minwidth=220, anchor="w", stretch=True)
+        self.exp_tree.tag_configure("tx_in", foreground="#34d399")
+        self.exp_tree.tag_configure("tx_out", foreground="#f87171")
+        self.exp_tree.tag_configure("tx_sys", foreground="#38bdf8")
+
+        _col_titles = {
+            "idx": "#",
+            "time": "\u0414\u0430\u0442\u0430 \u0456 \u0447\u0430\u0441",
+            "type": "\u041e\u043f\u0435\u0440\u0430\u0446\u0456\u044f",
+            "sender": "\u0412\u0456\u0434 \u043a\u043e\u0433\u043e",
+            "recipient": "\u041a\u043e\u043c\u0443",
+            "amount": "\u0421\u0443\u043c\u0430 $CHPOK",
+            "hash": "SHA-256 \u0425\u0435\u0448",
+        }
+        self._exp_sort = {"col": "idx", "desc": True}
+
+        def _apply_exp_sort(c_id: str | None = None, keep_dir: bool = False):
+            if c_id is not None:
+                if self._exp_sort["col"] == c_id and not keep_dir:
+                    self._exp_sort["desc"] = not self._exp_sort["desc"]
+                elif not keep_dir:
+                    self._exp_sort["col"] = c_id
+                    self._exp_sort["desc"] = True
+            active_c = self._exp_sort["col"]
+            desc = self._exp_sort["desc"]
+            for cid_k, base_lbl in _col_titles.items():
+                arrow = (" \u25bc" if desc else " \u25b2") if cid_k == active_c else ""
+                self.exp_tree.heading(cid_k, text=base_lbl + arrow)
+            items = [(self.exp_tree.set(k, active_c), k) for k in self.exp_tree.get_children("")]
+            def _key_fn(pair):
+                raw_s = str(pair[0]).strip()
+                if active_c == "time":
+                    try:
+                        d_part, t_part = raw_s.split(" ")
+                        dd, mm, yyyy = d_part.split(".")
+                        return (0, f"{yyyy}-{mm}-{dd} {t_part}")
+                    except Exception:
+                        return (1, raw_s)
+                v = raw_s.replace("+", "").replace("$CHPOK", "").replace(" ", "").strip()
+                try:
+                    return (0, float(v))
+                except Exception:
+                    return (1, raw_s.lower())
+            items.sort(key=_key_fn, reverse=desc)
+            for idx_pos, (_val, k) in enumerate(items):
+                self.exp_tree.move(k, "", idx_pos)
+
+        self._apply_exp_sort = _apply_exp_sort
+        for _cid in cols:
+            self.exp_tree.heading(_cid, text=_col_titles[_cid], command=lambda c=_cid: _apply_exp_sort(c, False))
+        self.exp_tree.column("idx", width=44, minwidth=38, anchor="center", stretch=False)
+        self.exp_tree.column("time", width=132, minwidth=120, anchor="center", stretch=False)
+        self.exp_tree.column("type", width=155, minwidth=125, anchor="w", stretch=False)
+        self.exp_tree.column("sender", width=165, minwidth=120, anchor="w", stretch=False)
+        self.exp_tree.column("recipient", width=165, minwidth=120, anchor="w", stretch=False)
+        self.exp_tree.column("amount", width=110, minwidth=90, anchor="e", stretch=False)
+        self.exp_tree.column("hash", width=180, minwidth=110, anchor="w", stretch=True)
 
         ysb.pack(side="right", fill="y")
         xsb.pack(side="bottom", fill="x")
         self.exp_tree.pack(side="left", fill="both", expand=True)
 
-        def _copy_blk_hash(_ev=None):
+        insp_card = tk.Frame(split_exp, bg="#0f172a", highlightbackground="#1e293b", highlightthickness=1)
+        insp_card.grid(row=0, column=1, sticky="nsew")
+        tk.Frame(insp_card, bg="#38bdf8", height=3).pack(fill="x")
+
+        insp_hdr = tk.Frame(insp_card, bg="#0f172a")
+        insp_hdr.pack(fill="x", padx=12, pady=(10, 4))
+        self.insp_title_lbl = tk.Label(insp_hdr, text="\U0001f50e \u041a\u0430\u0440\u0442\u043a\u0430 \u0431\u043b\u043e\u043a\u0443", bg="#0f172a", fg="#f8fafc", font=("Segoe UI", 10, "bold"))
+        self.insp_title_lbl.pack(side="left")
+        self.insp_badge_lbl = tk.Label(insp_hdr, text="Ed25519 VERIFIED", bg="#064e3b", fg="#34d399", font=("Segoe UI", 7, "bold"), padx=6, pady=2)
+        self.insp_badge_lbl.pack(side="right")
+
+        self.insp_meta_lbl = tk.Label(insp_card, text="\u041e\u0431\u0435\u0440\u0456\u0442\u044c \u0440\u044f\u0434\u043e\u043a \u0443 \u0442\u0430\u0431\u043b\u0438\u0446\u0456 \u0437\u043b\u0456\u0432\u0430", bg="#0f172a", fg="#94a3b8", font=("Segoe UI", 8), anchor="w", justify="left")
+        self.insp_meta_lbl.pack(fill="x", padx=12, pady=(0, 6))
+
+        def _make_copy_field(parent_f: tk.Frame, title_t: str, val_fg: str):
+            box = tk.Frame(parent_f, bg="#111827", highlightbackground="#1f2937", highlightthickness=1)
+            box.pack(fill="x", padx=12, pady=3)
+            top_r = tk.Frame(box, bg="#111827")
+            top_r.pack(fill="x", padx=8, pady=(4, 1))
+            tk.Label(top_r, text=title_t, bg="#111827", fg="#94a3b8", font=("Segoe UI", 8, "bold")).pack(side="left")
+            var_s = tk.StringVar(value="-")
+            btn_c = tk.Button(
+                top_r, text="\u2398 \u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438",
+                bg="#1e293b", fg="#38bdf8", activebackground="#334155", activeforeground="#ffffff",
+                relief="flat", font=("Segoe UI", 7, "bold"), padx=7, pady=1, cursor="hand2"
+            )
+            def _do_cp():
+                v_now = var_s.get().strip()
+                if not v_now or v_now == "-":
+                    return
+                self.clipboard_clear()
+                self.clipboard_append(v_now)
+                btn_c.configure(text="\u2713 \u0421\u043a\u043e\u043f\u0456\u0439\u043e\u0432\u0430\u043d\u043e", fg="#10b981")
+                self.after(1400, lambda: btn_c.configure(text="\u2398 \u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438", fg="#38bdf8") if btn_c.winfo_exists() else None)
+            btn_c.configure(command=_do_cp)
+            btn_c.pack(side="right")
+            ent = tk.Entry(box, textvariable=var_s, state="readonly", readonlybackground="#111827", fg=val_fg, bd=0, font=("Consolas", 8, "bold"))
+            ent.pack(fill="x", padx=8, pady=(0, 5))
+            return var_s
+
+        self._insp_sender_v = _make_copy_field(insp_card, "\u0412\u0456\u0434 \u043a\u043e\u0433\u043e (Sender):", "#fbbf24")
+        self._insp_recip_v = _make_copy_field(insp_card, "\u041a\u043e\u043c\u0443 (Recipient):", "#a78bfa")
+        self._insp_hash_v = _make_copy_field(insp_card, "SHA-256 \u0425\u0435\u0448 \u0431\u043b\u043e\u043a\u0443:", "#38bdf8")
+        self._insp_reason_v = _make_copy_field(insp_card, "\u0414\u0435\u0442\u0430\u043b\u0456 / Payload:", "#cbd5e1")
+
+        def _on_select_tx(_ev=None):
             sel = self.exp_tree.selection()
             if not sel:
                 return
-            vals = self.exp_tree.item(sel, "values")
-            if len(vals) >= 5:
-                self.clipboard_clear()
-                self.clipboard_append(str(vals))
-                messagebox.showinfo("SHA-256", f"\u0425\u0435\u0448 \u0431\u043b\u043e\u043a\u0443 #{vals} \u0441\u043a\u043e\u043f\u0456\u0439\u043e\u0432\u0430\u043d\u043e:\n{vals}", parent=self)
+            row_id = sel[0]
+            vals = self.exp_tree.item(row_id, "values")
+            tags = self.exp_tree.item(row_id, "tags")
+            if not vals or len(vals) < 7:
+                return
+            self.insp_title_lbl.configure(text=f"\U0001f50e \u0411\u043b\u043e\u043a #{vals[0]}")
+            self.insp_meta_lbl.configure(text=f"{vals[1]}  \u00b7  {vals[2]}  \u00b7  {vals[5]} $CHPOK")
+            self._insp_sender_v.set(str(vals[3]))
+            self._insp_recip_v.set(str(vals[4]))
+            self._insp_hash_v.set(str(vals[6]))
+            rsn_t = str(tags[2]) if isinstance(tags, (list, tuple)) and len(tags) >= 3 else "-"
+            self._insp_reason_v.set(rsn_t or "-")
 
-        self.exp_tree.bind("<Double-1>", _copy_blk_hash)
+        self.exp_tree.bind("<<TreeviewSelect>>", _on_select_tx)
 
         self.exp_summary_lbl = tk.Label(c_exp, text="", bg="#0f172a", fg="#34d399", font=("Consolas", 9, "bold"), anchor="w", padx=12, pady=4)
         self.exp_summary_lbl.pack(fill="x", padx=12, pady=(0, 4))
         exp_foot = tk.Frame(c_exp, bg="#111827")
         exp_foot.pack(fill="x", padx=12, pady=(2, 10))
-        tk.Label(exp_foot, text="\u2139 \u041f\u043e\u0434\u0432\u0456\u0439\u043d\u0438\u0439 \u043a\u043b\u0456\u043a \u043f\u043e \u0440\u044f\u0434\u043a\u0443 \u043a\u043e\u043f\u0456\u044e\u0454 SHA-256 \u0445\u0435\u0448 \u0431\u043b\u043e\u043a\u0443", bg="#111827", fg="#64748b", font=("Segoe UI", 8)).pack(side="left")
-        tk.Button(exp_foot, text="\u2398 \u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 SHA-256", command=_copy_blk_hash, bg="#1e293b", fg="#38bdf8", relief="flat", font=("Segoe UI", 8, "bold"), padx=10, pady=4, cursor="hand2").pack(side="right", padx=(6, 0))
+        tk.Label(exp_foot, text="\u2139 \u041a\u043b\u0456\u043a\u043d\u0456\u0442\u044c \u043f\u043e \u0440\u044f\u0434\u043a\u0443 \u0434\u043b\u044f \u043f\u0435\u0440\u0435\u0433\u043b\u044f\u0434\u0443 \u043f\u043e\u0432\u043d\u0438\u0445 \u0430\u0434\u0440\u0435\u0441 \u0456 \u043a\u043e\u043f\u0456\u044e\u0432\u0430\u043d\u043d\u044f \u0441\u043f\u0440\u0430\u0432\u0430", bg="#111827", fg="#64748b", font=("Segoe UI", 8)).pack(side="left")
         tk.Button(exp_foot, text="\u21bb \u041e\u043d\u043e\u0432\u0438\u0442\u0438", command=lambda: self._refresh_live_views(force=True), bg="#1e293b", fg="#cbd5e1", relief="flat", font=("Segoe UI", 8, "bold"), padx=10, pady=4, cursor="hand2").pack(side="right")
 
         #  Tab 2: GPU Swarm Network (Modern 3-Card Hardware & P2P Telemetry Dashboard)
@@ -483,25 +1121,193 @@ class WalletCabinetDialog(tk.Toplevel):
         _gpu_card(1, "ADAPTIVE GPU TELEMETRY", tps_g_txt, f"\u0410\u043d\u0442\u0438-\u0447\u0456\u0442 \u043b\u0456\u043c\u0456\u0442: {lim_g:.0f} tok/s ({swarm_mesh.gpu_vram_tier(vram_val)})", "#38bdf8")
         _gpu_card(2, "MAINLINE DHT & P2P PORT", f"Port {getattr(p2p, 'port', 38901)}  {peers_n} \u043f\u0456\u0440\u0456\u0432", "BEP-5 Kademlia UDP  Zero-IP Privacy", "#a78bfa")
 
-        c_gpu = tk.Frame(t_gpu, bg="#111827", highlightbackground="#1f2937", highlightthickness=1)
-        c_gpu.pack(fill="both", expand=True, padx=19, pady=(0, 12))
-        tk.Label(c_gpu, text="\u26a1 \u0421\u0442\u0430\u0442\u0443\u0441 \u0432\u0443\u0437\u043b\u0430 \u0442\u0430 \u0441\u0438\u043d\u0445\u0440\u043e\u043d\u0456\u0437\u0430\u0446\u0456\u044f BlackChpok Chain ($CHPOK)", bg="#111827", fg="#f8fafc", font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=14, pady=(12, 6))
+        gpu_cols = tk.Frame(t_gpu, bg="#0b1120")
+        gpu_cols.pack(fill="both", expand=True, padx=14, pady=(0, 12))
+        gpu_cols.columnconfigure(0, weight=1, uniform="gcol")
+        gpu_cols.columnconfigure(1, weight=1, uniform="gcol")
+        gpu_cols.rowconfigure(0, weight=1)
 
-        g_info = (
-            f"\u2022 \u0421\u0442\u0430\u0442\u0443\u0441 \u043c\u0430\u0439\u043d\u0456\u043d\u0433\u0443 Proof-of-Inference:  {'\u0410\u041a\u0422\u0418\u0412\u041d\u0418\u0419 (GPU >= 6 GB VRAM)' if st['eligible'] else st['reason']}\n"
-            f"\u2022 \u0412\u0438\u0441\u043e\u0442\u0430 \u0440\u0435\u0454\u0441\u0442\u0440\u0443 / \u0417\u0430\u0433\u0430\u043b\u044c\u043d\u0430 \u0435\u043c\u0456\u0441\u0456\u044f:  {st['chain_height']} \u0431\u043b\u043e\u043a\u0456\u0432  |  {self.node.chain.total_minted_supply():,.2f} / 21,000,000.00 $CHPOK\n"
-            f"\u2022 \u0412\u0438\u044f\u0432\u043b\u0435\u043d\u043d\u044f \u0432\u0443\u0437\u043b\u0456\u0432:  Decentralized Mainline DHT (BEP-5) + STUN / UPnP / UDP Hole Punching"
+        # ???? ??????: ?????????? ????? ?? Proof-of-Inference
+        c_gpu = tk.Frame(gpu_cols, bg="#111827", highlightbackground="#1f2937", highlightthickness=1)
+        c_gpu.grid(row=0, column=0, sticky="nsew", padx=(5, 6))
+        tk.Frame(c_gpu, bg="#10b981", height=3).pack(fill="x")
+
+        hdr_l = tk.Frame(c_gpu, bg="#111827")
+        hdr_l.pack(fill="x", padx=14, pady=(12, 8))
+        tk.Label(hdr_l, text="\u2699 \u0422\u0435\u043b\u0435\u043c\u0435\u0442\u0440\u0456\u044f \u0432\u0443\u0437\u043b\u0430 \u0442\u0430 Proof-of-Inference", bg="#111827", fg="#f8fafc", font=("Segoe UI", 10, "bold")).pack(side="left")
+        tk.Label(
+            hdr_l,
+            text=("\u0410\u041a\u0422\u0418\u0412\u041d\u0418\u0419" if st["eligible"] else "\u041e\u0427\u0406\u041a\u0423\u0412\u0410\u041d\u041d\u042f"),
+            bg=("#064e3b" if st["eligible"] else "#451a03"),
+            fg=("#34d399" if st["eligible"] else "#fbbf24"),
+            font=("Segoe UI", 7, "bold"), padx=7, pady=2,
+        ).pack(side="right")
+
+        def _spec_row(parent_w: tk.Frame, k_txt: str, v_txt: str, v_fg: str = "#f8fafc") -> None:
+            r = tk.Frame(parent_w, bg="#0f172a", highlightbackground="#1e293b", highlightthickness=1)
+            r.pack(fill="x", padx=14, pady=3)
+            tk.Label(r, text=k_txt, bg="#0f172a", fg="#94a3b8", font=("Segoe UI", 8)).pack(side="left", padx=10, pady=6)
+            tk.Label(r, text=v_txt, bg="#0f172a", fg=v_fg, font=("Consolas", 8, "bold")).pack(side="right", padx=10, pady=6)
+
+        _spec_row(c_gpu, "\u041e\u0431\u0447\u0438\u0441\u043b\u044e\u0432\u0430\u043b\u044c\u043d\u0438\u0439 \u0440\u0443\u0448\u0456\u0439:", f"{st['gpu']} ({st['vram_gb']} GB \u00b7 {str(st['backend']).upper()})", "#10b981")
+        _spec_row(c_gpu, "\u0412\u0438\u0441\u043e\u0442\u0430 \u0431\u043b\u043e\u043a\u0447\u0435\u0439\u043d-\u0440\u0435\u0454\u0441\u0442\u0440\u0443:", f"{st['chain_height']} \u0431\u043b\u043e\u043a\u0456\u0432 (Ed25519 + SHA-256)", "#38bdf8")
+        _spec_row(c_gpu, "\u0417\u0430\u0433\u0430\u043b\u044c\u043d\u0430 \u0435\u043c\u0456\u0441\u0456\u044f $CHPOK:", f"{self.node.chain.total_minted_supply():,.2f} / 21,000,000.00", "#fbbf24")
+        _spec_row(c_gpu, "\u0420\u043e\u0437\u043f\u043e\u0434\u0456\u043b \u0432\u0438\u043d\u0430\u0433\u043e\u0440\u043e\u0434\u0438:", f"GPU Worker: {p_net['worker_share_pct']:.1f}%  |  Owner: {100.0 - float(p_net['worker_share_pct']):.1f}%", "#a78bfa")
+
+        # ????????????? ????????? ????????? ?????????? GPU (%) ?? ????? ??????????? ?????? ??????????
+        alloc_box = tk.Frame(c_gpu, bg="#0f172a", highlightbackground="#334155", highlightthickness=1)
+        alloc_box.pack(fill="x", padx=14, pady=(8, 4))
+
+        alloc_top = tk.Frame(alloc_box, bg="#0f172a")
+        alloc_top.pack(fill="x", padx=10, pady=(8, 2))
+        tk.Label(alloc_top, text="\u2699 \u0412\u0438\u0434\u0456\u043b\u0435\u043d\u0430 \u043f\u043e\u0442\u0443\u0436\u043d\u0456\u0441\u0442\u044c GPU \u0434\u043b\u044f \u043c\u0435\u0440\u0435\u0436\u0456:", bg="#0f172a", fg="#f8fafc", font=("Segoe UI", 8, "bold")).pack(side="left")
+
+        init_pct = self.node.chain.get_gpu_allocation_pct() if hasattr(self.node.chain, "get_gpu_allocation_pct") else 100
+        self.node.gpu_allocation_pct = init_pct
+        alloc_pct_var = tk.IntVar(value=init_pct)
+
+        alloc_val_lbl = tk.Label(alloc_top, text=f"{init_pct}%", bg="#064e3b", fg="#34d399", font=("Consolas", 9, "bold"), padx=8, pady=1)
+        alloc_val_lbl.pack(side="right")
+
+        alloc_rate_lbl = tk.Label(alloc_box, text="", bg="#0f172a", fg="#38bdf8", font=("Consolas", 8, "bold"), anchor="w")
+        alloc_rate_lbl.pack(fill="x", padx=10, pady=(2, 4))
+
+        def _recalc_gpu_alloc(raw_v=None, save_now: bool = False) -> None:
+            try:
+                pct = int(round(float(raw_v if raw_v is not None else alloc_pct_var.get()) / 5.0) * 5)
+            except Exception:
+                pct = 100
+            pct = max(10, min(100, pct))
+            alloc_pct_var.set(pct)
+            self.node.gpu_allocation_pct = pct
+
+            w_share = float(p_net.get("worker_share_pct", 90.0)) / 100.0
+            if hasattr(self.node.chain, "compute_longterm_poi_rate"):
+                t_info = self.node.chain.compute_longterm_poi_rate(gpu_alloc_pct=pct)
+                gross_r = float(t_info["effective_rate"])
+                net_worker_r = gross_r * w_share
+                ep_num = int(t_info["epoch"])
+                d_chpok = float(t_info["chpok_24h"])
+                f_mult = float(t_info["fatigue_mult"])
+            else:
+                gross_r = float(p_net.get("reward_per_1k_tokens", 0.50)) * 0.08 * (pct / 100.0)
+                net_worker_r = gross_r * w_share
+                ep_num, d_chpok, f_mult = 0, 0.0, 1.0
+
+            eff_vram = vram_val * (pct / 100.0)
+            badge_fg = "#34d399" if eff_vram >= 6.0 else "#f87171"
+            badge_bg = "#064e3b" if eff_vram >= 6.0 else "#450a0a"
+            alloc_val_lbl.configure(text=f"{pct}% ({eff_vram:.1f} GB)", fg=badge_fg, bg=badge_bg)
+
+            if eff_vram < 6.0:
+                alloc_rate_lbl.configure(
+                    text=f"\u26d4 \u041c\u0430\u0439\u043d\u0456\u043d\u0433 \u0437\u0430\u0431\u043b\u043e\u043a\u043e\u0432\u0430\u043d\u043e: {eff_vram:.1f} GB < 6.0 GB VRAM (\u0437\u0431\u0456\u043b\u044c\u0448\u0442\u0435 % GPU)",
+                    fg="#f87171",
+                )
+            else:
+                fat_s = f" \u00b7 \u043a\u043e\u0435\u0444. \u0432\u0442\u043e\u043c\u0438 x{f_mult:.2f}" if f_mult < 1.0 else ""
+                alloc_rate_lbl.configure(
+                    text=f"\u0427\u0438\u0441\u0442\u0430 \u0432\u0438\u043f\u043b\u0430\u0442\u0430: {net_worker_r:.5f} $CHPOK / 1k tok  (Epoch #{ep_num} \u00b7 24h: {d_chpok:.2f}/8.00{fat_s})",
+                    fg="#38bdf8",
+                )
+            if save_now and hasattr(self.node.chain, "set_gpu_allocation_pct"):
+                self.node.chain.set_gpu_allocation_pct(pct)
+
+        gpu_scale = tk.Scale(
+            alloc_box,
+            from_=10,
+            to=100,
+            resolution=5,
+            orient="horizontal",
+            variable=alloc_pct_var,
+            showvalue=False,
+            bg="#0f172a",
+            fg="#38bdf8",
+            troughcolor="#1e293b",
+            activebackground="#38bdf8",
+            highlightthickness=0,
+            bd=0,
+            sliderrelief="flat",
+            length=320,
+            command=lambda v: _recalc_gpu_alloc(v, save_now=False),
         )
-        tk.Label(c_gpu, text=g_info, justify="left", bg="#111827", fg="#cbd5e1", font=("Segoe UI", 9)).pack(anchor="w", padx=14, pady=(0, 12))
+        gpu_scale.pack(fill="x", padx=10, pady=(2, 4))
+        gpu_scale.bind("<ButtonRelease-1>", lambda _e: _recalc_gpu_alloc(save_now=True))
 
-        gpu_dht_lbl = tk.Label(c_gpu, text="\u2713 \u0416\u043e\u0434\u043d\u0430 IP-\u0430\u0434\u0440\u0435\u0441\u0430 \u043d\u0435 \u043f\u0443\u0431\u043b\u0456\u043a\u0443\u0454\u0442\u044c\u0441\u044f \u043d\u0430 GitHub \u2014 \u043e\u0431\u043c\u0456\u043d \u0442\u0456\u043b\u044c\u043a\u0438 \u0432 RAM Kademlia DHT.", bg="#0f172a", fg="#38bdf8", font=("Segoe UI", 8, "bold"), padx=10, pady=6)
-        gpu_dht_lbl.pack(fill="x", padx=14, pady=(0, 10))
+        presets_r = tk.Frame(alloc_box, bg="#0f172a")
+        presets_r.pack(fill="x", padx=10, pady=(0, 8))
+        tk.Label(presets_r, text="\u0428\u0432\u0438\u0434\u043a\u0438\u0439 \u0432\u0438\u0431\u0456\u0440:", bg="#0f172a", fg="#64748b", font=("Segoe UI", 7)).pack(side="left", padx=(0, 6))
+        for p_preset in (25, 50, 75, 100):
+            tk.Button(
+                presets_r,
+                text=f"{p_preset}%",
+                command=lambda pv=p_preset: _recalc_gpu_alloc(pv, save_now=True),
+                bg="#1e293b", fg="#cbd5e1", activebackground="#0284c7", activeforeground="#ffffff",
+                relief="flat", font=("Consolas", 7, "bold"), padx=7, pady=1, cursor="hand2",
+            ).pack(side="left", padx=2)
+
+        _recalc_gpu_alloc(init_pct, save_now=False)
+
+        gpu_dht_lbl = tk.Label(
+            c_gpu,
+            text="\u2713 \u0416\u043e\u0434на IP-\u0430\u0434\u0440е\u0441\u0430 \u043d\u0435 \u043f\u0443\u0431\u043b\u0456\u043a\u0443\u0454\u0442\u044c\u0441\u044f \u043d\u0430 GitHub \u2014 \u043e\u0431\u043c\u0456\u043d \u0442\u0456\u043b\u044c\u043a\u0438 \u0432 RAM Kademlia DHT.",
+            bg="#0f172a", fg="#38bdf8", font=("Segoe UI", 8, "bold"), padx=10, pady=7, anchor="w", justify="left", wraplength=480,
+        )
+        gpu_dht_lbl.pack(fill="x", padx=14, pady=(10, 8))
 
         tk.Button(
-            c_gpu, text="\u21bb \u041f\u0435\u0440\u0435\u0432\u0456\u0440\u0438\u0442\u0438 \u0437'\u0454\u0434\u043d\u0430\u043d\u043d\u044f \u0437 Mainline DHT \u0442\u0430 \u043e\u043d\u043e\u0432\u0438\u0442\u0438 \u043f\u0456\u0440\u0456\u0432",
+            c_gpu,
+            text="\u21bb \u041f\u0435\u0440\u0435\u0432\u0456\u0440\u0438\u0442\u0438 \u0437'\u0454\u0434\u043d\u0430\u043d\u043d\u044f \u0437 Mainline DHT \u0442\u0430 \u043e\u043d\u043e\u0432\u0438\u0442\u0438 \u043f\u0456\u0440\u0456\u0432",
             command=lambda: self._publish_seed_to_gh(gpu_dht_lbl),
             bg="#0284c7", fg="#ffffff", activebackground="#0369a1", font=("Segoe UI", 9, "bold"), relief="flat", padx=14, pady=8, cursor="hand2",
-        ).pack(fill="x", padx=14, pady=(0, 14))
+        ).pack(fill="x", padx=14, pady=(2, 14))
+
+        c_peers = tk.Frame(gpu_cols, bg="#111827", highlightbackground="#1f2937", highlightthickness=1)
+        c_peers.grid(row=0, column=1, sticky="nsew", padx=(6, 5))
+        tk.Frame(c_peers, bg="#a78bfa", height=3).pack(fill="x")
+
+        hdr_r = tk.Frame(c_peers, bg="#111827")
+        hdr_r.pack(fill="x", padx=14, pady=(12, 8))
+        tk.Label(hdr_r, text="\U0001f310 \u0410\u043a\u0442\u0438\u0432\u043d\u0456 P2P-\u043f\u0456\u0440\u0438 \u0442\u0430 Mainline DHT", bg="#111827", fg="#f8fafc", font=("Segoe UI", 10, "bold")).pack(side="left")
+        tk.Label(
+            hdr_r,
+            text=(f"{peers_n} ONLINE" if peers_n > 0 else "SOLO NODE"),
+            bg=("#064e3b" if peers_n > 0 else "#1e293b"),
+            fg=("#34d399" if peers_n > 0 else "#a78bfa"),
+            font=("Segoe UI", 7, "bold"), padx=7, pady=2,
+        ).pack(side="right")
+
+        _spec_row(c_peers, "\u041f\u0440\u043e\u0442\u043e\u043a\u043e\u043b \u0432\u0438\u044f\u0432\u043b\u0435\u043d\u043d\u044f:", "Mainline DHT (BEP-5 Kademlia UDP)", "#a78bfa")
+        _spec_row(c_peers, "\u041f\u0440\u043e\u0445\u043e\u0434\u0436\u0435\u043d\u043d\u044f NAT / Firewall:", "STUN + UPnP + UDP Hole Punching", "#38bdf8")
+
+        peers_box = tk.Frame(c_peers, bg="#0f172a", highlightbackground="#1e293b", highlightthickness=1)
+        peers_box.pack(fill="both", expand=True, padx=14, pady=(6, 8))
+        tk.Label(peers_box, text="\u0412\u0438\u044f\u0432\u043b\u0435\u043d\u0456 \u0432\u0443\u0437\u043b\u0438 \u0440\u043e\u044e (Swarm Peers):", bg="#0f172a", fg="#94a3b8", font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=10, pady=(6, 4))
+
+        peers_txt = tk.Text(peers_box, height=5, bg="#0b1120", fg="#cbd5e1", bd=0, font=("Consolas", 8), padx=8, pady=6)
+        peers_txt.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        peers_dict = getattr(p2p, "peers", {}) if p2p is not None else {}
+        if not peers_dict:
+            peers_txt.insert("end", "\u2022 \u0412\u0443\u0437\u043e\u043b \u043f\u0440\u0430\u0446\u044e\u0454 \u0432 \u0440\u0435\u0436\u0438\u043c\u0456 Solo Node (\u043f\u043e\u0440\u0442 " + str(getattr(p2p, "port", 38901)) + ").\n\u2022 \u041e\u0447\u0456\u043a\u0443\u0432\u0430\u043d\u043d\u044f \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u043d\u044f \u0456\u043d\u0448\u0438\u0445 GPU-\u0443\u0447\u0430\u0441\u043d\u0438\u043a\u0456\u0432 \u0447\u0435\u0440\u0435\u0437 Kademlia DHT...")
+        else:
+            for p_url, p_meta in list(peers_dict.items())[:25]:
+                src_s = p_meta.get("source", "dht") if isinstance(p_meta, dict) else "dht"
+                peers_txt.insert("end", f"\u2713 {p_url}  [{src_s}]\n")
+        peers_txt.configure(state="disabled")
+
+        btn_cp_node = tk.Button(
+            c_peers,
+            text="\u2398 \u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0430\u0434\u0440\u0435\u0441\u0443 \u0432\u0443\u0437\u043b\u0430 ($CHPOK)",
+            bg="#1e293b", fg="#a78bfa", activebackground="#334155", activeforeground="#ffffff",
+            font=("Segoe UI", 8, "bold"), relief="flat", padx=12, pady=7, cursor="hand2",
+        )
+        def _cp_node_w():
+            self.clipboard_clear()
+            self.clipboard_append(st["wallet"])
+            btn_cp_node.configure(text="\u2713 \u0410\u0434\u0440\u0435\u0441\u0443 \u0432\u0443\u0437\u043b\u0430 \u0441\u043a\u043e\u043f\u0456\u0439\u043e\u0432\u0430\u043d\u043e!", fg="#10b981")
+            self.after(1500, lambda: btn_cp_node.configure(text="\u2398 \u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0430\u0434\u0440\u0435\u0441\u0443 \u0432\u0443\u0437\u043b\u0430 ($CHPOK)", fg="#a78bfa") if btn_cp_node.winfo_exists() else None)
+        btn_cp_node.configure(command=_cp_node_w)
+        btn_cp_node.pack(fill="x", padx=14, pady=(0, 14))
 
         #  Tab 3 (ONLY FOR OWNER): Full Economics & Minting 
         if st["is_owner"]:
@@ -519,6 +1325,14 @@ class WalletCabinetDialog(tk.Toplevel):
             lim_tps = swarm_mesh.GLOBAL_TPS_TELEMETRY.dynamic_max_tps(12.0)
             tps_disp = f"{med_tps:.1f} tok/s" if med_tps is not None else "\u043e\u0447\u0456\u043a\u0443\u0432\u0430\u043d\u043d\u044f \u0437\u0430\u043c\u0456\u0440\u0456\u0432"
 
+            if hasattr(self.node.chain, "compute_longterm_poi_rate"):
+                _lt_kpi = self.node.chain.compute_longterm_poi_rate(gpu_alloc_pct=100)
+                _kpi_rate_val = f"{float(_lt_kpi['base_epoch_rate']):.4f} $CHPOK"
+                _kpi_rate_sub = f"Epoch #{_lt_kpi['epoch']} (Halving 2M) \u00b7 Cap 8/24h"
+            else:
+                _kpi_rate_val = f"{self.node.chain.effective_reward_rate()} $CHPOK"
+                _kpi_rate_sub = "1k tokens \u00b7 90% / 7% / 3%"
+
             def _kpi_card(col: int, title: str, value: str, sub: str, accent: str) -> tk.Label:
                 card = tk.Frame(kpi_row, bg="#111827", highlightbackground="#1f2937", highlightthickness=1)
                 card.grid(row=0, column=col, sticky="nsew", padx=5)
@@ -529,10 +1343,10 @@ class WalletCabinetDialog(tk.Toplevel):
                 tk.Label(card, text=sub, bg="#111827", fg=accent, font=("Segoe UI", 8)).pack(anchor="w", padx=10, pady=(1, 8))
                 return val_lbl
 
-            _kpi_card(0, "TREASURY RESERVE", f"{self.node.chain.balance(swarm_mesh.OWNER_TREASURY_ADDRESS):,.2f} $CHPOK", "Ed25519 Governance Key", "#38bdf8")
-            self._kpi_supply_lbl = _kpi_card(1, "TOTAL SUPPLY / HARD CAP", f"{supply_now:,.0f} / 21M", f"{pct_cap:.2f}% \u0432\u0438\u043f\u0443\u0449\u0435\u043d\u043e (Halving 2.1M)", "#10b981")
-            _kpi_card(2, "CURRENT REWARD RATE", f"{self.node.chain.effective_reward_rate()} $CHPOK", "1k tokens  90% / 7% / 3%", "#f59e0b")
-            _kpi_card(3, "GPU TELEMETRY & DHT", tps_disp, f"\u041b\u0456\u043c\u0456\u0442: {lim_tps:.0f} tok/s  Zero-IP DHT", "#a78bfa")
+            _kpi_card(0, "TREASURY RESERVE", f"{self.node.chain.balance(swarm_mesh.OWNER_TREASURY_ADDRESS):,.2f} $CHPOK", "Ed25519 + On-Chain 2FA", "#38bdf8")
+            self._kpi_supply_lbl = _kpi_card(1, "TOTAL SUPPLY / HARD CAP", f"{supply_now:,.0f} / 21M", f"{pct_cap:.2f}% \u0432\u0438\u043f\u0443\u0449\u0435\u043d\u043e (Halving 2.0M)", "#10b981")
+            _kpi_card(2, "CURRENT REWARD RATE", _kpi_rate_val, _kpi_rate_sub, "#f59e0b")
+            _kpi_card(3, "GPU TELEMETRY & DHT", tps_disp, f"\u041b\u0456\u043c\u0456\u0442: {lim_tps:.0f} tok/s \u00b7 Zero-IP DHT", "#a78bfa")
 
             bar_wrap = tk.Frame(tab_owner, bg="#111827", highlightbackground="#1f2937", highlightthickness=1)
             bar_wrap.pack(fill="x", padx=19, pady=(0, 10))
@@ -549,127 +1363,434 @@ class WalletCabinetDialog(tk.Toplevel):
             cols.pack(fill="both", expand=True, padx=14, pady=(0, 12))
             cols.columnconfigure(0, weight=1, uniform="maincol")
             cols.columnconfigure(1, weight=1, uniform="maincol")
+            cols.rowconfigure(0, weight=1)
 
             left_card = tk.Frame(cols, bg="#111827", highlightbackground="#1f2937", highlightthickness=1)
             left_card.grid(row=0, column=0, sticky="nsew", padx=5)
-            tk.Label(left_card, text="\u2699 \u041f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u0438 \u0442\u043e\u043a\u0435\u043d\u043e\u043c\u0456\u043a\u0438 \u0442\u0430 \u0440\u043e\u0437\u043f\u043e\u0434\u0456\u043b\u0443", bg="#111827", fg="#f8fafc", font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=14, pady=(12, 8))
+            tk.Frame(left_card, bg="#0284c7", height=3).pack(fill="x")
+
+            l_hdr = tk.Frame(left_card, bg="#111827")
+            l_hdr.pack(fill="x", padx=14, pady=(10, 4))
+            tk.Label(l_hdr, text="\u2699 \u041f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u0438 \u0442\u043e\u043a\u0435\u043d\u043e\u043c\u0456\u043a\u0438 \u0442\u0430 \u0440\u043e\u0437\u043f\u043e\u0434\u0456\u043b\u0443", bg="#111827", fg="#f8fafc", font=("Segoe UI", 10, "bold")).pack(side="left")
+            sim_years_badge = tk.Label(l_hdr, text="~15+ \u0440\u043e\u043a\u0456\u0432 (1k GPU)", bg="#064e3b", fg="#34d399", font=("Consolas", 8, "bold"), padx=7, pady=2)
+            sim_years_badge.pack(side="right")
 
             p = self.node.chain.params
             v_worker = tk.DoubleVar(value=float(p["worker_share_pct"]))
             v_treasury = tk.DoubleVar(value=float(p["treasury_fee_pct"]))
             v_burn = tk.DoubleVar(value=float(p["burn_pct"]))
             v_rate = tk.DoubleVar(value=float(p["reward_per_1k_tokens"]))
+            _slider_lbls: dict[str, tuple[tk.Label, str]] = {}
 
-            def _rebalance(changed: str) -> None:
-                w = round(v_worker.get(), 1)
-                t = round(v_treasury.get(), 1)
-                b = round(v_burn.get(), 1)
-                if changed == "worker":
-                    rem = max(0.0, round(100.0 - w, 1))
-                    ratio = t / max(t + b, 0.1)
-                    v_treasury.set(round(rem * ratio, 1))
-                    v_burn.set(round(rem - v_treasury.get(), 1))
+            def _update_tokenomics_sim(*_args) -> None:
+                w_pct = float(v_worker.get())
+                t_pct = float(v_treasury.get())
+                b_pct = float(v_burn.get())
+                tot_now = round(w_pct + t_pct + b_pct, 1)
+                is_ok = abs(tot_now - 100.0) <= 0.05
+
+                # ?????? ?????? Epoch 0 ?? ????? ??????? ??????? (?? 1k ???????)
+                base_ep0 = float(v_rate.get()) * 0.08
+                net_1k = base_ep0 * (w_pct / 100.0)
+
+                # ????????? ?????? ??? ?????? ?????? ????????? (??? ???????? ?????????? ~35k tok/????, ????? 8.0 CHPOK/24h)
+                rtx3060_day = min(8.0, net_1k * 28.0)   # 8-12 GB (~28k tok/????)
+                rtx4070_day = min(8.0, net_1k * 55.0)   # 12-16 GB (~55k tok/????)
+                rtx4090_day = min(8.0, net_1k * 120.0)  # 24+ GB (~120k tok/????, ?????????? ? ????? 8.0/????)
+
+                # ??????? ??????? ?????????? ??????? ???? (20M $CHPOK ? ????????? ????? 2M)
+                rem_pool = max(0.0, 21_000_000.0 - float(self.node.chain.total_minted_supply()))
+                # ??????? ?????? ?????? 1 ????????? GPU-????? ?? ???? (? ??????????? 100% ???????????? ?? ??????? ?????)
+                avg_node_gross_day = max(0.05, min(8.8, base_ep0 * 45.0))
+                yrs_100 = rem_pool / (100.0 * avg_node_gross_day * 365.0)
+                yrs_1k = rem_pool / (1000.0 * avg_node_gross_day * 365.0)
+                yrs_10k = rem_pool / (10000.0 * avg_node_gross_day * 365.0)
+
+                if not is_ok:
+                    sim_years_badge.configure(text=f"\u26a0 \u0421\u0443\u043c\u0430: {tot_now:.1f}% (!=100%)", bg="#450a0a", fg="#f87171")
                 else:
-                    v_worker.set(max(0.0, round(100.0 - t - b, 1)))
+                    sim_years_badge.configure(text=f"\u23f3 ~{yrs_1k:.1f} \u0440. (1k GPU)", bg="#064e3b", fg="#34d399")
+
+                if "sim_gpu_lbl" in locals() or "sim_gpu_lbl" in globals():
+                    pass
+                try:
+                    sim_gpu_lbl.configure(
+                        text=f"\U0001f3ae 1k tok: {net_1k:.4f} $CHPOK  |  24h: 3060 ~{rtx3060_day:.2f} \u00b7 4070 ~{rtx4070_day:.2f} \u00b7 4090 ~{rtx4090_day:.2f} (cap 8.0)"
+                    )
+                    sim_pool_lbl.configure(
+                        text=f"\U0001f4c5 \u0420\u0435\u0437\u0435\u0440\u0432 {rem_pool/1e6:.1f}M:  100 GPU \u2248 {yrs_100:.1f} \u0440.  |  1k GPU \u2248 {yrs_1k:.1f} \u0440.  |  10k GPU \u2248 {yrs_10k:.1f} \u0440."
+                    )
+                except Exception:
+                    pass
 
             def _make_slider(parent: tk.Widget, label: str, var: tk.DoubleVar, lo: float, hi: float, res: float, key: str, fmt: str) -> None:
                 row = tk.Frame(parent, bg="#111827")
-                row.pack(fill="x", padx=14, pady=5)
+                row.pack(fill="x", padx=14, pady=3)
                 top_r = tk.Frame(row, bg="#111827")
                 top_r.pack(fill="x")
-                tk.Label(top_r, text=label, bg="#111827", fg="#cbd5e1", font=("Segoe UI", 9)).pack(side="left")
+                tk.Label(top_r, text=label, bg="#111827", fg="#cbd5e1", font=("Segoe UI", 8, "bold")).pack(side="left")
                 val_lbl = tk.Label(top_r, text=fmt.format(var.get()), bg="#111827", fg="#38bdf8", font=("Consolas", 9, "bold"))
                 val_lbl.pack(side="right")
+                _slider_lbls[key] = (val_lbl, fmt)
 
                 def _on_slide(_v: str) -> None:
-                    if key in ("worker", "treasury", "burn"):
-                        _rebalance(key)
                     val_lbl.configure(text=fmt.format(var.get()))
+                    _update_tokenomics_sim()
 
                 tk.Scale(
                     row, from_=lo, to=hi, resolution=res, orient="horizontal",
                     variable=var, command=_on_slide, showvalue=False,
                     bg="#111827", fg="#f8fafc", troughcolor="#1e293b",
                     activebackground="#38bdf8", highlightthickness=0, bd=0, sliderlength=16,
-                ).pack(fill="x", pady=(2, 0))
+                ).pack(fill="x", pady=(1, 0))
 
             _make_slider(left_card, "\u0427\u0430\u0441\u0442\u043a\u0430 GPU \u0432\u043e\u0440\u043a\u0435\u0440\u0430 (%)", v_worker, 50.0, 98.0, 0.5, "worker", "{:.1f}%")
             _make_slider(left_card, "\u0421\u043a\u0430\u0440\u0431\u043d\u0438\u0446\u044f \u0432\u043b\u0430\u0441\u043d\u0438\u043a\u0430 (%)", v_treasury, 0.0, 30.0, 0.5, "treasury", "{:.1f}%")
             _make_slider(left_card, "\u0421\u043f\u0430\u043b\u044e\u0432\u0430\u043d\u043d\u044f \u0442\u043e\u043a\u0435\u043d\u0456\u0432 (%)", v_burn, 0.0, 20.0, 0.5, "burn", "{:.1f}%")
-            _make_slider(left_card, "\u0411\u0430\u0437\u043e\u0432\u0430 \u0432\u0438\u043d\u0430\u0433\u043e\u0440\u043e\u0434\u0430 / 1k tok", v_rate, 0.05, 5.0, 0.05, "rate", "{:.2f}")
+            _make_slider(left_card, "\u041c\u043d\u043e\u0436\u043d\u0438\u043a \u0431\u0430\u0437\u043e\u0432\u043e\u0457 \u0441\u0442\u0430\u0432\u043a\u0438 (Epoch 0 = x0.08)", v_rate, 0.05, 5.0, 0.05, "rate", "{:.2f}")
+
+            v_chat_fee = tk.DoubleVar(value=float(p.get("chat_base_fee_chpok", 0.0000034)))
+            _make_slider(left_card, "\U0001f4ac \u0411\u0430\u0437\u043e\u0432\u0438\u0439 \u0442\u0430\u0440\u0438\u0444 \u0447\u0430\u0442\u0443 ($CHPOK)", v_chat_fee, 0.0000010, 0.0001000, 0.0000002, "chat_fee", "{:.7f}")
+
+            sim_box = tk.Frame(left_card, bg="#0f172a", highlightbackground="#1e293b", highlightthickness=1)
+            sim_box.pack(fill="x", padx=14, pady=(6, 2))
+            sim_gpu_lbl = tk.Label(sim_box, text="", bg="#0f172a", fg="#38bdf8", font=("Consolas", 8, "bold"), anchor="w", justify="left")
+            sim_gpu_lbl.pack(fill="x", padx=8, pady=(5, 2))
+            sim_pool_lbl = tk.Label(sim_box, text="", bg="#0f172a", fg="#34d399", font=("Consolas", 8), anchor="w", justify="left")
+            sim_pool_lbl.pack(fill="x", padx=8, pady=(0, 5))
+            _update_tokenomics_sim()
 
             def _save_and_broadcast() -> None:
-                new_p = self.node.chain.update_governance_params(
-                    worker_share_pct=v_worker.get(), treasury_fee_pct=v_treasury.get(),
-                    burn_pct=v_burn.get(), reward_per_1k_tokens=v_rate.get(),
-                )
-                p2p = getattr(self.master, "swarm_p2p", None)
-                if p2p is not None:
-                    threading.Thread(target=p2p.broadcast_governance, args=(new_p,), daemon=True).start()
-                self._refresh_live_views()
-                messagebox.showinfo("BlackChpok Chain", "\u041f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u0438 \u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043d\u043e \u0442\u0430 \u043f\u0456\u0434\u043f\u0438\u0441\u0430\u043d\u043e \u043a\u043b\u044e\u0447\u0435\u043c Ed25519.", parent=self)
+                code_2fa = ""
+                if self.node.chain.is_2fa_confirmed():
+                    code_2fa = ask_2fa_numpad_dialog(
+                        self, self.node.chain,
+                        "Owner Governance 2FA",
+                        "\u041f\u0456\u0434\u0442\u0432\u0435\u0440\u0434\u044c\u0442\u0435 \u0437\u043c\u0456\u043d\u0443 \u043f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u0456\u0432 \u043c\u0435\u0440\u0435\u0436\u0456 (PIN + Google Auth):",
+                    )
+                    if not code_2fa:
+                        return
+                try:
+                    cf_val = max(0.0000001, round(float(v_chat_fee.get()), 8))
+                except Exception:
+                    cf_val = 0.0000034
+                try:
+                    new_p = self.node.chain.owner_update_economics(
+                        worker_pct=v_worker.get(), treasury_pct=v_treasury.get(),
+                        burn_pct=v_burn.get(), reward_per_1k=v_rate.get(),
+                        min_vram=float(self.node.chain.params.get("min_vram_gb", 6.0)),
+                        chat_base_fee=cf_val,
+                        totp_code=code_2fa,
+                    )
+                    p2p = getattr(self.master, "swarm_p2p", None)
+                    if p2p is not None:
+                        threading.Thread(target=p2p.broadcast_governance, args=(new_p,), daemon=True).start()
+                        if self.node.chain.blocks and self.node.chain.blocks[-1].recipient == "CHPOK_GOVERNANCE":
+                            threading.Thread(target=p2p.broadcast_block, args=(self.node.chain.blocks[-1],), daemon=True).start()
+                    self._refresh_live_views(force=True)
+                    messagebox.showinfo("BlackChpok Governance", "\u2705 \u041f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u0438 \u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043d\u043e, \u043f\u0456\u0434\u043f\u0438\u0441\u0430\u043d\u043e Ed25519 + 2FA \u0442\u0430 \u0440\u043e\u0437\u0456\u0441\u043b\u0430\u043d\u043e \u0432 P2P-\u043c\u0435\u0440\u0435\u0436\u0443.", parent=self)
+                except Exception as exc:
+                    messagebox.showerror("BlackChpok Governance", str(exc), parent=self)
 
             tk.Button(
-                left_card, text="\u2713 \u0417\u0431\u0435\u0440\u0435\u0433\u0442\u0438 \u0442\u0430 \u0440\u043e\u0437\u0456\u0441\u043b\u0430\u0442\u0438 \u0432 \u043c\u0435\u0440\u0435\u0436\u0443",
+                left_card, text="\U0001f510 \u0417\u0431\u0435\u0440\u0435\u0433\u0442\u0438 \u0442\u0430 \u0440\u043e\u0437\u0456\u0441\u043b\u0430\u0442\u0438 \u0432 \u043c\u0435\u0440\u0435\u0436\u0443 (2FA)",
                 command=_save_and_broadcast, bg="#0284c7", fg="#ffffff", activebackground="#0369a1",
                 font=("Segoe UI", 9, "bold"), relief="flat", padx=14, pady=8, cursor="hand2",
-            ).pack(fill="x", padx=14, pady=(12, 14))
-
+            ).pack(fill="x", padx=14, pady=(8, 12))
             right_card = tk.Frame(cols, bg="#111827", highlightbackground="#1f2937", highlightthickness=1)
             right_card.grid(row=0, column=1, sticky="nsew", padx=5)
+            tk.Frame(right_card, bg="#10b981", height=3).pack(fill="x")
 
-            tk.Label(right_card, text="\u26a1 \u041c\u0435\u0440\u0435\u0436\u0430 Mainline DHT (BEP-5 Zero-IP)", bg="#111827", fg="#f8fafc", font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=14, pady=(12, 4))
+            tk.Label(right_card, text="\u26a1 \u041c\u0435\u0440\u0435\u0436\u0430 Mainline DHT (BEP-5 Zero-IP)", bg="#111827", fg="#f8fafc", font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=14, pady=(10, 3))
             dht_stat_lbl = tk.Label(
                 right_card,
                 text="\u041f\u0440\u0438\u0432\u0430\u0442\u043d\u0438\u0439 P2P-\u043f\u043e\u0448\u0443\u043a \u0432\u0443\u0437\u043b\u0456\u0432 \u0443 RAM Kademlia DHT \u0431\u0435\u0437 \u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043d\u043d\u044f IP \u043d\u0430 GitHub.",
-                bg="#111827", fg="#94a3b8", font=("Segoe UI", 8), wraplength=410, justify="left",
+                bg="#111827", fg="#94a3b8", font=("Segoe UI", 8), wraplength=430, justify="left",
             )
-            dht_stat_lbl.pack(anchor="w", padx=14, pady=(0, 8))
+            dht_stat_lbl.pack(anchor="w", padx=14, pady=(0, 6))
 
             tk.Button(
                 right_card, text="\u21bb \u041e\u043f\u0438\u0442\u0430\u0442\u0438 \u043c\u0435\u0440\u0435\u0436\u0443 Mainline DHT",
                 command=lambda: self._publish_seed_to_gh(dht_stat_lbl),
                 bg="#1e293b", fg="#38bdf8", activebackground="#334155",
-                font=("Segoe UI", 9, "bold"), relief="flat", padx=12, pady=7, cursor="hand2",
-            ).pack(fill="x", padx=14, pady=(0, 14))
+                font=("Segoe UI", 8, "bold"), relief="flat", padx=12, pady=6, cursor="hand2",
+            ).pack(fill="x", padx=14, pady=(0, 10))
 
-            tk.Frame(right_card, bg="#1f2937", height=1).pack(fill="x", padx=14, pady=4)
+            tk.Frame(right_card, bg="#1f2937", height=1).pack(fill="x", padx=14, pady=2)
 
-            tk.Label(right_card, text="\u2726 \u041a\u0430\u0440\u0431\u0443\u0432\u0430\u043d\u043d\u044f \u043d\u043e\u0432\u0438\u0445 $CHPOK (\u0432 \u043c\u0435\u0436\u0430\u0445 21M Hard Cap)", bg="#111827", fg="#f8fafc", font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=14, pady=(10, 4))
-            tk.Label(right_card, text=self.node.chain.address, bg="#0f172a", fg="#38bdf8", font=("Consolas", 8, "bold"), padx=8, pady=5).pack(fill="x", padx=14, pady=(0, 8))
+            m_hdr = tk.Frame(right_card, bg="#111827")
+            m_hdr.pack(fill="x", padx=14, pady=(8, 4))
+            tk.Label(m_hdr, text="\u2726 \u041a\u0430\u0440\u0431\u0443\u0432\u0430\u043d\u043d\u044f $CHPOK (21M Hard Cap)", bg="#111827", fg="#f8fafc", font=("Segoe UI", 10, "bold")).pack(side="left")
+            tk.Label(m_hdr, text="MAX 500k / TX", bg="#451a03", fg="#fbbf24", font=("Consolas", 7, "bold"), padx=6, pady=2).pack(side="right")
+
+            tk.Label(right_card, text="\u0410\u0434\u0440\u0435\u0441\u0430 \u043e\u0442\u0440\u0438\u043c\u0443\u0432\u0430\u0447\u0430 (\u0437\u0430 \u0437\u0430\u043c\u043e\u0432\u0447\u0443\u0432\u0430\u043d\u043d\u044f\u043c \u0412\u043b\u0430\u0441\u043d\u0438\u043a):", bg="#111827", fg="#94a3b8", font=("Segoe UI", 8)).pack(anchor="w", padx=14)
+            rcp_row = tk.Frame(right_card, bg="#111827")
+            rcp_row.pack(fill="x", padx=14, pady=(2, 6))
+            mint_rcp_v = tk.StringVar(value=self.node.chain.address)
+            tk.Entry(
+                rcp_row, textvariable=mint_rcp_v, bg="#0f172a", fg="#38bdf8",
+                insertbackground="#38bdf8", font=("Consolas", 8, "bold"), relief="flat",
+                highlightbackground="#334155", highlightthickness=1,
+            ).pack(side="left", fill="x", expand=True, ipady=4)
+
+            btn_cp_rcp = tk.Button(
+                rcp_row, text="\u2398", width=3, bg="#1e293b", fg="#cbd5e1", relief="flat",
+                font=("Segoe UI", 8, "bold"), cursor="hand2",
+            )
+            def _cp_mint_rcp():
+                self.clipboard_clear()
+                self.clipboard_append(mint_rcp_v.get().strip())
+                btn_cp_rcp.configure(text="\u2713", fg="#10b981")
+                self.after(1200, lambda: btn_cp_rcp.configure(text="\u2398", fg="#cbd5e1") if btn_cp_rcp.winfo_exists() else None)
+            btn_cp_rcp.configure(command=_cp_mint_rcp)
+            btn_cp_rcp.pack(side="right", padx=(5, 0), ipady=2)
 
             mint_row = tk.Frame(right_card, bg="#111827")
             mint_row.pack(fill="x", padx=14, pady=(0, 8))
-            tk.Label(mint_row, text="\u0421\u0443\u043c\u0430:", bg="#111827", fg="#cbd5e1", font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
+            tk.Label(mint_row, text="\u0421\u0443\u043c\u0430:", bg="#111827", fg="#cbd5e1", font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 6))
             mint_var = tk.StringVar(value="1000.0")
             tk.Entry(
                 mint_row, textvariable=mint_var, width=12, bg="#0f172a", fg="#f8fafc",
                 insertbackground="#38bdf8", font=("Consolas", 10, "bold"), relief="flat",
                 highlightbackground="#334155", highlightthickness=1,
-            ).pack(side="left", padx=(0, 8), ipady=3)
+            ).pack(side="left", padx=(0, 6), ipady=3)
 
-            for preset in ("1000", "10000", "50000"):
+            for preset in ("1000", "10000", "50000", "100000"):
                 tk.Button(
                     mint_row, text=f"+{preset}", command=lambda v=preset: mint_var.set(v),
-                    bg="#1e293b", fg="#cbd5e1", relief="flat", font=("Consolas", 8, "bold"), padx=7, pady=3, cursor="hand2",
+                    bg="#1e293b", fg="#cbd5e1", relief="flat", font=("Consolas", 7, "bold"), padx=6, pady=3, cursor="hand2",
                 ).pack(side="left", padx=2)
 
             def _mint_self() -> None:
                 try:
-                    amt = float(mint_var.get().strip())
+                    amt = float(mint_var.get().strip().replace(" ", ""))
                 except Exception:
                     amt = 0.0
                 if amt <= 0:
+                    messagebox.showwarning("BlackChpok Mint", "\u0412\u0432\u0435\u0434\u0456\u0442\u044c \u043a\u043e\u0440\u0435\u043a\u0442\u043d\u0443 \u0441\u0443\u043c\u0443 $CHPOK.", parent=self)
                     return
+                code_2fa = ""
+                if self.node.chain.is_2fa_confirmed():
+                    code_2fa = ask_2fa_numpad_dialog(
+                        self, self.node.chain,
+                        "Owner Mint 2FA",
+                        f"\u041f\u0456\u0434\u0442\u0432\u0435\u0440\u0434\u044c\u0442\u0435 \u043a\u0430\u0440\u0431\u0443\u0432\u0430\u043d\u043d\u044f {amt:,.2f} $CHPOK (PIN + Google Auth):",
+                    )
+                    if not code_2fa:
+                        return
                 try:
-                    self.node.chain.mint_owner_allocation(amt)
-                    self._refresh_live_views()
-                    messagebox.showinfo("BlackChpok Chain", f"\u0412\u0438\u043f\u0443\u0449\u0435\u043d\u043e {amt:,.2f} $CHPOK \u043d\u0430 \u0432\u0430\u0448 \u0433\u0430\u043c\u0430\u043d\u0435\u0446.", parent=self)
+                    blk = self.node.chain.owner_mint_tokens(
+                        recipient=mint_rcp_v.get().strip(),
+                        amount=amt,
+                        totp_code=code_2fa,
+                    )
+                    p2p = getattr(self.master, "swarm_p2p", None)
+                    if p2p is not None:
+                        threading.Thread(target=p2p.broadcast_block, args=(blk,), daemon=True).start()
+                    self._refresh_live_views(force=True)
+                    messagebox.showinfo("BlackChpok Chain", f"\u2705 \u0412\u0438\u043f\u0443\u0449\u0435\u043d\u043e {amt:,.2f} $CHPOK (\u0411\u043b\u043e\u043a #{blk.index}) \u0456 \u0440\u043e\u0437\u0456\u0441\u043b\u0430\u043d\u043e \u0432 \u043c\u0435\u0440\u0435\u0436\u0443!", parent=self)
                 except Exception as exc:
                     messagebox.showerror("BlackChpok Chain", str(exc), parent=self)
 
             tk.Button(
-                right_card, text="\u26cf \u0412\u0438\u043f\u0443\u0441\u0442\u0438\u0442\u0438 $CHPOK",
+                right_card, text="\u26cf \u0412\u0438\u043f\u0443\u0441\u0442\u0438\u0442\u0438 $CHPOK (Ed25519 + 2FA)",
                 command=_mint_self, bg="#059669", fg="#ffffff", activebackground="#047857",
                 font=("Segoe UI", 9, "bold"), relief="flat", padx=14, pady=8, cursor="hand2",
-            ).pack(fill="x", padx=14, pady=(4, 14))
+            ).pack(fill="x", padx=14, pady=(2, 12))
+
+
+class GlobalOnChainChatDialog(tk.Toplevel):
+    """Standalone Global Decentralized On-Chain Chat ($CHPOK) with search, auto-scroll & 1-click wallet copy."""
+
+    def __init__(self, master: tk.Misc, node: swarm_mesh.GlobalNeuroMeshNode | None = None) -> None:
+        super().__init__(master)
+        self.node = node or getattr(master, "swarm_node", None) or swarm_mesh.GlobalNeuroMeshNode()
+        self.title("BlackChpok Chain ($CHPOK) — Global On-Chain Chat")
+        self.configure(bg="#090e1a")
+        self.geometry("720x580")
+        self.minsize(580, 460)
+        self.transient(master)
+        self._alive = True
+        self._last_sig = None
+        self._selected_sender = ""
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind("<Escape>", lambda _e: self._on_close())
+        _c_mins = int(self.node.chain.get_2fa_settings().get("auto_lock_minutes", 2))
+        if self.node.chain.is_2fa_confirmed() and self.node.chain.has_recoverable_2fa_secret() and lock_mins > 0 and time.time() > float(getattr(master, "_chpok_2fa_verified_until", 0.0)):
+            self.withdraw()
+            _c2 = ask_2fa_numpad_dialog(master, self.node.chain, "BlackChpok Chat 2FA", "\u0412\u0445\u0456\u0434 \u0443 \u0447\u0430\u0442 \u0447\u0435\u0440\u0435\u0437 \u0435\u043a\u0440\u0430\u043d\u043d\u0443 \u043a\u043b\u0430\u0432\u0456\u0430\u0442\u0443\u0440\u0443:")
+            if not _c2:
+                self._alive = False
+                self.destroy()
+                return
+            master._chpok_2fa_verified_until = time.time() + (_c_mins * 60)
+            self.deiconify()
+        self._build_ui()
+        self._tick_chat()
+
+    def _on_close(self) -> None:
+        self._alive = False
+        self.destroy()
+
+    def _build_ui(self) -> None:
+        hdr = tk.Frame(self, bg="#0f172a", padx=16, pady=10)
+        hdr.pack(side="top", fill="x")
+        left_h = tk.Frame(hdr, bg="#0f172a")
+        left_h.pack(side="left")
+        tk.Label(left_h, text="💬  Global On-Chain Chat ($CHPOK)", bg="#0f172a", fg="#38bdf8", font=("Segoe UI", 12, "bold")).pack(anchor="w")
+        self.auth_lbl = tk.Label(left_h, text="● Checking Google Drive key sync...", bg="#0f172a", fg="#94a3b8", font=("Segoe UI", 8, "bold"))
+        self.auth_lbl.pack(anchor="w", pady=(2, 0))
+
+        right_h = tk.Frame(hdr, bg="#0f172a")
+        right_h.pack(side="right")
+        self.bal_lbl = tk.Label(right_h, text="", bg="#111827", fg="#34d399", font=("Consolas", 10, "bold"), padx=10, pady=5)
+        self.bal_lbl.pack(anchor="e")
+
+        tk.Frame(self, bg="#1e293b", height=1).pack(side="top", fill="x")
+
+        self.fee_banner = tk.Label(
+            self,
+            text="✓ Тариф: 0.00000340 $CHPOK (x1 базовий)",
+            bg="#064e3b", fg="#34d399", font=("Segoe UI", 9, "bold"), padx=14, pady=6, anchor="w",
+        )
+        self.fee_banner.pack(side="top", fill="x", padx=14, pady=(8, 6))
+
+        tools_row = tk.Frame(self, bg="#090e1a")
+        tools_row.pack(side="top", fill="x", padx=14, pady=(0, 6))
+
+        tk.Label(tools_row, text="🔍 Пошук:", bg="#090e1a", fg="#94a3b8", font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 5))
+        self.search_v = tk.StringVar()
+        srch_e = tk.Entry(tools_row, textvariable=self.search_v, width=24, bg="#111827", fg="#f8fafc", insertbackground="#38bdf8", font=("Segoe UI", 9), relief="flat", highlightbackground="#334155", highlightthickness=1)
+        srch_e.pack(side="left", ipady=2)
+        tk.Button(tools_row, text="✕", command=lambda: (self.search_v.set(""), self._refresh(force=True)), bg="#1e293b", fg="#94a3b8", relief="flat", padx=6, pady=1, cursor="hand2").pack(side="left", padx=(3, 8))
+        self.search_v.trace_add("write", lambda *_a: self._refresh(force=True))
+
+        self.autoscroll_v = tk.BooleanVar(value=True)
+        tk.Checkbutton(tools_row, text="Автопрокрутка", variable=self.autoscroll_v, bg="#090e1a", fg="#38bdf8", selectcolor="#111827", activebackground="#090e1a", activeforeground="#38bdf8", font=("Segoe UI", 8, "bold")).pack(side="right", padx=(6, 0))
+
+        def _copy_picked_sender():
+            target_w = self._selected_sender or self.node.chain.address
+            self.clipboard_clear()
+            self.clipboard_append(target_w)
+            self.copy_btn.configure(text=f"✓ {target_w[:12]}...", fg="#34d399")
+            self.after(1800, lambda: self.copy_btn.configure(text="📋 Гаманець", fg="#cbd5e1") if self.winfo_exists() else None)
+
+        self.copy_btn = tk.Button(tools_row, text="📋 Гаманець", command=_copy_picked_sender, bg="#1e293b", fg="#cbd5e1", relief="flat", font=("Segoe UI", 8, "bold"), padx=8, pady=2, cursor="hand2")
+        self.copy_btn.pack(side="right")
+
+        foot = tk.Frame(self, bg="#0f172a", padx=14, pady=10)
+        foot.pack(side="bottom", fill="x")
+        self.in_v = tk.StringVar()
+        ent = tk.Entry(
+            foot, textvariable=self.in_v, bg="#111827", fg="#f8fafc", insertbackground="#38bdf8",
+            font=("Segoe UI", 10), relief="flat", highlightbackground="#334155", highlightthickness=1,
+        )
+        ent.pack(side="left", fill="x", expand=True, padx=(0, 8), ipady=7)
+        ent.focus_set()
+
+        def _send(_ev=None) -> None:
+            txt = self.in_v.get().strip()
+            if not txt:
+                return
+            try:
+                if self.node.chain.is_2fa_confirmed() and self.node.chain.get_2fa_settings().get('chat_require_2fa', False) and not ask_2fa_numpad_dialog(self, self.node.chain, 'Chat 2FA', '\u041f\u0456\u0434\u0442\u0432\u0435\u0440\u0434\u044c\u0442\u0435 \u043f\u043e\u0432\u0456\u0434\u043e\u043c\u043b\u0435\u043d\u043d\u044f 2FA:'):
+                    return
+                blk = self.node.chain.post_chat_message(txt)
+                self.in_v.set("")
+                p2p_eng = getattr(swarm_p2p, "ACTIVE_SWARM_ENGINE", None)
+                if p2p_eng is not None:
+                    threading.Thread(target=p2p_eng.broadcast_block, args=(blk,), daemon=True).start()
+                self._refresh(force=True)
+            except Exception as exc:
+                messagebox.showwarning("BlackChpok Chat ($CHPOK)", str(exc), parent=self)
+
+        ent.bind("<Return>", _send)
+        tk.Button(
+            foot, text="🚀 Надіслати", command=_send,
+            bg="#0284c7", fg="#ffffff", activebackground="#0369a1", activeforeground="#ffffff",
+            font=("Segoe UI", 9, "bold"), relief="flat", padx=16, pady=7, cursor="hand2",
+        ).pack(side="right")
+
+        box = tk.Frame(self, bg="#111827", highlightbackground="#1e293b", highlightthickness=1)
+        box.pack(side="top", fill="both", expand=True, padx=14, pady=(0, 8))
+        ysb = ttk.Scrollbar(box, orient="vertical")
+        self.feed_txt = tk.Text(
+            box, bg="#0b1120", fg="#f8fafc", font=("Segoe UI", 10),
+            wrap="word", relief="flat", padx=14, pady=12, yscrollcommand=ysb.set, state="disabled",
+        )
+        ysb.configure(command=self.feed_txt.yview)
+        ysb.pack(side="right", fill="y")
+        self.feed_txt.pack(side="left", fill="both", expand=True)
+
+        self.feed_txt.tag_configure("ts", foreground="#64748b", font=("Consolas", 8))
+        self.feed_txt.tag_configure("owner", foreground="#fbbf24", font=("Segoe UI", 9, "bold"))
+        self.feed_txt.tag_configure("peer", foreground="#38bdf8", font=("Consolas", 9, "bold"))
+        self.feed_txt.tag_configure("fee", foreground="#94a3b8", font=("Consolas", 8))
+        self.feed_txt.tag_configure("msg", foreground="#f1f5f9", font=("Segoe UI", 10))
+        self.feed_txt.tag_configure("sys", foreground="#94a3b8", font=("Segoe UI", 9, "italic"))
+
+    def _refresh(self, force: bool = False) -> None:
+        if not self._alive or not self.winfo_exists():
+            return
+        try:
+            ch = self.node.chain
+            gd_path = swarm_mesh.sync_keys_with_desktop_gdrive(ch.wallet_path.parent)
+            short_w = f"{ch.address[:12]}..{ch.address[-6:]}"
+            if gd_path:
+                self.auth_lbl.configure(text=f"\u25cf Google Drive Keys Synced  \u00b7  {short_w}", fg="#34d399")
+            else:
+                self.auth_lbl.configure(text=f"\u25cb Local Identity Key  \u00b7  {short_w}", fg="#fbbf24")
+            self.bal_lbl.configure(text=f"\U0001f48e {ch.balance():,.6f} $CHPOK")
+            fee_now, mult_now, _burst = ch.get_chat_fee_quote()
+            if mult_now > 1:
+                self.fee_banner.configure(
+                    text=f"\u26a0 \u0410\u041d\u0422\u0418\u0421\u041f\u0410\u041c (x{mult_now}): {fee_now:.7f} $CHPOK (\u0448\u0442\u0440\u0430\u0444\u0438 \u0439\u0434\u0443\u0442\u044c \u0432\u043b\u0430\u0441\u043d\u0438\u043a\u0443 \u00b7 \u0441\u043a\u0438\u0434\u0430\u043d\u043d\u044f \u0447\u0435\u0440\u0435\u0437 60\u0441)",
+                    bg="#451a03", fg="#fbbf24",
+                )
+            else:
+                self.fee_banner.configure(
+                    text=f"\u2713 \u0422\u0430\u0440\u0438\u0444: {fee_now:.7f} $CHPOK (x1 \u0431\u0430\u0437\u043e\u0432\u0438\u0439 \u00b7 \u043f\u0440\u0438 \u0441\u043f\u0430\u043c\u0456 >3/\u0445\u0432 \u0442\u0430\u0440\u0438\u0444 \u0437\u0440\u043e\u0441\u0442\u0430\u0454 x2, x4, x8...)",
+                    bg="#064e3b", fg="#34d399",
+                )
+            q = self.search_v.get().strip().lower()
+            chat_blks = [b for b in ch.blocks if b.recipient == "CHPOK_GLOBAL_CHAT"]
+            sig = (len(chat_blks), chat_blks[-1].block_hash if chat_blks else "", q)
+            if force or self._last_sig != sig:
+                self._last_sig = sig
+                self.feed_txt.configure(state="normal")
+                self.feed_txt.delete("1.0", "end")
+                shown = 0
+                import datetime as _dt
+                for idx_m, b in enumerate(chat_blks[-250:]):
+                    msg_body = str(b.gpu_fingerprint or "")
+                    if msg_body.startswith("CHAT:"):
+                        msg_body = msg_body[5:]
+                    if q and q not in f"{b.sender} {msg_body}".lower():
+                        continue
+                    shown += 1
+                    self._selected_sender = b.sender
+                    ts_s = _dt.datetime.fromtimestamp(float(b.timestamp)).strftime("%H:%M:%S")
+                    is_own = (b.sender == swarm_mesh.OWNER_TREASURY_ADDRESS)
+                    role_s = "\U0001f451 OWNER" if is_own else f"{b.sender[:10]}..{b.sender[-6:]}"
+                    tag_click = f"snd_{idx_m}"
+                    self.feed_txt.tag_configure(tag_click, underline=True)
+                    self.feed_txt.tag_bind(tag_click, "<Button-1>", lambda _e, addr_w=b.sender: (self.clipboard_clear(), self.clipboard_append(addr_w), self.copy_btn.configure(text=f"\u2713 {addr_w[:12]}...", fg="#34d399")))
+                    self.feed_txt.insert("end", f"[{ts_s}] ", "ts")
+                    self.feed_txt.insert("end", f"{role_s}", ("owner" if is_own else "peer", tag_click))
+                    self.feed_txt.insert("end", f"  \u00b7 {b.fee_treasury:.7f} $CHPOK  [\U0001f4cb]\n", ("fee", tag_click))
+                    self.feed_txt.insert("end", f"{msg_body}\n\n", "msg")
+                if shown == 0:
+                    self.feed_txt.insert("end", "\U0001f4ac \u041f\u043e\u0432\u0456\u0434\u043e\u043c\u043b\u0435\u043d\u044c \u043f\u043e\u043a\u0438 \u043d\u0435\u043c\u0430\u0454 \u0430\u0431\u043e \u043d\u0456\u0447\u043e\u0433\u043e \u043d\u0435 \u0437\u043d\u0430\u0439\u0434\u0435\u043d\u043e \u0437\u0430 \u043f\u043e\u0448\u0443\u043a\u043e\u043c.\n", "sys")
+                if self.autoscroll_v.get():
+                    self.feed_txt.see("end")
+                self.feed_txt.configure(state="disabled")
+        except Exception:
+            pass
+
+    def _tick_chat(self) -> None:
+        if not self._alive:
+            return
+        self._refresh(force=False)
+        if self._alive:
+            self.after(1500, self._tick_chat)
+

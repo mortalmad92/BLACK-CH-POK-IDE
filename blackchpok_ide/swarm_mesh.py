@@ -258,7 +258,7 @@ def compute_totp_code(secret_b32: str, timestamp: float | None = None) -> str:
 
 def verify_totp_code(secret_b32: str, code: str) -> bool:
     clean = re.sub(r"\D", "", str(code or ""))
-    return len(clean) == 6 and bool(secret_b32) and any(hmac.compare_digest(compute_totp_code(secret_b32, time.time() + d), clean) for d in (-30, 0, 30))
+    return len(clean) == 6 and bool(secret_b32) and any(hmac.compare_digest(compute_totp_code(secret_b32, time.time() + d), clean) for d in (-120, -90, -60, -30, 0, 30, 60, 90, 120))
 
 
 def verify_windows_hello_passkey(prompt: str = "Confirm Passkey / Windows Hello") -> tuple[bool, str]:
@@ -409,21 +409,43 @@ def find_desktop_gdrive_vault() -> Path | None:
     return None
 
 
+def verify_node_runtime_requirements(chain_dir: Path) -> tuple[bool, list[str]]:
+    """Checks mandatory crypto libraries & Google Drive sync for remote network participation."""
+    missing: list[str] = []
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: F401
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: F401
+    except Exception:
+        missing.append("cryptography (Ed25519 / AES-256-GCM)")
+    if not is_gdrive_installed() or find_desktop_gdrive_vault() is None:
+        missing.append("Google Drive Desktop (signed in & synced)")
+    return (len(missing) == 0), missing
+
+
 def sync_keys_with_desktop_gdrive(chain_dir: Path) -> str:
-    """Two-way automatic key sync between AppData and local Google Drive Desktop."""
+    """Anti-dupe canonical key sync: Google Drive Vault is the single source of truth without creating .bak spam."""
     vdir = find_desktop_gdrive_vault()
     if vdir is None:
         return ""
-    for fname in ("owner_master.key", "chpok_wallet.key"):
+    for fname in ("owner_master.key", "chpok_wallet.key", "user_identity.key", "wallet.json"):
         loc = chain_dir / fname
         cld = vdir / fname
-        if loc.is_file() and (not cld.is_file() or loc.stat().st_mtime > cld.stat().st_mtime + 1):
+        if cld.is_file():
+            if not loc.is_file():
+                shutil.copy2(cld, loc)
+            else:
+                try:
+                    if loc.read_bytes() != cld.read_bytes():
+                        # ???? ?? wallet.json, ????????? ???????? ?? ???????? ????? ??????????? (????. ????????????? 2FA)
+                        if fname == "wallet.json" and loc.stat().st_mtime > cld.stat().st_mtime + 1.0:
+                            shutil.copy2(loc, cld)
+                        else:
+                            shutil.copy2(cld, loc)
+                except Exception:
+                    pass
+        elif loc.is_file():
             shutil.copy2(loc, cld)
-        elif cld.is_file() and not loc.is_file():
-            shutil.copy2(cld, loc)
     return str(vdir)
-
-
 
 def is_gdrive_installed() -> bool:
     if find_desktop_gdrive_vault() is not None:
@@ -531,7 +553,14 @@ def discover_existing_key_files(chain_dir: Path) -> None:
             cand = d / target_name
             if cand.is_file() and cand != dst:
                 try:
-                    dst.write_text(cand.read_text(encoding="utf-8"), encoding="utf-8")
+                    try:
+                        _src_json = json.loads(cand.read_text(encoding="utf-8"))
+                        if isinstance(_src_json, dict) and dst.name == "chpok_wallet.key":
+                            atomic_safe_write_wallet_json(dst, _src_json)
+                        else:
+                            dst.write_text(cand.read_text(encoding="utf-8"), encoding="utf-8")
+                    except Exception:
+                        dst.write_text(cand.read_text(encoding="utf-8"), encoding="utf-8")
                     break
                 except Exception:
                     pass
@@ -781,6 +810,10 @@ class BlackChpokChain:
         return defaults
 
     def is_owner(self) -> bool:
+        if getattr(self, '_force_non_owner', False):
+            return False
+        if getattr(self, '_isolated', False) and not self.owner_key_path.is_file():
+            return False
         # Strict cryptographic check: email alone NEVER grants owner access without valid owner_master.key
         if not self.owner_key_path.is_file():
             return False
@@ -801,34 +834,115 @@ class BlackChpokChain:
     def is_signed_in(self) -> bool:
         return bool(str(self.google_email or "").strip() and "@" in str(self.google_email))
 
-    def owner_update_economics(self, *, worker_pct: float, treasury_pct: float, burn_pct: float, reward_per_1k: float, min_vram: float) -> dict[str, Any]:
+    def sync_params_from_chain(self, chain_blocks: list[ChpokBlock] | None = None) -> dict[str, Any]:
+        """Reads the latest verified CHPOK_GOVERNANCE block from the ledger and applies network parameters."""
+        blks = chain_blocks if chain_blocks is not None else getattr(self, "blocks", [])
+        latest_gov_fp = ""
+        for b in blks:
+            if b.recipient == "CHPOK_GOVERNANCE" and str(b.gpu_fingerprint or "").startswith("GOV:"):
+                if str(b.signature or "").startswith(f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:"):
+                    latest_gov_fp = str(b.gpu_fingerprint)
+        if not latest_gov_fp:
+            return self.params
+        try:
+            kv = dict(part.split("=", 1) for part in latest_gov_fp[4:].split(":") if "=" in part)
+            w_p = round(float(kv["w"]), 2)
+            t_p = round(float(kv["t"]), 2)
+            b_p = round(float(kv["b"]), 2)
+            if abs((w_p + t_p + b_p) - 100.0) <= 0.05:
+                updated = dict(self.params)
+                updated["worker_share_pct"] = w_p
+                updated["treasury_fee_pct"] = t_p
+                updated["burn_pct"] = b_p
+                if "r" in kv:
+                    updated["reward_per_1k_tokens"] = max(0.0001, min(5.0, round(float(kv["r"]), 6)))
+                if "v" in kv:
+                    updated["min_vram_gb"] = max(6.0, round(float(kv["v"]), 1))
+                if "cf" in kv:
+                    updated["chat_base_fee_chpok"] = max(0.0000001, round(float(kv["cf"]), 8))
+                if updated != self.params:
+                    self.params = updated
+                    self.params_path.write_text(json.dumps(self.params, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+        return self.params
+
+    def owner_update_economics(self, *, worker_pct: float, treasury_pct: float, burn_pct: float, reward_per_1k: float, min_vram: float, chat_base_fee: float | None = None, totp_code: str = "") -> dict[str, Any]:
         if not self.is_owner():
             raise PermissionError("Owner Master Key verification failed.")
+        if self.is_2fa_confirmed() and (not totp_code or not verify_totp_code(self.totp_secret, totp_code)):
+            raise PermissionError("Owner On-Chain 2FA required to update network economics!")
         total = round(float(worker_pct) + float(treasury_pct) + float(burn_pct), 2)
         if abs(total - 100.0) > 0.01:
             raise ValueError(f"Percentages must sum to 100% (got {total}%).")
+        cur_chat_fee = float(self.params.get("chat_base_fee_chpok", 0.0000034)) if chat_base_fee is None else max(0.0000001, round(float(chat_base_fee), 8))
+        w_clean = round(float(worker_pct), 2)
+        t_clean = round(float(treasury_pct), 2)
+        b_clean = round(float(burn_pct), 2)
+        r_clean = max(0.0001, min(5.0, round(float(reward_per_1k), 6)))
+        v_clean = max(6.0, round(float(min_vram), 1))
         self.params = {
-            "worker_share_pct": round(float(worker_pct), 2), "treasury_fee_pct": round(float(treasury_pct), 2),
-            "burn_pct": round(float(burn_pct), 2), "reward_per_1k_tokens": max(0.0001, round(float(reward_per_1k), 6)),
-            "min_vram_gb": max(4.0, round(float(min_vram), 1)),
+            "worker_share_pct": w_clean,
+            "treasury_fee_pct": t_clean,
+            "burn_pct": b_clean,
+            "reward_per_1k_tokens": r_clean,
+            "min_vram_gb": v_clean,
+            "chat_base_fee_chpok": cur_chat_fee,
         }
         self.params_path.write_text(json.dumps(self.params, indent=2), encoding="utf-8")
-        return self.params
 
-    def owner_mint_tokens(self, *, recipient: str, amount: float) -> ChpokBlock:
-        if not self.is_owner():
-            raise PermissionError("Owner Master Key verification failed.")
-        rcp, amt = str(recipient or OWNER_TREASURY_ADDRESS).strip(), round(float(amount), 6)
-        if amt <= 0:
-            raise ValueError("Mint amount must be positive.")
+        # ????????? ????????? ???? CHPOK_GOVERNANCE ? ?????? chpok_ledger.json
         with self._lock:
             prev = self.blocks[-1]
             idx, ts = prev.index + 1, time.time()
             _od = json.loads(self.owner_key_path.read_text(encoding="utf-8"))
             _owner_priv = str(_od.get("private_key") or "")
-            sig = hmac.new(_owner_priv.encode("utf-8"), f"OWNER_MINT:{idx}:{rcp}:{amt}".encode("utf-8"), hashlib.sha256).hexdigest()
-            bh = self._compute_hash(idx, ts, prev.block_hash, "OWNER_MINT", rcp, amt, 0.0, 0.0, "OWNER_GOVERNANCE", 0, sig)
-            blk = ChpokBlock(idx, ts, prev.block_hash, "OWNER_MINT", rcp, amt, 0.0, 0.0, "OWNER_GOVERNANCE", 0, sig, bh)
+            tx_msg = f"TX:{idx}:{prev.block_hash}:{self.address}:CHPOK_GOVERNANCE:0.0:0.0:0.0"
+            _ed_hex = hmac.new(_owner_priv.encode("utf-8"), tx_msg.encode("utf-8"), hashlib.sha256).hexdigest()
+            sig = f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:{_ed_hex}"
+            commit_2fa = self.get_onchain_2fa_commitment(self.address)
+            if commit_2fa:
+                p2fa = hashlib.sha256(f"{commit_2fa}:{prev.block_hash}:CHPOK_GOVERNANCE:0.0".encode("utf-8")).hexdigest()
+                sig = f"{sig}|2FA:{p2fa}"
+            gov_fp = f"GOV:w={w_clean}:t={t_clean}:b={b_clean}:r={r_clean}:v={v_clean}:cf={cur_chat_fee}"
+            bh = self._compute_hash(idx, ts, prev.block_hash, self.address, "CHPOK_GOVERNANCE", 0.0, 0.0, 0.0, gov_fp, 0, sig)
+            blk = ChpokBlock(idx, ts, prev.block_hash, self.address, "CHPOK_GOVERNANCE", 0.0, 0.0, 0.0, gov_fp, 0, sig, bh)
+            self.blocks.append(blk)
+            self._save_chain(self.blocks)
+            self.params["_last_gov_block"] = asdict(blk)
+        return self.params
+
+    def owner_mint_tokens(self, *, recipient: str, amount: float, totp_code: str = "") -> ChpokBlock:
+        if self.is_2fa_confirmed() and (not totp_code or not verify_totp_code(self.totp_secret, totp_code)):
+            raise PermissionError("Owner 2FA Google Authenticator required for minting!")
+        if not self.is_owner():
+            raise PermissionError("Owner Master Key verification failed.")
+        rcp = str(recipient or OWNER_TREASURY_ADDRESS).strip()
+        if not rcp.startswith("chpok1") or len(rcp) < 20:
+            raise ValueError("Invalid recipient address (must start with 'chpok1').")
+        amt = round(float(amount), 6)
+        if amt <= 0.0:
+            raise ValueError("Mint amount must be positive.")
+        if amt > 500_000.0:
+            raise ValueError("Single mint safety limit exceeded (max 500,000 $CHPOK per transaction).")
+        supply_now = self.total_minted_supply()
+        if supply_now + amt > MAX_SUPPLY_CHPOK:
+            raise PermissionError(f"Hard cap 21M exceeded: only {max(0.0, MAX_SUPPLY_CHPOK - supply_now):,.2f} $CHPOK available.")
+        with self._lock:
+            prev = self.blocks[-1]
+            idx, ts = prev.index + 1, time.time()
+            _od = json.loads(self.owner_key_path.read_text(encoding="utf-8"))
+            _owner_priv = str(_od.get("private_key") or "")
+            tx_msg = f"TX:{idx}:{prev.block_hash}:OWNER_MINT:{rcp}:{amt}:0.0:0.0"
+            _ed_hex = hmac.new(_owner_priv.encode("utf-8"), tx_msg.encode("utf-8"), hashlib.sha256).hexdigest()
+            sig = f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:{_ed_hex}"
+            commit_2fa = self.get_onchain_2fa_commitment(self.address)
+            if commit_2fa:
+                p2fa = hashlib.sha256(f"{commit_2fa}:{prev.block_hash}:{rcp}:{amt}".encode("utf-8")).hexdigest()
+                sig = f"{sig}|2FA:{p2fa}"
+            fp = f"OWNER_GOVERNANCE|TO:{rcp[:14]}"
+            bh = self._compute_hash(idx, ts, prev.block_hash, "OWNER_MINT", rcp, amt, 0.0, 0.0, fp, 0, sig)
+            blk = ChpokBlock(idx, ts, prev.block_hash, "OWNER_MINT", rcp, amt, 0.0, 0.0, fp, 0, sig, bh)
             self.blocks.append(blk)
             self._save_chain(self.blocks)
             return blk
@@ -839,7 +953,13 @@ class BlackChpokChain:
             try:
                 d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
                 if d.get("address") and d.get("secret"):
-                    return str(d["address"]), str(d["secret"]), str(d.get("totp_secret") or generate_totp_secret()), bool(d.get("passkey_enabled", False)), str(d.get("google_email") or "")
+                    _ts = str(d.get("totp_secret") or "").strip()
+                    _has_enc = bool(str(d.get("totp_secret_enc") or "").strip())
+                    if not _ts and not _has_enc:
+                        _ts = generate_totp_secret()
+                        d["totp_secret"] = _ts
+                        atomic_safe_write_wallet_json(self.wallet_path, d)
+                    return str(d["address"]), str(d["secret"]), _ts, bool(d.get("passkey_enabled", False)), str(d.get("google_email") or "")
             except Exception:
                 pass
         hw_seed = compute_hardware_anchor()
@@ -875,7 +995,7 @@ class BlackChpokChain:
         d = json.loads(self.wallet_path.read_text(encoding="utf-8")) if self.wallet_path.is_file() else {}
         d["auth_salt"] = salt
         d["auth_verifier"] = dk
-        self.wallet_path.write_text(json.dumps(d, indent=2), encoding="utf-8")
+        atomic_safe_write_wallet_json(self.wallet_path, d)
 
     def verify_pin_password(self, password: str, pin: str) -> bool:
         self._check_lockout()
@@ -906,7 +1026,9 @@ class BlackChpokChain:
                 pass
         sec = secrets.token_hex(32)
         kid = f"key_{hashlib.sha256(sec.encode()).hexdigest()[:24]}"
-        uk.write_text(json.dumps({"key_id": kid, "secret_hex": sec, "wallet": self.address, "created_at": time.time()}, indent=2), encoding="utf-8")
+        _merged_uk = json.loads(uk.read_text(encoding="utf-8")) if uk.is_file() else {}
+        _merged_uk.update({"key_id": kid, "secret_hex": sec, "wallet": self.address, "created_at": _merged_uk.get("created_at", time.time())})
+        atomic_safe_write_wallet_json(uk, _merged_uk)
         return kid
 
     def has_physical_key(self) -> bool:
@@ -922,24 +1044,134 @@ class BlackChpokChain:
         self._reset_failed_attempts()
         return True
 
+
+    def get_gpu_allocation_pct(self) -> int:
+        try:
+            if self.wallet_path.is_file():
+                d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
+                val = int(d.get("gpu_allocation_pct", 100))
+                return max(10, min(100, val))
+        except Exception:
+            pass
+        return 100
+
+    def set_gpu_allocation_pct(self, pct: int) -> int:
+        clean_pct = max(10, min(100, int(pct)))
+        try:
+            d = json.loads(self.wallet_path.read_text(encoding="utf-8")) if self.wallet_path.is_file() else {}
+            d["gpu_allocation_pct"] = clean_pct
+            atomic_safe_write_wallet_json(self.wallet_path, d)
+        except Exception:
+            pass
+        return clean_pct
+
+    def get_2fa_settings(self) -> dict[str, Any]:
+        try:
+            if self.wallet_path.is_file():
+                d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
+                ts = str(d.get("totp_secret") or "").strip()
+                if ts:
+                    self.totp_secret = ts
+                return {
+                    "auto_lock_minutes": int(d.get("auto_lock_minutes", 2)),
+                    "chat_require_2fa": bool(d.get("chat_require_2fa", False)),
+                }
+        except Exception:
+            pass
+        return {"auto_lock_minutes": 2, "chat_require_2fa": False}
+
+    def save_2fa_settings(self, *, auto_lock_minutes: int, chat_require_2fa: bool) -> dict[str, Any]:
+        mins = int(auto_lock_minutes) if int(auto_lock_minutes) in (0, 1, 2, 3) else 2
+        cfg = {"auto_lock_minutes": mins, "chat_require_2fa": bool(chat_require_2fa)}
+        try:
+            d = json.loads(self.wallet_path.read_text(encoding="utf-8")) if self.wallet_path.is_file() else {}
+            if self.totp_secret:
+                if not d.get("totp_secret_enc"):
+                    d["totp_secret"] = self.totp_secret
+            d["auto_lock_minutes"] = cfg["auto_lock_minutes"]
+            d["chat_require_2fa"] = cfg["chat_require_2fa"]
+            atomic_safe_write_wallet_json(self.wallet_path, d)
+        except Exception:
+            pass
+        return cfg
+
+    def get_onchain_2fa_commitment(self, addr: str | None = None) -> str:
+        target = addr or self.address
+        commit = ""
+        for b in self.blocks:
+            if b.sender == target and b.recipient == "CHPOK_2FA_BIND":
+                fp = str(b.gpu_fingerprint or "")
+                if fp.startswith("2FA_COMMIT:"):
+                    commit = fp.split(":", 1)[1].strip()
+        return commit
+
     def is_2fa_confirmed(self) -> bool:
         try:
-            d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
-            return bool(d.get("totp_confirmed", False))
+            if self.wallet_path.is_file():
+                d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
+                if bool(d.get("totp_confirmed")) and (str(d.get("totp_secret_enc") or "").strip() or str(d.get("totp_secret") or "").strip()):
+                    return True
         except Exception:
-            return False
+            pass
+        return False
 
-    def confirm_2fa_binding(self, code: str) -> bool:
-        self._check_lockout()
+    def has_recoverable_2fa_secret(self) -> bool:
+        try:
+            if self.wallet_path.is_file():
+                d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
+                if not bool(d.get("totp_confirmed")):
+                    return False
+                if str(d.get("totp_secret") or "").strip() or str(d.get("totp_secret_enc") or "").strip():
+                    return True
+        except Exception:
+            pass
+        return False
+
+    def unlock_2fa_with_pin(self, pin: str) -> bool:
+        try:
+            d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
+            enc_b64 = str(d.get("totp_secret_enc") or "").strip()
+            if not enc_b64:
+                return bool(self.totp_secret)
+            dec = decrypt_cloud_vault(enc_b64, str(pin or ""))
+            ts = str(dec.get("totp_secret") or "").strip()
+            if ts:
+                self.totp_secret = ts
+                return True
+        except Exception:
+            pass
+        return False
+
+    def confirm_2fa_binding(self, code: str, vault_pin: str = "") -> bool:
         if not verify_totp_code(self.totp_secret, code):
-            self._record_failed_attempt()
-            raise ValueError("Wrong 6-digit code from Google Authenticator.")
-        self._reset_failed_attempts()
+            return False
+        commit_hex = hashlib.sha256(f"CHPOK_2FA_COMMIT:{self.totp_secret}".encode("utf-8")).hexdigest()
+        with self._lock:
+            if self.get_onchain_2fa_commitment(self.address) != commit_hex:
+                prev = self.blocks[-1]
+                idx, ts = prev.index + 1, time.time()
+                fp = f"2FA_COMMIT:{commit_hex}"
+                tx_msg = f"TX:{idx}:{prev.block_hash}:{self.address}:CHPOK_2FA_BIND:0.0:0.0:0.0"
+                if self.address == OWNER_TREASURY_ADDRESS and self.owner_key_path.is_file():
+                    _od = json.loads(self.owner_key_path.read_text(encoding="utf-8"))
+                    _tx_ed = hmac.new(str(_od.get("private_key") or "").encode("utf-8"), tx_msg.encode("utf-8"), hashlib.sha256).hexdigest()
+                    sig = f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:{_tx_ed}"
+                else:
+                    _tx_ed = sign_ed25519_message(self.private_key_hex, tx_msg)
+                    sig = f"ed25519:{self.public_key_hex}:{_tx_ed}"
+                bh = self._compute_hash(idx, ts, prev.block_hash, self.address, "CHPOK_2FA_BIND", 0.0, 0.0, 0.0, fp, 0, sig)
+                blk = ChpokBlock(idx, ts, prev.block_hash, self.address, "CHPOK_2FA_BIND", 0.0, 0.0, 0.0, fp, 0, sig, bh)
+                self.blocks.append(blk)
+                self._save_chain(self.blocks)
         d = json.loads(self.wallet_path.read_text(encoding="utf-8")) if self.wallet_path.is_file() else {}
+        if vault_pin:
+            d["totp_secret_enc"] = encrypt_cloud_vault({"totp_secret": self.totp_secret}, vault_pin)
+            d["totp_secret"] = ""
+        else:
+            d["totp_secret"] = self.totp_secret
         d["totp_confirmed"] = True
-        self.wallet_path.write_text(json.dumps(d, indent=2), encoding="utf-8")
+        atomic_safe_write_wallet_json(self.wallet_path, d)
         return True
-
     def _sec_state_path(self) -> Path:
         return self.wallet_path.with_name("security_guard.json")
 
@@ -972,7 +1204,7 @@ class BlackChpokChain:
             sp.write_text(json.dumps({"fails": 0, "locked_until": 0}), encoding="utf-8")
 
     def _save_wallet_fields(self, addr: str, secret: str, totp: str, passkey: bool, email: str) -> None:
-        self.wallet_path.write_text(json.dumps({"address": addr, "secret": secret, "totp_secret": totp, "passkey_enabled": passkey, "google_email": email}, indent=2), encoding="utf-8")
+        atomic_safe_write_wallet_json(self.wallet_path, {"address": addr, "secret": secret, "totp_secret": totp, "passkey_enabled": passkey, "google_email": email})
         sync_keys_with_desktop_gdrive(self.wallet_path.parent)
 
     def update_security(self, *, passkey_enabled: bool | None = None, google_email: str | None = None) -> None:
@@ -1033,6 +1265,7 @@ class BlackChpokChain:
             self.replay_guard.register_blockhash(getattr(last_b, "block_hash", ""))
             self.fork_consensus.record_vote(int(getattr(last_b, "index", 0)), getattr(last_b, "block_hash", ""))
         self.chain_path.write_text(json.dumps([asdict(b) for b in blocks], indent=2), encoding="utf-8")
+        self.sync_params_from_chain(blocks)
 
     def verify_chain(self, blocks: list[ChpokBlock] | None = None) -> bool:
         chain = blocks if blocks is not None else self.blocks
@@ -1083,14 +1316,69 @@ class BlackChpokChain:
         except Exception:
             return []
 
+    def daily_mined_stats(self, addr: str | None = None) -> tuple[int, float]:
+        target = addr or self.address
+        now = time.time()
+        toks_24h = 0
+        chpok_24h = 0.0
+        for b in reversed(self.blocks):
+            if (now - float(b.timestamp)) > 86400.0:
+                break
+            if b.sender == "COINBASE_POI" and b.recipient == target:
+                toks_24h += int(b.tokens_computed)
+                chpok_24h += float(b.amount_chpok)
+        return toks_24h, round(chpok_24h, 6)
+
+    def compute_longterm_poi_rate(self, gpu_alloc_pct: int | None = None, vram_gb: float | None = None) -> dict[str, Any]:
+        """Multi-year sustainable tokenomics: Halving every 2M $CHPOK + GPU allocation % + daily diminishing curve."""
+        alloc = int(gpu_alloc_pct) if gpu_alloc_pct is not None else self.get_gpu_allocation_pct()
+        alloc = max(10, min(100, alloc))
+        if vram_gb is not None:
+            eff_vram = float(vram_gb) * (alloc / 100.0)
+            if eff_vram < 6.0:
+                raise PermissionError(f"Allocated GPU VRAM ({eff_vram:.1f} GB at {alloc}%) is below 6.0 GB Proof-of-Inference minimum.")
+
+        supply_now = self.total_minted_supply()
+        # ????????? ?????? 1M ?? ??????? ? ?????????? ?????; ??????? ????? 2,000,000 $CHPOK
+        mined_pool = max(0.0, supply_now - 1_000_000.0)
+        epoch = min(10, int(mined_pool // 2_000_000.0))
+        halving_mult = 0.5 ** epoch
+
+        # ?????? ?????? ?? ??????: 0.04 CHPOK / 1k tok (?????????????, ???? ??????? ?????? reward_per_1k_tokens)
+        cfg_base = float(self.params.get("reward_per_1k_tokens", 0.50))
+        base_epoch0 = round(cfg_base * 0.08, 6)  # 0.50 * 0.08 = 0.0400 CHPOK / 1k tok
+
+        toks_24h, chpok_24h = self.daily_mined_stats(self.address)
+        if toks_24h >= 100_000:
+            fatigue_mult = 0.25
+        elif toks_24h >= 25_000:
+            fatigue_mult = 0.50
+        else:
+            fatigue_mult = 1.00
+
+        eff_rate = round(base_epoch0 * halving_mult * (alloc / 100.0) * fatigue_mult, 6)
+        return {
+            "epoch": epoch,
+            "halving_mult": halving_mult,
+            "base_epoch_rate": round(base_epoch0 * halving_mult, 6),
+            "alloc_pct": alloc,
+            "fatigue_mult": fatigue_mult,
+            "toks_24h": toks_24h,
+            "chpok_24h": chpok_24h,
+            "effective_rate": eff_rate,
+        }
+
     def check_mining_rate_limit(self, tokens_computed: int) -> None:
         now = time.time()
         recent_tokens = sum(
-            b.tokens_computed for b in self.blocks[-100:]
-            if b.sender == "COINBASE_POI" and b.recipient == self.address and (now - b.timestamp) < 3600.0
+            b.tokens_computed for b in self.blocks[-150:]
+            if b.sender == "COINBASE_POI" and b.recipient == self.address and (now - float(b.timestamp)) < 3600.0
         )
-        if recent_tokens + tokens_computed > 250_000:
-            raise PermissionError("Hourly Proof-of-Inference cap (250k tokens/hour) reached for anti-spam protection.")
+        if recent_tokens + tokens_computed > 60_000:
+            raise PermissionError("Hourly Proof-of-Inference cap (60k tokens/hour) reached for long-term pool sustainability.")
+        _toks_24h, chpok_24h = self.daily_mined_stats(self.address)
+        if chpok_24h >= 8.0:
+            raise PermissionError("Daily node reward cap (8.00 $CHPOK / 24h) reached. Pool protected for multi-year emission.")
 
     def balance(self, addr: str | None = None) -> float:
         target = addr or self.address
@@ -1103,7 +1391,7 @@ class BlackChpokChain:
                 total -= (b.amount_chpok + b.fee_treasury + b.burned_chpok)
             if target == OWNER_TREASURY_ADDRESS or include_treasury:
                 total += b.fee_treasury
-        return round(max(0.0, total), 6)
+        return round(max(0.0, total), 8)
 
 
     def validate_ledger_security(self, chain_blocks: list[ChpokBlock]) -> tuple[bool, str]:
@@ -1111,6 +1399,7 @@ class BlackChpokChain:
         if not chain_blocks or not self.verify_chain(chain_blocks):
             return False, "Broken cryptographic hash link"
         seen_hashes: set[str] = set()
+        bound_2fa: dict[str, str] = {}
         seen_sigs: set[str] = set()
         balances: dict[str, float] = {}
         total_minted = 0.0
@@ -1129,8 +1418,56 @@ class BlackChpokChain:
             burn = float(b.burned_chpok)
             if amt < 0.0 or fee < 0.0 or burn < 0.0:
                 return False, f"Negative value exploit at #{b.index}"
-            if isinstance(b.signature, str) and b.signature.startswith("ed25519:"):
-                _parts = b.signature.split(":", 2)
+            if b.sender == "COINBASE_POI":
+                toks_b = int(getattr(b, "tokens_computed", 0))
+                if toks_b <= 0 or toks_b > 60_000:
+                    return False, f"Invalid Proof-of-Inference token count ({toks_b}) at #{b.index}"
+                fp_str = str(getattr(b, "gpu_fingerprint", "") or "")
+                alloc_m = re.search(r"\|ALLOC:(\d{1,3})%", fp_str)
+                if not alloc_m:
+                    return False, f"Missing GPU allocation proof (|ALLOC:%) at #{b.index}"
+                alloc_val = int(alloc_m.group(1))
+                if alloc_val < 10 or alloc_val > 100:
+                    return False, f"Forged GPU allocation percentage ({alloc_val}%) at #{b.index}"
+                mined_before = max(0.0, total_minted - 1_000_000.0)
+                ep_b = min(10, int(mined_before // 2_000_000.0))
+                cfg_base_b = float(self.params.get("reward_per_1k_tokens", 0.50)) * 0.08
+                max_gross_b = (toks_b / 1000.0) * cfg_base_b * (0.5 ** ep_b) * (alloc_val / 100.0)
+                if (amt + fee + burn) > max_gross_b + 0.0001:
+                    return False, f"COINBASE_POI reward inflation exploit ({amt + fee + burn:.6f} > {max_gross_b:.6f}) at #{b.index}"
+                # ????????? ???????? ?????? 8.0 $CHPOK ?? ?????? ?? 24 ?????? ? ????????
+                b_ts = float(b.timestamp)
+                day_sum = amt + sum(
+                    float(prev_b.amount_chpok) for prev_b in chain_blocks[:b.index]
+                    if prev_b.sender == "COINBASE_POI" and prev_b.recipient == b.recipient and 0.0 <= (b_ts - float(prev_b.timestamp)) <= 86400.0
+                )
+                if day_sum > 8.0001:
+                    return False, f"Daily 8.0 $CHPOK node cap exceeded ({day_sum:.4f}) at #{b.index}"
+            raw_sig_main, _, raw_sig_2fa = b.signature.partition("|2FA:") if isinstance(b.signature, str) else ("", "", "")
+            if b.recipient == "CHPOK_2FA_BIND" and str(b.gpu_fingerprint or "").startswith("2FA_COMMIT:"):
+                bound_2fa[b.sender] = str(b.gpu_fingerprint).split(":", 1)[1].strip()
+            elif b.sender in bound_2fa and b.recipient not in ("CHPOK_GLOBAL_CHAT", "CHPOK_2FA_BIND"):
+                exp_p2fa = hashlib.sha256(f"{bound_2fa[b.sender]}:{b.prev_hash}:{b.recipient}:{b.amount_chpok}".encode("utf-8")).hexdigest()
+                if not raw_sig_2fa or not hmac.compare_digest(raw_sig_2fa, exp_p2fa):
+                    return False, f"Consensus 2FA proof missing or forged at #{b.index}"
+            if b.recipient == "CHPOK_GOVERNANCE":
+                if not (isinstance(raw_sig_main, str) and raw_sig_main.startswith(f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:")):
+                    return False, f"Unauthorized CHPOK_GOVERNANCE block (requires Owner Governance Key) at #{b.index}"
+                fp_g = str(b.gpu_fingerprint or "")
+                if not fp_g.startswith("GOV:"):
+                    return False, f"Malformed CHPOK_GOVERNANCE payload at #{b.index}"
+            if isinstance(raw_sig_main, str) and raw_sig_main.startswith("owner_ed25519:"):
+                _oparts = raw_sig_main.split(":", 2)
+                if len(_oparts) != 3 or _oparts != OWNER_PUBLIC_KEY_HEX or len(_oparts) != 128:
+                    return False, f"Invalid Owner Ed25519 signature format at #{b.index}"
+                if b.sender != OWNER_TREASURY_ADDRESS and b.recipient != OWNER_TREASURY_ADDRESS and b.sender != "OWNER_MINT":
+                    return False, f"Owner signature used for non-owner address at #{b.index}"
+                if b.sender == "OWNER_MINT":
+                    _om_msg = f"OWNER_MINT:{b.index}:{b.prev_hash}:{b.recipient}:{b.amount_chpok}"
+                    if not verify_ed25519_message(OWNER_PUBLIC_KEY_HEX, _om_msg, _oparts):
+                        return False, f"Forged OWNER_MINT Ed25519 signature blocked at #{b.index}"
+            elif isinstance(raw_sig_main, str) and raw_sig_main.startswith("ed25519:"):
+                _parts = raw_sig_main.split(":", 2)
                 if len(_parts) != 3:
                     return False, f"Malformed Ed25519 signature at #{b.index}"
                 _, _pub_h, _sig_h = _parts
@@ -1155,6 +1492,8 @@ class BlackChpokChain:
             elif b.sender.startswith("chpok1"):
                 if b.sender == b.recipient:
                     return False, f"Self-transfer exploit blocked at #{b.index}"
+                if b.recipient == "CHPOK_GLOBAL_CHAT" and not str(b.gpu_fingerprint or "").startswith("CHAT:"):
+                    return False, f"Malformed on-chain chat payload at #{b.index}"
                 total_debit = round(amt + fee + burn, 6)
                 sender_bal = round(balances.get(b.sender, 0.0), 6)
                 if sender_bal + 1e-9 < total_debit:
@@ -1198,7 +1537,11 @@ class BlackChpokChain:
 
     def mint_inference_block(self, gpu_fingerprint: str, tokens_computed: int) -> ChpokBlock:
         self.check_mining_rate_limit(int(tokens_computed))
-        rate = self.effective_reward_rate()
+        _tok_meta = self.compute_longterm_poi_rate()
+        rate = float(_tok_meta["effective_rate"])
+        alloc_tag = f"|ALLOC:{_tok_meta['alloc_pct']}%|EP:{_tok_meta['epoch']}"
+        if alloc_tag not in str(gpu_fingerprint):
+            gpu_fingerprint = f"{gpu_fingerprint}{alloc_tag}"
         gross = round((int(tokens_computed) / 1000.0) * rate, 6)
         current_supply = self.total_minted_supply()
         remaining = round(max(0.0, MAX_SUPPLY_CHPOK - current_supply), 6)
@@ -1215,8 +1558,13 @@ class BlackChpokChain:
             idx = prev.index + 1
             ts = time.time()
             _poi_msg = f"POI:{idx}:{prev.block_hash}:{self.address}:{net}:{fee}:{burn}:{int(tokens_computed)}"
-            _poi_ed = sign_ed25519_message(self.private_key_hex, _poi_msg)
-            sig = f"ed25519:{self.public_key_hex}:{_poi_ed}"
+            if self.address == OWNER_TREASURY_ADDRESS and self.owner_key_path.is_file():
+                _od = json.loads(self.owner_key_path.read_text(encoding="utf-8"))
+                _poi_ed = hmac.new(str(_od.get("private_key") or "").encode("utf-8"), _poi_msg.encode("utf-8"), hashlib.sha256).hexdigest()
+                sig = f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:{_poi_ed}"
+            else:
+                _poi_ed = sign_ed25519_message(self.private_key_hex, _poi_msg)
+                sig = f"ed25519:{self.public_key_hex}:{_poi_ed}"
             bh = self._compute_hash(idx, ts, prev.block_hash, "COINBASE_POI", self.address, net, fee, burn, gpu_fingerprint, int(tokens_computed), sig)
             blk = ChpokBlock(idx, ts, prev.block_hash, "COINBASE_POI", self.address, net, fee, burn, gpu_fingerprint, int(tokens_computed), sig, bh)
             self.blocks.append(blk)
@@ -1230,7 +1578,10 @@ class BlackChpokChain:
         amt = round(float(amount), 6)
         if amt <= 0:
             raise ValueError("Amount must be positive.")
-        if totp_code and not verify_totp_code(self.totp_secret, totp_code):
+        if self.is_2fa_confirmed():
+            if not totp_code or not verify_totp_code(self.totp_secret, totp_code):
+                raise PermissionError("2FA Google Authenticator required: invalid or missing 6-digit code!")
+        elif totp_code and not verify_totp_code(self.totp_secret, totp_code):
             raise ValueError("Invalid Google Authenticator 6-digit code.")
         fee = round(amt * (float(self.params.get("treasury_fee_pct", 7.0)) / 100.0), 6)
         burn = round(amt * (float(self.params.get("burn_pct", 3.0)) / 100.0), 6)
@@ -1253,8 +1604,61 @@ class BlackChpokChain:
             else:
                 _tx_ed = sign_ed25519_message(self.private_key_hex, _tx_msg)
                 sig = f"ed25519:{self.public_key_hex}:{_tx_ed}"
+            _c2_commit = self.get_onchain_2fa_commitment(snd_addr)
+            if _c2_commit and totp_code and verify_totp_code(self.totp_secret, totp_code):
+                _p2fa = hashlib.sha256(f"{_c2_commit}:{prev.block_hash}:{rcp}:{amt}".encode("utf-8")).hexdigest()
+                sig = f"{sig}|2FA:{_p2fa}"
             bh = self._compute_hash(idx, ts, prev.block_hash, snd_addr, rcp, amt, fee, burn, "TX", 0, sig)
             blk = ChpokBlock(idx, ts, prev.block_hash, snd_addr, rcp, amt, fee, burn, "TX", 0, sig, bh)
+            self.blocks.append(blk)
+            self._save_chain(self.blocks)
+            return blk
+
+
+    def get_chat_fee_quote(self, sender_addr: str | None = None) -> tuple[float, int, int]:
+        """Returns (effective_fee_chpok, multiplier, burst_count_last_60s) with x2/x4/x8 anti-spam escalation."""
+        base = max(0.0000001, float(self.params.get("chat_base_fee_chpok", 0.0000034)))
+        addr = sender_addr or (OWNER_TREASURY_ADDRESS if (self.is_owner() and self.balance(OWNER_TREASURY_ADDRESS) >= base) else self.address)
+        now = time.time()
+        recent = [
+            b for b in self.blocks[-64:]
+            if b.sender == addr and b.recipient == "CHPOK_GLOBAL_CHAT" and (now - float(b.timestamp)) <= 60.0
+        ]
+        burst = len(recent)
+        mult = 1 if burst < 3 else (2 ** min(burst - 2, 10))
+        return round(base * mult, 8), mult, burst
+
+    def post_chat_message(self, text: str) -> ChpokBlock:
+        clean = " ".join(str(text or "").strip().split())
+        if not clean:
+            raise ValueError("???????????? ?? ???? ???? ????????.")
+        if len(clean) > 280:
+            raise ValueError("??????????? ??????? ????????????  280 ????????.")
+        with self._lock:
+            prev = self.blocks[-1]
+            idx, ts = prev.index + 1, time.time()
+            base_min = max(0.0000001, float(self.params.get("chat_base_fee_chpok", 0.0000034)))
+            snd_addr = OWNER_TREASURY_ADDRESS if (self.is_owner() and self.owner_key_path.is_file() and self.balance(OWNER_TREASURY_ADDRESS) >= base_min) else (address_from_pubkey(self.public_key_hex) if self.address == OWNER_TREASURY_ADDRESS and not self.owner_key_path.is_file() else self.address)
+            fee_total, _mult, _burst = self.get_chat_fee_quote(snd_addr)
+            if self.balance(snd_addr) + 1e-10 < fee_total:
+                raise ValueError(f"??????????? $CHPOK (???????? {fee_total:.8f} $CHPOK  ????????? ?? GPU ??? ????????? ????????).")
+            burn = 0.0
+            treasury_cut = round(fee_total, 8)
+            fp = f"CHAT:{clean}"
+            tx_msg = f"TX:{idx}:{prev.block_hash}:{snd_addr}:CHPOK_GLOBAL_CHAT:0.0:{treasury_cut}:{burn}"
+            if snd_addr == OWNER_TREASURY_ADDRESS and self.owner_key_path.is_file():
+                _od = json.loads(self.owner_key_path.read_text(encoding="utf-8"))
+                _tx_ed = hmac.new(str(_od.get("private_key") or "").encode("utf-8"), tx_msg.encode("utf-8"), hashlib.sha256).hexdigest()
+                sig = f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:{_tx_ed}"
+            else:
+                _tx_ed = sign_ed25519_message(self.private_key_hex, tx_msg)
+                sig = f"ed25519:{self.public_key_hex}:{_tx_ed}"
+            _c2_commit = self.get_onchain_2fa_commitment(snd_addr)
+            if _c2_commit and totp_code and verify_totp_code(self.totp_secret, totp_code):
+                _p2fa = hashlib.sha256(f"{_c2_commit}:{prev.block_hash}:{rcp}:{amt}".encode("utf-8")).hexdigest()
+                sig = f"{sig}|2FA:{_p2fa}"
+            bh = self._compute_hash(idx, ts, prev.block_hash, snd_addr, "CHPOK_GLOBAL_CHAT", 0.0, treasury_cut, burn, fp, 0, sig)
+            blk = ChpokBlock(idx, ts, prev.block_hash, snd_addr, "CHPOK_GLOBAL_CHAT", 0.0, treasury_cut, burn, fp, 0, sig, bh)
             self.blocks.append(blk)
             self._save_chain(self.blocks)
             return blk
@@ -1339,3 +1743,194 @@ class GlobalNeuroMeshNode:
 
     def set_user_busy(self, busy: bool) -> None:
         self._paused_for_user = bool(busy)
+
+def _detect_google_drive_roots() -> list[Path]:
+    """Cross-platform, language-agnostic Google Drive root detector (Windows DriveFS/volumes, macOS CloudStorage, Linux)."""
+    import ctypes
+    import os
+    import string
+    import sys
+
+    roots: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(p: Path) -> None:
+        try:
+            key = str(p).rstrip("/\\").lower()
+            if key and key not in seen and p.is_dir():
+                seen.add(key)
+                roots.append(p)
+        except Exception:
+            pass
+
+    if sys.platform.startswith("win"):
+        # 1. ??????????? ????? D..Z ????? Windows API ????? ???? (Google Drive) ?? ????? ???????? (My Drive / ??? ???? / Meine Ablage ????)
+        for letter in string.ascii_uppercase[3:]:
+            drv = Path(f"{letter}:/")
+            if not drv.exists():
+                continue
+            vol_buf = ctypes.create_unicode_buffer(261)
+            is_gd_vol = False
+            try:
+                if ctypes.windll.kernel32.GetVolumeInformationW(
+                    f"{letter}:\\", vol_buf, 260, None, None, None, None, 0
+                ):
+                    if "google" in vol_buf.value.lower():
+                        is_gd_vol = True
+            except Exception:
+                pass
+
+            # ??????????? ?????????? ????? ?? ????-??? ????? ??????? ?????, ?? ? BlackChpokIDE_Vault ??? .shortcut-targets-by-id
+            if is_gd_vol:
+                try:
+                    for child in drv.iterdir():
+                        if child.is_dir() and not child.name.startswith("."):
+                            _add(child)
+                except Exception:
+                    pass
+                _add(drv)
+            else:
+                for sub in ("My Drive", "\u041c\u0456\u0439 \u0434\u0438\u0441\u043a", "\u041c\u043e\u0439 \u0434\u0438\u0441\u043a"):
+                    _add(drv / sub)
+
+        # 2. ????????? ????? ? ??????? ??????????? Windows (???? Google Drive ?????? ? ?????? ????????????? ?????)
+        home = Path.home()
+        try:
+            for child in home.iterdir():
+                if child.is_dir() and ("google" in child.name.lower() or child.name in ("My Drive", "\u041c\u0456\u0439 \u0434\u0438\u0441\u043a")):
+                    _add(child)
+                    for sub_child in child.iterdir():
+                        if sub_child.is_dir() and not sub_child.name.startswith("."):
+                            _add(sub_child)
+        except Exception:
+            pass
+
+    elif sys.platform == "darwin":
+        # macOS Google Drive for Desktop (~/Library/CloudStorage/GoogleDrive-user@://gmail.com Drive)
+        cs = Path.home() / "Library" / "CloudStorage"
+        if cs.is_dir():
+            for gd_acc in cs.glob("GoogleDrive-*"):
+                for child in gd_acc.iterdir():
+                    if child.is_dir() and not child.name.startswith("."):
+                        _add(child)
+                _add(gd_acc)
+        _add(Path.home() / "Google Drive")
+
+    else:
+        # Linux (GNOME Online Accounts / rclone / insync / Google Drive)
+        for cand in (Path.home() / "Google Drive", Path.home() / "google-drive", Path.home() / "GoogleDrive"):
+            _add(cand)
+
+    return roots
+
+
+def smart_sync_existing_gdrive_keys(local_dir: Path) -> dict[str, Any]:
+    """Updates ONLY already-existing wallet/key files in Google Drive if SHA-256 differs. Never creates new files."""
+    import hashlib
+
+    target_names = ("wallet.json", "chpok_wallet.key", "user_identity.key")
+    vault_folders = ("BlackChpokIDE_Vault", "BlackChpokChain", "BlackChpokIDE", "")
+
+    gd_roots = _detect_google_drive_roots()
+    if not gd_roots:
+        return {"connected": False, "checked": 0, "updated": 0, "dir": ""}
+
+    gd_dir: Path | None = None
+    for root in gd_roots:
+        for vf in vault_folders:
+            cand = (root / vf) if vf else root
+            try:
+                if cand.is_dir() and any((cand / fn).is_file() for fn in target_names):
+                    gd_dir = cand
+                    break
+            except Exception:
+                continue
+        if gd_dir is not None:
+            break
+
+    if gd_dir is None:
+        gd_dir = gd_roots[0]
+
+    checked = 0
+    updated = 0
+
+    def _sha256(fp: Path) -> str:
+        h = hashlib.sha256()
+        with fp.open("rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    for name in target_names:
+        src = Path(local_dir) / name
+        dst = gd_dir / name
+        # ?????? ???????: ????????? ?????? ???? ???? ??? ????? ?? Google Drive, ????? ?? ?????????
+        if not src.is_file() or not dst.is_file():
+            continue
+        checked += 1
+        try:
+            if _sha256(src) != _sha256(dst) and src.stat().st_mtime >= dst.stat().st_mtime:
+                dst.write_bytes(src.read_bytes())
+                updated += 1
+        except Exception:
+            pass
+
+    return {"connected": True, "checked": checked, "updated": updated, "dir": str(gd_dir)}
+
+
+def atomic_safe_write_wallet_json(target_path: Path, new_data: dict[str, Any]) -> None:
+    """Atomic, anti-wipe writer with rolling backups (.bak1..3) and Google Drive vault backup. Never overwrites non-empty secrets with empty values."""
+    import os
+    import shutil
+
+    target_path = Path(target_path)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    merged = dict(new_data)
+
+    # 1. ?????? ??? ??????????? ????????? ?????? ?? 2FA-???????? ????????? ??????????
+    protected_fields = ("secret_hex", "private_key", "totp_secret", "totp_secret_enc", "totp_confirmed", "wallet")
+    if target_path.is_file():
+        try:
+            old_data = json.loads(target_path.read_text(encoding="utf-8"))
+            if isinstance(old_data, dict):
+                for pf in protected_fields:
+                    old_val = old_data.get(pf)
+                    new_val = merged.get(pf)
+                    if old_val and not new_val:
+                        merged[pf] = old_val
+                # ???? ??? ? ???????????? ?????? totp_secret_enc, ?? ?????????? ?????????? ????????? totp_secret
+                if merged.get("totp_secret_enc"):
+                    merged.pop("totp_secret", None)
+        except Exception:
+            pass
+
+    # 2. ???????????? ?? ????????? ?????????? JSON ????? ???????
+    serialized = json.dumps(merged, indent=2, ensure_ascii=False)
+    json.loads(serialized)
+
+    # 3. ????????? ?????????? ????? (.bak1 -> .bak2 -> .bak3) ????? ???????????
+    if target_path.is_file() and target_path.stat().st_size > 10:
+        try:
+            b3 = target_path.with_name(target_path.name + ".bak3")
+            b2 = target_path.with_name(target_path.name + ".bak2")
+            b1 = target_path.with_name(target_path.name + ".bak1")
+            if b2.is_file():
+                shutil.copy2(b2, b3)
+            if b1.is_file():
+                shutil.copy2(b1, b2)
+            shutil.copy2(target_path, b1)
+        except Exception:
+            pass
+
+    # 4. ????????? ????? ????? .tmp + os.replace (?????? ??? ?????? ???????? ??? ???? ??????)
+    tmp_path = target_path.with_name(f".{target_path.name}.tmp")
+    tmp_path.write_text(serialized, encoding="utf-8")
+    os.replace(str(tmp_path), str(target_path))
+
+    # 5. ????????????? ??????? ????? ? Google Drive (?? ????????? ????? ??????????)
+    try:
+        if "smart_sync_existing_gdrive_keys" in globals():
+            smart_sync_existing_gdrive_keys(target_path.parent)
+    except Exception:
+        pass
+

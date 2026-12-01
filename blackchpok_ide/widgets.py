@@ -947,16 +947,16 @@ def attach_edit_actions(widget, *, readonly: bool = False) -> None:
     # <Control-v> не спрацьовує (символ «і» замість «v»).
     widget.bind("<Control-KeyPress>",
                 lambda event: _clipboard_event_handler(event, readonly=readonly))
-    widget.bind("<Control-v>", lambda _e: (clipboard_paste(widget), "break")[1])
-    widget.bind("<Control-V>", lambda _e: (clipboard_paste(widget), "break")[1])
-    widget.bind("<Shift-Insert>", lambda _e: (clipboard_paste(widget), "break")[1])
-    widget.bind("<Control-c>", lambda _e: (clipboard_copy(widget), "break")[1])
-    widget.bind("<Control-C>", lambda _e: (clipboard_copy(widget), "break")[1])
-    widget.bind("<Control-a>", lambda _e: (clipboard_select_all(widget), "break")[1])
-    widget.bind("<Control-A>", lambda _e: (clipboard_select_all(widget), "break")[1])
+    widget.bind("<Control-v>", lambda _e=None: (clipboard_paste(widget), "break")[1])
+    widget.bind("<Control-V>", lambda _e=None: (clipboard_paste(widget), "break")[1])
+    widget.bind("<Shift-Insert>", lambda _e=None: (clipboard_paste(widget), "break")[1])
+    widget.bind("<Control-c>", lambda _e=None: (clipboard_copy(widget), "break")[1])
+    widget.bind("<Control-C>", lambda _e=None: (clipboard_copy(widget), "break")[1])
+    widget.bind("<Control-a>", lambda _e=None: (clipboard_select_all(widget), "break")[1])
+    widget.bind("<Control-A>", lambda _e=None: (clipboard_select_all(widget), "break")[1])
     if not readonly:
-        widget.bind("<Control-x>", lambda _e: (clipboard_cut(widget), "break")[1])
-        widget.bind("<Control-X>", lambda _e: (clipboard_cut(widget), "break")[1])
+        widget.bind("<Control-x>", lambda _e=None: (clipboard_cut(widget), "break")[1])
+        widget.bind("<Control-X>", lambda _e=None: (clipboard_cut(widget), "break")[1])
 
     def show_menu(event):
         items: list[tuple[str, Optional[Callable[[], None]]]] = [
@@ -1065,7 +1065,7 @@ def acquire_modal(window: tk.Misc) -> bool:
         return False
     _ACTIVE_MODAL = window
     try:
-        window.bind("<Destroy>", lambda _e: release_modal(window), add="+")
+        window.bind("<Destroy>", lambda _e=None: release_modal(window), add="+")
     except tk.TclError:
         pass
     return True

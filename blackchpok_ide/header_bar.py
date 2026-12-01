@@ -20,6 +20,7 @@ import threading
 import time
 
 import tkinter as tk
+from tkinter import ttk
 from typing import Callable, Optional
 
 from . import icons, theme, widgets
@@ -355,9 +356,88 @@ class HeaderBar(tk.Frame):
             tk.Frame(peers_outer, bg="#0ea5e9", height=2).pack(fill="x")
             peers_box = tk.Frame(peers_outer, bg="#111827", padx=12, pady=8)
             peers_box.pack(fill="both", expand=True)
-            tk.Label(peers_box, text="\U0001f4e1  \u0410\u043a\u0442\u0438\u0432\u043d\u0456 P2P \u0432\u0443\u0437\u043b\u0438 \u043c\u0435\u0440\u0435\u0436\u0456 (Real-Time)", bg="#111827", fg="#94a3b8", font=("Segoe UI", 9, "bold")).pack(anchor="w")
-            peers_txt = tk.Text(peers_box, height=5, bg="#0b1120", fg="#cbd5e1", font=("Consolas", 9), relief="flat", padx=8, pady=6, state="disabled")
-            peers_txt.pack(fill="both", expand=True, pady=(6, 0))
+
+            p_top = tk.Frame(peers_box, bg="#111827")
+            p_top.pack(fill="x", pady=(0, 6))
+            tk.Label(p_top, text="\U0001f6e1  \u0410\u043a\u0442\u0438\u0432\u043d\u0456 P2P \u0432\u0443\u0437\u043b\u0438 (Zero-IP)", bg="#111827", fg="#94a3b8", font=("Segoe UI", 9, "bold")).pack(side="left")
+
+            p_autoscroll_v = tk.BooleanVar(value=True)
+            tk.Checkbutton(p_top, text="\u0410\u0432\u0442\u043e\u043f\u0440\u043e\u043a\u0440\u0443\u0442\u043a\u0430", variable=p_autoscroll_v, bg="#111827", fg="#38bdf8", selectcolor="#0f172a", activebackground="#111827", activeforeground="#38bdf8", font=("Segoe UI", 8, "bold")).pack(side="right", padx=(8, 0))
+
+            p_search_v = tk.StringVar()
+            p_ent = tk.Entry(p_top, textvariable=p_search_v, width=26, bg="#0b1120", fg="#f8fafc", insertbackground="#38bdf8", font=("Segoe UI", 9), relief="flat", highlightbackground="#334155", highlightthickness=1)
+            p_ent.pack(side="right", ipady=2)
+            tk.Label(p_top, text="\U0001f50d \u041f\u043e\u0448\u0443\u043a:", bg="#111827", fg="#94a3b8", font=("Segoe UI", 8, "bold")).pack(side="right", padx=(0, 5))
+
+            tree_wrap = tk.Frame(peers_box, bg="#111827")
+            tree_wrap.pack(fill="both", expand=True)
+            p_ysb = ttk.Scrollbar(tree_wrap, orient="vertical")
+
+            p_cols = ("wallet", "bal", "gpu", "seen", "act")
+            peers_tree = ttk.Treeview(tree_wrap, columns=p_cols, show="headings", height=6, yscrollcommand=p_ysb.set)
+            p_ysb.configure(command=peers_tree.yview)
+            p_ysb.pack(side="right", fill="y")
+            peers_tree.pack(side="left", fill="both", expand=True)
+
+            sort_state = {"col": "bal", "desc": True}
+            col_titles = {
+                "wallet": "\u0413\u0430\u043c\u0430\u043d\u0435\u0446\u044c \u0432\u0443\u0437\u043b\u0430 (Zero-IP)",
+                "bal": "\u0411\u0430\u043b\u0430\u043d\u0441 $CHPOK",
+                "gpu": "GPU / \u0412\u043e\u0440\u043a\u0435\u0440",
+                "seen": "\u041f\u0456\u043d\u0433",
+                "act": "\u0414\u0456\u044f",
+            }
+
+            def _sort_by(c_name: str):
+                if sort_state["col"] == c_name:
+                    sort_state["desc"] = not sort_state["desc"]
+                else:
+                    sort_state["col"] = c_name
+                    sort_state["desc"] = (c_name in ("bal",))
+                for k, base_t in col_titles.items():
+                    arrow = (" \u25bc" if sort_state["desc"] else " \u25b2") if k == sort_state["col"] else ""
+                    peers_tree.heading(k, text=base_t + arrow, command=lambda col_k=k: _sort_by(col_k))
+
+            for k, base_t in col_titles.items():
+                peers_tree.heading(k, text=base_t, command=lambda col_k=k: _sort_by(col_k))
+
+            peers_tree.column("wallet", width=270, anchor="w")
+            peers_tree.column("bal", width=130, anchor="e")
+            peers_tree.column("gpu", width=165, anchor="w")
+            peers_tree.column("seen", width=75, anchor="center")
+            peers_tree.column("act", width=105, anchor="center")
+
+            def _on_tree_click(ev):
+                region = peers_tree.identify("region", ev.x, ev.y)
+                if region != "cell":
+                    return
+                col_id = peers_tree.identify_column(ev.x)
+                row_id = peers_tree.identify_row(ev.y)
+                if not row_id:
+                    return
+                vals = peers_tree.item(row_id, "values")
+                w_addr = str(vals[0] if vals else "").strip()
+                if col_id == "#5" and w_addr.startswith("chpok1"):
+                    win.clipboard_clear()
+                    win.clipboard_append(w_addr)
+                    win.update()
+                    sync_lbl.configure(text=f"\u2713 \u0421\u043a\u043e\u043f\u0456\u0439\u043e\u0432\u0430\u043d\u043e: {w_addr}", fg="#34d399")
+
+            def _open_peer_in_explorer(_ev=None):
+                sel = peers_tree.selection()
+                if not sel:
+                    return
+                vals = peers_tree.item(sel, "values")
+                w_addr = str(vals[0] if vals else "").strip()
+                if w_addr.startswith("chpok1"):
+                    win.destroy()
+                    getattr(top, "open_wallet_cabinet", lambda: None)()
+                    dlg = getattr(top, "_wallet_cabinet_win", None)
+                    if dlg is not None and hasattr(dlg, "focus_explorer_address"):
+                        dlg.focus_explorer_address(w_addr)
+
+            peers_tree.bind("<ButtonRelease-1>", _on_tree_click)
+            peers_tree.bind("<Double-1>", _open_peer_in_explorer)
 
             foot = tk.Frame(win, bg="#0f172a", padx=19, pady=10)
             foot.pack(fill="x")
@@ -403,17 +483,16 @@ class HeaderBar(tk.Frame):
                 if not win.winfo_exists():
                     return
                 try:
+                    import hashlib as _hl
                     p2p = getattr(top, "swarm_p2p", None)
                     node = getattr(top, "swarm_node", None)
                     p_run = bool(p2p is not None and getattr(p2p, "_running", False))
                     peers = dict(getattr(p2p, "peers", {})) if p2p is not None else {}
-                    port = getattr(p2p, "port", 0) if p2p is not None else 0
-                    st_word = "ONLINE" if p_run else "OFFLINE"
-                    wan_ep = str(getattr(p2p, "wan_endpoint", "") or "Resolving STUN...")
-                    upnp_s = "Mapped" if getattr(p2p, "upnp_mapped", False) else "NAT/Auto"
+                    upnp_s = "UPnP OK" if getattr(p2p, "upnp_mapped", False) else "NAT Traversal"
                     dht_st = getattr(p2p, "dht_stats", {}) or {}
                     dht_n = int(dht_st.get("nodes_queried", 0))
-                    cards["net"].configure(text=f"Status: {st_word} (Port {port} | UPnP: {upnp_s})\nWAN (STUN): {wan_ep.replace('http://', '')}\nConnected Peers: {len(peers)} (DHT Nodes: {dht_n})")
+                    st_word = "ONLINE" if p_run else "OFFLINE"
+                    cards["net"].configure(text=f"Status: {st_word} ({upnp_s})\nPrivacy: Zero-IP Shield (AES-GCM)\nActive Nodes: {len(peers)} (DHT Nodes: {dht_n})")
                     if node is not None:
                         ch = node.chain
                         st = node.status_dict()
@@ -427,16 +506,43 @@ class HeaderBar(tk.Frame):
                         cards["econ"].configure(text=f"Circulating: {sup:,.2f} $CHPOK ({pct_cap:.2f}%)\nHard Cap: 21,000,000 $CHPOK\nPoI Rate: {ch.effective_reward_rate():.4f} / 1k tok\nMy Balance: {ch.balance():,.4f} $CHPOK")
                         elig_w = "YES (Active)" if st.get("eligible") else "NO"
                         cards["gpu"].configure(text=f"GPU: {str(st.get('gpu', 'N/A'))[:28]}\nVRAM: {st.get('vram_gb', 0)} GB ({st.get('backend', 'cpu')})\nPoI Eligible: {elig_w}\nWallet: {ch.address[:18]}..")
-                    peers_txt.configure(state="normal")
-                    peers_txt.delete("1.0", "end")
-                    if not peers:
-                        peers_txt.insert("end", "Solo Local Node active \u2014 \u0437\u043e\u0432\u043d\u0456\u0448\u043d\u0456\u0445 \u043f\u0456\u0440\u0456\u0432 \u043f\u043e\u043a\u0438 \u043d\u0435 \u0432\u0438\u044f\u0432\u043b\u0435\u043d\u043e.\n\u041d\u0430\u0442\u0438\u0441\u043d\u0456\u0442\u044c \u00abSync Now\u00bb \u0434\u043b\u044f \u0441\u043a\u0430\u043d\u0443\u0432\u0430\u043d\u043d\u044f Mainline DHT \u0442\u0430 \u043b\u043e\u043a\u0430\u043b\u044c\u043d\u043e\u0457 \u043c\u0435\u0440\u0435\u0436\u0456.\n")
+                    q_str = p_search_v.get().strip().lower()
+                    rows_data = []
+                    for purl, info in peers.items():
+                        if not info.get("verified"):
+                            continue
+                        w_addr = str(info.get("wallet") or "").strip()
+                        if not w_addr.startswith("chpok1"):
+                            w_addr = "chpok1" + _hl.sha256(purl.encode("utf-8")).hexdigest()[:38]
+                        bal_num = float(info.get("balance_chpok", 0.0))
+                        gpu_v = str(info.get("gpu") or "Syncing node...")[:24]
+                        age_sec = max(0, int(time.time() - float(info.get("last_seen", time.time()))))
+                        if q_str and q_str not in f"{w_addr} {gpu_v} {bal_num:.4f}".lower():
+                            continue
+                        rows_data.append((w_addr, bal_num, gpu_v, age_sec))
+
+                    s_col = sort_state["col"]
+                    s_rev = bool(sort_state["desc"])
+                    if s_col == "bal":
+                        rows_data.sort(key=lambda r: r, reverse=s_rev)
+                    elif s_col == "seen":
+                        rows_data.sort(key=lambda r: r, reverse=s_rev)
+                    elif s_col == "gpu":
+                        rows_data.sort(key=lambda r: r.lower(), reverse=s_rev)
                     else:
-                        for purl, info in peers.items():
-                            w_short = str(info.get("wallet") or "unknown")[:18]
-                            age = max(0, int(time.time() - float(info.get("last_seen", time.time()))))
-                            peers_txt.insert("end", f"\u25cf {purl}  |  wallet={w_short}  |  seen {age}s ago\n")
-                    peers_txt.configure(state="disabled")
+                        rows_data.sort(key=lambda r: r.lower(), reverse=s_rev)
+
+                    sel_wallets = {str(peers_tree.item(i, "values")) for i in peers_tree.selection() if peers_tree.item(i, "values")}
+                    for item in peers_tree.get_children():
+                        peers_tree.delete(item)
+                    last_iid = None
+                    for w_addr, bal_num, gpu_v, age_sec in rows_data:
+                        iid = peers_tree.insert("", "end", values=(w_addr, f"{bal_num:,.4f} $CHPOK", gpu_v, f"{age_sec}s ago", "\U0001f4cb \u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438"))
+                        last_iid = iid
+                        if w_addr in sel_wallets:
+                            peers_tree.selection_add(iid)
+                    if p_autoscroll_v.get() and last_iid is not None and not sel_wallets:
+                        peers_tree.see(last_iid)
                 except Exception:
                     pass
                 win.after(1000, _tick_mon)
@@ -474,6 +580,55 @@ class HeaderBar(tk.Frame):
             self.after(2000, _poll_swarm_header)
 
         self.after(600, _poll_swarm_header)
+
+        def _open_global_chat():
+            from tkinter import messagebox
+            from . import wallet_dialog, swarm_mesh
+            top = self.winfo_toplevel()
+            node = getattr(top, "swarm_node", None)
+            ch = getattr(node, "chain", None)
+            gdrive_ok = False
+            has_identity = False
+            if ch is not None:
+                chain_dir = ch.wallet_path.parent
+                synced_p = swarm_mesh.sync_keys_with_desktop_gdrive(chain_dir)
+                gdrive_ok = bool(synced_p)
+                has_identity = bool(ch.wallet_path.is_file() and ch.user_key_path().is_file())
+            reqs_ok, miss_list = swarm_mesh.verify_node_runtime_requirements(ch.wallet_path.parent) if ch is not None else (False, ["Wallet not initialized"])
+            if not reqs_ok:
+                if ch is not None and not swarm_mesh.is_gdrive_installed():
+                    swarm_mesh.install_or_sync_google_drive(ch.wallet_path.parent)
+                messagebox.showwarning(
+                    "BlackChpok Network Requirements",
+                    "\u26a0 \u0414\u043b\u044f \u0443\u0447\u0430\u0441\u0442\u0456 \u0443 \u043c\u0435\u0440\u0435\u0436\u0456 \u0442\u0430 \u0447\u0430\u0442\u0456 \u043e\u0431\u043e\u0432'\u044f\u0437\u043a\u043e\u0432\u043e \u043f\u043e\u0442\u0440\u0456\u0431\u043d\u0456:\n\u2022 " + "\n\u2022 ".join(miss_list),
+                    parent=top,
+                )
+                getattr(top, "open_wallet_cabinet", lambda: None)()
+                return
+            logged_in = bool(getattr(top, "_wallet_logged_in", False) or (gdrive_ok and has_identity))
+            if not logged_in:
+                messagebox.showinfo(
+                    "BlackChpok Chat ($CHPOK)",
+                    "🔒 Автоматична перевірка: ключі гаманця не синхронізовані з Google Drive.\nУвійдіть у кабінет гаманця для авторизації.",
+                    parent=top,
+                )
+                getattr(top, "open_wallet_cabinet", lambda: None)()
+                return
+            top._wallet_logged_in = True
+            existing = getattr(top, "_chpok_global_chat_win", None)
+            if existing is not None and existing.winfo_exists():
+                existing.lift()
+                return
+            top._chpok_global_chat_win = wallet_dialog.GlobalOnChainChatDialog(top, node=node)
+
+        self.chat_btn = widgets.HoverLabel(
+            right, text="💬 Chat",
+            command=_open_global_chat,
+            bg=theme.BG_ELEVATED, fg="#38bdf8", hover_bg=theme.BG_HOVER,
+            hover_fg=theme.FG_BRIGHT, font=(UI_FONT, TEXT_SIZE, "bold"),
+            padx=theme.SPACE_MD, pady=4)
+        self.chat_btn.pack(side="left", padx=(0, 6))
+        widgets.Tip(self.chat_btn, "Open Standalone Global On-Chain Chat ($CHPOK)  requires Wallet login")
 
         self.wallet_btn = widgets.HoverLabel(
             right, text="\U0001f48e Wallet",

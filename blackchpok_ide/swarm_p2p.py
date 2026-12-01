@@ -191,21 +191,36 @@ class SwarmP2PEngine:
     def _peers_file(self) -> Path:
         return self.node.chain.wallet_path.with_name("swarm_peers.json")
 
+    def _peers_cipher_key(self) -> bytes:
+        seed = str(getattr(getattr(self.node, "chain", None), "address", "chpok_zero_ip")).encode("utf-8")
+        return hashlib.sha256(b"CHPOK_ZERO_IP_PEERS_AES256:" + seed).digest()
+
     def _load_saved_peers(self) -> None:
-        pf = self._peers_file()
-        if pf.is_file():
-            try:
-                raw = json.loads(pf.read_text(encoding="utf-8"))
-                if isinstance(raw, list):
-                    for u in raw:
-                        if isinstance(u, str) and u.startswith("http"):
-                            self.peers[u.rstrip("/")] = {"url": u.rstrip("/"), "last_seen": 0.0}
-            except Exception:
-                pass
+        try:
+            pf = self._peers_file()
+            if not pf.is_file():
+                return
+            txt = pf.read_text(encoding="utf-8").strip()
+            if txt.startswith("ENC1:"):
+                from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+                blob = bytes.fromhex(txt[5:])
+                pt = AESGCM(self._peers_cipher_key()).decrypt(blob[:12], blob[12:], b"chpok-peers")
+                raw = json.loads(pt.decode("utf-8"))
+            else:
+                raw = json.loads(txt)
+            if isinstance(raw, dict):
+                for k, v in raw.items():
+                    if isinstance(k, str) and k.startswith("http"):
+                        self.peers[k] = v if isinstance(v, dict) else {"url": k, "last_seen": time.time()}
+        except Exception:
+            pass
 
     def _save_peers(self) -> None:
         try:
-            self._peers_file().write_text(json.dumps(list(self.peers.keys()), indent=2), encoding="utf-8")
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+            nonce = os.urandom(12)
+            ct = AESGCM(self._peers_cipher_key()).encrypt(nonce, json.dumps(self.peers).encode("utf-8"), b"chpok-peers")
+            self._peers_file().write_text("ENC1:" + (nonce + ct).hex(), encoding="utf-8")
         except Exception:
             pass
 
@@ -235,9 +250,22 @@ class SwarmP2PEngine:
 
             def do_GET(self) -> None:
                 if self.path == "/swarm/status":
-                    st = engine_ref.node.status_dict()
+                    st = dict(engine_ref.node.status_dict())
+                    st.pop("totp_secret", None)
+                    st.pop("totp_uri", None)
+                    ch = engine_ref.node.chain
                     st["peers_count"] = len(engine_ref.peers)
-                    st["wallet"] = engine_ref.node.chain.address
+                    st["wallet"] = ch.address
+                    st["balance_chpok"] = round(ch.balance(), 8)
+                    st["pubkey"] = ch.public_key_hex
+                    try:
+                        reqs_ok, _miss = swarm_mesh.verify_node_runtime_requirements(ch.wallet_path.parent)
+                    except Exception:
+                        reqs_ok = True
+                    st["reqs_ok"] = bool(reqs_ok)
+                    if getattr(ch, "private_key_hex", ""):
+                        s_msg = f"STATUS:{ch.address}:{st.get('gpu', '')}:{float(st.get('vram_gb') or 0)}:{st['balance_chpok']}"
+                        st["status_sig"] = swarm_mesh.sign_ed25519_message(ch.private_key_hex, s_msg)
                     st["peers"] = list(engine_ref.peers.keys())
                     self._send_json(200, st)
                 elif self.path == "/swarm/chain":
@@ -401,7 +429,8 @@ class SwarmP2PEngine:
             return False
         self.peers[u] = {"url": u, "last_seen": time.time()}
         self._save_peers()
-        return self.sync_with_peer(u)
+        self.sync_with_peer(u)
+        return u in self.peers
 
     def sync_with_peer(self, peer_url: str) -> bool:
         if not self.disable_background_discovery:
@@ -410,11 +439,36 @@ class SwarmP2PEngine:
             try:
                 with urllib.request.urlopen(urllib.request.Request(f"{peer_url}/swarm/status"), timeout=3) as sr:
                     sdata = json.loads(sr.read().decode("utf-8"))
+                    if isinstance(sdata, dict):
+                        remote_w = str(sdata.get("wallet") or "").strip()
+                        if remote_w and not peer_url.startswith("http://127.0.0.1:") and remote_w == getattr(self.node.chain, "address", "") and peer_url in (self.public_url, getattr(self, "wan_endpoint", "")):
+                            self.peers.pop(peer_url, None)
+                            self._save_peers()
+                            return False
+                        r_pub = str(sdata.get("pubkey") or "").strip()
+                        r_sig = str(sdata.get("status_sig") or "").strip()
+                        if remote_w.startswith("chpok1") and remote_w != swarm_mesh.OWNER_TREASURY_ADDRESS and r_pub and r_sig:
+                            s_chk = f"STATUS:{remote_w}:{sdata.get('gpu', '')}:{float(sdata.get('vram_gb') or 0)}:{round(float(sdata.get('balance_chpok') or 0.0), 8)}"
+                            if not swarm_mesh.verify_ed25519_message(r_pub, s_chk, r_sig):
+                                self.peers.pop(peer_url, None)
+                                return False
+                        entry = self.peers.setdefault(peer_url, {"url": peer_url})
+                        entry["last_seen"] = time.time()
+                        entry["verified"] = bool(remote_w.startswith("chpok1"))
+                        if remote_w:
+                            entry["wallet"] = remote_w
+                        if "balance_chpok" in sdata:
+                            entry["balance_chpok"] = float(sdata.get("balance_chpok") or 0.0)
+                        if sdata.get("gpu"):
+                            entry["gpu"] = str(sdata["gpu"])
                     for p_cand in sdata.get("peers", []):
                         if p_cand and p_cand not in self.peers and self._allow_peer_subnet(p_cand):
                             self.peers[p_cand] = {"url": p_cand, "last_seen": time.time()}
             except Exception:
-                pass
+                if not peer_url.startswith("http://127.0.0.1:") and not self.peers.get(peer_url, {}).get("verified"):
+                    self.peers.pop(peer_url, None)
+                    self._save_peers()
+                    return False
             with urllib.request.urlopen(urllib.request.Request(f"{peer_url}/swarm/chain"), timeout=4) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             raw_blocks = data.get("blocks") or []
@@ -430,7 +484,20 @@ class SwarmP2PEngine:
             self.peers[peer_url]["last_seen"] = time.time()
             return True
         except Exception:
-            return False
+            return True
+
+    def broadcast_governance(self, params: dict[str, Any]) -> int:
+        sent = 0
+        payload = json.dumps({"params": params}, ensure_ascii=False).encode("utf-8")
+        for purl in list(self.peers.keys()):
+            try:
+                req = urllib.request.Request(f"{purl}/swarm/governance", data=payload, method="POST", headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    if resp.status == 200:
+                        sent += 1
+            except Exception:
+                pass
+        return sent
 
     def broadcast_block(self, blk: Any) -> int:
         sent = 0

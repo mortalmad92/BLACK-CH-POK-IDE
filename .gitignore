@@ -125,3 +125,5 @@ owner_master*
 
 diagnostic_report.log
 .audit_sandbox/
+*.enc
+*.conflict_*
