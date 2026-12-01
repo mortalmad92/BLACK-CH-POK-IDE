@@ -94,5 +94,51 @@ class SwarmBlockchainTests(unittest.TestCase):
             self.assertTrue(all("STEP_OK:" in x["text"] for x in out))
 
 
+
+    def test_chrono_hash_clock_and_verification(self) -> None:
+        clock = swarm_mesh.ChronoHashClock("seed_test_clock")
+        start = clock.head_hash
+        clock.tick("tx_1")
+        clock.tick("tx_2")
+        clock.tick("tx_3")
+        self.assertTrue(swarm_mesh.ChronoHashClock.verify_sequence(start, clock.history))
+        tampered = list(clock.history)
+        tampered = (tampered, "deadbeef", tampered)
+        self.assertFalse(swarm_mesh.ChronoHashClock.verify_sequence(start, tampered))
+
+    def test_blockhash_replay_guard(self) -> None:
+        guard = swarm_mesh.BlockhashReplayGuard()
+        guard.register_blockhash("bh_100")
+        ok1, _ = guard.validate_and_consume("bh_100", "nonce_a")
+        self.assertTrue(ok1)
+        ok_dup, _ = guard.validate_and_consume("bh_100", "nonce_a")
+        self.assertFalse(ok_dup)
+        ok_exp, _ = guard.validate_and_consume("bh_unknown", "nonce_b")
+        self.assertFalse(ok_exp)
+
+    def test_shred_relay_erasure_recovery(self) -> None:
+        raw_block = b"BlackChpokBlockPayload::" * 40
+        shreds = swarm_mesh.ShredRelayTree.split_into_shreds(raw_block, data_shards=4)
+        partial = [s for s in shreds if s["index"] != 1]
+        restored = swarm_mesh.ShredRelayTree.reconstruct_from_shreds(partial)
+        self.assertEqual(restored, raw_block)
+        layers = swarm_mesh.ShredRelayTree.build_fanout_layers([f"p{i}" for i in range(10)], fanout=4)
+        self.assertEqual([len(l) for l in layers], [1, 4, 5])
+
+    def test_parallel_account_scheduler_and_fork_lockout(self) -> None:
+        txs = [
+            {"sender": "chpok1a", "recipient": "chpok1b", "amount": 5},
+            {"sender": "chpok1c", "recipient": "chpok1d", "amount": 3},
+            {"sender": "chpok1b", "recipient": "chpok1e", "amount": 2},
+        ]
+        batches = swarm_mesh.ParallelAccountScheduler.partition_conflict_free_batches(txs)
+        self.assertEqual(len(batches), 2)
+        self.assertEqual(len(batches[0]), 2)
+        cons = swarm_mesh.ForkLockoutConsensus()
+        for slot in range(1, 7):
+            res = cons.record_vote(slot, "fork_alpha")
+        self.assertEqual(res["finalized_hash"], "fork_alpha")
+
+
 if __name__ == "__main__":
     unittest.main()

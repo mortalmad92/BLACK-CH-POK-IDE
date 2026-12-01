@@ -534,6 +534,180 @@ def discover_existing_key_files(chain_dir: Path) -> None:
 
 @dataclass
 @dataclass
+
+#  High-Throughput Ledger Primitives (BlackChpok Chain v3.1) 
+
+class ChronoHashClock:
+    """Cryptographic sequential SHA-256 event clock proving causal ordering."""
+
+    def __init__(self, genesis_seed: str = "blackchpok_genesis_clock_v3") -> None:
+        self._lock = threading.Lock()
+        self.head_hash: str = hashlib.sha256(genesis_seed.encode("utf-8")).hexdigest()
+        self.tick_count: int = 0
+        self.history: list[tuple[int, str, str]] = []
+
+    def tick(self, event_payload: str = "") -> str:
+        with self._lock:
+            self.tick_count += 1
+            ev_digest = hashlib.sha256(event_payload.encode("utf-8")).hexdigest() if event_payload else ""
+            raw = f"{self.head_hash}:{self.tick_count}:{ev_digest}".encode("utf-8")
+            self.head_hash = hashlib.sha256(raw).hexdigest()
+            self.history.append((self.tick_count, ev_digest, self.head_hash))
+            if len(self.history) > 512:
+                self.history = self.history[-512:]
+            return self.head_hash
+
+    @staticmethod
+    def verify_sequence(start_hash: str, records: list[tuple[int, str, str]]) -> bool:
+        cur = start_hash
+        for step_num, ev_digest, expected_hash in records:
+            raw = f"{cur}:{step_num}:{ev_digest}".encode("utf-8")
+            cur = hashlib.sha256(raw).hexdigest()
+            if cur != expected_hash:
+                return False
+        return True
+
+
+class BlockhashReplayGuard:
+    """Recent-blockhash window (150 blocks) + durable nonce anti-replay filter."""
+
+    MAX_RECENT_HASHES = 150
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._recent_hashes: list[str] = []
+        self._seen_nonces: set[str] = set()
+
+    def register_blockhash(self, block_hash: str) -> None:
+        if not block_hash:
+            return
+        with self._lock:
+            if block_hash not in self._recent_hashes:
+                self._recent_hashes.append(block_hash)
+                if len(self._recent_hashes) > self.MAX_RECENT_HASHES:
+                    self._recent_hashes = self._recent_hashes[-self.MAX_RECENT_HASHES:]
+
+    def validate_and_consume(self, recent_blockhash: str, tx_nonce: str) -> tuple[bool, str]:
+        with self._lock:
+            if self._recent_hashes and recent_blockhash not in self._recent_hashes:
+                return False, "Expired or unknown recent_blockhash"
+            if not tx_nonce or tx_nonce in self._seen_nonces:
+                return False, "Duplicate or missing transaction nonce (replay blocked)"
+            self._seen_nonces.add(tx_nonce)
+            if len(self._seen_nonces) > 10000:
+                self._seen_nonces = set(list(self._seen_nonces)[-5000:])
+            return True, "ok"
+
+
+class ForkLockoutConsensus:
+    """Exponential slot-lockout fork-choice voting for rapid block finality."""
+
+    MAX_LOCKOUT_DEPTH = 31
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.votes: list[tuple[int, str]] = []
+        self.finalized_hash: str = ""
+        self.finalized_slot: int = 0
+
+    def record_vote(self, slot: int, block_hash: str) -> dict[str, Any]:
+        with self._lock:
+            retained: list[tuple[int, str]] = []
+            for idx, (v_slot, v_hash) in enumerate(reversed(self.votes)):
+                lockout_span = 1 << min(idx + 1, self.MAX_LOCKOUT_DEPTH)
+                if v_hash == block_hash or (slot - v_slot) >= lockout_span:
+                    retained.append((v_slot, v_hash))
+            retained.reverse()
+            retained.append((slot, block_hash))
+            self.votes = retained[-self.MAX_LOCKOUT_DEPTH:]
+            same_branch = [s for s, h in self.votes if h == block_hash]
+            if len(same_branch) >= 6:
+                self.finalized_hash = block_hash
+                self.finalized_slot = same_branch[0]
+            return {
+                "active_depth": len(self.votes),
+                "finalized_slot": self.finalized_slot,
+                "finalized_hash": self.finalized_hash,
+            }
+
+
+class ShredRelayTree:
+    """Block erasure-coded shred splitter & fanout-4 P2P propagation planner."""
+
+    @staticmethod
+    def split_into_shreds(payload_bytes: bytes, data_shards: int = 4) -> list[dict[str, Any]]:
+        if data_shards < 2:
+            data_shards = 2
+        chunk_size = max(1, (len(payload_bytes) + data_shards - 1) // data_shards)
+        padded = payload_bytes.ljust(chunk_size * data_shards, bytes(1))
+        shards = [padded[i * chunk_size : (i + 1) * chunk_size] for i in range(data_shards)]
+        parity = bytearray(chunk_size)
+        for sh in shards:
+            for b_i, val in enumerate(sh):
+                parity[b_i] ^= val
+        out: list[dict[str, Any]] = []
+        for idx, sh in enumerate(shards):
+            out.append({"index": idx, "total_data": data_shards, "orig_len": len(payload_bytes), "is_parity": False, "hex": sh.hex()})
+        out.append({"index": data_shards, "total_data": data_shards, "orig_len": len(payload_bytes), "is_parity": True, "hex": bytes(parity).hex()})
+        return out
+
+    @staticmethod
+    def reconstruct_from_shreds(shreds: list[dict[str, Any]]) -> bytes:
+        if not shreds:
+            raise ValueError("No shreds provided")
+        total_data = int(shreds[0]["total_data"])
+        orig_len = int(shreds[0]["orig_len"])
+        by_idx = {int(s["index"]): bytes.fromhex(s["hex"]) for s in shreds}
+        if len(by_idx) < total_data:
+            raise ValueError("Insufficient shreds to reconstruct block")
+        missing = [i for i in range(total_data) if i not in by_idx]
+        if len(missing) == 1 and total_data in by_idx:
+            miss_i = missing[0]
+            recovered = bytearray(by_idx[total_data])
+            for i in range(total_data):
+                if i != miss_i:
+                    for b_i, val in enumerate(by_idx[i]):
+                        recovered[b_i] ^= val
+            by_idx[miss_i] = bytes(recovered)
+        joined = b"".join(by_idx[i] for i in range(total_data))
+        return joined[:orig_len]
+
+    @staticmethod
+    def build_fanout_layers(peer_ids: list[str], fanout: int = 4) -> list[list[str]]:
+        layers: list[list[str]] = []
+        idx = 0
+        width = 1
+        while idx < len(peer_ids):
+            layers.append(peer_ids[idx : idx + width])
+            idx += width
+            width *= max(2, fanout)
+        return layers
+
+
+class ParallelAccountScheduler:
+    """Conflict-free account batcher executing non-overlapping transfers in parallel."""
+
+    @staticmethod
+    def partition_conflict_free_batches(txs: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+        remaining = list(txs)
+        batches: list[list[dict[str, Any]]] = []
+        while remaining:
+            batch: list[dict[str, Any]] = []
+            locked_accounts: set[str] = set()
+            next_rem: list[dict[str, Any]] = []
+            for tx in remaining:
+                accts = {str(tx.get("sender", "")), str(tx.get("recipient", ""))} - {""}
+                if accts.isdisjoint(locked_accounts):
+                    batch.append(tx)
+                    locked_accounts.update(accts)
+                else:
+                    next_rem.append(tx)
+            batches.append(batch)
+            remaining = next_rem
+        return batches
+
+
+@dataclass
 class ChpokBlock:
     index: int
     timestamp: float
@@ -585,7 +759,12 @@ class BlackChpokChain:
         self.address, self._secret, self.totp_secret, self.passkey_enabled, self.google_email = self._load_wallet()
         self.private_key_hex, self.public_key_hex = generate_ed25519_keypair(self._secret)
         self.ensure_user_identity_key()
+        self.chrono_clock = ChronoHashClock()
+        self.replay_guard = BlockhashReplayGuard()
+        self.fork_consensus = ForkLockoutConsensus()
         self.blocks: list[ChpokBlock] = self._load_or_init_chain()
+        for _blk in self.blocks[-150:]:
+            self.replay_guard.register_blockhash(getattr(_blk, "block_hash", ""))
 
     def _load_params(self) -> dict[str, Any]:
         defaults = {"worker_share_pct": 90.0, "treasury_fee_pct": 7.0, "burn_pct": 3.0, "reward_per_1k_tokens": 0.5, "min_vram_gb": 6.0}
@@ -842,6 +1021,10 @@ class BlackChpokChain:
         return genesis
 
     def _save_chain(self, blocks: list[ChpokBlock]) -> None:
+        if blocks:
+            last_b = blocks[-1]
+            self.replay_guard.register_blockhash(getattr(last_b, "block_hash", ""))
+            self.fork_consensus.record_vote(int(getattr(last_b, "index", 0)), getattr(last_b, "block_hash", ""))
         self.chain_path.write_text(json.dumps([asdict(b) for b in blocks], indent=2), encoding="utf-8")
 
     def verify_chain(self, blocks: list[ChpokBlock] | None = None) -> bool:
@@ -858,7 +1041,17 @@ class BlackChpokChain:
         return self.chain_path.with_name("chpok_mempool.json")
 
     def enqueue_mempool_tx(self, recipient: str, amount: float) -> dict[str, Any]:
+        _recent_bh = self.blocks[-1].block_hash if self.blocks else self.chrono_clock.head_hash
+        self.replay_guard.register_blockhash(_recent_bh)
+        _tx_nonce = secrets.token_hex(12)
+        _ok_replay, _why_replay = self.replay_guard.validate_and_consume(_recent_bh, _tx_nonce)
+        if not _ok_replay:
+            raise ValueError(_why_replay)
+        _chrono_stamp = self.chrono_clock.tick(f"{self.address}:{recipient}:{amount}:{_tx_nonce}")
         tx = {
+            "recent_blockhash": _recent_bh,
+            "tx_nonce": _tx_nonce,
+            "chrono_hash": _chrono_stamp,
             "tx_id": secrets.token_hex(16),
             "sender": self.address,
             "pub_key": self.public_key_hex,
