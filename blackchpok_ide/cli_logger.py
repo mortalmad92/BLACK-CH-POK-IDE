@@ -27,28 +27,12 @@ if _os.name == "nt":
         _h_out = _ct.windll.kernel32.GetStdHandle(-11)
         _ct.windll.kernel32.SetCurrentConsoleFontEx(_h_out, False, _ct.byref(_cfi))
 
-        class _Win32UnicodeWriter:
-            def __init__(self, fallback):
-                self._fb = fallback
-                self._h = _ct.windll.kernel32.GetStdHandle(-11)
-            def write(self, s):
-                if not s:
-                    return 0
-                txt_s = str(s)
-                written = _wt.DWORD(0)
-                safe_s = txt_s.translate(str.maketrans({"?": "i", "?": "I", "?": "?", "?": "?", "?": "?", "?": "?", "?": "?", "?": "?"})).replace("?", "i").replace("?", "I")
-                ok = _ct.windll.kernel32.WriteConsoleW(self._h, safe_s, len(safe_s), _ct.byref(written), None)
-                if not ok and self._fb is not None:
-                    return self._fb.write(txt_s)
-                return int(written.value)
-            def flush(self):
-                if self._fb is not None and hasattr(self._fb, "flush"):
-                    self._fb.flush()
-            def isatty(self):
-                return True
-
-        if getattr(_sys.stdout, "isatty", lambda: False)():
-            _sys.stdout = _Win32UnicodeWriter(_sys.stdout)
+        for _st in (getattr(_sys, "stdout", None), getattr(_sys, "stderr", None)):
+            if _st is not None and hasattr(_st, "reconfigure"):
+                try:
+                    _st.reconfigure(encoding="utf-8", errors="replace")
+                except Exception:
+                    pass
     except Exception:
         pass
 
