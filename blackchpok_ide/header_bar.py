@@ -16,6 +16,9 @@
 
 from __future__ import annotations
 
+import threading
+import time
+
 import tkinter as tk
 from typing import Callable, Optional
 
@@ -304,6 +307,7 @@ class HeaderBar(tk.Frame):
         right.grid(row=0, column=5, sticky="e", padx=(6, 10))
 
         def _open_live_network_monitor():
+            import threading as _thr
             top = self.winfo_toplevel()
             existing = getattr(top, "_chpok_net_mon", None)
             if existing is not None and existing.winfo_exists():
@@ -312,64 +316,88 @@ class HeaderBar(tk.Frame):
             win = tk.Toplevel(top)
             top._chpok_net_mon = win
             win.title("BlackChpok Chain ($CHPOK)  Live Network & Ledger Monitor")
-            win.configure(bg="#0b1120")
-            win.geometry("680x490")
+            win.configure(bg="#090e1a")
+            win.geometry("720x530")
+            win.minsize(640, 470)
             win.transient(top)
 
-            hdr = tk.Frame(win, bg="#111827", pady=10, padx=14)
+            hdr = tk.Frame(win, bg="#0f172a", pady=12, padx=18)
             hdr.pack(fill="x")
-            tk.Label(hdr, text="\u26d3  BlackChpok Chain ($CHPOK)  Live Telemetry", bg="#111827", fg="#38bdf8", font=("Segoe UI", 12, "bold")).pack(side="left")
-            tk.Label(hdr, text="\u25cf LIVE", bg="#111827", fg="#34d399", font=("Consolas", 9, "bold")).pack(side="right")
+            tk.Label(hdr, text="\u26d3  BlackChpok Chain ($CHPOK)", bg="#0f172a", fg="#38bdf8", font=("Segoe UI", 13, "bold")).pack(side="left")
+            tk.Label(hdr, text="  \u00b7  Live Telemetry", bg="#0f172a", fg="#94a3b8", font=("Segoe UI", 11)).pack(side="left")
+            tk.Label(hdr, text=" \u25cf LIVE ", bg="#064e3b", fg="#34d399", font=("Consolas", 9, "bold"), padx=6, pady=2).pack(side="right")
+            tk.Frame(win, bg="#1e293b", height=1).pack(fill="x")
 
-            grid_f = tk.Frame(win, bg="#0b1120", padx=14, pady=10)
+            grid_f = tk.Frame(win, bg="#090e1a", padx=14, pady=10)
             grid_f.pack(fill="x")
-            grid_f.columnconfigure(0, weight=1)
-            grid_f.columnconfigure(1, weight=1)
+            grid_f.columnconfigure(0, weight=1, uniform="col")
+            grid_f.columnconfigure(1, weight=1, uniform="col")
 
             cards = {}
-            for key, title, r, c in [
-                ("net", "\U0001f310 P2P Network & DHT", 0, 0),
-                ("chain", "\U0001f9f1 Blockchain State", 0, 1),
-                ("econ", "\U0001f48e Supply & Economics", 1, 0),
-                ("gpu", "\u26a1 Local GPU PoI Worker", 1, 1),
+            for key, title, accent, r, c in [
+                ("net", "\U0001f310  P2P \u041c\u0435\u0440\u0435\u0436\u0430 \u0442\u0430 DHT", "#38bdf8", 0, 0),
+                ("chain", "\U0001f9f1  \u0421\u0442\u0430\u043d \u0431\u043b\u043e\u043a\u0447\u0435\u0439\u043d\u0443", "#34d399", 0, 1),
+                ("econ", "\U0001f48e  \u0415\u043c\u0456\u0441\u0456\u044f \u0442\u0430 \u0415\u043a\u043e\u043d\u043e\u043c\u0456\u043a\u0430", "#a78bfa", 1, 0),
+                ("gpu", "\u26a1  \u041b\u043e\u043a\u0430\u043b\u044c\u043d\u0438\u0439 GPU PoI \u0412\u043e\u0440\u043a\u0435\u0440", "#fbbf24", 1, 1),
             ]:
-                box = tk.Frame(grid_f, bg="#111827", highlightbackground="#1e293b", highlightthickness=1, padx=10, pady=8)
-                box.grid(row=r, column=c, sticky="nsew", padx=4, pady=4)
-                tk.Label(box, text=title, bg="#111827", fg="#94a3b8", font=("Segoe UI", 9, "bold")).pack(anchor="w")
-                lbl = tk.Label(box, text="...", bg="#111827", fg="#f8fafc", font=("Consolas", 9), justify="left", anchor="w")
-                lbl.pack(fill="x", pady=(4, 0))
+                outer = tk.Frame(grid_f, bg="#111827", highlightbackground="#1e293b", highlightthickness=1)
+                outer.grid(row=r, column=c, sticky="nsew", padx=5, pady=5)
+                tk.Frame(outer, bg=accent, height=3).pack(fill="x")
+                inner = tk.Frame(outer, bg="#111827", padx=12, pady=9)
+                inner.pack(fill="both", expand=True)
+                tk.Label(inner, text=title, bg="#111827", fg=accent, font=("Segoe UI", 9, "bold")).pack(anchor="w")
+                lbl = tk.Label(inner, text="...", bg="#111827", fg="#e2e8f0", font=("Consolas", 9), justify="left", anchor="w")
+                lbl.pack(fill="x", pady=(6, 0))
                 cards[key] = lbl
 
-            peers_box = tk.Frame(win, bg="#111827", highlightbackground="#1e293b", highlightthickness=1, padx=10, pady=8)
-            peers_box.pack(fill="both", expand=True, padx=18, pady=(0, 8))
-            tk.Label(peers_box, text="\U0001f4e1 Active P2P Peers (Real-Time)", bg="#111827", fg="#94a3b8", font=("Segoe UI", 9, "bold")).pack(anchor="w")
-            peers_txt = tk.Text(peers_box, height=5, bg="#0f172a", fg="#cbd5e1", font=("Consolas", 9), relief="flat", state="disabled")
-            peers_txt.pack(fill="both", expand=True, pady=(4, 0))
+            peers_outer = tk.Frame(win, bg="#111827", highlightbackground="#1e293b", highlightthickness=1)
+            peers_outer.pack(fill="both", expand=True, padx=19, pady=(2, 10))
+            tk.Frame(peers_outer, bg="#0ea5e9", height=2).pack(fill="x")
+            peers_box = tk.Frame(peers_outer, bg="#111827", padx=12, pady=8)
+            peers_box.pack(fill="both", expand=True)
+            tk.Label(peers_box, text="\U0001f4e1  \u0410\u043a\u0442\u0438\u0432\u043d\u0456 P2P \u0432\u0443\u0437\u043b\u0438 \u043c\u0435\u0440\u0435\u0436\u0456 (Real-Time)", bg="#111827", fg="#94a3b8", font=("Segoe UI", 9, "bold")).pack(anchor="w")
+            peers_txt = tk.Text(peers_box, height=5, bg="#0b1120", fg="#cbd5e1", font=("Consolas", 9), relief="flat", padx=8, pady=6, state="disabled")
+            peers_txt.pack(fill="both", expand=True, pady=(6, 0))
 
-            foot = tk.Frame(win, bg="#0b1120", padx=18, pady=8)
+            foot = tk.Frame(win, bg="#0f172a", padx=19, pady=10)
             foot.pack(fill="x")
-            sync_lbl = tk.Label(foot, text="", bg="#0b1120", fg="#34d399", font=("Segoe UI", 9))
+            sync_lbl = tk.Label(foot, text="\u2713 \u0422\u0435\u043b\u0435\u043c\u0435\u0442\u0440\u0456\u044f \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0430", bg="#0f172a", fg="#94a3b8", font=("Segoe UI", 9))
             sync_lbl.pack(side="left")
+
+            def _copy_wallet():
+                node = getattr(top, "swarm_node", None)
+                addr = getattr(getattr(node, "chain", None), "address", "")
+                if addr:
+                    win.clipboard_clear()
+                    win.clipboard_append(addr)
+                    sync_lbl.configure(text=f"\U0001f4cb \u0410\u0434\u0440е\u0441\u0443 \u0441\u043a\u043e\u043f\u0456\u0439\u043e\u0432\u0430\u043d\u043e: {addr[:18]}...", fg="#38bdf8")
 
             def _sync_now():
                 p2p = getattr(top, "swarm_p2p", None)
                 if p2p is None:
-                    sync_lbl.configure(text="P2P engine inactive", fg="#fbbf24")
+                    sync_lbl.configure(text="\u26a0 P2P \u0440\u0443\u0448\u0456\u0439 \u043d\u0435 \u0430\u043a\u0442\u0438\u0432\u043d\u0438\u0439", fg="#fbbf24")
                     return
-                sync_lbl.configure(text="Syncing with DHT & peers...", fg="#38bdf8")
+                sync_lbl.configure(text="\u23f3 \u041f\u043e\u0448\u0443\u043a \u0432\u0443\u0437\u043b\u0456\u0432 \u0443 Mainline DHT...", fg="#38bdf8")
                 def _bg():
                     try:
+                        from . import dht_discovery
+                        dht = dht_discovery.MainlineDhtClient(service_port=int(getattr(p2p, "port", 38901) or 38901))
+                        res = dht.discover_and_announce(timeout=2.0)
+                        for purl in (res.get("peers") or []):
+                            p2p.add_peer(purl)
                         for u in list(getattr(p2p, "peers", {}).keys()):
                             p2p.sync_with_peer(u)
+                        cnt_now = len(getattr(p2p, "peers", {}))
                         if win.winfo_exists():
-                            win.after(0, lambda: sync_lbl.configure(text="Sync complete", fg="#34d399"))
+                            win.after(0, lambda c=cnt_now: sync_lbl.configure(text=f"\u2713 \u0421\u0438\u043d\u0445\u0440\u043e\u043d\u0456\u0437\u043e\u0432\u0430\u043d\u043e (\u0430\u043a\u0442\u0438\u0432\u043d\u0438\u0445 \u043f\u0456\u0440\u0456\u0432: {c})", fg="#34d399"))
                     except Exception as exc:
                         if win.winfo_exists():
-                            win.after(0, lambda e=exc: sync_lbl.configure(text=f"Sync error: {e}", fg="#f87171"))
-                threading.Thread(target=_bg, daemon=True).start()
+                            win.after(0, lambda e=exc: sync_lbl.configure(text=f"\u2715 \u041f\u043e\u043c\u0438\u043b\u043a\u0430: {e}", fg="#f87171"))
+                _thr.Thread(target=_bg, daemon=True).start()
 
-            tk.Button(foot, text="\U0001f504 Sync Now", command=_sync_now, bg="#1e293b", fg="#38bdf8", relief="flat", padx=10, pady=4, cursor="hand2").pack(side="right", padx=(6, 0))
-            tk.Button(foot, text="\U0001f48e Open Wallet", command=lambda: (win.destroy(), getattr(top, "open_wallet_cabinet", lambda: None)()), bg="#0284c7", fg="#ffffff", relief="flat", padx=10, pady=4, cursor="hand2").pack(side="right")
+            tk.Button(foot, text="\U0001f504 Sync Now", command=_sync_now, bg="#1e293b", fg="#38bdf8", activebackground="#334155", activeforeground="#7dd3fc", relief="flat", font=("Segoe UI", 9, "bold"), padx=11, pady=5, cursor="hand2").pack(side="right", padx=(6, 0))
+            tk.Button(foot, text="\U0001f48e Open Wallet", command=lambda: (win.destroy(), getattr(top, "open_wallet_cabinet", lambda: None)()), bg="#0284c7", fg="#ffffff", activebackground="#0369a1", activeforeground="#ffffff", relief="flat", font=("Segoe UI", 9, "bold"), padx=11, pady=5, cursor="hand2").pack(side="right", padx=(6, 0))
+            tk.Button(foot, text="\U0001f4cb Copy Address", command=_copy_wallet, bg="#1e293b", fg="#cbd5e1", activebackground="#334155", activeforeground="#f8fafc", relief="flat", font=("Segoe UI", 9), padx=10, pady=5, cursor="hand2").pack(side="right")
 
             def _tick_mon():
                 if not win.winfo_exists():
@@ -381,7 +409,7 @@ class HeaderBar(tk.Frame):
                     peers = dict(getattr(p2p, "peers", {})) if p2p is not None else {}
                     port = getattr(p2p, "port", 0) if p2p is not None else 0
                     st_word = "ONLINE" if p_run else "OFFLINE"
-                    cards["net"].configure(text=f"State: {st_word} (Port {port})\nConnected Peers: {len(peers)}\nMode: Mainline DHT Zero-IP + LAN")
+                    cards["net"].configure(text=f"Status: {st_word} (Port {port})\nConnected Peers: {len(peers)}\nDiscovery: Mainline DHT Zero-IP + LAN")
                     if node is not None:
                         ch = node.chain
                         st = node.status_dict()
@@ -389,14 +417,16 @@ class HeaderBar(tk.Frame):
                         ok_sec, _ = ch.validate_ledger_security(ch.blocks)
                         aud_w = "PASS (Ed25519)" if ok_sec else "ALERT"
                         fin_h = getattr(getattr(ch, "fork_consensus", None), "finalized_hash", "") or last_b.block_hash
-                        cards["chain"].configure(text=f"Height: #{last_b.index} ({len(ch.blocks)} blocks)\nSecurity Audit: {aud_w}\nHead: {last_b.block_hash[:18]}..\nFinalized: {fin_h[:18]}..")
-                        cards["econ"].configure(text=f"Circulating: {ch.total_supply():,.2f} $CHPOK\nHard Cap: 21,000,000 $CHPOK\nPoI Rate: {ch.effective_reward_rate():.4f} / 1k tok\nMy Balance: {ch.balance():,.4f} $CHPOK")
-                        elig_w = "YES" if st.get("eligible") else "NO"
+                        cards["chain"].configure(text=f"Height: #{last_b.index} ({len(ch.blocks)} blocks)\nSecurity Audit: {aud_w}\nHead Hash: {last_b.block_hash[:18]}..\nFinalized: {fin_h[:18]}..")
+                        sup = ch.total_supply()
+                        pct_cap = (sup / 21_000_000.0) * 100.0
+                        cards["econ"].configure(text=f"Circulating: {sup:,.2f} $CHPOK ({pct_cap:.2f}%)\nHard Cap: 21,000,000 $CHPOK\nPoI Rate: {ch.effective_reward_rate():.4f} / 1k tok\nMy Balance: {ch.balance():,.4f} $CHPOK")
+                        elig_w = "YES (Active)" if st.get("eligible") else "NO"
                         cards["gpu"].configure(text=f"GPU: {str(st.get('gpu', 'N/A'))[:28]}\nVRAM: {st.get('vram_gb', 0)} GB ({st.get('backend', 'cpu')})\nPoI Eligible: {elig_w}\nWallet: {ch.address[:18]}..")
                     peers_txt.configure(state="normal")
                     peers_txt.delete("1.0", "end")
                     if not peers:
-                        peers_txt.insert("end", "No external peers connected yet (Solo Local Node active  waiting for DHT/LAN peers).\n")
+                        peers_txt.insert("end", "Solo Local Node active  ????????? ????? ???? ?? ????????.\n????????? Sync Now ??? ?????????? Mainline DHT ?? ????????? ??????.\n")
                     else:
                         for purl, info in peers.items():
                             w_short = str(info.get("wallet") or "unknown")[:18]
