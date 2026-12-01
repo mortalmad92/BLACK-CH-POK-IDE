@@ -434,7 +434,8 @@ class WalletCabinetDialog(tk.Toplevel):
                         or getattr(st_cfg, "model", "")
                         or ""
                     ).strip()
-                    n_client = LLMClient(b_url, model=m_name)
+                    existing_llm = getattr(self.master, "llm", None) or getattr(getattr(self.master, "agent", None), "llm", None)
+                    n_client = existing_llm if existing_llm is not None else LLMClient(b_url, model=m_name)
 
                     def _native_worker_infer(prompt_txt: str, max_t: int = 140) -> str:
                         r_obj = n_client.chat([{"role": "user", "content": prompt_txt}], max_tokens=max_t, temperature=0.3)

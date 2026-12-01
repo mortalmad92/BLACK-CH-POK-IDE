@@ -578,7 +578,13 @@ class SwarmP2PEngine:
                                 pass
                         return {"index": idx, "role": role, "node": peer["url"], "ping_ms": peer["ping_ms"], "text": res["text"], "tokens": toks}
                 except Exception as peer_exc:
-                    self._last_remote_error = f"{peer.get('url')}: {peer_exc}"
+                    body_err = ""
+                    if hasattr(peer_exc, "read"):
+                        try:
+                            body_err = peer_exc.read().decode("utf-8", errors="replace").strip()
+                        except Exception:
+                            pass
+                    self._last_remote_error = f"{peer.get('url')}: {peer_exc} {body_err}".strip()
 
             if self.infer_callback is not None:
                 local_out = self.infer_callback(sandboxed_prompt, max_tok)
