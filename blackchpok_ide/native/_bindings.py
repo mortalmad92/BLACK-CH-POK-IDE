@@ -345,6 +345,22 @@ class LlamaLibrary:
             self._devices = self._probe_devices()
             LOG.info("Бекенди рушія: %s", ", ".join(d.name for d in self._devices) or "немає")
         self._bound["llama_backend_init"]()
+        try:
+            _LOG_CB = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p)
+            def _quiet_llama_log(level: int, text_b: bytes, _user: int) -> None:
+                if not text_b:
+                    return
+                msg = text_b.decode("utf-8", errors="replace")
+                # ????????? ?????? ???????, ???????????? ?? ??????? ????? ????????????? CUDA/????????
+                if level >= 3 or any(k in msg for k in ("ggml_cuda_init", "Device 0:", "load_backend:", "error:", "warning:", "failed")):
+                    import sys
+                    sys.stderr.write(msg)
+                    sys.stderr.flush()
+            self._quiet_log_cb = _LOG_CB(_quiet_llama_log)
+            if "llama_log_set" in self._bound:
+                self._bound["llama_log_set"](self._quiet_log_cb, None)
+        except Exception:
+            pass
 
     def _probe_devices(self) -> list[BackendDevice]:
         count = self._bound.get("ggml_backend_dev_count")
