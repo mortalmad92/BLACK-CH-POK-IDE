@@ -975,7 +975,8 @@ class BlackChpokChain:
         v_gb = round(float(st.vram_gb or 12.0), 1)
         tier = gpu_vram_tier(v_gb)
         clean_m = re.sub(r"[^A-Za-z0-9._:/-]", "", str(model_name or "local"))[:40] or "local"
-        GLOBAL_TPS_TELEMETRY.record_gpu_model_sample(str(st.gpu), v_gb, clean_m, val_tps)
+        _g_nm = str(getattr(st, "gpu_name", None) or getattr(st, "gpu", None) or getattr(st, "device_name", None) or "Discrete GPU")
+        GLOBAL_TPS_TELEMETRY.record_gpu_model_sample(_g_nm, v_gb, clean_m, val_tps)
         med_now = GLOBAL_TPS_TELEMETRY.median_tps(v_gb) or val_tps
         lim_now = GLOBAL_TPS_TELEMETRY.dynamic_max_tps(v_gb)
         pkt = {
@@ -1897,7 +1898,7 @@ class GlobalNeuroMeshNode:
             return None
         if float(elapsed_sec or 0.0) > 0.05:
             real_tps = float(tokens_computed) / float(elapsed_sec)
-            GLOBAL_TPS_TELEMETRY.record_gpu_model_sample(str(self.verification.gpu), float(self.verification.vram_gb), model_name or "local", real_tps)
+            GLOBAL_TPS_TELEMETRY.record_gpu_model_sample(str(getattr(self.verification, "gpu_name", None) or getattr(self.verification, "gpu", None) or getattr(self.verification, "device_name", None) or "Discrete GPU"), float(self.verification.vram_gb), model_name or "local", real_tps)
         return self.chain.mint_inference_block(
             gpu_fingerprint=self.verification.hw_fingerprint,
             tokens_computed=int(tokens_computed),
