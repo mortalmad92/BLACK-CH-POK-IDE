@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "blackchpok-ide"
-version = "1.7.1"
+version = "3.1.0"
 description = "BlackChpok IDE — локальна IDE з агентом і MCP-інструментами"
 readme = "README_UK.md"
 requires-python = ">=3.11"
