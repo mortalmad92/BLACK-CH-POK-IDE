@@ -166,7 +166,7 @@ def address_from_pubkey(pub_hex: str) -> str:
 
 ALLOWED_PCI_VENDORS = {"10DE": "NVIDIA", "1002": "AMD", "8086": "Intel"}
 OWNER_TREASURY_ADDRESS = "chpok1owner044705e7ad01b86cbf6bd656e0e2379f"
-OWNER_EMAIL = "mortalmad92@gmail.com"
+OWNER_EMAIL_HASH = "e28b4b498a2cd3dcce4e062a4df2eb7d4940628c76025744d6ccfa3a910fd418"
 OWNER_PUBLIC_KEY = "044705e7ad01b86cbf6bd656e0e2379f2d76ca3fe192be5ddc0356794c0b86a5"
 
 NVIDIA_ALLOWED_RE = re.compile(r"(rtx\s*(2060|2070|2080|3060|3070|3080|3090|4060|4070|4080|4090|5060|5070|5080|5090|a2000|a4000|a5000|a6000|l4|l40)|gtx\s*(1660|1070|1080)|tesla\s*(t4|v100|a100|h100))", re.I)
@@ -789,7 +789,7 @@ class BlackChpokChain:
             if not key_ok:
                 return False
             mail = str(self.google_email or "").strip().lower()
-            return (not mail) or (mail == OWNER_EMAIL.lower())
+            return (not mail) or hmac.compare_digest(hashlib.sha256(mail.encode("utf-8")).hexdigest(), OWNER_EMAIL_HASH)
         except Exception:
             return False
 
@@ -819,7 +819,9 @@ class BlackChpokChain:
         with self._lock:
             prev = self.blocks[-1]
             idx, ts = prev.index + 1, time.time()
-            sig = hmac.new(OWNER_PUBLIC_KEY.encode(), f"OWNER_MINT:{idx}:{rcp}:{amt}".encode(), hashlib.sha256).hexdigest()
+            _od = json.loads(self.owner_key_path.read_text(encoding="utf-8"))
+            _owner_priv = str(_od.get("private_key") or "")
+            sig = hmac.new(_owner_priv.encode("utf-8"), f"OWNER_MINT:{idx}:{rcp}:{amt}".encode("utf-8"), hashlib.sha256).hexdigest()
             bh = self._compute_hash(idx, ts, prev.block_hash, "OWNER_MINT", rcp, amt, 0.0, 0.0, "OWNER_GOVERNANCE", 0, sig)
             blk = ChpokBlock(idx, ts, prev.block_hash, "OWNER_MINT", rcp, amt, 0.0, 0.0, "OWNER_GOVERNANCE", 0, sig, bh)
             self.blocks.append(blk)
