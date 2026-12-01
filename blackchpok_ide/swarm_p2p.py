@@ -303,10 +303,13 @@ class SwarmP2PEngine:
                         self._send_json(400, {"error": "Empty prompt"})
                         return
                     try:
+                        t_inf = time.perf_counter()
                         out_text = engine_ref.infer_callback(prompt, max_tok)
+                        dt_inf = max(0.08, time.perf_counter() - t_inf)
                         est_tokens = max(16, len(out_text.split()) * 2)
-                        blk = engine_ref.node.reward_local_gpu_work(est_tokens)
-                        self._send_json(200, {"text": out_text, "tokens": est_tokens, "block_index": blk.index if blk else 0, "worker": st["wallet"]})
+                        m_tag = str(data.get("model") or st.get("active_model") or "native").strip()
+                        blk = engine_ref.node.reward_local_gpu_work(est_tokens, elapsed_sec=dt_inf, model_name=m_tag)
+                        self._send_json(200, {"text": out_text, "tokens": est_tokens, "elapsed_sec": round(dt_inf, 3), "block_index": blk.index if blk else 0, "worker": st["wallet"]})
                     except Exception as exc:
                         self._send_json(500, {"error": str(exc)})
                 elif self.path == "/swarm/announce":
@@ -574,8 +577,8 @@ class SwarmP2PEngine:
                             except Exception:
                                 pass
                         return {"index": idx, "role": role, "node": peer["url"], "ping_ms": peer["ping_ms"], "text": res["text"], "tokens": toks}
-                except Exception:
-                    pass
+                except Exception as peer_exc:
+                    self._last_remote_error = f"{peer.get('url')}: {peer_exc}"
 
             if self.infer_callback is not None:
                 local_out = self.infer_callback(sandboxed_prompt, max_tok)

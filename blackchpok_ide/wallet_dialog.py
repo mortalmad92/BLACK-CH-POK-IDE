@@ -425,23 +425,26 @@ class WalletCabinetDialog(tk.Toplevel):
                     c_node.chain.private_key_hex = swarm_mesh.TEST_SIMULATION_CLIENT_PRIVKEY
                     c_node.chain.address = swarm_mesh.TEST_SIMULATION_CLIENT_ADDRESS
 
-                    llm_cfg = getattr(getattr(self.master, "settings", None), "llm", None)
-                    b_url = str(getattr(llm_cfg, "base_url", "") or "native://blackchpok").strip() or "native://blackchpok"
-                    m_name = str(getattr(llm_cfg, "model", "") or "").strip()
+                    st_cfg = getattr(self.master, "settings", None)
+                    llm_cfg = getattr(st_cfg, "llm", None)
+                    b_url = str(getattr(llm_cfg, "base_url", "") or getattr(st_cfg, "base_url", "") or "native://blackchpok").strip() or "native://blackchpok"
+                    m_name = str(
+                        getattr(st_cfg, "local_model", "")
+                        or getattr(llm_cfg, "model", "")
+                        or getattr(st_cfg, "model", "")
+                        or ""
+                    ).strip()
                     n_client = LLMClient(b_url, model=m_name)
 
                     def _native_worker_infer(prompt_txt: str, max_t: int = 140) -> str:
-                        t_s = time.perf_counter()
                         r_obj = n_client.chat([{"role": "user", "content": prompt_txt}], max_tokens=max_t, temperature=0.3)
-                        dt = max(0.08, time.perf_counter() - t_s)
                         if isinstance(r_obj, dict):
                             c0 = next(iter(r_obj.get("choices") or []), {})
                             rep = str((c0.get("message") or {}).get("content") or r_obj.get("content") or r_obj.get("text") or "").strip()
-                            tk_cnt = int((r_obj.get("usage") or {}).get("completion_tokens") or max(16, len(rep.split()) * 2))
                         else:
                             rep = str(getattr(r_obj, "content", None) or getattr(r_obj, "text", None) or r_obj or "").strip()
-                            tk_cnt = int(getattr(r_obj, "completion_tokens", 0) or max(16, len(rep.split()) * 2))
-                        w_node.reward_local_gpu_work(tokens_computed=tk_cnt, elapsed_sec=dt)
+                        if not rep or len(rep.strip()) <= 10:
+                            raise RuntimeError(f"Local LLM returned empty/short response: {r_obj!r}")
                         return rep
 
                     p2p_w = swarm_p2p.SwarmP2PEngine(w_node, port=39931, infer_callback=_native_worker_infer)
@@ -472,7 +475,8 @@ class WalletCabinetDialog(tk.Toplevel):
                             t_req = time.perf_counter()
                             remote_rep = p2p_c.dispatch_remote_inference(prm, max_tokens=140)
                             dt_req = max(0.08, time.perf_counter() - t_req)
-                            assert remote_rep and len(remote_rep.strip()) > 10, f"P2P remote inference failed on wave {idx_q}"
+                            if not remote_rep or len(remote_rep.strip()) <= 10:
+                                raise RuntimeError(f"Wave {idx_q}: remote P2P returned empty (err={getattr(p2p_c, '_last_remote_error', 'none')}, model={m_name!r})")
                             last_m_blk = w_node.chain.blocks[-1]
                             tk_w = int(last_m_blk.tokens_computed or max(16, len(remote_rep.split()) * 2))
                             tps_w = round(tk_w / dt_req, 2)
