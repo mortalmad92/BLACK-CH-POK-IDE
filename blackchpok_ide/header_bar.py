@@ -549,37 +549,115 @@ class HeaderBar(tk.Frame):
 
             _tick_mon()
 
-        self.swarm_status_lbl = widgets.HoverLabel(
-            right, text="⛓ $CHPOK Syncing...",
-            command=_open_live_network_monitor,
-            bg=theme.BG_ELEVATED, fg=theme.FG_DIM,
-            hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
+        self.swarm_pill = tk.Frame(
+            right,
+            bg="#0d1526",
+            highlightbackground="#1e3a5f",
+            highlightthickness=1,
+            cursor="hand2",
+        )
+        self.swarm_pill.pack(side="left", padx=(0, 8), pady=2)
+
+        self.swarm_dot_lbl = tk.Label(
+            self.swarm_pill,
+            text="●",
+            bg="#0d1526",
+            fg="#38bdf8",
             font=(UI_FONT, max(8, TEXT_SIZE - 1), "bold"),
-            padx=10, pady=4)
-        self.swarm_status_lbl.pack(side="left", padx=(0, 6))
-        widgets.Tip(self.swarm_status_lbl, "Click to open Live BlackChpok Chain ($CHPOK) Telemetry & Ledger Monitor")
+            padx=0,
+            pady=3,
+            cursor="hand2",
+        )
+        self.swarm_dot_lbl.pack(side="left", padx=(9, 4))
+
+        self.swarm_brand_lbl = tk.Label(
+            self.swarm_pill,
+            text="BlackChpok Chain",
+            bg="#0d1526",
+            fg="#f8fafc",
+            font=(UI_FONT, max(8, TEXT_SIZE - 1), "bold"),
+            pady=3,
+            cursor="hand2",
+        )
+        self.swarm_brand_lbl.pack(side="left")
+
+        self.swarm_status_lbl = tk.Label(
+            self.swarm_pill,
+            text="· Syncing...",
+            bg="#0d1526",
+            fg="#7dd3fc",
+            font=(UI_FONT, max(8, TEXT_SIZE - 1), "bold"),
+            padx=0,
+            pady=3,
+            cursor="hand2",
+        )
+        self.swarm_status_lbl.pack(side="left", padx=(5, 10))
+
+        def _swarm_hover_on(_e=None):
+            for w_part in (self.swarm_pill, self.swarm_dot_lbl, self.swarm_brand_lbl, self.swarm_status_lbl):
+                w_part.configure(bg="#152238")
+
+        def _swarm_hover_off(_e=None):
+            base_bg = getattr(self, "_swarm_pill_bg", "#0d1526")
+            for w_part in (self.swarm_pill, self.swarm_dot_lbl, self.swarm_brand_lbl, self.swarm_status_lbl):
+                w_part.configure(bg=base_bg)
+
+        for w_part in (self.swarm_pill, self.swarm_dot_lbl, self.swarm_brand_lbl, self.swarm_status_lbl):
+            w_part.bind("<Button-1>", lambda _e: _open_live_network_monitor())
+            w_part.bind("<Enter>", _swarm_hover_on)
+            w_part.bind("<Leave>", _swarm_hover_off)
+            widgets.Tip(w_part, "BlackChpok Chain ($CHPOK) - Live P2P Network, GPU Telemetry & Ledger Monitor")
 
         def _poll_swarm_header():
             try:
                 if not self.winfo_exists():
                     return
+                from . import swarm_mesh
                 top = self.winfo_toplevel()
                 p2p = getattr(top, "swarm_p2p", None)
                 node = getattr(top, "swarm_node", None)
                 h_num = len(node.chain.blocks) - 1 if (node is not None and getattr(node, "chain", None)) else 0
+                v_gb = float(getattr(getattr(node, "verification", None), "vram_gb", 12.0) or 12.0)
+                from . import swarm_mesh
+                med_tps = swarm_mesh.GLOBAL_TPS_TELEMETRY.median_tps(v_gb)
+                tps_seg = f" · {med_tps:.1f} tok/s" if med_tps is not None else ""
                 if p2p is not None and getattr(p2p, "_running", False):
                     cnt = len(getattr(p2p, "peers", {}))
                     if cnt > 0:
-                        self.swarm_status_lbl.configure(text=f"⛓ $CHPOK Online · {cnt} peers · #{h_num}", fg="#34D399")
+                        self._swarm_pill_bg = "#0b1f1a"
+                        self.swarm_pill.configure(bg="#0b1f1a", highlightbackground="#10b981")
+                        self.swarm_dot_lbl.configure(bg="#0b1f1a", fg="#10b981")
+                        self.swarm_brand_lbl.configure(bg="#0b1f1a", fg="#ecfdf5")
+                        self.swarm_status_lbl.configure(
+                            bg="#0b1f1a",
+                            text=f"· {cnt} peers · #{h_num}{tps_seg}",
+                            fg="#34d399",
+                        )
                     else:
-                        self.swarm_status_lbl.configure(text=f"⛓ $CHPOK Solo Node · 0 peers · #{h_num}", fg="#38BDF8")
+                        self._swarm_pill_bg = "#0d172a"
+                        self.swarm_pill.configure(bg="#0d172a", highlightbackground="#0284c7")
+                        self.swarm_dot_lbl.configure(bg="#0d172a", fg="#38bdf8")
+                        self.swarm_brand_lbl.configure(bg="#0d172a", fg="#f0f9ff")
+                        self.swarm_status_lbl.configure(
+                            bg="#0d172a",
+                            text=f"· 0 peers · #{h_num}{tps_seg}",
+                            fg="#38bdf8",
+                        )
                 else:
-                    self.swarm_status_lbl.configure(text=f"⛓ $CHPOK Offline · #{h_num}", fg="#94A3B8")
+                    self._swarm_pill_bg = "#111827"
+                    self.swarm_pill.configure(bg="#111827", highlightbackground="#334155")
+                    self.swarm_dot_lbl.configure(bg="#111827", fg="#64748b")
+                    self.swarm_brand_lbl.configure(bg="#111827", fg="#cbd5e1")
+                    self.swarm_status_lbl.configure(
+                        bg="#111827",
+                        text=f"· Offline · #{h_num}",
+                        fg="#94a3b8",
+                    )
             except Exception:
                 pass
             self.after(2000, _poll_swarm_header)
 
-        self.after(600, _poll_swarm_header)
+        self.after(150, _poll_swarm_header)
 
         def _open_global_chat():
             from tkinter import messagebox

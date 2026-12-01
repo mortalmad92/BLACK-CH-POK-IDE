@@ -969,7 +969,7 @@ class BlackChpokChain:
         val_tps = round(float(tps or 0.0), 2)
         if val_tps <= 0.5 or val_tps > MAX_PHYSICAL_TPS:
             raise ValueError(f"Invalid measured GPU speed: {val_tps} tok/s.")
-        st = verify_local_gpu_node()
+        st = verify_swarm_eligibility()
         if not st.eligible:
             raise PermissionError(f"GPU node not eligible: {st.reason}")
         v_gb = round(float(st.vram_gb or 12.0), 1)
@@ -982,7 +982,7 @@ class BlackChpokChain:
         pkt = {
             "type": "CHPOK_TPS_TELEMETRY",
             "sender": self.address,
-            "gpu": str(st.gpu),
+            "gpu": _g_nm,
             "tier": tier,
             "vram_gb": v_gb,
             "measured_tps": val_tps,
