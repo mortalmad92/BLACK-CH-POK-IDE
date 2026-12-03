@@ -1158,12 +1158,11 @@ class ChatPanel(tk.Frame):
         # під полем вводу).
         if not self._own_composer:
             self.bottom_box.pack(fill="both", expand=True)
-        self.after(180, self._sync_input_height)
-        self.after(180, self._sync_input_height)
             try:
                 self.bottom_box.pack_propagate(False)
             except tk.TclError:
                 pass
+        self.after(180, self._sync_input_height)
 
         #: Рядок, який забирає весь залишок висоти композера.
         self.bottom_box.rowconfigure(4, weight=1)
