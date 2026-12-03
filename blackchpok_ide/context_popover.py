@@ -200,7 +200,7 @@ class ContextPopover(tk.Toplevel):
                 continue
             x2 = min(BAR_WIDTH, x + width)
             canvas.create_rectangle(x, 0, x2, BAR_HEIGHT,
-                                    fill=colours[index], outline="")
+                                    fill=colours[index % len(colours)], outline="")
             x = x2
             if x >= BAR_WIDTH:
                 break

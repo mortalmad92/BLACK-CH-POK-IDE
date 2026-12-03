@@ -222,7 +222,7 @@ SCHEMA_PRIORITY: tuple[str, ...] = (
     #     модель фізично не могла ні зняти екран, ні нарізати ділянки,
     #     ні подивитись DOM — тобто пункти «vision» і «DOM-міст» не
     #     працювали на найпоширенішій конфігурації.
-    "capture_screen", "capture_region", "crop_screenshot",
+    "capture_screen", "project_screenshot", "app_screenshot", "capture_region", "crop_screenshot",
     "inspect_screenshot_regions", "analyze_visual_difference",
     "get_image_dimensions", "get_screenshot_metadata",
     "compare_screenshots", "list_screenshots",
@@ -2967,7 +2967,8 @@ class AgentRunner:
             "\u0434\u043e\u0431\u0440\u043e\u0433\u043e \u0440\u0430\u043d\u043a\u0443", "\u044f\u043a \u0441\u043f\u0440\u0430\u0432\u0438",
             "\u0434\u044f\u043a\u0443\u044e", "\u0441\u043f\u0430\u0441\u0438\u0431\u043e", "\u043e\u043a", "\u043e\u043a\u0435\u0439"
         }
-        if self._is_greeting:
+        has_images = bool(getattr(self.session, "pending_images", None))
+        if self._is_greeting or has_images:
             self._memory_snapshot = memory_bridge.MemorySnapshot()
             return
         limit = int(getattr(self.session, "context_limit", 0) or 0)
@@ -3167,7 +3168,7 @@ class AgentRunner:
             _nm_rule = (
                 "\n[BLACKCHPOK 3.1.0 NEUROMESH INFINITE CONTEXT]: "
                 "1) Keep responses concise, structured, and action-driven. "
-                "2) Always verify code changes with syntax checks or live screenshots (project_screenshot / app_screenshot). "
+                "2) Always verify code changes with syntax checks or live screenshots: use capture_screen() to capture the BlackChpok IDE window or full screen, and project_screenshot() / app_screenshot() for the live app preview. "
                 "3) Never invent dummy files in empty workspaces; always inspect real project files first.\n"
             )
             try:

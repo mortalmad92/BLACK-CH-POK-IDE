@@ -53,7 +53,7 @@ CONTROL: tuple[str, ...] = ("find_tools", "load_tools", "run_tool")
 
 #: Мінімум, без якого агент не починає роботу: побачити теку й прочитати
 #: файл. Це дешево (2 схеми) і знімає цілий клас «модель не знає, де вона».
-CORE_SAFETY: tuple[str, ...] = ("list_dir", "read_file")
+CORE_SAFETY: tuple[str, ...] = ("list_dir", "read_file", "memory_search", "memory_task_history")
 
 
 @dataclass(frozen=True)

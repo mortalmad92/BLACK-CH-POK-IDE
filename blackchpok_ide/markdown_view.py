@@ -88,7 +88,7 @@ _CODE_SPAN_RE = re.compile(r"(?P<ticks>`+)(?P<body>.+?)(?P=ticks)")
 
 #: Наголоси та посилання. Жирний — перед курсивом; порожні краї заборонені.
 _EMPHASIS_RE = re.compile(
-    r"\[(?P<link_label>[^\]\n]*)\]\((?P<link_url>[^)\s]*)\)"
+    r"\[(?P<link_label>[^\]\n]*)\]\s*\((?P<link_url>[^)\s]*)\)"
     r"|\*\*(?!\s)(?P<bold>.+?)(?<!\s)\*\*"
     r"|(?<!\w)__(?!\s)(?P<bold_u>.+?)(?<!\s)__(?!\w)"
     r"|(?<![\w*])\*(?!\s)(?P<italic>.+?)(?<!\s)\*(?![\w*])"

@@ -32,7 +32,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
+from . import _abi
 from . import _abi, gguf, inspect as inspect_mod
+from .vision import MtmdVision
 from ._bindings import LlamaLibrary, NativeUnavailable, load_library
 from .kv import CacheManager
 from .sampling import (
@@ -737,6 +739,19 @@ class NativeEngine:
                                         report=report)
                     context = EngineContext(model)
                     self.model, self.context = model, context
+                    old_v = getattr(self, "_vision", None)
+                    if old_v is not None:
+                        old_v.free()
+                    _mm = str(getattr(settings, "mmproj_path", "") or "").strip()
+                    if not _mm:
+                        _cands = sorted(Path(target).parent.glob(f"*{Path(target).stem.split('-Q')[0]}*mmproj*.gguf"))
+                        if _cands:
+                            _mm = str(_cands[0])
+                    self._vision = MtmdVision(
+                        Path(self.runtime_dir) if getattr(self, "runtime_dir", None) else Path("userdata/runtime"),
+                        _mm,
+                        getattr(model, "handle", 0) or 0,
+                    )
                     self._stats["loads"] += 1
                     self._formatter = None
                     self._dialect_cache = None
@@ -760,6 +775,10 @@ class NativeEngine:
             raise EngineError(f"Модель не завантажилась: {last_error}")
 
     def unload(self) -> bool:
+        v = getattr(self, "_vision", None)
+        if v is not None:
+            v.free()
+            self._vision = None
         """Вивантажити модель і звільнити пам'ять.
 
         ── ЧОМУ НЕ ЛИШЕ ``self._lock`` ─────────────────────────────────────
@@ -943,6 +962,10 @@ class NativeEngine:
         if stop:
             settings.stop = tuple(stop) + tuple(settings.stop)
 
+        vision = getattr(self, "_vision", None)
+        image_blobs: list[bytes] = []
+        if vision is not None and vision.ready and isinstance(messages, list):
+            messages, image_blobs = vision.extract_images(messages)
         prompt = self._prepare_prompt(messages, tools)
         prompt_tokens = tokenizer.encode(prompt, add_special=tokenizer.adds_bos)
         budget = context.n_ctx
@@ -983,7 +1006,38 @@ class NativeEngine:
             stats.cached_tokens = skip
             fresh = prompt_tokens[skip:]
             prefill_started = time.perf_counter()
-            ok = context.decode(fresh, start_pos=skip)
+            vision_past = -1
+            if image_blobs and vision is not None and vision.ready:
+                context.clear_cache()
+                _dialog_msgs = [
+                    {"role": str(_m.get("role") or "user"), "content": str(_m.get("content") or "")}
+                    for _m in messages
+                    if str(_m.get("role") or "") in ("user", "assistant") and str(_m.get("content") or "").strip()
+                ][-4:]
+                vision_prompt = self._prepare_prompt(_dialog_msgs or messages[-1:], None)
+                if vision.marker not in vision_prompt:
+                    if "[INST]" in vision_prompt:
+                        vision_prompt = vision_prompt.replace("[INST]", f"[INST]{vision.marker}\n", 1)
+                    else:
+                        vision_prompt = f"{vision.marker}\n{vision_prompt}"
+                vision_past = vision.eval_prompt_with_images(
+                    context_handle=context.handle,
+                    prompt=vision_prompt,
+                    image_blobs=image_blobs,
+                    n_batch=int(getattr(context.options, "n_batch", 512) or 512),
+                    add_bos=bool(tokenizer.adds_bos),
+                )
+                if vision_past > 0:
+                    _tail_tok = tokenizer.encode(" ", add_special=False) or [tokenizer.eos_token]
+                    ok = context.decode(_tail_tok[:1], start_pos=vision_past, last_logits=True)
+                    vision_past += 1
+                    stats.prompt_tokens = vision_past
+                    stats.cached_tokens = 0
+                else:
+                    LOG.warning("Vision eval returned %s; falling back to text decode", vision_past)
+                    ok = context.decode(fresh, start_pos=skip)
+            else:
+                ok = context.decode(fresh, start_pos=skip)
             stats.prefill_ms = (time.perf_counter() - prefill_started) * 1000.0
             if not ok:
                 stats.cancelled = True
@@ -991,7 +1045,7 @@ class NativeEngine:
                 self._stats["generations"] += 1
                 yield StreamChunk(done=True, stats=stats, finish_reason="cancelled")
                 return
-            if context.cache is not None:
+            if context.cache is not None and vision_past <= 0:
                 context.cache.set_tokens(prompt_tokens)
 
             chain = SamplerChain(self.lib, settings,
@@ -1095,12 +1149,16 @@ class NativeEngine:
                         finish_reason = "stop"
                         stats.stopped_by = matcher.matched
                         break
-                    if not context.decode([token], start_pos=context.cache.length
-                                          if context.cache else len(prompt_tokens) + len(produced)):
+                    _next_pos = (
+                        (vision_past + len(produced) - 1)
+                        if vision_past > 0
+                        else (context.cache.length if context.cache else len(prompt_tokens) + len(produced) - 1)
+                    )
+                    if not context.decode([token], start_pos=_next_pos):
                         stats.cancelled = True
                         finish_reason = "cancelled"
                         break
-                    if context.cache is not None:
+                    if context.cache is not None and vision_past <= 0:
                         context.cache.committed([token])
                 else:
                     finish_reason = "length"

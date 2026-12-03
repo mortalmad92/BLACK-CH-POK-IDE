@@ -1479,6 +1479,11 @@ class ToolRegistry:
     # можливість IDE, а не опція. Раніше ``search_web`` жив лише в MCP-сервері,
     # тож без підключеного MCP агент не мав інтернету зовсім.
     def search_web(self, query: str = "", limit: int = 0) -> str:
+        try:
+            from . import header_bar as _hb
+            _hb.mark_web_active()
+        except Exception:
+            pass
         """Пошук в інтернеті: факти, ціни, погода, курси, документація."""
         if not (query or "").strip():
             raise ToolError("Порожній запит для пошуку.")

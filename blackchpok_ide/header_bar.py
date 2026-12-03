@@ -1217,12 +1217,47 @@ class HeaderBar(tk.Frame):
             st = _cfg.Settings.load()
             w_on = True
             g_on = True
-            self.quick_web_btn.configure(text=f"\U0001f50e Web: {'ON' if w_on else 'OFF'}", fg=theme.SUCCESS if w_on else theme.FG_FAINT)
+            self._web_on = w_on
+            self._gemini_on = g_on
+            if not getattr(self, "_web_busy", False):
+                self.quick_web_btn.configure(text=f"\U0001f50e Web: {'ON' if w_on else 'OFF'}", fg=theme.SUCCESS if w_on else theme.FG_FAINT)
             self.update_pipeline_scheme()
-            self.quick_gemini_btn.configure(text=f"\u2601 Gemini: {'ON' if g_on else 'OFF'}", fg=theme.ACCENT if g_on else theme.FG_FAINT)
+            if not getattr(self, "_gemini_busy", False):
+                self.quick_gemini_btn.configure(text=f"\u2601 Gemini: {'ON' if g_on else 'OFF'}", fg=theme.ACCENT if g_on else theme.FG_FAINT)
+            if not getattr(self, "_activity_poll_started", False):
+                self._activity_poll_started = True
+                self._pulse_phase = False
+                self._poll_live_activity()
         except Exception:
             pass
 
+    def _poll_live_activity(self) -> None:
+        try:
+            import time as _t
+            now = _t.time()
+            w_busy = (now - float(globals().get("_WEB_LAST_ACTIVE", 0.0))) < 1.8
+            g_busy = (now - float(globals().get("_GEMINI_LAST_ACTIVE", 0.0))) < 1.8
+            self._web_busy = w_busy
+            self._gemini_busy = g_busy
+            self._pulse_phase = not getattr(self, "_pulse_phase", False)
+            if w_busy:
+                col = theme.WARN if self._pulse_phase else theme.SUCCESS
+                dot = "\u25cf" if self._pulse_phase else "\u25cb"
+                self.quick_web_btn.configure(text=f"\U0001f50e Web {dot}", fg=col)
+            else:
+                self.quick_web_btn.configure(text="\U0001f50e Web: ON", fg=theme.SUCCESS)
+            if g_busy:
+                col = theme.WARN if self._pulse_phase else theme.ACCENT
+                dot = "\u25cf" if self._pulse_phase else "\u25cb"
+                self.quick_gemini_btn.configure(text=f"\u2601 Gemini {dot}", fg=col)
+            else:
+                self.quick_gemini_btn.configure(text="\u2601 Gemini: ON", fg=theme.ACCENT)
+        except Exception:
+            pass
+        try:
+            self.after(320, self._poll_live_activity)
+        except Exception:
+            pass
     def _toggle_quick_web(self) -> None:
         try:
             from . import config as _cfg
@@ -1382,3 +1417,20 @@ class HeaderBar(tk.Frame):
 
 __all__ = ["COMPACT_WIDTH", "HEADER_HEIGHT", "HeaderBar", "NARROW_WIDTH"]
 
+
+
+
+_WEB_LAST_ACTIVE: float = 0.0
+_GEMINI_LAST_ACTIVE: float = 0.0
+
+
+def mark_web_active() -> None:
+    global _WEB_LAST_ACTIVE
+    import time as _t
+    _WEB_LAST_ACTIVE = _t.time()
+
+
+def mark_gemini_active() -> None:
+    global _GEMINI_LAST_ACTIVE
+    import time as _t
+    _GEMINI_LAST_ACTIVE = _t.time()

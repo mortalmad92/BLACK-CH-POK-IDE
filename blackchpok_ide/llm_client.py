@@ -1259,6 +1259,11 @@ class LLMClient:
                                         temperature=temperature,
                                         max_tokens=max_tokens)
         if self.style == provider_adapters.GEMINI:
+            try:
+                from . import header_bar as _hb
+                _hb.mark_gemini_active()
+            except Exception:
+                pass
             return self._chat_gemini(messages, tools=tools,
                                      temperature=temperature,
                                      max_tokens=max_tokens)

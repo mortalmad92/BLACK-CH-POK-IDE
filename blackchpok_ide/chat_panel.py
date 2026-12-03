@@ -2805,8 +2805,11 @@ class ChatPanel(tk.Frame):
             return
         text = self._composer_text()
         if not text:
-            self.input_box.focus_set()
-            return
+            if self._pending_image_paths():
+                text = "Що зображено на цьому знімку?"
+            else:
+                self.input_box.focus_set()
+                return
         self._clear_box()
         self._send(text)
 
@@ -3176,11 +3179,13 @@ class ChatPanel(tk.Frame):
         # користувач не міг згадати, чи він справді прикріпив картинку —
         # а модель тим часом могла її й не отримати (див. дефект зору).
         self._show_card_thumbs(card, self._pending_image_paths())
+        try:
+            if hasattr(self, 'attachments_row'):
+                for _w in self.attachments_row.winfo_children(): _w.destroy()
+                self.attachments_row.grid_remove()
+        except Exception: pass
         self._last_user_text = text
         # Дії над власним запитом: скопіювати, повторити, відредагувати.
-        card.add_action("↺", lambda t=text: self.rerun(t), "Повторити запит")
-        card.add_action("✎", lambda t=text: self.set_text(t), "Редагувати запит")
-        card.add_action("⧉", lambda t=text: self._copy(t), "Копіювати запит")
         self.transcript.add(f"\n{ROLE_USER}\n{text}\n")
         self._remember("user", text)
         safe.call_quiet(self.on_case_start, text, where="відкриття справи")
@@ -3820,9 +3825,7 @@ class ChatPanel(tk.Frame):
         self._render_markdown(card, text, key_prefix=f"a{len(self._cards)}")
         self.transcript.add(f"\n{role}\n{text}\n")
         self._remember("assistant", text)
-        card.add_action("⧉", lambda t=text: self._copy(t), "Копіювати відповідь")
         card.add_action("⇥", lambda: self._insert_last_code(card), "Вставити код у редактор")
-        card.add_action("↺", lambda t=text: self.rerun(t), "Повторити цей запит")
         self._scroll_to_end()
 
     def _render_markdown(self, card: _MessageCard, text: str, *, key_prefix: str = "") -> None:
@@ -4304,6 +4307,7 @@ class ChatPanel(tk.Frame):
 
     def _insert_thought_line_rich(self, tw, clean_ln: str) -> None:
         import re as _re
+        clean_ln = _re.sub(r"\[([^\]\n]+)\]\s*\((https?://[^)\s]+)\)", r"\1 (\2)", clean_ln)
         parts = _re.split(r"(https?://[^\s\)\]>\"']+)", clean_ln)
         note = " (\u0432\u0456\u0434\u043a\u0440\u0438\u0454\u0442\u044c\u0441\u044f \u0443 \u0432\u043d\u0443\u0442\u0440\u0456\u0448\u043d\u044c\u043e\u043c\u0443 \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u0456)"
         for p in parts:

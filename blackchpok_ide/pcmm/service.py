@@ -124,6 +124,21 @@ def _is_stale_error(memory: Any, *, now: float | None = None) -> bool:
     return (current - created) / 86400.0 > ERROR_FRESH_DAYS
 
 
+
+WEB_FACT_FRESH_HOURS = 12.0
+
+
+def _is_stale_web_fact(memory: Any, *, now: float | None = None) -> bool:
+    source = str(getattr(memory, "source", "") or "").strip().lower()
+    tags = [str(t).strip().lower() for t in (getattr(memory, "tags", ()) or ())]
+    if source != "????????" and "????????" not in tags:
+        return False
+    updated = float(getattr(memory, "updated_at", 0) or getattr(memory, "created_at", 0) or 0)
+    if updated <= 0:
+        return False
+    current = float(now if now is not None else time.time())
+    return (current - updated) / 3600.0 > WEB_FACT_FRESH_HOURS
+
 class Neuromesh:
     """Єдина точка входу до пам'яті NEUROMESH."""
 
@@ -370,6 +385,8 @@ class Neuromesh:
                 return False
             if _is_stale_error(memory):
                 # Давня помилка — історія, а не знання (див. ERROR_FRESH_DAYS).
+                return False
+            if _is_stale_web_fact(memory):
                 return False
             if str(getattr(memory, "kind", "") or "") == "error":
                 # Помилки корисні, але вони збігаються з будь-яким запитом,
