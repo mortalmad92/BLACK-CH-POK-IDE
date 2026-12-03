@@ -1,11 +1,11 @@
 # BlackChpok IDE 3.1.0
 
-**English** | [??????????](README_UK.md)
+**English** | [Українська](README_UK.md)
 
 **Autonomous AI-First Development Environment & Decentralized Compute Node** combining an embedded C/CUDA `llama.cpp` LLM/Vision engine, 63+ registered autonomous developer tools, **65.5K Infinite Context Engine (NEUROMESH + RAG + Chat Digest)**, continuous multi-step task execution, voice interface, Live Browser CDP automation, and the **BlackChpok Chain (`$CHPOK`)** P2P network.
 
 ## Complete Feature Inventory (185 Modules)
-- **Infinite Context & Continuous Autonomous Execution (`agent.py`, `longchat.py`, `memory_bridge.py`, `rag_engine.py`)**: 65,536-token working context window with automatic 62%-threshold offloading of older conversation turns and tool outputs into **NEUROMESH** long-term memory, **Local RAG** (FTS5 + vector index), and **Chat Digest**, plus uninterrupted multi-step execution until `[?????????]`.
+- **Infinite Context & Continuous Autonomous Execution (`agent.py`, `longchat.py`, `memory_bridge.py`, `rag_engine.py`)**: 65,536-token working context window with automatic 62%-threshold offloading of older conversation turns and tool outputs into **NEUROMESH** long-term memory, **Local RAG** (FTS5 + vector index), and **Chat Digest**, plus uninterrupted multi-step execution until `[DONE]`.
 - **Native Local LLM & Vision Runtime (`blackchpok_ide/native/`, `vision.py`, `model_caps.py`)**: Direct in-process `.gguf` inference on NVIDIA CUDA / RPC / CPU, automatic `mmproj` vision loading, VRAM cleanup on exit, KV-cache management, and quiet console logs.
 - **Instant Header Model Switcher & Multi-Provider Hub (`header_bar.py`, `model_hub.py`, `providers.py`)**: 1-click switching between added local GGUF models and configured cloud APIs (OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter, Groq, xAI, Ollama, LM Studio).
 - **Autonomous AI Agent, Skills & Custom Extensions (`agent.py`, `agent_tools.py`, `skills.py`, `extensions.py`, `ast_index.py`, `live_edit.py`, `hmr.py`)**: Surgical diff editing, AST indexing, Python syntax checks, hot-reload edits, workspace `SKILL.md` discovery, and runtime custom Python tool creation.
@@ -19,5 +19,5 @@
 
 ## Quick Start
 - Clone: `git clone https://github.com`
-- Setup: `python -m venv .venv && .venv\Scriptsctivate && pip install -r requirements.txt`
+- Setup: `python -m venv .venv && .venv\Scripts\activate && pip install -r requirements.txt`
 - Run: `python main.py`
