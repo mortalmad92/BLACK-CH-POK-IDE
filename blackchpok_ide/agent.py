@@ -2618,7 +2618,7 @@ class AgentRunner:
                 LOG.debug("Каталог соцмереж недоступний", exc_info=True)
         rule = ("Правило: якщо користувач просить щось зробити — виклич інструмент, "
                 "а не описуй, що можна зробити. Відповідай результатом дії.")
-        if not self.tools_enabled or getattr(self, '_is_greeting', False):
+        if not self.tools_enabled or self._is_greeting_turn():
             rule = ("Правило: інструменти вимкнено для цього режиму. Відповідай "
                     "текстом; якщо для відповіді потрібні файли чи команди — "
                     "скажи, який режим увімкнути.")
@@ -3333,6 +3333,19 @@ class AgentRunner:
             LOG.debug("Схеми пам'яті недоступні", exc_info=True)
             return []
 
+    def _is_greeting_turn(self) -> bool:
+        msgs = getattr(self.session, "messages", None) or []
+        last_u = next((str(m.get("content") or "") for m in reversed(msgs) if isinstance(m, dict) and m.get("role") == "user"), "")
+        clean = re.sub(r"[^\w\s]", "", last_u.strip().lower()).strip()
+        return clean in {
+            "hi", "hello", "hey", "ok", "okay", "thanks", "thank you",
+            "\u043f\u0440\u0438\u0432\u0456\u0442", "\u043f\u0440\u0438\u0432\u0435\u0442",
+            "\u0432\u0456\u0442\u0430\u044e", "\u0437\u0434\u0440\u0430\u0441\u0442\u0443\u0439\u0442\u0435",
+            "\u0434\u043e\u0431\u0440\u0438\u0439 \u0434\u0435\u043d\u044c", "\u0434\u043e\u0431\u0440\u0438\u0439 \u0432\u0435\u0447\u0456\u0440",
+            "\u0434\u043e\u0431\u0440\u043e\u0433\u043e \u0440\u0430\u043d\u043a\u0443", "\u044f\u043a \u0441\u043f\u0440\u0430\u0432\u0438",
+            "\u0434\u044f\u043a\u0443\u044e", "\u0441\u043f\u0430\u0441\u0438\u0431\u043e", "\u043e\u043a", "\u043e\u043a\u0435\u0439"
+        }
+
     def tool_schemas(self, *, probe_window: bool = True) -> list[dict[str, Any]]:
         """Схеми, які БАЧИТЬ модель цього ходу.
 
@@ -3358,7 +3371,7 @@ class AgentRunner:
         наявне/заявлене значення, а справжнє підтягнеться перед першим
         ходом агента (там запит уже у фоновому потоці).
         """
-        if not self.tools_enabled or getattr(self, '_is_greeting', False):
+        if not self.tools_enabled or self._is_greeting_turn():
             # Режим «Чат»: моделі не показуємо інструменти взагалі, тому
             # вона не намагається їх викликати й не «розмовляє» про них.
             return []
@@ -3900,7 +3913,7 @@ class AgentRunner:
         без жодного запиту до мережі.
         """
         try:
-            if not self.tools_enabled or getattr(self, '_is_greeting', False):
+            if not self.tools_enabled or self._is_greeting_turn():
                 return False
             if getattr(self, "_schemas_lazy", False):
                 # Лінивий режим: повних схем мало, але є реєстр назв —
@@ -6466,9 +6479,11 @@ class AgentRunner:
                 self.refresh_budget_for_request(with_tools=True)
             except Exception:  # noqa: BLE001 - не має ламати хід
                 LOG.debug("Бюджет кроку не перераховано", exc_info=True)
+            if self._is_greeting_turn():
+                schemas = []
             messages = self.session.build()
-            if getattr(self, '_is_greeting', False) and messages and messages[0].get('role') == 'system':
-                messages[0] = {'role': 'system', 'content': '?? — BlackChpok AI, ??????? ???????? ?????????? ? BlackChpok IDE. ?????????? ???????, ???????? ? ??-??????? ????? ??????????? (1–2 ???????).'}
+            if self._is_greeting_turn() and messages and messages[0].get('role') == 'system':
+                messages[0] = {'role': 'system', 'content': 'Ти — BlackChpok AI, дружній помічник розробника у BlackChpok IDE. Відповідай коротко, природно й по-людськи мовою користувача (1–2 речення).'}
             result = self._ask(client, messages, schemas)
             elapsed = time.perf_counter() - started
             if self._cancel.is_set():
@@ -6518,7 +6533,7 @@ class AgentRunner:
                 # проситиме формат виклику, текст — чернетка, і показувати
                 # його як відповідь (та ще й із застереженням) не можна.
                 draft = (not result.tool_calls
-                         and not getattr(self, '_is_greeting', False)
+                         and not self._is_greeting_turn()
                          and self._expects_action()
                          and not self._observations
                          and self._text_protocol_asked < TEXT_PROTOCOL_ATTEMPTS
