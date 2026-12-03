@@ -6437,8 +6437,7 @@ class AgentRunner:
                     if isinstance(_m, dict) and _m.get("role") == "tool":
                         _c = str(_m.get("content") or "")
                         if len(_c) > 650:
-                            _m["content"] = _c[:260] + "
-... [archived to NEUROMESH]"
+                            _m["content"] = _c[:260] + "\n... [archived to NEUROMESH]"
                 freed = self.auto_free_context()
                 if freed:
                     LOG.info("Хід %s: контекст звільнено (%s повідомлень)",
