@@ -4138,7 +4138,7 @@ class BlackChpokIDE(tk.Tk):
         # Показуємо, з чим користувач працюватиме, і даємо продовжити з цією
         # ж текою: раніше екран лише просив вибрати папку, навіть якщо вона
         # вже вибрана — і «новий чат» щоразу вимагав шукати її заново.
-        current = str(getattr(self, "_last_project_dir", "") or self.settings.workspace or "").strip()
+        current = str(getattr(self, "_last_project_dir", "") or next((r for r in (self.settings.recent or []) if r and Path(r).is_dir() and Path(r).name != "BlackChpokProjects"), "") or self.settings.workspace or "").strip()
         if current and Path(current).is_dir():
             gate.set_current(current, on_use=self._use_current_project)
         self.project_gate = gate
@@ -4153,7 +4153,7 @@ class BlackChpokIDE(tk.Tk):
 
     def _use_current_project(self) -> None:
         """Продовжити з уже вибраною текою (кнопка на екрані вибору)."""
-        current = str(getattr(self, "_last_project_dir", "") or self.settings.workspace or "").strip()
+        current = str(getattr(self, "_last_project_dir", "") or next((r for r in (self.settings.recent or []) if r and Path(r).is_dir() and Path(r).name != "BlackChpokProjects"), "") or self.settings.workspace or "").strip()
         if not current or not Path(current).is_dir():
             self._show_project_gate(reason="Ця тека більше не існує — вибери іншу.")
             return
@@ -7472,9 +7472,17 @@ class BlackChpokIDE(tk.Tk):
         try:
             _cand = Path(folder).resolve()
             if _cand == _ide_root or _ide_root in _cand.parents:
-                _safe_proj = (Path.home() / "BlackChpokProjects")
-                _safe_proj.mkdir(parents=True, exist_ok=True)
-                folder = _safe_proj
+                _real_recent = [
+                    Path(r) for r in (getattr(self.settings, "recent", None) or [])
+                    if r and Path(r).is_dir() and Path(r).name != "BlackChpokProjects"
+                    and Path(r).resolve() != _ide_root and _ide_root not in Path(r).resolve().parents
+                ]
+                if _real_recent:
+                    folder = _real_recent[0]
+                else:
+                    _safe_proj = (Path.home() / "BlackChpokProjects")
+                    _safe_proj.mkdir(parents=True, exist_ok=True)
+                    folder = _safe_proj
         except Exception:
             pass
         """Відкрити теку. Чат при цьому не переїжджає в чужу папку.

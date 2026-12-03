@@ -1372,12 +1372,17 @@ class Settings:
 
     # ── зручності ──────────────────────────────────────────────────────────
     def remember_workspace(self, folder: str) -> None:
-        self.workspace = folder
-        # Свідомий вибір теки — навіть якщо це домашня тека чи корінь диска.
-        # Без прапорця такий вибір виглядав би як «нічого не вибрано».
+        clean = str(Path(folder).resolve()) if folder else ""
+        if not clean:
+            return
+        self.workspace = clean
         self.project_chosen = True
-        if folder in self.recent:
-            self.recent.remove(folder)
+        norm_new = os.path.normcase(clean)
+        self.recent = [
+            item for item in self.recent
+            if os.path.normcase(str(Path(item).resolve())) != norm_new
+        ]
+        folder = clean
         # ── ТИМЧАСОВІ ТЕКИ НЕ ПОПАДАЮТЬ У СПИСОК ──────────────────────────
         # Проби й тести створюють теку в ``%TEMP%`` і теж звуть цей метод —
         # і в меню робочих просторів з'являлись «probe-cmd-554bt5iv». Сама
