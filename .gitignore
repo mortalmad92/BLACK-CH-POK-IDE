@@ -127,3 +127,5 @@ diagnostic_report.log
 .audit_sandbox/
 *.enc
 *.conflict_*
+.agents/
+.cursor/
