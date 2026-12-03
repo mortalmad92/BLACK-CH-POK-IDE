@@ -1039,11 +1039,11 @@ class ChatPanel(tk.Frame):
             ch_btn = widgets.HoverLabel(
                 prompt_chips_bar, text=chip_lbl, command=lambda p=chip_prompt: _use_chip(p),
                 bg=theme.BG_CARD, fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
-                hover_fg=theme.FG_BRIGHT, font=theme.font(8), padx=10, pady=3
+                hover_fg=theme.FG_BRIGHT, font=theme.font(8), padx=14, pady=4
             )
             ch_btn.pack(side="left", padx=(0, 6))
         self.input_box = tk.Text(
-            box, height=4, width=30, wrap="word", bd=0, highlightthickness=0,
+            box, height=2, width=30, wrap="word", bd=0, highlightthickness=0,
             background=theme.BG_INPUT, foreground=theme.FG, insertbackground=theme.FG_BRIGHT,
             font=self.fonts.chat, padx=theme.SPACE_LG, pady=theme.SPACE_MD,
             spacing1=1, spacing3=2,
@@ -1112,78 +1112,62 @@ class ChatPanel(tk.Frame):
         # зображень. Раніше картинку можна було додати лише через «＋» і
         # вгадування типу за розширенням: користувач не бачив, що агент
         # узагалі вміє дивитись зображення.
-        widgets.IconButton(tools_row, "＋", self._attach_file, bg=theme.BG_INPUT, fg=theme.FG_DIM,
-                           font=theme.font(11), tooltip="Додати файл або зображення").grid(
-            row=0, column=0, padx=(0, theme.SPACE_XS))
+        widgets.IconButton(tools_row, "\uff0b", self._attach_file, bg=theme.BG_CARD, fg=theme.FG,
+                           font=theme.font(13, "bold"), size=30, tooltip="\u0414\u043e\u0434\u0430\u0442\u0438 \u0444\u0430\u0439\u043b").grid(
+            row=0, column=0, padx=(0, 4))
 
-        self.image_btn = widgets.IconButton(
-            tools_row, "🖼", self._attach_image_dialog, bg=theme.BG_INPUT,
-            fg=theme.FG_DIM, font=theme.font(11),
-            tooltip="Додати зображення — агент із зором його побачить")
-        self.image_btn.grid(row=0, column=9, padx=(0, theme.SPACE_XS))
-
-        # Кнопка слэш-команд: відкриває меню «/файл, /ціль, /план…»
         self.commands_btn = tk.Label(
-            tools_row, text="/", bg=theme.BG_INPUT, fg=theme.FG_DIM,
-            font=theme.font(11, "bold"), padx=6, cursor="hand2",
+            tools_row, text="/", bg=theme.BG_CARD, fg=theme.FG,
+            font=theme.font(12, "bold"), width=3, pady=4, cursor="hand2",
         )
-        self.commands_btn.grid(row=0, column=1, padx=(theme.SPACE_XS, theme.SPACE_SM))
+        self.commands_btn.grid(row=0, column=1, padx=(0, 6))
         self.commands_btn.bind("<Button-1>", lambda _e: self.toggle_command_menu())
-        widgets.Tip(self.commands_btn, "Команди (/) — файл, ціль, план, дозвіл…")
+        widgets.Tip(self.commands_btn, "\u041a\u043e\u043c\u0430\u043d\u0434\u0438 (/)")
 
-        # ── Перемикача режиму дозволів БІЛЬШЕ НЕМАЄ (21.11.2026) ──────────
-        # Вимога користувача: «Зупини всі тести і лиш тільки повний доступ
-        # для агента! Прибери перемикач!»
-        #
-        # Раніше тут стояв клікабельний підпис «🛡 Лише читання» з меню з
-        # трьох режимів. Він обмежував агента: у режимі читання модель не
-        # могла ані створити файл, ані запустити команду — і замість роботи
-        # просила перемкнути режим.
-        #
-        # Тепер агент завжди працює з ПОВНИМ доступом, і жодного
-        # перемикача в інтерфейсі немає. Сам модуль ``permissions``
-        # лишається (ним користуються тести й режим «План»), але вибір для
-        # користувача прибрано.
         self.permission_label = None
 
-        # Кнопка вибору моделі (праворуч, разом із рештою дій).
         self.model_button = tk.Label(
-            tools_row, text="", bg=theme.BG_INPUT, fg=theme.FG_DIM,
-            font=theme.font(8), padx=theme.SPACE_SM, pady=3, cursor="hand2",
+            tools_row, text="", bg=theme.BG_CARD, fg=theme.FG,
+            font=theme.font(8), padx=10, pady=5, cursor="hand2",
         )
-        self.model_button.grid(row=0, column=3, sticky="e", padx=(0, theme.SPACE_SM))
+        self.model_button.grid(row=0, column=3, sticky="e", padx=(0, 8))
         self.model_button.bind("<Button-1>", lambda _e: self.toggle_model_menu())
-        widgets.Tip(self.model_button, "Модель і зусилля для цієї розмови")
+        widgets.Tip(self.model_button, "\u041c\u043e\u0434\u0435\u043b\u044c \u0456 \u0437\u0443\u0441\u0438\u043b\u043b\u044f")
 
-        self.mode_label = tk.Label(tools_row, text="Черга: 0", bg=theme.BG_INPUT, fg=theme.FG_FAINT,
+        self.mode_label = tk.Label(tools_row, text="\u0427\u0435\u0440\u0433\u0430: 0", bg=theme.BG_INPUT, fg=theme.FG_FAINT,
                                    font=theme.font(8), cursor="hand2")
-        self.mode_label.grid(row=0, column=4, sticky="e", padx=(0, theme.SPACE_SM))
+        self.mode_label.grid(row=0, column=4, sticky="e", padx=(0, 8))
         self.mode_label.bind("<Button-1>", lambda _e: self._show_hot_queue_popup())
         self.after(500, self._refresh_queue_badge)
 
-        self.queue_btn = widgets.IconButton(tools_row, "≡", self._queue_current, bg=theme.BG_INPUT,
-                                            fg=theme.FG_DIM, font=theme.font(11),
-                                            tooltip="Додати в чергу завдань")
-        self.queue_btn.grid(row=0, column=5, padx=(0, theme.SPACE_XS))
+        self.queue_btn = widgets.IconButton(tools_row, "\u2630", self._queue_current, bg=theme.BG_CARD,
+                                            fg=theme.FG, font=theme.font(12), size=30,
+                                            tooltip="\u0414\u043e\u0434\u0430\u0442\u0438 \u0432 \u0447\u0435\u0440\u0433\u0443 \u0437\u0430\u0432\u0434\u0430\u043d\u044c")
+        self.queue_btn.grid(row=0, column=5, padx=(0, 4))
 
-        self.stop_btn = widgets.IconButton(tools_row, "■", self.stop, bg=theme.BG_INPUT,
-                                           fg=theme.FG_DIM, font=theme.font(9),
-                                           tooltip="Зупинити агента")
-        self.stop_btn.grid(row=0, column=6, padx=(0, theme.SPACE_XS))
+        self.stop_btn = widgets.IconButton(tools_row, "\u23f9", self.stop, bg=theme.BG_CARD,
+                                           fg=theme.DANGER, font=theme.font(12), size=30,
+                                           tooltip="\u0417\u0443\u043f\u0438\u043d\u0438\u0442\u0438 \u0430\u0433\u0435\u043d\u0442\u0430")
+        self.stop_btn.grid(row=0, column=6, padx=(0, 4))
 
-        # Голосове керування: кнопка мікрофона.
         self.voice_settings = voice.VoiceSettings()
         self.voice_btn = voice_panel.VoiceButton(
             tools_row, self.fonts, settings=self.voice_settings,
             on_text=self._on_voice_text, on_status=self._note,
-            bg=theme.BG_INPUT,
+            bg=theme.BG_CARD,
         )
-        self.voice_btn.grid(row=0, column=8, padx=(theme.SPACE_XS, 0))
+        self.voice_btn.grid(row=0, column=7, padx=(0, 4))
 
-        self.send_btn = widgets.IconButton(tools_row, "↑", self._send_from_box, bg=theme.ACCENT,
-                                           fg=theme.ON_ACCENT, font=theme.font(10),
-                                           tooltip="Надіслати (Enter)")
-        self.send_btn.grid(row=0, column=7)
+        self.image_btn = widgets.IconButton(
+            tools_row, "\U0001f5bc", self._attach_image_dialog, bg=theme.BG_CARD,
+            fg=theme.FG, font=theme.font(12), size=30,
+            tooltip="\u0414\u043e\u0434\u0430\u0442\u0438 \u0437\u043e\u0431\u0440\u0430\u0436\u0435\u043d\u043d\u044f")
+        self.image_btn.grid(row=0, column=8, padx=(0, 6))
+
+        self.send_btn = widgets.IconButton(tools_row, "\u27a4", self._send_from_box, bg=theme.ACCENT,
+                                           fg=theme.ON_ACCENT, font=theme.font(13, "bold"), size=32,
+                                           tooltip="\u041d\u0430\u0434\u0456\u0441\u043b\u0430\u0442\u0438 (Enter)")
+        self.send_btn.grid(row=0, column=9)
 
         # 2c. Смуга статистики контексту — тонкий рядок під композером.
         # Рядок 4, а не 3: композер зайняв row=3, і два віджети в одній
@@ -1203,6 +1187,7 @@ class ChatPanel(tk.Frame):
         # під полем вводу).
         if not self._own_composer:
             self.bottom_box.pack(fill="both", expand=True)
+        self.after(180, self._sync_input_height)
             try:
                 self.bottom_box.pack_propagate(False)
             except tk.TclError:
@@ -2617,11 +2602,33 @@ class ChatPanel(tk.Frame):
         except tk.TclError:
             pass
 
+    def _sync_input_height(self) -> None:
+        try:
+            raw = self.input_box.get("1.0", "end-1c")
+            disp = int(self.input_box.count("1.0", "end-1c", "displaylines")[0] or 1) if raw else 1
+        except Exception:
+            raw = self.input_box.get("1.0", "end-1c")
+            disp = max(1, raw.count("\n") + 1)
+        target = max(2, min(12, disp))
+        cur_h = int(self.input_box.cget("height") or 2)
+        if cur_h != target:
+            self.input_box.configure(height=target)
+        try:
+            host = self.bottom_box.master
+            if isinstance(host, tk.PanedWindow) and len(host.panes()) >= 2:
+                total_h = host.winfo_height()
+                if total_h > 260:
+                    want_composer = 118 + (target - 2) * 22
+                    host.sash_place(0, 0, max(180, total_h - want_composer))
+        except Exception:
+            pass
+
     def _on_input_modified(self, _event=None) -> None:
         if not self.input_box.edit_modified():
             return
         self.input_box.edit_modified(False)
         self._refresh_hint()
+        self._sync_input_height()
 
     def _select_all(self, _event=None) -> str:
         """Ctrl+A — виділити весь текст у полі введення."""
