@@ -597,3 +597,64 @@ def prompt_create_and_publish_github(folder: Path | str, token: str = "", sugges
     except Exception as exc:
         return False, f"GitHub create failed: {exc}"
     return False, "Could not obtain repository URL."
+
+
+_CODE_EXTS = {".py", ".js", ".ts", ".tsx", ".jsx", ".html", ".css", ".cpp", ".c", ".h", ".rs", ".go", ".java", ".cs", ".php", ".rb"}
+
+def assess_project_maturity(folder: Path | str, *, min_files: int = 2, min_lines: int = 60) -> tuple[bool, int, int]:
+    """Return (ready_for_git, code_files_count, meaningful_lines_count) for a new project without .git."""
+    root = Path(folder).resolve()
+    if not root.is_dir() or (root / ".git").exists():
+        return False, 0, 0
+    ide_root = Path(__file__).resolve().parent.parent
+    if root == Path.home().resolve() or root == root.anchor or root == ide_root or root in ide_root.parents:
+        return False, 0, 0
+    files_cnt, lines_cnt = 0, 0
+    skip_dirs = {".venv", "venv", "node_modules", "__pycache__", ".git", ".mcp_rag", ".blackchpok_rag", "userdata"}
+    for cur, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in skip_dirs and not d.startswith(".")]
+        for fn in files:
+            fp = Path(cur) / fn
+            if fp.suffix.lower() not in _CODE_EXTS:
+                continue
+            try:
+                raw = fp.read_text("utf-8", errors="ignore").splitlines()
+                meaningful = [ln for ln in raw if ln.strip() and not ln.strip().startswith(("#", "//", "/*", "*"))]
+                if len(meaningful) >= 8:
+                    files_cnt += 1
+                    lines_cnt += len(meaningful)
+            except OSError:
+                continue
+        if files_cnt >= 12:
+            break
+    return (files_cnt >= min_files and lines_cnt >= min_lines), files_cnt, lines_cnt
+
+def was_git_prompted(folder: Path | str) -> bool:
+    key = os.path.normcase(str(Path(folder).resolve()))
+    if key in _ASKED_GH_FOLDERS:
+        return True
+    store = Path(__file__).resolve().parent.parent / "userdata" / "git_prompted.json"
+    try:
+        if store.is_file():
+            items = json.loads(store.read_text("utf-8"))
+            if isinstance(items, list) and key in {os.path.normcase(str(x)) for x in items}:
+                _ASKED_GH_FOLDERS.add(key)
+                return True
+    except Exception:
+        pass
+    return False
+
+def mark_git_prompted(folder: Path | str) -> None:
+    key = os.path.normcase(str(Path(folder).resolve()))
+    _ASKED_GH_FOLDERS.add(key)
+    store = Path(__file__).resolve().parent.parent / "userdata" / "git_prompted.json"
+    try:
+        store.parent.mkdir(parents=True, exist_ok=True)
+        existing = json.loads(store.read_text("utf-8")) if store.is_file() else []
+        if not isinstance(existing, list):
+            existing = []
+        if key not in {os.path.normcase(str(x)) for x in existing}:
+            existing.append(key)
+            store.write_text(json.dumps(existing[-100:], indent=2), "utf-8")
+    except Exception:
+        pass

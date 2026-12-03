@@ -5870,51 +5870,36 @@ class AgentRunner:
         return False
 
     def _offer_git_publish(self, *, ok: bool) -> None:
-        """Спитати людину, чи оновити файли на GitHub (лише коли є що).
-
-        Умови навмисно вузькі, щоб питання не стало настирливим шумом:
-
-        * хід завершився успішно;
-        * агент СПРАВДІ змінив файли (інакше відправляти нічого);
-        * репозиторій готовий: є ``origin`` і немає файлів із секретами;
-        * питання ще не ставили в цьому ході.
-
-        Сама відправка не робиться ніколи: ``push`` незворотний, тож
-        рішення ухвалює людина. Питання ставиться окремою подією
-        ``git_offer``, а інтерфейс показує кнопки «Так / Ні».
-        """
-        if not ok or not self._touched_files:
-            return
-        if self._git_asked or self.state.private:
+        if not ok or not self._touched_files or self._git_asked or self.state.private:
             return
         if not getattr(self.agent_settings, "git_offer_publish", True):
             return
         try:
             from . import git_repo
-
-            ready, reason = git_repo.is_clean_enough(self.workspace)
-        except Exception:  # noqa: BLE001 - питання не має ламати хід
-            LOG.debug("Стан git не перевірено", exc_info=True)
-            return
-        if not ready:
-            # Причину показуємо лише тоді, коли вона корисна: «не git-
-            # репозиторій» — це нормальний стан для теки без контролю версій,
-            # і повідомляти про це після кожної правки було б шумом.
-            if "origin не налаштовано" in reason or "секрет" in reason:
-                self._emit("status", "GitHub: " + reason)
-            return
-        current = git_repo.state(self.workspace)
-        self._git_asked = True
-        changed = len(current.changed)
-        self._emit(
-            "git_offer",
-            f"Оновити файли на GitHub? Змін: {changed} · "
-            f"{current.remote} · гілка {current.branch}",
-            remote=current.remote,
-            branch=current.branch,
-            changed=list(current.changed),
-            message=git_repo.default_message(current.changed),
-        )
+            ws = Path(self.workspace).resolve()
+            if not (ws / ".git").exists():
+                if git_repo.was_git_prompted(ws):
+                    return
+                mature, f_cnt, l_cnt = git_repo.assess_project_maturity(ws, min_files=2, min_lines=60)
+                if not mature:
+                    return
+                git_repo.mark_git_prompted(ws)
+                self._git_asked = True
+                self._emit(
+                    "git_offer",
+                    folder=str(ws),
+                    files=list(self._touched_files),
+                    message=f"\u041f\u0440\u043e\u0454\u043a\u0442 \u00ab{ws.name}\u00bb \u0432\u0436\u0435 \u043c\u0430\u0454 \u0440\u043e\u0431\u043e\u0447\u0443 \u0441\u0442\u0440\u0443\u043a\u0442\u0443\u0440\u0443 ({f_cnt} \u0444\u0430\u0439\u043b\u0456\u0432, {l_cnt} \u0440\u044f\u0434\u043a\u0456\u0432 \u043a\u043e\u0434\u0443). \u0421\u0442\u0432\u043e\u0440\u0438\u0442\u0438 Git-\u0440\u0435\u043f\u043e\u0437\u0438\u0442\u043e\u0440\u0456\u0439 \u0442\u0430 \u0437\u0430\u043f\u0443\u0448\u0438\u0442\u0438 \u043d\u0430 GitHub?",
+                    init_needed=True,
+                )
+                return
+            ready, reason = git_repo.is_clean_enough(ws)
+            if not ready:
+                return
+            self._git_asked = True
+            self._emit("git_offer", folder=str(ws), files=list(self._touched_files), message=f"\u041e\u043d\u043e\u0432\u0438\u0442\u0438 \u0444\u0430\u0439\u043b\u0438 \u043d\u0430 GitHub ({len(self._touched_files)} \u0444\u0430\u0439\u043b.)?", init_needed=False)
+        except Exception:
+            LOG.debug("Git offer check skipped", exc_info=True)
 
     def publish_to_git(self, *, message: str = "") -> ToolResult:
         """Закомітити й відправити на GitHub — виклик ЛИШЕ після «так».
