@@ -109,7 +109,21 @@ class CleanCliFormatter(logging.Formatter):
         for src, dst in _tr:
             msg = msg.replace(src, dst)
         msg = msg.replace("·", "|").encode("ascii", "ignore").decode("ascii").strip()
-        if not msg:
+        if msg.startswith(": "):
+            tail = msg[2:].strip()
+            if not tail:
+                msg = "UI layout initialized"
+            elif tail.startswith("True (vision:"):
+                msg = "Vision support: " + tail.replace("(vision:", "(mmproj:")
+            elif tag == "ENGINE":
+                msg = "Active backends: " + tail
+            elif tag == "SERVER":
+                msg = "Local model online: " + tail
+            else:
+                msg = "Active model: " + tail
+        elif msg.startswith("tools : "):
+            msg = "Agent tools bound to: " + msg[8:].strip()
+        elif not msg:
             msg = "Subsystem initialized"
         if self.use_color:
             dim = "\033[90m"
