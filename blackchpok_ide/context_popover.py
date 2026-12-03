@@ -55,10 +55,10 @@ class ContextPopover(tk.Toplevel):
         tk.Label(body, text="ВИКОРИСТАННЯ КОНТЕКСТУ", bg=theme.BG_CARD,
                  fg=theme.FG_FAINT, font=theme.font(8, "bold"),
                  anchor="w").grid(row=0, column=0, columnspan=3, sticky="ew",
-                                  padx=16, pady=(14, 0))
+                                  padx=14, pady=(8, 0))
 
         head = tk.Frame(body, bg=theme.BG_CARD)
-        head.grid(row=1, column=0, columnspan=3, sticky="ew", padx=16, pady=(6, 0))
+        head.grid(row=1, column=0, columnspan=3, sticky="ew", padx=14, pady=(3, 0))
         head.columnconfigure(1, weight=1)
 
         self.percent_label = tk.Label(
@@ -77,7 +77,7 @@ class ContextPopover(tk.Toplevel):
         canvas = tk.Canvas(body, width=BAR_WIDTH, height=BAR_HEIGHT,
                            bg=theme.BG_CARD, bd=0, highlightthickness=0)
         canvas.grid(row=2, column=0, columnspan=3, sticky="ew",
-                    padx=16, pady=(12, 8))
+                    padx=14, pady=(6, 4))
         self.canvas = canvas
         self._draw_bar(canvas, breakdown, used=used)
 
@@ -94,14 +94,12 @@ class ContextPopover(tk.Toplevel):
                 self._part_row(body, row_index, label, tokens,
                                colours.get(label, theme.FG))
                 row_index += 1
-            note = "Число зліва — prompt_tokens останньої відповіді моделі."
-            if self.limit:
-                note += " Смуга — частка її вікна."
+            note = "\u041e\u0441\u0442\u0430\u043d\u043d\u0456\u0439 \u0437\u0430\u043f\u0438\u0442 \u0443 \u043c\u0435\u0436\u0430\u0445 \u0440\u043e\u0431\u043e\u0447\u043e\u0433\u043e \u0432\u0456\u043a\u043d\u0430 \u043c\u043e\u0434\u0435\u043b\u0456."
             tk.Label(body, text=note, bg=theme.BG_CARD, fg=theme.FG_FAINT,
                      font=theme.font(8), anchor="w", wraplength=BAR_WIDTH,
                      justify="left").grid(
                 row=row_index, column=0, columnspan=3, sticky="ew",
-                padx=16, pady=(8, 4))
+                padx=14, pady=(4, 2))
             self._extra_rows(body, row_index + 1)
         else:
             tk.Label(
