@@ -269,11 +269,11 @@ class ContextPanel(tk.Frame):
         # тут було по рядку на кожен факт, і панель перетворювалась на
         # стовпчик із п'яти рядків про те саме. Тепер модель — одна строка
         # (назва · вид), а стан контексту — одна строка з числами.
-        kind_tail = f" · {_short(str(model_kind), 22)}" if model_kind else ""
+        _k_short = "local" if "local" in str(model_kind).lower() else ("cloud" if "cloud" in str(model_kind).lower() else _short(str(model_kind), 10))
         model_row = _Row(
-            body, f"модель: {_short(str(model_name), 26)}",
-            icon="◈",
-            hint=kind_tail.strip(" ·")[:16],
+            body, _short(str(model_name), 24),
+            icon="\u25c8",
+            hint=_k_short,
             on_click=self.on_open_settings,
             fg=theme.FG_DIM if str(model_name) != "не вибрана" else theme.WARN,
         )

@@ -86,6 +86,31 @@ class CleanCliFormatter(logging.Formatter):
             tag, color = "WARN", "\033[93m"
 
         msg = record.getMessage().replace("......:", "").strip()
+        _tr = (
+            ("Замок IDE взято:", "IDE lock acquired:"),
+            ("Замок IDE відпущено", "IDE lock released"),
+            ("Пам'ять NEUROMESH підключено:", "NEUROMESH memory attached:"),
+            ("інструментів", "tools"),
+            ("ГБ RAM", "GB RAM"),
+            ("ГБ під модель", "GB model budget"),
+            ("до ", "up to "),
+            ("Наявні бекенди:", "Available backends:"),
+            ("Модель завантажена:", "Model loaded:"),
+            ("зір:", "vision:"),
+            ("підключено", "enabled"),
+            ("вимкнено", "disabled"),
+            ("шарів", "layers"),
+            ("Рушій запущено:", "Engine started:"),
+            ("Підключено до локальної моделі:", "Connected to local model:"),
+            ("Активна модель агента:", "Active agent model:"),
+            ("Відновлено контекст чату", "Restored chat context"),
+            ("повідомлень", "messages"),
+        )
+        for src, dst in _tr:
+            msg = msg.replace(src, dst)
+        msg = msg.replace("·", "|").encode("ascii", "ignore").decode("ascii").strip()
+        if not msg:
+            msg = "Subsystem initialized"
         if self.use_color:
             dim = "\033[90m"
             rst = "\033[0m"
@@ -134,8 +159,8 @@ def print_startup_banner(chain_address: str = "", measured_tps: float | None = N
     c2 = "\033[92m" if use_color else ""
     dim = "\033[90m" if use_color else ""
     rst = "\033[0m" if use_color else ""
+    from .config import APP_NAME, APP_VERSION
     addr_short = f"{chain_address[:14]}...{chain_address[-6:]}" if len(chain_address) > 22 else chain_address
-    tps_str = f"{measured_tps:.1f} tok/s ({samples} \u0437\u0430\u043c\u0456\u0440\u0456\u0432)" if measured_tps is not None else "\u043e\u0447\u0456\u043a\u0443\u0432\u0430\u043d\u043d\u044f \u0440\u0435\u0430\u043b\u044c\u043d\u0438\u0445 \u0437\u0430\u043c\u0456\u0440\u0456\u0432"
     live_parts: list[str] = []
     try:
         from . import swarm_mesh
@@ -147,14 +172,16 @@ def print_startup_banner(chain_address: str = "", measured_tps: float | None = N
         med_live = measured_tps if measured_tps is not None else swarm_mesh.GLOBAL_TPS_TELEMETRY.median_tps(v_gb or 12.0)
         cnt_live = samples if samples > 0 else swarm_mesh.GLOBAL_TPS_TELEMETRY.sample_count(v_gb or 12.0)
         if med_live is not None and cnt_live > 0:
-            live_parts.append(f"Live Speed: {med_live:.1f} tok/s ({cnt_live} samples)")
+            live_parts.append(f"Speed: {med_live:.1f} tok/s ({cnt_live} runs)")
         ch = swarm_mesh.BlackChpokChain()
-        live_parts.append(f"Height: #{max(0, len(ch.blocks) - 1)} | Balance: {ch.balance():.6f} $CHPOK")
+        blk_height = max(0, len(ch.blocks) - 1)
+        if blk_height > 0 or addr_short:
+            live_parts.append(f"Chain Height: #{blk_height}")
     except Exception:
         if measured_tps is not None:
-            live_parts.append(f"Live Speed: {measured_tps:.1f} tok/s ({samples})")
+            live_parts.append(f"Speed: {measured_tps:.1f} tok/s ({samples} runs)")
     print(f"{c1}===================================================================={rst}")
-    print(f"{c1}  BlackChpok IDE 3.1.0{rst}  |  {c2}BlackChpok Chain ($CHPOK){rst}")
+    print(f"{c1}  {APP_NAME} {APP_VERSION}{rst}  |  {c2}BlackChpok Chain ($CHPOK){rst}")
     if live_parts:
         print(f"{dim}  {' | '.join(live_parts)}{rst}")
     if addr_short:
