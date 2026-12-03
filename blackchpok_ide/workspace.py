@@ -17,7 +17,7 @@ MAX_SEARCH_RESULTS = 400
 SKIP_DIRS = {
     ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__",
     ".pytest_cache", ".mypy_cache", ".ruff_cache", "dist", "build", "target",
-    ".idea", ".vscode", ".mcp_rag", ".buildtmp", ".next", ".cache",
+    ".idea", ".vscode", ".blackchpok_rag", ".buildtmp", ".next", ".cache",
 }
 TEXT_EXT = {
     ".py", ".pyi", ".pyw", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".json", ".jsonc",

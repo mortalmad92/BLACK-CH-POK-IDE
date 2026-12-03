@@ -430,7 +430,7 @@ def project_context(root: Any, *, limit: int = PROJECT_CONTEXT_FILES) -> str:
     service_dirs = {
         ".venv", "venv", "node_modules", "__pycache__", ".git", ".buildtmp",
         "userdata", "dist", "build", ".agents", ".cursor", ".github",
-        ".teststate", ".quarantine", ".mcp_rag", ".pytest_cache", ".ruff_cache",
+        ".teststate", ".quarantine", ".blackchpok_rag", ".pytest_cache", ".ruff_cache",
         "logs", "research", "assets",
     }
     code_suffixes = {".py", ".js", ".ts", ".jsx", ".tsx"}

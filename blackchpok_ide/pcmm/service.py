@@ -486,7 +486,7 @@ class Neuromesh:
         from ..config import find_data_dir
 
         candidates = []
-        for root in (Path(find_data_dir(".mcp_rag")), Path.cwd() / ".mcp_rag"):
+        for root in (Path(find_data_dir(".blackchpok_rag")), Path.cwd() / ".blackchpok_rag"):
             for name in ("index.sqlite3", "memoria_infinita.db"):
                 candidate = root / name
                 if candidate.exists():

@@ -233,6 +233,26 @@ class RagService:
             return RagAnswer(error=self._error or "Рушій RAG недоступний.")
         try:
             raw_text = engine.search(clean, top_k=top_k, path_prefix=path_prefix)
+            extras = []
+            try:
+                import rag_engine as _re_g
+                _g_root = Path(__file__).resolve().parent.parent / "userdata" / "global_rag"
+                if (_g_root / ".blackchpok_rag").exists():
+                    _g_ans = _re_g.RagEngine(_g_root).search(clean, top_k=max(3, top_k // 2))
+                    if _g_ans and "?????? ?? ????????" not in _g_ans.lower() and _g_ans.strip() != raw_text.strip():
+                        extras.append("[GLOBAL_CHAT_MEMORY]\n" + _g_ans.strip())
+                from .pcmm.service import MemoryService
+                _nm_dir = Path(__file__).resolve().parent.parent / "userdata" / "neuromesh"
+                if _nm_dir.exists():
+                    _ms = MemoryService(_nm_dir)
+                    _hits = _ms.search(clean, limit=4)
+                    if _hits:
+                        _nm_lines = [f"- {getattr(h, 'content', str(h))[:260]}" for h in _hits]
+                        extras.append("[GLOBAL_NEUROMESH]\n" + "\n".join(_nm_lines))
+            except Exception:
+                pass
+            if extras:
+                raw_text = (raw_text.strip() + "\n\n" + "\n\n".join(extras)).strip()
         except Exception as exc:  # noqa: BLE001
             return RagAnswer(error=f"{type(exc).__name__}: {exc}")
         return _parse_answer(raw_text)

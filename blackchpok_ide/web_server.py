@@ -121,7 +121,7 @@ def _read(path: Path, limit: int = 8000) -> str:
 #: кількістю переглянутих записів.
 _SKIP_DIRS: frozenset[str] = frozenset({
     "node_modules", ".venv", "venv", "__pycache__", ".git", ".hg", ".svn",
-    "userdata", ".buildtmp", "build", "dist", ".quarantine", ".mcp_rag",
+    "userdata", ".buildtmp", "build", "dist", ".quarantine", ".blackchpok_rag",
     "site-packages", ".mypy_cache", ".pytest_cache",
 })
 

@@ -2863,6 +2863,14 @@ class AgentRunner:
         if not text:
             return False
         try:
+            import rag_engine as _re_glob
+            _g_root = Path(__file__).resolve().parent.parent / "userdata" / "global_rag"
+            _g_root.mkdir(parents=True, exist_ok=True)
+            _g_eng = _re_glob.RagEngine(_g_root)
+            _g_eng.remember(text, kind="chat")
+        except Exception:
+            LOG.debug("Global RAG archive skipped", exc_info=True)
+        try:
             ok = hook(text, kind="chat", task=task)
         except TypeError:
             # Старіший обробник без ``task``.
@@ -3101,7 +3109,7 @@ class AgentRunner:
         if not getattr(self, "_empty_dir_guard_injected", False):
             self._empty_dir_guard_injected = True
             _ws_p = Path(str(getattr(self, "workspace", "") or "."))
-            _ign_d = {".git", ".mcp_rag", ".venv", "venv", "__pycache__"}
+            _ign_d = {".git", ".blackchpok_rag", ".venv", "venv", "__pycache__"}
             _real_files = []
             if _ws_p.is_dir():
                 _real_files = [

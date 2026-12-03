@@ -74,7 +74,17 @@ class LocalRAG:
         self._walk_files = walk_files
         self._read_text = read_text
         self._relative = relative_path
-        self.db_dir = self.root / ".mcp_rag"
+        legacy_dir = self.root / ".blackchpok_rag"
+        self.db_dir = self.root / ".blackchpok_rag"
+        if legacy_dir.exists():
+            try:
+                import shutil
+                if not self.db_dir.exists():
+                    shutil.move(str(legacy_dir), str(self.db_dir))
+                else:
+                    shutil.rmtree(str(legacy_dir), ignore_errors=True)
+            except Exception:
+                pass
         self.db_path = self.db_dir / "index.sqlite3"
         self._fts5_available: bool | None = None
         self._embedding_disabled = False
@@ -193,7 +203,7 @@ class LocalRAG:
     def _should_skip(path: Path) -> bool:
         if path.is_symlink() or not path.is_file():
             return True
-        if any(part.lower() in {".git", ".hg", ".svn", ".mcp_rag", "node_modules", ".venv", "venv", "__pycache__"}
+        if any(part.lower() in {".git", ".hg", ".svn", ".blackchpok_rag", "node_modules", ".venv", "venv", "__pycache__"}
                for part in path.parts):
             return True
         if any(pattern.search(path.name) for pattern in SKIP_NAME_PATTERNS):

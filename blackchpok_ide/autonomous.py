@@ -74,7 +74,7 @@ _MARKER_RE = re.compile(
 SKIP_DIRS = frozenset({
     ".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv",
     "dist", "build", ".buildtmp", ".mypy_cache", ".pytest_cache", ".ruff_cache",
-    "userdata", ".mcp_rag", "assets", ".idea", ".vscode",
+    "userdata", ".blackchpok_rag", "assets", ".idea", ".vscode",
 })
 #: Розширення, які сканер вважає кодом.
 CODE_SUFFIXES = frozenset({".py", ".js", ".jsx", ".ts", ".tsx", ".html", ".css", ".vue"})

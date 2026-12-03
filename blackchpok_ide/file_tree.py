@@ -16,7 +16,7 @@ LOG = logging.getLogger("blackchpok.filetree")
 SKIP_DIRS = {
     ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__",
     ".pytest_cache", ".mypy_cache", "dist", "build", ".idea", ".vscode",
-    ".mcp_rag", ".buildtmp", ".ruff_cache", ".tox", "target", ".next",
+    ".blackchpok_rag", ".buildtmp", ".ruff_cache", ".tox", "target", ".next",
 }
 
 FILE_ICONS = {
