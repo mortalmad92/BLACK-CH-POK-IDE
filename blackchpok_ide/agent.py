@@ -33,6 +33,7 @@ from . import model_profile
 from . import permissions
 from . import planning
 from . import response_engine
+from . import planner
 from . import selflearning
 from . import selfrepair
 from . import skills as skills_module
@@ -3561,7 +3562,7 @@ class AgentRunner:
         return narrowed
 
     def _schema_budget(self, *, full: bool = False) -> int:
-        return 32768
+        return 65536
 
     def _full_set_fits(self, schemas: list[dict[str, Any]] | None = None) -> bool:
         """Чи вміщається ПОВНИЙ набір схем у вікно моделі.

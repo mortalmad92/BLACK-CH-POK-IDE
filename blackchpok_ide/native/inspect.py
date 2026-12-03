@@ -288,7 +288,7 @@ def _ctx_candidates(context_train: int, want: int) -> list[int]:
     не перевищують прохання. Хто просить менше за нижній щабель (напр.
     3000), отримує рівно своє число.
     """
-    ladder = [32768, 24576, 16384, 12288, 8192, 6144, 4096, 2048]
+    ladder = [65536, 32768, 24576, 16384, 12288, 8192, 6144, 4096, 2048]
     ceiling = context_train or 32768
     steps = [value for value in ladder if value <= ceiling]
     if want:

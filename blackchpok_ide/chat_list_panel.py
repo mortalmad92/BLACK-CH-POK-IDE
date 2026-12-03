@@ -118,7 +118,7 @@ class _SessionRow(tk.Frame):
         self.title_label.grid(row=0, column=1, sticky="ew", padx=(0, 4), pady=(8, 0))
 
         if _ws_raw:
-            _ws_disp = _ws_raw if len(_ws_raw) <= 44 else "\u2026" + _ws_raw[-43:]
+            _ws_disp = _ws_raw if len(_ws_raw) <= 26 else (_ws_raw[:10] + "\u2026" + _ws_raw[-15:])
             preview = f"\U0001f4c1 {_ws_disp}"
         else:
             preview = chat.preview(60) or "\u041f\u043e\u0440\u043e\u0436\u043d\u044f \u0441\u0435\u0441\u0456\u044f"
