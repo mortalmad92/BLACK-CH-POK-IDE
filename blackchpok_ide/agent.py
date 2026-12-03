@@ -2938,6 +2938,17 @@ class AgentRunner:
         if bridge is None or not bridge.ready() or self.state.private:
             self._memory_snapshot = memory_bridge.MemorySnapshot()
             return
+        _clean = re.sub(r"[^\w\s]", "", (text or "").strip().lower()).strip()
+        if _clean in {
+            "hi", "hello", "hey", "ok", "okay", "thanks", "thank you",
+            "\u043f\u0440\u0438\u0432\u0456\u0442", "\u043f\u0440\u0438\u0432\u0435\u0442",
+            "\u0432\u0456\u0442\u0430\u044e", "\u0437\u0434\u0440\u0430\u0441\u0442\u0443\u0439\u0442\u0435",
+            "\u0434\u043e\u0431\u0440\u0438\u0439 \u0434\u0435\u043d\u044c", "\u0434\u043e\u0431\u0440\u0438\u0439 \u0432\u0435\u0447\u0456\u0440",
+            "\u0434\u043e\u0431\u0440\u043e\u0433\u043e \u0440\u0430\u043d\u043a\u0443", "\u044f\u043a \u0441\u043f\u0440\u0430\u0432\u0438",
+            "\u0434\u044f\u043a\u0443\u044e", "\u0441\u043f\u0430\u0441\u0438\u0431\u043e", "\u043e\u043a", "\u043e\u043a\u0435\u0439"
+        }:
+            self._memory_snapshot = memory_bridge.MemorySnapshot()
+            return
         limit = int(getattr(self.session, "context_limit", 0) or 0)
         files = list(getattr(self.intent, "referenced_files", ()) or ()) \
             if self.intent is not None else []
