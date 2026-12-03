@@ -1130,7 +1130,7 @@ class ChatPanel(tk.Frame):
         self.after(500, self._refresh_queue_badge)
         self.queue_btn = widgets.IconButton(tools_row, "\u2630", self._queue_current, bg=theme.BG_CARD, fg=theme.FG, font=theme.font(12), size=30, tooltip="\u0414\u043e\u0434\u0430\u0442\u0438 \u0432 \u0447\u0435\u0440\u0433\u0443 \u0437\u0430\u0432\u0434\u0430\u043d\u044c")
         self.queue_btn.grid(row=0, column=5, padx=(0, 4))
-        self.stop_btn = widgets.IconButton(tools_row, "\u23f9", self.stop, bg=theme.BG_CARD, fg=theme.DANGER, font=theme.font(12), size=30, tooltip="\u0417\u0443\u043f\u0438\u043d\u0438\u0442\u0438 \u0430\u0433\u0435\u043d\u0442\u0430")
+        self.stop_btn = widgets.IconButton(tools_row, "\u23f9", self.stop, bg=theme.BG_CARD, fg=getattr(theme, "ERR", getattr(theme, "RED", "#f85149")), font=theme.font(12), size=30, tooltip="\u0417\u0443\u043f\u0438\u043d\u0438\u0442\u0438 \u0430\u0433\u0435\u043d\u0442\u0430")
         self.stop_btn.grid(row=0, column=6, padx=(0, 4))
         self.voice_settings = voice.VoiceSettings()
         self.voice_btn = voice_panel.VoiceButton(tools_row, self.fonts, settings=self.voice_settings, on_text=self._on_voice_text, on_status=self._note, bg=theme.BG_CARD)
