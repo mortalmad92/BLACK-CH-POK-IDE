@@ -1,4 +1,4 @@
-"""Silent startup self-diagnostics for BlackChpok IDE 3.0.0.
+"""Silent startup self-diagnostics for BlackChpok IDE 3.1.0.
 Prints ONLY errors to stdout/stderr and writes full tracebacks to diagnostic_report.log.
 """
 
@@ -57,7 +57,7 @@ def run_startup_diagnostics(log_path: Path | None = None) -> list[str]:
 
     ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     if errors:
-        header = f"=== BlackChpok IDE 3.0.0 DIAGNOSTIC ERRORS ({ts}) ===\n"
+        header = f"=== BlackChpok IDE 3.1.0 DIAGNOSTIC ERRORS ({ts}) ===\n"
         body = header + "\n\n".join(errors) + "\n"
         try:
             report_file.write_text(body, encoding="utf-8")

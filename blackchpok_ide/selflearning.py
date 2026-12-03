@@ -452,7 +452,7 @@ def describe_lessons(lessons: Sequence[Lesson]) -> str:
 
 
 class SelfLearning:
-    """Зв'язка «факти ходу → уроки в пам'��ті → нагадування наступного разу».
+    """Зв'язка «факти ходу → уроки в пам'�яті → нагадування наступного разу».
 
     ``bridge`` — будь-який об'єкт із ``remember_fact`` і ``service.search``
     (такий, як :class:`memory_bridge.MemoryBridge`). Помилка пам'яті не має

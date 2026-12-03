@@ -210,7 +210,7 @@ class EditorTabs(tk.Frame):
         self.empty_hint = tk.Frame(self.content, bg="#0d1424", bd=0, highlightthickness=0)
         self.empty_hint.place(relx=0.5, rely=0.46, anchor="center")
 
-        tk.Label(self.empty_hint, text="\u25c8  BlackChpok IDE 3.0.0", bg="#0d1424", fg="#f8fafc", font=("Segoe UI", 17, "bold")).pack(anchor="center")
+        tk.Label(self.empty_hint, text="\u25c8  BlackChpok IDE 3.1.0", bg="#0d1424", fg="#f8fafc", font=("Segoe UI", 17, "bold")).pack(anchor="center")
         tk.Label(self.empty_hint, text="Autonomous Cross-Platform AI Workspace \u00b7 BlackChpok Chain ($CHPOK)", bg="#0d1424", fg="#38bdf8", font=("Segoe UI", 9, "bold")).pack(anchor="center", pady=(3, 18))
 
         grid_f = tk.Frame(self.empty_hint, bg="#0d1424")

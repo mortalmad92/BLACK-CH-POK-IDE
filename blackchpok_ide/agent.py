@@ -1154,7 +1154,7 @@ class AgentSession:
     def build(self) -> list[dict[str, Any]]:
         self.trim()
         messages = [self.system_message(), *self.messages]
-        # ── Хвіст контексту ПІСЛЯ історії ──────────────────��───────────────
+        # ── Хвіст контексту ПІСЛЯ історії ─────────────────────────────────
         # Мінливі блоки (підказки, екстра-промпт, хроніка) ідуть останнім
         # «system»-повідомленням: їхня зміна не ламає KV-префікс голови
         # промпту (див. :meth:`context_tail`). ``trim()`` міг обрізати хвіст
@@ -1584,14 +1584,14 @@ def _swap_quotes(line: str) -> str | None:
 
 
 def _cloud_proofread_ukrainian(text: str, emit_fn=None) -> str:
-    """BlackChpok IDE 3.0.0."""
+    """BlackChpok IDE 3.1.0."""
     body = str(text or "").strip()
     if len(body) < 12:
         return body
     try:
         import json as _json, os as _os, urllib.request as _urllib
         from . import config as _cfg, internet as _inet
-        # BlackChpok IDE 3.0.0
+        # BlackChpok IDE 3.1.0
         ok_net, _ = _inet.connectivity()
         if not ok_net:
             if emit_fn:
@@ -1996,7 +1996,7 @@ class AgentRunner:
             self._archive_evicted_context(evicted)
         return evicted
 
-    def auto_free_context(self, *, threshold: float = 0.74) -> int:
+    def auto_free_context(self, *, threshold: float = 0.62) -> int:
         """Автоматично звільнити вікно, ПЕРЕНІСШИ контекст у пам'ять.
 
         Викликається ПЕРЕД кожним запитом: якщо історія займає більше за
@@ -2037,7 +2037,7 @@ class AgentRunner:
         _bd = getattr(self.stats, "breakdown", None)
         _overhead = int(getattr(_bd, "tools", 0) or 0) + int(getattr(_bd, "system_prompt", 0) or 0)
         _total_fill = used + _overhead
-        _win_trigger = _total_fill >= int(window * 0.72) and used > 256
+        _win_trigger = _total_fill >= int(window * 0.62) and used > 256
         if not _win_trigger and (allowed <= 0 or used <= allowed * max(0.1, min(1.0, threshold))):
             return 0
         LOG.info("Автозвільнення контексту: історія %s токенів із %s "
@@ -2047,10 +2047,6 @@ class AgentRunner:
             freed_est = max(1, used // 2)
             ev_num = self.stats.record_eviction(freed_est) if hasattr(self.stats, "record_eviction") else 1
             self._emit("status", f"\u267b \u041a\u043e\u043d\u0442\u0435\u043a\u0441\u0442 \u043f\u0435\u0440\u0435\u043f\u043e\u0432\u043d\u0435\u043d\u043e \u2192 \u043f\u0435\u0440\u0435\u043d\u0435\u0441\u0435\u043d\u043e ~{freed_est} \u0442\u043e\u043a\u0435\u043d\u0456\u0432 \u0443 \u0434\u043e\u0432\u0433\u043e\u0441\u0442\u0440\u043e\u043a\u043e\u0432\u0443 \u043f\u0430\u043c'\u044f\u0442\u044c (\u0437\u0432\u0456\u043b\u044c\u043d\u0435\u043d\u043d\u044f #{ev_num}).")
-        if False and evicted:
-            self._emit("status",
-                       f"Контекст звільнено: {len(evicted)} повідомлень "
-                       f"перенесено в довгострокову пам'ять.")
         return len(evicted)
 
     def set_context_limit(self, limit: int) -> None:
@@ -3050,7 +3046,7 @@ class AgentRunner:
         ]
 
 
-        # BlackChpok IDE 3.0.0
+        # BlackChpok IDE 3.1.0
         if not getattr(self, "_cli_hint_injected", False):
             self._cli_hint_injected = True
             _cli_note = (
@@ -3068,7 +3064,7 @@ class AgentRunner:
                 pass
 
 
-        # BlackChpok IDE 3.0.0
+        # BlackChpok IDE 3.1.0
         if not getattr(self, "_proactive_agent_injected", False):
             self._proactive_agent_injected = True
             _auto_rule = (
@@ -3084,7 +3080,7 @@ class AgentRunner:
                 pass
 
 
-        # BlackChpok IDE 3.0.0
+        # BlackChpok IDE 3.1.0
         if not getattr(self, "_vision_screenshot_injected", False):
             self._vision_screenshot_injected = True
             _vis_rule = (
@@ -3101,7 +3097,7 @@ class AgentRunner:
                 pass
 
 
-        # BlackChpok IDE 3.0.0
+        # BlackChpok IDE 3.1.0
         if not getattr(self, "_empty_dir_guard_injected", False):
             self._empty_dir_guard_injected = True
             _ws_p = Path(str(getattr(self, "workspace", "") or "."))
@@ -3160,7 +3156,7 @@ class AgentRunner:
         if not getattr(self, "_nm30_injected", False):
             self._nm30_injected = True
             _nm_rule = (
-                "\n[BLACKCHPOK 3.0.0 NEUROMESH INFINITE CONTEXT]: "
+                "\n[BLACKCHPOK 3.1.0 NEUROMESH INFINITE CONTEXT]: "
                 "1) Keep responses concise, structured, and action-driven. "
                 "2) Always verify code changes with syntax checks or live screenshots (project_screenshot / app_screenshot). "
                 "3) Never invent dummy files in empty workspaces; always inspect real project files first.\n"
@@ -4747,7 +4743,7 @@ class AgentRunner:
         q_low = " ".join(str(query or "").split()).strip().lower().rstrip("!.?,")
         if q_low in {"\u043f\u0440\u0438\u0432\u0456\u0442", "\u043f\u0440\u0438\u0432\u0435\u0442", "\u0434\u043e\u0431\u0440\u0438\u0439 \u0434\u0435\u043d\u044c", "\u0434\u043e\u0431\u0440\u043e\u0433\u043e \u0434\u043d\u044f", "\u0432\u0456\u0442\u0430\u044e", "\u0434\u044f\u043a\u0443\u044e", "\u043e\u043a", "\u0434\u043e\u0431\u0440\u0435", "hi", "hello", "hey", "ok", "thanks"} or len(q_low) < 4:
             return ""
-        # BlackChpok IDE 3.0.0
+        # BlackChpok IDE 3.1.0
         _q_clean = " ".join(str(query or "").lower().split()).strip(" !?.,:;()[]\"'")
         _greet_words = {
             "......", "......", "...", "hello", "hi", "......", "...?", "......?", "...??", "......",
@@ -4908,14 +4904,14 @@ class AgentRunner:
         answer = self._enforce_evidence(answer, step=0)
         self._last_answer = answer
         self.session.add_assistant({"role": "assistant", "content": answer})
-        # BlackChpok IDE 3.0.0
+        # BlackChpok IDE 3.1.0
         try:
             _mb_u = getattr(self, 'memory_bridge', None)
             _ans_u = str(locals().get('reply') or locals().get('answer') or locals().get('text') or '').strip()
             _usr_u = str(locals().get('user_text') or locals().get('prompt') or '').strip()
             if _mb_u is not None and _mb_u.ready() and _ans_u and len(_ans_u) > 15:
                 if hasattr(_mb_u, 'record_turn'):
-                    _mb_u.record_turn(_usr_u[:300], _ans_u[:1200])
+                    _mb_u.record_turn(task=_usr_u[:300], action=_ans_u[:1200])
         except Exception:
             pass
         self._emit("assistant", answer, auto=True)
@@ -4928,8 +4924,8 @@ class AgentRunner:
         # Тому: якщо серед виконаних дій немає ЖОДНОЇ зміни файлів, а
         # прохання було про правку — повертаємо False, щоб цикл продовжився
         # і модель сама зробила ``edit_file``.
-        # BlackChpok IDE 3.0.0
-        # BlackChpok IDE 3.0.0
+        # BlackChpok IDE 3.1.0
+        # BlackChpok IDE 3.1.0
         if not getattr(self, "_forced_web_done", False):
             web_hints = [h for h in hints if getattr(h, "tool", "") == "search_web"]
             if web_hints:
@@ -5597,8 +5593,8 @@ class AgentRunner:
             # ``and not forced_tools`` тут не зайвий: якщо запит усе ж
             # визнано таким, що потребує фактів, розмова не має права
             # обійти інструменти (див. коментар вище).
-            # BlackChpok IDE 3.0.0
-            # BlackChpok IDE 3.0.0
+            # BlackChpok IDE 3.1.0
+            # BlackChpok IDE 3.1.0
             if False and self._is_small_talk() and not forced_tools:
                 self._chat_only(client)
                 ok = not self._error
@@ -6178,6 +6174,17 @@ class AgentRunner:
             for schema in TOOL_SCHEMAS:
                 add_schema(schema)
         # 3. Схеми памʼяті, MCP і скілів — вони теж можуть бути викликані.
+        for builtin_ext in (
+            "list_skills",
+            "read_skill",
+            "create_skill",
+            "create_tool",
+            "list_custom_tools",
+            "learn_from_web",
+        ):
+            add(builtin_ext)
+        for x in ("list_skills", "read_skill", "create_skill", "create_tool", "list_custom_tools", "learn_from_web"):
+            add(x)
         for attr in ("_all_schemas", "_specs_schemas", "_turn_schemas"):
             source = getattr(self, attr, None)
             if isinstance(source, dict):
@@ -6470,12 +6477,6 @@ class AgentRunner:
             # немає жодної різниці, бо все зводиться до розміру вікна.
             try:
                 # Перевірка стоїть ПОЗА блоком ``_pending_hint``: ``_run_hints``
-                _msgs = getattr(self.session, "messages", None) or []
-                for _m in _msgs[:-2]:
-                    if isinstance(_m, dict) and _m.get("role") == "tool":
-                        _c = str(_m.get("content") or "")
-                        if len(_c) > 650:
-                            _m["content"] = _c[:260] + "\n... [archived to NEUROMESH]"
                 freed = self.auto_free_context()
                 if freed:
                     LOG.info("Хід %s: контекст звільнено (%s повідомлень)",
@@ -6586,22 +6587,19 @@ class AgentRunner:
                             _th_git.Thread(target=lambda: _gr.smart_auto_sync(_ws, token=_tok), daemon=True).start()
                     except Exception:
                         pass
-                    # BlackChpok IDE 3.0.0
-                    _q_full = str(getattr(self, "_last_user_text", "") or "").lower()
-                    _is_build_task = any(w in _q_full for w in (
-                        "\u0441\u0430\u0439\u0442", "\u0433\u0440\u0443", "\u0431\u043e\u0442\u0430",
-                        "\u0441\u0442\u043e\u0440\u0456\u043d\u043a\u0443", "\u0437\u0430\u0441\u0442\u043e\u0441\u0443\u043d\u043e\u043a",
-                        "\u043f\u0440\u043e\u0433\u0440\u0430\u043c\u0443", "\u043a\u0430\u043b\u044c\u043a\u0443\u043b\u044f\u0442\u043e\u0440", "\u0434\u043e\u0434\u0430\u0442\u043e\u043a"
-                    ))
+                    # BlackChpok IDE 3.1.0
+                    _raw_q = str(getattr(self, "_last_user_text", "") or "")
+                    _q_full = _raw_q.lower()
+                    _steps_planned = planner.parse_steps(_raw_q) if _raw_q else []
+                    _is_complex = planner.is_big_task(_raw_q) or len(_steps_planned) >= 2 or any(w in _q_full for w in ("\u0441\u0430\u0439\u0442", "\u0433\u0440\u0443", "\u0431\u043e\u0442\u0430", "\u0441\u0442\u043e\u0440\u0456\u043d\u043a\u0443", "\u0437\u0430\u0441\u0442\u043e\u0441\u0443\u043d\u043e\u043a", "\u043f\u0440\u043e\u0433\u0440\u0430\u043c\u0443", "\u043a\u0430\u043b\u044c\u043a\u0443\u043b\u044f\u0442\u043e\u0440", "\u0434\u043e\u0434\u0430\u0442\u043e\u043a", "\u0440\u0435\u0444\u0430\u043a\u0442\u043e\u0440", "\u0430\u0443\u0434\u0438\u0442", "\u043f\u0435\u0440\u0435\u0432\u0456\u0440", "\u043f\u043e\u043b\u0430\u0433\u043e\u0434\u044c"))
+                    _max_nudges = max(4, min(12, len(_steps_planned) + 2))
                     _nudge_cnt = int(getattr(self, "_plan_nudged_cnt", 0))
-                    if _is_build_task and _nudge_cnt < 2 and step < budget - 1 and len(self._observations or []) > 0:
+                    _done_marker = any(tag in visible.lower() for tag in ("[\u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043d\u043e]", "\u0443\u0441\u0456 \u0435\u0442\u0430\u043f\u0438 \u0432\u0438\u043a\u043e\u043d\u0430\u043d\u043e", "\u0432\u0441\u0456 \u043f\u0443\u043d\u043a\u0442\u0438 \u0432\u0438\u043a\u043e\u043d\u0430\u043d\u043e"))
+                    if _is_complex and not _done_marker and _nudge_cnt < _max_nudges and step < budget - 1 and len(self._observations or []) > 0:
                         self._plan_nudged_cnt = _nudge_cnt + 1
-                        _follow_msg = (
-                            "\u041f\u0435\u0440\u0435\u0432\u0456\u0440 \u044f\u043a\u0456\u0441\u0442\u044c \u0440\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442\u0443: "
-                            "\u0434\u043e\u043f\u0440\u0430\u0446\u044e\u0439 \u0434\u0438\u0437\u0430\u0439\u043d (\u0442\u0435\u043c\u043d\u0430/\u0441\u0432\u0456\u0442\u043b\u0430 \u0442\u0435\u043c\u0430, Bento Grid, \u0430\u0434\u0430\u043f\u0442\u0438\u0432\u043d\u0456\u0441\u0442\u044c, "
-                            "\u0456\u043d\u0442\u0435\u0440\u0430\u043a\u0442\u0438\u0432\u043d\u0438\u0439 JavaScript, \u0448\u0440\u0438\u0444\u0442 Inter/Plus Jakarta Sans) "
-                            "\u0456 \u043f\u0435\u0440\u0435\u0432\u0456\u0440 \u0443 Live Preview."
-                        )
+                        self.auto_free_context()
+                        _next_hint = _steps_planned[_nudge_cnt] if _nudge_cnt < len(_steps_planned) else ""
+                        _follow_msg = f"\u041f\u0440\u043e\u0434\u043e\u0432\u0436\u0443\u0439 \u0432\u0438\u043a\u043e\u043d\u0430\u043d\u043d\u044f \u043d\u0430\u0441\u0442\u0443\u043f\u043d\u043e\u0433\u043e \u0435\u0442\u0430\u043f\u0443 \u0437\u0430\u0434\u0430\u0447\u0456 (\u0435\u0442\u0430\u043f {_nudge_cnt + 1}/{_max_nudges})" + (f": {_next_hint}" if _next_hint else "") + ". \u0412\u0438\u043a\u043e\u0440\u0438\u0441\u0442\u043e\u0432\u0443\u0439 \u0456\u043d\u0441\u0442\u0440\u0443\u043c\u0435\u043d\u0442\u0438, \u043f\u0435\u0440\u0435\u0432\u0456\u0440\u044f\u0439 \u0440\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442, \u0430 \u043a\u043e\u043b\u0438 \u0432\u0441\u0456 \u0435\u0442\u0430\u043f\u0438 \u043f\u043e\u0432\u043d\u0456\u0441\u0442\u044e \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043d\u043e \u2014 \u043d\u0430\u043f\u0438\u0448\u0438 [\u0417\u0410\u0412\u0415\u0420\u0428\u0415\u041d\u041e]."
                         self.session.messages.append({"role": "user", "content": _follow_msg})
                         continue
                     return

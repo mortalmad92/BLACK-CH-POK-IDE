@@ -90,7 +90,7 @@ class FirstRunWizard(tk.Toplevel):
         top_wiz.pack(fill="x", padx=16, pady=(12, 4))
         tk.Label(
             top_wiz,
-            text="\u25c8 BLACKCHPOK IDE 3.0.0  \u00b7  CUDA + NEUROMESH \u221e  \u00b7  UNCENSORED DEBUG READY",
+            text="\u25c8 BLACKCHPOK IDE 3.1.0  \u00b7  CUDA + NEUROMESH \u221e  \u00b7  UNCENSORED DEBUG READY",
             bg=theme.BG_ELEVATED, fg=theme.ACCENT, font=theme.font(8, "bold"),
         ).pack(side="left", padx=10, pady=6)
 

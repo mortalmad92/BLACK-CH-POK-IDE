@@ -167,7 +167,7 @@ class SettingsDialog(tk.Toplevel):
         hero_sd.pack(fill="x", padx=12, pady=(10, 4))
         tk.Label(
             hero_sd,
-            text="\u25c8 BlackChpok IDE 3.0.0  \u00b7  Control Center",
+            text="\u25c8 BlackChpok IDE 3.1.0  \u00b7  Control Center",
             bg=theme.BG_ELEVATED, fg=theme.FG_BRIGHT, font=theme.font(11, "bold"),
         ).pack(side="left", padx=12, pady=8)
         tk.Label(
@@ -288,7 +288,7 @@ class SettingsDialog(tk.Toplevel):
         ("читати .mcp.json", "Підхоплювати .mcp.json із робочої теки при старті"),
         ("де взяти ключ", "Посилання на сторінку, де видають API-ключ"),
         ("перевірити ключ", "Зробити справжній запит і показати результат"),
-        ("дозволяти reasoning-моделі", "Не прихо��увати «думки» reasoning-моделей"),
+        ("дозволяти reasoning-моделі", "Не прихо�вувати «думки» reasoning-моделей"),
         ("увімкнути голосове", "Кнопка 🎙 у полі введення записує голос"),
         ("надсилати розпізнане", "Одразу надсилати розпізнаний текст агенту"),
         ("озвучувати відповіді", "Читати відповіді агента вголос"),

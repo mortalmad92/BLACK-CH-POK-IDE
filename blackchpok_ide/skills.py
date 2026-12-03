@@ -124,8 +124,20 @@ def is_meaningful(skill: Skill) -> bool:
 
 
 def discover_skills(root: Path) -> list[Skill]:
-    """Disabled: let the model choose tools natively without skill overrides."""
-    return []
+    """Scan workspace skill folders for SKILL.md files."""
+    base = Path(root)
+    found: list[Skill] = []
+    seen: set[str] = set()
+    for rel_dir in SEARCH_DIRS:
+        sdir = base / rel_dir
+        if not sdir.is_dir():
+            continue
+        for md in sorted(sdir.glob(f"*/{SKILL_FILE}")):
+            sk = load_skill(md)
+            if sk and sk.name not in seen and is_meaningful(sk):
+                seen.add(sk.name)
+                found.append(sk)
+    return found
 
 
 SKILL_TEMPLATE = "---\nname: {name}\ndescription: {description}\n---\n\n{body}\n"

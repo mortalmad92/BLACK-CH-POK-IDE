@@ -545,7 +545,7 @@ class BlackChpokIDE(tk.Tk):
         except Exception:
             pass
 
-        # BlackChpok 3.0.0: Real-Time Diagnostic Log Stream inside built-in Terminal
+        # BlackChpok 3.1.0: Real-Time Diagnostic Log Stream inside built-in Terminal
         try:
             import logging as _log_rt
             class _LiveTermDiagHandler(_log_rt.Handler):
@@ -1814,7 +1814,7 @@ class BlackChpokIDE(tk.Tk):
         bar.grid_propagate(False)
         self.status_bar = bar
 
-        tk.Label(bar, text="\u25c8 BlackChpok 3.0.0 \u00b7 NEUROMESH \u221e", bg=theme.BG_ALT,
+        tk.Label(bar, text="\u25c8 BlackChpok 3.1.0 \u00b7 NEUROMESH \u221e", bg=theme.BG_ALT,
                  fg=theme.ACCENT, font=theme.font(8, "bold")).pack(side="left", padx=(theme.SPACE_LG, 6))
         self.status_label = tk.Label(bar, text="Готово", bg=theme.BG_ALT, fg=theme.FG_DIM,
                                      font=theme.font(8), anchor="w")
@@ -2413,7 +2413,7 @@ class BlackChpokIDE(tk.Tk):
         modes.remember_base_steps(self.settings.agent.max_steps)
         # Режим роботи: дозволи, ліміт кроків і підказка моделі.
         self.set_agent_mode(self.agent_mode, notify=False)
-        # BlackChpok IDE 3.0.0
+        # BlackChpok IDE 3.1.0
         if not str(getattr(getattr(self.settings, "llm", None), "model", "") or "").strip():
             self._apply_cloud_provider()
         # Якщо модель не вибрана, а GGUF лежить на диску — підхопити її.
@@ -3347,7 +3347,7 @@ class BlackChpokIDE(tk.Tk):
 
 
     def _sync_custom_theme_widgets(self) -> None:
-        """BlackChpok IDE 3.0.0."""
+        """BlackChpok IDE 3.1.0."""
         try:
             is_light = (theme.current_mode() == "light")
             chip_bg = "#E2E8F0" if is_light else "#161B22"
@@ -3356,7 +3356,7 @@ class BlackChpokIDE(tk.Tk):
             btn_fg = "#0F172A" if is_light else "#F8FAFC"
             btn_brd = "#3B82F6" if is_light else "#38BDF8"
 
-            # BlackChpok IDE 3.0.0
+            # BlackChpok IDE 3.1.0
             hb = getattr(self, "header_bar", None)
             if hb is not None:
                 hb.configure(bg=theme.BG_ALT)
@@ -3369,14 +3369,14 @@ class BlackChpokIDE(tk.Tk):
                 if hasattr(hb, "update_pipeline_scheme"):
                     hb.update_pipeline_scheme()
 
-            # BlackChpok IDE 3.0.0
+            # BlackChpok IDE 3.1.0
             cl = getattr(self, "chat_list", None) or getattr(self, "sidebar", None)
             if cl is not None:
                 nb = getattr(cl, "new_btn", None)
                 if nb is not None and nb.winfo_exists():
                     nb.configure(bg=btn_bg, fg=btn_fg, highlightbackground=btn_brd)
 
-            # BlackChpok IDE 3.0.0
+            # BlackChpok IDE 3.1.0
             cp = getattr(self, "chat", None)
             if cp is not None:
                 if hasattr(cp, "thoughts_dock") and cp.thoughts_dock.winfo_exists():
@@ -3393,7 +3393,7 @@ class BlackChpokIDE(tk.Tk):
                 if hasattr(cp, "input_box") and cp.input_box.winfo_exists():
                     cp.input_box.configure(bg=theme.BG_CARD, fg=theme.FG, insertbackground=theme.FG_BRIGHT)
 
-            # BlackChpok IDE 3.0.0
+            # BlackChpok IDE 3.1.0
             style = ttk.Style()
             style.configure("TPanedwindow", background=theme.BORDER)
             style.configure("Sash", background=theme.BORDER_LIGHT)
@@ -6352,13 +6352,13 @@ class BlackChpokIDE(tk.Tk):
         online_peers = p2p.rank_best_peers()
         if not online_peers:
             return False
-        self.set_status(f"Swarm P2P: ????-???????? {len(steps)} ?????? ??? {len(online_peers)} ???????...")
+        self.set_status(f"Swarm P2P: авто-розподіл {len(steps)} кроків між {len(online_peers)} вузлами...")
 
         def _bg_plan() -> None:
             report = self.run_planned_steps_with_swarm(steps, project_context=str(getattr(self.settings, "workspace", "")))
             def _ui_ok() -> None:
-                self.chat.transcript.add(f"\n **Swarm P2P Auto-Plan ({len(steps)} ??????, {len(online_peers)} ??????):**\n{report}\n")
-                self.set_status("Swarm P2P: ???? ???????? ??????????")
+                self.chat.transcript.add(f"\n **Swarm P2P Auto-Plan ({len(steps)} кроків, {len(online_peers)} вузлів):**\n{report}\n")
+                self.set_status("Swarm P2P: план успішно виконано")
             self._ui_call(_ui_ok)
 
         threading.Thread(target=_bg_plan, daemon=True, name="BlackChpokAutoPlanSwarm").start()
@@ -6380,17 +6380,17 @@ class BlackChpokIDE(tk.Tk):
         if len(steps) < 2:
             return user_text
         plan_items = [{"title": f"BlackChpok Chain Subagent #{i+1}", "detail": s} for i, s in enumerate(steps[:4])]
-        steps_preview = "\n".join(f"   **???????? #{i+1}**: {s[:90]}" for i, s in enumerate(steps[:4]))
+        steps_preview = "\n".join(f"   **Підзадача #{i+1}**: {s[:90]}" for i, s in enumerate(steps[:4]))
         self.chat.transcript.add(
-            f"\n **BlackChpok Chain ($CHPOK)  ???????????? ???????? ?????? ?? {len(plan_items)} P2P-??????????** "
-            f"(???????? ??????: {len(peers)}  ??????? ????????? ??????: {f'{swarm_mesh.GLOBAL_TPS_TELEMETRY.median_tps(12.0):.1f} tok/s' if swarm_mesh.GLOBAL_TPS_TELEMETRY.median_tps(12.0) is not None else 'no samples'}):\n{steps_preview}\n"
+            f"\n **BlackChpok Chain ($CHPOK) — делегування складної задачі на {len(plan_items)} P2P-субагентів** "
+            f"(активних вузлів: {len(peers)} · медіанна швидкість мережі: {f'{swarm_mesh.GLOBAL_TPS_TELEMETRY.median_tps(12.0):.1f} tok/s' if swarm_mesh.GLOBAL_TPS_TELEMETRY.median_tps(12.0) is not None else 'no samples'}):\n{steps_preview}\n"
         )
-        self.set_status(f"BlackChpok Chain ($CHPOK): ???????? {len(peers)} ?????? ?????? ??? {len(plan_items)} ????????...")
+        self.set_status(f"BlackChpok Chain ($CHPOK): залучено {len(peers)} вузлів мережі для {len(plan_items)} підзадач...")
         sub_report = self.run_planned_steps_with_swarm(plan_items, project_context=str(getattr(self.settings, "workspace", "")))
         if not sub_report.strip():
             return user_text
-        self.chat.transcript.add(f"\n **BlackChpok Chain ($CHPOK)  ???? ??????????? P2P-?????????? (???????? ?????????? ?????? ??? ???????):**\n{sub_report}\n")
-        return f"{user_text}\n\n[?????????? ??????????? ?????????? ?????? BlackChpok Chain ($CHPOK)]:\n{sub_report}"
+        self.chat.transcript.add(f"\n **BlackChpok Chain ($CHPOK) — звіт паралельних P2P-субагентів (реальні результати мережі для моделі):**\n{sub_report}\n")
+        return f"{user_text}\n\n[Результати паралельних субагентів мережі BlackChpok Chain ($CHPOK)]:\n{sub_report}"
 
     def _try_swarm_plan_command(self, user_text: str) -> bool:
         """Handles /swarm_plan <goal> in chat by splitting into steps and running P2P subagents in parallel."""
@@ -6399,18 +6399,18 @@ class BlackChpokIDE(tk.Tk):
             return False
         goal = clean[len("/swarm_plan"):].strip()
         if not goal:
-            self.set_status("??????? ?????? ????? /swarm_plan")
+            self.set_status("Вкажіть задачу після /swarm_plan")
             return True
         from . import planner
         raw_steps = planner.parse_steps(goal) or [goal]
         steps = [{"title": f"Subagent #{i+1}", "detail": s} for i, s in enumerate(raw_steps)]
-        self.set_status(f"Swarm P2P: ??????????? ?????? {len(steps)} ??????????...")
+        self.set_status(f"Swarm P2P: паралельний запуск {len(steps)} субагентів...")
 
         def _bg_swarm() -> None:
             report = self.run_planned_steps_with_swarm(steps, project_context=str(getattr(self.settings, "workspace", "")))
             def _ui_done() -> None:
-                self.chat.transcript.add(f"\n **Swarm P2P Map-Reduce ({len(steps)} ??????????):**\n{report}\n")
-                self.set_status("Swarm P2P: ???????? ?????????? ?????????")
+                self.chat.transcript.add(f"\n **Swarm P2P Map-Reduce ({len(steps)} субагентів):**\n{report}\n")
+                self.set_status("Swarm P2P: завдання субагентів завершено")
             self._ui_call(_ui_done)
 
         threading.Thread(target=_bg_swarm, daemon=True, name="BlackChpokSwarmPlan").start()

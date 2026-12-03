@@ -1803,9 +1803,9 @@ class BlackChpokChain:
     def post_chat_message(self, text: str) -> ChpokBlock:
         clean = " ".join(str(text or "").strip().split())
         if not clean:
-            raise ValueError("???????????? ?? ???? ???? ????????.")
+            raise ValueError("Повідомлення не може бути порожнім.")
         if len(clean) > 280:
-            raise ValueError("??????????? ??????? ????????????  280 ????????.")
+            raise ValueError("Максимальна довжина повідомлення — 280 символів.")
         with self._lock:
             prev = self.blocks[-1]
             idx, ts = prev.index + 1, time.time()
@@ -1813,7 +1813,7 @@ class BlackChpokChain:
             snd_addr = OWNER_TREASURY_ADDRESS if (self.is_owner() and self.owner_key_path.is_file() and self.balance(OWNER_TREASURY_ADDRESS) >= base_min) else (address_from_pubkey(self.public_key_hex) if self.address == OWNER_TREASURY_ADDRESS and not self.owner_key_path.is_file() else self.address)
             fee_total, _mult, _burst = self.get_chat_fee_quote(snd_addr)
             if self.balance(snd_addr) + 1e-10 < fee_total:
-                raise ValueError(f"??????????? $CHPOK (???????? {fee_total:.8f} $CHPOK  ????????? ?? GPU ??? ????????? ????????).")
+                raise ValueError(f"Недостатньо $CHPOK (потрібно {fee_total:.8f} $CHPOK — заробіть на GPU або поповніть гаманець).")
             burn = 0.0
             treasury_cut = round(fee_total, 8)
             fp = f"CHAT:{clean}"

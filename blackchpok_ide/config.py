@@ -21,7 +21,7 @@ from . import secrets
 
 APP_NAME = "BlackChpok IDE"
 APP_SLUG = "BlackChpokIDE"
-APP_VERSION = "3.0.0"
+APP_VERSION = "3.1.0"
 ORGANISATION = "BlackChpok AI"
 
 LOG = logging.getLogger("blackchpok")

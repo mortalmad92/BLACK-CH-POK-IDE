@@ -147,7 +147,7 @@ def profile_for(
     elif native_marker:
         note = f"родина «{native_marker}» — нативний виклик"
     elif not caps.has(model_caps.TOOLS):
-        # Профіль нічого не знає про інструменти — підстрахуєм��сь текстом.
+        # Профіль нічого не знає про інструменти — підстрахуєм�ось текстом.
         text_protocol = True
         note = "можливості невідомі — додано текстову підказку формату"
     else:
