@@ -2618,7 +2618,7 @@ class AgentRunner:
                 LOG.debug("Каталог соцмереж недоступний", exc_info=True)
         rule = ("Правило: якщо користувач просить щось зробити — виклич інструмент, "
                 "а не описуй, що можна зробити. Відповідай результатом дії.")
-        if not self.tools_enabled:
+        if not self.tools_enabled or getattr(self, '_is_greeting', False):
             rule = ("Правило: інструменти вимкнено для цього режиму. Відповідай "
                     "текстом; якщо для відповіді потрібні файли чи команди — "
                     "скажи, який режим увімкнути.")
@@ -3358,7 +3358,7 @@ class AgentRunner:
         наявне/заявлене значення, а справжнє підтягнеться перед першим
         ходом агента (там запит уже у фоновому потоці).
         """
-        if not self.tools_enabled:
+        if not self.tools_enabled or getattr(self, '_is_greeting', False):
             # Режим «Чат»: моделі не показуємо інструменти взагалі, тому
             # вона не намагається їх викликати й не «розмовляє» про них.
             return []
@@ -3900,7 +3900,7 @@ class AgentRunner:
         без жодного запиту до мережі.
         """
         try:
-            if not self.tools_enabled:
+            if not self.tools_enabled or getattr(self, '_is_greeting', False):
                 return False
             if getattr(self, "_schemas_lazy", False):
                 # Лінивий режим: повних схем мало, але є реєстр назв —
@@ -6374,6 +6374,16 @@ class AgentRunner:
         return True
 
     def _loop(self, client: LLMClient) -> None:
+        _last_u = next((str(m.get("content") or "") for m in reversed(getattr(self.session, "messages", []) or []) if isinstance(m, dict) and m.get("role") == "user"), "")
+        _u = re.sub(r"[^\w\s]", "", _last_u.strip().lower()).strip()
+        self._is_greeting = _u in {
+            "hi", "hello", "hey", "ok", "okay", "thanks", "thank you",
+            "\u043f\u0440\u0438\u0432\u0456\u0442", "\u043f\u0440\u0438\u0432\u0435\u0442",
+            "\u0432\u0456\u0442\u0430\u044e", "\u0437\u0434\u0440\u0430\u0441\u0442\u0443\u0439\u0442\u0435",
+            "\u0434\u043e\u0431\u0440\u0438\u0439 \u0434\u0435\u043d\u044c", "\u0434\u043e\u0431\u0440\u0438\u0439 \u0432\u0435\u0447\u0456\u0440",
+            "\u0434\u043e\u0431\u0440\u043e\u0433\u043e \u0440\u0430\u043d\u043a\u0443", "\u044f\u043a \u0441\u043f\u0440\u0430\u0432\u0438",
+            "\u0434\u044f\u043a\u0443\u044e", "\u0441\u043f\u0430\u0441\u0438\u0431\u043e", "\u043e\u043a", "\u043e\u043a\u0435\u0439"
+        }
         schemas = self.tool_schemas()
         # ── Бюджет під ЦЕЙ хід: зі схемами, бо вони справді підуть ─────────
         # Схеми вже вибрані під вікно, тож потреба вимірюється РАЗОМ із ними
