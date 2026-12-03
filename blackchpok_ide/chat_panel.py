@@ -1115,58 +1115,29 @@ class ChatPanel(tk.Frame):
         widgets.IconButton(tools_row, "\uff0b", self._attach_file, bg=theme.BG_CARD, fg=theme.FG,
                            font=theme.font(13, "bold"), size=30, tooltip="\u0414\u043e\u0434\u0430\u0442\u0438 \u0444\u0430\u0439\u043b").grid(
             row=0, column=0, padx=(0, 4))
-
-        self.commands_btn = tk.Label(
-            tools_row, text="/", bg=theme.BG_CARD, fg=theme.FG,
-            font=theme.font(12, "bold"), width=3, pady=4, cursor="hand2",
-        )
+        self.commands_btn = tk.Label(tools_row, text="/", bg=theme.BG_CARD, fg=theme.FG, font=theme.font(12, "bold"), width=3, pady=4, cursor="hand2")
         self.commands_btn.grid(row=0, column=1, padx=(0, 6))
         self.commands_btn.bind("<Button-1>", lambda _e: self.toggle_command_menu())
         widgets.Tip(self.commands_btn, "\u041a\u043e\u043c\u0430\u043d\u0434\u0438 (/)")
-
         self.permission_label = None
-
-        self.model_button = tk.Label(
-            tools_row, text="", bg=theme.BG_CARD, fg=theme.FG,
-            font=theme.font(8), padx=10, pady=5, cursor="hand2",
-        )
+        self.model_button = tk.Label(tools_row, text="", bg=theme.BG_CARD, fg=theme.FG, font=theme.font(8), padx=10, pady=5, cursor="hand2")
         self.model_button.grid(row=0, column=3, sticky="e", padx=(0, 8))
         self.model_button.bind("<Button-1>", lambda _e: self.toggle_model_menu())
         widgets.Tip(self.model_button, "\u041c\u043e\u0434\u0435\u043b\u044c \u0456 \u0437\u0443\u0441\u0438\u043b\u043b\u044f")
-
-        self.mode_label = tk.Label(tools_row, text="\u0427\u0435\u0440\u0433\u0430: 0", bg=theme.BG_INPUT, fg=theme.FG_FAINT,
-                                   font=theme.font(8), cursor="hand2")
+        self.mode_label = tk.Label(tools_row, text="\u0427\u0435\u0440\u0433\u0430: 0", bg=theme.BG_INPUT, fg=theme.FG_FAINT, font=theme.font(8), cursor="hand2")
         self.mode_label.grid(row=0, column=4, sticky="e", padx=(0, 8))
         self.mode_label.bind("<Button-1>", lambda _e: self._show_hot_queue_popup())
         self.after(500, self._refresh_queue_badge)
-
-        self.queue_btn = widgets.IconButton(tools_row, "\u2630", self._queue_current, bg=theme.BG_CARD,
-                                            fg=theme.FG, font=theme.font(12), size=30,
-                                            tooltip="\u0414\u043e\u0434\u0430\u0442\u0438 \u0432 \u0447\u0435\u0440\u0433\u0443 \u0437\u0430\u0432\u0434\u0430\u043d\u044c")
+        self.queue_btn = widgets.IconButton(tools_row, "\u2630", self._queue_current, bg=theme.BG_CARD, fg=theme.FG, font=theme.font(12), size=30, tooltip="\u0414\u043e\u0434\u0430\u0442\u0438 \u0432 \u0447\u0435\u0440\u0433\u0443 \u0437\u0430\u0432\u0434\u0430\u043d\u044c")
         self.queue_btn.grid(row=0, column=5, padx=(0, 4))
-
-        self.stop_btn = widgets.IconButton(tools_row, "\u23f9", self.stop, bg=theme.BG_CARD,
-                                           fg=theme.DANGER, font=theme.font(12), size=30,
-                                           tooltip="\u0417\u0443\u043f\u0438\u043d\u0438\u0442\u0438 \u0430\u0433\u0435\u043d\u0442\u0430")
+        self.stop_btn = widgets.IconButton(tools_row, "\u23f9", self.stop, bg=theme.BG_CARD, fg=theme.DANGER, font=theme.font(12), size=30, tooltip="\u0417\u0443\u043f\u0438\u043d\u0438\u0442\u0438 \u0430\u0433\u0435\u043d\u0442\u0430")
         self.stop_btn.grid(row=0, column=6, padx=(0, 4))
-
         self.voice_settings = voice.VoiceSettings()
-        self.voice_btn = voice_panel.VoiceButton(
-            tools_row, self.fonts, settings=self.voice_settings,
-            on_text=self._on_voice_text, on_status=self._note,
-            bg=theme.BG_CARD,
-        )
+        self.voice_btn = voice_panel.VoiceButton(tools_row, self.fonts, settings=self.voice_settings, on_text=self._on_voice_text, on_status=self._note, bg=theme.BG_CARD)
         self.voice_btn.grid(row=0, column=7, padx=(0, 4))
-
-        self.image_btn = widgets.IconButton(
-            tools_row, "\U0001f5bc", self._attach_image_dialog, bg=theme.BG_CARD,
-            fg=theme.FG, font=theme.font(12), size=30,
-            tooltip="\u0414\u043e\u0434\u0430\u0442\u0438 \u0437\u043e\u0431\u0440\u0430\u0436\u0435\u043d\u043d\u044f")
+        self.image_btn = widgets.IconButton(tools_row, "\U0001f5bc", self._attach_image_dialog, bg=theme.BG_CARD, fg=theme.FG, font=theme.font(12), size=30, tooltip="\u0414\u043e\u0434\u0430\u0442\u0438 \u0437\u043e\u0431\u0440\u0430\u0436\u0435\u043d\u043d\u044f")
         self.image_btn.grid(row=0, column=8, padx=(0, 6))
-
-        self.send_btn = widgets.IconButton(tools_row, "\u27a4", self._send_from_box, bg=theme.ACCENT,
-                                           fg=theme.ON_ACCENT, font=theme.font(13, "bold"), size=32,
-                                           tooltip="\u041d\u0430\u0434\u0456\u0441\u043b\u0430\u0442\u0438 (Enter)")
+        self.send_btn = widgets.IconButton(tools_row, "\u27a4", self._send_from_box, bg=theme.ACCENT, fg=theme.ON_ACCENT, font=theme.font(13, "bold"), size=32, tooltip="\u041d\u0430\u0434\u0456\u0441\u043b\u0430\u0442\u0438 (Enter)")
         self.send_btn.grid(row=0, column=9)
 
         # 2c. Смуга статистики контексту — тонкий рядок під композером.
@@ -1187,6 +1158,7 @@ class ChatPanel(tk.Frame):
         # під полем вводу).
         if not self._own_composer:
             self.bottom_box.pack(fill="both", expand=True)
+        self.after(180, self._sync_input_height)
         self.after(180, self._sync_input_height)
             try:
                 self.bottom_box.pack_propagate(False)
@@ -2623,11 +2595,32 @@ class ChatPanel(tk.Frame):
         except Exception:
             pass
 
+    def _sync_input_height(self) -> None:
+        try:
+            raw = self.input_box.get("1.0", "end-1c")
+            disp = int(self.input_box.count("1.0", "end-1c", "displaylines")[0] or 1) if raw else 1
+        except Exception:
+            raw = self.input_box.get("1.0", "end-1c")
+            disp = max(1, raw.count("\n") + 1)
+        target = max(2, min(12, disp))
+        if int(self.input_box.cget("height") or 2) != target:
+            self.input_box.configure(height=target)
+        try:
+            host = self.bottom_box.master
+            if isinstance(host, tk.PanedWindow) and len(host.panes()) >= 2:
+                total_h = host.winfo_height()
+                if total_h > 260:
+                    want_composer = 116 + (target - 2) * 22
+                    host.sash_place(0, 0, max(180, total_h - want_composer))
+        except Exception:
+            pass
+
     def _on_input_modified(self, _event=None) -> None:
         if not self.input_box.edit_modified():
             return
         self.input_box.edit_modified(False)
         self._refresh_hint()
+        self._sync_input_height()
         self._sync_input_height()
 
     def _select_all(self, _event=None) -> str:
