@@ -1,6 +1,7 @@
 """Clean, colorized, deduplicated terminal output formatter for BlackChpok IDE 3.1.0."""
 
 from __future__ import annotations
+import re
 
 import os as _os, sys as _sys
 if _os.name == "nt":
@@ -85,46 +86,50 @@ class CleanCliFormatter(logging.Formatter):
         elif record.levelno == logging.WARNING:
             tag, color = "WARN", "\033[93m"
 
-        msg = record.getMessage().replace("......:", "").strip()
-        _tr = (
-            ("Замок IDE взято:", "IDE lock acquired:"),
-            ("Замок IDE відпущено", "IDE lock released"),
-            ("Пам'ять NEUROMESH підключено:", "NEUROMESH memory attached:"),
-            ("інструментів", "tools"),
-            ("ГБ RAM", "GB RAM"),
-            ("ГБ під модель", "GB model budget"),
-            ("до ", "up to "),
-            ("Наявні бекенди:", "Available backends:"),
-            ("Модель завантажена:", "Model loaded:"),
-            ("зір:", "vision:"),
-            ("підключено", "enabled"),
-            ("вимкнено", "disabled"),
-            ("шарів", "layers"),
-            ("Рушій запущено:", "Engine started:"),
-            ("Підключено до локальної моделі:", "Connected to local model:"),
-            ("Активна модель агента:", "Active agent model:"),
-            ("Відновлено контекст чату", "Restored chat context"),
-            ("повідомлень", "messages"),
-        )
-        for src, dst in _tr:
-            msg = msg.replace(src, dst)
+        raw_msg = record.getMessage().replace("......:", "").strip()
+        msg = raw_msg
+        if "mmproj" in msg:
+            msg = "Vision support: " + ("enabled (mmproj attached)" if "True" in msg else "disabled (no mmproj file)")
+        elif "Embeddings" in msg:
+            msg = "Embeddings: native engine mode"
+        elif "Q4_K" in msg or "Q5_K" in msg or "Q8_0" in msg or "GGUF" in msg:
+            m_sec = re.search(r"(\d+\.\d+)", msg)
+            sec_s = f" in {m_sec.group(1)}s" if m_sec else ""
+            tail_m = msg.split(":", 1)[1].strip() if ":" in msg else msg
+            msg = f"Model loaded{sec_s}: {tail_m}"
+        elif "32768" in msg and "65536" in msg and record.levelno == logging.WARNING:
+            msg = "Context window expanded: 65536 tokens active (history cap 32768)"
+        elif "65 536" in msg and "|" in msg:
+            nums = re.findall(r"\d[\d ]*\d|\d+", msg)
+            msg = f"Context budget: window {nums[0].replace(' ', '') if nums else '65536'} tokens"
+        elif "Замок IDE взято:" in msg:
+            msg = "IDE lock acquired: " + msg.split(":", 1)[1].strip()
+        elif "Замок IDE відпущено" in msg:
+            msg = "IDE lock released"
+        elif "NEUROMESH" in msg:
+            n_t = re.search(r"(\d+)", msg)
+            msg = f"NEUROMESH memory attached: {n_t.group(1) if n_t else 12} tools"
+        elif "RAM" in msg and "GPU" in msg:
+            msg = msg.replace("ГБ", "GB").replace("до ", "up to ").replace("під модель", "model budget")
+        elif "CUDA" in msg and ":" in msg:
+            msg = "Active backends: " + msg.split(":", 1)[1].strip()
+        elif "Відновлено контекст чату" in msg:
+            msg = "Restored chat context: " + msg.split(":", 1)[1].replace("повідомлень", "messages").strip()
+        elif "@ native://" in msg or "@ http" in msg:
+            msg = "Endpoint ready: " + msg.split(":", 1)[1].strip()
+        elif "ctx " in msg and "GPU-layers" in msg:
+            msg = "Inference runtime ready: " + msg.split(":", 1)[1].strip()
+        elif msg.startswith("Модель онлайн:"):
+            msg = "Local model online: " + msg.split(":", 1)[1].strip()
+        elif "інструмент" in msg and ":" in msg:
+            msg = "Agent tools bound to: " + msg.split(":", 1)[1].strip()
+        elif ":" in msg and not any(ch in msg for ch in "АБВГДЕЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЬЮЯ"):
+            pass
+        else:
+            tail = msg.split(":", 1)[1].strip() if ":" in msg else ""
+            tail_asc = tail.encode("ascii", "ignore").decode("ascii").strip()
+            msg = f"Active model: {tail_asc}" if len(tail_asc) >= 4 else "Runtime state updated"
         msg = msg.replace("·", "|").encode("ascii", "ignore").decode("ascii").strip()
-        if msg.startswith(": "):
-            tail = msg[2:].strip()
-            if not tail:
-                msg = "Window state synced"
-            elif tail.startswith("True (vision:"):
-                msg = "Vision support: " + tail.replace("(vision:", "(mmproj:")
-            elif tag == "ENGINE":
-                msg = "Active backends: " + tail
-            elif tag == "SERVER":
-                msg = "Local model online: " + tail
-            else:
-                msg = "Active model: " + tail
-        elif msg.startswith("tools : "):
-            msg = "Agent tools bound to: " + msg[8:].strip()
-        elif not msg:
-            msg = "Subsystem initialized"
         if self.use_color:
             dim = "\033[90m"
             rst = "\033[0m"
