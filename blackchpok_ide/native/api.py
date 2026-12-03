@@ -188,8 +188,8 @@ class NativeRuntime:
             n_ubatch=int(min(batch or report.suggested_batch or 512, 512)),
             n_threads=int(threads or report.suggested_threads or 0),
             flash_attn=flash_attn or "auto",
-            cache_type_k=cache_type or report.kv_cache_type or "f16",
-            cache_type_v=cache_type or report.kv_cache_type or "f16",
+            cache_type_k=cache_type or ("q8_0" if (ctx or 0) >= 32768 else (report.kv_cache_type or "q8_0")),
+            cache_type_v=cache_type or ("q8_0" if (ctx or 0) >= 32768 else (report.kv_cache_type or "q8_0")),
             offload_kqv=not report.kv_in_ram,
             mmproj_path=mmproj or entry.projector,
         )

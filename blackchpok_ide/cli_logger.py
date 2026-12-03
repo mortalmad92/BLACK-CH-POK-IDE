@@ -99,7 +99,7 @@ class CleanCliFormatter(logging.Formatter):
             msg = f"Model loaded{sec_s}: {tail_m}"
         elif "32768" in msg and "65536" in msg and record.levelno == logging.WARNING:
             msg = "Context window expanded: 65536 tokens active (history cap 32768)"
-        elif "65 536" in msg and "|" in msg:
+        elif ("65 536" in msg or "65536" in msg) and "|" in msg:
             nums = re.findall(r"\d[\d ]*\d|\d+", msg)
             msg = f"Context budget: window {nums[0].replace(' ', '') if nums else '65536'} tokens"
         elif "Замок IDE взято:" in msg:

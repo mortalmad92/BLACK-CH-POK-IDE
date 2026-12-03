@@ -70,7 +70,7 @@ class ModelReport:
     suggested_gpu_layers: int = 0
     suggested_batch: int = 0
     suggested_threads: int = 0
-    kv_cache_type: str = "f16"
+    kv_cache_type: str = "q8_0"
     kv_in_ram: bool = False
     vram_needed_gb: float = 0.0
     ram_needed_gb: float = 0.0
