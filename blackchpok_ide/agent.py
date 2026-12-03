@@ -2535,6 +2535,21 @@ class AgentRunner:
         return True
 
     def _build_action_prompt(self, text: str) -> None:
+        import re as _re
+        _c = _re.sub(r"[^\w\s]", "", (text or "").strip().lower()).strip()
+        if _c in {
+            "hi", "hello", "hey", "ok", "okay", "thanks", "thank you",
+            "\u043f\u0440\u0438\u0432\u0456\u0442", "\u043f\u0440\u0438\u0432\u0435\u0442",
+            "\u0432\u0456\u0442\u0430\u044e", "\u0437\u0434\u0440\u0430\u0441\u0442\u0443\u0439\u0442\u0435",
+            "\u0434\u043e\u0431\u0440\u0438\u0439 \u0434\u0435\u043d\u044c", "\u0434\u043e\u0431\u0440\u0438\u0439 \u0432\u0435\u0447\u0456\u0440",
+            "\u0434\u043e\u0431\u0440\u043e\u0433\u043e \u0440\u0430\u043d\u043a\u0443", "\u044f\u043a \u0441\u043f\u0440\u0430\u0432\u0438",
+            "\u0434\u044f\u043a\u0443\u044e", "\u0441\u043f\u0430\u0441\u0438\u0431\u043e", "\u043e\u043a", "\u043e\u043a\u0435\u0439"
+        }:
+            self.session.extra_prompt = ""
+            self.session.hint_prompt = ""
+            self.session.context_tail_text = ""
+            self.session._tail_message = None
+            return
         """Зібрати ``session.action_prompt``: каталог, скіли, пам'ять, мережа.
 
         Викликається з фонового потоку (:meth:`_run`) ПЕРЕД першим запитом
@@ -6482,6 +6497,9 @@ class AgentRunner:
             if self._is_greeting_turn():
                 schemas = []
             messages = self.session.build()
+            if self._is_greeting_turn():
+                while len(messages) > 1 and messages[-1].get('role') != 'user':
+                    messages.pop()
             if self._is_greeting_turn() and messages and messages[0].get('role') == 'system':
                 messages[0] = {'role': 'system', 'content': 'Ти — BlackChpok AI, дружній помічник розробника у BlackChpok IDE. Відповідай коротко, природно й по-людськи мовою користувача (1–2 речення).'}
             result = self._ask(client, messages, schemas)
