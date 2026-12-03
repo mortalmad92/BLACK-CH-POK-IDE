@@ -112,7 +112,7 @@ class CleanCliFormatter(logging.Formatter):
         if msg.startswith(": "):
             tail = msg[2:].strip()
             if not tail:
-                msg = "UI layout initialized"
+                msg = "Window state synced"
             elif tail.startswith("True (vision:"):
                 msg = "Vision support: " + tail.replace("(vision:", "(mmproj:")
             elif tag == "ENGINE":
