@@ -2939,14 +2939,15 @@ class AgentRunner:
             self._memory_snapshot = memory_bridge.MemorySnapshot()
             return
         _clean = re.sub(r"[^\w\s]", "", (text or "").strip().lower()).strip()
-        if _clean in {
+        self._is_greeting = _clean in {
             "hi", "hello", "hey", "ok", "okay", "thanks", "thank you",
             "\u043f\u0440\u0438\u0432\u0456\u0442", "\u043f\u0440\u0438\u0432\u0435\u0442",
             "\u0432\u0456\u0442\u0430\u044e", "\u0437\u0434\u0440\u0430\u0441\u0442\u0443\u0439\u0442\u0435",
             "\u0434\u043e\u0431\u0440\u0438\u0439 \u0434\u0435\u043d\u044c", "\u0434\u043e\u0431\u0440\u0438\u0439 \u0432\u0435\u0447\u0456\u0440",
             "\u0434\u043e\u0431\u0440\u043e\u0433\u043e \u0440\u0430\u043d\u043a\u0443", "\u044f\u043a \u0441\u043f\u0440\u0430\u0432\u0438",
             "\u0434\u044f\u043a\u0443\u044e", "\u0441\u043f\u0430\u0441\u0438\u0431\u043e", "\u043e\u043a", "\u043e\u043a\u0435\u0439"
-        }:
+        }
+        if self._is_greeting:
             self._memory_snapshot = memory_bridge.MemorySnapshot()
             return
         limit = int(getattr(self.session, "context_limit", 0) or 0)
@@ -6436,7 +6437,8 @@ class AgentRunner:
                     if isinstance(_m, dict) and _m.get("role") == "tool":
                         _c = str(_m.get("content") or "")
                         if len(_c) > 650:
-                            _m["content"] = _c[:260] + "\n... [archived to NEUROMESH ... .........?? ...??] ..."
+                            _m["content"] = _c[:260] + "
+... [archived to NEUROMESH]"
                 freed = self.auto_free_context()
                 if freed:
                     LOG.info("Хід %s: контекст звільнено (%s повідомлень)",
@@ -6505,6 +6507,7 @@ class AgentRunner:
                 # проситиме формат виклику, текст — чернетка, і показувати
                 # його як відповідь (та ще й із застереженням) не можна.
                 draft = (not result.tool_calls
+                         and not getattr(self, '_is_greeting', False)
                          and self._expects_action()
                          and not self._observations
                          and self._text_protocol_asked < TEXT_PROTOCOL_ATTEMPTS
@@ -6541,15 +6544,19 @@ class AgentRunner:
                         pass
                     # BlackChpok IDE 3.0.0
                     _q_full = str(getattr(self, "_last_user_text", "") or "").lower()
-                    _is_build_task = any(w in _q_full for w in ("......", "...?", "...", "......?", "......?", "......?", "......?", "......", "...??"))
+                    _is_build_task = any(w in _q_full for w in (
+                        "\u0441\u0430\u0439\u0442", "\u0433\u0440\u0443", "\u0431\u043e\u0442\u0430",
+                        "\u0441\u0442\u043e\u0440\u0456\u043d\u043a\u0443", "\u0437\u0430\u0441\u0442\u043e\u0441\u0443\u043d\u043e\u043a",
+                        "\u043f\u0440\u043e\u0433\u0440\u0430\u043c\u0443", "\u043a\u0430\u043b\u044c\u043a\u0443\u043b\u044f\u0442\u043e\u0440", "\u0434\u043e\u0434\u0430\u0442\u043e\u043a"
+                    ))
                     _nudge_cnt = int(getattr(self, "_plan_nudged_cnt", 0))
                     if _is_build_task and _nudge_cnt < 2 and step < budget - 1 and len(self._observations or []) > 0:
                         self._plan_nudged_cnt = _nudge_cnt + 1
                         _follow_msg = (
-                            "?? ......... ?? ......? ......??! ...... ...... ?? ............ ...?? 2026 ...?: "
-                            "...?? ......? .........? (...??/...... ...?, ........., Bento Grid ......, ......??, "
-                            "......... ........., ............? JavaScript, ...... Inter/Plus Jakarta Sans), "
-                            "......? ... ? .........?? Live Preview."
+                            "\u041f\u0435\u0440\u0435\u0432\u0456\u0440 \u044f\u043a\u0456\u0441\u0442\u044c \u0440\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442\u0443: "
+                            "\u0434\u043e\u043f\u0440\u0430\u0446\u044e\u0439 \u0434\u0438\u0437\u0430\u0439\u043d (\u0442\u0435\u043c\u043d\u0430/\u0441\u0432\u0456\u0442\u043b\u0430 \u0442\u0435\u043c\u0430, Bento Grid, \u0430\u0434\u0430\u043f\u0442\u0438\u0432\u043d\u0456\u0441\u0442\u044c, "
+                            "\u0456\u043d\u0442\u0435\u0440\u0430\u043a\u0442\u0438\u0432\u043d\u0438\u0439 JavaScript, \u0448\u0440\u0438\u0444\u0442 Inter/Plus Jakarta Sans) "
+                            "\u0456 \u043f\u0435\u0440\u0435\u0432\u0456\u0440 \u0443 Live Preview."
                         )
                         self.session.messages.append({"role": "user", "content": _follow_msg})
                         continue
