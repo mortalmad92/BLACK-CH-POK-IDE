@@ -145,7 +145,7 @@ class Chip(HoverLabel):
         super().__init__(
             master, text=text, command=command,
             bg=theme.BG_INPUT, fg=theme.FG, hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
-            font=font, padx=10, pady=4, anchor="center", **kwargs,
+            font=font, padx=14, pady=5, anchor="center", **kwargs,
         )
         self.configure(relief="flat")
 
