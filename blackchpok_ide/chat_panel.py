@@ -121,7 +121,7 @@ class _MessageCard(tk.Frame):
     """
 
     #: Відступ під карткою (px): розділяє повідомлення, не роблячи дірок.
-    GAP = 10
+    GAP = 14
 
     #: Розмір іконок дій (pt). Було 8 — на 4K-екрані цілитись мишею важко.
     ACTION_FONT_SIZE = 12
@@ -149,7 +149,7 @@ class _MessageCard(tk.Frame):
         # User requests are distinct cards; agent replies read as a clean
         # document on the conversation surface, rather than nested boxes.
         _card_bg = theme.BG_ELEVATED if self.is_user else theme.BG_CARD
-        _stripe_col = theme.CHAT_USER if self.is_user else theme.ACCENT
+        _stripe_col = theme.CHAT_USER if self.is_user else accent
         super().__init__(master, bg=_card_bg, bd=0,
                          highlightthickness=1 if role else 0,
                          highlightbackground=theme.BORDER)
@@ -159,22 +159,22 @@ class _MessageCard(tk.Frame):
         self._accent = _stripe_col
         bg = _card_bg
 
-        if self.is_user:
-            stripe = tk.Frame(self, bg=_stripe_col, width=2, bd=0, highlightthickness=0)
+        if role in (ROLE_USER, ROLE_AGENT):
+            stripe = tk.Frame(self, bg=_stripe_col, width=3, bd=0, highlightthickness=0)
             stripe.pack(side="left", fill="y")
 
         body = tk.Frame(self, bg=_card_bg, bd=0, highlightthickness=0)
         body.pack(side="left", fill="both", expand=True,
-                  padx=(theme.SPACE_MD, theme.SPACE_MD),
-                  pady=(theme.SPACE_SM, theme.SPACE_SM))
+                  padx=(theme.SPACE_LG, theme.SPACE_LG),
+                  pady=(theme.SPACE_MD, theme.SPACE_MD))
 
         head = tk.Frame(body, bg=bg)
-        head.pack(fill="x", pady=(0, theme.SPACE_SM))
+        head.pack(fill="x", pady=(0, theme.SPACE_MD))
         self._head = head
         display_role = "Ви" if self.is_user else "Агент" if role == ROLE_AGENT else role
         self.role_label = tk.Label(head, text=display_role, bg=bg,
                                    fg=theme.ACCENT if role == ROLE_AGENT else theme.FG_BRIGHT,
-                                   font=theme.font(10, "bold"))
+                                   font=theme.font(12, "bold"))
         self.role_label.pack(side="left")
 
         #: Рядок дій — постійна частина підпису, праворуч. Він ЗАВЖДИ на
@@ -185,7 +185,7 @@ class _MessageCard(tk.Frame):
         self._actions_visible = True
 
         self.time_label = tk.Label(head, text=time.strftime("%H:%M"), bg=bg,
-                                   fg=theme.FG_FAINT, font=theme.font(8))
+                                   fg=theme.FG_DIM, font=theme.font(9))
         self.time_label.pack(side="right", padx=(0, theme.SPACE_SM))
         if not role:
             # Службові картки (журнал, diff) мають власний заголовок.
@@ -237,10 +237,10 @@ class _MessageCard(tk.Frame):
         label = widgets.HoverLabel(self.extra, text=_clean_label, command=command, bg=self._bg,
                                    fg=theme.FG_DIM, hover_fg=theme.FG_BRIGHT,
                                    font=theme.font(9),
-                                   padx=7, pady=2, anchor="center")
+                                   padx=8, pady=4, anchor="center")
         label._act_key = _act_key
         if icon:
-            label._vec_img_ref = icons.get_icon(icon, color=theme.FG_DIM, size=18, palette=False)
+            label._vec_img_ref = icons.get_icon(icon, color=theme.FG_DIM, size=20, palette=False, master=label)
             label._vec_locked = True
             label.configure(text="", image=label._vec_img_ref, compound="center")
         label.pack(side="left", padx=(2, 0))
@@ -1103,7 +1103,8 @@ class ChatPanel(tk.Frame):
         self._prompt_templates_btn = widgets.HoverLabel(
             self.bottom_box, "Шаблони запитів ▾", self._show_prompt_templates,
             bg=theme.BG_ALT, fg=theme.FG_DIM, font=theme.font(9), padx=8, pady=4)
-        self._prompt_templates_btn.grid(row=0, column=0, sticky="w", padx=theme.SPACE_SM)
+        self._prompt_templates_btn.grid(row=0, column=0, sticky="w", padx=theme.SPACE_SM,
+                                        pady=(3, 3))
         self.input_box = tk.Text(
             box, height=2, width=30, wrap="word", bd=0, highlightthickness=0,
             background=theme.BG_INPUT, foreground=theme.FG, insertbackground=theme.FG_BRIGHT,
@@ -1132,7 +1133,9 @@ class ChatPanel(tk.Frame):
         self.input_box.bind("<Shift-F10>", self._input_menu)
         self.input_box.bind("<<Modified>>", self._on_input_modified)
         self.input_prompt = tk.Label(self.input_box, text="Напишіть повідомлення…",
-                                     bg=theme.BG_INPUT, fg=theme.FG_DIM, font=self.fonts.chat)
+                                     bg=theme.BG_INPUT, fg=theme.FG_DIM, font=self.fonts.chat,
+                                     bd=0, highlightthickness=0, padx=0, pady=0,
+                                     takefocus=False)
         self.input_prompt.bind("<Button-1>", lambda _event: self.input_box.focus_set())
 
         #: Смуга прикріплених зображень — над полем вводу.
@@ -1324,7 +1327,7 @@ class ChatPanel(tk.Frame):
                 break
         if width <= 40:
             width = self.settings.ui.chat_width
-        return max(40, width - theme.SPACE_XL * 2)
+        return max(40, width - 2 * (theme.SPACE_LG + theme.SPACE_SM + 4))
 
     def _new_card(self, role: str, accent: str = theme.FG_DIM,
                   bg: str = theme.BG_CARD) -> _MessageCard:
@@ -3002,7 +3005,7 @@ class ChatPanel(tk.Frame):
             if filled:
                 self.input_prompt.place_forget()
             else:
-                self.input_prompt.place(x=theme.SPACE_LG, y=theme.SPACE_MD)
+                self.input_prompt.place(x=theme.SPACE_LG + 2, y=theme.SPACE_MD, anchor="nw")
         except (tk.TclError, AttributeError):
             pass
 
