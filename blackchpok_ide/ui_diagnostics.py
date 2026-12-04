@@ -11,7 +11,7 @@ from . import commands, widgets
 
 
 def audit_action_bindings(root):
-    """Return findings for actionable Tk widgets, without executing user actions."""
+    """Inspect callbacks without executing actions or mistaking static icons for buttons."""
     findings = []
     stack = [root]
     while stack:
@@ -19,14 +19,35 @@ def audit_action_bindings(root):
         stack.extend(widget.winfo_children())
         if isinstance(widget, (widgets.HoverLabel, widgets.IconButton, widgets.IconRailButton)):
             callback = getattr(widget, "_command", getattr(widget, "_cmd", None))
-            if callback is not None or widget.winfo_ismapped():
-                # HoverLabel can be an intentional static label; only a
-                # pointer-style mapped widget is a potential missing action.
-                if callback is None and str(widget.cget("cursor")) != "hand2":
+            if callback is None and not isinstance(widget, widgets.IconRailButton):
+                # Static icon labels deliberately have no callback and no
+                # keyboard focus. A focusable control must have an action.
+                if str(widget.cget("takefocus")) not in ("1", "True", "true"):
                     continue
-                findings.append((callable(callback), str(widget)))
+            findings.append((callable(callback), str(widget)))
         elif widget.winfo_class() in ("Button", "TButton"):
             findings.append((bool(widget.cget("command")), str(widget)))
+    return findings
+
+
+def audit_header_geometry(header):
+    """Measure real mapped groups; detect clipping and overlapping rectangles."""
+    findings = []
+    bounds = []
+    for index, group in enumerate(getattr(header, "_header_groups", ())):
+        if not group.winfo_ismapped():
+            continue
+        x, y = group.winfo_x(), group.winfo_y()
+        w, h = group.winfo_width(), group.winfo_height()
+        name = f"Header group {index + 1}"
+        fits = (x >= 0 and y >= 0 and x + w <= header.winfo_width()
+                and y + h <= header.winfo_height()
+                and w >= group.winfo_reqwidth() and h >= group.winfo_reqheight())
+        findings.append((fits, f"{name}: bounds / content"))
+        for other, ox, oy, ow, oh in bounds:
+            overlap = x < ox + ow and ox < x + w and y < oy + oh and oy < y + h
+            findings.append((not overlap, f"{name} vs {other}: non-overlap"))
+        bounds.append((name, x, y, w, h))
     return findings
 
 
@@ -50,6 +71,8 @@ def run_full_ui_audit(header_bar) -> None:
             record(ok, f"Action binding: {name}")
         for command in commands.all_commands():
             record(callable(command.action), f"Registered command: {command.key}")
+        for ok, detail in audit_header_geometry(header_bar):
+            record(ok, detail)
         for key, button in header_bar._buttons.items():
             if not button.winfo_ismapped():
                 report.append(f"[SKIP] Header {key}: hidden by layout")
