@@ -116,3 +116,70 @@ class PortableKeyVaultTests(unittest.TestCase):
             vault.stage_encrypted_pair(self.raw, "wallet", self.password,
                                        self.local, self.local)
         self.assertEqual(list(self.local.iterdir()), [])
+
+
+    def test_recover_without_any_plaintext_and_restore_missing_copy(self):
+        self.stage()
+        local = self.local / "chpok_wallet.key.enc"
+        cloud = self.cloud / "chpok_wallet.key.enc"
+        for missing in (local, cloud):
+            missing.unlink()
+            self.assertEqual(vault.recover_encrypted_pair("wallet", self.password,
+                             self.local, self.cloud), self.raw)
+            self.assertEqual(local.read_bytes(), cloud.read_bytes())
+        self.assertFalse((self.local / "chpok_wallet.key").exists())
+        self.assertFalse((self.cloud / "chpok_wallet.key").exists())
+
+    def test_recovery_wrong_password_does_not_create_missing_copy(self):
+        self.stage()
+        local = self.local / "chpok_wallet.key.enc"
+        local.unlink()
+        with self.assertRaises(ValueError):
+            vault.recover_encrypted_pair("wallet", "wrong password", self.local, self.cloud)
+        self.assertFalse(local.exists())
+
+    def _live_fixture(self):
+        import threading
+        chain = mesh.BlackChpokChain.__new__(mesh.BlackChpokChain)
+        chain.wallet_path = self.local / "chpok_wallet.key"
+        chain.owner_key_path = self.local / "owner_master.key"
+        chain.wallet_path.write_bytes(self.raw)
+        (self.cloud / "chpok_wallet.key").write_bytes(self.raw)
+        data = json.loads(self.raw)
+        chain.address, chain._secret = data["address"], data["secret"]
+        chain._isolated = False
+        chain._lock = threading.Lock()
+        return chain
+
+    def test_chain_backup_requires_consent_and_matching_identity(self):
+        chain = self._live_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            with self.assertRaises(PermissionError):
+                chain.prepare_encrypted_key_backup(self.password)
+            chain.address = "different"
+            with self.assertRaises(PermissionError):
+                chain.prepare_encrypted_key_backup(self.password, consent=True)
+        self.assertFalse((self.local / "chpok_wallet.key.enc").exists())
+
+    def test_chain_backup_preserves_plaintext_and_does_not_grant_owner(self):
+        chain = self._live_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            with self.assertRaises(PermissionError):
+                chain.prepare_encrypted_key_backup(self.password, consent=True, include_owner=True)
+            self.assertFalse((self.local / "chpok_wallet.key.enc").exists())
+            self.assertEqual(chain.prepare_encrypted_key_backup(self.password, consent=True),
+                             {"wallet": "SYNCED"})
+        self.assertEqual(chain.wallet_path.read_bytes(), self.raw)
+        self.assertFalse((self.local / "owner_master.key.enc").exists())
+        self.assertEqual(vault.recover_encrypted_pair("wallet", self.password,
+                         self.local, self.cloud), self.raw)
+
+    def test_explicit_vault_path_is_authoritative_on_all_platforms(self):
+        with patch.object(mesh, "default_chain_dir", return_value=self.local):
+            for system in ("Windows", "Linux", "Darwin"):
+                with patch.object(mesh.platform, "system", return_value=system), patch.dict(
+                        mesh.os.environ, {"BLACKCHPOK_VAULT_DIR": str(self.cloud)}):
+                    self.assertEqual(mesh.find_desktop_gdrive_vault(), self.cloud)
+            for invalid in (str(self.cloud / "missing"), str(self.local), "relative"):
+                with patch.dict(mesh.os.environ, {"BLACKCHPOK_VAULT_DIR": invalid}):
+                    self.assertIsNone(mesh.find_desktop_gdrive_vault())

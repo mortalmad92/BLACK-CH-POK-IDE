@@ -525,7 +525,21 @@ def compute_hardware_anchor() -> str:
 
 
 def find_desktop_gdrive_vault() -> Path | None:
-    """Detects mounted Google Drive Desktop folder via Windows Registry, DriveFS & drive letters."""
+    """Find a configured synchronized vault or an existing desktop Drive folder.
+
+    An explicit path is authoritative, including when unavailable. Never
+    silently redirect credentials to another folder or account.
+    """
+    configured = os.environ.get("BLACKCHPOK_VAULT_DIR", "").strip()
+    if configured:
+        try:
+            vault = Path(configured).expanduser()
+            if vault.is_absolute() and vault.is_dir() and not vault.is_symlink():
+                if vault.resolve() != default_chain_dir().resolve():
+                    return vault
+        except (OSError, RuntimeError, ValueError):
+            pass
+        return None
     candidates: list[Path] = []
     if platform.system() == "Windows":
         try:
@@ -539,9 +553,10 @@ def find_desktop_gdrive_vault() -> Path | None:
                     candidates.append(p)
         except Exception:
             pass
-    for letter in "GHIJKLMNOPQRSTUVWXYZDEF":
-        for sub in ("My Drive", "\u041c\u0456\u0439 \u0434\u0438\u0441\u043a", "\u041c\u043e\u0439 \u0434\u0438\u0441\u043a", ""):
-            candidates.append(Path(f"{letter}:/{sub}") if sub else Path(f"{letter}:/"))
+    if platform.system() == "Windows":
+        for letter in "GHIJKLMNOPQRSTUVWXYZDEF":
+            for sub in ("My Drive", "\u041c\u0456\u0439 \u0434\u0438\u0441\u043a", "\u041c\u043e\u0439 \u0434\u0438\u0441\u043a", ""):
+                candidates.append(Path(f"{letter}:/{sub}") if sub else Path(f"{letter}:/"))
     candidates.extend([Path.home() / "Google Drive" / "My Drive", Path.home() / "Google Drive"])
     for root in candidates:
         try:
@@ -580,8 +595,8 @@ def verify_node_runtime_requirements(chain_dir: Path) -> tuple[bool, list[str]]:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: F401
     except Exception:
         missing.append("cryptography (Ed25519 / AES-256-GCM)")
-    if not is_gdrive_installed() or find_desktop_gdrive_vault() is None:
-        missing.append("Google Drive Desktop (signed in & synced)")
+    if find_desktop_gdrive_vault() is None:
+        missing.append("Google Drive or configured synchronized vault folder")
     return (len(missing) == 0), missing
 
 
@@ -1101,6 +1116,38 @@ class BlackChpokChain:
         except Exception:
             result["wallet"] = "INVALID_OR_UNREADABLE"
         return result
+
+    def prepare_encrypted_key_backup(self, recovery_passphrase: str, *,
+                                     consent: bool = False, include_owner: bool = False) -> dict[str, str]:
+        """Opt-in staging only. No automatic login or plaintext deletion."""
+        if consent is not True or getattr(self, "_isolated", False):
+            raise PermissionError("Explicit live wallet backup consent is required.")
+        from .portable_key_vault import stage_encrypted_pair
+        vault = find_desktop_gdrive_vault()
+        if vault is None:
+            raise PermissionError("Configured synchronized vault is unavailable.")
+        with self._lock, _KEY_SYNC_LOCK:
+            # Validate existing copies without changing or reconciling plaintext.
+            local_dir = self.wallet_path.parent
+            wallet_raw, wallet = _validated_sync_data(self.wallet_path, False)
+            cloud_raw, _ = _validated_sync_data(vault / self.wallet_path.name, False)
+            if not hmac.compare_digest(wallet_raw, cloud_raw):
+                raise PermissionError("Wallet copies require reconciliation before backup.")
+            if wallet["address"] != self.address or wallet["secret"] != self._secret:
+                raise PermissionError("Wallet identity changed; restart required.")
+            owner_raw = None
+            if include_owner:
+                self._require_owner_key()
+                owner_raw, _ = _validated_sync_data(self.owner_key_path, True)
+                cloud_owner, _ = _validated_sync_data(vault / self.owner_key_path.name, True)
+                if not hmac.compare_digest(owner_raw, cloud_owner):
+                    raise PermissionError("Owner copies require reconciliation before backup.")
+            result = {"wallet": stage_encrypted_pair(wallet_raw, "wallet",
+                        recovery_passphrase, local_dir, vault)}
+            if owner_raw is not None:
+                result["owner"] = stage_encrypted_pair(owner_raw, "owner",
+                            recovery_passphrase, local_dir, vault)
+            return result
 
     def owner_access_status(self) -> str:
         """Safe diagnostic code, without key material, email or file contents."""

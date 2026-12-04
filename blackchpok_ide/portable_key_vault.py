@@ -135,3 +135,26 @@ def stage_encrypted_pair(raw: bytes, kind: str, recovery_passphrase: str,
         if not hmac.compare_digest(_read(path), encrypted):
             raise ValueError("Encrypted copy verification failed.")
     return "SYNCED"
+
+
+def recover_encrypted_pair(kind: str, recovery_passphrase: str,
+                           local_dir: Path, cloud_dir: Path) -> bytes:
+    """Recover exact key bytes in memory without a legacy plaintext source.
+
+    Check both ciphertexts before returning anything; restore a missing copy
+    using the authenticated envelope, never a new randomized encryption.
+    This does not write plaintext or activate a wallet.
+    """
+    local, cloud = _destination(local_dir, kind), _destination(cloud_dir, kind)
+    if local.resolve() == cloud.resolve() or (
+            local.exists() and cloud.exists() and os.path.samefile(local, cloud)):
+        raise ValueError("Two independent vault paths are required.")
+    copies = {p: _read(p) for p in (local, cloud) if p.exists()}
+    if not copies:
+        raise FileNotFoundError("No encrypted key copy is available.")
+    encrypted = next(iter(copies.values()))
+    if any(not hmac.compare_digest(encrypted, other) for other in copies.values()):
+        raise ValueError("Encrypted copies conflict; manual recovery required.")
+    raw = open_key(encrypted, kind, recovery_passphrase)
+    stage_encrypted_pair(raw, kind, recovery_passphrase, local_dir, cloud_dir)
+    return raw
