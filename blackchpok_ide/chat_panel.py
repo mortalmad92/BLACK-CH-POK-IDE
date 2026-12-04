@@ -158,9 +158,11 @@ class _MessageCard(tk.Frame):
         self._accent = _stripe_col
         bg = _card_bg
 
+        self.accent_stripe = None
         if role in (ROLE_USER, ROLE_AGENT):
-            stripe = tk.Frame(self, bg=_stripe_col, width=3, bd=0, highlightthickness=0)
-            stripe.pack(side="left", fill="y", padx=(6, 0), pady=12)
+            self.accent_stripe = tk.Frame(self, bg=_stripe_col, width=3, bd=0,
+                                          highlightthickness=0)
+            self.accent_stripe.pack(side="left", fill="y", padx=(6, 0), pady=12)
 
         self.surface = widgets.RoundedSurface(self, fill=_card_bg, border=theme.BORDER,
                                                radius=14) if role else None
