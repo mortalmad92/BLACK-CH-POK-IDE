@@ -1034,6 +1034,80 @@ class WorkspaceDockTests(unittest.TestCase):
             light, dark = sorted((luminance(palette[fg]), luminance(palette[bg])), reverse=True)
             self.assertGreaterEqual((light + .05) / (dark + .05), 4.5, (fg, bg))
 
+    def test_independent_tool_windows_preserve_widgets_and_chat_geometry(self):
+        from blackchpok_ide.tool_windows import ToolWindows
+        ui = self.ui
+        self.root.geometry("1800x950")
+        self.root.deiconify()
+        self.root.update()
+        manager = ToolWindows(self.root, editor_provider=lambda: ui.h_split,
+                              remember=False)
+        drafts = {}
+        for key in ("hub", "terminal", "tasks", "search"):
+            window = manager.create(key)
+            field = tk.Entry(window)
+            manager.attach(key, field)
+            field.insert(0, key + " draft")
+            drafts[key] = field
+            self.assertEqual(window.state(), "withdrawn")
+        self.root.update()
+        initial = (ui.h_split.winfo_width(), ui.h_split.winfo_height())
+        for key in drafts:
+            self.assertIs(manager.show(key), manager.create(key))
+        self.root.update()
+        self.assertEqual(set(manager.visible_keys()), set(drafts))
+        self.assertEqual(len(set(manager.windows.values())), 4)
+        self.assertEqual((ui.h_split.winfo_width(), ui.h_split.winfo_height()), initial)
+        self.assertIsNone(self.root.grab_current())
+        for key, field in drafts.items():
+            window = manager.windows[key]
+            # Call exactly the native window-close protocol.
+            self.root.tk.call(window.protocol("WM_DELETE_WINDOW"))
+            self.assertFalse(manager.visible(key))
+            self.assertTrue(field.winfo_exists())
+            manager.show(key)
+            self.assertEqual(field.get(), key + " draft")
+            self.assertIs(manager.panels[key], field)
+        manager.hide_all()
+        self.assertEqual(manager.visible_keys(), [])
+        self.assertEqual((ui.h_split.winfo_width(), ui.h_split.winfo_height()), initial)
+
+    def test_tool_window_routing_does_not_touch_legacy_dock(self):
+        from blackchpok_ide.tool_windows import ToolWindows
+        ui = self.ui
+        ui.tool_windows = ToolWindows(self.root, remember=False)
+        for key in ("hub", "terminal", "tasks", "search"):
+            ui.tool_windows.create(key)
+        ui.model_hub = SimpleNamespace(start=Mock())
+        ui.terminal = SimpleNamespace(entry=Mock())
+        ui.task_center = SimpleNamespace(refresh=Mock())
+        ui.project_search = SimpleNamespace(query_entry=Mock())
+        ui._active_side = "chats"
+        ui._sidebar_visible = Mock(return_value=True)
+        ui.show_side = Mock()
+        ui.toggle_preview = Mock()
+        ui.show_bottom = lambda key: BlackChpokIDE.show_bottom(ui, key)
+        for key in ("hub", "tasks", "search", "terminal"):
+            ui.show_bottom(key)
+        self.assertEqual(set(ui.tool_windows.visible_keys()), {"hub", "tasks", "search", "terminal"})
+        ui.model_hub.start.assert_called_once_with()
+        ui.task_center.refresh.assert_called_once_with()
+        ui.project_search.query_entry.focus_set.assert_called_once_with()
+        ui.terminal.entry.focus_set.assert_called_once_with()
+        BlackChpokIDE.toggle_terminal(ui)
+        self.assertFalse(ui.tool_windows.visible("terminal"))
+        self.assertTrue(ui.tool_windows.visible("hub"))
+        BlackChpokIDE.toggle_terminal(ui)
+        self.assertTrue(ui.tool_windows.visible("terminal"))
+        BlackChpokIDE.toggle_bottom(ui, False)
+        self.assertEqual(ui.tool_windows.visible_keys(), [])
+        BlackChpokIDE.toggle_bottom(ui, True)
+        self.assertEqual(ui.tool_windows.visible_keys(), ["terminal"])
+        self.assertEqual(ui.h_split.winfo_manager(), "grid")
+        self.assertEqual(ui.bottom_tabs.winfo_manager(), "")
+        self.assertFalse(ui._dock_maximized)
+        self.assertFalse(ui._bottom_shown)
+
     def test_shared_dock_and_maximize_restore_keep_same_page(self):
         ui = self.ui
         ui._place_bottom(True)
