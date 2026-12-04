@@ -1118,7 +1118,8 @@ class BlackChpokChain:
         return result
 
     def prepare_encrypted_key_backup(self, recovery_passphrase: str, *,
-                                     consent: bool = False, include_owner: bool = False) -> dict[str, str]:
+                                     consent: bool = False, include_owner: bool = False,
+                                     totp_code: str = "") -> dict[str, str]:
         """Opt-in staging only. No automatic login or plaintext deletion."""
         if consent is not True or getattr(self, "_isolated", False):
             raise PermissionError("Explicit live wallet backup consent is required.")
@@ -1135,6 +1136,10 @@ class BlackChpokChain:
                 raise PermissionError("Wallet copies require reconciliation before backup.")
             if wallet["address"] != self.address or wallet["secret"] != self._secret:
                 raise PermissionError("Wallet identity changed; restart required.")
+            if wallet.get("totp_confirmed") or wallet.get("onchain_2fa_commitment"):
+                if not re.fullmatch(r"[0-9]{6}", totp_code or "") or not verify_totp_code(
+                        getattr(self, "totp_secret", ""), totp_code):
+                    raise PermissionError("Fresh Google Authenticator verification is required.")
             owner_raw = None
             if include_owner:
                 self._require_owner_key()

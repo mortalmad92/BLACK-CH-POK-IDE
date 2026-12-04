@@ -1,6 +1,8 @@
 """Presentation-only contracts; no node, wallet or network is created."""
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+from types import SimpleNamespace
+from blackchpok_ide import wallet_dialog
 from blackchpok_ide import crypto_ui, theme
 
 
@@ -91,6 +93,61 @@ class CryptoUITests(unittest.TestCase):
             crypto_ui.stripe_rows(tree)
             self.assertEqual(tree.cget("style"), "Crypto.Treeview")
             host.destroy()
+
+
+class BackupDialogTests(unittest.TestCase):
+    def setUp(self):
+        self.chain = Mock()
+        self.chain.is_2fa_confirmed.return_value = True
+        self.chain.prepare_encrypted_key_backup.return_value = {"wallet": "SYNCED"}
+        self.ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain),
+                                  _owner_access_allowed=lambda: False)
+        for name in ("messagebox", "simpledialog", "ask_2fa_numpad_dialog"):
+            p = patch.object(wallet_dialog, name)
+            setattr(self, name, p.start())
+            self.addCleanup(p.stop)
+        self.messagebox.askyesno.return_value = True
+        self.ask_2fa_numpad_dialog.return_value = "123456"
+        self.password = "synthetic recovery phrase 42"
+        self.simpledialog.askstring.side_effect = [self.password, self.password]
+
+    def invoke(self):
+        wallet_dialog.WalletCabinetDialog._prepare_encrypted_backup(self.ui)
+
+    def test_member_backup_calls_core_once_without_owner_prompt(self):
+        self.invoke()
+        self.chain.prepare_encrypted_key_backup.assert_called_once_with(
+            self.password, consent=True, include_owner=False, totp_code="123456")
+        self.messagebox.askyesno.assert_called_once()
+        self.messagebox.showinfo.assert_called_once()
+
+    def test_cancel_and_missing_2fa_do_not_stage(self):
+        self.messagebox.askyesno.return_value = False
+        self.invoke()
+        self.messagebox.askyesno.return_value = True
+        self.ask_2fa_numpad_dialog.return_value = "REBIND_NEEDED"
+        self.invoke()
+        self.chain.prepare_encrypted_key_backup.assert_not_called()
+        self.simpledialog.askstring.assert_not_called()
+
+    def test_mismatched_passphrase_does_not_stage(self):
+        self.simpledialog.askstring.side_effect = [self.password, "different phrase"]
+        self.invoke()
+        self.chain.prepare_encrypted_key_backup.assert_not_called()
+
+    def test_owner_backup_requires_explicit_owner_choice(self):
+        self.ui._owner_access_allowed = lambda: True
+        self.chain.prepare_encrypted_key_backup.return_value = {"wallet": "SYNCED", "owner": "SYNCED"}
+        self.invoke()
+        self.assertEqual(self.messagebox.askyesno.call_count, 2)
+        self.chain.prepare_encrypted_key_backup.assert_called_once_with(
+            self.password, consent=True, include_owner=True, totp_code="123456")
+
+    def test_error_does_not_display_provider_exception(self):
+        self.chain.prepare_encrypted_key_backup.side_effect = RuntimeError("synthetic-sensitive-error")
+        self.invoke()
+        self.messagebox.showinfo.assert_not_called()
+        self.assertNotIn("synthetic-sensitive-error", str(self.messagebox.showwarning.call_args))
 
 
 if __name__ == "__main__":

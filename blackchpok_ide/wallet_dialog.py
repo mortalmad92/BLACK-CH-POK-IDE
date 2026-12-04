@@ -45,7 +45,7 @@ import threading
 from pathlib import Path
 import os
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import messagebox, simpledialog, ttk
 from . import i18n, swarm_mesh, theme, crypto_ui, widgets
 
 
@@ -438,6 +438,57 @@ class WalletCabinetDialog(tk.Toplevel):
                 diagnostic.configure(text="")
                 diagnostic.pack_forget()
         return allowed
+
+    def _prepare_encrypted_backup(self) -> None:
+        """Explicit backup action; passwords stay local and are never logged."""
+        title = "BlackChpok · Зашифрована копія"
+        chain = self.node.chain
+        if not messagebox.askyesno(
+                title, "Створити зашифровані копії у локальному та синхронізованому сховищах?\n\n"
+                "Це резервний знімок. Наявні незашифровані ключі залишаються без змін. "
+                "Збережіть довгу унікальну фразу відновлення окремо від Google Drive.",
+                parent=self):
+            return
+        include_owner = self._owner_access_allowed() and messagebox.askyesno(
+            title, "Також створити зашифровану копію ключа власника?", parent=self)
+        code = ""
+        if chain.is_2fa_confirmed():
+            code = ask_2fa_numpad_dialog(self, chain, title,
+                                      "Підтвердьте створення резервної копії через Google Authenticator.")
+            if not code or code == "REBIND_NEEDED":
+                return
+        password = simpledialog.askstring(title, "Фраза відновлення (щонайменше 16 символів):",
+                                          show="*", parent=self)
+        if password is None:
+            return
+        if len(password) < 16:
+            messagebox.showwarning(title, "Потрібна довга унікальна фраза відновлення.", parent=self)
+            return
+        confirmation = simpledialog.askstring(title, "Повторіть фразу відновлення:",
+                                              show="*", parent=self)
+        if confirmation is None:
+            return
+        if password != confirmation:
+            messagebox.showwarning(title, "Фрази не збігаються. Копії не створено.", parent=self)
+            return
+        try:
+            result = chain.prepare_encrypted_key_backup(
+                password, consent=True, include_owner=bool(include_owner), totp_code=code)
+        except Exception:
+            # Do not display exception contents: a provider may include sensitive values.
+            messagebox.showwarning(title,
+                "Копію не підтверджено. Перевірте синхронізацію, фразу відновлення, "
+                "2FA та наявність старих зашифрованих копій. Не видаляйте ключі.",
+                parent=self)
+            return
+        finally:
+            password = confirmation = code = ""
+        if result.get("wallet") == "SYNCED" and (not include_owner or result.get("owner") == "SYNCED"):
+            messagebox.showinfo(title,
+                "Зашифровані копії перевірено в обох папках. "
+                "Перевірте завершення синхронізації у хмарному клієнті. "
+                "Активні ключі не змінено; це резервний знімок, а не активне шифрування.",
+                parent=self)
 
     def _require_owner_access(self) -> bool:
         if self._sync_owner_access():
@@ -1166,6 +1217,18 @@ class WalletCabinetDialog(tk.Toplevel):
             tk.Button(code_row, text="\u2713 \u041f\u0440\u0438\u0432'\u044f\u0437\u0430\u0442\u0438", command=_bind_2fa, bg=theme.BTN_BG, fg=theme.BTN_FG, relief="flat", font=("Segoe UI", 8, "bold"), padx=8, pady=3, cursor="hand2").pack(side="left")
 
         _render_2fa_box()
+        backup_card = tk.Frame(c_addr, bg=theme.BG_ALT, highlightbackground=theme.BG_INPUT,
+                               highlightthickness=1)
+        backup_card.pack(fill="x", padx=14, pady=(0, 12))
+        tk.Label(backup_card, text="Зашифровані резервні копії",
+                 bg=theme.BG_ALT, fg=theme.FG_BRIGHT, font=theme.font(10, "bold")).pack(anchor="w", padx=10, pady=(8, 3))
+        tk.Label(backup_card, text="AES-256-GCM · Argon2id\nРезервний знімок; активні ключі ще не зашифровані.",
+                 bg=theme.BG_ALT, fg=theme.FG_DIM, justify="left", wraplength=320,
+                 font=theme.font(8)).pack(anchor="w", padx=10, pady=(0, 5))
+        tk.Button(backup_card, text="Створити / перевірити копії",
+                  command=self._prepare_encrypted_backup, bg=theme.BTN_BG,
+                  fg=theme.BTN_FG, relief="flat", font=theme.font(9, "bold"),
+                  padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=10, pady=(0, 10))
 
         # ????? ??????: ??????? ??????? CHPOK
         c_tx = tk.Frame(w_cols, bg=theme.BG_CARD, highlightbackground=theme.BORDER, highlightthickness=1)

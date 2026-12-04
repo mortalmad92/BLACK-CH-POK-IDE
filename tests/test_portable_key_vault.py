@@ -148,6 +148,7 @@ class PortableKeyVaultTests(unittest.TestCase):
         data = json.loads(self.raw)
         chain.address, chain._secret = data["address"], data["secret"]
         chain._isolated = False
+        chain.totp_secret = mesh.generate_totp_secret()
         chain._lock = threading.Lock()
         return chain
 
@@ -165,9 +166,11 @@ class PortableKeyVaultTests(unittest.TestCase):
         chain = self._live_fixture()
         with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
             with self.assertRaises(PermissionError):
-                chain.prepare_encrypted_key_backup(self.password, consent=True, include_owner=True)
+                chain.prepare_encrypted_key_backup(self.password, consent=True, include_owner=True,
+                                                   totp_code=mesh.compute_totp_code(chain.totp_secret))
             self.assertFalse((self.local / "chpok_wallet.key.enc").exists())
-            self.assertEqual(chain.prepare_encrypted_key_backup(self.password, consent=True),
+            self.assertEqual(chain.prepare_encrypted_key_backup(self.password, consent=True,
+                             totp_code=mesh.compute_totp_code(chain.totp_secret)),
                              {"wallet": "SYNCED"})
         self.assertEqual(chain.wallet_path.read_bytes(), self.raw)
         self.assertFalse((self.local / "owner_master.key.enc").exists())
@@ -183,3 +186,12 @@ class PortableKeyVaultTests(unittest.TestCase):
             for invalid in (str(self.cloud / "missing"), str(self.local), "relative"):
                 with patch.dict(mesh.os.environ, {"BLACKCHPOK_VAULT_DIR": invalid}):
                     self.assertIsNone(mesh.find_desktop_gdrive_vault())
+
+
+    def test_confirmed_2fa_requires_fresh_code_before_staging(self):
+        chain = self._live_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            with self.assertRaises(PermissionError):
+                chain.prepare_encrypted_key_backup(self.password, consent=True)
+        self.assertFalse((self.local / "chpok_wallet.key.enc").exists())
+        self.assertFalse((self.cloud / "chpok_wallet.key.enc").exists())
