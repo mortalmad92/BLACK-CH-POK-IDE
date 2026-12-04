@@ -827,6 +827,8 @@ class AgentSession:
             blocks.append(self.hint_prompt.strip())
         if self.extra_prompt.strip():
             blocks.append(self.extra_prompt.strip())
+        if self.action_prompt.strip():
+            blocks.append(self.action_prompt.strip())
         # ── Хроніка довгого чату ───────────────────────────────────────────
         # В кінці запиту: модель читає правила, історію, а потім — стислий
         # слід давніших обмінів. Зміст той самий, що й раніше, але тепер
@@ -2675,6 +2677,7 @@ class AgentRunner:
         # Порядок значення не має: хвіст стоїть після історії, і модель
         # бачить дані безпосередньо перед відповіддю.
         web_block = self._web_context_for(text)
+        self._build_plan()
         context_block = self._context_block()
         tail_parts: list[str] = []
         if web_block:
@@ -2694,7 +2697,6 @@ class AgentRunner:
         # Будується з кадру наміру, без моделі: файли, обмеження й критерії
         # завершення вже відомі. Модель бачить готові кроки й не вигадує
         # власну структуру щоразу заново.
-        self._build_plan()
         # ── Хроніка довгого чату під ПОТОЧНЕ вікно ─────────────────────────
         # Рахуємо ДО першого запиту: вікно могло змінитись (інша модель,
         # інший режим), і хроніка має зайняти рівно свою частку.
@@ -3221,18 +3223,18 @@ class AgentRunner:
         """Побудувати план кроків із кадру наміру (без моделі)."""
         self._plan = []
         try:
-            if not self._may_override_model():
-                return
             if not getattr(self.agent_settings, "auto_plan", True):
                 return
-            if not planning.should_plan(self.intent, self.state):
-                return
-            steps = planning.build_plan(self.intent, self.state)
-            if not steps:
-                return
-            self._plan = planning.order_steps(steps)
-        except Exception:                           # noqa: BLE001
-            LOG.debug("План не побудовано", exc_info=True)
+            semantic = getattr(self, "semantic_decision", None)
+            if not self._may_override_model():
+                if semantic is not None:
+                    self._plan = [planning.PlannedStep(title=step)
+                                  for step in semantic.steps]
+            elif planning.should_plan(self.intent, self.state):
+                self._plan = planning.order_steps(
+                    planning.build_plan(self.intent, self.state))
+        except Exception:  # noqa: BLE001
+            LOG.debug("Plan unavailable", exc_info=True)
             self._plan = []
             return
         if self._plan:
@@ -3336,7 +3338,11 @@ class AgentRunner:
         # План: модель має бачити кроки, а не вигадувати структуру сама.
         if self._plan:
             try:
-                plan_block = planning.plan_prompt_block(self.intent, self._plan)
+                if self._may_override_model():
+                    plan_block = planning.plan_prompt_block(self.intent, self._plan)
+                else:
+                    plan_block = "Proposed plan (adapt as needed):\n" + "\n".join(
+                        f"{index}. {step.title}" for index, step in enumerate(self._plan, 1))
             except Exception:                       # noqa: BLE001
                 plan_block = ""
             if plan_block:
@@ -3461,16 +3467,17 @@ class AgentRunner:
         # Порівнюємо РЕАЛЬНИЙ розмір схем із бюджетом схем. Якщо все вміщається
         # — передаємо повний набір і не змушуємо модель робити зайвий крок.
         router = self.lazy_router()
+        full_fits = full_tools and self._full_set_fits(available)
         lazy = router.update(
             available,
-            budget_tokens=32768,
+            budget_tokens=self._schema_budget(full=full_fits),
             token_counter=AgentSession._tokens_in,
             specs=self._specs or None,
             # Повний режим: лінивість вимикаємо, поки набір РАЗОМ із
             # системою й відповіддю лишає місце на історію. Перевірка бере
             # реальні схеми: з 91 інструментом вони важать 11 520 токенів, і
             # «вікно 16k» саме по собі нічого не гарантує.
-            force_full=full_tools and self._full_set_fits(available),
+            force_full=full_fits,
         )
         self._schemas_lazy = bool(lazy)
         if lazy:
@@ -3488,7 +3495,7 @@ class AgentRunner:
         # 50% вікна більший за сам запит, і схеми не вміщались у контекст
         # (перевірено ``test_v2_audit``: 2231 токен при вікні 2048).
         schemas = self._fit_schemas(
-            available, full=bool(full_tools) and self._full_set_fits(available))
+            available, full=full_fits and not lazy)
         # Кеш для оцінки токенів: схеми займають помітну частину вікна,
         # і бюджет історії має це враховувати.
         self._schemas_cache = schemas
@@ -3591,7 +3598,17 @@ class AgentRunner:
         return narrowed
 
     def _schema_budget(self, *, full: bool = False) -> int:
-        return 65536
+        """Derive tool-schema budget from the negotiated context and reserves."""
+        limit = int(getattr(self.session, "context_limit", 0) or 0)
+        if limit <= 0:
+            return 0
+        share = 0.5 if full else 0.25
+        model = getattr(self, "_context_budget", None)
+        if model is not None and model.window:
+            limit = min(limit, int(model.effective))
+            room = limit - model.answer - model.safety - model.system - self._history_floor()
+            return max(1, min(int(limit * share), room))
+        return max(1, int(limit * share))
 
     def _full_set_fits(self, schemas: list[dict[str, Any]] | None = None) -> bool:
         """Чи вміщається ПОВНИЙ набір схем у вікно моделі.
@@ -3782,21 +3799,7 @@ class AgentRunner:
         limit = int(getattr(self.session, "context_limit", 0) or 0)
         if limit <= 0 or not schemas:
             return schemas
-        share = 0.5 if full else 0.25
-        budget_model = getattr(self, "_context_budget", None)
-        if budget_model is not None and budget_model.window:
-            # Частка схем у бюджеті: не більше ``share`` вікна й не більше
-            # того, що лишилось після системи та резерву відповіді.
-            ceiling = max(512, int(budget_model.window * share))
-            budget = min(ceiling, max(512, budget_model.window
-                                      - budget_model.answer
-                                      - budget_model.safety
-                                      - budget_model.system))
-        else:
-            # Бюджет ще не пораховано (перший хід до сервера) — беремо
-            # обережнішу частку: менше, ніж «40% навмання», і саме стільки,
-            # щоб лишилось місце розмові.
-            budget = max(512, int(limit * share))
+        budget = self._schema_budget(full=full)
         # ── ПОВНИЙ РЕЖИМ: спершу стискаємо описи, а не ховаємо інструменти ──
         # Вимога: «ніяких режимів лінивий, тільки повний режим». Сирий набір
         # (60 схем) важить 9302 токени, а бюджет схем у вікні 16k — 8113, тож
@@ -3821,7 +3824,11 @@ class AgentRunner:
                                  limit, total_cost, candidate_cost, len(schemas))
                         return candidate
                     schemas, total_cost = candidate, candidate_cost
-        ordered = sorted(schemas, key=lambda item: _schema_rank(item))
+        router_now = getattr(self, "_lazy_router", None)
+        asked = getattr(router_now, "_loaded", set()) if router_now else set()
+        ordered = sorted(schemas, key=lambda item: (
+            0 if _schema_rank(item)[1] in tool_lazy.CONTROL_TOOLS else
+            1 if _schema_rank(item)[1] in asked else 2, _schema_rank(item)))
         kept: list[dict[str, Any]] = []
         used = 0
         for schema in ordered:
@@ -3878,12 +3885,7 @@ class AgentRunner:
             # Тепер усе, що модель попросила сама, лишається у наборі
             # (у межах розумного запасу): вона вже витратила крок на
             # прохання, і повторювати його означало б цикл.
-            router_now = getattr(self, "_lazy_router", None)
-            asked = getattr(router_now, "_loaded", set()) if router_now else set()
-            if name in asked:
-                kept.append(schema)
-                used += cost
-                continue
+            # Loaded tools retain priority, not an unlimited budget.
             # Першу (найважливішу) схему беремо завжди: агент без інструментів
             # не працює, навіть якщо вона сама більша за бюджет.
             if kept and used + cost > budget:
