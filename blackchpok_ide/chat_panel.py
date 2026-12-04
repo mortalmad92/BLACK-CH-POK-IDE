@@ -3004,7 +3004,7 @@ class ChatPanel(tk.Frame):
             ok = bool(self.project_ready())
         except Exception as exc:  # noqa: BLE001 - перевірка не має ламати чат
             safe.record_failure("перевірка теки проєкту", exc)
-            return True
+            return False
         if ok:
             return True
         # Запит не втрачаємо: повертаємо текст у поле, щоб після вибору теки
@@ -3215,13 +3215,13 @@ class ChatPanel(tk.Frame):
         # Перевіряємо ПЕРЕД стартом роботи: якщо модель пішла з пам'яті,
         # оболонка підніме її, і запит не впаде з «модель недоступна».
         safe.call_quiet(self.before_send, where="підйом моделі перед запитом")
-        guard = None if plan_step else getattr(self, "folder_guard", None)
+        guard = getattr(self, "folder_guard", None)
         if guard is not None:
             try:
                 allowed = guard()
             except Exception:  # noqa: BLE001 - сторож теки не має валити відправку
-                LOG.debug("Перевірка теки чату не вдалась", exc_info=True)
-                allowed = True
+                LOG.exception("Перевірка теки чату не вдалась")
+                allowed = False
             if allowed is False:
                 self._note("Запит лишається в теці цього чату. Інша папка не відкрита.",
                            kind="error")

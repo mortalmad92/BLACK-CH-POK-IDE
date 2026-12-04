@@ -39,9 +39,28 @@ def run(workspace: str = "") -> int:
         )
         return 2
     try:
+        from pathlib import Path
+        from .chat_store import ChatStore
+        from .workspace_binding import startup_workspace
+
         settings = Settings.load()
-        if workspace:
-            settings.remember_workspace(workspace)
+        active = ChatStore().active() if not workspace else None
+        try:
+            folder = startup_workspace(
+                explicit=workspace, saved=settings.workspace,
+                chosen=settings.project_chosen,
+                active_binding=getattr(active, "workspace", ""),
+                installation=Path(__file__).resolve().parent.parent)
+        except (OSError, ValueError) as exc:
+            print(f"{APP_NAME}: {exc}", file=sys.stderr)
+            return 2
+        if folder is None:
+            # Neutral UI state: no selected workspace, no automatic folder
+            # creation, no migration of a chat whose project disappeared.
+            settings.workspace = str(Path.home())
+            settings.project_chosen = False
+        else:
+            settings.remember_workspace(str(folder))
         return launch(settings)
     finally:
         lock.release()

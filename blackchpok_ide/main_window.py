@@ -347,9 +347,10 @@ class BlackChpokIDE(tk.Tk):
         except Exception:  # noqa: BLE001 - масштаб не має ламати старт
             self._dpi_scale = 1.0
 
-        root = Path(settings.workspace or Path.cwd())
-        if not root.exists():
-            root = Path.cwd()
+        root = Path(settings.workspace or Path.home())
+        if not root.is_dir():
+            root = Path.home()
+            settings.project_chosen = False
         self.settings.workspace = str(root)
         self.registry = ToolRegistry(root, confirm_commands=settings.agent.confirm_commands)
         self.registry.on_editor = self._agent_show_file
@@ -2631,71 +2632,30 @@ class BlackChpokIDE(tk.Tk):
         return owner
 
     def _ensure_chat(self) -> None:
-        """Гарантувати активний чат — але лише коли є робочий проєкт.
+        """Restore a chat only if its stored project matches the window."""
+        from .workspace_binding import select_workspace_chat
 
-        Без вибраної теки чат не створюється: інакше на старті з'являвся б
-        «Новий агент», прив'язаний до домашньої теки користувача, і перший
-        ж запит правив би файли не там, де треба.
-
-        Заодно прибираємо порожні чати, що лишились від попередніх сесій:
-        раніше кожне натискання «×» створювало новий чат «про запас», і
-        їх накопичувалось десятками (перевірено: 35 порожніх із 36).
-        """
         dropped = self._prune_empty_chats()
         if dropped:
             LOG.info("Прибрано порожніх чатів: %s", dropped)
         if not self.has_project():
-            return None
-        if not getattr(self.chat_store, "chats", []):
-            # Діалог теки тут не відкриваємо: його показує кнопка «Новий чат».
-            # Чернетка пам'ятає теку, з якою її створили, і не підхопить
-            # іншу, якщо пігулка встигне змінитись до першого повідомлення.
-            self._pending_chat = True
-            self._pending_workspace = str(self.settings.workspace or "")
-            return None
+            return
         try:
-            chat = self.chat_store.ensure_active(workspace=str(self.settings.workspace),
-                                                 model=self.settings.llm.model)
-            # ── ЧИЯ ТЕКА ГОЛОВНІША ПРИ СТАРТІ ─────────────────────────────
-            # ``ensure_active`` відновлює ОСТАННІЙ активний чат із
-            # ``chats.json`` — можливо, з ІНШОЇ теки (інше вікно, минулий
-            # запуск, інший проєкт). Якщо вікно відкрили з ЯВНО заданою
-            # робочою текою (``settings.workspace``, існує й обрана), саме
-            # вона має визначати роботу: інакше вікно мовчки переїжджає на
-            # теку чужого чату.
-            #
-            # Заміряно живим прогоном ``tools/check_plain_language_live.py``:
-            # друге вікно з текою ``plain-vjzewvll`` підхоплювало чат
-            # попереднього (``plain-e8h26xw2``) і діставало
-            #
-            #   guard=False, chat_ws=…\plain-e8h26xw2, agent_ws=…\plain-vjzewvll
-            #
-            # — запит не йшов, файли не створювались. Для користувача це
-            # «натиснув — нічого не сталося».
-            #
-            # ТУТ і лише тут чат переприв'язується: це старт вікна, а не
-            # дія користувача всередині чату. Далі (у ``_chat_folder_ready``)
-            # діє звичайне правило «чат тримає свою теку».
-            if chat is not None and chat.id:
-                bound = str(chat.workspace or "").strip()
-                window_ws = str(self.settings.workspace or "").strip()
-                if (bound and Path(bound).is_dir() and Path(window_ws).is_dir()
-                        and not chat_store.same_folder(window_ws, bound)):
-                    try:
-                        chat.workspace = str(Path(window_ws).resolve())
-                        self.chat_store.save()
-                        LOG.info("Чат %s прив'язано до робочої теки вікна %s "
-                                 "(був %s)", chat.id, window_ws, bound)
-                    except Exception:  # noqa: BLE001
-                        LOG.debug("Чат не прив'язано до теки вікна", exc_info=True)
-                elif bound and Path(bound).is_dir():
-                    if not chat_store.same_folder(window_ws, bound):
-                        self._apply_workspace(Path(bound))
+            chat = select_workspace_chat(self.chat_store, self.settings.workspace)
+            if chat is None:
+                self._pending_chat = True
+                self._pending_workspace = str(self.settings.workspace)
+                # A new workspace must not inherit a foreign model context.
+                self.agent.session.reset()
+            else:
+                self._pending_chat = False
+                self._pending_workspace = ""
                 self._load_chat_context(chat.id)
             self.chat_list.refresh()
             self._sync_chat_title()
             return chat
-        except Exception:  # noqa: BLE001 - чат не має ламати старт
+        except Exception:  # noqa: BLE001
+            LOG.exception("Не вдалося безпечно відновити чат")
             return None
 
     def _prune_empty_chats(self) -> int:
@@ -4309,22 +4269,7 @@ class BlackChpokIDE(tk.Tk):
         """
         if self.chat_store.active():
             self._pending_chat = False
-            # ── АКТИВНИЙ ЧАТ МОЖЕ БУТИ З ІНШОЇ ТЕКИ ────────────────────────
-            # Заміряно живим прогоном ``tools/check_plain_language_live.py``:
-            # друге вікно (тека ``plain-bbdmlp85``) успадкувало активний чат
-            # першого (``plain-wvbtftyi``), і ``_ensure_owner_chat`` просто
-            # виходив. Далі сторож теки повертав ``False``:
-            #
-            #   guard=False, chat_id=9f2995ec, chat_ws=…\plain-wvbtftyi,
-            #   agent_ws=…\plain-bbdmlp85, settings_ws=…\plain-bbdmlp85
-            #
-            # — запит не йшов, файли не створювались.
-            #
-            # Тепер: якщо активний чат прив'язаний до ІНШОЇ теки, ніж робоча
-            # тека вікна, і ця робоча тека існує — чат переприв'язується.
-            # Це та сама дія, що й ``_start_chat_in``: запис народжується з
-            # текою, у якій справді працює вікно.
-            self._rebind_active_chat_to_window()
+            # Existing chat bindings are immutable during normal requests.
             return
         bound = str(getattr(self, "_pending_workspace", "") or "").strip()
         if not bound:
@@ -4345,37 +4290,8 @@ class BlackChpokIDE(tk.Tk):
         LOG.info("Створено чат %s на перше повідомлення", chat.id)
 
     def _rebind_active_chat_to_window(self) -> bool:
-        """Прив'язати активний чат до робочої теки вікна, якщо вони різні.
-
-        Навіщо. ``chat_store`` спільний для всіх вікон і запусків
-        (``chats.json``), тож вікно може успадкувати активний чат із ІНШОЇ
-        теки. Сторож теки тоді відмовляє в запиті, і для користувача це
-        «натиснув — нічого не сталося» (заміряно:
-        ``guard=False, chat_ws=…\\plain-wvbtftyi, agent_ws=…\\plain-bbdmlp85``).
-
-        Правило просте: у РОБОЧІЙ сесії вікно й чат мусять дивитись в одну
-        теку. Вікно головніше, бо його теку обрав користувач щойно.
-
-        Повертає ``True``, якщо прив'язку змінено.
-        """
-        chat = self.chat_store.active()
-        if chat is None:
-            return False
-        window_ws = str(self.settings.workspace or "").strip()
-        if not window_ws or not Path(window_ws).is_dir():
-            return False
-        bound = str(chat.workspace or "").strip()
-        if bound and chat_store.same_folder(window_ws, bound):
-            return False
-        try:
-            chat.workspace = str(Path(window_ws).resolve())
-            self.chat_store.save()
-        except Exception:  # noqa: BLE001 - прив'язка не має ламати запит
-            LOG.debug("Чат не прив'язано до теки вікна", exc_info=True)
-            return False
-        LOG.info("Активний чат %s прив'язано до робочої теки вікна %s "
-                 "(був %s)", chat.id, window_ws, bound or "—")
-        return True
+        """Compatibility shim: never rewrite an existing chat's binding."""
+        return False
 
     def _focus_composer(self) -> None:
         """Поставити курсор у поле введення (щоб одразу можна було писати)."""
@@ -4435,9 +4351,9 @@ class BlackChpokIDE(tk.Tk):
         self._hide_welcome()          # оверлей стартового екрана ховаємо
         self.chat.show_history(chat.messages)
         self.chat.load_thoughts_for_chat(chat_id)
-        self._load_chat_context(chat_id)
-        # Агент працює в теці ЦЬОГО чату, навіть якщо до того була відкрита інша.
+        # Bind every subsystem before restoring the chat's model context.
         self._apply_workspace(folder)
+        self._load_chat_context(chat_id)
         self.chat_list.refresh()
         self._sync_chat_title()
         self._sync_chat_model()
@@ -5181,60 +5097,23 @@ class BlackChpokIDE(tk.Tk):
             LOG.debug("Підйом моделі перед запитом не вдався", exc_info=True)
 
     def _chat_folder_ready(self) -> bool:
-        """Перед запитом привести агента й чат до ОДНІЄЇ теки.
+        """Fail closed unless the chat, window, runner and registry agree."""
+        from .workspace_binding import workspace_matches
 
-        Правило пріоритету (заміряно живими прогонами, див. нижче):
-
-        1. якщо робоча тека ВІКНА існує й обрана — вона головніша, і чат
-           переприв'язується до неї;
-        2. інакше — вікно переходить на теку чату;
-        3. якщо жодної теки немає — запит не йде, з поясненням.
-
-        ``False`` — роботу починати не можна.
-        """
         chat = self.chat_store.active()
+        bound = str(getattr(chat, "workspace", "") or "").strip()
         if chat is None:
-            pending = str(getattr(self, "_pending_workspace", "") or "").strip()
-            if pending and Path(pending).is_dir():
-                if not chat_store.same_folder(str(getattr(self.agent, "workspace", "") or ""),
-                                              pending):
-                    self._apply_workspace(Path(pending))
-                return True
-            if not self.has_project():
-                self.set_status("Спершу вибери теку нового чату.")
-                return False
-            return True
-        bound = str(chat.workspace or "").strip()
-        if not bound or not Path(bound).is_dir():
-            # ── САМОЗЦІЛЕННЯ ЛИШЕ ДЛЯ ПОРОЖНЬОЇ ТЕКИ ────────────────────
-            # Два різні випадки, і плутати їх не можна:
-            #
-            # 1. ``chat.workspace`` ПОРОЖНІЙ — запис без теки (старий
-            #    формат, збій запису). Блокувати назавжди безглуздо: вікно
-            #    справді працює в конкретній теці. Прив'язуємо до неї.
-            # 2. ``chat.workspace`` ВКАЗУЄ на неіснуючу теку — це ЧЕСНА
-            #    відмова: користувач має знати, що папку перейменували або
-            #    видалили (перевірено
-            #    ``test_missing_chat_folder_blocks_the_request``).
-            if not bound:
-                window_ws = str(getattr(self.settings, "workspace", "") or "").strip()
-                if window_ws and Path(window_ws).is_dir():
-                    try:
-                        chat.workspace = str(Path(window_ws).resolve())
-                        self.chat_store.save()
-                    except Exception:  # noqa: BLE001
-                        LOG.debug("Чат не прив'язано до теки вікна", exc_info=True)
-                    LOG.info("Чат %s дістав робочу теку вікна %s",
-                             chat.id, window_ws)
-                    bound = str(chat.workspace or "")
-            if not bound or not Path(bound).is_dir():
-                self.set_status("У цього чату немає доступної теки. Відкрий його знову "
-                                "й вибери папку.")
-                return False
-        if not chat_store.same_folder(str(getattr(self.agent, "workspace", "") or ""), bound):
-            self._apply_workspace(Path(bound))
-        return chat_store.same_folder(
-            str(getattr(self.agent, "workspace", "") or ""), bound)
+            bound = str(getattr(self, "_pending_workspace", "") or
+                        self.settings.workspace or "").strip()
+        if not self.has_project() or not workspace_matches(
+                bound, self.settings.workspace, self.agent.workspace,
+                self.registry.root, self.agent.session.workspace):
+            self.set_status("Робочі теки не збігаються або недоступні. "
+                            "Відкрий правильний чат чи проєкт перед запуском.")
+            LOG.warning("Workspace guard rejected request (chat=%s, window=%s, agent=%s, registry=%s)",
+                        bound, self.settings.workspace, self.agent.workspace, self.registry.root)
+            return False
+        return True
 
     def _idle_tick(self) -> None:
         """Раз на кілька секунд: чи не час віддати пам'ять відеокарти.
@@ -5708,6 +5587,11 @@ class BlackChpokIDE(tk.Tk):
         теки): тоді виконавець поверне крок у чергу, а не лишить його
         «висіти» в стані «аналіз».
         """
+        # A manually selected queue item must not execute in another chat.
+        owner = str(getattr(task, "chat_id", "") or "")
+        if (owner and owner != self._active_chat_id()) or not self._chat_folder_ready():
+            self.set_status("Крок черги не належить поточному робочому проєкту.")
+            return False
         # Крок зі скіла виконує саме скіл: його інструкція важливіша за
         # загальний текст кроку.
         if task.skill:
@@ -7430,24 +7314,6 @@ class BlackChpokIDE(tk.Tk):
         return bool(answer)
 
     def set_workspace(self, folder: Path, *, switch_chat: bool = True) -> None:
-        switch_chat = True
-        _ide_root = Path(__file__).resolve().parent.parent
-        try:
-            _cand = Path(folder).resolve()
-            if _cand == _ide_root:
-                _real_recent = [
-                    Path(r) for r in (getattr(self.settings, "recent", None) or [])
-                    if r and Path(r).is_dir() and Path(r).name != "BlackChpokProjects"
-                    and Path(r).resolve() != _ide_root
-                ]
-                if _real_recent:
-                    folder = _real_recent[0]
-                else:
-                    _safe_proj = (Path.home() / "BlackChpokProjects")
-                    _safe_proj.mkdir(parents=True, exist_ok=True)
-                    folder = _safe_proj
-        except Exception:
-            pass
         """Відкрити теку. Чат при цьому не переїжджає в чужу папку.
 
         ``switch_chat=True`` (меню, недавні, вибір з провідника): якщо
@@ -7456,6 +7322,9 @@ class BlackChpokIDE(tk.Tk):
         адресою.
         """
         folder = Path(folder).resolve()
+        if folder == Path(__file__).resolve().parent.parent:
+            self.set_status("Вибери папку проєкту, а не каталог встановлення IDE.")
+            return
         if not folder.is_dir():
             messagebox.showerror("Папка", f"Не існує: {folder}", parent=self)
             return
@@ -7466,7 +7335,8 @@ class BlackChpokIDE(tk.Tk):
             if not self._confirm_autonomous_project_switch(folder):
                 return
             self.stop_autonomous()
-        if switch_chat and not self._bind_open_folder(folder):
+        # Do not permit an internal flag to bypass an established binding.
+        if not self._bind_open_folder(folder):
             return
         self._apply_workspace(folder)
 
