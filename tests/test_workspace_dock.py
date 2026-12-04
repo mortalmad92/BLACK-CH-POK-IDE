@@ -289,6 +289,37 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertTrue(ui.layout.is_visible("preview"))
         save.assert_called_once_with(ui.layout)
 
+    def test_workspace_dashboard_and_message_cards_use_readable_spacing(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.tabs import EditorTabs
+        from blackchpok_ide.chat_panel import _MessageCard, ROLE_USER, ROLE_AGENT
+        fonts = theme.Theme(self.root)
+        self.root.deiconify()
+        self.root.geometry("1100x800")
+        tabs = EditorTabs(self.root, fonts, SimpleNamespace(),
+                          on_new_tab=Mock(), on_open_file=Mock(),
+                          on_command_palette=Mock(), on_toggle_sidebar=Mock())
+        tabs.pack(fill="both", expand=True)
+        self.root.update()
+        self.assertEqual(len(tabs.workspace_cards), 4)
+        for card in tabs.workspace_cards.values():
+            self.assertTrue(card.winfo_viewable())
+            self.assertGreaterEqual(card.winfo_height(), card.winfo_reqheight())
+            self.assertLessEqual(card.winfo_rootx() + card.winfo_width(),
+                                 tabs.content.winfo_rootx() + tabs.content.winfo_width())
+        texts = [str(child.cget("text")) for child in tabs.empty_hint.winfo_children()
+                 if isinstance(child, tk.Label)]
+        self.assertFalse(any("Ed25519" in text for text in texts))
+        for role in (ROLE_USER, ROLE_AGENT):
+            card = _MessageCard(self.root, fonts, role, accent=theme.ACCENT)
+            action = Mock()
+            control = card.add_action("Copy", action, "Копіювати")
+            self.assertTrue(control.winfo_exists())
+            control.invoke()
+            action.assert_called_once_with()
+            self.assertEqual(int(card.winfo_children()[0].cget("width")), 3)
+            self.assertEqual(int(control.cget("pady")), 4)
+
     def test_workspace_cards_dispatch_direct_callbacks_from_every_child(self):
         from blackchpok_ide.tabs import EditorTabs
         from blackchpok_ide import theme
