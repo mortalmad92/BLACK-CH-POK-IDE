@@ -2094,7 +2094,9 @@ class ToolRegistry:
         # її повернув замість винятку. Без цього агент бачив «успіх» і
         # вважав, що знімок зроблено, хоч вікна не було.
         text = output if isinstance(output, str) else str(output or "")
-        return ToolResult(not text.lstrip().startswith("✗"), text)
+        ok = not text.lstrip().startswith("✗")
+        details = {"exit_code": 0} if ok and name == "run_command" else None
+        return ToolResult(ok, text, details=details)
 
 
 def _missing_git(exc: object = None) -> str:
