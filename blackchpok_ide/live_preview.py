@@ -80,6 +80,10 @@ class LivePreviewPanel(tk.Frame):
 
     def _toggle_fullscreen_preview(self) -> None:
         try:
+            controller = getattr(self.winfo_toplevel(), "toggle_browser_focus", None)
+            if callable(controller):
+                controller()
+                return
             host = getattr(self, "master", None)
             split = getattr(host, "master", None) if host is not None else None
             if host is None or split is None:

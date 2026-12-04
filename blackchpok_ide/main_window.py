@@ -958,6 +958,7 @@ class BlackChpokIDE(tk.Tk):
             ("code", "Код", lambda: self.apply_profile("code"), "Редактор і файли"),
             ("ai-agent", "Агент", lambda: self.apply_profile("ai-agent"), "Агент і черга"),
             ("web", "Web", lambda: self.apply_profile("web"), "Код і живе прев'ю"),
+            ("browser", "Браузер", self.toggle_browser_focus, "Вбудований браузер на всю робочу область"),
             ("debug", "Debug", lambda: self.apply_profile("debug"), "Термінал і контекст"),
             ("minimal", "Чат", lambda: self.apply_profile("minimal"), "Зосереджений діалог"),
             ("models", "Моделі", self.open_model_hub, "Хаб на всю робочу область"),
@@ -1619,6 +1620,7 @@ class BlackChpokIDE(tk.Tk):
         # bar is the visible, compact control surface.
         self._build_workspace_bar()
         self._dock_maximized = False
+        self._browser_focused = False
 
         # 2b. Горизонтальний поділ: діалог | робоча область | контекст.
         self.h_split = ttk.PanedWindow(self.main_area, orient="horizontal")
@@ -1988,6 +1990,8 @@ class BlackChpokIDE(tk.Tk):
         # не показаний: користувач прийшов сюди розмовляти, а не дивитись
         # список файлів.
         chat_only = self._view != "workspace"
+        if self._browser_focused:
+            return
         if self._context_user_choice is None:
             threshold = 1900 if self._preview_shown else 1180
             want_context = total >= threshold and not self._focus_mode and not chat_only
@@ -2302,7 +2306,8 @@ class BlackChpokIDE(tk.Tk):
                 if spans.get("preview", 0) >= 100:
                     self.layout.set("preview_width", spans["preview"])
             height = self.v_split.winfo_height()
-            if height > 0 and not self._dock_maximized and self._chat_shown:
+            if (height > 0 and not self._dock_maximized and not self._browser_focused
+                    and self._chat_shown):
                 self.layout.set("composer_height", height - self.v_split.sashpos(0))
             if self._bottom_shown and not self._dock_maximized:
                 self.layout.set("bottom_height", self._bottom_height)
@@ -8305,6 +8310,8 @@ class BlackChpokIDE(tk.Tk):
         у режимі чату центральна колонка забирає весь простір, у режимі
         робочої області поруч із діалогом показується редактор.
         """
+        self._browser_focused = False
+        self._set_dock_maximized(False)
         target = "workspace" if (view or "").lower().startswith("work") else "chat"
         previous = getattr(self, "_view", "")
         self._view = target
@@ -8343,14 +8350,17 @@ class BlackChpokIDE(tk.Tk):
     def _reorder_panes(self, *, with_centre: bool) -> None:
         """Розставити панелі у сталому порядку (діалог, редактор, контекст, прев'ю)."""
         wanted: list[tuple[tk.Widget, int]] = []
-        if self._chat_shown:
-            wanted.append((self.conversation_host, 1))
-        if with_centre:
-            wanted.append((self.centre, 1))
-        if self._preview_shown:
-            wanted.append((self.preview_host, 0))
-        if self._context_shown:
-            wanted.append((self.context_host, 0))
+        if self._browser_focused and self._preview_shown:
+            wanted.append((self.preview_host, 1))
+        else:
+            if self._chat_shown:
+                wanted.append((self.conversation_host, 1))
+            if with_centre:
+                wanted.append((self.centre, 1))
+            if self._preview_shown:
+                wanted.append((self.preview_host, 0))
+            if self._context_shown:
+                wanted.append((self.context_host, 0))
         try:
             current = [str(pane) for pane in self.h_split.panes()]
             if current == [str(widget) for widget, _ in wanted]:
@@ -8365,6 +8375,18 @@ class BlackChpokIDE(tk.Tk):
         except tk.TclError:
             return
         self._sash_after(0)
+
+    def toggle_browser_focus(self, enabled: bool | None = None) -> bool:
+        """Use the same embedded browser as a full workspace, without reparenting."""
+        target = not self._browser_focused if enabled is None else bool(enabled)
+        self._set_dock_maximized(False)
+        if target:
+            self.toggle_preview(True)
+        self._browser_focused = target
+        self._reorder_panes(with_centre=(self._view == "workspace"))
+        self._highlight_workspace("browser" if target else "")
+        self.set_status("Браузер: повна робоча область" if target else "Робочі панелі відновлено")
+        return target
 
     # ── живий прев'ю (права колонка) ───────────────────────────────────────
     def _schedule_preview_device(self, device: str) -> None:
@@ -8381,9 +8403,10 @@ class BlackChpokIDE(tk.Tk):
             self._set_dock_maximized(False)
         if target == self._preview_shown:
             return self._preview_shown
+        if not target:
+            self._browser_focused = False
         self._preview_shown = target
-        self._reorder_panes(with_centre=(self._view == "workspace"
-                                         and self._centre_in_split()))
+        self._reorder_panes(with_centre=(self._view == "workspace"))
         if target:
             try:
                 # Layout toggles must not navigate or start a server.
@@ -8472,6 +8495,8 @@ class BlackChpokIDE(tk.Tk):
         просто не забирають місця за замовчуванням.
         """
         target = (not self._focus_mode) if enabled is None else bool(enabled)
+        if self._browser_focused:
+            self.toggle_browser_focus(False)
         if target == self._focus_mode:
             return self._focus_mode
         self._focus_mode = target
@@ -8517,6 +8542,8 @@ class BlackChpokIDE(tk.Tk):
     def toggle_context(self, show: bool | None = None) -> None:
         """Показати або сховати колонку контексту (явний вибір користувача)."""
         target = (not self._context_shown) if show is None else bool(show)
+        if self._browser_focused:
+            self.toggle_browser_focus(False)
         self._context_user_choice = target
         self._auto_context(target)
 

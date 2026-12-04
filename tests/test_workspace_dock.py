@@ -50,6 +50,24 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertEqual(ui.main_area.grid_rowconfigure(1)["weight"], 1)
         self.assertEqual(ui.bottom_tabs.tabs(), (str(self.page),))
 
+    def test_browser_focus_preserves_all_original_widgets(self):
+        ui = self.ui
+        for name in ("conversation_host", "centre", "preview_host", "context_host"):
+            setattr(ui, name, tk.Frame(ui.h_split))
+        ui._chat_shown = ui._preview_shown = ui._context_shown = True
+        ui._browser_focused = False
+        reorder = lambda: BlackChpokIDE._reorder_panes(ui, with_centre=True)
+        reorder()
+        original = ui.h_split.panes()
+        self.assertEqual(len(original), 4)
+        ui._browser_focused = True
+        reorder()
+        self.assertEqual(ui.h_split.panes(), (str(ui.preview_host),))
+        ui._browser_focused = False
+        reorder()
+        self.assertEqual(ui.h_split.panes(), original)
+        self.assertTrue(all(ui.h_split.nametowidget(name).winfo_exists() for name in original))
+
     def test_hide_maximized_dock_restores_workspace(self):
         ui = self.ui
         ui._set_dock_maximized(True)
