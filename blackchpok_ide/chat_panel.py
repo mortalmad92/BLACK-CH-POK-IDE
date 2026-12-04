@@ -816,6 +816,20 @@ class ChatPanel(tk.Frame):
             lambda e: self._thoughts_canvas.itemconfigure(_tb_win, width=e.width),
         )
 
+        # The new tabs are projections of received events, not model claims.
+        self._activity = work_log.ActivityLedger()
+        self._activity_text = tk.Text(self.thoughts_dock, height=int(self._thoughts_text.cget("height")),
+            bg=theme.BG_CARD, fg=theme.FG, font=theme.font(10), wrap="word",
+            bd=0, highlightthickness=0, padx=12, pady=8, state="disabled",
+            cursor="arrow", yscrollcommand=self._thoughts_scroll.set)
+        self._activity_text.grid(row=2, column=0, sticky="nsew", padx=(4, 0), pady=(0, 4))
+        self._activity_text.grid_remove()
+        self._activity_text.tag_configure("title", foreground=theme.FG_BRIGHT,
+                                          font=theme.font(10, "bold"), spacing1=5)
+        self._activity_text.tag_configure("action", foreground=theme.ACCENT, underline=True)
+        self._activity_text.tag_configure("error", foreground=theme.ERROR)
+        widgets.attach_edit_actions(self._activity_text, readonly=True)
+
         # Collapsing the log changes only its presentation.
         self._timeline_mode = "collapsed"
         self._thoughts_text.grid_remove()
@@ -825,6 +839,7 @@ class ChatPanel(tk.Frame):
             self._timeline_mode = mode
             self._thoughts_text.grid_remove()
             self._thoughts_canvas.grid_remove()
+            self._activity_text.grid_remove()
             self._thoughts_scroll.grid_remove()
             self._thoughts_grip.grid_remove()
             if mode == "text":
@@ -835,11 +850,16 @@ class ChatPanel(tk.Frame):
                 self._thoughts_canvas.grid()
                 self._thoughts_scroll.configure(command=self._thoughts_canvas.yview)
                 self._thoughts_scroll.grid()
+            elif mode in ("files", "commands", "results"):
+                self._render_activity()
+                self._activity_text.grid()
+                self._thoughts_scroll.configure(command=self._activity_text.yview)
+                self._thoughts_scroll.grid()
             if mode != "collapsed":
                 self._thoughts_grip.grid()
             _td_btn.configure(text="▸" if mode == "collapsed" else "▾")
-            _td_details.set_active(mode == "details")
-            _td_text.set_active(mode == "text")
+            for key, button in self._timeline_tabs.items():
+                button.set_active(mode == key)
 
         self._show_timeline = _show_timeline
         _td_btn = widgets.HoverLabel(
@@ -851,20 +871,29 @@ class ChatPanel(tk.Frame):
         timeline_tabs = tk.Frame(self.thoughts_dock, bg=theme.BG_CARD)
         timeline_tabs.grid(row=1, column=0, columnspan=2, sticky="ew",
                            padx=12, pady=(0, 6))
-        for column in range(2):
-            timeline_tabs.columnconfigure(column, weight=1, uniform="timeline")
-        _td_details = widgets.HoverLabel(
-            timeline_tabs, text="Хід роботи", icon="agent", icon_size=16,
-            command=lambda: _show_timeline("details"),
-            bg=theme.BG_CARD, fg=theme.FG_DIM, active_bg=theme.BG_ACTIVE,
-            active_fg=theme.ACCENT, font=theme.font(10, "bold"), padx=10, pady=7)
-        _td_details.grid(row=0, column=0, sticky="ew", padx=(0, 4))
-        _td_text = widgets.HoverLabel(
-            timeline_tabs, text="Журнал", command=lambda: _show_timeline("text"),
-            bg=theme.BG_CARD, fg=theme.FG_DIM, active_bg=theme.BG_ACTIVE,
-            active_fg=theme.ACCENT, font=theme.font(10, "bold"), padx=10, pady=7)
-        _td_text.grid(row=0, column=1, sticky="ew")
-        self._timeline_tabs = {"details": _td_details, "text": _td_text}
+        self._timeline_tabs = {}
+        for key, label in (("details", "Хід роботи"), ("files", "Файли"),
+                           ("commands", "Команди"), ("results", "Результати"),
+                           ("text", "Журнал")):
+            self._timeline_tabs[key] = widgets.HoverLabel(
+                timeline_tabs, text=label, command=lambda mode=key: _show_timeline(mode),
+                bg=theme.BG_CARD, fg=theme.FG_DIM, active_bg=theme.BG_ACTIVE,
+                active_fg=theme.ACCENT, font=theme.font(10, "bold"), padx=8, pady=7)
+
+        def fit_tabs(event):
+            columns = 5 if event.width >= 490 else 3 if event.width >= 290 else 2
+            if columns == getattr(self, "_timeline_columns", None):
+                return
+            self._timeline_columns = columns
+            for col in range(5):
+                timeline_tabs.columnconfigure(col, weight=1 if col < columns else 0,
+                                              uniform="timeline" if col < columns else "")
+            for index, button in enumerate(self._timeline_tabs.values()):
+                button.grid(row=index // columns, column=index % columns, sticky="ew",
+                            padx=2, pady=2)
+
+        timeline_tabs.bind("<Configure>", fit_tabs, add="+")
+        fit_tabs(SimpleNamespace(width=500))
         _show_timeline("collapsed")
 
         # Заголовок сесії будує оболонка (він на всю ширину робочої області),
@@ -1308,6 +1337,8 @@ class ChatPanel(tk.Frame):
     def _set_timeline_size(self, lines: int, pixels: int) -> None:
         self._thoughts_text.configure(height=max(3, min(24, int(lines))))
         self._thoughts_canvas.configure(height=max(70, min(420, int(pixels))))
+        if hasattr(self, "_activity_text"):
+            self._activity_text.configure(height=max(3, min(24, int(lines))))
 
     def _restore_timeline_size(self) -> None:
         state = getattr(self.winfo_toplevel(), "layout", None)
@@ -2212,6 +2243,10 @@ class ChatPanel(tk.Frame):
         # План належить стрічці: новий чат не має починатись із етапів
         # попереднього завдання.
         self._agent_plan_stages = []
+        if hasattr(self, "_activity"):
+            self._activity.clear()
+            self._show_timeline("collapsed")
+            self._render_activity()
 
     def reset(self) -> None:
         """Очистити стрічку без повідомлень (для перемикання чатів)."""
@@ -4549,7 +4584,7 @@ class ChatPanel(tk.Frame):
             if not tw.winfo_exists():
                 return
             stages = getattr(self, "_thought_stages", [])
-            if stages:
+            if stages or getattr(self, "_activity", None) and self._activity.rows:
                 self.thoughts_dock.grid()
             else:
                 self.thoughts_dock.grid_remove()
@@ -4764,7 +4799,65 @@ class ChatPanel(tk.Frame):
             except Exception:
                 pass
 
+    def _record_activity(self, event: AgentEvent) -> None:
+        self._activity.record(event)
+        self.thoughts_dock.grid()
+        if self._timeline_mode in ("files", "commands", "results"):
+            self._render_activity()
+
+    def _open_activity_file(self, path: str) -> None:
+        try:
+            root = Path(self.registry.root).resolve()
+            target = (root / path).resolve()
+            if not target.is_relative_to(root) or not target.is_file():
+                raise ValueError("Файл недоступний у поточному проєкті")
+            if self.on_open_file:
+                self.on_open_file(str(target), 0)
+            else:
+                self.winfo_toplevel().open_path(target)
+        except (OSError, ValueError, RuntimeError, AttributeError) as exc:
+            if self.on_status:
+                self.on_status(str(exc))
+
+    def _render_activity(self) -> None:
+        view = self._activity_text
+        mode = self._timeline_mode
+        rows = self._activity.view(mode)
+        position = view.yview()[0]
+        view.configure(state="normal")
+        view.delete("1.0", "end")
+        for tag in view.tag_names():
+            if tag.startswith("activity_"):
+                view.tag_delete(tag)
+        if not rows:
+            view.insert("end", {
+                "files": "Ще немає підтверджених змін файлів.",
+                "commands": "Ще немає викликів команд.",
+                "results": "Ще немає результатів інструментів.",
+            }.get(mode, ""))
+        for index, row in enumerate(rows):
+            tag = f"activity_{index}"
+            status = "Очікує результату" if row["ok"] is None else (
+                "Успішно" if row["ok"] else "Помилка")
+            if mode == "files":
+                path = row["path"]
+                view.insert("end", path + "\n", ("action", tag))
+                view.tag_bind(tag, "<ButtonRelease-1>",
+                              lambda _e, p=path: self._open_activity_file(p))
+            else:
+                title = row["command"] or row["name"] if mode == "commands" else row["name"]
+                view.insert("end", title + "\n", "title")
+                view.insert("end", status + "\n", "error" if row["ok"] is False else ())
+                if row["result"]:
+                    view.insert("end", "Переглянути отриманий результат\n", ("action", tag))
+                    view.tag_bind(tag, "<ButtonRelease-1>",
+                                  lambda _e, value=row["result"]: self._show_full(value))
+            view.insert("end", "\n")
+        view.configure(state="disabled")
+        view.yview_moveto(position)
+
     def _add_tool_call(self, event: AgentEvent) -> None:
+        self._record_activity(event)
         # У режимі глибокого аналізу кроки йдуть у згортані групи картки —
         # окремий журнал там зайвий, інакше те саме видно двічі.
         self._deep_tool(event)
@@ -4792,6 +4885,7 @@ class ChatPanel(tk.Frame):
                 pass
 
     def _add_tool_result(self, event: AgentEvent) -> None:
+        self._record_activity(event)
         ok = bool(event.data.get("ok"))
         call_id = str(event.data.get("call_id") or "")
         name = str(event.data.get("name") or "")
