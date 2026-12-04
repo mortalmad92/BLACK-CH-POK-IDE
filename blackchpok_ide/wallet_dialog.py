@@ -46,7 +46,7 @@ from pathlib import Path
 import os
 import tkinter as tk
 from tkinter import messagebox, ttk
-from . import i18n, swarm_mesh, theme, crypto_ui
+from . import i18n, swarm_mesh, theme, crypto_ui, widgets
 
 
 
