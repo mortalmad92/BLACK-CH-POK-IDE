@@ -87,17 +87,17 @@ class StageStrip(tk.Frame):
         out = []
         for idx, item in enumerate(stages or [], 1):
             if isinstance(item, str):
-                out.append(task_plan.Stage(index=idx, title=item.strip(), state=task_plan.STAGE_PENDING))
+                out.append(task_plan.Stage(index=idx, text=item.strip(), state=task_plan.STAGE_PENDING))
             else:
                 out.append(item)
         return out
 
     def set_stages(self, stages: Sequence[task_plan.Stage], *, goal: str = "") -> None:
-        stages = self._coerce_stages(stages)
         """Показати етапи задачі (перемальовує лише при зміні)."""
+        stages = self._coerce_stages(stages)
         self._stages = list(stages or ())
         self._goal = " ".join((goal or "").split())
-        signature = tuple((stage.text, stage.state) for stage in self._stages)
+        signature = self._stage_signature()
         if signature == self._signature:
             self._sync_spinner()
             return
@@ -105,44 +105,21 @@ class StageStrip(tk.Frame):
         self._paint()
         self._sync_spinner()
 
+    def _stage_signature(self) -> tuple:
+        return (self._goal, tuple((s.index, s.text, s.state, tuple(s.tools))
+                                  for s in self._stages))
+
     def update_stage(self, index: int, state: str) -> None:
-        """Оновити стан одного етапу (без перемальовки всього списку)."""
-        target: Optional[task_plan.Stage] = None
+        """Оновити стан, видимі рядки та прогрес за фактичними етапами."""
         for stage in self._stages:
             if stage.index == index:
-                if stage.state == state:
-                    return
                 stage.state = state
-                target = stage
-                break
-        if target is None:
-            return
-        self._signature = tuple((s.text, s.state) for s in self._stages)
-        mark = self._marks.get(index)
-        was_running = state == task_plan.STAGE_RUNNING
-        # Підпис інструментів є лише в поточного етапу, тож при зміні
-        # «хто зараз у роботі» список треба перемалювати — інакше підпис
-        # з'являвся б лише в того етапу, який був у роботі на момент побудови.
-        if was_running or self._had_running_hint(index):
-            self._paint()
-            self._sync_spinner()
-            return
-        if mark is not None:
-            try:
-                mark.configure(text=target.mark, fg=self._colour_for(state))
-            except tk.TclError:
-                self._paint()
+                signature = self._stage_signature()
+                if signature != self._signature:
+                    self._signature = signature
+                    self._paint()
                 self._sync_spinner()
                 return
-        self._paint_title()
-        self._sync_spinner()
-
-    def _had_running_hint(self, index: int) -> bool:
-        """Чи показувався в рядка підпис інструментів (рядок вищій)."""
-        for stage in self._stages:
-            if stage.index == index:
-                return bool(stage.tools_text())
-        return False
 
     def clear(self) -> None:
         """Прибрати смугу (нова задача або очищення чату)."""
