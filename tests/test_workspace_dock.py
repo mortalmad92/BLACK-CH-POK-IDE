@@ -955,6 +955,34 @@ class WorkspaceDockTests(unittest.TestCase):
         ui.after.assert_called_once_with(600, ui._tick_queue_badge)
         self.assertEqual(ui._queue_badge_job, "job")
 
+    def test_long_context_menu_keeps_last_action_reachable(self):
+        from blackchpok_ide import widgets, theme
+        theme.Theme(self.root)
+        self.root.deiconify()
+        field = tk.Entry(self.root)
+        field.pack()
+        field.focus_force()
+        self.root.update()
+        actions = [Mock() for _ in range(180)]
+        widgets.context_menu(field, [(f"Command {i}", action)
+                                     for i, action in enumerate(actions)],
+                             SimpleNamespace(x_root=20, y_root=20))
+        self.root.update()
+        menu = widgets._ACTIVE_CONTEXT_MENU
+        self.assertIsNotNone(menu)
+        self.assertLessEqual(menu.winfo_rooty() + menu.winfo_height(),
+                             menu.winfo_screenheight())
+        canvas = menu._menu_canvas
+        self.assertLess(canvas.yview()[1], 1.0)
+        menu._menu_move(-1)
+        self.root.update()
+        self.assertAlmostEqual(canvas.yview()[1], 1.0, delta=0.02)
+        menu._menu_choose()
+        actions[-1].assert_called_once_with()
+        self.assertTrue(all(action.call_count == 0 for action in actions[:-1]))
+        self.assertFalse(widgets.context_menu_open())
+        self.assertIsNone(self.root.grab_current())
+
     def test_context_menu_close_preserves_independent_dialog(self):
         from blackchpok_ide import widgets
         dialog = tk.Toplevel(self.root)
