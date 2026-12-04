@@ -734,6 +734,63 @@ class Theme:
         style.configure("TLabelframe.Label", background=BG, foreground=FG_DIM, font=self.ui_small)
 
 
+        apply_flat_ttk_surfaces(style)
+
+
+def apply_flat_ttk_surfaces(style: ttk.Style) -> None:
+    """Replace the inherited clam bevel colours with our actual palette.
+
+    Clam draws light/dark borders independently of borderwidth, which
+    otherwise leaves bright outlines on dark notebooks and tables.
+    Keep the native layouts, hit testing, keyboard focus and scrollbars.
+    """
+    style.configure("TNotebook", background=BG_ALT, bordercolor=BORDER,
+                    lightcolor=BG_ALT, darkcolor=BG_ALT, borderwidth=0)
+    style.configure("TNotebook.Tab", background=BG_CARD, foreground=FG_DIM,
+                    bordercolor=BG_CARD, lightcolor=BG_CARD, darkcolor=BG_CARD,
+                    focuscolor=ACCENT, font=font(10, "bold"), padding=(14, 8))
+    for option in ("background", "bordercolor", "lightcolor", "darkcolor"):
+        style.map("TNotebook.Tab", **{option: [
+            ("selected", BG_ACTIVE), ("active", BG_HOVER), ("!selected", BG_CARD)]})
+    style.map("TNotebook.Tab", foreground=[("selected", ACCENT),
+                                           ("active", FG_BRIGHT)])
+    style.configure("Treeview", background=BG_EDITOR, fieldbackground=BG_EDITOR,
+                    foreground=FG, bordercolor=BORDER, lightcolor=BG_EDITOR,
+                    darkcolor=BG_EDITOR, relief="flat", borderwidth=0,
+                    rowheight=max(28, int(font(10)[1]) + 16), font=font(10))
+    style.configure("Treeview.Heading", background=BG_CARD, foreground=FG_DIM,
+                    bordercolor=BG_CARD, lightcolor=BG_CARD, darkcolor=BG_CARD,
+                    relief="flat", padding=(10, 7), font=font(10, "bold"))
+    for option in ("background", "bordercolor", "lightcolor", "darkcolor"):
+        style.map("Treeview.Heading", **{option: [
+            ("active", BG_HOVER), ("!active", BG_CARD)]})
+    for name in ("Vertical.TScrollbar", "Horizontal.TScrollbar",
+                 "Thoughts.Vertical.TScrollbar"):
+        style.configure(name, background=SCROLL, troughcolor=BG_EDITOR,
+                        bordercolor=BG_EDITOR, lightcolor=SCROLL, darkcolor=SCROLL,
+                        arrowcolor=FG_DIM, gripcount=0, relief="flat", arrowsize=12)
+        for option in ("background", "lightcolor", "darkcolor"):
+            style.map(name, **{option: [("active", FG_FAINT), ("!active", SCROLL)]})
+    for name in ("TEntry", "TCombobox", "TSpinbox"):
+        style.configure(name, bordercolor=BORDER, lightcolor=BG_INPUT,
+                        darkcolor=BG_INPUT, fieldbackground=BG_INPUT,
+                        foreground=FG, insertcolor=FG_BRIGHT)
+        style.map(name, bordercolor=[("focus", ACCENT), ("!focus", BORDER)])
+    for name, bg, hover in (("TButton", BG_CARD, BG_HOVER),
+                            ("Icon.TButton", BG_CARD, BG_HOVER),
+                            ("Accent.TButton", ACCENT, ACCENT_HOVER)):
+        style.configure(name, background=bg, bordercolor=bg,
+                        lightcolor=bg, darkcolor=bg, relief="flat",
+                        focuscolor=ACCENT if name != "Accent.TButton" else ON_ACCENT)
+        for option in ("background", "bordercolor", "lightcolor", "darkcolor"):
+            style.map(name, **{option: [("disabled", BG_INPUT),
+                                       ("active", hover), ("!active", bg)]})
+    for name in ("Horizontal.TProgressbar", "Vertical.TProgressbar"):
+        style.configure(name, background=ACCENT, troughcolor=BG_INPUT,
+                        bordercolor=BG_INPUT, lightcolor=ACCENT, darkcolor=ACCENT,
+                        borderwidth=0, relief="flat")
+
+
 def switch_mode(mode: str, root: tk.Misc | None = None, theme_obj: "Theme | None" = None) -> None:
     """Перемкнути тему: перепризначити кольори й (за бажанням) перемалювати.
 
@@ -832,5 +889,6 @@ def apply_modern_ttk_2026(root: tk.Misc | None = None) -> None:
             background=[("active", BG_HOVER)],
             foreground=[("active", ACCENT)],
         )
+        apply_flat_ttk_surfaces(style)
     except Exception:
         pass
