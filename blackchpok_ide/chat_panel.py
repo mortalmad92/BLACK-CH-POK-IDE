@@ -718,9 +718,12 @@ class ChatPanel(tk.Frame):
 
         _td_head = tk.Frame(self.thoughts_dock, bg=theme.BG_CARD)
         _td_head.grid(row=0, column=0, columnspan=2, sticky="ew", padx=10, pady=(4, 2))
-        self._thoughts_title_lbl = tk.Label(
-            _td_head, text="Міркування та дії агента", bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
-            font=theme.font(11, "bold"), padx=4, pady=8)
+        self._thoughts_title_lbl = widgets.HoverLabel(
+            _td_head, text="Міркування агента", icon="agent", icon_size=20,
+            command=lambda: self._show_timeline(
+                "details" if self._timeline_mode == "collapsed" else "collapsed"),
+            bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
+            font=theme.font(12, "bold"), padx=4, pady=8)
         self._thoughts_title_lbl.pack(side="left")
 
         self._thoughts_grip = tk.Frame(self.thoughts_dock, bg=theme.BORDER, height=5, cursor="sb_v_double_arrow")
@@ -823,6 +826,7 @@ class ChatPanel(tk.Frame):
             self._thoughts_text.grid_remove()
             self._thoughts_canvas.grid_remove()
             self._thoughts_scroll.grid_remove()
+            self._thoughts_grip.grid_remove()
             if mode == "text":
                 self._thoughts_text.grid()
                 self._thoughts_scroll.configure(command=self._thoughts_text.yview)
@@ -831,6 +835,8 @@ class ChatPanel(tk.Frame):
                 self._thoughts_canvas.grid()
                 self._thoughts_scroll.configure(command=self._thoughts_canvas.yview)
                 self._thoughts_scroll.grid()
+            if mode != "collapsed":
+                self._thoughts_grip.grid()
             _td_btn.configure(text="▸" if mode == "collapsed" else "▾")
             _td_details.set_active(mode == "details")
             _td_text.set_active(mode == "text")
@@ -838,25 +844,28 @@ class ChatPanel(tk.Frame):
         self._show_timeline = _show_timeline
         _td_btn = widgets.HoverLabel(
             _td_head, text="▸", command=lambda: _show_timeline(
-                "text" if self._timeline_mode == "collapsed" else "collapsed"),
+                "details" if self._timeline_mode == "collapsed" else "collapsed"),
             bg=theme.BG_CARD, fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=theme.font(9, "bold"), padx=6, pady=0)
         _td_btn.pack(side="right")
+        timeline_tabs = tk.Frame(self.thoughts_dock, bg=theme.BG_CARD)
+        timeline_tabs.grid(row=1, column=0, columnspan=2, sticky="ew",
+                           padx=12, pady=(0, 6))
+        for column in range(2):
+            timeline_tabs.columnconfigure(column, weight=1, uniform="timeline")
         _td_details = widgets.HoverLabel(
-            _td_head, text="Інструменти", command=lambda: _show_timeline(
-                "collapsed" if self._timeline_mode == "details" else "details"),
+            timeline_tabs, text="Хід роботи", icon="agent", icon_size=16,
+            command=lambda: _show_timeline("details"),
             bg=theme.BG_CARD, fg=theme.FG_DIM, active_bg=theme.BG_ACTIVE,
-            active_fg=theme.ACCENT, font=theme.font(8), padx=5, pady=2)
-        _td_details.pack(side="right")
+            active_fg=theme.ACCENT, font=theme.font(10, "bold"), padx=10, pady=7)
+        _td_details.grid(row=0, column=0, sticky="ew", padx=(0, 4))
         _td_text = widgets.HoverLabel(
-            _td_head, text="Журнал", command=lambda: _show_timeline(
-                "collapsed" if self._timeline_mode == "text" else "text"),
+            timeline_tabs, text="Журнал", command=lambda: _show_timeline("text"),
             bg=theme.BG_CARD, fg=theme.FG_DIM, active_bg=theme.BG_ACTIVE,
-            active_fg=theme.ACCENT, font=theme.font(8), padx=5, pady=2)
-        _td_text.pack(side="right")
-        self._thoughts_title_lbl.configure(cursor="hand2")
-        self._thoughts_title_lbl.bind("<ButtonRelease-1>", lambda _e: _show_timeline(
-            "text" if self._timeline_mode == "collapsed" else "collapsed"))
+            active_fg=theme.ACCENT, font=theme.font(10, "bold"), padx=10, pady=7)
+        _td_text.grid(row=0, column=1, sticky="ew")
+        self._timeline_tabs = {"details": _td_details, "text": _td_text}
+        _show_timeline("collapsed")
 
         # Заголовок сесії будує оболонка (він на всю ширину робочої області),
         # але стан («●», назва чату, спінер) живе тут. Ці два підписи —
