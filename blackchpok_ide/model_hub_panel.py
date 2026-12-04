@@ -131,7 +131,8 @@ class ModelHubPanel(ttk.Frame):
         head.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
         head.columnconfigure(1, weight=1)
 
-        ttk.Label(head, text="ХАБ МОДЕЛЕЙ", style="Header.TLabel").grid(row=0, column=0, sticky="w")
+        tk.Label(head, text="Хаб моделей", bg=theme.BG_ALT, fg=theme.FG_BRIGHT,
+                 font=theme.font(14, "bold"), anchor="w").grid(row=0, column=0, sticky="w")
         # Велика іконка поруч із назвою: користувач просив «хаб моделей має
         # бути видно, велика іконка». Емодзі-значок масштабується шрифтом,
         # тож додаткових ресурсів не потрібно.
@@ -148,7 +149,7 @@ class ModelHubPanel(ttk.Frame):
 
         self.query = tk.StringVar()
         self.entry = ttk.Entry(search, textvariable=self.query, font=self.fonts.ui)
-        self.entry.grid(row=0, column=0, sticky="ew")
+        self.entry.grid(row=0, column=0, sticky="ew", ipady=4)
         self.entry.bind("<Return>", lambda _e: self.start_search())
         self.entry.bind("<KeyRelease>", self._on_typing)
         # Ctrl+V у ttk.Entry не завжди доходить (фокус переходить зі списку),
@@ -168,7 +169,7 @@ class ModelHubPanel(ttk.Frame):
         self.paste_btn = ttk.Button(
             search, text="📋 Вставити", style="Icon.TButton",
             command=self._paste_query)
-        self.paste_btn.grid(row=0, column=3, padx=(4, 0))
+        self.paste_btn.grid(row=1, column=0, sticky="w", pady=(6, 0))
 
         def _search_uncensored_debug():
             self.query.set("abliterated GGUF")
@@ -177,7 +178,7 @@ class ModelHubPanel(ttk.Frame):
         self.uncensored_btn = ttk.Button(
             search, text="\U0001f513 \u0411\u0435\u0437 \u0446\u0435\u043d\u0437\u0443\u0440\u0438 (Debug)", style="Icon.TButton",
             command=_search_uncensored_debug)
-        self.uncensored_btn.grid(row=0, column=4, padx=(4, 0))
+        self.uncensored_btn.grid(row=1, column=1, columnspan=2, sticky="e", pady=(6, 0))
         widgets.Tip(self.uncensored_btn, "\u0417\u043d\u0430\u0439\u0442\u0438 \u043b\u043e\u043a\u0430\u043b\u044c\u043d\u0456 GGUF-\u043c\u043e\u0434\u0435\u043b\u0456 \u0431\u0435\u0437 \u0446\u0435\u043d\u0437\u0443\u0440\u0438 (abliterated) \u0434\u043b\u044f \u0434\u0435\u0431\u0430\u0433\u0443 \u0439 \u0442\u0435\u0441\u0442\u0443\u0432\u0430\u043d\u043d\u044f")
 
         widgets.Tip(self.paste_btn,
@@ -192,19 +193,19 @@ class ModelHubPanel(ttk.Frame):
             var = tk.BooleanVar(value=available)
             check = ttk.Checkbutton(sources, text=f"{SOURCE_MARK[source]} {label}", variable=var,
                                     state="normal" if available else "disabled")
-            check.grid(row=0, column=index, sticky="w", padx=(0, 10))
+            check.grid(row=index // 2, column=index % 2, sticky="w", padx=(0, 10))
             widgets.Tip(
                 check,
                 f"Шукати в джерелі «{label}»"
                 + ("" if available else " — зараз недоступне (немає мережі)"))
             self.source_vars[source] = var
         self.sources_note = ttk.Label(sources, text="", style="Panel.TLabel")
-        self.sources_note.grid(row=1, column=0, columnspan=4, sticky="w", pady=(2, 0))
+        self.sources_note.grid(row=(len(SOURCE_ORDER) + 1) // 2, column=0, columnspan=2,
+                               sticky="ew", pady=(2, 0))
 
         # вкладки: результати / локальні / рушій
         self.nb = ttk.Notebook(self)
         self.nb.grid(row=4, column=0, sticky="nsew", padx=12, pady=(6, 0))
-        self.rowconfigure(3, weight=1)
 
         self.nb.add(self._results_tab(self.nb), text="  Результати  ")
         self.nb.add(self._local_tab(self.nb), text="  Локальні  ")
@@ -231,7 +232,7 @@ class ModelHubPanel(ttk.Frame):
     def _results_tab(self, master) -> ttk.Frame:
         frame = ttk.Frame(master, style="Panel.TFrame")
         frame.columnconfigure(0, weight=1)
-        frame.rowconfigure(1, weight=1)
+        frame.rowconfigure(0, weight=1)
 
         self.results = ttk.Treeview(
             frame,
@@ -244,21 +245,28 @@ class ModelHubPanel(ttk.Frame):
         # Позначки можливостей: 🔨 інструменти · 🧠 міркування · 🖼 зображення · 🎙 голос
         self.results.heading("caps", text="🔨🧠🖼🎙")
         self.results.column("caps", width=74, anchor="center", stretch=False)
-        self.results.heading("model", text="Модель")
-        self.results.column("model", width=300, anchor="w")
-        self.results.heading("size", text="Розмір")
-        self.results.column("size", width=80, anchor="e", stretch=False)
-        self.results.heading("meta", text="Деталі")
-        self.results.column("meta", width=180, anchor="w")
+        self.results.heading("model", text="Модель / файл", anchor="w")
+        self.results.column("model", width=650, minwidth=280, anchor="w", stretch=True)
+        self.results.heading("size", text="Розмір", anchor="e")
+        self.results.column("size", width=100, minwidth=80, anchor="e", stretch=False)
+        self.results.heading("meta", text="Квантування / деталі", anchor="w")
+        self.results.column("meta", width=190, minwidth=150, anchor="w", stretch=False)
         self.results.grid(row=0, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(frame, orient="vertical", command=self.results.yview)
         scroll.grid(row=0, column=1, sticky="ns")
-        self.results.configure(yscrollcommand=scroll.set)
+        hscroll = ttk.Scrollbar(frame, orient="horizontal", command=self.results.xview)
+        hscroll.grid(row=1, column=0, sticky="ew")
+        self.results.configure(yscrollcommand=scroll.set, xscrollcommand=hscroll.set)
         self.results.bind("<<TreeviewSelect>>", self._on_select)
         self.results.bind("<Double-1>", lambda _e: self.download_selected())
 
+        self.selection_label = ttk.Label(frame, text="Оберіть модель зі списку",
+            style="Panel.TLabel", justify="left", wraplength=700)
+        self.selection_label.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 2))
+        frame.bind("<Configure>", lambda e: self.selection_label.configure(
+            wraplength=max(150, e.width - 24)), add="+")
         actions = ttk.Frame(frame, style="Panel.TFrame")
-        actions.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        actions.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         dl_btn = ttk.Button(actions, text="Завантажити", style="Accent.TButton",
                             command=self.download_selected)
         dl_btn.pack(side="left")
@@ -293,36 +301,38 @@ class ModelHubPanel(ttk.Frame):
         self.local_list.grid(row=0, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(frame, orient="vertical", command=self.local_list.yview)
         scroll.grid(row=0, column=1, sticky="ns")
-        self.local_list.configure(yscrollcommand=scroll.set)
+        hscroll = ttk.Scrollbar(frame, orient="horizontal", command=self.local_list.xview)
+        hscroll.grid(row=1, column=0, sticky="ew")
+        self.local_list.configure(yscrollcommand=scroll.set, xscrollcommand=hscroll.set)
         self.local_list.bind("<Double-1>", lambda _e: self.use_local())
 
         actions = ttk.Frame(frame, style="Panel.TFrame")
-        actions.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        actions.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         run_btn = ttk.Button(actions, text="Запустити цю модель", style="Accent.TButton",
                              command=self.use_local)
-        run_btn.pack(side="left")
+        run_btn.grid(row=0, column=0, sticky="w", padx=(0, 6), pady=(0, 4))
         widgets.Tip(run_btn, "Завантажити модель у ВЛАСНИЙ рушій IDE "
                              "(модель працює всередині програми)")
         # Перевірка РЕАЛЬНИХ можливостей: дає доказ, а не припущення.
         # Значок у списку ставиться за фактом тесту, а не за назвою файлу.
         verify_btn = ttk.Button(actions, text="Перевірити можливості", style="Icon.TButton",
                                 command=self.verify_capabilities)
-        verify_btn.pack(side="left", padx=(6, 0))
+        verify_btn.grid(row=0, column=1, sticky="w", padx=(0, 6), pady=(0, 4))
         widgets.Tip(verify_btn, "Зробити справжні запити до моделі й показати доказ: "
                                 "інструменти, зір, міркування, JSON, стрімінг")
         refresh_btn = ttk.Button(actions, text="Оновити", style="Icon.TButton",
                                  command=self.refresh_local)
-        refresh_btn.pack(side="left", padx=(6, 0))
+        refresh_btn.grid(row=1, column=0, sticky="w", padx=(0, 6))
         widgets.Tip(refresh_btn, "Перечитати теку моделей з диска і перевірити, "
                                  "чи файли ще існують")
         delete_btn = ttk.Button(actions, text="Видалити файл", style="Icon.TButton",
                                 command=self.delete_local)
-        delete_btn.pack(side="left", padx=(6, 0))
+        delete_btn.grid(row=1, column=2, sticky="e", padx=(6, 0))
         widgets.Tip(delete_btn, "Видалити вибраний .gguf з диска. "
                                 "Спершу треба підтвердити")
         folder_btn = ttk.Button(actions, text="Тека моделей", style="Icon.TButton",
                                 command=self._open_models_folder)
-        folder_btn.pack(side="left", padx=(6, 0))
+        folder_btn.grid(row=1, column=1, sticky="w", padx=(0, 6))
         widgets.Tip(folder_btn, "Відкрити теку з файлами .gguf у провіднику Windows")
         return frame
 
@@ -354,6 +364,9 @@ class ModelHubPanel(ttk.Frame):
                                   insertbackground=theme.FG_BRIGHT, relief="flat",
                                   font=self.fonts.mono_small, padx=8, pady=6)
         self.engine_log.grid(row=2, column=0, sticky="nsew", pady=(10, 0))
+        engine_scroll = ttk.Scrollbar(frame, orient="vertical", command=self.engine_log.yview)
+        engine_scroll.grid(row=2, column=1, sticky="ns", pady=(10, 0))
+        self.engine_log.configure(yscrollcommand=engine_scroll.set)
         frame.rowconfigure(2, weight=1)
         self.refresh_engine()
         return frame
@@ -502,23 +515,32 @@ class ModelHubPanel(ttk.Frame):
             "end",
             iid=str(len(self.hits) - 1),
             values=(SOURCE_MARK.get(hit.source, "•"), self._capabilities_text(hit)[0],
-                    model_text[:90], hit.size_text, detail),
+                    model_text, hit.size_text, detail),
         )
 
     def _on_select(self, _event=None) -> None:
         selection = self.results.selection()
-        if not selection:
-            self._selected = None
-            return
-        try:
-            self._selected = self.hits[int(selection[0])]
-        except (ValueError, IndexError):
-            self._selected = None
+        self._selected = None
+        if selection:
+            try:
+                self._selected = self.hits[int(selection[0])]
+            except (ValueError, IndexError):
+                pass
+        if self._selected is None:
+            self.selection_label.configure(text="Оберіть модель зі списку")
+        else:
+            hit = self._selected
+            name = hit.name
+            if hit.filename and hit.filename != name:
+                name += " · " + hit.filename
+            self.selection_label.configure(text=f"{name}  |  {hit.size_text}")
 
     def _clear(self) -> None:
         self.query.set("")
         self.results.delete(*self.results.get_children(""))
         self.hits.clear()
+        self._selected = None
+        self.selection_label.configure(text="Оберіть модель зі списку")
         self.sources_note.configure(text="")
         self._set_status("Готово.")
 

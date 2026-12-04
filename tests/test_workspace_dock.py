@@ -1,0 +1,1479 @@
+"""Exercise the actual dock controller with real Tk geometry, no model/server."""
+import tkinter as tk
+from tkinter import ttk
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from blackchpok_ide.main_window import BlackChpokIDE
+
+
+class WorkspaceDockTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            self.root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Tk display unavailable: {exc}")
+        self.addCleanup(self._destroy_test_root)
+        self.root.withdraw()
+        area = tk.Frame(self.root)
+        area.pack(fill="both", expand=True)
+        area.rowconfigure(1, weight=1)
+        area.columnconfigure(0, weight=1)
+        split = ttk.PanedWindow(area, orient="horizontal")
+        split.grid(row=1, column=0, sticky="nsew")
+        sash = tk.Frame(area, height=6)
+        sash.grid(row=2, column=0, sticky="ew")
+        sash.grid_remove()
+        tabs = ttk.Notebook(area)
+        page = tk.Frame(tabs)
+        tabs.add(page, text="Terminal")
+        self.ui = SimpleNamespace(main_area=area, h_split=split,
+                                  bottom_sash=sash, bottom_tabs=tabs,
+                                  _dock_maximized=False, _bottom_shown=False,
+                                  _bottom_height=220, _sash_after=Mock(),
+                                  _highlight_workspace=Mock())
+        self.ui._place_bottom = lambda show: BlackChpokIDE._place_bottom(self.ui, show)
+        self.ui._set_dock_maximized = lambda enabled: BlackChpokIDE._set_dock_maximized(self.ui, enabled)
+        self.page = page
+
+    def _destroy_test_root(self):
+        # Cancel the scheduled Tcl scripts without deleting their Python
+        # commands through the wrong widget. Each owner deletes its own
+        # registered commands during destroy().
+        for job in self.root.tk.splitlist(self.root.tk.call("after", "info")):
+            self.root.tk.call("after", "cancel", job)
+        self.root.destroy()
+
+    def test_timer_cleanup_preserves_child_owned_tcl_commands(self):
+        child = tk.Toplevel(self.root)
+        job = child.after(60000, lambda: self.fail("Unexpected timer execution"))
+        script = self.root.tk.splitlist(self.root.tk.call("after", "info", job))[0]
+        self.root.tk.call("after", "cancel", job)
+        self.assertTrue(self.root.tk.call("info", "commands", script))
+        child.destroy()
+        self.assertFalse(self.root.tk.call("info", "commands", script))
+
+    def test_startup_layout_callback_uses_real_theme_roles(self):
+        ui = self.ui
+        ui._apply_sash_positions = Mock()
+        BlackChpokIDE._restore_user_panel_layout(ui)
+        ui._apply_sash_positions.assert_called_once()
+
+    def test_chat_is_left_after_every_workspace_transition(self):
+        ui = self.ui
+        for name in ("conversation_host", "centre", "preview_host", "context_host"):
+            setattr(ui, name, tk.Frame(ui.h_split))
+        ui._browser_focused = False
+        ui._chat_shown = ui._preview_shown = ui._context_shown = True
+        for with_centre in (True, False, True):
+            BlackChpokIDE._reorder_panes(ui, with_centre=with_centre)
+            self.assertEqual(ui.h_split.panes()[0], str(ui.conversation_host))
+        ui._chat_shown = False
+        BlackChpokIDE._reorder_panes(ui, with_centre=True)
+        self.assertNotIn(str(ui.conversation_host), ui.h_split.panes())
+        ui._chat_shown = True
+        BlackChpokIDE._reorder_panes(ui, with_centre=True)
+        self.assertEqual(ui.h_split.panes()[0], str(ui.conversation_host))
+
+    def test_preview_presets_use_real_cdp_and_do_not_fake_success(self):
+        from blackchpok_ide.live_preview import LivePreviewPanel
+        session = Mock()
+        session.set_viewport.return_value = True
+        session.clear_viewport.return_value = True
+        view = SimpleNamespace(debug_port=9222, ensure_cdp=Mock(return_value=session))
+        ui = SimpleNamespace(inner=SimpleNamespace(view=view), _note=Mock(),
+                             _viewport_mode="desktop", _vp_btns={})
+        LivePreviewPanel.set_viewport_mode(ui, "mobile")
+        session.set_viewport.assert_called_once_with(390, 844, mobile=False)
+        self.assertEqual(ui._viewport_mode, "mobile")
+        session.set_viewport.return_value = False
+        LivePreviewPanel.set_viewport_mode(ui, "tablet")
+        self.assertEqual(ui._viewport_mode, "mobile")
+        LivePreviewPanel.set_viewport_mode(ui, "desktop")
+        session.clear_viewport.assert_called_once_with()
+        self.assertEqual(ui._viewport_mode, "desktop")
+
+    def test_mcp_restart_does_not_report_premature_success(self):
+        from blackchpok_ide.mcp_panel import McpPanel
+        ui = SimpleNamespace(on_restart=Mock(), _notify=Mock(), refresh=Mock())
+        McpPanel.restart(ui)
+        ui.on_restart.assert_called_once_with()
+        ui._notify.assert_not_called()
+        ui.on_restart = None
+        McpPanel.restart(ui)
+        ui._notify.assert_called_once()
+
+    def test_mcp_catalog_expands_all_tools_and_survives_refresh(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.mcp_panel import McpPanel
+        from blackchpok_ide.widgets import HoverLabel
+        manager = Mock()
+        manager.status = {"test-server": "працює"}
+        tools = [{"name": f"tool_{i}", "description": ""} for i in range(20)]
+        manager.tool_catalog.return_value = tools
+        manager.get.return_value = SimpleNamespace(tools=tools)
+        restart = Mock()
+        panel = McpPanel(self.root, theme.Theme(self.root), manager,
+                         lambda: None, on_restart=restart)
+        panel.pack(fill="both", expand=True)
+        panel.refresh()
+        self.root.deiconify()
+        self.root.update()
+        self.assertIn("20", panel.summary.cget("text"))
+        card = panel.host.winfo_children()[0]
+        toggle = next(w for w in card.winfo_children() if isinstance(w, HoverLabel))
+        self.assertIn("(20)", toggle.cget("text"))
+        toggle.invoke()
+        self.root.update()
+        self.assertIn("test-server", panel._expanded_servers)
+        detail = next(w for w in card.winfo_children() if isinstance(w, tk.Frame))
+        self.assertEqual(len(detail.winfo_children()), 20)
+        self.assertTrue(detail.winfo_ismapped())
+        panel.refresh()
+        self.root.update()
+        card = panel.host.winfo_children()[0]
+        detail = next(w for w in card.winfo_children() if isinstance(w, tk.Frame))
+        self.assertTrue(detail.winfo_ismapped())
+        panel._set_loading(True)
+        panel.restart_btn.invoke()
+        panel.load_btn.invoke()
+        restart.assert_not_called()
+        self.assertEqual(str(panel.load_btn.cget("state")), "disabled")
+        panel._set_loading(False)
+        panel.restart_btn.invoke()
+        restart.assert_called_once_with()
+
+    def test_neuromesh_maintenance_and_results_survive_refresh(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.neuromesh_panel import NeuromeshPanel
+        from unittest.mock import patch
+        opened = Mock()
+        with patch.object(NeuromeshPanel, "refresh"):
+            panel = NeuromeshPanel(self.root, theme.Theme(self.root), lambda: None,
+                                   on_open_memory=opened)
+        panel.pack(fill="both", expand=True)
+        self.root.deiconify()
+        self.root.update()
+        self.assertFalse(panel.maintenance_host.winfo_ismapped())
+        panel.maintenance_btn.invoke()
+        self.root.update()
+        self.assertTrue(panel.maintenance_host.winfo_ismapped())
+        self.assertEqual(len(panel.maintenance_buttons), 6)
+        panel.maintenance_btn.invoke()
+        self.root.update()
+        self.assertFalse(panel.maintenance_host.winfo_ismapped())
+        memory = {"id": "memory-id", "kind": "fact", "content": "found", "confidence": 1}
+        panel._apply_hits({"hits": [{"memory": memory, "explanation": "match"}]})
+        self.root.update()
+        self.assertTrue(panel._results_mode)
+        panel._apply_status({"recent": [{"id": "recent-id", "content": "recent"}]})
+        self.assertIn("1", panel.results_title.cget("text"))
+        card = next(w for w in panel.list_host.winfo_children() if isinstance(w, tk.Frame))
+        heading = card.winfo_children()[0]
+        self.assertIn("ory-id", heading.cget("text"))
+        heading.event_generate("<ButtonRelease-1>")
+        self.root.update()
+        opened.assert_called_once_with("memory-id")
+        panel.recent_btn.invoke()
+        self.assertFalse(panel._results_mode)
+        self.assertEqual(panel.results_title.cget("text"), "Останні спогади")
+
+    def test_memory_project_never_falls_back_to_process_directory(self):
+        from blackchpok_ide.neuromesh_panel import NeuromeshPanel
+        ui = SimpleNamespace(_root_provider=lambda: None)
+        self.assertIsNone(NeuromeshPanel._project_root(ui))
+
+    def test_ui_audit_checks_bindings_without_invoking_actions(self):
+        from blackchpok_ide import ui_diagnostics
+        action = Mock()
+        button = tk.Button(self.root, command=action)
+        findings = ui_diagnostics.audit_action_bindings(self.root)
+        self.assertIn((True, str(button)), findings)
+        action.assert_not_called()
+
+    def test_header_menu_text_is_undecorated_and_fully_visible(self):
+        from tkinter import font as tkfont
+        from unittest.mock import patch
+        from blackchpok_ide import header_bar, theme
+        self.root.geometry("1920x800")
+        on_menu, on_agent, on_model = Mock(), Mock(), Mock()
+        fonts = theme.Theme(self.root)
+        with patch.object(header_bar.HeaderBar, "_refresh_internet_async"):
+            header = header_bar.HeaderBar(
+                self.root, fonts, on_command=Mock(), on_menu=on_menu,
+                on_palette=Mock(), on_project_menu=Mock(),
+                on_model_menu=on_model, on_agent_menu=on_agent,
+                on_git_menu=Mock(), on_more_menu=Mock())
+            header.pack(fill="x")
+            self.root.deiconify()
+            self.root.update()
+            header._refresh_header_layout()
+            self.root.update()
+            for key in ("cat_file", "cat_edit", "cat_view", "cat_mode",
+                        "agent", "cat_tools", "model", "cat_help", "project"):
+                button = header._buttons[key]
+                actual = tkfont.Font(root=self.root, font=button.cget("font"))
+                self.assertFalse(actual.actual("overstrike"), key)
+                self.assertFalse(actual.actual("underline"), key)
+                # Tk versions may return either an empty index or -1
+                # when no individual character is underlined.
+                underline = str(button.cget("underline"))
+                self.assertIn(underline, ("", "-1"), key)
+                self.assertTrue(button.winfo_viewable(), key)
+                self.assertGreaterEqual(button.winfo_height(), actual.metrics("linespace"), key)
+                self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth(), key)
+            header._buttons["cat_file"].invoke()
+            header._buttons["agent"].invoke()
+            header._buttons["model"].invoke()
+            self.root.update()
+            on_menu.assert_called_once_with("cat_file", header._buttons["cat_file"])
+            on_agent.assert_called_once_with(header._buttons["agent"])
+            on_model.assert_called_once_with(header._buttons["model"])
+
+    def test_dark_ttk_surfaces_use_palette_instead_of_light_bevels(self):
+        from blackchpok_ide import theme
+        fonts = theme.Theme(self.root)
+        fonts.apply()
+        theme.apply_modern_ttk_2026(self.root)
+        style = ttk.Style(self.root)
+        self.assertEqual(style.lookup("TNotebook.Tab", "lightcolor", ("selected",)), theme.BG_ACTIVE)
+        self.assertEqual(style.lookup("Treeview.Heading", "darkcolor"), theme.BG_CARD)
+        self.assertEqual(style.lookup("Treeview", "bordercolor"), theme.BORDER)
+        self.assertEqual(style.lookup("Vertical.TScrollbar", "troughcolor"), theme.BG_EDITOR)
+        self.assertEqual(style.lookup("TEntry", "bordercolor", ("focus",)), theme.ACCENT)
+
+    def test_header_groups_reflow_without_overlap_or_duplicate_controls(self):
+        from blackchpok_ide.header_bar import HeaderBar
+        from blackchpok_ide import ui_diagnostics
+        self.root.deiconify()
+        host = tk.Frame(self.root, height=52)
+        host.pack(fill="x")
+        host.grid_propagate(False)
+        host.pack_propagate(False)
+        widths = (640, 100, 320, 600)
+        groups = tuple(tk.Frame(host, width=w, height=42) for w in widths)
+        for i, group in enumerate(groups):
+            group.grid(row=0, column=i)
+        divider = tk.Frame(host)
+        divider.grid(row=0, column=4)
+        host._header_groups = groups
+        host._header_divider = divider
+        host._header_layout_signature = None
+        for width in (1020, 1280, 1920, 3440, 1020):
+            self.root.geometry(f"{width}x640")
+            self.root.update()
+            HeaderBar._layout_header(host, host.winfo_width())
+            self.root.update()
+            self.assertEqual(tuple(host._header_groups), groups)
+            self.assertTrue(all(group.winfo_ismapped() for group in groups))
+            findings = ui_diagnostics.audit_header_geometry(host)
+            self.assertEqual(len(findings), 10)
+            self.assertTrue(all(ok for ok, _ in findings), findings)
+        # A deliberately overlapping pair must be reported, not ignored.
+        groups[1].place(x=groups[0].winfo_x(), y=groups[0].winfo_y())
+        self.root.update()
+        self.assertTrue(any(not ok and "non-overlap" in detail
+                            for ok, detail in ui_diagnostics.audit_header_geometry(host)))
+
+    def test_ui_audit_distinguishes_static_icons_and_missing_callbacks(self):
+        from blackchpok_ide import widgets, ui_diagnostics
+        static = widgets.HoverLabel(self.root, "Decoration")
+        broken = widgets.HoverLabel(self.root, "Broken", takefocus=True)
+        action = Mock()
+        active = widgets.HoverLabel(self.root, "Action", command=action)
+        active.configure(state="disabled")
+        for control in (static, broken, active):
+            control.pack()
+        self.root.deiconify()
+        self.root.update()
+        findings = dict((path, ok) for ok, path in ui_diagnostics.audit_action_bindings(self.root))
+        self.assertNotIn(str(static), findings)
+        self.assertFalse(findings[str(broken)])
+        self.assertTrue(findings[str(active)])
+        action.assert_not_called()
+
+    def test_layout_preserves_semantic_selection_and_geometry(self):
+        from blackchpok_ide import layout
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "layout.json"
+            saved = layout.Layout()
+            saved.set_text("active_side", "neuromesh")
+            saved.set_text("bottom_tab", "terminal")
+            saved.set_text("main", "1200x800+110+55")
+            saved.set_visible("preview", False)
+            saved.set("chat_split", 510)
+            layout.save(saved, path)
+            restored = layout.load(path)
+            self.assertEqual(restored.get_text("active_side"), "neuromesh")
+            self.assertEqual(restored.get_text("bottom_tab"), "terminal")
+            self.assertEqual(restored.get_text("main"), "1200x800+110+55")
+            self.assertFalse(restored.is_visible("preview"))
+            self.assertEqual(restored.get("chat_split"), 510)
+
+    def test_window_geometry_is_reachable_after_screen_change(self):
+        from blackchpok_ide.layout import safe_geometry
+        self.assertEqual(safe_geometry("1200x800+110+55", 3440, 1440),
+                         "1200x800+110+55")
+        self.assertEqual(safe_geometry("3000x1300+2000+900", 1920, 1080),
+                         "1920x1040+0+0")
+        self.assertEqual(safe_geometry("broken", 1920, 1080), "")
+
+    def test_workspace_state_uses_stable_tab_names(self):
+        from blackchpok_ide import layout
+        from unittest.mock import patch
+        ui = self.ui
+        ui.layout = layout.Layout()
+        ui._active_side, ui._view = "mcp", "workspace"
+        ui._sidebar_visible = lambda: True
+        ui._chat_shown = ui._preview_shown = True
+        ui._context_shown = ui._browser_focused = False
+        ui.task_center, ui.terminal, ui.project_search, ui.model_hub = (
+            Mock(), self.page, Mock(), Mock())
+        ui.bottom_tabs.select(self.page)
+        with patch("blackchpok_ide.layout.save") as save:
+            BlackChpokIDE._remember_workspace_state(ui)
+        self.assertEqual(ui.layout.get_text("bottom_tab"), "terminal")
+        self.assertEqual(ui.layout.get_text("active_side"), "mcp")
+        self.assertTrue(ui.layout.is_visible("preview"))
+        save.assert_called_once_with(ui.layout)
+
+    def test_rounded_card_keeps_native_controls_above_surface(self):
+        from blackchpok_ide import theme, widgets
+        theme.Theme(self.root)
+        self.root.deiconify()
+        self.root.geometry("800x600")
+        host = tk.Frame(self.root, bg=theme.BG)
+        host.pack(fill="both", expand=True)
+        card = widgets.Card(host, bg=theme.BG_INPUT, radius=14)
+        card.pack(fill="x", padx=20, pady=20)
+        field = tk.Entry(card.inner)
+        field.pack(fill="x", padx=8, pady=8)
+        action = Mock()
+        button = widgets.HoverLabel(card.inner, "Run", action)
+        button.pack()
+        self.root.update()
+        self.assertEqual(card.surface.winfo_width(), card.winfo_width())
+        self.assertEqual(card.surface.winfo_height(), card.winfo_height())
+        shape, = card.surface.find_withtag("surface")
+        self.assertEqual(card.surface.type(shape), "polygon")
+        self.assertTrue(card.surface.tk.getboolean(card.surface.itemcget(shape, "smooth")))
+        self.assertIs(self.root.winfo_containing(field.winfo_rootx() + 5,
+                                                field.winfo_rooty() + 5), field)
+        field.insert(0, "draft")
+        card.surface.set_surface(theme.BG_INPUT, theme.ACCENT)
+        self.root.update()
+        self.assertEqual(field.get(), "draft")
+        shape, = card.surface.find_withtag("surface")
+        self.assertEqual(card.surface.itemcget(shape, "outline"), theme.ACCENT)
+        button.invoke()
+        action.assert_called_once_with()
+        card.destroy()
+
+    def test_workspace_dashboard_and_message_cards_use_readable_spacing(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.tabs import EditorTabs
+        from blackchpok_ide.chat_panel import _MessageCard, ROLE_USER, ROLE_AGENT
+        fonts = theme.Theme(self.root)
+        self.root.deiconify()
+        self.root.geometry("1100x800")
+        tabs = EditorTabs(self.root, fonts, SimpleNamespace(),
+                          on_new_tab=Mock(), on_open_file=Mock(),
+                          on_command_palette=Mock(), on_toggle_sidebar=Mock())
+        tabs.pack(fill="both", expand=True)
+        self.root.update()
+        self.assertEqual(len(tabs.workspace_cards), 4)
+        for card in tabs.workspace_cards.values():
+            self.assertTrue(card.winfo_viewable())
+            self.assertTrue(card.surface.find_withtag("surface"))
+            self.assertGreaterEqual(card.winfo_height(), card.winfo_reqheight())
+            self.assertLessEqual(card.winfo_rootx() + card.winfo_width(),
+                                 tabs.content.winfo_rootx() + tabs.content.winfo_width())
+        texts = [str(child.cget("text")) for child in tabs.empty_hint.winfo_children()
+                 if isinstance(child, tk.Label)]
+        self.assertFalse(any("Ed25519" in text for text in texts))
+        for role in (ROLE_USER, ROLE_AGENT):
+            card = _MessageCard(self.root, fonts, role, accent=theme.ACCENT)
+            action = Mock()
+            control = card.add_action("Copy", action, "Копіювати")
+            self.assertTrue(control.winfo_exists())
+            control.invoke()
+            action.assert_called_once_with()
+            self.assertIsInstance(card.accent_stripe, tk.Frame)
+            self.assertEqual(card.accent_stripe.winfo_reqwidth(), 3)
+            self.assertEqual(card.accent_stripe.winfo_manager(), "pack")
+            self.assertIsNot(card.accent_stripe, card.surface)
+            self.assertEqual(int(control.cget("pady")), 4)
+            self.assertIsInstance(card.avatar, tk.Canvas)
+            self.assertGreaterEqual(len(card.avatar.find_all()), 2)
+
+    def test_workspace_cards_dispatch_direct_callbacks_from_every_child(self):
+        from blackchpok_ide.tabs import EditorTabs
+        from blackchpok_ide import theme
+        callbacks = {key: Mock() for key in ("new", "open", "commands", "sidebar")}
+        tabs = EditorTabs(self.root, theme.Theme(self.root), SimpleNamespace(),
+                          on_new_tab=callbacks["new"], on_open_file=callbacks["open"],
+                          on_command_palette=callbacks["commands"],
+                          on_toggle_sidebar=callbacks["sidebar"])
+        tabs.pack(fill="both", expand=True)
+        self.root.geometry("1100x800")
+        self.root.deiconify()
+        self.root.update()
+        for key, card in tabs.workspace_cards.items():
+            for widget in (card, *card.winfo_children()):
+                callbacks[key].reset_mock()
+                widget.event_generate("<Button-1>", x=2, y=2)
+                self.root.update()
+                callbacks[key].assert_not_called()
+                widget.event_generate("<ButtonRelease-1>", x=2, y=2)
+                self.root.update()
+                callbacks[key].assert_called_once_with()
+
+    def test_palette_open_close_does_not_capture_main_window_input(self):
+        from blackchpok_ide import theme, widgets
+        from blackchpok_ide.palette import Palette
+        self.root.deiconify()
+        self.root.update()
+        callback = Mock()
+        # Use the same event-bound control as the IDE, not the native Button
+        # class script that depends on actual OS pointer/Enter state.
+        button = widgets.HoverLabel(self.root, "Other action", callback)
+        button.place(x=8, y=8)
+        self.root.geometry("1000x700")
+        self.root.update()
+        for count in range(1, 4):
+            palette = Palette(self.root, theme.Theme(self.root), "Commands", [
+                ("Action", "", Mock())])
+            self.root.update()
+            self.assertTrue(palette.winfo_viewable())
+            self.assertTrue(button.winfo_viewable())
+            self.assertIsNone(self.root.grab_current())
+            self.assertIsNone(widgets.active_modal())
+            button.event_generate("<ButtonPress-1>", x=3, y=3)
+            button.event_generate("<ButtonRelease-1>", x=3, y=3)
+            self.root.update()
+            self.assertEqual(callback.call_count, count)
+            palette.destroy()
+            self.root.update()
+            self.assertIsNone(self.root.grab_current())
+            self.assertIsNone(self.root._active_palette)
+
+    def test_palette_action_runs_once_after_close(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.palette import Palette
+        self.root.deiconify()
+        self.root.update()
+        seen = []
+        palette = Palette(self.root, theme.Theme(self.root), "Commands", [
+            ("Action", "", lambda: seen.append(
+                (self.root._active_palette, self.root.grab_current())))])
+        self.root.update()
+        palette._choose()
+        self.root.update()
+        self.assertEqual(seen, [(None, None)])
+
+    def test_palette_live_filter_and_empty_enter(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.palette import Palette
+        self.root.deiconify()
+        first, second = Mock(), Mock()
+        palette = Palette(self.root, theme.Theme(self.root), "Files",
+                          [("index.html", "", first), ("script.js", "", second)],
+                          action_label="Відкрити")
+        palette.entry.insert(0, "missing")
+        self.assertTrue(palette.choose_btn.instate(["disabled"]))
+        self.assertEqual(palette._choose(), "break")
+        self.assertTrue(palette.winfo_exists())
+        palette.query_var.set("script")
+        self.assertEqual(palette.listbox.size(), 1)
+        self.assertEqual(palette.choose_btn.cget("text"), "Відкрити")
+        palette._choose()
+        self.root.update()
+        first.assert_not_called()
+        second.assert_called_once_with()
+
+    def test_search_dialog_single_instance_and_invalid_regex(self):
+        import re
+        from blackchpok_ide import theme
+        from blackchpok_ide.palette import SearchDialog
+        editor = Mock()
+        editor.highlight_all_matches.side_effect = lambda needle, regex, case: (
+            len(re.findall(needle, "abc abc")) if regex else 2)
+        first = SearchDialog(self.root, theme.Theme(self.root), editor)
+        second = SearchDialog(self.root, theme.Theme(self.root), editor)
+        self.assertFalse(first.winfo_exists())
+        self.assertIs(self.root._active_search_dialog, second)
+        second.regex_var.set(True)
+        second.find_var.set("[")
+        self.assertTrue(second.next_btn.instate(["disabled"]))
+        self.assertIn("Помилка", second.info.cget("text"))
+        second.find_var.set("abc")
+        self.assertFalse(second.next_btn.instate(["disabled"]))
+        self.assertIn("2", second.info.cget("text"))
+        editor.highlight_all_matches.assert_called_with("abc", regex=True, case=False)
+        second.case_var.set(True)
+        editor.highlight_all_matches.assert_called_with("abc", regex=True, case=True)
+        second.case_var.set(False)
+        second.next_btn.invoke()
+        editor.search.assert_called_once_with("abc", regex=True, case=False)
+        second.find_var.set("[")
+        self.assertTrue(second.next_btn.instate(["disabled"]))
+        second.regex_var.set(False)
+        self.assertFalse(second.next_btn.instate(["disabled"]))
+        editor.highlight_all_matches.assert_called_with("[", regex=False, case=False)
+        second.find_entry.delete(0, "end")
+        self.assertTrue(second.next_btn.instate(["disabled"]))
+        self.assertIsNone(self.root.grab_current())
+        second.destroy()
+        self.assertIsNone(self.root._active_search_dialog)
+
+    def test_replace_one_respects_case_and_regex_groups(self):
+        from blackchpok_ide.palette import SearchDialog
+        editor = Mock()
+        editor.selected_text.return_value = "ABC"
+        ui = SimpleNamespace(editor=editor, _search_options=lambda: ("abc", False, True),
+                             replace_entry=Mock(), find_next=Mock(), info=Mock())
+        ui.replace_entry.get.return_value = "changed"
+        SearchDialog.replace_one(ui)
+        editor.text.delete.assert_not_called()
+        ui._search_options = lambda: ("(A)(BC)", True, True)
+        ui.replace_entry.get.return_value = r"\2-\1"
+        SearchDialog.replace_one(ui)
+        editor.text.delete.assert_called_once_with("sel.first", "sel.last")
+        editor.text.insert.assert_called_once_with("insert", "BC-A")
+
+    def test_destroyed_tooltip_cancels_pending_callback(self):
+        from blackchpok_ide import widgets
+        button = tk.Label(self.root, text="Tip")
+        tip = widgets.Tip(button, "Hint", delay=2000)
+        tip._schedule()
+        job = tip._after
+        self.assertIsNotNone(job)
+        button.destroy()
+        self.assertIsNone(tip._after)
+        self.assertNotIn(job, self.root.tk.splitlist(self.root.tk.call("after", "info")))
+
+    def test_hidden_modal_releases_input_without_destroying_other_controls(self):
+        from blackchpok_ide import widgets
+        self.root.deiconify()
+        dialog = tk.Toplevel(self.root)
+        child = tk.Label(dialog, text="Child")
+        child.pack()
+        self.root.update()
+        self.assertTrue(widgets.acquire_modal(dialog))
+        child.destroy()
+        self.root.update()
+        self.assertIs(widgets.active_modal(), dialog)
+        dialog.withdraw()
+        self.root.update()
+        self.assertIsNone(widgets.active_modal())
+        self.assertIsNone(self.root.grab_current())
+        dialog.destroy()
+
+    def test_new_file_reveals_editor_before_creating_tab(self):
+        ui = SimpleNamespace(_browser_focused=True, _dock_maximized=False,
+                             _view="chat", set_view=Mock(), _hide_welcome=Mock(),
+                             tabs=Mock(), set_status=Mock())
+        BlackChpokIDE.new_file(ui)
+        ui.set_view.assert_called_once_with("workspace")
+        ui._hide_welcome.assert_called_once_with()
+        ui.tabs.new_file.assert_called_once_with()
+
+    def test_quick_open_without_project_uses_file_dialog(self):
+        ui = SimpleNamespace(_close_popovers=Mock(), has_project=lambda: False,
+                             open_file_dialog=Mock())
+        BlackChpokIDE.quick_open(ui)
+        ui.open_file_dialog.assert_called_once_with()
+
+    def test_reference_menus_dispatch_real_registered_actions(self):
+        from unittest.mock import patch
+        from blackchpok_ide import commands
+        ui = SimpleNamespace(show_side=Mock(), run_command=Mock())
+        entries = [
+            commands.Command("agent.test", "Agent action", "Агент", Mock()),
+            commands.Command("chat.test", "Chat action", "Чат", Mock()),
+            commands.Command("help.test", "Help action", "Довідка", Mock()),
+            commands.Command("help.disabled", "Disabled", "Довідка", Mock(),
+                             enabled=lambda: False),
+        ]
+        with patch.object(commands, "all_commands", return_value=entries):
+            agent = BlackChpokIDE._reference_menu_items(ui, "cat_agent")
+            help_rows = BlackChpokIDE._reference_menu_items(ui, "cat_help")
+        self.assertEqual(len(agent), 2)
+        agent[0][1]()
+        agent[1][1]()
+        self.assertEqual(len(help_rows), 2)
+        help_rows[0][1]()
+        self.assertIsNone(help_rows[1][1])
+        tools = BlackChpokIDE._reference_menu_items(ui, "cat_tools")
+        for _, action in tools:
+            action()
+        for key in ("agent.test", "chat.test", "help.test", "agent.web_tools"):
+            ui.run_command.assert_any_call(key)
+        for key in ("tools", "mcp", "skills", "rag", "neuromesh"):
+            ui.show_side.assert_any_call(key)
+
+    def test_rounded_chat_history_card_keeps_selection_and_actions(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.chat_list_panel import _SessionRow, ChatListPanel
+        self.root.deiconify()
+        self.root.geometry("1000x700")
+        chat = SimpleNamespace(id="one", workspace="", title="Test chat",
+            messages=[], pinned=False, archived=False, status="idle",
+            preview=lambda limit: "Example", age_text="now")
+        opened, archived, closed = Mock(), Mock(), Mock()
+        host = tk.Frame(self.root, bg=theme.BG_ALT)
+        host.pack(fill="x")
+        row = _SessionRow(host, chat, active=False, fonts=theme.Theme(self.root),
+            on_open=opened, on_menu=Mock(), on_archive=archived, on_close=closed)
+        row.pack(fill="x")
+        self.root.update()
+        ui = SimpleNamespace(_rows={"one": row})
+        ChatListPanel.set_active(ui, "one")
+        shape, = row.surface.find_withtag("surface")
+        self.assertEqual(row.surface.itemcget(shape, "outline"), theme.ACCENT)
+        self.assertEqual(row.surface.itemcget(shape, "fill"), theme.ACCENT_SOFT)
+        ChatListPanel.set_active(ui, "other")
+        self.assertFalse(row._active)
+        self.assertTrue(row.winfo_exists())
+        row.title_label.event_generate("<ButtonRelease-1>")
+        row.archive_btn.event_generate("<ButtonRelease-1>")
+        row.close_btn.event_generate("<ButtonRelease-1>")
+        self.root.update()
+        opened.assert_called_once_with()
+        archived.assert_called_once_with()
+        closed.assert_called_once_with()
+
+    def test_chat_groups_use_actual_dates_and_pins(self):
+        from datetime import datetime, timedelta
+        from blackchpok_ide.chat_list_panel import chat_group
+        now = datetime(2026, 12, 4, 12)
+        for delta, pinned, expected in (
+            (0, False, "Сьогодні"), (1, False, "Вчора"),
+            (5, False, "Раніше"), (5, True, "Закріплені"),
+        ):
+            chat = SimpleNamespace(pinned=pinned, updated_at=(now - timedelta(days=delta)).timestamp())
+            self.assertEqual(chat_group(chat, now.date()), expected)
+
+    def test_chat_close_declined_does_not_archive(self):
+        from blackchpok_ide.chat_list_panel import ChatListPanel
+        ui = SimpleNamespace(on_close_chat=Mock(return_value=False),
+                             store=Mock(), refresh=Mock())
+        chat = SimpleNamespace(id="test", archived=False)
+        ChatListPanel._close_chat(ui, chat)
+        ui.store.archive.assert_not_called()
+
+    def test_task_progress_uses_completed_stages_and_keeps_current_visible(self):
+        from blackchpok_ide import task_plan, theme
+        from blackchpok_ide.stage_strip import StageStrip
+        host = tk.Frame(self.root)
+        host.pack(fill="x")
+        strip = StageStrip(host, theme.Theme(self.root))
+        strip.grid()
+        stages = [task_plan.Stage(text=f"Stage {i}", index=i,
+                                 state=task_plan.STAGE_DONE if i < 7 else
+                                 task_plan.STAGE_RUNNING if i == 7 else task_plan.STAGE_PENDING)
+                  for i in range(1, 11)]
+        strip.set_stages(stages)
+        self.assertEqual(float(strip.progress["value"]), 60)
+        self.assertIn("7/10", strip.title.cget("text"))
+        self.assertIn(7, strip._marks)
+        strip.update_stage(7, task_plan.STAGE_DONE)
+        self.assertEqual(float(strip.progress["value"]), 70)
+        strip.destroy()
+
+    def test_stage_strip_tracks_next_step_and_shared_state(self):
+        from blackchpok_ide import task_plan, theme
+        from blackchpok_ide.stage_strip import StageStrip
+        host = tk.Frame(self.root)
+        host.pack(fill="x")
+        strip = StageStrip(host, theme.Theme(self.root))
+        strip.grid()
+        strip.set_stages(["First", "Second"])
+        self.assertEqual(strip.stages[0].text, "First")
+        stages = [task_plan.Stage(text=f"Stage {i}", index=i,
+                                  state=task_plan.STAGE_DONE if i < 6 else
+                                  task_plan.STAGE_RUNNING if i == 6 else task_plan.STAGE_PENDING)
+                  for i in range(1, 11)]
+        strip.set_stages(stages)
+        stages[5].state = task_plan.STAGE_DONE
+        strip.update_stage(6, task_plan.STAGE_DONE)
+        self.assertEqual(float(strip.progress["value"]), 60)
+        strip.update_stage(10, task_plan.STAGE_RUNNING)
+        self.assertIn(10, strip._marks)
+        self.assertIn("10/10", strip.title.cget("text"))
+        strip.clear()
+        self.assertFalse(strip.winfo_manager())
+        self.assertIsNone(strip._spin_job)
+        strip.destroy()
+
+    def test_compact_task_card_shows_real_progress_and_preserves_plan(self):
+        from blackchpok_ide import task_plan, theme
+        from blackchpok_ide.stage_strip import StageStrip
+        host = tk.Frame(self.root)
+        host.pack(fill="x")
+        strip = StageStrip(host, theme.Theme(self.root), compact=True)
+        strip.grid()
+        stages = [
+            task_plan.Stage(index=1, text="Read project", state=task_plan.STAGE_DONE),
+            task_plan.Stage(index=2, text="Test actual changes", state=task_plan.STAGE_RUNNING),
+            task_plan.Stage(index=3, text="Review result", state=task_plan.STAGE_PENDING),
+        ]
+        strip.set_stages(stages)
+        self.assertEqual(strip.current_label.cget("text"), "Test actual changes")
+        self.assertEqual(float(strip.progress["value"]), 33)
+        self.assertFalse(strip.list_host.winfo_manager())
+        strip.detail_btn.invoke()
+        self.assertEqual(strip.list_host.winfo_manager(), "grid")
+        self.assertEqual(set(strip._marks), {1, 2, 3})
+        strip.update_stage(2, task_plan.STAGE_DONE)
+        strip.update_stage(3, task_plan.STAGE_RUNNING)
+        self.assertEqual(strip.current_label.cget("text"), "Review result")
+        self.assertEqual(float(strip.progress["value"]), 67)
+        strip.detail_btn.invoke()
+        self.assertFalse(strip.list_host.winfo_manager())
+        strip.clear()
+
+    def test_reference_navigation_rail_keeps_real_actions_and_full_labels(self):
+        from blackchpok_ide import theme
+        theme.Theme(self.root)
+        host = tk.Frame(self.root)
+        host.pack(fill="both", expand=True)
+        ui = SimpleNamespace(show_side=Mock(), show_bottom=Mock(), open_settings=Mock())
+        BlackChpokIDE._build_activity_rail(ui, host)
+        self.root.deiconify()
+        self.root.update()
+        self.assertEqual(len(ui._activity_buttons), 8)
+        for button in ui._activity_buttons.values():
+            self.assertEqual(str(button.cget("compound")), "left")
+            self.assertGreaterEqual(ui.activity_rail.winfo_width(), button.winfo_reqwidth())
+            button.invoke()
+        ui.show_bottom.assert_called_once_with("tasks")
+        self.assertEqual(ui.show_side.call_count, 7)
+        ui.show_side.assert_any_call("chats")
+        ui.show_side.assert_any_call("runtime")
+
+    def test_composer_reflow_keeps_every_action_available(self):
+        from blackchpok_ide.chat_panel import ChatPanel
+        host = tk.Frame(self.root)
+        host.pack()
+        ui = SimpleNamespace(_composer_tools=host, _paint_model_button=Mock())
+        names = ("attach_btn", "commands_btn", "queue_btn", "stop_btn",
+                 "voice_btn", "image_btn", "send_btn", "model_button", "mode_label")
+        callbacks = {}
+        from blackchpok_ide import widgets
+        for name in names:
+            callbacks[name] = Mock()
+            setattr(ui, name, widgets.HoverLabel(host, name, callbacks[name]))
+        for width in (800, 360, 800):
+            ChatPanel._on_composer_resize(ui, SimpleNamespace(width=width))
+            for name in names:
+                widget = getattr(ui, name)
+                self.assertEqual(widget.winfo_manager(), "grid")
+                widget.invoke()
+            self.assertEqual(int(ui.send_btn.grid_info()["row"]), int(width < 640))
+        for callback in callbacks.values():
+            self.assertEqual(callback.call_count, 3)
+
+    def test_activity_tabs_use_verified_tool_events_and_reset(self):
+        from blackchpok_ide.agent import AgentEvent, AgentRunner
+        from blackchpok_ide.work_log import ActivityLedger
+        ledger = ActivityLedger()
+        ledger.record(AgentEvent("tool_call", "write", {"name": "write_file", "call_id": "a"}))
+        ledger.record(AgentEvent("tool_call", "command", {"name": "run_command",
+            "call_id": "b", "command_text": "python -m unittest"}))
+        ledger.record(AgentEvent("tool_result", "error", {"name": "run_command",
+            "call_id": "b", "ok": False}))
+        ledger.record(AgentEvent("tool_result", "written", {"name": "write_file",
+            "call_id": "a", "ok": True, "changed_path": "src/main.py"}))
+        ledger.record(AgentEvent("tool_result", "claimed change", {"name": "write_file",
+            "call_id": "c", "ok": False, "changed_path": "not_verified.py"}))
+        ledger.record(AgentEvent("tool_result", "no evidence", {"name": "write_file",
+            "call_id": "d", "ok": True}))
+        self.assertEqual([r["path"] for r in ledger.view("files")], ["src/main.py"])
+        self.assertEqual(ledger.view("commands")[0]["command"], "python -m unittest")
+        self.assertFalse(ledger.view("commands")[0]["ok"])
+        self.assertEqual(len(ledger.view("results")), 4)
+        self.assertEqual(AgentRunner._activity_command("run_tool", {
+            "name": "run_command", "arguments": {"command": "echo test"}}), "echo test")
+        self.assertEqual(AgentRunner._activity_command("read_file", {"path": "main.py"}), "")
+        ledger.clear()
+        for mode in ("files", "commands", "results"):
+            self.assertEqual(ledger.view(mode), [])
+
+    def test_activity_result_view_renders_actual_events_and_empty_state(self):
+        from blackchpok_ide.agent import AgentEvent
+        from blackchpok_ide.chat_panel import ChatPanel
+        from blackchpok_ide.work_log import ActivityLedger
+        view = tk.Text(self.root, state="disabled")
+        ledger = ActivityLedger()
+        ledger.record(AgentEvent("tool_result", "actual output", {"name": "write_file",
+            "ok": True, "changed_path": "main.py"}))
+        ui = SimpleNamespace(_activity_text=view, _activity=ledger, _timeline_mode="files",
+                             _open_activity_file=Mock(), _show_full=Mock())
+        ChatPanel._render_activity(ui)
+        self.assertEqual(view.get("1.0", "end-1c").strip(), "main.py")
+        self.assertTrue(view.tag_ranges("activity_0"))
+        ui._timeline_mode = "results"
+        ChatPanel._render_activity(ui)
+        self.assertIn("write_file", view.get("1.0", "end-1c"))
+        self.assertIn("Успішно", view.get("1.0", "end-1c"))
+        self.assertTrue(view.tag_ranges("activity_0"))
+        ledger.clear()
+        ChatPanel._render_activity(ui)
+        self.assertFalse(view.tag_ranges("activity_0"))
+        self.assertEqual(view.cget("state"), "disabled")
+
+    def test_timeline_size_is_clamped_and_restored(self):
+        from blackchpok_ide.chat_panel import ChatPanel
+        from blackchpok_ide import layout
+        from unittest.mock import patch
+        state = layout.Layout()
+        ui = SimpleNamespace(_thoughts_text=tk.Text(self.root),
+                             _thoughts_canvas=tk.Canvas(self.root),
+                             winfo_toplevel=lambda: SimpleNamespace(layout=state))
+        ui._set_timeline_size = lambda lines, pixels: ChatPanel._set_timeline_size(ui, lines, pixels)
+        ui._save_timeline_size = lambda: ChatPanel._save_timeline_size(ui)
+        ui._set_timeline_size(99, 900)
+        self.assertEqual(int(ui._thoughts_text.cget("height")), 24)
+        self.assertEqual(int(ui._thoughts_canvas.cget("height")), 420)
+        with patch("blackchpok_ide.layout.save") as save:
+            ui._save_timeline_size()
+            save.assert_called_once_with(state)
+            ui._set_timeline_size(3, 70)
+            ChatPanel._restore_timeline_size(ui)
+            self.assertEqual(int(ui._thoughts_text.cget("height")), 24)
+            self.assertEqual(int(ui._thoughts_canvas.cget("height")), 420)
+            ChatPanel._reset_timeline_size(ui)
+            self.assertEqual(state.get("thoughts_lines"), 5)
+            self.assertEqual(state.get("thoughts_height"), 130)
+
+    def test_message_action_replaces_old_callback(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.chat_panel import _MessageCard, ROLE_AGENT
+        card = _MessageCard(self.root, theme.Theme(self.root), ROLE_AGENT)
+        first, second = Mock(), Mock()
+        action = card.add_action("Action", first)
+        self.assertIs(action, card.add_action("Action", second))
+        action.invoke()
+        first.assert_not_called()
+        second.assert_called_once_with()
+
+    def test_tool_catalog_filters_and_retains_separate_drafts(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.tools_panel import ToolsPanel
+        registry = Mock()
+        registry.tool_schemas.return_value = [
+            {"function": {"name": "read_file", "parameters": {
+                "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
+            {"function": {"name": "write_file", "parameters": {
+                "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+                "required": ["path", "content"]}}},
+            {"function": {"name": "memory_search", "parameters": {
+                "properties": {"query": {"type": "string"}}}}},
+        ]
+        manager = Mock()
+        manager.tool_catalog.return_value = [{"full_name": "mcp__test__scan",
+                                               "server": "test"}]
+        manager.tool_schemas.return_value = [
+            {"function": {"name": "mcp__test__scan", "parameters": {
+                "properties": {"depth": {"type": "integer"}}, "required": ["depth"]}}}]
+        panel = ToolsPanel(self.root, theme.Theme(self.root), registry, mcp_manager=manager)
+        panel.pack(fill="both", expand=True)
+        self.root.update()
+        self.assertEqual(len(panel._items), 4)
+        panel._toggle("write_file")
+        panel._write_field(panel._forms["path"], "a.txt")
+        panel._write_field(panel._forms["content"], "first\nsecond\n")
+        panel._toggle("read_file")
+        self.assertEqual(panel.selected_arguments()["path"], "")
+        panel._write_field(panel._forms["path"], "b.txt")
+        panel.query_var.set("memory")
+        self.assertEqual([i["name"] for i in panel._shown], ["memory_search"])
+        panel.query_var.set("")
+        panel._toggle("write_file")
+        self.assertEqual(panel.selected_arguments(), {"path": "a.txt", "content": "first\nsecond\n"})
+        panel.category_var.set("MCP")
+        self.assertEqual([i["name"] for i in panel._shown], ["mcp__test__scan"])
+        panel._toggle("mcp__test__scan")
+        panel._write_field(panel._forms["depth"], "3")
+        self.assertEqual(panel._parse_arguments(panel._shown[0], panel.selected_arguments()),
+                         {"depth": 3})
+        registry.call.assert_not_called()
+        manager.call.assert_not_called()
+
+    def test_tool_arguments_validate_types_and_preserve_text(self):
+        from blackchpok_ide.tools_panel import ToolsPanel, builtin_tools
+        item = builtin_tools([{"function": {"name": "test", "parameters": {
+            "properties": {"count": {"type": "integer"}, "raw": {"type": "boolean"},
+                           "items": {"type": "array"}, "config": {"type": "object"},
+                           "content": {"type": "string"}, "rate": {"type": "number"}},
+            "required": ["count"]}}}])[0]
+        values = {"count": "2", "raw": "false", "items": "[1,2]", "config": '{"a":1}',
+                  "content": "  hello\n", "rate": "0.5"}
+        expected = {"count": 2, "raw": False, "items": [1, 2], "config": {"a": 1},
+                    "content": "  hello\n", "rate": 0.5}
+        self.assertEqual(ToolsPanel._parse_arguments(item, values), expected)
+        for key, invalid in (("count", ""), ("raw", "yes"), ("items", "{}"),
+                             ("config", "[]"), ("rate", "nan")):
+            with self.assertRaises(ValueError):
+                ToolsPanel._parse_arguments(item, {**values, key: invalid})
+
+    def test_model_selector_live_filter_and_empty_state(self):
+        from blackchpok_ide import providers, theme
+        from blackchpok_ide.model_selector import ModelSelector
+        picked = Mock()
+        settings = SimpleNamespace(llm=SimpleNamespace(model="beta"))
+        selector = ModelSelector(self.root, theme.Theme(self.root), settings,
+                                 on_pick=picked)
+        alpha = providers.ModelEntry("alpha", "ollama", "Ollama", "local", online=True)
+        beta = providers.ModelEntry("beta", "ollama", "Ollama", "local", online=True)
+        selector.set_entries([alpha, beta])
+        self.assertEqual(selector._selectable_rows()[selector._selected].entry, beta)
+        selector.search_var.set("missing")
+        self.assertFalse(selector._selectable_rows())
+        selector.search_var.set("still missing")
+        self.assertEqual(len(selector.rows_host.winfo_children()), 1)
+        selector.search_var.set("alpha")
+        self.assertEqual(len(selector._selectable_rows()), 1)
+        self.assertEqual(len(selector.rows_host.winfo_children()), 2)
+        selector.choose()
+        picked.assert_called_once_with(alpha)
+        selector.destroy()
+
+    def test_model_hub_tables_expand_and_have_scrollbars(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.model_hub_panel import ModelHubPanel
+        parent = ttk.Frame(self.root)
+        parent.pack(fill="both", expand=True)
+        ui = SimpleNamespace()
+        for name in ("download_selected", "_on_select", "show_quants", "open_page",
+                     "use_local", "verify_capabilities", "refresh_local", "delete_local",
+                     "_open_models_folder"):
+            setattr(ui, name, Mock())
+        theme.Theme(self.root)
+        results = ModelHubPanel._results_tab(ui, parent)
+        local = ModelHubPanel._local_tab(ui, parent)
+        for frame, tree in ((results, ui.results), (local, ui.local_list)):
+            self.assertEqual(int(frame.grid_rowconfigure(0)["weight"]), 1)
+            self.assertEqual(int(frame.grid_rowconfigure(1)["weight"]), 0)
+            self.assertTrue(tree.cget("xscrollcommand"))
+            self.assertTrue(tree.cget("yscrollcommand"))
+            self.assertEqual(len([w for w in frame.winfo_children()
+                                  if isinstance(w, ttk.Scrollbar)]), 2)
+
+    def test_settings_navigation_preserves_forms_and_tab_identity(self):
+        from blackchpok_ide.settings_dialog import SettingsDialog
+        from blackchpok_ide import theme
+        parent = tk.Frame(self.root)
+        parent.pack(fill="both", expand=True)
+        theme.Theme(self.root)
+        ui = SimpleNamespace()
+        names = ("model", "runtime", "editor", "agent", "sections", "mcp",
+                 "cloud", "social", "voice")
+        entries = {}
+        def make_form(master, name):
+            form = ttk.Frame(master)
+            entry = ttk.Entry(form)
+            entry.pack()
+            entries[name] = entry
+            return form
+        for name in names:
+            setattr(ui, f"_{name}_tab", lambda master, n=name: make_form(master, n))
+        SettingsDialog._build_sections(ui, parent)
+        self.root.geometry("820x620")
+        self.root.deiconify()
+        self.root.update()
+        self.assertEqual(len(ui.notebook.tabs()), 9)
+        entries["model"].insert(0, "draft value")
+        for page in ui._section_pages.values():
+            ui._section_buttons[str(page)].invoke()
+            self.root.update()
+            self.assertEqual(ui.notebook.select(), str(page))
+            self.assertTrue(ui._section_buttons[str(page)]._active)
+            self.assertEqual(sum(b._active for b in ui._section_buttons.values()), 1)
+        ui.notebook.select(0)
+        self.root.update()
+        self.assertEqual(entries["model"].get(), "draft value")
+        self.assertTrue(ui._section_buttons[ui.notebook.select()]._active)
+
+    def test_settings_page_keeps_overflow_reachable(self):
+        from blackchpok_ide.settings_dialog import _SettingsPage
+        from blackchpok_ide import theme
+        theme.Theme(self.root)
+        page = _SettingsPage(self.root)
+        page.pack(fill="both", expand=True)
+        tk.Frame(page.inner, width=1400, height=1400).pack()
+        self.root.geometry("720x480")
+        self.root.deiconify()
+        self.root.update()
+        page.sync_scrollregion()
+        self.assertGreater(page.inner.winfo_reqheight(), page.canvas.winfo_height())
+        self.assertGreater(page.inner.winfo_reqwidth(), page.canvas.winfo_width())
+        page.canvas.yview_moveto(1)
+        page.canvas.xview_moveto(1)
+        self.assertAlmostEqual(page.canvas.yview()[1], 1.0)
+        self.assertAlmostEqual(page.canvas.xview()[1], 1.0)
+        self.assertTrue(page.scroll.winfo_ismapped())
+        self.assertTrue(page.horizontal.winfo_ismapped())
+
+    def test_graphite_palette_is_distinct_and_readable(self):
+        from blackchpok_ide import theme
+        palette = theme.PALETTES["dark"]
+        self.assertEqual(palette["BG_EDITOR"], "#141820")
+        self.assertEqual(palette["ACCENT"], "#65E7AC")
+        def luminance(color):
+            values = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            linear = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
+                      for v in values]
+            return sum(v * w for v, w in zip(linear, (.2126, .7152, .0722)))
+        for fg, bg in (("FG", "BG"), ("FG_DIM", "BG_ALT"), ("FG_FAINT", "BG_ALT"),
+                       ("BTN_FG", "BTN_BG"), ("ACCENT", "ACCENT_SOFT")):
+            light, dark = sorted((luminance(palette[fg]), luminance(palette[bg])), reverse=True)
+            self.assertGreaterEqual((light + .05) / (dark + .05), 4.5, (fg, bg))
+
+    def test_independent_tool_windows_preserve_widgets_and_chat_geometry(self):
+        from blackchpok_ide.tool_windows import ToolWindows
+        ui = self.ui
+        self.root.geometry("1800x950")
+        self.root.deiconify()
+        self.root.update()
+        manager = ToolWindows(self.root, editor_provider=lambda: ui.h_split,
+                              remember=False)
+        drafts = {}
+        for key in ("hub", "terminal", "tasks", "search"):
+            window = manager.create(key)
+            field = tk.Entry(window)
+            manager.attach(key, field)
+            field.insert(0, key + " draft")
+            drafts[key] = field
+            self.assertEqual(window.state(), "withdrawn")
+        self.root.update()
+        initial = (ui.h_split.winfo_width(), ui.h_split.winfo_height())
+        for key in drafts:
+            self.assertIs(manager.show(key), manager.create(key))
+        self.root.update()
+        self.assertEqual(set(manager.visible_keys()), set(drafts))
+        self.assertEqual(len(set(manager.windows.values())), 4)
+        self.assertEqual((ui.h_split.winfo_width(), ui.h_split.winfo_height()), initial)
+        self.assertIsNone(self.root.grab_current())
+        for key, field in drafts.items():
+            window = manager.windows[key]
+            # Call exactly the native window-close protocol.
+            self.root.tk.call(window.protocol("WM_DELETE_WINDOW"))
+            self.assertFalse(manager.visible(key))
+            self.assertTrue(field.winfo_exists())
+            manager.show(key)
+            self.assertEqual(field.get(), key + " draft")
+            self.assertIs(manager.panels[key], field)
+        manager.hide_all()
+        self.assertEqual(manager.visible_keys(), [])
+        self.assertEqual((ui.h_split.winfo_width(), ui.h_split.winfo_height()), initial)
+
+    def test_tool_window_routing_does_not_touch_legacy_dock(self):
+        from blackchpok_ide.tool_windows import ToolWindows
+        ui = self.ui
+        ui.tool_windows = ToolWindows(self.root, remember=False)
+        for key in ("hub", "terminal", "tasks", "search"):
+            ui.tool_windows.create(key)
+        ui.model_hub = SimpleNamespace(start=Mock())
+        ui.terminal = SimpleNamespace(entry=Mock())
+        ui.task_center = SimpleNamespace(refresh=Mock())
+        ui.project_search = SimpleNamespace(query_entry=Mock())
+        ui._active_side = "chats"
+        ui._sidebar_visible = Mock(return_value=True)
+        ui.show_side = Mock()
+        ui.toggle_preview = Mock()
+        ui.show_bottom = lambda key: BlackChpokIDE.show_bottom(ui, key)
+        for key in ("hub", "tasks", "search", "terminal"):
+            ui.show_bottom(key)
+        self.assertEqual(set(ui.tool_windows.visible_keys()), {"hub", "tasks", "search", "terminal"})
+        ui.model_hub.start.assert_called_once_with()
+        ui.task_center.refresh.assert_called_once_with()
+        ui.project_search.query_entry.focus_set.assert_called_once_with()
+        ui.terminal.entry.focus_set.assert_called_once_with()
+        BlackChpokIDE.toggle_terminal(ui)
+        self.assertFalse(ui.tool_windows.visible("terminal"))
+        self.assertTrue(ui.tool_windows.visible("hub"))
+        BlackChpokIDE.toggle_terminal(ui)
+        self.assertTrue(ui.tool_windows.visible("terminal"))
+        BlackChpokIDE.toggle_bottom(ui, False)
+        self.assertEqual(ui.tool_windows.visible_keys(), [])
+        BlackChpokIDE.toggle_bottom(ui, True)
+        self.assertEqual(ui.tool_windows.visible_keys(), ["terminal"])
+        self.assertEqual(ui.h_split.winfo_manager(), "grid")
+        self.assertEqual(ui.bottom_tabs.winfo_manager(), "")
+        self.assertFalse(ui._dock_maximized)
+        self.assertFalse(ui._bottom_shown)
+
+    def test_shared_dock_and_maximize_restore_keep_same_page(self):
+        ui = self.ui
+        ui._place_bottom(True)
+        self.assertEqual(int(ui.bottom_tabs.grid_info()["row"]), 3)
+        ui._set_dock_maximized(True)
+        self.assertEqual(ui.h_split.winfo_manager(), "")
+        self.assertEqual(ui.main_area.grid_rowconfigure(3)["weight"], 1)
+        self.assertEqual(ui.bottom_tabs.tabs(), (str(self.page),))
+        ui._set_dock_maximized(False)
+        self.assertEqual(ui.h_split.winfo_manager(), "grid")
+        self.assertEqual(ui.main_area.grid_rowconfigure(1)["weight"], 1)
+        self.assertEqual(ui.bottom_tabs.tabs(), (str(self.page),))
+
+    def test_network_overview_does_not_expose_private_status_fields(self):
+        from blackchpok_ide.wallet_dialog import WalletCabinetDialog
+        metrics = WalletCabinetDialog._overview_metrics({
+            "chain_height": 12, "chain_valid": False, "is_owner": False,
+            "totp_secret": "private-test-secret", "totp_uri": "private-test-uri",
+        })
+        self.assertEqual(metrics["blocks"], "12")
+        self.assertEqual(metrics["valid"], "Не пройдено")
+        self.assertEqual(metrics["role"], "Учасник")
+        self.assertNotIn("private-test", str(metrics))
+
+    def test_browser_focus_preserves_all_original_widgets(self):
+        ui = self.ui
+        for name in ("conversation_host", "centre", "preview_host", "context_host"):
+            setattr(ui, name, tk.Frame(ui.h_split))
+        ui._chat_shown = ui._preview_shown = ui._context_shown = True
+        ui._browser_focused = False
+        reorder = lambda: BlackChpokIDE._reorder_panes(ui, with_centre=True)
+        reorder()
+        original = ui.h_split.panes()
+        self.assertEqual(original, tuple(str(getattr(ui, name)) for name in
+                         ("conversation_host", "centre", "preview_host", "context_host")))
+        ui._browser_focused = True
+        reorder()
+        self.assertEqual(ui.h_split.panes(), (str(ui.preview_host),))
+        ui._browser_focused = False
+        reorder()
+        self.assertEqual(ui.h_split.panes(), original)
+        self.assertTrue(all(ui.h_split.nametowidget(name).winfo_exists() for name in original))
+
+    def test_detailed_tasks_replace_compact_queue(self):
+        ui = self.ui
+        ui.task_center = tk.Frame(ui.bottom_tabs)
+        ui.bottom_tabs.add(ui.task_center, text="Tasks")
+        ui.bottom_tabs.select(ui.task_center)
+        ui.task_center.refresh = Mock()
+        ui.model_hub = object()
+        ui.project_search = object()
+        ui._active_side = "queue"
+        ui._bottom_shown = True
+        ui._sidebar_visible = Mock(return_value=True)
+        ui.show_side = Mock()
+        BlackChpokIDE._activate_bottom_tab(ui)
+        ui.show_side.assert_called_once_with("explorer")
+        ui.task_center.refresh.assert_called_once()
+        ui.show_side.reset_mock()
+        ui._bottom_shown = False
+        BlackChpokIDE._activate_bottom_tab(ui)
+        ui.show_side.assert_not_called()
+
+    def test_direct_dock_restore_replaces_visible_compact_queue(self):
+        ui = self.ui
+        ui.task_center = tk.Frame(ui.bottom_tabs)
+        ui.bottom_tabs.add(ui.task_center, text="Tasks")
+        ui.bottom_tabs.select(ui.task_center)
+        ui._active_side = "queue"
+        ui._sidebar_visible = Mock(return_value=True)
+        ui.show_side = Mock()
+        ui._place_bottom(True)
+        self.assertTrue(ui._bottom_shown)
+        ui.show_side.assert_called_once_with("explorer")
+
+    def test_open_terminal_from_hidden_tasks_keeps_compact_queue(self):
+        ui = self.ui
+        ui.terminal = self.page
+        ui.task_center = tk.Frame(ui.bottom_tabs)
+        ui.bottom_tabs.add(ui.task_center, text="Tasks")
+        ui.bottom_tabs.select(ui.task_center)
+        ui._active_side = "queue"
+        ui._sidebar_visible = Mock(return_value=True)
+        ui.show_side = Mock()
+        ui.model_hub = object()
+        ui.project_search = object()
+        ui._activate_bottom_tab = lambda: BlackChpokIDE._activate_bottom_tab(ui)
+        BlackChpokIDE.show_bottom(ui, "terminal")
+        self.assertTrue(ui._bottom_shown)
+        self.assertEqual(ui.bottom_tabs.select(), str(ui.terminal))
+        ui.show_side.assert_not_called()
+
+    def test_terminal_shortcut_targets_terminal_not_last_dock_tab(self):
+        ui = self.ui
+        ui.terminal = self.page
+        other = tk.Frame(ui.bottom_tabs)
+        ui.bottom_tabs.add(other, text="Tasks")
+        ui.bottom_tabs.select(other)
+        ui._bottom_shown = True
+        ui.show_bottom = Mock()
+        BlackChpokIDE.toggle_terminal(ui)
+        ui.show_bottom.assert_called_once_with("terminal")
+        ui.bottom_tabs.select(ui.terminal)
+        BlackChpokIDE.toggle_terminal(ui)
+        self.assertFalse(ui._bottom_shown)
+
+    def test_toggle_bottom_preserves_selected_tab(self):
+        ui = self.ui
+        other = tk.Frame(ui.bottom_tabs)
+        ui.bottom_tabs.add(other, text="Tasks")
+        ui.bottom_tabs.select(other)
+        ui._activate_bottom_tab = Mock()
+        BlackChpokIDE.toggle_bottom(ui, True)
+        self.assertEqual(ui.bottom_tabs.select(), str(other))
+        BlackChpokIDE.toggle_bottom(ui, False)
+        BlackChpokIDE.toggle_bottom(ui, True)
+        self.assertEqual(ui.bottom_tabs.select(), str(other))
+
+    def test_task_center_progress_and_detail_scope_match_visible_rows(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import queue_engine, theme
+        from blackchpok_ide.task_center import TaskCenter
+        with TemporaryDirectory() as temp:
+            queue = queue_engine.TaskQueue(Path(temp) / "queue.json")
+            first = queue.add("Read", chat_id="one")
+            first.status = queue_engine.DONE
+            second = queue.add("Verify", chat_id="one")
+            third = queue.add("Other task", chat_id="two")
+            third.status = queue_engine.FAILED
+            shared = queue.add("Unassigned")
+            active = ["one"]
+            panel = TaskCenter(self.root, theme.Theme(self.root), queue,
+                chat_id_provider=lambda: active[0])
+            self.root.deiconify()
+            self.root.geometry("1200x800")
+            panel.pack(fill="both", expand=True)
+            self.root.update()
+            self.assertEqual(set(panel._rows), {first.id, second.id})
+            self.assertEqual(panel.count_labels["total"].cget("text"), "2")
+            self.assertEqual(panel.count_labels["done"].cget("text"), "1")
+            self.assertEqual(panel.count_labels["errors"].cget("text"), "0")
+            coords = panel.progress.coords(panel._progress_bar)
+            self.assertAlmostEqual(coords[2], (panel.progress.winfo_width()-2)/2, delta=1)
+            self.assertEqual(panel.progress.itemcget(panel._progress_bar, "fill"), theme.ACCENT)
+            panel.select(first.id)
+            self.assertIs(panel._selected(), first)
+            active[0] = "two"
+            panel.refresh()
+            self.root.update()
+            self.assertEqual(panel.selected_id, "")
+            self.assertIsNone(panel._selected())
+            self.assertEqual(set(panel._rows), {third.id})
+            self.assertEqual(panel.count_labels["errors"].cget("text"), "1")
+            active[0] = ""
+            panel.refresh()
+            self.root.update()
+            self.assertEqual(set(panel._rows), {shared.id})
+            self.assertEqual(panel.count_labels["total"].cget("text"), "1")
+            self.assertEqual(panel.count_labels["errors"].cget("text"), "0")
+            panel.destroy()
+
+    def test_single_pause_resume_control_dispatches_correctly(self):
+        from blackchpok_ide.task_center import TaskCenter
+        ui = SimpleNamespace(queue=SimpleNamespace(paused=False, progress=Mock(return_value={"paused": 0})),
+                             _chat_id=lambda: "chat", _pause=Mock(), _resume=Mock())
+        TaskCenter._pause_or_resume(ui)
+        ui._pause.assert_called_once()
+        ui.queue.paused = True
+        TaskCenter._pause_or_resume(ui)
+        ui._resume.assert_called_once()
+        ui.queue.paused = False
+        ui.queue.progress.return_value = {"paused": 1}
+        TaskCenter._pause_or_resume(ui)
+        self.assertEqual(ui._resume.call_count, 2)
+
+    def test_action_widgets_dispatch_and_respect_disabled_state(self):
+        from blackchpok_ide import widgets
+        for factory in (widgets.HoverLabel, widgets.Chip, widgets.IconButton):
+            action = Mock()
+            button = factory(self.root, "Action", action)
+            button.invoke()
+            action.assert_called_once_with()
+            action.reset_mock()
+            button._on_key()
+            action.assert_called_once_with()
+            action.reset_mock()
+            button.configure(state="disabled")
+            button.invoke()
+            button._on_key()
+            action.assert_not_called()
+
+    def test_context_menu_keys_do_not_send_chat_or_capture_input(self):
+        from blackchpok_ide import widgets, theme
+        theme.Theme(self.root)
+        self.root.deiconify()
+        field = tk.Text(self.root, height=2)
+        field.pack()
+        sent, chosen, disabled = Mock(), Mock(), Mock()
+        field.bind("<Return>", lambda e: (sent(), "break")[1])
+        field.focus_force()
+        self.root.update()
+        original = field.bindtags()
+        widgets.context_menu(field, [("Disabled", None), ("", None), ("Choose", chosen)],
+                             SimpleNamespace(x_root=20, y_root=20))
+        self.root.update()
+        self.assertIsNone(self.root.grab_current())
+        field.event_generate("<Down>")
+        field.event_generate("<Return>")
+        self.root.update()
+        chosen.assert_called_once_with()
+        sent.assert_not_called()
+        self.assertEqual(field.bindtags(), original)
+        self.assertFalse(widgets.context_menu_open())
+        field.event_generate("<Return>")
+        sent.assert_called_once_with()
+
+    def test_chat_templates_preserve_draft_and_queue_refresh_does_not_schedule(self):
+        from blackchpok_ide.chat_panel import ChatPanel
+        field = tk.Text(self.root)
+        field.pack()
+        field.insert("1.0", "draft")
+        ChatPanel._insert_prompt_template(SimpleNamespace(input_box=field), "template")
+        self.assertEqual(field.get("1.0", "end-1c"), "draft\n\ntemplate")
+        label = tk.Label(self.root)
+        ui = SimpleNamespace(_hot_queue=["one"], mode_label=label,
+                             winfo_toplevel=lambda: self.root, after=Mock())
+        ChatPanel._refresh_queue_badge(ui)
+        ChatPanel._refresh_queue_badge(ui)
+        ui.after.assert_not_called()
+        self.assertIn("1", label.cget("text"))
+        ui._refresh_queue_badge = Mock()
+        ui.winfo_exists = lambda: True
+        ui._tick_queue_badge = Mock()
+        ui.after.return_value = "job"
+        ChatPanel._tick_queue_badge(ui)
+        ui._refresh_queue_badge.assert_called_once_with()
+        ui.after.assert_called_once_with(600, ui._tick_queue_badge)
+        self.assertEqual(ui._queue_badge_job, "job")
+
+    def test_long_context_menu_keeps_last_action_reachable(self):
+        from blackchpok_ide import widgets, theme
+        theme.Theme(self.root)
+        self.root.deiconify()
+        field = tk.Entry(self.root)
+        field.pack()
+        field.focus_force()
+        self.root.update()
+        actions = [Mock() for _ in range(180)]
+        widgets.context_menu(field, [(f"Command {i}", action)
+                                     for i, action in enumerate(actions)],
+                             SimpleNamespace(x_root=20, y_root=20))
+        self.root.update()
+        menu = widgets._ACTIVE_CONTEXT_MENU
+        self.assertIsNotNone(menu)
+        self.assertLessEqual(menu.winfo_rooty() + menu.winfo_height(),
+                             menu.winfo_screenheight())
+        canvas = menu._menu_canvas
+        self.assertLess(canvas.yview()[1], 1.0)
+        menu._menu_move(-1)
+        self.root.update()
+        self.assertAlmostEqual(canvas.yview()[1], 1.0, delta=0.02)
+        menu._menu_choose()
+        actions[-1].assert_called_once_with()
+        self.assertTrue(all(action.call_count == 0 for action in actions[:-1]))
+        self.assertFalse(widgets.context_menu_open())
+        self.assertIsNone(self.root.grab_current())
+
+    def test_context_menu_close_preserves_independent_dialog(self):
+        from blackchpok_ide import widgets
+        dialog = tk.Toplevel(self.root)
+        widgets.context_menu(self.root, [("Action", Mock())],
+                             SimpleNamespace(x_root=10, y_root=10))
+        widgets.close_context_menu()
+        self.assertTrue(dialog.winfo_exists())
+
+    def test_header_stop_targets_site_not_agent_plan(self):
+        from blackchpok_ide import commands
+        ui = Mock(spec=BlackChpokIDE)
+        ui.stop_site = Mock()
+        ui.stop_plan = Mock()
+        self.assertTrue(BlackChpokIDE.run_command(ui, "run.stop"))
+        ui.stop_site.assert_called_once_with()
+        ui.stop_plan.assert_not_called()
+
+    def test_night_shift_sets_deadline_only_after_engine_starts(self):
+        from unittest.mock import patch
+        engine = SimpleNamespace(active=False)
+        ui = SimpleNamespace(autonomous_engine=engine, set_status=Mock(),
+                             start_autonomous=Mock())
+        with patch("blackchpok_ide.main_window.messagebox.askyesno", return_value=True), \
+             patch("blackchpok_ide.main_window.time.monotonic", return_value=100.0):
+            BlackChpokIDE.start_night_shift(ui)
+            self.assertFalse(hasattr(ui, "_night_shift_deadline"))
+            ui.start_autonomous.side_effect = lambda: setattr(engine, "active", True)
+            BlackChpokIDE.start_night_shift(ui)
+            self.assertEqual(ui._night_shift_deadline, 14500.0)
+
+    def test_night_shift_requests_graceful_stop_at_deadline(self):
+        from blackchpok_ide import autonomous
+        from unittest.mock import patch
+        engine = SimpleNamespace(active=True, state=autonomous.STATE_RUNNING)
+        ui = SimpleNamespace(autonomous_engine=engine, _night_shift_deadline=100,
+                             _autonomous_after="timer", stop_autonomous=Mock())
+        ui.stop_autonomous.side_effect = lambda: setattr(engine, "active", False)
+        with patch("blackchpok_ide.main_window.time.monotonic", return_value=100):
+            BlackChpokIDE._autonomous_tick(ui)
+        ui.stop_autonomous.assert_called_once_with()
+        self.assertIsNone(ui._night_shift_deadline)
+        self.assertIsNone(ui._autonomous_after)
+
+    def test_clear_current_chat_requires_confirmation_and_targets_one_chat(self):
+        from unittest.mock import patch
+        ui = SimpleNamespace(chat_store=Mock(), chat=Mock(),
+                             agent=SimpleNamespace(busy=False),
+                             autonomous_engine=SimpleNamespace(active=False),
+                             _agent_working=Mock(return_value=False),
+                             _load_chat_context=Mock(), _refresh_context=Mock(),
+                             chat_list=Mock(), _sync_chat_title=Mock(), set_status=Mock())
+        ui.chat_store.active.return_value = SimpleNamespace(id="active-chat")
+        ui.chat_store.clear_messages.return_value = True
+        with patch("blackchpok_ide.main_window.messagebox.askyesno", return_value=False):
+            BlackChpokIDE.clear_current_chat(ui)
+        ui.chat_store.clear_messages.assert_not_called()
+        with patch("blackchpok_ide.main_window.messagebox.askyesno", return_value=True):
+            BlackChpokIDE.clear_current_chat(ui)
+        ui.chat_store.clear_messages.assert_called_once_with("active-chat")
+        ui.chat.show_history.assert_called_once_with([])
+        ui._load_chat_context.assert_called_once_with("active-chat")
+
+    def test_restart_uses_same_managed_server_and_waits_until_ready(self):
+        from unittest.mock import patch
+        server = Mock()
+        server.base_url = "http://127.0.0.1:8080/v1"
+        server.config.port = 8080
+        server.running = True
+        server.stop.side_effect = lambda: setattr(server, "running", False)
+        server.start.side_effect = lambda: setattr(server, "running", True)
+        server.wait_ready.return_value = (True, "ready")
+        ui = SimpleNamespace(
+            settings=SimpleNamespace(llm=SimpleNamespace(base_url=server.base_url, model="chosen"),
+                                     engine=SimpleNamespace(ctx_size=4096)),
+            native_runtime=SimpleNamespace(loaded=False),
+            _managed_server=server, model_keeper=Mock(), _agent_working=Mock(return_value=False),
+            agent=SimpleNamespace(busy=False), autonomous_engine=SimpleNamespace(active=False),
+            set_status=Mock(), _invalidate_model_state=Mock(), server_state=Mock(),
+            _on_hub_model_ready=Mock(), _ui_call=lambda fn, *args: fn(*args))
+        def inline_thread(*, target, **kwargs):
+            return SimpleNamespace(start=target)
+        with patch("blackchpok_ide.main_window.threading.Thread", side_effect=inline_thread):
+            BlackChpokIDE.restart_model_server(ui)
+        server.stop.assert_called_once_with()
+        server.start.assert_called_once_with()
+        server.wait_ready.assert_called_once()
+        ui._on_hub_model_ready.assert_called_once_with(server.base_url, "chosen")
+        self.assertFalse(ui._model_restart_busy)
+
+    def test_hide_maximized_dock_restores_workspace(self):
+        ui = self.ui
+        ui._set_dock_maximized(True)
+        ui._place_bottom(False)
+        self.assertFalse(ui._dock_maximized)
+        self.assertFalse(ui._bottom_shown)
+        self.assertEqual(ui.h_split.winfo_manager(), "grid")
+        self.assertEqual(ui.bottom_tabs.winfo_manager(), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

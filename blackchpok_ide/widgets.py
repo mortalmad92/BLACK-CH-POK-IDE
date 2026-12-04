@@ -40,10 +40,15 @@ class HoverLabel(tk.Label):
         padx: int = 8,
         pady: int = 3,
         anchor: str = "w",
+        icon: str = "",
+        icon_size: int | None = None,
         **kwargs,
     ) -> None:
         if font is None:
             font = theme.font(9)
+        self._semantic_icon = bool(icon)
+        self._icon_size = icon_size
+        kwargs.setdefault("takefocus", bool(callable(command)))
         super().__init__(master, text=text, bg=bg, fg=fg, font=font, padx=padx, pady=pady,
                          anchor=anchor, bd=0, highlightthickness=0, cursor="hand2", **kwargs)
         # Кольори кешуються як РОЛІ палітри (ключі теми), а не лише значення:
@@ -67,22 +72,27 @@ class HoverLabel(tk.Label):
         self.bind("<Leave>", self._on_leave)
         self.bind("<Button-1>", self._on_press)
         self.bind("<ButtonRelease-1>", self._on_release)
-        self._vec_name, self._vec_rest = icons.resolve_glyph(text)
+        self.bind("<Return>", self._on_key)
+        self.bind("<space>", self._on_key)
+        self._vec_name, self._vec_rest = (icon, text) if icon else icons.resolve_glyph(text)
         if self._vec_name:
-            self._apply_vec_icon(fg)
+            self._apply_vec_icon(fg, initial=True)
 
-    def _apply_vec_icon(self, color: str) -> None:
+    def _apply_vec_icon(self, color: str, *, initial: bool = False) -> None:
         if not getattr(self, "_vec_name", None):
             return
         try:
             in_hdr = "headerbar" in str(self).lower()
-            sz = (24 if self._vec_rest else 34) if in_hdr else (15 if self._vec_rest else 18)
-            img = icons.get_icon(self._vec_name, color=color, size=sz)
+            sz = self._icon_size or (16 if self._vec_rest else 22 if in_hdr else 18)
+            img = icons.get_icon(self._vec_name, color=color, size=sz, palette=False, master=self)
             self._vec_img_ref = img
-            if self._vec_rest:
-                super().configure(image=img, text=" " + self._vec_rest, compound="left", width=0, height=0)
+            self._vec_locked = True
+            if initial:
+                super().configure(image=img, text=(" " + self._vec_rest if self._vec_rest else ""),
+                                  compound="left" if self._vec_rest else "center", width=0, height=0)
             else:
-                super().configure(image=img, text="", compound="center", width=0, height=0)
+                # Hover must not restore an obsolete model/project label.
+                super().configure(image=img)
         except Exception:
             pass
 
@@ -102,14 +112,18 @@ class HoverLabel(tk.Label):
         active_fg = theme.value_of(self._role_active_fg, self._active_fg)
         return bg, fg, hover_bg, hover_fg, active_bg, active_fg
 
+    def refresh_icon(self) -> None:
+        """Re-tint the existing icon without modifying its current label."""
+        self._apply_vec_icon(str(self.cget("foreground")))
+
     def set_command(self, command: Optional[Callable[[], None]]) -> None:
         self._command = command
 
     def set_active(self, active: bool) -> None:
         self._active = active
         bg, fg, _hover_bg, _hover_fg, active_bg, active_fg = self._colours()
-        c_fg = active_fg if active else fg
-        super().configure(bg=active_bg if active else bg, fg=c_fg)
+        c_fg = (active_fg or fg) if active else fg
+        super().configure(bg=(active_bg or bg) if active else bg, fg=c_fg)
         self._apply_vec_icon(c_fg)
 
     def _on_enter(self, _event=None) -> None:
@@ -129,10 +143,18 @@ class HoverLabel(tk.Label):
             _bg, _fg, hover_bg, _hover_fg, _a_bg, _a_fg = self._colours()
             super().configure(bg=hover_bg)
 
+    def invoke(self):
+        if str(self.cget("state")) != "disabled" and callable(self._command):
+            return self._command()
+        return None
+
+    def _on_key(self, _event=None):
+        self.invoke()
+        return "break"
+
     def _on_release(self, _event=None) -> None:
         self._on_leave()
-        if self._command is not None:
-            self._command()
+        self.invoke()
 
 
 FG_ACTIVE_FG = theme.FG_BRIGHT
@@ -156,7 +178,7 @@ class IconButton(tk.Label):
     def __init__(self, master, glyph: str, command: Optional[Callable[[], None]] = None,
                  bg: str = theme.BG_ALT, fg: str = theme.FG,
                  hover_bg: str = theme.BG_HOVER, hover_fg: str = theme.FG_BRIGHT,
-                 font=None, tooltip: str = "", size: int = 22, icon: str = "", **kwargs):
+                 font=None, tooltip: str = "", size: int = 18, icon: str = "", **kwargs):
         self._cmd = command
         self._base_bg = bg
         self._hover_bg = hover_bg
@@ -170,7 +192,7 @@ class IconButton(tk.Label):
             if ch in icons.GLYPH_MAP:
                 gname, rest = icons.GLYPH_MAP[ch], str(glyph).strip()[1:].strip()
         if gname:
-            self._vec_img = icons.get_icon(gname, color=fg, size=size, palette=not icon)
+            self._vec_img = icons.get_icon(gname, color=fg, size=size, palette=False, master=master)
             self._vec_img_ref = self._vec_img
             self._vec_locked = True
             super().__init__(
@@ -187,7 +209,11 @@ class IconButton(tk.Label):
             Tip(self, tooltip)
         self.bind("<Enter>", self._on_enter)
         self.bind("<Leave>", self._on_leave)
+        self.configure(takefocus=kwargs.get("takefocus", bool(callable(command))),
+                       state=kwargs.get("state", "normal"))
         self.bind("<ButtonRelease-1>", self._on_click)
+        self.bind("<Return>", self._on_key)
+        self.bind("<space>", self._on_key)
 
     def _on_enter(self, _e=None):
         try:
@@ -201,9 +227,17 @@ class IconButton(tk.Label):
         except Exception:
             pass
 
+    def invoke(self):
+        if str(self.cget("state")) != "disabled" and callable(self._cmd):
+            return self._cmd()
+        return None
+
     def _on_click(self, _e=None):
-        if callable(self._cmd):
-            self._cmd()
+        self.invoke()
+
+    def _on_key(self, _e=None):
+        self.invoke()
+        return "break"
 
 
 class Pill(tk.Frame):
@@ -246,6 +280,11 @@ class Tip:
         widget.bind("<Enter>", self._schedule, add="+")
         widget.bind("<Leave>", self._hide, add="+")
         widget.bind("<ButtonPress>", self._hide, add="+")
+        widget.bind("<Destroy>", self._on_destroy, add="+")
+
+    def _on_destroy(self, event) -> None:
+        if event.widget is self.widget:
+            self._hide()
 
     def _schedule(self, _event=None) -> None:
         self._cancel()
@@ -263,6 +302,7 @@ class Tip:
             self._after = None
 
     def _show(self) -> None:
+        self._after = None
         if Tip._ACTIVE_TIP is not None and Tip._ACTIVE_TIP is not self:
             Tip._ACTIVE_TIP._hide()
         if self._win is not None or not self.text:
@@ -299,20 +339,69 @@ class Tip:
             except tk.TclError:
                 pass
             self._win = None
+        if Tip._ACTIVE_TIP is self:
+            Tip._ACTIVE_TIP = None
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Контейнери
 # ─────────────────────────────────────────────────────────────────────────────
 
+class RoundedSurface(tk.Canvas):
+    """Draw a rounded backing underneath ordinary, fully interactive widgets.
+
+    The backing does not determine the parent's requested size. Native
+    controls keep their original parents, geometry managers and callbacks.
+    """
+
+    def __init__(self, master, *, fill, border, radius=12):
+        super().__init__(master, bg=master.cget("bg"), bd=0,
+                         highlightthickness=0, takefocus=False)
+        self._fill = fill
+        self._outline = border
+        self._radius = radius
+        self.place(x=0, y=0, relwidth=1, relheight=1)
+        # Canvas.lower() lowers canvas items, not the window itself.
+        self.tk.call("lower", self._w)
+        self.bind("<Configure>", self.redraw, add="+")
+
+    def set_surface(self, fill, border=None):
+        self._fill = fill
+        if border is not None:
+            self._outline = border
+        self.redraw()
+
+    def _paint_(self, _phase=0):
+        self.redraw()
+
+    def redraw(self, _event=None):
+        w, h = self.winfo_width(), self.winfo_height()
+        self.delete("surface")
+        if w < 4 or h < 4:
+            return
+        r = min(self._radius, (w - 2) / 2, (h - 2) / 2)
+        x0, y0, x1, y1 = 1, 1, w - 2, h - 2
+        # Quadratic corner curves with duplicated tangency points.
+        points = (x0+r,y0, x0+r,y0, x1-r,y0, x1-r,y0, x1,y0,
+                  x1,y0+r, x1,y0+r, x1,y1-r, x1,y1-r, x1,y1,
+                  x1-r,y1, x1-r,y1, x0+r,y1, x0+r,y1, x0,y1,
+                  x0,y1-r, x0,y1-r, x0,y0+r, x0,y0+r, x0,y0)
+        self.create_polygon(points, smooth=True, splinesteps=16,
+                            fill=self._fill, outline=self._outline,
+                            width=1, tags="surface")
+
+
 class Card(tk.Frame):
     """Блок із тонкою рамкою — основа карток повідомлень і панелей."""
 
     def __init__(self, master: tk.Misc, *, bg: str = theme.BG_CARD, border: str = theme.BORDER,
-                 padding: int = 0, **kwargs) -> None:
-        super().__init__(master, bg=border, bd=0, highlightthickness=0, **kwargs)
+                 padding: int = 0, radius: int = 0, **kwargs) -> None:
+        super().__init__(master, bg=master.cget("bg") if radius else border,
+                         bd=0, highlightthickness=0, **kwargs)
+        self.surface = RoundedSurface(self, fill=bg, border=border, radius=radius) if radius else None
         self.body = tk.Frame(self, bg=bg, bd=0, highlightthickness=0)
-        self.body.pack(fill="both", expand=True, padx=1, pady=1)
+        inset = max(1, radius // 2 + 1)
+        self.body.pack(fill="both", expand=True, padx=inset, pady=inset)
         if padding:
             self.inner = tk.Frame(self.body, bg=bg)
             self.inner.pack(fill="both", expand=True, padx=padding, pady=padding)
@@ -666,50 +755,143 @@ class ScrollFrame(ttk.Frame):
 
 _ACTIVE_CONTEXT_MENU: Optional[tk.Toplevel] = None
 
+
+def context_menu_open() -> bool:
+    try:
+        return bool(_ACTIVE_CONTEXT_MENU is not None
+                    and _ACTIVE_CONTEXT_MENU.winfo_exists()
+                    and _ACTIVE_CONTEXT_MENU.winfo_ismapped())
+    except tk.TclError:
+        return False
+
+
+def close_context_menu() -> None:
+    global _ACTIVE_CONTEXT_MENU
+    menu, _ACTIVE_CONTEXT_MENU = _ACTIVE_CONTEXT_MENU, None
+    if menu is not None:
+        try:
+            menu.destroy()
+        except tk.TclError:
+            pass
+
 def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[], None]]]],
-                 event) -> None:
+                 event, *, shortcuts=None) -> None:
+    """Shared non-grabbing context menu. None means disabled or a separator."""
+    items = list(items)
+    shortcut_labels = shortcuts or {}
     try:
         from . import i18n as _i18n_cm
-        items = [(_i18n_cm.translate_text(lbl) if isinstance(lbl, str) and lbl else lbl, cb) for lbl, cb in items]
+        items = [(_i18n_cm.translate_text(lbl) if isinstance(lbl, str) and lbl else lbl,
+                  cb, shortcut_labels.get(lbl, "")) for lbl, cb in items]
     except Exception:
-        pass
-    """BlackChpok IDE 3.0.0."""
+        items = [(lbl, cb, shortcut_labels.get(lbl, "")) for lbl, cb in items]
     global _ACTIVE_CONTEXT_MENU
-    if _ACTIVE_CONTEXT_MENU is not None:
-        try:
-            _ACTIVE_CONTEXT_MENU.destroy()
-        except Exception:
-            pass
-        _ACTIVE_CONTEXT_MENU = None
+    close_context_menu()
 
     top = master.winfo_toplevel()
+    # Capture focus BEFORE mapping the popup: Windows can activate the
+    # overrideredirect window as soon as it is shown.
+    try:
+        focus = top.focus_get()
+        if focus is None or focus.winfo_toplevel() is not top:
+            focus = master
+    except (tk.TclError, KeyError):
+        focus = master
+    if isinstance(master, (tk.Text, tk.Entry, ttk.Entry)):
+        focus = master
     win = tk.Toplevel(top)
+    win.withdraw()
     win.wm_overrideredirect(True)
+    win.transient(top)
+    register_popover(win)
     win.configure(bg=theme.BORDER_SOFT)
     _ACTIVE_CONTEXT_MENU = win
 
-    box = tk.Frame(win, bg=theme.BG_ELEVATED, padx=4, pady=4)
-    box.pack(padx=1, pady=1, fill="both", expand=True)
+    viewport = tk.Frame(win, bg=theme.BG_ELEVATED)
+    viewport.pack(padx=1, pady=1, fill="both", expand=True)
+    canvas = tk.Canvas(viewport, bg=theme.BG_ELEVATED, bd=0,
+                       highlightthickness=0, takefocus=0)
+    canvas.pack(side="left", fill="both", expand=True)
+    scrollbar = ttk.Scrollbar(viewport, orient="vertical", command=canvas.yview)
+    canvas.configure(yscrollcommand=scrollbar.set)
+    box = tk.Frame(canvas, bg=theme.BG_ELEVATED, padx=4, pady=4)
+    content_id = canvas.create_window((0, 0), window=box, anchor="nw")
+    max_width = max(100, min(680, win.winfo_screenwidth() - 60))
 
-    def _close_menu(_ev=None):
+    rows = []
+    selection = [-1]
+    bindings = []
+    key_bindings = []
+    # Tcl interprets tags starting with "." as widget paths, not class
+    # binding names. Use a unique non-path tag instead.
+    key_tag = f"BlackChpokMenuKeys_{id(win)}"
+    key_owner = top._root()
+    focus_job = None
+    def _forget(event):
         global _ACTIVE_CONTEXT_MENU
-        try:
-            win.destroy()
-        except Exception:
-            pass
+        if event.widget is not win:
+            return
         if _ACTIVE_CONTEXT_MENU is win:
             _ACTIVE_CONTEXT_MENU = None
+        if focus_job is not None:
+            try:
+                top.after_cancel(focus_job)
+            except tk.TclError:
+                pass
+        for sequence, binding in bindings:
+            try:
+                top.unbind(sequence, binding)
+            except tk.TclError:
+                pass
+        bindings.clear()
+        if focus is not None:
+            try:
+                focus.bindtags(tuple(tag for tag in focus.bindtags() if tag != key_tag))
+            except tk.TclError:
+                pass
+        for sequence, binding in key_bindings:
+            try:
+                key_owner.unbind_class(key_tag, sequence)
+                key_owner.deletecommand(binding)
+            except tk.TclError:
+                pass
+        key_bindings.clear()
+    win.bind("<Destroy>", _forget, add="+")
 
-    for label, command in items:
+    def _restore_focus():
+        try:
+            if focus.winfo_exists() and focus.winfo_viewable():
+                focus.focus_force()
+        except tk.TclError:
+            pass
+
+    def _close_menu(_ev=None, *, restore=True):
+        try:
+            win.destroy()
+        except tk.TclError:
+            pass
+        if restore:
+            _restore_focus()
+        return "break"
+
+    def _outside(_event):
+        _close_menu(restore=False)
+        # The original widget must still receive its click.
+        return None
+
+    for label, command, shortcut in items:
         if command is None:
             lbl_s = str(label or "").strip()
             if lbl_s:
                 tk.Label(box, text=lbl_s, bg=theme.BG_ELEVATED, fg=theme.FG_FAINT,
-                         font=theme.font(8, "bold"), anchor="w", padx=12, pady=3).pack(fill="x")
+                         font=theme.font(8, "bold"), anchor="w", padx=12, pady=3,
+                         wraplength=max_width - 40, justify="left").pack(fill="x")
             else:
                 tk.Frame(box, bg=theme.BORDER_SOFT, height=1).pack(fill="x", padx=6, pady=4)
             continue
         lbl_txt = str(label).lstrip()
+        if shortcut:
+            lbl_txt += "     " + shortcut
         gname, rest_txt = icons.resolve_glyph(lbl_txt)
         if not gname and lbl_txt:
             ch0 = lbl_txt[0]
@@ -718,7 +900,7 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
         if gname:
             is_light_bg = str(theme.BG_ELEVATED).lower().startswith(("#f", "#e", "#d", "#c"))
             icon_col = "#1E293B" if is_light_bg else theme.FG
-            vec_img = icons.get_icon(gname, color=icon_col, size=16)
+            vec_img = icons.get_icon(gname, color=icon_col, size=16, master=box)
             row = tk.Label(
                 box, text=("  " + rest_txt if rest_txt else ""), image=vec_img, compound="left",
                 bg=theme.BG_ELEVATED, fg=theme.FG, font=theme.font(10),
@@ -731,30 +913,112 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
                 box, text=lbl_txt, bg=theme.BG_ELEVATED, fg=theme.FG,
                 font=theme.font(10), anchor="w", padx=12, pady=5, cursor="hand2"
             )
+        row.configure(wraplength=max_width - 48, justify="left")
         is_active_item = str(label).lstrip().startswith("\u2713")
         base_bg = theme.BG_ACTIVE if is_active_item else theme.BG_ELEVATED
-        base_fg = "#38BDF8" if is_active_item else theme.FG
+        base_fg = theme.ACCENT if is_active_item else theme.FG
         if is_active_item:
             row.configure(bg=base_bg, fg=base_fg, font=theme.font(10, "bold"))
         row.pack(fill="x", pady=1)
         row.bind("<Enter>", lambda _e, r=row: r.configure(bg=theme.BG_HOVER, fg=theme.FG_BRIGHT))
         row.bind("<Leave>", lambda _e, r=row, bbg=base_bg, bfg=base_fg: r.configure(bg=bbg, fg=bfg))
-        def _invoke(_e, fn=command):
+        def _invoke(_e=None, fn=command):
             _close_menu()
-            try:
-                fn()
-            except Exception:
-                pass
+            fn()
+            return "break"
+        rows.append((row, _invoke, base_bg, base_fg))
+        row.configure(takefocus=True)
         row.bind("<ButtonRelease-1>", _invoke)
+        row.bind("<Return>", _invoke)
+        row.bind("<space>", _invoke)
 
     win.update_idletasks()
+    content_width = min(max_width, max(120, box.winfo_reqwidth()))
+    canvas.itemconfigure(content_id, width=content_width)
+    win.update_idletasks()
+    content_height = box.winfo_reqheight()
+    visible_height = min(content_height, max(100, win.winfo_screenheight() - 100))
+    canvas.configure(width=content_width, height=visible_height,
+                     scrollregion=(0, 0, content_width, content_height),
+                     yscrollincrement=20)
+    if content_height > visible_height:
+        scrollbar.pack(side="right", fill="y")
+    win.update_idletasks()
     mw, mh = win.winfo_reqwidth(), win.winfo_reqheight()
-    sw, sh = top.winfo_screenwidth(), top.winfo_screenheight()
-    x = min(max(4, int(getattr(event, "x_root", 100))), max(4, sw - mw - 8))
-    y = min(max(4, int(getattr(event, "y_root", 60))), max(4, sh - mh - 8))
+    x, y = clamp_to_screen(win, getattr(event, "x_root", 100),
+                           getattr(event, "y_root", 60), mw, mh)
     win.wm_geometry(f"+{x}+{y}")
+
+    def scroll_wheel(event):
+        step = ScrollFrame._wheel_step(event)
+        if step:
+            canvas.yview_scroll(step * 3, "units")
+        return "break"
+
+    for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+        win.bind(sequence, scroll_wheel, add="+")
+    win._menu_canvas = canvas
+
+    def move(step):
+        if not rows:
+            return "break"
+        old = selection[0]
+        if old >= 0:
+            row, _, bg, fg = rows[old]
+            row.configure(bg=bg, fg=fg)
+        selection[0] = (old + step) % len(rows) if old >= 0 else (0 if step > 0 else len(rows)-1)
+        row, _, _, _ = rows[selection[0]]
+        row.configure(bg=theme.BG_ACTIVE, fg=theme.FG_BRIGHT)
+        # Keyboard navigation must reveal even the final item in a long menu.
+        top_y = canvas.canvasy(0)
+        bottom_y = top_y + canvas.winfo_height()
+        row_y = row.winfo_y()
+        if row_y < top_y:
+            canvas.yview_moveto(row_y / max(1, content_height))
+        elif row_y + row.winfo_height() > bottom_y:
+            canvas.yview_moveto(max(0, row_y + row.winfo_height()
+                                    - canvas.winfo_height() + 20) / max(1, content_height))
+        return "break"
+
+    def choose(_event=None):
+        if selection[0] >= 0:
+            return rows[selection[0]][1]()
+        return "break"
+
+    # Install the key route before mapping the popup, not after the
+    # window manager has had a chance to change focus.
+    focus.bindtags((key_tag, *focus.bindtags()))
+    for sequence, callback in (("<Escape>", _close_menu),
+                               ("<Up>", lambda e: move(-1)),
+                               ("<Down>", lambda e: move(1)),
+                               ("<Return>", choose)):
+        binding = key_owner.bind_class(key_tag, sequence, callback)
+        if binding:
+            key_bindings.append((sequence, binding))
+        win.bind(sequence, callback)
+
+    def bind_outside():
+        nonlocal focus_job
+        focus_job = None
+        if not win.winfo_exists():
+            return
+        for sequence in ("<ButtonPress-1>", "<ButtonPress-3>"):
+            binding = top.bind(sequence, _outside, add="+")
+            if binding:
+                bindings.append((sequence, binding))
+        # Mapping a popup may activate it on Windows. Return focus to
+        # the original field after mapping has completed.
+        win.lift()
+        _restore_focus()
+
+    win.deiconify()
+    win.update_idletasks()
     win.lift()
-    win.bind("<Escape>", _close_menu)
+    _restore_focus()
+    focus_job = top.after_idle(bind_outside)
+    # Exposed only for deterministic interaction tests.
+    win._menu_move = move
+    win._menu_choose = choose
 
 
 def _selection(widget) -> str:
@@ -991,9 +1255,14 @@ def attach_edit_actions(widget, *, readonly: bool = False) -> None:
                 ("Вставити", lambda: clipboard_paste(widget)),
             ]
         items.append(("Виділити все", lambda: clipboard_select_all(widget)))
-        context_menu(widget, items, event)
+        context_menu(widget, items, event, shortcuts={
+            "Вирізати": "Ctrl+X", "Копіювати": "Ctrl+C",
+            "Вставити": "Ctrl+V", "Виділити все": "Ctrl+A"})
+        return "break"
 
     widget.bind("<Button-3>", show_menu)
+    widget.bind("<Shift-F10>", lambda e: show_menu(type("MenuPoint", (), {
+        "x_root": widget.winfo_rootx() + 12, "y_root": widget.winfo_rooty() + 18})()))
 
 
 def clamp_to_screen(window: tk.Misc, x: float, y: float,
@@ -1057,6 +1326,79 @@ def place_window(window: tk.Misc, *, width: int = 0, height: int = 0,
         return
 
 
+def remember_window(window: tk.Misc, key: str, *, default_zoomed: bool = False) -> None:
+    """Persist a real window's position/size without moving popovers.
+
+    Each window has an independent stable key. A normal rectangle survives
+    maximize/minimize; configure events are debounced and the last valid
+    rectangle is flushed on destruction.
+    """
+    from . import layout
+
+    if getattr(window, "_window_memory_key", None):
+        return
+    window._window_memory_key = key
+    path = layout.layout_path().with_name("windows.json")
+    saved = layout.load(path)
+    geometry = saved.get_text(key)
+    try:
+        min_w, min_h = window.minsize()
+        restored = layout.safe_geometry(geometry, window.winfo_screenwidth(),
+                                        window.winfo_screenheight(), min_w, min_h)
+        if restored:
+            window.geometry(restored)
+        if saved.is_visible(key + ".zoomed", default_zoomed):
+            try:
+                window.state("zoomed")
+            except tk.TclError:
+                pass
+    except tk.TclError:
+        pass
+    cache = {"geometry": restored if 'restored' in locals() else "", "zoomed": False}
+    pending = [None]
+
+    def flush():
+        pending[0] = None
+        if not cache["geometry"] and not cache["zoomed"]:
+            return
+        state = layout.load(path)
+        if cache["geometry"]:
+            state.set_text(key, cache["geometry"])
+        state.set_visible(key + ".zoomed", cache["zoomed"])
+        layout.save(state, path)
+
+    def capture(event=None):
+        if event is not None and event.widget is not window:
+            return
+        try:
+            state = window.state()
+            if state not in ("normal", "zoomed") or not window.winfo_ismapped():
+                return
+            cache["zoomed"] = state == "zoomed"
+            if state == "normal" and window.winfo_width() > 1 and window.winfo_height() > 1:
+                cache["geometry"] = window.geometry()
+            if pending[0] is not None:
+                window.after_cancel(pending[0])
+            pending[0] = window.after(350, flush)
+        except tk.TclError:
+            return
+
+    def closed(event):
+        if event.widget is not window:
+            return
+        if pending[0] is not None:
+            try:
+                window.after_cancel(pending[0])
+            except tk.TclError:
+                pass
+        flush()
+
+    window.bind("<Configure>", capture, add="+")
+    window.bind("<Map>", capture, add="+")
+    window.bind("<Destroy>", closed, add="+")
+    window.after_idle(capture)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Модальні вікна
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1066,55 +1408,70 @@ _ACTIVE_MODAL: Optional[tk.Misc] = None
 
 
 def acquire_modal(window: tk.Misc) -> bool:
-    """Зробити вікно модальним, якщо інше модальне вже не відкрите.
-
-    Раніше два діалоги могли відкритись одночасно (наприклад «Налаштування»
-    і «Вибір моделі»): обидва викликали ``grab_set()``, введення ділилось
-    між ними, і застосунок зависав. Повертає True, якщо вдалось захопити
-    введення.
-    """
+    """Acquire input only for a visible, explicitly modal dialog."""
     global _ACTIVE_MODAL
-    existing = _ACTIVE_MODAL
+    existing = active_modal()
     if existing is not None and existing is not window:
-        try:
-            if existing.winfo_exists():
-                return False
-        except tk.TclError:
-            pass
+        return False
     try:
+        window.update_idletasks()
+        if not window.winfo_viewable():
+            return False
+        current = window.grab_current()
+        if current is not None and current is not window:
+            return False
         window.grab_set()
     except tk.TclError:
         return False
     _ACTIVE_MODAL = window
-    try:
-        window.bind("<Destroy>", lambda _e=None: release_modal(window), add="+")
-    except tk.TclError:
-        pass
+
+    def ended(event):
+        # Toplevel bindtags also receive events from child controls.
+        if event.widget is window:
+            release_modal(window)
+
+    window.bind("<Destroy>", ended, add="+")
+    window.bind("<Unmap>", ended, add="+")
     return True
 
 
 def release_modal(window: tk.Misc) -> None:
-    """Звільнити введення (виклик при закритті вікна)."""
+    """Release only this window's own grab, not another active dialog."""
     global _ACTIVE_MODAL
     if _ACTIVE_MODAL is window:
         _ACTIVE_MODAL = None
     try:
-        window.grab_release()
-    except tk.TclError:
+        if window.grab_current() is window:
+            window.grab_release()
+    except (tk.TclError, KeyError):
         pass
 
 
 def active_modal() -> Optional[tk.Misc]:
-    """Вікно, що зараз тримає введення (або ``None``)."""
+    """Return an actual visible grab owner, never a stale hidden dialog."""
+    global _ACTIVE_MODAL
     window = _ACTIVE_MODAL
     if window is None:
         return None
     try:
-        if window.winfo_exists():
+        if window.winfo_exists() and window.winfo_viewable() and window.grab_current() is window:
             return window
-    except tk.TclError:
+    except (tk.TclError, KeyError):
         pass
+    release_modal(window)
     return None
+
+
+def recover_hidden_grab(root: tk.Misc) -> bool:
+    """Recover input only from an unmapped Toplevel; preserve live dialogs."""
+    try:
+        owner = root.grab_current()
+        if isinstance(owner, tk.Toplevel) and not owner.winfo_viewable():
+            release_modal(owner)
+            return True
+    except (tk.TclError, KeyError):
+        pass
+    return False
 
 
 def lift_modal(window: tk.Misc) -> None:
@@ -1255,6 +1612,7 @@ def open_only_modal(window: tk.Misc) -> bool:
     Один виклик замість трьох кроків у кожному діалозі — так жоден новий
     діалог не забуде прибрати картки під собою.
     """
+    close_context_menu()
     close_popovers()
     return acquire_modal(window)
 

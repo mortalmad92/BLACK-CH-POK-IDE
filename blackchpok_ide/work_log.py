@@ -161,6 +161,52 @@ def plural_steps(count: int) -> str:
     return f"{count} кроків"
 
 
+class ActivityLedger:
+    """Session-only projections of actual tool events; no claims from model prose."""
+
+    def __init__(self, limit: int = 200):
+        self.limit = max(1, limit)
+        self.rows: list[dict] = []
+
+    def clear(self):
+        self.rows.clear()
+
+    def record(self, event):
+        data = event.data
+        name = str(data.get("name") or "")
+        call_id = str(data.get("call_id") or "")
+        if event.kind == "tool_call":
+            self.rows.append({"name": name, "id": call_id,
+                              "arguments": str(data.get("arguments") or ""),
+                              "command": str(data.get("command_text") or ""),
+                              "ok": None, "result": "", "path": ""})
+        elif event.kind == "tool_result":
+            row = next((r for r in self.rows if call_id and r["id"] == call_id
+                        and r["ok"] is None), None)
+            if row is None:
+                row = next((r for r in self.rows if r["name"] == name
+                            and r["ok"] is None and not r["id"]), None)
+            if row is None:
+                row = {"name": name, "id": call_id, "arguments": "",
+                       "command": "", "path": ""}
+                self.rows.append(row)
+            row.update(name=str(data.get("effective_tool") or name),
+                       ok=data.get("ok") is True, result=str(event.text or ""),
+                       path=str(data.get("changed_path") or "") if data.get("ok") is True else "")
+        else:
+            return
+        del self.rows[:-self.limit]
+
+    def view(self, mode):
+        if mode == "files":
+            return list({row["path"]: row for row in self.rows if row["path"]}.values())
+        if mode == "commands":
+            return [row for row in self.rows if row["command"] or row["name"] == "run_command"]
+        if mode == "results":
+            return [row for row in self.rows if row["ok"] is not None]
+        return []
+
+
 class _Row:
     """Один рядок журналу: тримає віджети, щоб оновлювати стан на місці."""
 

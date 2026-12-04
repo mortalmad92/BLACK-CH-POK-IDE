@@ -28,9 +28,10 @@
 from __future__ import annotations
 
 import tkinter as tk
+from tkinter import ttk
 from typing import Callable, Optional, Sequence
 
-from . import task_plan, theme
+from . import task_plan, theme, widgets
 
 #: Період кадру спінера (мс).
 SPIN_MS = 110
@@ -44,10 +45,12 @@ class StageStrip(tk.Frame):
     #: Скільки етапів показуємо (решта — «і ще N»).
     VISIBLE = 6
 
-    def __init__(self, master: tk.Misc, fonts: theme.Theme) -> None:
-        super().__init__(master, bg=theme.BG_ALT, bd=0, highlightthickness=0)
+    def __init__(self, master: tk.Misc, fonts: theme.Theme, *, compact: bool = False) -> None:
+        super().__init__(master, bg=theme.BG_CARD, bd=0, highlightthickness=1,
+                         highlightbackground=theme.BORDER_SOFT)
         self.fonts = fonts
         self.columnconfigure(0, weight=1)
+        self._expanded = not compact
         self._stages: list[task_plan.Stage] = []
         self._goal = ""
         self._rows: list[tk.Widget] = []
@@ -61,21 +64,43 @@ class StageStrip(tk.Frame):
 
     # ── побудова ───────────────────────────────────────────────────────────
     def _build(self) -> None:
-        head = tk.Frame(self, bg=theme.BG_ALT)
-        head.grid(row=0, column=0, sticky="ew")
+        head = tk.Frame(self, bg=theme.BG_CARD)
+        head.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 3))
         head.columnconfigure(1, weight=1)
 
-        self.title = tk.Label(head, text="", bg=theme.BG_ALT, fg=theme.FG_DIM,
-                              font=theme.font(9, "bold"), anchor="w")
+        self.title = tk.Label(head, text="", bg=theme.BG_CARD, fg=theme.ACCENT,
+                              font=theme.font(11, "bold"), anchor="w")
         self.title.grid(row=0, column=0, sticky="w")
 
-        self.goal_label = tk.Label(head, text="", bg=theme.BG_ALT, fg=theme.FG_FAINT,
+        self.goal_label = tk.Label(head, text="", bg=theme.BG_CARD, fg=theme.FG_FAINT,
                                    font=theme.font(8), anchor="e")
         self.goal_label.grid(row=0, column=1, sticky="e", padx=(8, 0))
 
-        self.list_host = tk.Frame(self, bg=theme.BG_ALT)
-        self.list_host.grid(row=1, column=0, sticky="ew", pady=(2, 0))
+        self.detail_btn = widgets.HoverLabel(head, "План ▾", self._toggle_details,
+            bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(9), padx=8, pady=4)
+        self.detail_btn.grid(row=0, column=2, sticky="e", padx=(8, 0))
+        self.current_label = tk.Label(self, text="", bg=theme.BG_CARD, fg=theme.FG,
+            font=theme.font(10), anchor="w", justify="left")
+        self.current_label.grid(row=1, column=0, sticky="ew", padx=12, pady=(3, 5))
+        self.bind("<Configure>", lambda e: self.current_label.configure(
+            wraplength=max(80, e.width - 28)), add="+")
+        self.progress = ttk.Progressbar(self, mode="determinate", maximum=100)
+        self.progress.grid(row=2, column=0, sticky="ew", padx=12, pady=(3, 10))
+        self.list_host = tk.Frame(self, bg=theme.BG_CARD)
+        self.list_host.grid(row=3, column=0, sticky="ew", padx=12, pady=(2, 8))
+        self._show_details(self._expanded)
         self.grid_remove()
+
+    def _show_details(self, expanded: bool) -> None:
+        self._expanded = bool(expanded)
+        if self._expanded:
+            self.list_host.grid()
+        else:
+            self.list_host.grid_remove()
+        self.detail_btn.configure(text="План ▾" if self._expanded else "План ▸")
+
+    def _toggle_details(self) -> None:
+        self._show_details(not self._expanded)
 
     # ── дані ───────────────────────────────────────────────────────────────
     def _coerce_stages(self, stages):
@@ -83,17 +108,17 @@ class StageStrip(tk.Frame):
         out = []
         for idx, item in enumerate(stages or [], 1):
             if isinstance(item, str):
-                out.append(task_plan.Stage(index=idx, title=item.strip(), state=task_plan.STAGE_PENDING))
+                out.append(task_plan.Stage(index=idx, text=item.strip(), state=task_plan.STAGE_PENDING))
             else:
                 out.append(item)
         return out
 
     def set_stages(self, stages: Sequence[task_plan.Stage], *, goal: str = "") -> None:
-        stages = self._coerce_stages(stages)
         """Показати етапи задачі (перемальовує лише при зміні)."""
+        stages = self._coerce_stages(stages)
         self._stages = list(stages or ())
         self._goal = " ".join((goal or "").split())
-        signature = tuple((stage.text, stage.state) for stage in self._stages)
+        signature = self._stage_signature()
         if signature == self._signature:
             self._sync_spinner()
             return
@@ -101,44 +126,21 @@ class StageStrip(tk.Frame):
         self._paint()
         self._sync_spinner()
 
+    def _stage_signature(self) -> tuple:
+        return (self._goal, tuple((s.index, s.text, s.state, tuple(s.tools))
+                                  for s in self._stages))
+
     def update_stage(self, index: int, state: str) -> None:
-        """Оновити стан одного етапу (без перемальовки всього списку)."""
-        target: Optional[task_plan.Stage] = None
+        """Оновити стан, видимі рядки та прогрес за фактичними етапами."""
         for stage in self._stages:
             if stage.index == index:
-                if stage.state == state:
-                    return
                 stage.state = state
-                target = stage
-                break
-        if target is None:
-            return
-        self._signature = tuple((s.text, s.state) for s in self._stages)
-        mark = self._marks.get(index)
-        was_running = state == task_plan.STAGE_RUNNING
-        # Підпис інструментів є лише в поточного етапу, тож при зміні
-        # «хто зараз у роботі» список треба перемалювати — інакше підпис
-        # з'являвся б лише в того етапу, який був у роботі на момент побудови.
-        if was_running or self._had_running_hint(index):
-            self._paint()
-            self._sync_spinner()
-            return
-        if mark is not None:
-            try:
-                mark.configure(text=target.mark, fg=self._colour_for(state))
-            except tk.TclError:
-                self._paint()
+                signature = self._stage_signature()
+                if signature != self._signature:
+                    self._signature = signature
+                    self._paint()
                 self._sync_spinner()
                 return
-        self._paint_title()
-        self._sync_spinner()
-
-    def _had_running_hint(self, index: int) -> bool:
-        """Чи показувався в рядка підпис інструментів (рядок вищій)."""
-        for stage in self._stages:
-            if stage.index == index:
-                return bool(stage.tools_text())
-        return False
 
     def clear(self) -> None:
         """Прибрати смугу (нова задача або очищення чату)."""
@@ -190,60 +192,78 @@ class StageStrip(tk.Frame):
         self._paint_title()
 
         hidden = max(0, len(self._stages) - self.VISIBLE)
-        for stage in self._stages[: self.VISIBLE]:
+        # Keep the running stage visible even when it is beyond row six.
+        current = next((i for i, stage in enumerate(self._stages) if stage.running), 0)
+        start = min(max(0, current - self.VISIBLE + 2), hidden)
+        for stage in self._stages[start:start + self.VISIBLE]:
             self._rows.append(self._row(stage))
         if hidden:
-            more = tk.Label(self.list_host, text=f"і ще {hidden}",
-                            bg=theme.BG_ALT, fg=theme.FG_FAINT,
+            more = tk.Label(self.list_host, text=f"Ще етапів: {hidden} · відкрити план" if self.on_open else f"Ще етапів: {hidden}",
+                            bg=theme.BG_CARD, fg=theme.FG_FAINT,
                             font=theme.font(8), anchor="w")
             more.pack(fill="x", padx=(18, 0), pady=(1, 0))
+            if self.on_open:
+                more.configure(cursor="hand2", takefocus=True)
+                more.bind("<ButtonRelease-1>", lambda _e: self.on_open())
+                more.bind("<Return>", lambda _e: self.on_open())
             self._rows.append(more)
 
     def _paint_title(self) -> None:
         total = len(self._stages)
         done = sum(1 for stage in self._stages if stage.state == task_plan.STAGE_DONE)
-        running = self.running_index()
-        if running >= 0:
-            head = f"Етап {running + 1} з {total}"
+        running = next((i for i, stage in enumerate(self._stages, 1) if stage.running), 0)
+        if running:
+            head = f"Поточне завдання · {running}/{total}"
         elif total and done == total:
             head = f"Готово · усі {total} етапів"
         else:
             head = f"Етапи · {done} з {total}"
         try:
             self.title.configure(text=head)
-            self.goal_label.configure(text=self._goal[:70])
+            current = next((stage for stage in self._stages if stage.running), None)
+            if current is None:
+                current = next((stage for stage in self._stages if not stage.settled), None)
+            if current is not None:
+                summary = " ".join(str(current.text or "").split())
+            else:
+                summary = self._goal or ("Усі етапи виконано" if done == total else "Перевір стан етапів")
+            self.current_label.configure(text=summary)
+            percent = round(100 * done / total) if total else 0
+            self.goal_label.configure(text=f"Виконано {done}/{total} · {percent}%")
+            self.progress.configure(value=percent)
         except tk.TclError:
             pass
 
     def _row(self, stage: task_plan.Stage) -> tk.Widget:
-        row = tk.Frame(self.list_host, bg=theme.BG_ALT, cursor="hand2")
-        row.pack(fill="x", pady=0)
+        row = tk.Frame(self.list_host, bg=theme.BG_CARD, cursor="hand2")
+        row.pack(fill="x", pady=2)
         row.columnconfigure(1, weight=1)
 
         colour = self._colour_for(stage.state)
-        mark = tk.Label(row, text=stage.mark, bg=theme.BG_ALT, fg=colour,
+        mark = tk.Label(row, text=stage.mark, bg=theme.BG_CARD, fg=colour,
                         font=theme.font(10), width=2, anchor="w")
         mark.grid(row=0, column=0, sticky="w", padx=(0, 2))
         self._marks[stage.index] = mark
 
         text = " ".join((stage.text or "").split())
         shown = text if len(text) <= 90 else text[:89] + "…"
-        label = tk.Label(row, text=shown, bg=theme.BG_ALT,
+        label = tk.Label(row, text=shown, bg=theme.BG_CARD,
                          fg=theme.FG if stage.running else (
                              theme.FG_FAINT if stage.settled else theme.FG_DIM),
-                         font=theme.font(9), anchor="w", justify="left")
+                         font=theme.font(10), anchor="w", justify="left")
         label.grid(row=0, column=1, sticky="ew")
+        row.bind("<Configure>", lambda e: label.configure(wraplength=max(80, e.width - 34)), add="+")
 
         # Підпис інструментів: лише в поточного етапу — інакше шум.
         tools = stage.tools_text()
         if stage.running and tools:
-            hint = tk.Label(row, text=tools, bg=theme.BG_ALT, fg=theme.FG_FAINT,
+            hint = tk.Label(row, text=tools, bg=theme.BG_CARD, fg=theme.FG_FAINT,
                             font=theme.font(7), anchor="w", justify="left")
             hint.grid(row=1, column=1, sticky="ew")
 
         if self.on_open is not None:
             for widget in (row, mark, label):
-                widget.bind("<Button-1>", lambda _e: self.on_open())
+                widget.bind("<ButtonRelease-1>", lambda _e: self.on_open())
         return row
 
     # ── спінер ─────────────────────────────────────────────────────────────

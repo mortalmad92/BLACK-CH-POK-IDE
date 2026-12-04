@@ -330,6 +330,8 @@ class FirstRunWizard(tk.Toplevel):
     def _center(self, master: tk.Misc) -> None:
         """Розмістити майстер по центру батька, гарантовано в межах екрана."""
         widgets.place_window(self, width=680, height=620, center_on=master)
+        self.resizable(True, True)
+        widgets.remember_window(self, "first_run")
 
     # ── навігація кроками ──────────────────────────────────────────────────
     def show_step(self, key: str) -> None:
@@ -706,13 +708,7 @@ class FirstRunWizard(tk.Toplevel):
             self._ui(self._fail, f"{type(exc).__name__}: {exc}")
 
     def _finish(self, base_url: str, choice: hw.ModelChoice) -> None:
-        try:
-            _def_proj = Path.home() / "BlackChpokProjects"
-            _def_proj.mkdir(parents=True, exist_ok=True)
-            if self.settings is not None:
-                self.settings.workspace = _def_proj
-        except Exception:
-            pass
+        # Model setup must not silently change the selected workspace.
         self._stage = "done"
         self.progress.configure(value=100)
         self.cancel_btn.state(["disabled"])

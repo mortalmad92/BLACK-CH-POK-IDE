@@ -23,6 +23,7 @@ Completed / Queued), час і прев'ю останнього повідомл
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta
 import tkinter as tk
 from pathlib import Path
 from typing import Callable, Optional
@@ -39,9 +40,9 @@ LOG = logging.getLogger("blackchpok.chats")
 
 #: Людські підписи статусів.
 STATUS_LABELS = {
-    STATUS_WORKING: "Working",
-    STATUS_DONE: "Completed",
-    STATUS_QUEUED: "Queued",
+    STATUS_WORKING: "Працює",
+    STATUS_DONE: "Завершено",
+    STATUS_QUEUED: "У черзі",
     STATUS_IDLE: "",
 }
 
@@ -51,6 +52,22 @@ COMPACT_TITLE_CHARS = 26
 #: Панель, вужча за це, не показує правий блок «час · статус» окремою
 #: колонкою — інакше назва чату обрізається до кількох символів.
 NARROW_PANEL_WIDTH = 320
+
+
+def chat_group(chat, today=None) -> str:
+    """Group by actual activity date, with pinned chats first."""
+    if chat.pinned:
+        return "Закріплені"
+    today = today or datetime.now().date()
+    try:
+        day = datetime.fromtimestamp(float(chat.updated_at)).date()
+    except (ValueError, OSError, OverflowError, TypeError, AttributeError):
+        return "Раніше"
+    if day == today:
+        return "Сьогодні"
+    if day == today - timedelta(days=1):
+        return "Вчора"
+    return "Раніше"
 
 
 class _SessionRow(tk.Frame):
@@ -70,9 +87,11 @@ class _SessionRow(tk.Frame):
         compact: bool = False,
         narrow: bool = False,
     ) -> None:
-        bg = theme.BG_ACTIVE if active else theme.BG_CARD
-        super().__init__(master, bg=bg, bd=0, highlightthickness=1 if active else 0,
-                         highlightbackground=theme.ACCENT if active else theme.BORDER, cursor="hand2")
+        bg = theme.ACCENT_SOFT if active else theme.BG_CARD
+        super().__init__(master, bg=master.cget("bg"), bd=0, highlightthickness=0,
+                         cursor="hand2", takefocus=True)
+        self.surface = widgets.RoundedSurface(self, fill=bg,
+            border=theme.ACCENT if active else theme.BORDER, radius=12)
         self.chat = chat
         self._bg = bg
         self._active = active
@@ -84,7 +103,7 @@ class _SessionRow(tk.Frame):
 
         # ── колонка 0: статус-індикатор агента
         self.dot = pulse.PulseDot(self, size=11, bg=bg, state=self._dot_state(chat.status))
-        self.dot.grid(row=0, column=0, rowspan=2, padx=(10, 8), pady=(9, 8))
+        self.dot.grid(row=0, column=0, rowspan=2, padx=(12, 9), pady=(12, 10))
 
         # ── колонка 1: назва + прев'ю
         _ws_raw = str(getattr(chat, "workspace", "") or "").strip()
@@ -112,57 +131,25 @@ class _SessionRow(tk.Frame):
         self.title_label = tk.Label(
             self, text=title, bg=bg,
             fg=theme.FG_BRIGHT if active else theme.FG,
-            font=theme.font(9, "bold" if active else "normal"),
+            font=theme.font(11, "bold"),
             anchor="w", justify="left",
         )
-        self.title_label.grid(row=0, column=1, sticky="ew", padx=(0, 4), pady=(8, 0))
+        self.title_label.grid(row=0, column=1, sticky="ew", padx=(0, 4), pady=(12, 0))
 
-        if _ws_raw:
-            _ws_disp = _ws_raw if len(_ws_raw) <= 26 else (_ws_raw[:10] + "\u2026" + _ws_raw[-15:])
-            preview = f"\U0001f4c1 {_ws_disp}"
-        else:
-            preview = chat.preview(60) or "\u041f\u043e\u0440\u043e\u0436\u043d\u044f \u0441\u0435\u0441\u0456\u044f"
+        preview = chat.preview(46 if narrow else 72) or _ws_name or "Порожня сесія"
         self.preview_label = tk.Label(
-            self, text=preview, bg=bg, fg=theme.FG_FAINT,
-            font=theme.font(8), anchor="w", justify="left",
+            self, text=preview, bg=bg, fg=theme.FG_DIM,
+            font=theme.font(10), anchor="w", justify="left",
         )
-        self.preview_label.grid(row=1, column=1, sticky="ew", padx=(0, 4), pady=(1, 8))
+        self.preview_label.grid(row=1, column=1, sticky="ew", padx=(0, 4), pady=(4, 9))
 
-        # ── колонка 2: час + статус праворуч (лише коли є місце)
-        status_text = STATUS_LABELS.get(chat.status, "")
-        time_text = chat.age_text
-        if status_text and status_text != STATUS_LABELS.get(STATUS_IDLE):
-            caption = f"{time_text} · {status_text}" if time_text not in ("щойно",) else status_text
-        else:
-            caption = time_text
-        # У вузькій колонці правий блок з'їдає назву: тоді час переїздить
-        # у другий рядок, а назва отримує всю ширину. Без цього рядок
-        # виглядав як «Поясни т 2 хв · Completed» — обрізана назва.
-        show_meta = not narrow
-        self.meta_label = tk.Label(
-            self, text=caption, bg=bg, fg=theme.FG_FAINT,
-            font=theme.font(7), anchor="e", justify="right",
-        )
-        if show_meta:
-            self.meta_label.grid(row=0, column=2, sticky="e", padx=(0, 6), pady=(9, 0))
-
-        self.status_label = tk.Label(
-            self, text="", bg=bg, fg=theme.FG_FAINT,
-            font=theme.font(7), anchor="e",
-        )
-        if status_text:
-            colour = {
-                STATUS_WORKING: theme.STATUS_WORKING,
-                STATUS_DONE: theme.FG_FAINT,
-                STATUS_QUEUED: theme.STATUS_QUEUED,
-            }.get(chat.status, theme.FG_FAINT)
-            self.status_label.configure(text="● " + status_text, fg=colour)
-        if show_meta:
-            self.status_label.grid(row=1, column=2, sticky="e", padx=(0, 6), pady=(1, 8))
-        elif status_text:
-            # Вузько: статус і час стають частиною другого рядка.
-            extra = " · ".join(part for part in (time_text, status_text) if part)
-            self.preview_label.configure(text=f"{extra} · {preview}")
+        self.meta_label = tk.Label(self, text=chat.age_text, bg=bg, fg=theme.FG_DIM,
+                                   font=theme.font(8), anchor="e")
+        self.status_label = tk.Label(self, text="", bg=bg, fg=theme.FG_DIM,
+                                     font=theme.font(8), anchor="w")
+        if not narrow:
+            self.meta_label.grid(row=0, column=2, sticky="e", padx=(2, 8), pady=(8, 0))
+        self.status_label.grid(row=2, column=1, columnspan=2, sticky="w", pady=(0, 7))
 
         # ── колонка 3: іконки дій (архівувати · закрити)
         self.actions_host = tk.Frame(self, bg=bg, bd=0, highlightthickness=0)
@@ -178,23 +165,31 @@ class _SessionRow(tk.Frame):
             self._close)
         self.close_btn.pack(side="left")
 
-        for widget in (self, self.title_label, self.preview_label, self.meta_label):
-            widget.bind("<Button-1>", lambda _e: on_open())
+        for widget in (self, self.surface, self.title_label, self.preview_label, self.meta_label):
+            widget.bind("<ButtonRelease-1>", lambda _e: self.after_idle(on_open))
             widget.bind("<Button-3>", lambda e: on_menu(chat, e))
             widget.bind("<Enter>", self._hover_on)
             widget.bind("<Leave>", self._hover_off)
-        self.dot.bind("<Button-1>", lambda _e: on_open())
+        self.dot.bind("<ButtonRelease-1>", lambda _e: self.after_idle(on_open))
         self.dot.bind("<Button-3>", lambda e: on_menu(chat, e))
-        self.status_label.bind("<Button-1>", lambda _e: on_open())
+        self.status_label.bind("<ButtonRelease-1>", lambda _e: self.after_idle(on_open))
         self.status_label.bind("<Button-3>", lambda e: on_menu(chat, e))
-        self._hover_on()
+        self.bind("<Return>", lambda _e: self.after_idle(on_open))
+        self.bind("<space>", lambda _e: self.after_idle(on_open))
+        self.bind("<FocusIn>", lambda _e: self.surface.set_surface(self._bg, theme.ACCENT))
+        self.bind("<FocusOut>", lambda _e: self.surface.set_surface(
+            self._bg, theme.ACCENT if self._active else theme.BORDER))
+        self.refresh_status()
 
     def _make_icon(self, text: str, tip: str, command) -> tk.Label:
         """Іконка дії в рядку сесії (досить велика, щоб у неї влучити)."""
         label = tk.Label(self.actions_host, text=text, bg=self._bg, fg=theme.FG_FAINT,
                          font=theme.font(12), padx=4, pady=1, cursor="hand2",
                          bd=0, highlightthickness=0)
-        label.bind("<Button-1>", lambda _e: self._run(command))
+        label.configure(takefocus=True)
+        label.bind("<ButtonRelease-1>", lambda _e: self.after_idle(self._run, command))
+        label.bind("<Return>", lambda _e: self.after_idle(self._run, command))
+        label.bind("<space>", lambda _e: self.after_idle(self._run, command))
         label.bind("<Enter>", lambda _e: self._icon_hover(label, True))
         label.bind("<Leave>", lambda _e: self._icon_hover(label, False))
         label.bind("<Button-3>", lambda _e: "break")
@@ -242,19 +237,31 @@ class _SessionRow(tk.Frame):
     def _hover_off(self, _event=None) -> None:
         if self._active:
             return
+        try:
+            x, y = self.winfo_pointerxy()
+            if (self.winfo_rootx() <= x < self.winfo_rootx() + self.winfo_width()
+                    and self.winfo_rooty() <= y < self.winfo_rooty() + self.winfo_height()):
+                return
+        except tk.TclError:
+            pass
         self._recolor(theme.BG_CARD)
 
     def _recolor(self, bg: str) -> None:
         """Перефарбувати рядок і всі його підписи (колір береться з теми)."""
         self._bg = bg
         try:
-            self.configure(bg=bg)
+            self.surface.set_surface(bg, theme.ACCENT if self._active else theme.BORDER)
             for widget in (self.title_label, self.preview_label,
                            self.meta_label, self.status_label, self.dot,
                            self.actions_host, self.archive_btn, self.close_btn):
                 widget.configure(bg=bg)
         except tk.TclError:
             pass
+
+    def set_active(self, active: bool) -> None:
+        self._active = bool(active)
+        self.title_label.configure(fg=theme.FG_BRIGHT if active else theme.FG)
+        self._recolor(theme.ACCENT_SOFT if active else theme.BG_CARD)
 
     def refresh_status(self) -> None:
         """Оновити статус-крапку й підпис (без перестворення рядка).
@@ -272,24 +279,18 @@ class _SessionRow(tk.Frame):
         except tk.TclError:
             pass
         status_text = STATUS_LABELS.get(self.chat.status, "")
+        colour = {STATUS_WORKING: theme.ACCENT, STATUS_DONE: theme.SUCCESS,
+                  STATUS_QUEUED: theme.STATUS_QUEUED}.get(self.chat.status, theme.FG_DIM)
         try:
-            if status_text:
-                colour = {
-                    STATUS_WORKING: theme.STATUS_WORKING,
-                    STATUS_DONE: theme.FG_FAINT,
-                    STATUS_QUEUED: theme.STATUS_QUEUED,
-                }.get(self.chat.status, theme.FG_FAINT)
-                self.status_label.configure(text="● " + status_text, fg=colour)
-            else:
-                self.status_label.configure(text="")
-            # Час у першому рядку теж міняється після завершення роботи.
             time_text = self.chat.age_text
-            if status_text and time_text not in ("щойно", ""):
-                self.meta_label.configure(text=f"{time_text} · {status_text}")
-            elif status_text:
-                self.meta_label.configure(text=status_text)
+            self.meta_label.configure(text=time_text)
+            caption = " · ".join(part for part in (
+                time_text if self._narrow else "", status_text) if part)
+            self.status_label.configure(text=caption, fg=colour)
+            if caption:
+                self.status_label.grid()
             else:
-                self.meta_label.configure(text=time_text)
+                self.status_label.grid_remove()
         except tk.TclError:
             pass
 
@@ -354,7 +355,8 @@ class ChatListPanel(tk.Frame):
         # пошук, заголовок і список, щоб не дублювати головну дію.
 
         # ── пошук
-        search_host = tk.Frame(self, bg=theme.BG_CARD)
+        search_host = tk.Frame(self, bg=theme.BG_CARD, highlightthickness=1,
+                               highlightbackground=theme.BORDER_SOFT)
         search_host.grid(row=1, column=0, sticky="ew", padx=12, pady=(10, 8))
         search_host.columnconfigure(1, weight=1)
         icon = tk.Label(search_host, text="⌕", bg=theme.BG_CARD, fg=theme.FG_FAINT,
@@ -362,9 +364,9 @@ class ChatListPanel(tk.Frame):
         icon.grid(row=0, column=0, padx=(8, 2), pady=2)
         self.search_entry = tk.Entry(
             search_host, bg=theme.BG_CARD, fg=theme.FG, insertbackground=theme.FG_BRIGHT,
-            relief="flat", font=theme.font(9), bd=0, highlightthickness=0,
+            relief="flat", font=theme.font(10), bd=0, highlightthickness=0,
         )
-        self.search_entry.grid(row=0, column=1, sticky="ew", ipady=5, padx=(0, 6))
+        self.search_entry.grid(row=0, column=1, sticky="ew", ipady=7, padx=(0, 6))
         self.clear_search_btn = tk.Label(
             search_host, text="\u2715", bg=theme.BG_CARD, fg=theme.FG_FAINT,
             font=theme.font(8), cursor="hand2", padx=4
@@ -374,22 +376,22 @@ class ChatListPanel(tk.Frame):
         self.search_entry.bind("<FocusOut>", lambda _e: self._show_search_placeholder(True) if not self.search_entry.get().strip() else None)
         self.search_entry.bind("<KeyRelease>", self._on_search)
         self.search_entry.bind("<Escape>", lambda _e: self._clear_search())
-        self._search_placeholder = "\u041f\u043e\u0448\u0443\u043a\u2026"
+        self._search_placeholder = "Пошук у чатах…"
         self._has_placeholder = False
         self._show_search_placeholder(True)
 
         head = tk.Frame(self, bg=theme.BG_ALT)
         head.grid(row=2, column=0, sticky="ew", padx=(16, 12), pady=(2, 4))
         head.columnconfigure(0, weight=1)
-        self.section_label = tk.Label(head, text="ЧАТИ Й АГЕНТИ", bg=theme.BG_ALT,
-                                      fg=theme.FG_FAINT, font=theme.font(7, "bold"),
+        self.section_label = tk.Label(head, text="Історія розмов", bg=theme.BG_ALT,
+                                      fg=theme.FG_DIM, font=theme.font(10, "bold"),
                                       anchor="w")
         self.section_label.grid(row=0, column=0, sticky="w")
         widgets.Tip(self.section_label,
                     "Один список: кожна розмова — це сесія агента. "
                     "Іконки праворуч архівують або закривають чат.")
         self.count_label = tk.Label(head, text="", bg=theme.BG_ALT, fg=theme.FG_FAINT,
-                                    font=theme.font(7), anchor="e")
+                                    font=theme.font(9), anchor="e")
         self.count_label.grid(row=0, column=1, sticky="e")
 
         # ── список
@@ -473,7 +475,8 @@ class ChatListPanel(tk.Frame):
     def set_active(self, chat_id: str) -> None:
         """Підсвітити активну сесію без перечитування сховища."""
         self._active_id = chat_id or ""
-
+        for row_id, row in self._rows.items():
+            row.set_active(row_id == self._active_id)
 
     def _animate_working_labels(self) -> None:
         """BlackChpok IDE 3.0.0."""
@@ -501,9 +504,7 @@ class ChatListPanel(tk.Frame):
 
     def refresh(self) -> None:
         self._working_labels = []
-        if not getattr(self, '_wk_loop_started', False):
-            self._wk_loop_started = True
-            self.after(250, self._animate_working_labels)
+        # PulseDot owns animation; no permanent empty label timer.
         for child in self.host.winfo_children():
             child.destroy()
         self._rows.clear()
@@ -533,8 +534,17 @@ class ChatListPanel(tk.Frame):
                 anchor="w", fill="x", padx=14, pady=12)
             return
 
+        groups = {}
         for chat in chats:
-            self._chat_row(chat)
+            groups.setdefault(chat_group(chat), []).append(chat)
+        for name in ("Закріплені", "Сьогодні", "Вчора", "Раніше"):
+            if name not in groups:
+                continue
+            tk.Label(self.host, text=name, bg=theme.BG_ALT, fg=theme.FG_DIM,
+                     font=theme.font(9, "bold"), anchor="w").pack(
+                         fill="x", padx=10, pady=(12, 5))
+            for chat in groups[name]:
+                self._chat_row(chat)
 
     def set_compact(self, compact: bool) -> None:
         """Вузька колонка: коротші назви, менше службових підписів."""
@@ -556,7 +566,7 @@ class ChatListPanel(tk.Frame):
             compact=self.compact,
             narrow=self._narrow(),
         )
-        row.pack(fill="x")
+        row.pack(fill="x", padx=8, pady=(0, 8))
         self._rows[chat.id] = row
 
     def _narrow(self) -> bool:
@@ -603,6 +613,8 @@ class ChatListPanel(tk.Frame):
             self._notify(f"Чат закрито: {chat.title or 'Без назви'}")
             self.refresh()
             return
+        if self.on_close_chat is not None:
+            return  # declining confirmation must never archive the chat
         # Запасний шлях: без оболонки закриття = архівування.
         self.store.archive(chat.id, True)
         self.refresh()

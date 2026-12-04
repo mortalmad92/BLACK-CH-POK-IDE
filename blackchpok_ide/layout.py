@@ -43,6 +43,13 @@ class Layout:
 
     values: dict[str, int] = field(default_factory=dict)
     visible: dict[str, bool] = field(default_factory=dict)
+    text: dict[str, str] = field(default_factory=dict)
+
+    def get_text(self, key: str, default: str = "") -> str:
+        return self.text.get(key, default)
+
+    def set_text(self, key: str, value: str) -> None:
+        self.text[key] = str(value)
 
     # ── числа ──────────────────────────────────────────────────────────────
     def get(self, key: str, default: int = 0) -> int:
@@ -69,7 +76,8 @@ class Layout:
 
     # ── серіалізація ───────────────────────────────────────────────────────
     def to_dict(self) -> dict[str, Any]:
-        return {"values": dict(self.values), "visible": dict(self.visible)}
+        return {"values": dict(self.values), "visible": dict(self.visible),
+                "text": dict(self.text)}
 
     @classmethod
     def from_dict(cls, data: Any) -> "Layout":
@@ -90,7 +98,13 @@ class Layout:
         if isinstance(visible, dict):
             for key, value in visible.items():
                 clean_visible[str(key)] = bool(value)
-        return cls(values=clean_values, visible=clean_visible)
+        raw_text = data.get("text")
+        clean_text = ({str(k): v for k, v in raw_text.items() if isinstance(v, str)}
+                      if isinstance(raw_text, dict) else {})
+        # Accept the legacy geometry string if it was written by older builds.
+        if isinstance(values, dict) and isinstance(values.get("window_size"), str):
+            clean_text.setdefault("window_size", values["window_size"])
+        return cls(values=clean_values, visible=clean_visible, text=clean_text)
 
 
 def load(path: Path | None = None) -> Layout:
@@ -119,6 +133,23 @@ def save(layout: Layout, path: Path | None = None) -> None:
         temp.replace(target)
     except OSError as exc:
         LOG.warning("Не вдалось зберегти розкладку: %s", exc)
+
+
+def safe_geometry(raw: str, screen_w: int, screen_h: int,
+                  min_w: int = 1, min_h: int = 1) -> str:
+    """Restore normal geometry, clamped to a reachable primary screen."""
+    import re
+    match = re.fullmatch(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)", str(raw or ""))
+    if not match:
+        return ""
+    width, height, x, y = map(int, match.groups())
+    if screen_w <= 0 or screen_h <= 0 or width <= 0 or height <= 0:
+        return ""
+    width = min(screen_w, max(min_w, width))
+    height = min(max(1, screen_h - 40), max(min_h, height))
+    x = max(0, min(x, screen_w - width))
+    y = max(0, min(y, screen_h - height - 40))
+    return f"{width}x{height}+{x}+{y}"
 
 
 def clamp(value: int, low: int, high: int) -> int:

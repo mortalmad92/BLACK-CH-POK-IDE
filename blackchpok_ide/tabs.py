@@ -28,11 +28,11 @@ if __package__ in (None, ""):                        # pragma: no cover
     _root = _Path(__file__).resolve().parent.parent
     if str(_root) not in _sys.path:
         _sys.path.insert(0, str(_root))
-    from blackchpok_ide import theme, widgets
+    from blackchpok_ide import theme, widgets, icons
     from blackchpok_ide import workspace as ws
     from blackchpok_ide.editor import CodeEditor
 else:
-    from . import theme, widgets, workspace as ws
+    from . import theme, widgets, icons, workspace as ws
     from .editor import CodeEditor
 
 MODIFIED_DOT = "●"
@@ -61,7 +61,9 @@ class _TabLabel(tk.Frame):
         self.modified = False
 
         self.inner = tk.Frame(self, bg=theme.BG_ALT)
-        self.inner.pack(padx=(11, 4), pady=4)
+        self.inner.pack(padx=(11, 6), pady=6)
+        self.active_line = tk.Frame(self, bg=theme.BG_ALT, height=2)
+        self.active_line.pack(side="bottom", fill="x")
 
         self.title_label = tk.Label(self.inner, text=title, bg=theme.BG_ALT, fg=theme.FG_DIM,
                                     font=theme.font(9), bd=0, cursor="hand2")
@@ -88,6 +90,7 @@ class _TabLabel(tk.Frame):
         for widget in (self, self.inner, self.title_label, self.close_label):
             widget.configure(bg=colour)
         self.title_label.configure(fg=theme.FG_BRIGHT if active else theme.FG_DIM)
+        self.active_line.configure(bg=theme.ACCENT if active else theme.BG_ALT)
 
     def set_title(self, title: str, modified: bool) -> None:
         self.modified = modified
@@ -150,6 +153,9 @@ class EditorTabs(tk.Frame):
         on_changed: Optional[Callable[[], None]] = None,
         on_new_tab: Optional[Callable[[], None]] = None,
         on_analysis: Optional[Callable[[object, object], None]] = None,
+        on_open_file: Optional[Callable[[], None]] = None,
+        on_command_palette: Optional[Callable[[], None]] = None,
+        on_toggle_sidebar: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(master, bg=theme.BG_EDITOR, bd=0, highlightthickness=0)
         self.fonts = fonts
@@ -160,6 +166,9 @@ class EditorTabs(tk.Frame):
         self.on_changed = on_changed
         self.on_new_tab = on_new_tab
         self.on_analysis = on_analysis
+        self.on_open_file = on_open_file
+        self.on_command_palette = on_command_palette
+        self.on_toggle_sidebar = on_toggle_sidebar
         self.editors: dict[str, CodeEditor] = {}
         self.paths: dict[str, Path] = {}
         self._by_path: dict[str, str] = {}
@@ -207,47 +216,127 @@ class EditorTabs(tk.Frame):
         self.content.rowconfigure(0, weight=1)
         self.content.columnconfigure(0, weight=1)
 
-        self.empty_hint = tk.Frame(self.content, bg="#0d1424", bd=0, highlightthickness=0)
-        self.empty_hint.place(relx=0.5, rely=0.46, anchor="center")
+        # The empty editor uses the same palette as every other workspace.
+        # Cards invoke the same real handlers as the keyboard shortcuts.
+        self.empty_hint = tk.Frame(self.content, bg=theme.BG_EDITOR, bd=0)
+        self.empty_hint.place(relx=0.5, rely=0.5, anchor="center", relwidth=0.86)
+        self.empty_hint.columnconfigure(0, weight=1)
+        tk.Label(self.empty_hint, text="РОБОЧА ОБЛАСТЬ",
+                 bg=theme.BG_EDITOR, fg=theme.ACCENT,
+                 font=theme.font(10, "bold")).pack(anchor="w", pady=(0, 8))
+        tk.Label(self.empty_hint, text="Почни роботу над проєктом",
+                 bg=theme.BG_EDITOR, fg=theme.FG_BRIGHT,
+                 font=theme.font(24, "bold"), justify="left", wraplength=600).pack(anchor="w")
+        tk.Label(self.empty_hint, text="Відкрий файл у провіднику або вибери одну з дій нижче.",
+                 bg=theme.BG_EDITOR, fg=theme.FG_DIM,
+                 font=theme.font(12), justify="left", wraplength=600).pack(
+                     anchor="w", pady=(8, 24))
 
-        tk.Label(self.empty_hint, text="\u25c8  BlackChpok IDE 3.1.0", bg="#0d1424", fg="#f8fafc", font=("Segoe UI", 17, "bold")).pack(anchor="center")
-        tk.Label(self.empty_hint, text="Autonomous Cross-Platform AI Workspace \u00b7 BlackChpok Chain ($CHPOK)", bg="#0d1424", fg="#38bdf8", font=("Segoe UI", 9, "bold")).pack(anchor="center", pady=(3, 18))
-
-        grid_f = tk.Frame(self.empty_hint, bg="#0d1424")
-        grid_f.pack(fill="x", pady=(0, 12))
+        grid_f = tk.Frame(self.empty_hint, bg=theme.BG_EDITOR)
+        grid_f.pack(fill="x")
         grid_f.columnconfigure(0, weight=1, uniform="tcard")
         grid_f.columnconfigure(1, weight=1, uniform="tcard")
 
-        def _hub_card(r: int, c: int, icon: str, title: str, key_hint: str, accent: str, seq: str) -> None:
-            card = tk.Frame(grid_f, bg="#131c31", highlightbackground="#24324d", highlightthickness=1, cursor="hand2")
-            card.grid(row=r, column=c, sticky="nsew", padx=7, pady=7)
-            tk.Frame(card, bg=accent, height=3).pack(fill="x")
-            top = tk.Frame(card, bg="#131c31")
-            top.pack(fill="x", padx=14, pady=(10, 3))
-            tk.Label(top, text=f"{icon}  {title}", bg="#131c31", fg="#f8fafc", font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 14))
-            tk.Label(top, text=key_hint, bg="#1e293b", fg=accent, font=("Consolas", 8, "bold"), padx=7, pady=2).pack(side="right")
-            tk.Label(card, text="\u041d\u0430\u0442\u0438\u0441\u043d\u0456\u0442\u044c \u0434\u043b\u044f \u0448\u0432\u0438\u0434\u043a\u043e\u0433\u043e \u0437\u0430\u043f\u0443\u0441\u043a\u0443", bg="#131c31", fg="#94a3b8", font=("Segoe UI", 8)).pack(anchor="w", padx=14, pady=(0, 10))
-            for w in (card, top, *card.winfo_children(), *top.winfo_children()):
-                w.bind("<Button-1>", lambda _e, s=seq: self.winfo_toplevel().event_generate(s))
+        self.workspace_cards = {}
 
-        _hub_card(0, 0, "\u2726", "\u0421\u0442\u0432\u043e\u0440\u0438\u0442\u0438 \u043d\u043e\u0432\u0438\u0439 \u0444\u0430\u0439\u043b", "Ctrl+N", "#38bdf8", "<Control-n>")
-        _hub_card(0, 1, "\u25a3", "\u0428\u0432\u0438\u0434\u043a\u0435 \u0432\u0456\u0434\u043a\u0440\u0438\u0442\u0442\u044f \u0444\u0430\u0439\u043b\u0443", "Ctrl+P", "#10b981", "<Control-p>")
-        _hub_card(1, 0, "\u26a1", "\u041f\u0430\u043b\u0456\u0442\u0440\u0430 \u043a\u043e\u043c\u0430\u043d\u0434 IDE", "Ctrl+Shift+P", "#a78bfa", "<Control-Shift-P>")
-        _hub_card(1, 1, "\u25eb", "\u0411\u043e\u043a\u043e\u0432\u0456 \u043f\u0430\u043d\u0435\u043b\u0456 \u0442\u0430 \u0444\u0430\u0439\u043b\u0438", "Ctrl+B", "#f59e0b", "<Control-b>")
+        def _hub_card(key, r, c, icon, title, description, key_hint, action):
+            card = tk.Frame(grid_f, bg=theme.BG_EDITOR, highlightthickness=0,
+                            cursor="hand2", takefocus=bool(action))
+            card.surface = widgets.RoundedSurface(card, fill=theme.BG_CARD,
+                                                  border=theme.BORDER, radius=14)
+            self.workspace_cards[key] = card
+            card.grid(row=r, column=c, sticky="nsew", padx=(0, 10), pady=(0, 10))
+            mark = widgets.HoverLabel(card, text="", icon=icon, icon_size=24,
+                                      bg=theme.BG_CARD, fg=theme.ACCENT, padx=0, pady=0)
+            mark.pack(anchor="w", padx=16, pady=(14, 6))
+            title_label = tk.Label(card, text=title, bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
+                     font=theme.font(12, "bold"), wraplength=220, justify="left")
+            title_label.pack(anchor="w", padx=16)
+            detail_label = tk.Label(card, text=description, bg=theme.BG_CARD, fg=theme.FG_DIM,
+                     font=theme.font(10), wraplength=220, justify="left")
+            detail_label.pack(anchor="w", padx=16, pady=(6, 12))
+            tk.Label(card, text=key_hint, bg=theme.BG_INPUT, fg=theme.FG_DIM,
+                     font=theme.font(9), padx=8, pady=4).pack(anchor="w", padx=16, pady=(0, 14))
+            card.bind("<Configure>", lambda e: (
+                title_label.configure(wraplength=max(50, e.width - 34)),
+                detail_label.configure(wraplength=max(50, e.width - 34))), add="+")
+            # Tk synthetic key events depend on keyboard focus, modifier
+            # state and platform. Dispatch the real callback instead.
+            def invoke(_event=None):
+                if callable(action):
+                    # Finish Tk's mouse dispatch before a callback can open
+                    # a new window or hide/reparent this card.
+                    self.after_idle(action)
+                return "break"
 
-        info_card = tk.Frame(self.empty_hint, bg="#131c31", highlightbackground="#24324d", highlightthickness=1)
-        info_card.pack(fill="x", padx=7, pady=(6, 0))
-        tk.Label(
-            info_card,
-            text="\u2713 Ed25519 + SHA-256 Ledger   \u00b7   \u2713 Mainline DHT (BEP-5 Zero-IP)   \u00b7   \u2713 Hard Cap 21,000,000 $CHPOK",
-            bg="#131c31", fg="#cbd5e1", font=("Segoe UI", 8, "bold"), padx=16, pady=9,
-        ).pack(anchor="center")
+            def paint(active):
+                color = theme.BG_HOVER if active else theme.BG_CARD
+                card.surface.set_surface(color, theme.ACCENT if active else theme.BORDER)
+                for child in card.winfo_children():
+                    if child is not shortcut and child is not card.surface:
+                        child.configure(bg=color)
+
+            def enter(_event=None):
+                if callable(action):
+                    paint(True)
+
+            def leave(_event=None):
+                # Moving between the icon, title and body is still hovering.
+                if not card.winfo_exists():
+                    return
+                x, y = card.winfo_pointerxy()
+                inside = (card.winfo_rootx() <= x < card.winfo_rootx() + card.winfo_width()
+                          and card.winfo_rooty() <= y < card.winfo_rooty() + card.winfo_height())
+                if not inside:
+                    paint(False)
+
+            shortcut = card.winfo_children()[-1]
+            for widget in (card, *card.winfo_children()):
+                widget.configure(cursor="hand2" if callable(action) else "arrow")
+                widget.bind("<Button-1>", lambda _e: card.focus_set())
+                widget.bind("<ButtonRelease-1>", invoke)
+                widget.bind("<Enter>", enter)
+                widget.bind("<Leave>", leave)
+            card.bind("<Return>", invoke)
+            card.bind("<space>", invoke)
+            card.bind("<FocusIn>", lambda _e: paint(True))
+            card.bind("<FocusOut>", lambda _e: paint(False))
+            if not callable(action):
+                shortcut.configure(text="Недоступно")
+
+        _hub_card("new", 0, 0, "file_plus", "Новий файл", "Створи файл у редакторі.",
+                  "Ctrl+N", self._request_new_tab)
+        _hub_card("open", 0, 1, "folder_open", "Відкрити файл", "Знайди файл у проєкті.",
+                  "Ctrl+P", self.on_open_file or self._request_open_file)
+        _hub_card("commands", 1, 0, "command", "Палітра команд", "Усі дії IDE в одному пошуку.",
+                  "Ctrl+Shift+P", self.on_command_palette)
+        _hub_card("sidebar", 1, 1, "sidebar", "Бічна панель", "Перемкни навігацію та файли.",
+                  "Ctrl+B", self.on_toggle_sidebar)
+        # Chain information belongs to the dedicated Wallet / Chain views,
+        # not the empty code editor.
+
+        def _fit_empty(_event=None):
+            # Cap the dashboard on wide monitors; allow it to shrink in Web
+            # split mode. The original editor and shortcuts remain intact.
+            width = max(1, self.content.winfo_width())
+            available = min(820, max(1, width - 40))
+            self.empty_hint.place_configure(width=available, relwidth=0)
+            for label in self.empty_hint.winfo_children():
+                if isinstance(label, tk.Label):
+                    label.configure(wraplength=max(50, available - 8))
+        self.content.bind("<Configure>", _fit_empty, add="+")
 
     def _request_new_tab(self) -> None:
         if self.on_new_tab:
             self.on_new_tab()
         else:
             self.new_file()
+
+    def _request_open_file(self) -> None:
+        """Standalone EditorTabs also offers a real file dialog."""
+        path = filedialog.askopenfilename(parent=self, title="Відкрити файл")
+        if path:
+            self.open_file(Path(path))
 
     def _sync_scrollregion(self, _event=None) -> None:
         self._canvas.configure(scrollregion=self._canvas.bbox("all"))

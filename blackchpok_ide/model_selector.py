@@ -105,12 +105,14 @@ class ModelSelector(tk.Toplevel):
         search = tk.Frame(body, bg=theme.BG_INPUT)
         search.grid(row=1, column=0, sticky="ew", padx=ROW_PAD_X, pady=(0, 6))
         search.columnconfigure(0, weight=1)
+        self.search_var = tk.StringVar(master=self)
         self.search = tk.Entry(
-            search, bg=theme.BG_INPUT, fg=theme.FG, insertbackground=theme.FG_BRIGHT,
+            search, textvariable=self.search_var, bg=theme.BG_INPUT, fg=theme.FG, insertbackground=theme.FG_BRIGHT,
             relief="flat", bd=0, highlightthickness=0, font=theme.font(9),
         )
         self.search.grid(row=0, column=0, sticky="ew", padx=(8, 4), pady=4)
-        self.search.bind("<KeyRelease>", self._on_search)
+        self.search_var.trace_add("write", self._on_search)
+        widgets.attach_edit_actions(self.search)
         self.search.bind("<Return>", lambda _e: self.choose())
         self.search.bind("<Down>", lambda _e: self.move(1))
         self.search.bind("<Up>", lambda _e: self.move(-1))
@@ -139,22 +141,21 @@ class ModelSelector(tk.Toplevel):
             self.summary.configure(text=summary)
         self.render()
 
-    def _on_search(self, _event=None) -> None:
+    def _on_search(self, *_args) -> None:
         try:
-            self.query = self.search.get().strip()
+            self.query = self.search_var.get().strip()
         except tk.TclError:
             return
         self.render(reset_selection=True)
 
     def render(self, *, reset_selection: bool = False) -> None:
-        for row in self._rows:
+        for row in self.rows_host.winfo_children():
             try:
                 row.destroy()
             except tk.TclError:
                 pass
         self._rows.clear()
-        if reset_selection:
-            self._selected = -1
+        self._selected = -1
 
         visible = [entry for entry in self.entries if entry.matches(self.query)]
         if not visible:
@@ -180,8 +181,11 @@ class ModelSelector(tk.Toplevel):
             for entry in items:
                 self._row(entry, active=entry.name == current_name)
 
-        if 0 <= self._selected < len(self._rows):
-            self._paint_selection()
+        selectable = self._selectable_rows()
+        self._selected = next((i for i, row in enumerate(selectable)
+                               if row.entry.name == current_name), 0)
+        self._paint_selection()
+        self.scroll.canvas.yview_moveto(0)
         self._resize()
 
     def _row(self, entry: providers.ModelEntry, *, active: bool) -> None:
@@ -201,12 +205,12 @@ class ModelSelector(tk.Toplevel):
         name = tk.Label(row, text=entry.name, bg=bg,
                         fg=theme.FG_BRIGHT if active else theme.FG,
                         font=(ROW_FONT, ROW_NAME_SIZE), anchor="w")
+        name.configure(justify="left", wraplength=300)
         name.grid(row=0, column=1, sticky="ew", pady=(ROW_PAD_Y, 0))
 
-        if active:
-            tk.Label(row, text="✓", bg=bg, fg=theme.ACCENT,
-                     font=(ROW_FONT, ROW_NAME_SIZE, "bold")).grid(
-                row=0, column=2, padx=(4, 4))
+        mark = tk.Label(row, text="✓" if active else "", bg=bg, fg=theme.ACCENT,
+                        font=(ROW_FONT, ROW_NAME_SIZE, "bold"))
+        mark.grid(row=0, column=2, padx=(4, 4))
 
         forget = None
         if entry.path and str(entry.path).lower().endswith(".gguf"):
@@ -216,11 +220,14 @@ class ModelSelector(tk.Toplevel):
             widgets.Tip(forget, "Видалити зі списку і з диска")
             forget.bind("<Button-1>", lambda _event, item=entry: self._delete(item))
 
-        meta = tk.Label(row, text=entry.meta_text, bg=bg, fg=theme.FG_DIM,
-                        font=(ROW_FONT, ROW_META_SIZE), anchor="w")
+        meta = tk.Label(row, text=f"{entry.meta_text} · {entry.state_text}", bg=bg, fg=theme.FG_DIM,
+                        font=(ROW_FONT, ROW_META_SIZE), anchor="w", justify="left", wraplength=320)
         meta.grid(row=1, column=1, columnspan=3, sticky="ew", pady=(0, ROW_PAD_Y))
 
-        labels = (dot, name, meta)
+        row._base_bg = bg
+        row.bind("<Configure>", lambda e: (name.configure(wraplength=max(80, e.width - 85)),
+                 meta.configure(wraplength=max(80, e.width - 55))), add="+")
+        labels = (dot, name, meta, mark)
         for widget in (row, *labels):
             widget.bind("<Enter>", lambda _e, r=row: self._hover(r, True))
             widget.bind("<Leave>", lambda _e, r=row: self._hover(r, False))
@@ -231,11 +238,11 @@ class ModelSelector(tk.Toplevel):
     def _hover(self, row: tk.Frame, enter: bool) -> None:
         if not hasattr(row, "entry"):
             return
-        colour = theme.BG_HOVER if enter else theme.BG_ELEVATED
+        colour = theme.BG_HOVER if enter else row._base_bg
         try:
             row.configure(bg=colour)
             for child in row.winfo_children():
-                if isinstance(child, tk.Label) and child.cget("fg") != theme.ACCENT:
+                if isinstance(child, tk.Label):
                     child.configure(bg=colour)
         except tk.TclError:
             pass
@@ -260,21 +267,41 @@ class ModelSelector(tk.Toplevel):
         if self.on_manage is not None:
             self.on_manage()
 
+    def _selectable_rows(self) -> list[tk.Frame]:
+        return [row for row in self._rows if hasattr(row, "entry")]
+
     def move(self, step: int) -> str:
-        selectable = [row for row in self._rows if hasattr(row, "entry")]
+        selectable = self._selectable_rows()
         if not selectable:
             return "break"
         self._selected = (self._selected + step) % len(selectable)
         self._paint_selection()
+        self._reveal_selection()
         return "break"
 
+    def _reveal_selection(self) -> None:
+        selectable = self._selectable_rows()
+        if not 0 <= self._selected < len(selectable):
+            return
+        self.update_idletasks()
+        row = selectable[self._selected]
+        canvas = self.scroll.canvas
+        total = max(1, self.rows_host.winfo_height())
+        top = canvas.canvasy(0)
+        bottom = top + canvas.winfo_height()
+        y = row.winfo_y()
+        if y < top:
+            canvas.yview_moveto(y / total)
+        elif y + row.winfo_height() > bottom:
+            canvas.yview_moveto(max(0, y + row.winfo_height() - canvas.winfo_height()) / total)
+
     def _paint_selection(self) -> None:
-        selectable = [row for row in self._rows if hasattr(row, "entry")]
+        selectable = self._selectable_rows()
         for index, row in enumerate(selectable):
             self._hover(row, index == self._selected)
 
     def choose(self) -> str:
-        selectable = [row for row in self._rows if hasattr(row, "entry")]
+        selectable = self._selectable_rows()
         if 0 <= self._selected < len(selectable):
             self._pick(selectable[self._selected].entry)  # type: ignore[attr-defined]
         return "break"
@@ -289,7 +316,7 @@ class ModelSelector(tk.Toplevel):
             self.update_idletasks()
             rows = len([row for row in self._rows if hasattr(row, "entry")])
             heads = len(self._rows) - rows
-            content = 150 + heads * 24 + rows * 44
+            content = 150 + heads * 24 + rows * 60
             anchor = self._anchor
             width = 460
             if anchor is not None and anchor.winfo_exists():
@@ -332,6 +359,7 @@ class ModelSelector(tk.Toplevel):
                 pass
             self.lift()
             self.search.focus_set()
+            self._reveal_selection()
         except tk.TclError:
             return
 

@@ -80,6 +80,10 @@ class LivePreviewPanel(tk.Frame):
 
     def _toggle_fullscreen_preview(self) -> None:
         try:
+            controller = getattr(self.winfo_toplevel(), "toggle_browser_focus", None)
+            if callable(controller):
+                controller()
+                return
             host = getattr(self, "master", None)
             split = getattr(host, "master", None) if host is not None else None
             if host is None or split is None:
@@ -105,36 +109,43 @@ class LivePreviewPanel(tk.Frame):
             pass
 
     def set_viewport_mode(self, mode: str = "desktop", target_w: int = 0) -> str:
-        """BlackChpok IDE 3.0.0."""
-        m = str(mode or "desktop").strip().lower()
-        presets = {"mobile": 415, "phone": 415, "smartphone": 415, "tablet": 790, "desktop": 0, "pc": 0}
-        if m not in presets:
-            m = "desktop"
-        width = target_w if target_w > 0 else presets[m]
-        self._viewport_mode = "mobile" if m in ("mobile", "phone", "smartphone") else ("tablet" if m == "tablet" else "desktop")
-        for k, b in getattr(self, "_vp_btns", {}).items():
-            try:
-                b.configure(fg="#38BDF8" if k == self._viewport_mode else theme.FG_DIM)
-            except Exception:
-                pass
+        """Apply actual Chromium viewport emulation, without moving other panes."""
+        aliases = {"phone": "mobile", "smartphone": "mobile", "pc": "desktop"}
+        key = str(mode or "desktop").strip().lower()
+        key = aliases.get(key, key)
+        presets = {"mobile": (390, 844), "tablet": (768, 1024), "desktop": (0, 0)}
+        if key not in presets:
+            text = f"Невідомий режим браузера: {mode}"
+            self._note(text)
+            return text
+        view = self.inner.view
+        if not getattr(view, "debug_port", None):
+            text = "Спершу відкрий сторінку у вбудованому браузері."
+            self._note(text)
+            return text
         try:
-            top = self.winfo_toplevel()
-            pw = getattr(top, "_split", None) or getattr(top, "main_split", None)
-            total_w = top.winfo_width()
-            if width > 0 and total_w > width + 260:
-                if pw is not None and hasattr(pw, "sashpos"):
-                    panes = pw.panes()
-                    if len(panes) >= 2:
-                        pw.sashpos(len(panes) - 2, max(240, total_w - width))
-            elif width == 0 and total_w > 900:
-                if pw is not None and hasattr(pw, "sashpos"):
-                    panes = pw.panes()
-                    if len(panes) >= 2:
-                        pw.sashpos(len(panes) - 2, int(total_w * 0.52))
-            self.reload_page()
-        except Exception:
-            pass
-        return f"...?? .........: {self._viewport_mode}"
+            session = view.ensure_cdp(timeout=1.0)
+            if session is None:
+                raise RuntimeError("CDP-сесія недоступна.")
+            width, height = presets[key]
+            if key == "desktop":
+                ok = session.clear_viewport()
+            else:
+                width = int(target_w or width)
+                ok = session.set_viewport(width, height, mobile=False)
+            if not ok:
+                raise RuntimeError(getattr(session, "last_error", "") or "Chromium відхилив команду.")
+        except Exception as exc:
+            LOG.warning("Viewport change failed: %s", exc)
+            text = f"Не вдалося змінити режим браузера: {exc}"
+            self._note(text)
+            return text
+        self._viewport_mode = key
+        for k, button in getattr(self, "_vp_btns", {}).items():
+            button.configure(fg=theme.ACCENT if k == key else theme.FG_DIM)
+        text = "Режим браузера: Desktop" if key == "desktop" else f"Режим браузера: {width}×{height}"
+        self._note(text)
+        return text
 
     def _resize_preview(self, delta: int) -> None:
         try:
@@ -230,12 +241,12 @@ class LivePreviewPanel(tk.Frame):
         self.open_btn.pack(side="left")
         # ── сторінка як дані: інспектор, консоль, знімок, перевірка
         self.inspect_btn = widgets.IconButton(
-            actions, "◎", self.toggle_inspect, bg=theme.BG_ALT,
+            actions, "", self.toggle_inspect, icon="inspect", bg=theme.BG_ALT,
             fg=theme.FG_DIM, font=theme.font(10),
             tooltip="Інспектор елементів: натисни на елемент сайту й передай агенту")
         self.inspect_btn.pack(side="left")
         self.console_btn = widgets.IconButton(
-            actions, "⚠", self.collect_console, bg=theme.BG_ALT,
+            actions, "", self.collect_console, icon="terminal", bg=theme.BG_ALT,
             fg=theme.FG_DIM, font=theme.font(10),
             tooltip="Консоль сторінки: помилки JS, ресурсів і HTTP")
         self.console_btn.pack(side="left")
@@ -249,8 +260,8 @@ class LivePreviewPanel(tk.Frame):
         self._viewport_mode = "desktop"
         self._vp_btns = {}
         for vp_key, vp_icon, vp_w, vp_tip in (
-            ("mobile", "\U0001f4f1 390", 415, "\u0420\u0435\u0436\u0438\u043c \u0441\u043c\u0430\u0440\u0442\u0444\u043e\u043d\u0430 (390\u00d7844)"),
-            ("tablet", "\U0001f4df 768", 790, "\u0420\u0435\u0436\u0438\u043c \u043f\u043b\u0430\u043d\u0448\u0435\u0442\u0430 (768\u00d71024)"),
+            ("mobile", "\U0001f4f1 390", 390, "\u0420\u0435\u0436\u0438\u043c \u0441\u043c\u0430\u0440\u0442\u0444\u043e\u043d\u0430 (390\u00d7844)"),
+            ("tablet", "\U0001f4df 768", 768, "\u0420\u0435\u0436\u0438\u043c \u043f\u043b\u0430\u043d\u0448\u0435\u0442\u0430 (768\u00d71024)"),
             ("desktop", "\U0001f5a5 PC", 0, "\u0420\u0435\u0436\u0438\u043c \u043a\u043e\u043c\u043f'\u044e\u0442\u0435\u0440\u0430 (\u0448\u0438\u0440\u043e\u043a\u0438\u0439 \u0435\u043a\u0440\u0430\u043d)"),
         ):
             vbtn = widgets.HoverLabel(
@@ -438,6 +449,7 @@ class LivePreviewPanel(tk.Frame):
             self.status_label.configure(text=text)
         except tk.TclError:
             pass
+        self._cancel_timer()
         self._tick_state()
 
     def _note(self, text: str) -> None:
@@ -746,12 +758,16 @@ class LivePreviewPanel(tk.Frame):
         """Виконати дію над сторінкою: screenshot | audit | responsive."""
         provider = getattr(self, "action_provider", None)
         if provider is None:
-            return "Браузер ще не запущено."
-        try:
-            result = provider(name)
-        except Exception as exc:  # noqa: BLE001 - дія не має ламати панель
-            return f"{type(exc).__name__}: {exc}"
-        return str(result or "")
+            result = "Браузер ще не запущено."
+        else:
+            try:
+                result = provider(name)
+            except Exception as exc:  # noqa: BLE001
+                LOG.exception("Browser action failed: %s", name)
+                result = f"{type(exc).__name__}: {exc}"
+        text = str(result or "Дія не повернула результат.")
+        self._note(text)
+        return text
 
     # ── делегування (сумісність із кодом вікна) ────────────────────────────
     @property

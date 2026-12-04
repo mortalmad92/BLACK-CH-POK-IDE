@@ -54,46 +54,46 @@ AI_AGENT = LayoutProfile(
     key="ai-agent",
     label="AI Agent",
     tip="Широкий діалог з агентом, контекст проєкту праворуч, термінал знизу",
-    sidebar_width=300,
-    chat_width=480,
-    context_width=236,
+    sidebar_width=250,
+    chat_width=560,
+    context_width=260,
     bottom_height=220,
     chat_visible=True,
     context_visible=True,
     preview_visible=False,
     bottom_visible=True,
-    chat_share=0.56,
+    chat_share=0.32,
 )
 
 CODE_EDITOR = LayoutProfile(
     key="code",
     label="Code Editor",
     tip="Редактор на весь екран, діалог вузькою колонкою",
-    sidebar_width=260,
-    chat_width=420,
-    context_width=212,
+    sidebar_width=240,
+    chat_width=440,
+    context_width=240,
     bottom_height=180,
     chat_visible=True,
     context_visible=False,
     preview_visible=False,
     bottom_visible=False,
-    chat_share=0.34,
+    chat_share=0.24,
 )
 
 WEB_DEV = LayoutProfile(
     key="web",
     label="Web Development",
     tip="Код ліворуч, сайт у Live Browser праворуч, термінал знизу",
-    sidebar_width=250,
-    chat_width=400,
-    context_width=200,
+    sidebar_width=230,
+    chat_width=420,
+    context_width=240,
     preview_width=760,
     bottom_height=240,
     chat_visible=True,
     context_visible=False,
     preview_visible=True,
     bottom_visible=True,
-    chat_share=0.32,
+    chat_share=0.22,
 )
 
 DEBUGGING = LayoutProfile(
@@ -160,6 +160,18 @@ def for_window(width: int, height: int) -> LayoutProfile:
     if width < 1440 or height < 760:
         return CODE_EDITOR
     return AI_AGENT
+
+
+def preferred_chat_width(profile: LayoutProfile, width: int) -> int:
+    """Scale a newly selected preset to an ultrawide workspace.
+
+    This is a preset preference only: subsequent sash dragging is still
+    saved normally, and pane_widths applies the final editor reservation.
+    """
+    if profile.key == "minimal":
+        return profile.chat_width
+    total = max(0, int(width))
+    return max(profile.chat_width, min(860, round(total * profile.chat_share)))
 
 
 def labels() -> list[tuple[str, str]]:

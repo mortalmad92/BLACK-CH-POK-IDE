@@ -25,7 +25,7 @@ import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, messagebox, ttk
 from typing import Any, Optional
 
 from . import (
@@ -47,6 +47,7 @@ from . import (
     deep_mode,
     diff_stats,
     header_bar,
+    icons,
     layout_profiles,
     workspace_geometry,
     longchat,
@@ -75,6 +76,7 @@ from . import (
     session_header,
     task_plan,
     tools_panel,
+    tool_windows,
     queue_engine,
     trace_store,
     voice,
@@ -414,6 +416,8 @@ class BlackChpokIDE(tk.Tk):
             except Exception:                        # noqa: BLE001
                 LOG.warning("Пам'ять не підключено до реєстру", exc_info=True)
         self.layout = layout.load()
+        if workspace_geometry.migrate_shell_layout(self.layout):
+            layout.save(self.layout)
         # Живе тестування: агент запускає/клікає/знімає скріншоти застосунку.
         self.app = AppController(self._project_root)
         self.registry.attach_app_controller(self.app)
@@ -642,45 +646,14 @@ class BlackChpokIDE(tk.Tk):
                 pass
 
     def _apply_start_geometry(self) -> None:
-        """Відкрити вікно на весь екран (або збереженим розміром).
-
-        Чому на весь екран: в IDE чотири колонки — навігація, діалог,
-        редактор і контекст. У вікні 1560×940 діалог лишався вузькою
-        смужкою, а форма вводу зникала за межами екрана. Користувач просив:
-        «розширити вікна на повному екрані».
-
-        Якщо користувач змінив розмір мишкою, ``_remember_layout`` зберіг
-        його — тоді відкриваємо саме той розмір, а не нав'язуємо свій.
-        """
-        saved = None
+        """Restore main-window geometry before constructing the workspace."""
         try:
-            saved = self.layout.get("window_size", "") if hasattr(self, "layout") else None
-        except Exception:  # noqa: BLE001
-            saved = None
-        if saved and isinstance(saved, str) and "x" in saved:
-            try:
-                self.geometry(saved)
-                return
-            except tk.TclError:
-                pass
-        # Типово — максимальний робочий простір екрана (без панелі задач).
-        try:
-            screen_w = self.winfo_screenwidth()
-            screen_h = self.winfo_screenheight()
-            self.geometry(f"{max(1020, screen_w)}x{max(640, screen_h - 80)}+0+0")
+            width = max(1020, self.winfo_screenwidth() - 40)
+            height = max(640, self.winfo_screenheight() - 80)
+            self.geometry(f"{width}x{height}+0+0")
         except tk.TclError:
             self.geometry("1560x940")
-        # Розгорнути на весь екран після побудови — щоб Tk не скинув
-        # розмір, коли віджети почнуть просити місце.
-        try:
-            self.state("zoomed")
-        except tk.TclError:
-            pass
-        # Після розгортання саші ТРЕБА перерахувати: вони були розставлені
-        # під початковий розмір, і при 3440 px діалог лишався вузькою
-        # смужкою зліва, а решта вікна — порожньою.
-        for delay in (60, 240, 600):
-            self._sash_after(delay)
+        widgets.remember_window(self, "main", default_zoomed=True)
 
     def _apply_icon(self) -> None:
         from .config import resource_dir
@@ -745,7 +718,7 @@ class BlackChpokIDE(tk.Tk):
         view_menu.add_command(label="Панель агента", accelerator="Ctrl+Alt+B", command=self.toggle_chat)
         view_menu.add_command(label="Колонка контексту", command=self.toggle_context)
         view_menu.add_command(label="Live Preview", accelerator="Ctrl+Alt+V", command=self.toggle_preview)
-        view_menu.add_command(label="Термінал", accelerator="Ctrl+`", command=self.toggle_bottom)
+        view_menu.add_command(label="Термінал", accelerator="Ctrl+`", command=self.toggle_terminal)
         view_menu.add_command(label="Сайт у браузері", accelerator="Ctrl+Alt+P",
                               command=self.open_site)
         view_menu.add_separator()
@@ -777,7 +750,7 @@ class BlackChpokIDE(tk.Tk):
                               command=lambda: self.show_side("rag"))
         view_menu.add_command(label="Інструменти агента", accelerator="Ctrl+Alt+T",
                               command=lambda: self.show_side("tools"))
-        view_menu.add_command(label="Черга завдань", accelerator="Ctrl+Alt+J", command=lambda: self.show_side("queue"))
+        view_menu.add_command(label="Компактна черга завдань", accelerator="Ctrl+Alt+J", command=lambda: self.show_side("queue"))
         view_menu.add_command(label="MCP-сервери", command=lambda: self.show_side("mcp"))
         view_menu.add_separator()
         view_menu.add_command(label="Хаб моделей…", accelerator="Ctrl+Shift+M", command=self.open_model_hub)
@@ -879,8 +852,9 @@ class BlackChpokIDE(tk.Tk):
         # змінити її можна було лише в налаштуваннях, чого ніхто не робить.
         from tkinter import ttk
 
+        self._build_activity_rail(outer)
         self.side_split = ttk.PanedWindow(outer, orient="horizontal")
-        self.side_split.grid(row=1, column=0, columnspan=2, sticky="nsew")
+        self.side_split.grid(row=1, column=1, sticky="nsew")
         self._build_sidebar(self.side_split)
         self._build_centre(self.side_split)
 
@@ -907,6 +881,103 @@ class BlackChpokIDE(tk.Tk):
         # команди: кожна з них посилається на реальні віджети.
         self._register_commands()
         self._refresh_header()
+
+    def _build_activity_rail(self, parent) -> None:
+        """Always-visible navigation; existing panels remain the only instances."""
+        rail = tk.Frame(parent, bg=theme.RAIL_BG, width=156, bd=0)
+        rail.grid(row=1, column=0, sticky="ns")
+        rail.pack_propagate(False)
+        self.activity_rail = rail
+        self._activity_buttons = {}
+        actions = (
+            ("chats", "chat", "Чати й агенти", lambda: self.show_side("chats")),
+            ("explorer", "files", "Файли", lambda: self.show_side("explorer")),
+            ("tasks", "tasks", "Центр завдань", lambda: self.show_bottom("tasks")),
+            ("changes", "git", "Зміни Git", lambda: self.show_side("changes")),
+            ("neuromesh", "infinity", "NEUROMESH", lambda: self.show_side("neuromesh")),
+            ("tools", "wrench", "Інструменти", lambda: self.show_side("tools")),
+            ("mcp", "mcp", "MCP", lambda: self.show_side("mcp")),
+            ("runtime", "cpu", "Локальний рушій", lambda: self.show_side("runtime")),
+        )
+        labels = {"chats": "Чати", "explorer": "Файли", "tasks": "Завдання",
+                  "changes": "Git", "neuromesh": "Пам'ять", "tools": "Засоби",
+                  "mcp": "MCP", "runtime": "Рушій"}
+        for key, icon, tip, action in actions:
+            button = widgets.HoverLabel(
+                rail, text=labels[key], icon=icon, icon_size=22, command=action, bg=theme.RAIL_BG,
+                fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
+                hover_fg=theme.FG_BRIGHT, active_bg=theme.ACCENT_SOFT,
+                active_fg=theme.ACCENT, font=theme.font(11, "bold"),
+                padx=12, pady=11, anchor="w", takefocus=True)
+            button.configure(compound="left", text="  " + labels[key])
+            button.pack(fill="x", padx=7, pady=3)
+            widgets.Tip(button, tip)
+            self._activity_buttons[key] = button
+        settings_button = widgets.HoverLabel(
+            rail, text="Налаштування", icon="settings", icon_size=20, command=self.open_settings, bg=theme.RAIL_BG,
+            fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
+            hover_fg=theme.FG_BRIGHT, font=theme.font(10, "bold"), padx=10, pady=10, anchor="w")
+        settings_button.configure(compound="left", text="  Налаштування")
+        settings_button.pack(side="bottom", fill="x", padx=7, pady=8)
+        widgets.Tip(settings_button, "Налаштування")
+        # Derive the width from the actual fonts and DPI instead of clipping
+        # localized captions inside a fixed-size icon rail.
+        rail.update_idletasks()
+        rail.configure(width=max(156, settings_button.winfo_reqwidth() + 14,
+                                 *(b.winfo_reqwidth() + 14 for b in self._activity_buttons.values())))
+
+    def _build_workspace_bar(self) -> None:
+        surface = tk.Frame(self.main_area, bg=theme.BORDER, bd=0)
+        surface.grid(row=0, column=0, sticky="ew")
+        bar = tk.Frame(surface, bg=theme.BG_ALT, bd=0)
+        bar.pack(fill="x", pady=(0, 1), ipady=3)
+        self.workspace_bar = bar
+        self._workspace_buttons = {}
+        for key, label, action, tip in (
+            ("code", "Код", lambda: self.apply_profile("code"), "Редактор і файли"),
+            ("ai-agent", "AI агент", lambda: self.apply_profile("ai-agent"), "Агент і черга"),
+            ("web", "Сайт", lambda: self.apply_profile("web"), "Код і живе прев'ю"),
+            ("browser", "Браузер", self.toggle_browser_focus, "Вбудований браузер на всю робочу область"),
+            ("debug", "Налагодження", lambda: self.apply_profile("debug"), "Термінал і контекст"),
+            ("minimal", "Чат", lambda: self.apply_profile("minimal"), "Зосереджений діалог"),
+            ("models", "Моделі", self.open_model_hub, "Окреме вікно хабу моделей"),
+        ):
+            btn = widgets.HoverLabel(
+                bar, text=label, icon={"code": "code", "ai-agent": "agent", "web": "desktop",
+                                       "browser": "globe", "debug": "bug", "minimal": "chat",
+                                       "models": "models", "crypto": "network"}[key],
+                icon_size=16, command=action, bg=theme.BG_ALT,
+                fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
+                hover_fg=theme.FG_BRIGHT, active_bg=theme.ACCENT_SOFT,
+                active_fg=theme.ACCENT, font=theme.font(11, "bold"),
+                padx=12, pady=9, takefocus=True)
+            btn.pack(side="left", padx=(4, 0))
+            widgets.Tip(btn, tip)
+            self._workspace_buttons[key] = btn
+        for label, icon, action, tip in (
+            ("Термінал", "terminal", self.toggle_terminal, "Окреме вікно термінала (Ctrl+`)"),
+            ("Пошук", "search", self.open_project_search, "Пошук у проєкті (Ctrl+Shift+F)"),
+        ):
+            button = widgets.HoverLabel(bar, text=label, icon=icon, icon_size=16,
+                command=action, bg=theme.BG_ALT, fg=theme.FG_DIM,
+                font=theme.font(10, "bold"), padx=10, pady=9)
+            button.pack(side="left", padx=(4, 0))
+            widgets.Tip(button, tip)
+        for label, action, tip in (
+            ("refresh", self.confirm_reset_layout, "Скинути компонування до типового"),
+            ("maximize", self.toggle_dock_maximized, "Розгорнути / відновити останнє вікно інструментів"),
+            ("panel_bottom", self.toggle_bottom, "Показати останній інструмент / сховати всі вікна"),
+            ("panel_right", self.toggle_context, "Інспектор контексту"),
+            ("chat", self.toggle_chat, "Показати / сховати AI Agent (Ctrl+Alt+B)"),
+            ("split", self.toggle_preview, "Показати / сховати Live Preview"),
+        ):
+            btn = widgets.IconButton(bar, "", action, icon=label, size=18, bg=theme.BG_ALT,
+                                     fg=theme.FG_DIM, font=theme.font(10), tooltip=tip)
+            btn.pack(side="right", padx=2)
+
+    def _highlight_workspace(self, key: str = "") -> None:
+        for name, button in getattr(self, "_workspace_buttons", {}).items():
+            button.set_active(name == key)
 
     def _on_sash_press(self, _event=None) -> None:
         """Почався рух межі: перерахунки розкладки на паузі."""
@@ -936,7 +1007,7 @@ class BlackChpokIDE(tk.Tk):
             on_palette=self.command_palette,
             on_project_menu=lambda anchor: self._show_project_menu(anchor),
             on_model_menu=lambda anchor: self.show_model_selector(anchor=anchor),
-            on_agent_menu=lambda anchor: self.show_mode_menu(anchor=anchor),
+            on_agent_menu=lambda anchor: self._header_menu("cat_agent", anchor),
             on_git_menu=lambda anchor: self._show_git_menu(anchor),
             on_more_menu=lambda anchor: self._show_more_menu(anchor),
             # Клік по великому статусу моделі відкриває самодіагностику:
@@ -963,6 +1034,7 @@ class BlackChpokIDE(tk.Tk):
         """
         command_registry.register_all(self)
     def run_command(self, key: str) -> bool:
+        """Dispatch a UI action and surface failures instead of silent clicks."""
         _header_quick = {
             "file.open_dialog": self.open_file_dialog,
             "file.save_all": lambda: self.tabs.save_all(),
@@ -978,24 +1050,31 @@ class BlackChpokIDE(tk.Tk):
             "view.settings": self.open_settings,
             "ui.test_dropdowns": lambda: self.header_bar.run_dropdown_self_test(),
             "view.model_hub": self.open_model_hub,
-            "view.terminal": self.toggle_bottom,
+            "view.terminal": self.toggle_terminal,
             "view.sidebar": self.toggle_sidebar,
             "run.start": self.start_site,
-            "run.stop": self.stop_plan,
+            "run.stop": self.stop_site,
             "run.browser": self.open_live_browser,
             "agent.toggle_web": lambda: self.show_side("tools"),
         }
         if key in _header_quick:
-            _header_quick[key]()
+            try:
+                _header_quick[key]()
+            except Exception as exc:
+                LOG.exception("Команда шапки %s не виконана", key)
+                self.set_status(f"Не вдалося виконати команду {key}: {exc}")
+                return False
             return True
-        """Виконати команду з реєстру (шапка, палітра, меню — усе через неї)."""
         command = commands.get(key)
         if command is None:
-            LOG.debug("Невідома команда: %s", key)
+            LOG.warning("Невідома команда: %s", key)
+            self.set_status(f"Невідома команда: {key}")
             return False
+        was_enabled = command.is_enabled()
         ok = command.run()
-        if not ok and command.enabled is not None:
-            self.set_status(f"«{command.label}» зараз недоступна.")
+        if not ok:
+            self.set_status(f"«{command.label}» зараз недоступна." if not was_enabled
+                            else f"Не вдалося виконати «{command.label}» — дивись журнал IDE.")
         self._refresh_header()
         return ok
 
@@ -1129,6 +1208,9 @@ class BlackChpokIDE(tk.Tk):
         return None
 
     def _header_menu(self, which: str, anchor=None) -> None:
+        if which in ("cat_agent", "cat_tools", "cat_help"):
+            self._popup(anchor, self._reference_menu_items(which))
+            return
         if which in ("cat_file", "cat_edit", "cat_view", "cat_mode", "cat_git"):
             if which == "cat_file":
                 self._popup(anchor, self._menu_items_for("file"))
@@ -1140,9 +1222,11 @@ class BlackChpokIDE(tk.Tk):
                 self._show_git_menu(anchor)
             elif which == "cat_mode":
                 self._popup(anchor, [
+                    ("Поточний режим агента", lambda: self.show_mode_menu(anchor)),
+                    ("", None),
                     ("\u221e  \u0410\u0432\u0442\u043e\u043d\u043e\u043c\u043d\u0438\u0439 \u0440\u0435\u0436\u0438\u043c (\u0441\u0442\u0430\u0440\u0442 / \u0441\u0442\u043e\u043f)", self.show_autonomous),
                     ("\u2261  \u0410\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0437\u0430\u0446\u0456\u0457 \u0442\u0430 \u0447\u0435\u0440\u0433\u0430 \u0437\u0430\u0434\u0430\u0447", lambda: self.show_side("queue")),
-                    ("\u263d  \u041d\u0456\u0447\u043d\u0430 \u0437\u043c\u0456\u043d\u0430 (4 \u0433\u043e\u0434 \u0441\u0430\u043c\u043e\u0432\u0434\u043e\u0441\u043a\u043e\u043d\u0430\u043b\u0435\u043d\u043d\u044f)", lambda: self.run_command("agent.night_shift") if hasattr(self, "run_command") else self.show_autonomous()),
+                    ("\u263d  \u041d\u0456\u0447\u043d\u0430 \u0437\u043c\u0456\u043d\u0430 (4 \u0433\u043e\u0434 \u0441\u0430\u043c\u043e\u0432\u0434\u043e\u0441\u043a\u043e\u043d\u0430\u043b\u0435\u043d\u043d\u044f)", self.start_night_shift),
                     ("", None),
                     ("\u2726  \u0421\u043a\u0456\u043b\u0438 \u0430\u0433\u0435\u043d\u0442\u0430", lambda: self.show_side("skills")),
                     ("\u25eb  \u0411\u0430\u0437\u0430 \u0437\u043d\u0430\u043d\u044c (RAG)", lambda: self.show_side("rag")),
@@ -1150,7 +1234,7 @@ class BlackChpokIDE(tk.Tk):
                     ("", None),
                     ("\uff0b  \u041d\u043e\u0432\u0438\u0439 \u0447\u0430\u0442", self.new_chat),
                     ("\u2913  \u0415\u043a\u0441\u043f\u043e\u0440\u0442 \u0447\u0430\u0442\u0443", self.export_current_chat),
-                    ("\u2715  \u041e\u0447\u0438\u0441\u0442\u0438\u0442\u0438 \u043f\u043e\u0442\u043e\u0447\u043d\u0438\u0439 \u0447\u0430\u0442", lambda: self.chat.clear() if hasattr(self.chat, "clear") else None),
+                    ("\u2715  \u041e\u0447\u0438\u0441\u0442\u0438\u0442\u0438 \u043f\u043e\u0442\u043e\u0447\u043d\u0438\u0439 \u0447\u0430\u0442", self.clear_current_chat),
                 ])
             return
         """Меню шапки: ``git`` і «⋯».
@@ -1163,6 +1247,27 @@ class BlackChpokIDE(tk.Tk):
             self._show_git_menu(anchor)
         elif which == "more":
             self._show_more_menu(anchor)
+
+    def _reference_menu_items(self, menu: str) -> list[tuple[str, Optional[object]]]:
+        """Use registered commands for the visible agent, tools and help menus."""
+        if menu == "cat_tools":
+            rows = [
+                ("Інструменти агента", lambda: self.show_side("tools")),
+                ("MCP-сервери", lambda: self.show_side("mcp")),
+                ("Скіли", lambda: self.show_side("skills")),
+                ("База знань (RAG)", lambda: self.show_side("rag")),
+                ("NEUROMESH MEMORY", lambda: self.show_side("neuromesh")),
+                ("Веб-інструменти", lambda: self.run_command("agent.web_tools")),
+            ]
+            return rows
+        categories = {"Агент", "Чат", "Завдання"} if menu == "cat_agent" else {"Довідка"}
+        rows = []
+        for command in commands.all_commands():
+            if command.category in categories:
+                label = command.label + (f"  ({command.shortcut})" if command.shortcut else "")
+                rows.append((label, (lambda k=command.key: self.run_command(k))
+                             if command.is_enabled() else None))
+        return rows
 
     def _menu_items_for(self, group: str) -> list[tuple[str, Optional[object]]]:
         if group == "edit":
@@ -1184,7 +1289,7 @@ class BlackChpokIDE(tk.Tk):
             label = command.label
             if command.shortcut:
                 label = f"{label}  ({command.shortcut})"
-            rows.append((label, command.run if command.is_enabled() else None))
+            rows.append((label, (lambda k=command.key: self.run_command(k)) if command.is_enabled() else None))
         return rows
 
     def _popup(self, anchor, rows: list[tuple[str, Optional[object]]]) -> None:
@@ -1221,7 +1326,7 @@ class BlackChpokIDE(tk.Tk):
                 label = command.label
                 if command.shortcut:
                     label = f"{label}  ({command.shortcut})"
-                rows.append((label, command.run if command.is_enabled() else None))
+                rows.append((label, (lambda k=command.key: self.run_command(k)) if command.is_enabled() else None))
         self._popup(anchor or self.header_bar.more_btn, rows)
 
     def _show_project_menu(self, anchor=None) -> None:
@@ -1307,14 +1412,20 @@ class BlackChpokIDE(tk.Tk):
                                "Масштаб інтерфейсу: 100 → 110 → 125 → 150 %")
 
         # ── головна дія: новий чат (підпис українською)
+        self.chat_section_title = tk.Label(
+            self.sidebar, text="Чати", bg=theme.BG_ALT, fg=theme.FG_BRIGHT,
+            font=theme.font(17, "bold"), anchor="w", padx=4, pady=6)
         self.new_session_btn = tk.Label(
             self.sidebar, text="＋  Новий чат", bg=theme.BTN_BG, fg=theme.BTN_FG,
-            font=theme.font(10, "bold"), padx=12, pady=8, cursor="hand2", anchor="w",
+            font=theme.font(12, "bold"), padx=12, pady=12, cursor="hand2", anchor="center",
         )
-        self.new_session_btn.pack(fill="x", padx=theme.SPACE_MD, pady=(0, theme.SPACE_MD))
+        # Only the chat-list view owns this action. Other views use AI Agent.
         self.new_session_btn.bind("<Enter>", lambda _e: self.new_session_btn.configure(bg=theme.BTN_HOVER))
         self.new_session_btn.bind("<Leave>", lambda _e: self.new_session_btn.configure(bg=theme.BTN_BG))
-        self.new_session_btn.bind("<Button-1>", lambda _e: self.new_chat_session())
+        self.new_session_btn.configure(takefocus=True)
+        self.new_session_btn.bind("<ButtonRelease-1>", lambda _e: self.after_idle(self.new_chat_session))
+        self.new_session_btn.bind("<Return>", lambda _e: self.after_idle(self.new_chat_session))
+        self.new_session_btn.bind("<space>", lambda _e: self.after_idle(self.new_chat_session))
         widgets.Tip(self.new_session_btn, "Створити нового агента (Ctrl+Alt+N)")
 
         # ── меню розділів ПРИБРАНО: ліворуч лишились самі чати.
@@ -1330,7 +1441,9 @@ class BlackChpokIDE(tk.Tk):
         # чати, центр завдань, файли проєкту й налаштування. Кожна веде на
         # реальну панель, тож користувачу не треба шукати їх у меню.
         nav_row = tk.Frame(self.sidebar, bg=theme.BG_ALT)
-        nav_row.pack(fill="x", padx=theme.SPACE_MD, pady=(0, theme.SPACE_SM))
+        # Keep the legacy controls and callbacks available, but the permanent
+        # activity rail already provides all four destinations.
+        self.legacy_quick_nav = nav_row
         self.quick_nav: dict[str, widgets.HoverLabel] = {}
         for key, caption, command, tip in (
             ("chats", "◍ Чати", lambda: self.show_side("chats"),
@@ -1358,8 +1471,8 @@ class BlackChpokIDE(tk.Tk):
         # Сам заголовок («ЧАТИ Й АГЕНТИ») не малюємо: коли ліворуч лишились
         # тільки чати, він дублював вкладку списку тим самим словом.
         panel_head = tk.Frame(self.sidebar, bg=theme.BG_ALT)
-        panel_head.pack(fill="x", padx=theme.SPACE_LG, pady=(theme.SPACE_MD, 2))
-
+        # The activity rail already provides navigation back to chats.
+        # Each content panel owns its title; don't repeat it above the panel.
         self.panel_home = widgets.HoverLabel(
             panel_head, text="", command=self._panel_home, bg=theme.BG_ALT,
             fg=theme.FG_DIM, hover_bg=theme.BG_ALT, hover_fg=theme.FG_BRIGHT,
@@ -1470,6 +1583,7 @@ class BlackChpokIDE(tk.Tk):
             self.side_stack, self.theme, lambda: self.memory,
             on_open_memory=self._show_memory_item,
             on_status=self.set_status,
+            root_provider=lambda: self.settings.workspace if self.has_project() else None,
         )
         self._side_widgets = {
             "chats": self.chat_list,
@@ -1510,9 +1624,7 @@ class BlackChpokIDE(tk.Tk):
                                     fg=theme.FG_FAINT, font=theme.font(8), anchor="w")
         self.local_label.pack(side="left", padx=(theme.SPACE_SM, 0), pady=(0, 2))
         widgets.Tip(self.local_label, "Local-first: дані й моделі лишаються на цьому комп'ютері")
-        widgets.IconButton(state_row, "◔", self.open_settings, bg=theme.BG_ALT,
-                           fg=theme.FG_FAINT, font=theme.font(10),
-                           tooltip="Налаштування (Ctrl+,)").pack(side="right")
+        # Settings has a permanent destination on the activity rail.
 
     # 2. Центр: заголовок сесії + робоча область
     def _build_centre(self, outer: tk.Misc) -> None:
@@ -1536,7 +1648,11 @@ class BlackChpokIDE(tk.Tk):
             on_context=self.toggle_context,
             on_chat_mode=self.show_chat_mode_menu,
         )
-        # hidden duplicate SessionHeader bar: self.header.grid(row=0, column=0, sticky="ew")
+        # Preserve the existing SessionHeader for callbacks; the workspace
+        # bar is the visible, compact control surface.
+        self._build_workspace_bar()
+        self._dock_maximized = False
+        self._browser_focused = False
 
         # 2b. Горизонтальний поділ: діалог | робоча область | контекст.
         self.h_split = ttk.PanedWindow(self.main_area, orient="horizontal")
@@ -1546,12 +1662,34 @@ class BlackChpokIDE(tk.Tk):
         self.conversation_host = tk.Frame(self.h_split, bg=theme.BG, bd=0,
                                           highlightthickness=0)
         self.conversation_host.columnconfigure(0, weight=1)
-        self.conversation_host.rowconfigure(0, weight=1)
+        self.conversation_host.rowconfigure(1, weight=1)
         self.chat_column = self.conversation_host
+        agent_header = tk.Frame(self.conversation_host, bg=theme.BG)
+        agent_header.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 4))
+        identity_icon = tk.Label(agent_header, bg=theme.BG, bd=0)
+        identity_icon._image = icons.get_icon("agent", color=theme.ACCENT, size=36,
+                                              master=identity_icon)
+        identity_icon.configure(image=identity_icon._image)
+        identity_icon.pack(side="left", padx=(0, 12), pady=10)
+        agent_identity = tk.Frame(agent_header, bg=theme.BG)
+        agent_identity.pack(side="left", fill="x", expand=True, pady=8)
+        tk.Label(agent_identity, text="AI АГЕНТ", bg=theme.BG, fg=theme.FG_BRIGHT,
+                 font=theme.font(16, "bold"), anchor="w").pack(fill="x")
+        self.agent_chat_title = tk.Label(agent_identity, text="Локальний агент розробки", bg=theme.BG,
+                                         fg=theme.FG_DIM, font=theme.font(10), anchor="w")
+        self.agent_chat_title.pack(fill="x", pady=(2, 0))
+        self.agent_header_state = tk.Label(agent_header, text="Очікує", bg=theme.ACCENT_SOFT,
+                                          fg=theme.FG_DIM, font=theme.font(10, "bold"),
+                                          padx=14, pady=6, highlightthickness=1,
+                                          highlightbackground=theme.BORDER_SOFT)
+        self.agent_header_state.pack(side="right", padx=(0, 8))
+        self.agent_new_chat_btn = widgets.IconButton(agent_header, "＋", self.new_chat_session,
+                           tooltip="Новий чат")
+        self.agent_new_chat_btn.pack(side="right", padx=4)
 
         # Вертикальний поділ: стрічка діалогу зверху, композер знизу.
         self.v_split = ttk.PanedWindow(self.conversation_host, orient="vertical")
-        self.v_split.grid(row=0, column=0, sticky="nsew")
+        self.v_split.grid(row=1, column=0, sticky="nsew")
 
         # Композер живе у власній відцентрованій колонці — тієї самої ширини,
         # що й стрічка діалогу, тож поле вводу не розтягується на весь екран.
@@ -1568,7 +1706,7 @@ class BlackChpokIDE(tk.Tk):
         self.chat.on_apply_code = self._apply_code_from_chat
         self.chat.on_queue_task = self._queue_from_chat
         self.chat.on_split_task = self._split_task_to_queue
-        self.chat.on_open_queue = lambda: self.show_side("queue")
+        self.chat.on_open_queue = lambda: self.show_bottom("tasks")
         self.chat.on_open_skills = lambda: self.show_side("skills")
         self.chat.on_new_chat = self._on_new_chat
         self.chat.on_busy_change = self._on_chat_busy
@@ -1663,47 +1801,34 @@ class BlackChpokIDE(tk.Tk):
             on_changed=self._on_tabs_changed,
             on_new_tab=self.new_file,
             on_analysis=self._on_editor_analysis,
+            on_open_file=self.quick_open,
+            on_command_palette=self.command_palette,
+            on_toggle_sidebar=self.toggle_sidebar,
         )
         self.tabs.grid(row=0, column=0, sticky="nsew")
 
-        # ── смуга перетягування між редактором і нижньою панеллю ───────────
-        # Раніше висота нижньої панелі була ФІКСОВАНОЮ (grid з height), і
-        # користувач не міг її розтягнути: «панель не розтягується по
-        # розмірах». Тепер між редактором і панеллю лежить тонка смуга,
-        # яку тягнуть мишею — як у будь-якій IDE.
-        self.bottom_sash = tk.Frame(
-            self.editor_split, bg=theme.BORDER, bd=0, highlightthickness=0,
-            height=6, cursor="sb_v_double_arrow")
-        self.bottom_sash.grid(row=1, column=0, sticky="ew")
-        self.bottom_sash.grid_remove()
-        self.bottom_sash.bind("<ButtonPress-1>", self._bottom_sash_press)
-        self.bottom_sash.bind("<B1-Motion>", self._bottom_sash_drag)
-        self.bottom_sash.bind("<ButtonRelease-1>", self._bottom_sash_release)
-        self.bottom_sash.bind("<Enter>",
-                              lambda _e: self.bottom_sash.configure(bg=theme.ACCENT))
-        self.bottom_sash.bind("<Leave>",
-                              lambda _e: self.bottom_sash.configure(bg=theme.BORDER))
-        #: Висота панелі, поки користувач тягне смугу.
-        self._sash_drag_from = 0
-        self._sash_drag_height = 0
-
-        self.bottom_tabs = ttk.Notebook(self.editor_split)
-        self.terminal = TerminalPanel(self.bottom_tabs, self.theme, Path(self.settings.workspace))
+        # Each tool has one persistent, non-modal native window. There is
+        # no shared bottom row to consume the conversation's height.
+        self.tool_windows = tool_windows.ToolWindows(self,
+            editor_provider=lambda: self.centre)
+        self._bottom_shown = False
+        self._bottom_height = int(self.settings.ui.bottom_height or 200)
+        self.terminal = TerminalPanel(self.tool_windows.create("terminal"), self.theme, Path(self.settings.workspace))
         self.terminal.on_status = self.set_status
-        self.project_search = ProjectSearch(self.bottom_tabs, self.theme,
+        self.project_search = ProjectSearch(self.tool_windows.create("search"), self.theme,
                                             self._project_root)
         self.project_search.on_open = lambda path, line: self.open_path(path, line)
-        self.model_hub = ModelHubPanel(self.bottom_tabs, self.theme, self.settings,
+        self.model_hub = ModelHubPanel(self.tool_windows.create("hub"), self.theme, self.settings,
                                        on_model_ready=self._on_hub_model_ready,
                                        on_before_delete=self._release_model_file)
-        self.preview = LivePreviewPanel(self.bottom_tabs, self.theme,
+        self.preview = LivePreviewPanel(self.main_area, self.theme,
                                         self._project_root,
                                         on_status=self.set_status,
                                         app=self.app)
         # ── Центр завдань: черга локального агента як повноцінна панель.
         # Кнопки тут викликають справжні дії виконавця, а не малюють стан.
         self.task_center = task_center.TaskCenter(
-            self.bottom_tabs, self.theme, self.task_queue,
+            self.tool_windows.create("tasks"), self.theme, self.task_queue,
             executor=self.executor,
             on_pause=self.pause_queue,
             on_resume=self.resume_queue,
@@ -1716,18 +1841,9 @@ class BlackChpokIDE(tk.Tk):
             on_status=self.set_status,
             chat_id_provider=self._active_chat_id,
         )
-        self.bottom_tabs.add(self.task_center, text="  ≡ Завдання  ")
-        self.bottom_tabs.add(self.terminal, text="  Термінал  ")
-        self.bottom_tabs.add(self.project_search, text="  Пошук  ")
-        self.bottom_tabs.add(self.model_hub, text="  Хаб моделей  ")
-        # removed duplicate bottom site tab: # removed duplicate bottom site tab: # removed duplicate bottom site tab: self.bottom_tabs.add(self.preview, text="  🌐 Сайт  ")
-        self.bottom_tabs.bind("<<NotebookTabChanged>>", self._on_bottom_tab)
-        self._bottom_shown = False
-        self._bottom_height = int(self.settings.ui.bottom_height or 200)
-        if self.settings.ui.bottom_visible:
-            # Показуємо через ту саму функцію, що й решта коду: вона ставить
-            # смугу перетягування й правильний номер рядка.
-            self._place_bottom(True)
+        for key, panel in (("terminal", self.terminal), ("search", self.project_search),
+                           ("hub", self.model_hub), ("tasks", self.task_center)):
+            self.tool_windows.attach(key, panel)
 
         # Стартовий екран живе поверх КОЛОНКИ ДІАЛОГУ: це стан «сесії ще
         # немає», і він має бути там, де користувач очікує почати роботу.
@@ -1801,7 +1917,7 @@ class BlackChpokIDE(tk.Tk):
             except AttributeError:
                 pass
 
-        self.h_split.add(self.conversation_host, weight=1)
+        self.h_split.add(self.conversation_host, weight=0)
         self.h_split.add(centre, weight=1)
         self.h_split.add(self.context_host, weight=0)
         self._context_shown = True
@@ -1905,6 +2021,8 @@ class BlackChpokIDE(tk.Tk):
         # не показаний: користувач прийшов сюди розмовляти, а не дивитись
         # список файлів.
         chat_only = self._view != "workspace"
+        if self._browser_focused:
+            return
         if self._context_user_choice is None:
             threshold = 1900 if self._preview_shown else 1180
             want_context = total >= threshold and not self._focus_mode and not chat_only
@@ -2030,6 +2148,8 @@ class BlackChpokIDE(tk.Tk):
     def _do_apply_sash(self) -> None:
         """Справжній перерахунок сашів (один раз на серію запитів)."""
         self._sash_pending = False
+        if self._dock_maximized:
+            return
         try:
             # Користувач тягне межу — його розмір недоторканний. Інакше
             # перерахунок на кожну подію <Configure> повертав саш на місце,
@@ -2152,8 +2272,8 @@ class BlackChpokIDE(tk.Tk):
                 target = max(0, height - row)
                 if self.v_split.sashpos(0) != target:
                     self.v_split.sashpos(0, target)
-            inner = self.editor_split.winfo_height()
-            if self._bottom_shown and inner > 0:
+            inner = self.main_area.winfo_height()
+            if self._bottom_shown and not self._dock_maximized and inner > 0:
                 bottom = self.layout.get("bottom_height", self._bottom_height)
                 # Не менше 180 px: інакше хаб моделей не вміщає список
                 # результатів і показує лише рядок пошуку.
@@ -2176,21 +2296,6 @@ class BlackChpokIDE(tk.Tk):
     def _remember_layout(self) -> None:
         """Запам'ятати поточні позиції сашів."""
         try:
-            # Розмір вікна: користувач міг розтягнути його мишкою, і
-            # наступний запуск має відкритись так само (див. _apply_start_geometry).
-            try:
-                if self.state() != "zoomed":
-                    self.layout.set("window_size",
-                                    f"{self.winfo_width()}x{self.winfo_height()}")
-                elif self.layout.get("window_size", ""):
-                    # Розгорнуте вікно перекриває збережений розмір — тоді
-                    # прибираємо його, щоб наступний запуск знову був повним.
-                    try:
-                        self.layout.values.pop("window_size", None)
-                    except (AttributeError, TypeError):
-                        pass
-            except (tk.TclError, ValueError, AttributeError):
-                pass
             # Ширина лівої панелі — її тепер можна тягнути мишею.
             try:
                 if self._sidebar_visible() and not self._sidebar_collapsed:
@@ -2204,7 +2309,7 @@ class BlackChpokIDE(tk.Tk):
                 pass
             total = self.h_split.winfo_width()
             panes = [str(pane) for pane in self.h_split.panes()]
-            if total > 1 and len(panes) >= 2:
+            if not self._dock_maximized and total > 1 and len(panes) >= 2:
                 roles = self._pane_roles(panes)
                 spans = workspace_geometry.pane_spans(
                     total, roles,
@@ -2217,19 +2322,83 @@ class BlackChpokIDE(tk.Tk):
                 if spans.get("preview", 0) >= 100:
                     self.layout.set("preview_width", spans["preview"])
             height = self.v_split.winfo_height()
-            if height > 0:
+            if (height > 0 and not self._dock_maximized and not self._browser_focused
+                    and self._chat_shown):
                 self.layout.set("composer_height", height - self.v_split.sashpos(0))
-            if self._bottom_shown:
+            if self._bottom_shown and not self._dock_maximized:
                 self.layout.set("bottom_height", self._bottom_height)
-            layout.save(self.layout)
+            self._remember_workspace_state()
         except (tk.TclError, ValueError):
             pass
+
+    def _remember_workspace_state(self) -> None:
+        """Persist semantic pane identities, independent of Tk widget paths."""
+        self.layout.set_text("active_side", self._active_side)
+        self.layout.set_text("view", self._view)
+        for key, value in (
+            ("sidebar", self._sidebar_visible()), ("chat", self._chat_shown),
+            ("context", self._context_shown), ("preview", self._preview_shown),
+            ("bottom", self._bottom_shown), ("dock_maximized", self._dock_maximized),
+            ("browser_focused", self._browser_focused),
+        ):
+            self.layout.set_visible(key, value)
+        pages = {"tasks": self.task_center, "terminal": self.terminal,
+                 "search": self.project_search, "hub": self.model_hub}
+        if hasattr(self, "tool_windows"):
+            self.layout.set_text("bottom_tab", self.tool_windows.last)
+            self.layout.set_visible("bottom", False)
+            self.layout.set_visible("dock_maximized", False)
+        else:
+            selected = str(self.bottom_tabs.select())
+            for key, page in pages.items():
+                if str(page) == selected:
+                    self.layout.set_text("bottom_tab", key)
+                    break
+        layout.save(self.layout)
+
+    def _restore_workspace_state(self) -> None:
+        """Restore visibility and selection after the project/chat are bound."""
+        saved = self.layout
+        side = saved.get_text("active_side", "chats")
+        if side not in self._side_widgets:
+            side = "chats"
+        self.show_side(side)
+        self.toggle_sidebar(saved.is_visible("sidebar", True))
+        self.set_view(saved.get_text("view", self.settings.ui.view))
+        self.show_chat(saved.is_visible("chat", True))
+        self.toggle_context(saved.is_visible("context", self.settings.ui.context_visible))
+        self.toggle_preview(saved.is_visible("preview", False))
+        pages = {"tasks": self.task_center, "terminal": self.terminal,
+                 "search": self.project_search, "hub": self.model_hub}
+        if hasattr(self, "tool_windows"):
+            # Old oversized bottom-dock geometry must not reopen over chat.
+            key = saved.get_text("bottom_tab", "tasks")
+            self.tool_windows.last = key if key in pages else "tasks"
+            self.layout.set_visible("bottom", False)
+            self.layout.set_visible("dock_maximized", False)
+        else:
+            page = pages.get(saved.get_text("bottom_tab", "tasks"), self.task_center)
+            self.bottom_tabs.select(page)
+            self.toggle_bottom(saved.is_visible("bottom", self.settings.ui.bottom_visible))
+        if saved.is_visible("browser_focused", False) and self._preview_shown:
+            self.toggle_browser_focus(True)
+        if saved.is_visible("dock_maximized", False) and self._bottom_shown:
+            self._set_dock_maximized(True)
+        self._sync_rail_state(self._active_side if self._sidebar_visible() else "")
+        self._sync_reveal_button()
+        self._apply_sash_positions()
+
+    def confirm_reset_layout(self) -> None:
+        if messagebox.askyesno("Скинути розкладку",
+                               "Повернути типове розташування та розміри панелей?",
+                               parent=self):
+            self.reset_layout()
 
     def reset_layout(self) -> None:
         """Скинути розкладку до типових значень."""
         self.layout = layout.Layout()
-        layout.save(self.layout)
-        self._sash_after(0)
+        workspace_geometry.migrate_shell_layout(self.layout)
+        self.apply_profile("code")
         self.set_status("Розкладку скинуто до типової.")
 
     def _auto_context(self, show: bool) -> None:
@@ -2265,7 +2434,7 @@ class BlackChpokIDE(tk.Tk):
             "<Control-b>": lambda e: self.toggle_sidebar(),
             "<Control-Alt-b>": lambda e: self.toggle_chat(),
             "<Control-Alt-v>": lambda e: self.toggle_preview(),
-            "<Control-grave>": lambda e: self.toggle_bottom(),
+            "<Control-grave>": lambda e: self.toggle_terminal(),
             "<Control-comma>": lambda e: self.open_settings(),
             "<Control-equal>": lambda e: self.zoom(1),
             "<Control-minus>": lambda e: self.zoom(-1),
@@ -2394,9 +2563,10 @@ class BlackChpokIDE(tk.Tk):
 
         # Початковий вид: діалог або робоча область (як зберіг користувач).
         self._view = ""
-        self.set_view(getattr(self.settings.ui, "view", "chat"))
-
-        self._sync_rail_state()
+        self._restore_workspace_state()
+        # Browser and maximized dock have their own active presentation.
+        if not self._browser_focused and not self._dock_maximized:
+            self._highlight_workspace("" if self._view == "workspace" else "minimal")
         # Кнопка «☰» у шапці має відповідати реальному стану панелі одразу
         # після старту: якщо панель згорнута, розгорнути її треба мишею.
         self._sync_reveal_button()
@@ -3251,11 +3421,11 @@ class BlackChpokIDE(tk.Tk):
         """BlackChpok IDE 3.1.0."""
         try:
             is_light = (theme.current_mode() == "light")
-            chip_bg = "#E2E8F0" if is_light else "#161B22"
-            chip_fg = "#1E293B" if is_light else "#CBD5E1"
-            btn_bg = "#DBEAFE" if is_light else "#1E293B"
-            btn_fg = "#0F172A" if is_light else "#F8FAFC"
-            btn_brd = "#3B82F6" if is_light else "#38BDF8"
+            chip_bg = theme.BG_INPUT
+            chip_fg = theme.FG
+            btn_bg = theme.BTN_BG
+            btn_fg = theme.BTN_FG
+            btn_brd = theme.BORDER_SOFT
 
             # BlackChpok IDE 3.1.0
             hb = getattr(self, "header_bar", None)
@@ -3286,9 +3456,9 @@ class BlackChpokIDE(tk.Tk):
                     cp._thoughts_title_lbl.configure(bg=theme.BG_CARD, fg=theme.FG_BRIGHT)
                 if hasattr(cp, "_thoughts_text") and cp._thoughts_text.winfo_exists():
                     cp._thoughts_text.configure(bg=theme.BG_CARD, fg=theme.FG_DIM)
-                    cp._thoughts_text.tag_configure("stage", foreground="#1D4ED8" if is_light else "#93C5FD")
-                    cp._thoughts_text.tag_configure("step", foreground="#1E293B" if is_light else "#CBD5E1")
-                    cp._thoughts_text.tag_configure("thought_url", foreground="#0284C7" if is_light else "#38BDF8")
+                    cp._thoughts_text.tag_configure("stage", foreground=theme.ACCENT)
+                    cp._thoughts_text.tag_configure("step", foreground=theme.FG)
+                    cp._thoughts_text.tag_configure("thought_url", foreground=theme.ACCENT)
                 if hasattr(cp, "bottom_box") and cp.bottom_box.winfo_exists():
                     cp.bottom_box.configure(bg=theme.BG_CARD, highlightbackground=theme.BORDER)
                 if hasattr(cp, "input_box") and cp.input_box.winfo_exists():
@@ -3297,7 +3467,7 @@ class BlackChpokIDE(tk.Tk):
             # BlackChpok IDE 3.1.0
             style = ttk.Style()
             style.configure("TPanedwindow", background=theme.BORDER)
-            style.configure("Sash", background=theme.BORDER_LIGHT)
+            style.configure("Sash", background=theme.BORDER_SOFT)
             self.update_idletasks()
         except Exception:
             pass
@@ -3442,6 +3612,7 @@ class BlackChpokIDE(tk.Tk):
         widgets.Chip(footer, "Закрити", win.destroy).pack(side="right")
         # Вікно має бути в межах екрана, а не «900x600 з лівого верхнього кута».
         widgets.place_window(win, width=900, height=600, center_on=self)
+        widgets.remember_window(win, "text_report")
 
     def _copy_text(self, text: str) -> None:
         try:
@@ -3482,6 +3653,10 @@ class BlackChpokIDE(tk.Tk):
 
     def _drain_ui(self) -> None:
         try:
+            # A hidden dialog cannot legitimately own input. Recover only
+            # stale grabs, never a visible confirmation or settings dialog.
+            if widgets.recover_hidden_grab(self):
+                LOG.warning("Released a hidden dialog's input grab")
             for _ in range(100):
                 try:
                     func, args = self._ui_queue.get_nowait()
@@ -3559,22 +3734,34 @@ class BlackChpokIDE(tk.Tk):
 
     def reload_mcp(self) -> None:
         if self._mcp_busy:
+            self.set_status("Операція MCP вже виконується.")
             return
+        if not self.has_project():
+            self.set_status("Спершу відкрий проєкт для перезапуску MCP.")
+            return
+        root = Path(self.settings.workspace)
         self._mcp_busy = True
+        self.set_status("Перезапускаю MCP-сервери…")
+
+        def failed(detail: str) -> None:
+            self._mcp_busy = False
+            self.mcp_panel.refresh()
+            self.set_status(f"Помилка перезапуску MCP: {detail}")
 
         def work() -> None:
             try:
-                self.mcp_manager.stop_all()
-            finally:
-                root = Path(self.settings.workspace)
                 configs = mcp_client.McpManager.load_configs(mcp_panel.workspace_config_paths(root))
                 configs = [c for c in configs if c.name not in set(self.settings.mcp.servers)]
+                self.mcp_manager.stop_all()
                 try:
                     self.mcp_watcher.remember(configs)
                 except Exception:  # noqa: BLE001
                     LOG.debug("Конфіги MCP не оновлено", exc_info=True)
                 statuses = self.mcp_manager.start_all(configs) if configs else {}
                 self._ui_call(self._after_mcp, statuses)
+            except Exception as exc:
+                LOG.exception("MCP restart failed")
+                self._ui_call(failed, str(exc))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -3961,34 +4148,38 @@ class BlackChpokIDE(tk.Tk):
             pass
 
     def _restore_user_panel_layout(self) -> None:
-        try:
-            import json as _js
-            style = ttk.Style()
-            style.configure("TPanedwindow", background=theme.BORDER)
-            style.configure("Sash", sashthickness=6, gripcount=6, background=theme.BORDER_LIGHT)
-            for name in ("h_split", "v_split", "main_split", "root_split"):
-                sp = getattr(self, name, None)
-                if sp is not None:
-                    sp.bind("<ButtonRelease-1>", self._save_user_panel_layout, add="+")
-            p = self._layout_file_path()
-            if not p.exists():
-                return
-            data = _js.loads(p.read_text(encoding="utf-8"))
-            for name, coords in data.items():
-                sp = getattr(self, name, None)
-                if sp is not None and isinstance(coords, list) and hasattr(sp, "sashpos"):
-                    for i, val in enumerate(coords):
-                        try:
-                            sp.sashpos(i, int(val))
-                        except Exception:
-                            pass
-            if "preview_w" in data and hasattr(self, "preview_host"):
-                self.preview_host.configure(width=max(320, int(data["preview_w"])))
-        except Exception:
-            pass
+        """One source of truth: role-based layout, not stale sash indexes."""
+        style = ttk.Style()
+        style.configure("TPanedwindow", background=theme.BORDER)
+        style.configure("Sash", sashthickness=5, gripcount=0, background=theme.BORDER_SOFT)
+        self._apply_sash_positions()
 
     def new_chat(self) -> None:
         self.new_chat_session()
+
+    def clear_current_chat(self) -> None:
+        """Clear the selected conversation persistently, never other chats."""
+        chat = self.chat_store.active()
+        if chat is None:
+            self.set_status("Немає активного чату.")
+            return
+        if self._agent_working() or self.agent.busy or self.autonomous_engine.active:
+            self.set_status("Спершу зупини агента та автономний режим.")
+            return
+        if not messagebox.askyesno("Очистити чат",
+                                   "Видалити історію та контекст лише цього чату? Черга завдань залишиться.",
+                                   parent=self):
+            return
+        if not self.chat_store.clear_messages(chat.id):
+            self.set_status("Не вдалося очистити чат.")
+            return
+        self.chat_store.set_status(chat.id, "idle")
+        self.chat.show_history([])
+        self._load_chat_context(chat.id)
+        self._refresh_context()
+        self.chat_list.refresh()
+        self._sync_chat_title()
+        self.set_status("Історію та контекст поточного чату очищено.")
 
     # ── чати ───────────────────────────────────────────────────────────────
     def has_project(self) -> bool:
@@ -4643,6 +4834,8 @@ class BlackChpokIDE(tk.Tk):
         title = (chat.title if chat else "") or "Новий чат"
         try:
             self.chat.set_title(title)
+            if hasattr(self, "agent_chat_title"):
+                self.agent_chat_title.configure(text=title[:70])
         except (tk.TclError, AttributeError):
             pass
 
@@ -4797,6 +4990,7 @@ class BlackChpokIDE(tk.Tk):
         window.configure(bg=theme.BG)
         window.geometry("760x560")
         window.transient(self)
+        widgets.remember_window(window, "agent_quality")
         # Шрифт беремо з теми вікна (``self.theme``), а не з ``self.fonts``:
         # такого атрибута у вікна немає, і кнопка меню падала з
         # AttributeError замість того, щоб показати звіт.
@@ -4866,6 +5060,20 @@ class BlackChpokIDE(tk.Tk):
         self.autonomous_panel.refresh()
         self.set_status(f"Автономний режим: обрано {target}")
 
+    def start_night_shift(self) -> None:
+        """Start the existing autonomous engine with a four-hour time limit."""
+        if self.autonomous_engine.active:
+            self.set_status("Автономний режим уже працює — спершу зупини його.")
+            return
+        if not messagebox.askyesno("Нічна зміна",
+                                   "Дозволити агенту покращувати поточний проєкт до 4 годин? "
+                                   "Зупинити режим можна будь-коли.", parent=self):
+            return
+        self.start_autonomous()
+        if self.autonomous_engine.active:
+            self._night_shift_deadline = time.monotonic() + 4 * 60 * 60
+            self.set_status("Нічна зміна запущена — автоматична зупинка через 4 години.")
+
     def start_autonomous(self) -> None:
         """Увімкнути безперервний режим покращення проєкту.
 
@@ -4898,6 +5106,7 @@ class BlackChpokIDE(tk.Tk):
             getattr(self.chat_store, "active_id", "") or "")
         self.project = project
         self._autonomous_stop_pending = False
+        self._night_shift_deadline = None
         self.autonomous_engine.seed(limit=autonomous.SEED_PER_CYCLE)
         self.show_side("autonomous")
         self.show_chat(True)
@@ -4923,6 +5132,7 @@ class BlackChpokIDE(tk.Tk):
         if not self.autonomous_engine.active:
             self.set_status("Автономний режим і так вимкнено.")
             return
+        self._night_shift_deadline = None
         message = self.autonomous_engine.request_stop()
         self._autonomous_stop_pending = True
         self.autonomous_panel.refresh()
@@ -5009,7 +5219,15 @@ class BlackChpokIDE(tk.Tk):
             engine = self.autonomous_engine
             if engine.state == autonomous.STATE_OFF:
                 self._autonomous_after = None
+                self._night_shift_deadline = None
                 return
+            deadline = getattr(self, "_night_shift_deadline", None)
+            if deadline is not None and time.monotonic() >= deadline:
+                self._night_shift_deadline = None
+                self.stop_autonomous()
+                if not engine.active:
+                    self._autonomous_after = None
+                    return
             busy = self._agent_working()
             # Рахуємо лише задачі СВОГО чату: чужі не мають вважатись
             # роботою цього сеансу, інакше режим чекав би на них даремно.
@@ -5100,6 +5318,9 @@ class BlackChpokIDE(tk.Tk):
         """Fail closed unless the chat, window, runner and registry agree."""
         from .workspace_binding import workspace_matches
 
+        if getattr(self, "_model_restart_busy", False):
+            self.set_status("Модель перезапускається — повтори запит після завершення.")
+            return False
         chat = self.chat_store.active()
         bound = str(getattr(chat, "workspace", "") or "").strip()
         if chat is None:
@@ -5136,7 +5357,8 @@ class BlackChpokIDE(tk.Tk):
             keeper = self.model_keeper
             busy = self._agent_working()
             autonomous_on = self.autonomous_engine.active
-            if getattr(self, "_idle_unload_busy", False):
+            if (getattr(self, "_idle_unload_busy", False)
+                    or getattr(self, "_model_restart_busy", False)):
                 # Попереднє вивантаження ще триває — не плодимо паралельних.
                 pass
             elif keeper.should_unload(busy=busy, autonomous=autonomous_on):
@@ -5240,6 +5462,81 @@ class BlackChpokIDE(tk.Tk):
             LOG.info("Модель піднято назад після простою")
             return True
         return False
+
+    def restart_model_server(self) -> None:
+        """Restart the actual IDE-owned model, without touching external servers."""
+        if (self._agent_working() or self.agent.busy or self.autonomous_engine.active
+                or getattr(self, "_model_restart_busy", False)
+                or getattr(self, "_idle_unload_busy", False)
+                or getattr(self, "_setup_busy", False)):
+            self.set_status("Зупини агента або дочекайся завершення операції з моделлю.")
+            return
+        selected_url = str(self.settings.llm.base_url or "").rstrip("/")
+        selected_name = str(self.settings.llm.model or "")
+        native = self.native_runtime
+        native_path = (str(native.model_path or "")
+                       if selected_url.startswith(("native://", "inproc://"))
+                       and native.loaded else "")
+        servers = (getattr(self, "_managed_server", None),
+                   getattr(getattr(self, "model_hub", None), "server", None))
+        server = next((item for item in servers if item is not None
+                       and str(item.base_url).rstrip("/") == selected_url), None)
+        if not native_path and server is None:
+            self.set_status("Обраним рушієм IDE не керує. "
+                            "Завантаж локальну модель через Хаб моделей.")
+            self.open_model_hub()
+            return
+        engine = self.settings.engine
+        ctx = int(getattr(engine, "ctx_size", 0) or 0)
+        layers = int(getattr(engine, "native_gpu_layers", -1))
+        cache = str(getattr(engine, "native_cache_type", "") or "")
+        flash = str(getattr(engine, "native_flash_attn", "auto") or "auto")
+        self._model_restart_busy = True
+        self.set_status("Перезапуск локальної моделі…")
+
+        def finish(ok: bool, detail: str = "") -> None:
+            self._model_restart_busy = False
+            if ok and str(self.settings.llm.base_url or "").rstrip("/") == selected_url:
+                if native_path:
+                    self._on_native_model(native_path)
+                else:
+                    self.settings.engine.port = int(server.config.port)
+                    self._on_hub_model_ready(server.base_url, selected_name)
+            self._invalidate_model_state(reason="перезапуск моделі")
+            self.server_state.refresh(background=True)
+            self.set_status("Модель перезапущено." if ok else
+                            f"Не вдалося перезапустити модель: {detail}")
+
+        def work() -> None:
+            try:
+                self.model_keeper.touch()
+                if native_path:
+                    native.unload_model()
+                    if native.loaded:
+                        raise RuntimeError("Вбудований рушій не вивантажив модель.")
+                    native.load_model(native_path, ctx=ctx,
+                                      gpu_layers=None if layers == -1 else layers,
+                                      cache_type=cache, flash_attn=flash)
+                    if not native.loaded:
+                        raise RuntimeError("Модель не завантажилась.")
+                else:
+                    server.stop()
+                    if server.running:
+                        raise RuntimeError("Сервер не зупинився.")
+                    server.start()
+                    ready, detail = server.wait_ready(
+                        on_status=lambda text: self._ui_call(self.set_status, text))
+                    if not ready:
+                        server.stop()
+                        raise RuntimeError(detail)
+                    server.start_watchdog()
+                self.model_keeper.touch()
+                self._ui_call(finish, True)
+            except Exception as exc:
+                LOG.exception("Перезапуск локальної моделі не вдався")
+                self._ui_call(finish, False, str(exc))
+
+        threading.Thread(target=work, daemon=True, name="model-restart").start()
 
     def unload_model_now(self) -> None:
         """Кнопка меню: негайно звільнити відеокарту."""
@@ -5399,7 +5696,7 @@ class BlackChpokIDE(tk.Tk):
         added = self.queue_panel.add_text(text)
         self._update_queue_badge()
         if added:
-            self.show_side("queue")
+            self.show_bottom("tasks")
         return added
 
     def _split_task_to_queue(self, text: str) -> None:
@@ -6460,6 +6757,10 @@ class BlackChpokIDE(tk.Tk):
         try:
             self.agent_label.configure(text=f"агент: {state}",
                                        fg=colours.get(state, theme.FG_FAINT))
+            if hasattr(self, "agent_header_state"):
+                self.agent_header_state.configure(text=state.capitalize(),
+                                                  fg=colours.get(state, theme.FG_DIM),
+                                                  bg=theme.ACCENT_SOFT if state in ("готово", "працює") else theme.BG_CARD)
         except tk.TclError:
             pass
 
@@ -7438,12 +7739,18 @@ class BlackChpokIDE(tk.Tk):
                 return
         if profile is None or not hasattr(profile, "sidebar_width"):
             return
+        self._set_dock_maximized(False)
+        self._focus_mode = False
         ui = self.settings.ui
         if profile.sidebar_width:
             ui.sidebar_width = int(profile.sidebar_width)
             self.layout.set("sidebar_width", profile.sidebar_width)
-        ui.chat_width = int(profile.chat_width)
-        self.layout.set("chat_split", profile.chat_width)
+        # Selecting a preset scales its chat preference to the actual
+        # workspace, not a fixed laptop-sized width on ultrawide displays.
+        chat_width = layout_profiles.preferred_chat_width(
+            profile, self.h_split.winfo_width())
+        ui.chat_width = chat_width
+        self.layout.set("chat_split", chat_width)
         if profile.context_width:
             ui.context_width = int(profile.context_width)
             self.layout.set("context_width", profile.context_width)
@@ -7463,7 +7770,18 @@ class BlackChpokIDE(tk.Tk):
         self.toggle_context(profile.context_visible)
         self.toggle_preview(profile.preview_visible)
         self._bottom_height = max(120, int(profile.bottom_height or 0))
-        self.toggle_bottom(profile.bottom_visible)
+        if not hasattr(self, "tool_windows"):
+            self.toggle_bottom(profile.bottom_visible)
+        elif profile.key == "minimal":
+            self.tool_windows.hide_all()
+        if profile.key == "code" or profile.key == "web":
+            self.show_side("explorer")
+        elif profile.key == "ai-agent":
+            self.show_side("chats")
+            self.show_bottom("tasks")
+        if profile.key in ("web", "debug"):
+            self.show_bottom("terminal")
+        self._highlight_workspace(profile.key)
         if profile.sidebar_width:
             try:
                 self.sidebar.configure(width=int(profile.sidebar_width))
@@ -7505,6 +7823,7 @@ class BlackChpokIDE(tk.Tk):
         # 3. Зліва — файли й діалог: працювати з кодом поруч із результатом.
         self.show_side("explorer")
         self.show_chat(True)
+        self._highlight_workspace("web")
         self.set_status("Live Browser: сайт праворуч, код і агент ліворуч. "
                         "Межу можна тягнути, ширину збережено.")
         return True
@@ -7640,8 +7959,11 @@ class BlackChpokIDE(tk.Tk):
         self.set_status("Елемент передано агенту — допиши прохання й натисни Enter.")
 
     def new_file(self) -> None:
+        if self._browser_focused or self._dock_maximized or self._view != "workspace":
+            self.set_view("workspace")
+        self._hide_welcome()
         self.tabs.new_file()
-        self.set_status("Новий файл")
+        self.set_status("Новий файл — Ctrl+S для збереження")
 
     def open_file_dialog(self) -> None:
         path = filedialog.askopenfilename(parent=self, title="Відкрити файл",
@@ -7728,6 +8050,7 @@ class BlackChpokIDE(tk.Tk):
             if window is None or not window.winfo_exists():
                 window = tk.Toplevel(self)
                 window.geometry("820x480")
+                widgets.remember_window(window, "agent_draft")
                 window.configure(bg=theme.BG)
                 window.protocol("WM_DELETE_WINDOW", self._hide_agent_draft)
                 label = tk.Label(window, text="Чернетка моделі — ще не записано",
@@ -7816,6 +8139,8 @@ class BlackChpokIDE(tk.Tk):
         # рядку з ``'str' object has no attribute 'resolve'``.
         path = Path(path)
         if self.tabs.open_file(path, line=line):
+            if self._browser_focused or self._dock_maximized or self._view != "workspace":
+                self.set_view("workspace")
             # Файл відкрито — стартовий екран більше не потрібен.
             self._hide_welcome()
             self.file_tree.reveal(path)
@@ -7966,13 +8291,23 @@ class BlackChpokIDE(tk.Tk):
         self.project_search.search_for(needle)
 
     def quick_open(self) -> None:
+        self._close_popovers()
+        # Never index the fallback home directory on an unbound workspace.
+        if not self.has_project():
+            self.open_file_dialog()
+            return
         root = Path(self.settings.workspace)
         files = ws.quick_open_index(root)
+        if not files:
+            self.open_file_dialog()
+            return
         items = [
             (ws.relative_to_root(root, path), "", lambda p=path: self.open_path(p))
             for path in files
         ]
-        Palette(self, self.theme, "Швидке відкриття файлу", items)
+        items.append(("Відкрити файл з диска…", "Діалог вибору файлу", self.open_file_dialog))
+        Palette(self, self.theme, "Швидке відкриття файлу", items,
+                placeholder="Назва або шлях файлу…", action_label="Відкрити")
 
     def command_palette(self) -> None:
         """Палітра команд (Ctrl+Shift+P): усі команди з реєстру.
@@ -8018,6 +8353,12 @@ class BlackChpokIDE(tk.Tk):
         # Панель живе в PanedWindow: повертаємо її саме туди, а не через
         # grid() — `grid()` викидав віджет із PanedWindow, і сайдбар зникав
         # (перевірено: після show_side у side_split лишалась одна панель).
+        # Compact and detailed queue views are mutually exclusive.
+        if key == "queue" and hasattr(self, "tool_windows"):
+            self.tool_windows.hide("tasks")
+        elif (key == "queue" and getattr(self, "_bottom_shown", False)
+                and self.bottom_tabs.select() == str(self.task_center)):
+            self._place_bottom(False)
         if not self._sidebar_visible():
             self._sidebar_add()
         widget = self._side_widgets.get(key)
@@ -8030,6 +8371,7 @@ class BlackChpokIDE(tk.Tk):
         self._paint_panel_title(key)
         widget.pack(fill="both", expand=True)
         self._active_side = key
+        self._sync_new_chat_action()
         if key == "outline":
             self.outline.update_for(self.tabs.current())
         elif key == "skills":
@@ -8045,6 +8387,27 @@ class BlackChpokIDE(tk.Tk):
         elif key == "changes":
             self.changes_panel.refresh()
         self._sync_rail_state(key)
+
+    def _sync_new_chat_action(self) -> None:
+        """One visible New Chat action, owned by the current navigation view."""
+        if not hasattr(self, "new_session_btn") or not hasattr(self, "agent_new_chat_btn"):
+            return
+        in_list = self._sidebar_visible() and self._active_side == "chats"
+        heading = getattr(self, "chat_section_title", None)
+        if in_list:
+            if heading is not None and not heading.winfo_manager():
+                heading.pack(fill="x", padx=theme.SPACE_LG, pady=(6, 4),
+                             before=self.side_stack)
+            if not self.new_session_btn.winfo_manager():
+                self.new_session_btn.pack(fill="x", padx=theme.SPACE_MD,
+                                          pady=(0, theme.SPACE_MD), before=self.side_stack)
+            self.agent_new_chat_btn.pack_forget()
+        else:
+            if heading is not None:
+                heading.pack_forget()
+            self.new_session_btn.pack_forget()
+            if not self.agent_new_chat_btn.winfo_manager():
+                self.agent_new_chat_btn.pack(side="right", padx=4)
 
     def _paint_panel_title(self, key: str) -> None:
         """Заголовок панелі: назва й шлях назад до списку чатів.
@@ -8082,7 +8445,9 @@ class BlackChpokIDE(tk.Tk):
             self.chat_list.set_active(getattr(self.chat_store, "active_id", ""))
         except (tk.TclError, AttributeError):
             pass
-        # Швидкий доступ підсвічує те, де користувач зараз перебуває.
+        # Both navigation surfaces reflect the same selected side panel.
+        for key, chip in getattr(self, "_activity_buttons", {}).items():
+            chip.set_active(key == active)
         for key, chip in getattr(self, "quick_nav", {}).items():
             try:
                 chip.set_active(key == active)
@@ -8100,7 +8465,7 @@ class BlackChpokIDE(tk.Tk):
         if show is None:
             show = not visible
         if bool(show) == visible:
-            self._sync_rail_state()
+            self._sync_rail_state(self._active_side if visible else "")
             return
         if show:
             self._sidebar_collapsed = False
@@ -8111,6 +8476,7 @@ class BlackChpokIDE(tk.Tk):
         else:
             self._sidebar_forget()
             self._sync_rail_state("")
+        self._sync_new_chat_action()
         self._sash_after(0)
         self._sync_reveal_button()
 
@@ -8229,6 +8595,8 @@ class BlackChpokIDE(tk.Tk):
         у режимі чату центральна колонка забирає весь простір, у режимі
         робочої області поруч із діалогом показується редактор.
         """
+        self._browser_focused = False
+        self._set_dock_maximized(False)
         target = "workspace" if (view or "").lower().startswith("work") else "chat"
         previous = getattr(self, "_view", "")
         self._view = target
@@ -8267,14 +8635,19 @@ class BlackChpokIDE(tk.Tk):
     def _reorder_panes(self, *, with_centre: bool) -> None:
         """Розставити панелі у сталому порядку (діалог, редактор, контекст, прев'ю)."""
         wanted: list[tuple[tk.Widget, int]] = []
-        if self._chat_shown:
-            wanted.append((self.conversation_host, 1))
-        if with_centre:
-            wanted.append((self.centre, 1))
-        if self._context_shown:
-            wanted.append((self.context_host, 0))
-        if self._preview_shown:
-            wanted.append((self.preview_host, 0))
+        if self._browser_focused and self._preview_shown:
+            wanted.append((self.preview_host, 1))
+        else:
+            # Keep the active conversation on the left, including after
+            # profile switches and returning from browser focus.
+            if self._chat_shown:
+                wanted.append((self.conversation_host, 0 if with_centre else 1))
+            if with_centre:
+                wanted.append((self.centre, 1))
+            if self._preview_shown:
+                wanted.append((self.preview_host, 0 if with_centre else 1))
+            if self._context_shown:
+                wanted.append((self.context_host, 0))
         try:
             current = [str(pane) for pane in self.h_split.panes()]
             if current == [str(widget) for widget, _ in wanted]:
@@ -8290,6 +8663,18 @@ class BlackChpokIDE(tk.Tk):
             return
         self._sash_after(0)
 
+    def toggle_browser_focus(self, enabled: bool | None = None) -> bool:
+        """Use the same embedded browser as a full workspace, without reparenting."""
+        target = not self._browser_focused if enabled is None else bool(enabled)
+        self._set_dock_maximized(False)
+        if target:
+            self.toggle_preview(True)
+        self._browser_focused = target
+        self._reorder_panes(with_centre=(self._view == "workspace"))
+        self._highlight_workspace("browser" if target else "")
+        self.set_status("Браузер: повна робоча область" if target else "Робочі панелі відновлено")
+        return target
+
     # ── живий прев'ю (права колонка) ───────────────────────────────────────
     def _schedule_preview_device(self, device: str) -> None:
         def apply() -> None:
@@ -8301,20 +8686,18 @@ class BlackChpokIDE(tk.Tk):
     def toggle_preview(self, show: bool | None = None) -> bool:
         """Показати/сховати колонку Live Preview із застосунком."""
         target = (not self._preview_shown) if show is None else bool(show)
+        if target:
+            self._set_dock_maximized(False)
         if target == self._preview_shown:
             return self._preview_shown
+        if not target:
+            self._browser_focused = False
         self._preview_shown = target
-        self._reorder_panes(with_centre=(self._view == "workspace"
-                                         and self._centre_in_split()))
+        self._reorder_panes(with_centre=(self._view == "workspace"))
         if target:
             try:
+                # Layout toggles must not navigate or start a server.
                 self.live_preview.show_address_bar()
-                recipe = self.live_preview.inner.detect()
-                cur_url = str(getattr(self.live_preview, "url", "") or "").strip()
-                srv = getattr(self.live_preview, "server", None)
-                srv_running = bool(getattr(srv, "running", False))
-                if recipe is None and not srv_running and (not cur_url or cur_url == "about:blank"):
-                    self.live_preview.open_url("https://www.google.com")
             except (tk.TclError, AttributeError):
                 pass
         return self._preview_shown
@@ -8349,7 +8732,10 @@ class BlackChpokIDE(tk.Tk):
         if not self.app.running:
             return
         if not self._preview_shown:
+            self.set_view("workspace")
             self.toggle_preview(True)
+        elif self._dock_maximized:
+            self._set_dock_maximized(False)
         url = ""
         try:
             url = self.app.url
@@ -8396,6 +8782,8 @@ class BlackChpokIDE(tk.Tk):
         просто не забирають місця за замовчуванням.
         """
         target = (not self._focus_mode) if enabled is None else bool(enabled)
+        if self._browser_focused:
+            self.toggle_browser_focus(False)
         if target == self._focus_mode:
             return self._focus_mode
         self._focus_mode = target
@@ -8409,6 +8797,8 @@ class BlackChpokIDE(tk.Tk):
             self._chat_shown = True
             self._context_shown = False
             self._view = "chat"
+            if hasattr(self, "tool_windows"):
+                self.tool_windows.hide_all()
             if self._bottom_shown:
                 self._place_bottom(False)
             self._reorder_panes(with_centre=False)
@@ -8441,6 +8831,8 @@ class BlackChpokIDE(tk.Tk):
     def toggle_context(self, show: bool | None = None) -> None:
         """Показати або сховати колонку контексту (явний вибір користувача)."""
         target = (not self._context_shown) if show is None else bool(show)
+        if self._browser_focused:
+            self.toggle_browser_focus(False)
         self._context_user_choice = target
         self._auto_context(target)
 
@@ -8451,22 +8843,41 @@ class BlackChpokIDE(tk.Tk):
         висоту — не «з'їдаючи» весь екран. У режимі діалогу вона сама
         відкриває робочу область, бо інакше її не було б видно.
         """
-        if not self._bottom_shown:
-            self._place_bottom(True)
-        if self._view != "workspace" and not self._centre_in_split():
-            self.set_view("workspace")
-        else:
-            self._insert_centre()
+        if hasattr(self, "tool_windows"):
+            if which == "site":
+                self.toggle_preview(True)
+                return
+            key = "tasks" if which in ("tasks", "queue", "task_center") else (
+                which if which in ("search", "hub") else "terminal")
+            if key == "tasks" and self._active_side == "queue" and self._sidebar_visible():
+                self.show_side("explorer")
+            win = self.tool_windows.show(key)
+            if key == "hub":
+                self.model_hub.start()
+            elif key == "tasks":
+                self.task_center.refresh()
+            elif key == "search":
+                self.project_search.query_entry.focus_set()
+            elif key == "terminal":
+                self.terminal.entry.focus_set()
+            return
+        if which != "hub":
+            self._set_dock_maximized(False)
+        # Select the requested page before revealing the dock. Otherwise a
+        # remembered Tasks page can unnecessarily displace the compact queue
+        # when the user explicitly opens Terminal or Search.
         if which == "search":
             self.bottom_tabs.select(self.project_search)
         elif which == "hub":
             self.bottom_tabs.select(self.model_hub)
-        elif which == "site":
-            self.toggle_preview(True)
         elif which in ("tasks", "queue", "task_center"):
             self.bottom_tabs.select(self.task_center)
-        else:
+        elif which != "site":
             self.bottom_tabs.select(self.terminal)
+        if not self._bottom_shown:
+            self._place_bottom(True)
+        if which == "site":
+            self.toggle_preview(True)
         self._activate_bottom_tab()
 
     def _on_bottom_tab(self, _event=None) -> None:
@@ -8479,9 +8890,14 @@ class BlackChpokIDE(tk.Tk):
             current = self.bottom_tabs.nametowidget(self.bottom_tabs.select())
         except (tk.TclError, KeyError):
             return
+        if current is not self.model_hub and self._dock_maximized:
+            self._set_dock_maximized(False)
         if current is self.model_hub:
             self.model_hub.start()
         elif current is self.task_center:
+            if (self._bottom_shown and getattr(self, "_active_side", "") == "queue"
+                    and self._sidebar_visible()):
+                self.show_side("explorer")
             self.task_center.refresh()
         elif current is self.project_search:
             try:
@@ -8490,24 +8906,66 @@ class BlackChpokIDE(tk.Tk):
                 pass
 
     def _place_bottom(self, show: bool) -> None:
-        """Розмістити/прибрати нижню панель разом зі смугою перетягування."""
-        try:
-            self.editor_split.rowconfigure(1, weight=0)
-            self.editor_split.rowconfigure(2, weight=0)
+        """Compatibility for legacy dock callers; the IDE uses independent windows."""
+        if hasattr(self, "tool_windows"):
             if show:
-                # Смуга вище панелі: саме за неї тягнуть, щоб змінити висоту.
-                self.bottom_sash.grid()
-                self.bottom_tabs.grid(row=2, column=0, sticky="nsew")
-                height = int(getattr(self, "_bottom_height", 200) or 200)
-                self.bottom_tabs.configure(height=height)
-                self._bottom_shown = True
+                self.show_bottom(self.tool_windows.last)
             else:
+                self.tool_windows.hide_all()
+            return
+        try:
+            if show:
+                self.bottom_sash.grid()
+                self.bottom_tabs.grid(row=3, column=0, sticky="nsew")
+                self.bottom_tabs.configure(height=max(120, self._bottom_height))
+                self._bottom_shown = True
+                # Direct geometry restores (focus mode, maximize, startup)
+                # do not necessarily activate the selected notebook page.
+                # Enforce the same queue exclusivity on every reveal.
+                if (getattr(self, "_active_side", "") == "queue"
+                        and self.bottom_tabs.select() == str(self.task_center)
+                        and self._sidebar_visible()):
+                    self.show_side("explorer")
+            else:
+                self._set_dock_maximized(False)
                 self.bottom_sash.grid_remove()
                 self.bottom_tabs.grid_remove()
                 self._bottom_shown = False
         except tk.TclError:
             return
         self._sash_after(0)
+
+    def _set_dock_maximized(self, enabled: bool) -> None:
+        """Legacy dock geometry; independent windows never resize the main IDE."""
+        if hasattr(self, "tool_windows"):
+            return
+        enabled = bool(enabled)
+        if enabled == self._dock_maximized:
+            return
+        self._dock_maximized = enabled
+        if enabled:
+            if not self._bottom_shown:
+                self._place_bottom(True)
+            self.h_split.grid_remove()
+            self.bottom_sash.grid_remove()
+            self.main_area.rowconfigure(1, weight=0)
+            self.main_area.rowconfigure(3, weight=1)
+        else:
+            self.main_area.rowconfigure(3, weight=0)
+            self.main_area.rowconfigure(1, weight=1)
+            self.h_split.grid()
+            if self._bottom_shown:
+                self.bottom_sash.grid()
+                self.bottom_tabs.configure(height=max(120, self._bottom_height))
+            self._highlight_workspace()
+        self._sash_after(0)
+
+    def toggle_dock_maximized(self) -> None:
+        if hasattr(self, "tool_windows"):
+            self.show_bottom(self.tool_windows.last)
+            self.tool_windows.toggle_maximized()
+            return
+        self._set_dock_maximized(not self._dock_maximized)
 
     # ── перетягування висоти нижньої панелі ───────────────────────────────
     def _bottom_sash_press(self, event) -> None:
@@ -8522,7 +8980,7 @@ class BlackChpokIDE(tk.Tk):
     def _bottom_sash_drag(self, event) -> None:
         """Тягнемо смугу: висота панелі змінюється за рухом миші."""
         try:
-            total = self.editor_split.winfo_height()
+            total = self.main_area.winfo_height()
         except tk.TclError:
             return
         if total <= 0:
@@ -8548,11 +9006,34 @@ class BlackChpokIDE(tk.Tk):
         self._remember_layout()
         self.set_status(f"Висота панелі: {self._bottom_height} px")
 
+    def toggle_terminal(self) -> None:
+        """Toggle the existing terminal window without touching other tools."""
+        if hasattr(self, "tool_windows"):
+            if self.tool_windows.visible("terminal"):
+                self.tool_windows.hide("terminal")
+            else:
+                self.show_bottom("terminal")
+            return
+        if self._bottom_shown and self.bottom_tabs.select() == str(self.terminal):
+            self._place_bottom(False)
+        else:
+            self.show_bottom("terminal")
+
     def toggle_bottom(self, show: bool | None = None) -> None:
-        """Показати/сховати нижню панель (``None`` — перемкнути стан)."""
+        """Показати останній інструмент або сховати відкриті вікна."""
+        if hasattr(self, "tool_windows"):
+            target = not self.tool_windows.visible_keys() if show is None else bool(show)
+            if target:
+                self.show_bottom(self.tool_windows.last)
+            else:
+                self.tool_windows.hide_all()
+            return
         target = (not self._bottom_shown) if show is None else bool(show)
         if target:
-            self.show_bottom("terminal")
+            # Reopen the selected tab instead of resetting the dock to Terminal.
+            if not self._bottom_shown:
+                self._place_bottom(True)
+                self._activate_bottom_tab()
         elif self._bottom_shown:
             self._place_bottom(False)
 
@@ -9239,7 +9720,6 @@ class BlackChpokIDE(tk.Tk):
     # ── хаб моделей ────────────────────────────────────────────────────────
     def open_model_hub(self) -> None:
         self.show_bottom("hub")
-        self.model_hub.start()
 
     def open_first_run(self) -> None:
         self._close_popovers()
@@ -9468,6 +9948,7 @@ class BlackChpokIDE(tk.Tk):
         губилось між ними.
         """
         try:
+            widgets.close_context_menu()
             widgets.close_popovers()
         except Exception:  # noqa: BLE001 - прибирання не має ламати дію
             pass
@@ -9490,8 +9971,16 @@ class BlackChpokIDE(tk.Tk):
             focused = self.focus_get()
         except (tk.TclError, KeyError):
             focused = None
-        if focused is not None and widgets.is_popover_widget(focused):
-            return
+        if focused is not None:
+            if widgets.is_popover_widget(focused):
+                return
+            # A popup can momentarily activate, then return focus to its
+            # owner. This is an internal focus transition, not deactivation.
+            try:
+                if focused.winfo_toplevel() is self:
+                    return
+            except tk.TclError:
+                pass
         self._close_popovers()
 
     def open_settings(self) -> None:
@@ -9864,6 +10353,13 @@ class BlackChpokIDE(tk.Tk):
         self.show_text_window(f"Спогад {memory_id[-8:]}", "\n".join(lines))
 
     # ── статус ─────────────────────────────────────────────────────────────
+    def report_callback_exception(self, exc_type, exc_value, traceback) -> None:
+        """Make Tk action failures visible even in a windowed executable."""
+        LOG.error("Помилка дії інтерфейсу: %s", exc_value,
+                  exc_info=(exc_type, exc_value, traceback))
+        if getattr(self, "status_label", None) is not None:
+            self.set_status(f"Помилка дії: {exc_value} — подробиці в журналі IDE.")
+
     def set_status(self, text: str) -> None:
         try:
             self.status_label.configure(text=text)

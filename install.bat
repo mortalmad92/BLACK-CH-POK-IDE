@@ -22,22 +22,30 @@ if not exist ".venv\Scripts\python.exe" (
 
 echo [1/3] Оновлюю pip...
 call ".venv\Scripts\python.exe" -m pip install --upgrade pip
+if errorlevel 1 (
+  echo ПОМИЛКА: не вдалося оновити pip.
+  pause
+  exit /b 1
+)
 
 echo.
 echo [2/3] Ставлю залежності MCP-сервера...
 call ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 (
-  echo.
-  echo УВАГА: частина залежностей не стала. IDE працює без них:
-  echo   - tkinter входить у Python;
-  echo   - клиент моделі написаний на стандартній бібліотеці;
-  echo   - необхідні лише для server.py (MCP-сервер).
-  echo Спробуй ще раз пізніше: ".venv\Scripts\python.exe" -m pip install -r requirements.txt
+  echo ПОМИЛКА: залежності не встановлено повністю.
+  echo Перевір інтернет і повтори install.bat.
+  pause
+  exit /b 1
 )
 
 echo.
 echo [3/3] Перевіряю IDE...
 ".venv\Scripts\python.exe" "%~dp0main.py" --selftest
+if errorlevel 1 (
+  echo ПОМИЛКА: самоперевірка IDE не пройдена.
+  pause
+  exit /b 1
+)
 
 echo.
 echo ============================================
@@ -45,6 +53,6 @@ echo   ГОТОВО
 echo ============================================
 echo   IDE (з коду):      run_ide.bat
 echo   IDE (.exe):        build_exe.bat  ->  dist\BlackChpok.exe
-echo   Тести:             run_tests.bat
+echo   Тести:             .venv\Scripts\python.exe -m unittest discover -s tests -v
 echo.
 pause

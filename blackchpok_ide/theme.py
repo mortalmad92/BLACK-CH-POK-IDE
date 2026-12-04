@@ -78,48 +78,48 @@ PALETTES: dict[str, dict[str, str]] = {
         "ON_ACCENT": "#f7f6f2",
     },
     "dark": {
-        # BlackChpok IDE 3.0.0 (2026 Midnight Cyber-Obsidian Palette)
-        "BG": "#0A0E17",
-        "BG_ALT": "#0F1420",
-        "BG_EDITOR": "#06080D",
-        "BG_INPUT": "#131A29",
-        "BG_HOVER": "#1B2438",
-        "BG_ACTIVE": "#212D45",
-        "BG_CARD": "#141B2B",
-        "BG_ELEVATED": "#192236",
-        "FG": "#E6EDF7",
-        "FG_DIM": "#94A3B8",
-        "FG_FAINT": "#7C8BA1",
-        "FG_BRIGHT": "#FFFFFF",
-        "ACCENT": "#38BDF8",
-        "ACCENT_HOVER": "#7DD3FC",
-        "ACCENT_SOFT": "#0C2D48",
-        "BTN_BG": "#38BDF8",
-        "BTN_FG": "#04111D",
-        "BTN_HOVER": "#7DD3FC",
-        "SUCCESS": "#10B981",
-        "WARN": "#F59E0B",
-        "ERROR": "#F43F5E",
-        "PURPLE": "#A78BFA",
-        "STATUS_WORKING": "#38BDF8",
-        "STATUS_DONE": "#64748B",
-        "STATUS_QUEUED": "#F59E0B",
-        "LINE_HL": "#111827",
-        "SELECTION": "#163A5F",
-        "GUTTER_FG": "#475569",
-        "RAIL_BG": "#080B12",
-        "SCROLL": "#28354D",
-        "BORDER": "#233047",
-        "BORDER_SOFT": "#334155",
-        "DIFF_ADD_BG": "#0B2920",
-        "DIFF_ADD_FG": "#34D399",
-        "DIFF_DEL_BG": "#2F131B",
-        "DIFF_DEL_FG": "#FB7185",
-        "CHAT_USER": "#38BDF8",
-        "CHAT_TOOL": "#F59E0B",
-        "CHAT_ERR": "#F43F5E",
-        "CHAT_OK": "#10B981",
-        "ON_ACCENT": "#04111D",
+        # Deep graphite-blue workspace with mint action accents, following the approved reference
+        "BG": "#191D26",
+        "BG_ALT": "#1D222C",
+        "BG_EDITOR": "#141820",
+        "BG_INPUT": "#252B36",
+        "BG_HOVER": "#303845",
+        "BG_ACTIVE": "#2B453E",
+        "BG_CARD": "#222832",
+        "BG_ELEVATED": "#28303B",
+        "FG": "#E5E9F0",
+        "FG_DIM": "#B6C0CD",
+        "FG_FAINT": "#9DAABA",
+        "FG_BRIGHT": "#F5F7FB",
+        "ACCENT": "#65E7AC",
+        "ACCENT_HOVER": "#96F3CB",
+        "ACCENT_SOFT": "#24443C",
+        "BTN_BG": "#65E7AC",
+        "BTN_FG": "#11251E",
+        "BTN_HOVER": "#96F3CB",
+        "SUCCESS": "#6DD5A2",
+        "WARN": "#F2BD75",
+        "ERROR": "#F08A96",
+        "PURPLE": "#B9ADFA",
+        "STATUS_WORKING": "#65E7AC",
+        "STATUS_DONE": "#909AA7",
+        "STATUS_QUEUED": "#F2BD75",
+        "LINE_HL": "#232C38",
+        "SELECTION": "#304B4B",
+        "GUTTER_FG": "#7D8999",
+        "RAIL_BG": "#161B23",
+        "SCROLL": "#465161",
+        "BORDER": "#333D4B",
+        "BORDER_SOFT": "#3D4856",
+        "DIFF_ADD_BG": "#243B31",
+        "DIFF_ADD_FG": "#8BDBB0",
+        "DIFF_DEL_BG": "#432B32",
+        "DIFF_DEL_FG": "#F7A0A8",
+        "CHAT_USER": "#7BCAC9",
+        "CHAT_TOOL": "#F2BD75",
+        "CHAT_ERR": "#F08A96",
+        "CHAT_OK": "#6DD5A2",
+        "ON_ACCENT": "#11251E",
     },
 }
 
@@ -713,11 +713,11 @@ class Theme:
         style.map("Treeview.Heading", background=[("active", BG_HOVER)])
 
         style.configure("TNotebook", background=BG, borderwidth=0, tabmargins=(0, 0, 0, 0))
-        style.configure("TNotebook.Tab", background=BG_ALT, foreground=FG_DIM, padding=(14, 6),
+        style.configure("TNotebook.Tab", background=BG_ALT, foreground=FG_DIM, padding=(16, 9),
                         font=self.ui_small, borderwidth=0)
         style.map("TNotebook.Tab",
-                  background=[("selected", BG), ("active", BG_HOVER)],
-                  foreground=[("selected", FG_BRIGHT)])
+                  background=[("selected", BG_ACTIVE), ("active", BG_HOVER)],
+                  foreground=[("selected", ACCENT)])
 
         style.configure("Vertical.TScrollbar", background=SCROLL, troughcolor=BG, bordercolor=BG,
                         arrowcolor=FG_FAINT, gripcount=0, width=8, relief="flat", arrowsize=10)
@@ -732,6 +732,63 @@ class Theme:
         style.configure("TScale", background=BG, troughcolor=BG_INPUT, borderwidth=0)
         style.configure("TLabelframe", background=BG, foreground=FG_DIM, borderwidth=1, relief="solid")
         style.configure("TLabelframe.Label", background=BG, foreground=FG_DIM, font=self.ui_small)
+
+
+        apply_flat_ttk_surfaces(style)
+
+
+def apply_flat_ttk_surfaces(style: ttk.Style) -> None:
+    """Replace the inherited clam bevel colours with our actual palette.
+
+    Clam draws light/dark borders independently of borderwidth, which
+    otherwise leaves bright outlines on dark notebooks and tables.
+    Keep the native layouts, hit testing, keyboard focus and scrollbars.
+    """
+    style.configure("TNotebook", background=BG_ALT, bordercolor=BORDER,
+                    lightcolor=BG_ALT, darkcolor=BG_ALT, borderwidth=0)
+    style.configure("TNotebook.Tab", background=BG_CARD, foreground=FG_DIM,
+                    bordercolor=BG_CARD, lightcolor=BG_CARD, darkcolor=BG_CARD,
+                    focuscolor=ACCENT, font=font(10, "bold"), padding=(14, 8))
+    for option in ("background", "bordercolor", "lightcolor", "darkcolor"):
+        style.map("TNotebook.Tab", **{option: [
+            ("selected", BG_ACTIVE), ("active", BG_HOVER), ("!selected", BG_CARD)]})
+    style.map("TNotebook.Tab", foreground=[("selected", ACCENT),
+                                           ("active", FG_BRIGHT)])
+    style.configure("Treeview", background=BG_EDITOR, fieldbackground=BG_EDITOR,
+                    foreground=FG, bordercolor=BORDER, lightcolor=BG_EDITOR,
+                    darkcolor=BG_EDITOR, relief="flat", borderwidth=0,
+                    rowheight=max(28, int(font(10)[1]) + 16), font=font(10))
+    style.configure("Treeview.Heading", background=BG_CARD, foreground=FG_DIM,
+                    bordercolor=BG_CARD, lightcolor=BG_CARD, darkcolor=BG_CARD,
+                    relief="flat", padding=(10, 7), font=font(10, "bold"))
+    for option in ("background", "bordercolor", "lightcolor", "darkcolor"):
+        style.map("Treeview.Heading", **{option: [
+            ("active", BG_HOVER), ("!active", BG_CARD)]})
+    for name in ("Vertical.TScrollbar", "Horizontal.TScrollbar",
+                 "Thoughts.Vertical.TScrollbar"):
+        style.configure(name, background=SCROLL, troughcolor=BG_EDITOR,
+                        bordercolor=BG_EDITOR, lightcolor=SCROLL, darkcolor=SCROLL,
+                        arrowcolor=FG_DIM, gripcount=0, relief="flat", arrowsize=12)
+        for option in ("background", "lightcolor", "darkcolor"):
+            style.map(name, **{option: [("active", FG_FAINT), ("!active", SCROLL)]})
+    for name in ("TEntry", "TCombobox", "TSpinbox"):
+        style.configure(name, bordercolor=BORDER, lightcolor=BG_INPUT,
+                        darkcolor=BG_INPUT, fieldbackground=BG_INPUT,
+                        foreground=FG, insertcolor=FG_BRIGHT)
+        style.map(name, bordercolor=[("focus", ACCENT), ("!focus", BORDER)])
+    for name, bg, hover in (("TButton", BG_CARD, BG_HOVER),
+                            ("Icon.TButton", BG_CARD, BG_HOVER),
+                            ("Accent.TButton", ACCENT, ACCENT_HOVER)):
+        style.configure(name, background=bg, bordercolor=bg,
+                        lightcolor=bg, darkcolor=bg, relief="flat",
+                        focuscolor=ACCENT if name != "Accent.TButton" else ON_ACCENT)
+        for option in ("background", "bordercolor", "lightcolor", "darkcolor"):
+            style.map(name, **{option: [("disabled", BG_INPUT),
+                                       ("active", hover), ("!active", bg)]})
+    for name in ("Horizontal.TProgressbar", "Vertical.TProgressbar"):
+        style.configure(name, background=ACCENT, troughcolor=BG_INPUT,
+                        bordercolor=BG_INPUT, lightcolor=ACCENT, darkcolor=ACCENT,
+                        borderwidth=0, relief="flat")
 
 
 def switch_mode(mode: str, root: tk.Misc | None = None, theme_obj: "Theme | None" = None) -> None:
@@ -776,13 +833,13 @@ def apply_modern_ttk_2026(root: tk.Misc | None = None) -> None:
             "TNotebook.Tab",
             background=BG_CARD,
             foreground=FG_DIM,
-            padding=[14, 6],
+            padding=[16, 9],
             borderwidth=0,
             font=font(9, "bold"),
         )
         style.map(
             "TNotebook.Tab",
-            background=[("selected", BG_ELEVATED), ("active", BG_HOVER)],
+            background=[("selected", BG_ACTIVE), ("active", BG_HOVER)],
             foreground=[("selected", ACCENT), ("active", FG_BRIGHT)],
         )
         style.configure(
@@ -832,5 +889,6 @@ def apply_modern_ttk_2026(root: tk.Misc | None = None) -> None:
             background=[("active", BG_HOVER)],
             foreground=[("active", ACCENT)],
         )
+        apply_flat_ttk_surfaces(style)
     except Exception:
         pass

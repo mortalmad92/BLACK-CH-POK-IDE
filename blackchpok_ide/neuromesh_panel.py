@@ -53,6 +53,8 @@ class NeuromeshPanel(tk.Frame):
         self._busy = False
         self._status: dict[str, Any] = {}
         self._hits: list[dict[str, Any]] = []
+        self._results_mode = False
+        self._maintenance_open = False
         #: Час останнього повідомлення дії: фонове оновлення не має його
         #: перетирати одразу після натискання кнопки.
         self._last_message_at = 0.0
@@ -88,61 +90,106 @@ class NeuromeshPanel(tk.Frame):
     # ── побудова ───────────────────────────────────────────────────────────
     def _build(self) -> None:
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(4, weight=1)
+        self.rowconfigure(1, weight=1)
 
         header = tk.Frame(self, bg=theme.BG_ALT)
-        header.grid(row=0, column=0, sticky="ew", padx=theme.SPACE_MD,
-                    pady=(theme.SPACE_MD, 2))
+        header.grid(row=0, column=0, sticky="ew", padx=theme.SPACE_MD, pady=(12, 8))
         header.columnconfigure(0, weight=1)
-        tk.Label(header, text="NEUROMESH Ω · ПАМ'ЯТЬ", bg=theme.BG_ALT,
-                 fg=theme.FG_DIM, font=self.fonts.ui_tiny, anchor="w").grid(
-            row=0, column=0, sticky="w")
-        self.summary_label = tk.Label(header, text="", bg=theme.BG_ALT,
-                                      fg=theme.FG_FAINT, font=theme.font(8),
-                                      anchor="w", justify="left", wraplength=260)
-        self.summary_label.grid(row=1, column=0, sticky="ew", pady=(2, 0))
+        tk.Label(header, text="NEUROMESH · Пам'ять", bg=theme.BG_ALT,
+                 fg=theme.FG_BRIGHT, font=theme.font(12, "bold"), anchor="w").grid(
+            row=0, column=0, sticky="ew")
         widgets.IconButton(header, "⟳", self.refresh, bg=theme.BG_ALT,
-                           fg=theme.FG_FAINT, font=theme.font(10),
-                           tooltip="Оновити стан пам'яті").grid(row=0, column=1, rowspan=2)
+                           fg=theme.FG_DIM, tooltip="Оновити стан пам'яті").grid(row=0, column=1)
+        tk.Label(header, text="Знання та контекст агента", bg=theme.BG_ALT,
+                 fg=theme.FG_DIM, font=theme.font(9), anchor="w").grid(
+            row=1, column=0, columnspan=2, sticky="ew")
 
-        # Пошук
-        search_row = tk.Frame(self, bg=theme.BG_ALT)
-        search_row.grid(row=1, column=0, sticky="ew", padx=theme.SPACE_MD, pady=(4, 2))
+        # All controls and results share a scrollable body. No fixed-height
+        # toolbar can push memories or maintenance actions out of reach.
+        self.panel_scroll = widgets.ScrollFrame(self, bg=theme.BG_ALT)
+        self.panel_scroll.grid(row=1, column=0, sticky="nsew", padx=theme.SPACE_MD,
+                               pady=(0, theme.SPACE_SM))
+        body = self.panel_scroll.inner
+        overview = tk.Frame(body, bg=theme.BG_CARD, highlightthickness=1,
+                            highlightbackground=theme.BORDER_SOFT)
+        overview.pack(fill="x", pady=(0, 8))
+        self.summary_label = tk.Label(overview, text="Стан ще не перевірено",
+                                      bg=theme.BG_CARD, fg=theme.FG_DIM,
+                                      font=theme.font(9), anchor="w", justify="left")
+        self.summary_label.pack(fill="x", padx=10, pady=10)
+        overview.bind("<Configure>", lambda e: self.summary_label.configure(
+            wraplength=max(60, e.width - 22)), add="+")
+
+        search_row = tk.Frame(body, bg=theme.BG_ALT)
+        search_row.pack(fill="x", pady=(0, 6))
         search_row.columnconfigure(0, weight=1)
-        self.query_var = tk.StringVar()
-        entry = tk.Entry(search_row, textvariable=self.query_var, bg=theme.BG_INPUT,
+        tk.Label(search_row, text="Пошук у пам'яті", bg=theme.BG_ALT, fg=theme.FG_DIM,
+                 font=theme.font(9), anchor="w").grid(row=0, column=0, columnspan=2, sticky="ew")
+        self.query_var = tk.StringVar(master=self)
+        self.query_entry = tk.Entry(search_row, textvariable=self.query_var, bg=theme.BG_INPUT,
                          fg=theme.FG, insertbackground=theme.FG, relief="flat",
-                         font=theme.font(9), bd=0)
-        entry.grid(row=0, column=0, sticky="ew", ipady=4, padx=(0, 4))
-        entry.bind("<Return>", lambda _e: self.run_search())
-        widgets.IconButton(search_row, "⌕", self.run_search, bg=theme.BG_INPUT,
-                           fg=theme.FG_DIM, font=theme.font(10),
-                           tooltip="Шукати в пам'яті").grid(row=0, column=1)
+                         font=theme.font(10), highlightthickness=1,
+                         highlightbackground=theme.BORDER_SOFT, highlightcolor=theme.ACCENT)
+        self.query_entry.grid(row=1, column=0, sticky="ew", ipady=5, padx=(0, 4), pady=(4, 0))
+        self.query_entry.bind("<Return>", lambda _e: self.run_search())
+        widgets.attach_edit_actions(self.query_entry)
+        self.search_btn = widgets.HoverLabel(search_row, "Знайти", self.run_search,
+            bg=theme.BG_ACTIVE, fg=theme.ACCENT, font=theme.font(9), padx=6, pady=6)
+        self.search_btn.grid(row=1, column=1, sticky="ew", pady=(4, 0))
+        self.predict_btn = widgets.HoverLabel(body, "Прогноз контексту", self.run_predict,
+            bg=theme.BG_CARD, font=theme.font(9), padx=8, pady=6)
+        self.predict_btn.pack(fill="x", pady=(0, 6))
 
-        # Дії
-        actions = tk.Frame(self, bg=theme.BG_ALT)
-        actions.grid(row=2, column=0, sticky="ew", padx=theme.SPACE_MD, pady=(2, 2))
-        for column, (label, command, tip) in enumerate((
-            ("Прогноз", self.run_predict, "Спрогнозувати потрібний контекст"),
+        self.maintenance_btn = widgets.HoverLabel(body, "▸ Обслуговування пам'яті",
+            self._toggle_maintenance, bg=theme.BG_CARD, fg=theme.FG_DIM,
+            font=theme.font(10, "bold"), padx=8, pady=6)
+        self.maintenance_btn.pack(fill="x")
+        self.maintenance_host = tk.Frame(body, bg=theme.BG_CARD)
+        self.maintenance_buttons = []
+        for label, command, tip in (
             ("Консолідація", self.run_consolidate, "Злити дублікати й знайти конфлікти"),
-            ("Бекап", self.run_backup, "Створити резервну копію через SQLite Backup API"),
-            ("Зі старого RAG", self.run_migrate, "Перенести спогади з rag_memory"),
-            ("Знання проєкту", self.run_seed_knowledge,
-             "Записати перевірені факти про проєкт (тести, архітектура, правила)"),
-        )):
-            chip = widgets.Chip(actions, label, command=command)
-            chip.grid(row=0, column=column, padx=(0, 4), pady=2, sticky="w")
-            widgets.Tip(chip, tip)
+            ("Резервна копія", self.run_backup, "Створити резервну копію через SQLite Backup API"),
+            ("Імпорт зі старого RAG", self.run_migrate, "Перенести спогади з rag_memory"),
+            ("Знання проєкту", self.run_seed_knowledge, "Записати перевірені факти про проєкт"),
+            ("Перевірка цілісності", self.run_integrity_check, "Перевірити цілісність SQLite"),
+            ("Індексація векторів", self.run_reindex_vectors, "Побудувати відсутні вектори пам'яті"),
+        ):
+            button = widgets.HoverLabel(self.maintenance_host, label, command,
+                bg=theme.BG_CARD, font=theme.font(9), padx=10, pady=6)
+            button.pack(fill="x", padx=4, pady=1)
+            widgets.Tip(button, tip)
+            self.maintenance_buttons.append(button)
 
-        self.status_line = tk.Label(self, text="", bg=theme.BG_ALT, fg=theme.FG_FAINT,
-                                    font=theme.font(8), anchor="w", justify="left",
-                                    wraplength=270)
-        self.status_line.grid(row=3, column=0, sticky="ew", padx=theme.SPACE_MD)
+        self.status_line = tk.Label(body, text="", bg=theme.BG_ALT, fg=theme.FG_DIM,
+                                    font=theme.font(9), anchor="w", justify="left")
+        self.status_line.pack(fill="x", pady=(6, 4))
+        results_head = tk.Frame(body, bg=theme.BG_ALT)
+        results_head.pack(fill="x", pady=(8, 4))
+        self.results_title = tk.Label(results_head, text="Останні спогади",
+                                       bg=theme.BG_ALT, fg=theme.FG_BRIGHT,
+                                       font=theme.font(10, "bold"), anchor="w")
+        self.results_title.pack(side="left", fill="x", expand=True)
+        self.recent_btn = widgets.HoverLabel(results_head, "До списку", self._show_recent,
+            bg=theme.BG_ALT, fg=theme.ACCENT, font=theme.font(8), padx=4)
+        self.list_host = tk.Frame(body, bg=theme.BG_ALT)
+        self.list_host.pack(fill="both", expand=True)
+        body.bind("<Configure>", lambda e: self.status_line.configure(
+            wraplength=max(60, e.width - 8)), add="+")
 
-        self.list_scroll = widgets.ScrollFrame(self, bg=theme.BG_ALT)
-        self.list_scroll.grid(row=4, column=0, sticky="nsew", padx=theme.SPACE_MD,
-                              pady=(4, theme.SPACE_SM))
-        self.list_host = self.list_scroll.inner
+    def _toggle_maintenance(self) -> None:
+        self._maintenance_open = not self._maintenance_open
+        self.maintenance_btn.configure(text=("▾" if self._maintenance_open else "▸")
+                                       + " Обслуговування пам'яті")
+        if self._maintenance_open:
+            self.maintenance_host.pack(fill="x", after=self.maintenance_btn)
+        else:
+            self.maintenance_host.pack_forget()
+
+    def _show_recent(self) -> None:
+        self._results_mode = False
+        self.results_title.configure(text="Останні спогади")
+        self.recent_btn.pack_forget()
+        self._render_recent(self._status.get("recent") or [])
 
     # ── оновлення ──────────────────────────────────────────────────────────
     def refresh(self) -> None:
@@ -186,7 +233,7 @@ class NeuromeshPanel(tk.Frame):
                     self.refresh()
         except queue.Empty:
             pass
-        if self.winfo_exists():
+        if self.winfo_exists() and self._after is None:
             self._after = self.after(120, self._pump)
 
     def _apply_status(self, status: dict[str, Any]) -> None:
@@ -205,7 +252,8 @@ class NeuromeshPanel(tk.Frame):
             f"вектори: {'готові' if vectors.get('ready') else 'немає'}",
         ]
         self.summary_label.configure(text="\n".join(lines))
-        self._render_recent(self._status.get("recent") or [])
+        if not self._results_mode:
+            self._render_recent(self._status.get("recent") or [])
         events = self._status.get("events") or []
         # Повідомлення дії (пошук, бекап, консолідація) важливіше за
         # «останню подію» й має жити хоча б кілька секунд.
@@ -227,23 +275,26 @@ class NeuromeshPanel(tk.Frame):
             self._memory_card(memory)
 
     def _memory_card(self, memory: dict[str, Any]) -> None:
-        card = tk.Frame(self.list_host, bg=theme.BG_CARD, bd=0, highlightthickness=0)
-        card.pack(fill="x", pady=2, padx=1)
+        card = tk.Frame(self.list_host, bg=theme.BG_CARD, bd=0, highlightthickness=1,
+                        highlightbackground=theme.BORDER_SOFT)
+        card.pack(fill="x", pady=3, padx=1)
         title = (f"{memory.get('kind')} · {memory.get('confidence')} · "
                  f"{str(memory.get('id'))[-6:]}")
-        tk.Label(card, text=title, bg=theme.BG_CARD, fg=theme.ACCENT,
-                 font=theme.font(7, "bold"), anchor="w").pack(
-            fill="x", padx=theme.SPACE_SM, pady=(3, 0))
+        heading = tk.Label(card, text=title, bg=theme.BG_CARD, fg=theme.ACCENT,
+                 font=theme.font(9, "bold"), anchor="w", justify="left")
+        heading.pack(fill="x", padx=10, pady=(8, 3))
         text = str(memory.get("content") or "")
         body = text if len(text) <= 220 else text[:220] + "…"
         label = tk.Label(card, text=body, bg=theme.BG_CARD, fg=theme.FG,
-                         font=theme.font(8), anchor="w", justify="left",
+                         font=theme.font(10), anchor="w", justify="left",
                          wraplength=250)
-        label.pack(fill="x", padx=theme.SPACE_SM, pady=(0, 3))
+        label.pack(fill="x", padx=10, pady=(0, 8))
+        card.bind("<Configure>", lambda e: [w.configure(wraplength=max(60, e.width - 22))
+                   for w in (heading, label)], add="+")
         if self.on_open_memory is not None:
             target_id = str(memory.get("id") or "")
-            for widget in (card, label):
-                widget.bind("<Button-1>", lambda _e, mid=target_id:
+            for widget in (card, heading, label):
+                widget.bind("<ButtonRelease-1>", lambda _e, mid=target_id:
                             self.on_open_memory(mid))
                 try:
                     widget.configure(cursor="hand2")
@@ -252,6 +303,9 @@ class NeuromeshPanel(tk.Frame):
 
     def _apply_hits(self, payload: dict[str, Any]) -> None:
         self._hits = payload.get("hits") or []
+        self._results_mode = True
+        self.results_title.configure(text=f"Результати ({len(self._hits)})")
+        self.recent_btn.pack(side="right")
         policy = payload.get("policy") or ""
         for child in self.list_host.winfo_children():
             child.destroy()
@@ -278,8 +332,9 @@ class NeuromeshPanel(tk.Frame):
         service = self.service
         query = self.query_var.get().strip()
         if service is None or not query:
+            self._message("Пам'ять недоступна." if service is None else "Введи пошуковий запит.")
             return
-        self._say(f"Пошук у пам'яті: {query}")
+        self._message(f"Пошук у пам'яті: {query}")
 
         def work() -> None:
             try:
@@ -293,9 +348,10 @@ class NeuromeshPanel(tk.Frame):
     def run_predict(self) -> None:
         service = self.service
         if service is None:
+            self._message("Пам'ять NEUROMESH недоступна.")
             return
         query = self.query_var.get().strip()
-        self._say("Прогнозую потрібний контекст…")
+        self._message("Прогнозую потрібний контекст…")
 
         def work() -> None:
             try:
@@ -316,6 +372,7 @@ class NeuromeshPanel(tk.Frame):
     def run_consolidate(self) -> None:
         service = self.service
         if service is None:
+            self._message("Пам'ять NEUROMESH недоступна.")
             return
         self._say("Консолідую пам'ять…")
 
@@ -337,6 +394,7 @@ class NeuromeshPanel(tk.Frame):
     def run_backup(self) -> None:
         service = self.service
         if service is None:
+            self._message("Пам'ять NEUROMESH недоступна.")
             return
         self._say("Створюю бекап пам'яті…")
 
@@ -355,6 +413,7 @@ class NeuromeshPanel(tk.Frame):
     def run_migrate(self) -> None:
         service = self.service
         if service is None:
+            self._message("Пам'ять NEUROMESH недоступна.")
             return
         self._say("Переношу спогади зі старого RAG…")
 
@@ -382,6 +441,11 @@ class NeuromeshPanel(tk.Frame):
         """
         service = self.service
         if service is None:
+            self._message("Пам'ять NEUROMESH недоступна.")
+            return
+        root = self._project_root()
+        if root is None:
+            self._message("Спершу відкрий робочу теку проєкту.")
             return
         self._say("Записую знання проєкту в пам'ять…")
 
@@ -389,7 +453,7 @@ class NeuromeshPanel(tk.Frame):
             try:
                 from . import knowledge_pack
 
-                report = knowledge_pack.seed(service, self._project_root())
+                report = knowledge_pack.seed(service, root)
                 text = report.describe()
                 if report.stale:
                     text += (" Перевірка не пройшла (файли змінились): "
@@ -403,37 +467,45 @@ class NeuromeshPanel(tk.Frame):
         self._schedule_pump()
 
     def _project_root(self):
-        """Тека проєкту для перевірки фактів (поточна, якщо невідомо)."""
+        """Use only an explicitly bound project, never the process cwd."""
         from pathlib import Path
 
         if self._root_provider is None:
-            return Path.cwd()
+            return None
         try:
-            return Path(self._root_provider() or Path.cwd())
-        except Exception:                            # noqa: BLE001
-            return Path.cwd()
+            raw = self._root_provider()
+            root = Path(raw) if raw else None
+            return root if root is not None and root.is_dir() else None
+        except (OSError, ValueError, TypeError):
+            return None
 
+    def _run_maintenance(self, method: str, label: str) -> None:
+        service = self.service
+        if service is None:
+            self._message("Пам'ять NEUROMESH недоступна.")
+            return
+        operation = getattr(service, method, None)
+        if not callable(operation):
+            self._message(f"{label}: операція недоступна у сервісі пам'яті.")
+            return
+        self._message(f"{label}…")
 
+        def work() -> None:
+            try:
+                result = operation()
+                prefix = "Помилка" if isinstance(result, dict) and result.get("ok") is False else "Результат"
+                self._queue.put(("message", f"{label}: {prefix}: {result}"))
+                self._queue.put(("reload", None))
+            except Exception as exc:
+                self._queue.put(("error", f"{label}: {exc}"))
+
+        threading.Thread(target=work, daemon=True, name=f"neuromesh-{method}").start()
+        self._schedule_pump()
 
     def run_integrity_check(self) -> None:
-        try:
-            svc = getattr(self, 'service', None) or getattr(self, '_service', None)
-            if svc is not None and hasattr(svc, 'integrity'):
-                res = svc.integrity()
-                self.refresh()
-                from tkinter import messagebox as _mb_nm
-                _mb_nm.showinfo('NEUROMESH 3.0', f'Integrity: {res}')
-        except Exception:
-            pass
+        self._run_maintenance("integrity", "Цілісність пам'яті")
 
     def run_reindex_vectors(self) -> None:
-        try:
-            svc = getattr(self, 'service', None) or getattr(self, '_service', None)
-            if svc is not None and hasattr(svc, 'reindex_vectors'):
-                res = svc.reindex_vectors()
-                self.refresh()
-                from tkinter import messagebox as _mb_nm
-                _mb_nm.showinfo('NEUROMESH 3.0', f'Vectors: {res}')
-        except Exception:
-            pass
+        self._run_maintenance("reindex_vectors", "Індексація векторів")
+
 __all__ = ["NeuromeshPanel", "RECENT_LIMIT"]

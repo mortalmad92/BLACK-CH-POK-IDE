@@ -604,6 +604,41 @@ def install_or_sync_google_drive(chain_dir: Path) -> tuple[bool, str]:
 
 
 
+def _verified_owner_private_key(data: dict[str, Any]) -> str:
+    """Validate the legacy owner identity AND possession of the canonical signing key.
+
+    Return the actual Ed25519 signing key only in memory. Never trust an
+    address, public key, email, or a role flag as proof of private-key access.
+    """
+    if not isinstance(data, dict):
+        raise PermissionError("Invalid Owner Master Key.")
+    credential = data.get("private_key")
+    if not isinstance(credential, str) or not credential.strip():
+        raise PermissionError("Owner private key missing.")
+    legacy_pub = hashlib.sha256(f"CHPOK_OWNER_PUB:{credential}".encode("utf-8")).hexdigest()
+    if not (hmac.compare_digest(legacy_pub, OWNER_PUBLIC_KEY)
+            and hmac.compare_digest(str(data.get("public_key") or ""), OWNER_PUBLIC_KEY)
+            and hmac.compare_digest(str(data.get("treasury_address") or ""), OWNER_TREASURY_ADDRESS)):
+        raise PermissionError("Owner Master Key identity mismatch.")
+    # Both historical formats are supported by the existing signing path.
+    # Prove possession by a domain-separated, local-only signature.
+    challenge = "BLACKCHPOK:OWNER-KEY-VERIFICATION:v1"
+    candidates = []
+    if re.fullmatch(r"[0-9a-fA-F]{64}", credential):
+        candidates.append(credential)
+    derived_private, derived_public = generate_ed25519_keypair(credential)
+    if hmac.compare_digest(derived_public, OWNER_PUBLIC_KEY_HEX):
+        candidates.append(derived_private)
+    for candidate in candidates:
+        try:
+            signature = sign_ed25519_message(candidate, challenge)
+            if verify_governance_command(challenge, signature):
+                return candidate
+        except Exception:
+            continue
+    raise PermissionError("Owner key cannot sign with the canonical Ed25519 key.")
+
+
 def verify_single_key_hashes(key_path: Path, is_owner_file: bool = False) -> tuple[bool, str]:
     """Cryptographically verifies internal SHA-256 hashes of a key file."""
     if not key_path.is_file():
@@ -611,15 +646,8 @@ def verify_single_key_hashes(key_path: Path, is_owner_file: bool = False) -> tup
     try:
         data = json.loads(key_path.read_text(encoding="utf-8"))
         if is_owner_file:
-            priv = str(data.get("private_key") or "")
-            pub = str(data.get("public_key") or "")
-            addr = str(data.get("treasury_address") or "")
-            calc_pub = hashlib.sha256(f"CHPOK_OWNER_PUB:{priv}".encode("utf-8")).hexdigest()
-            if not (priv and hmac.compare_digest(calc_pub, OWNER_PUBLIC_KEY) and hmac.compare_digest(pub, OWNER_PUBLIC_KEY)):
-                return False, "Owner key SHA-256 signature mismatch!"
-            if addr != f"chpok1owner{calc_pub[:32]}":
-                return False, "Owner treasury address hash mismatch!"
-            return True, "Owner key hashes verified"
+            _verified_owner_private_key(data)
+            return True, "Owner identity and Ed25519 signing key verified"
         else:
             sec = str(data.get("secret") or "")
             addr = str(data.get("address") or "")
@@ -948,26 +976,26 @@ class BlackChpokChain:
                 pass
         return defaults
 
-    def is_owner(self) -> bool:
-        if getattr(self, '_force_non_owner', False):
-            return False
-        if getattr(self, '_isolated', False) and not self.owner_key_path.is_file():
-            return False
-        # Strict cryptographic check: email alone NEVER grants owner access without valid owner_master.key
-        if not self.owner_key_path.is_file():
-            return False
+    def _require_owner_key(self) -> str:
+        if getattr(self, "_force_non_owner", False) or getattr(self, "_isolated", False):
+            raise PermissionError("Owner access disabled for this node.")
         try:
-            od = json.loads(self.owner_key_path.read_text(encoding="utf-8"))
-            priv = str(od.get("private_key") or "")
-            key_ok = hmac.compare_digest(
-                hashlib.sha256(f"CHPOK_OWNER_PUB:{priv}".encode()).hexdigest(),
-                OWNER_PUBLIC_KEY,
-            )
-            if not key_ok:
-                return False
+            data = json.loads(self.owner_key_path.read_text(encoding="utf-8"))
+            private_key = _verified_owner_private_key(data)
             mail = str(self.google_email or "").strip().lower()
-            return (not mail) or hmac.compare_digest(hashlib.sha256(mail.encode("utf-8")).hexdigest(), OWNER_EMAIL_HASH)
+            if mail and not hmac.compare_digest(
+                    hashlib.sha256(mail.encode("utf-8")).hexdigest(), OWNER_EMAIL_HASH):
+                raise PermissionError("Owner account mismatch.")
+            return private_key
         except Exception:
+            # Never surface secret values, file contents, or parsing details.
+            raise PermissionError("Owner Master Key verification failed.") from None
+
+    def is_owner(self) -> bool:
+        try:
+            self._require_owner_key()
+            return True
+        except PermissionError:
             return False
 
     def is_signed_in(self) -> bool:
@@ -1063,20 +1091,16 @@ class BlackChpokChain:
         return self.params
 
     def _sign_owner_block(self, message: str) -> str:
-        data = json.loads(self.owner_key_path.read_text(encoding="utf-8"))
-        credential = str(data.get("private_key") or "")
-        if re.fullmatch(r"[0-9a-fA-F]{64}", credential):
-            signature = sign_ed25519_message(credential, message)
-            if verify_governance_command(message, signature):
-                return f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:{signature}"
-        private_key, public_key = generate_ed25519_keypair(credential)
-        if public_key != OWNER_PUBLIC_KEY_HEX:
-            raise PermissionError("Owner key does not match the CHPOK Ed25519 public key.")
-        return f"owner_ed25519:{public_key}:{sign_ed25519_message(private_key, message)}"
+        # Re-read and revalidate the actual key at signing time, including
+        # account restrictions. No cached UI permission can authorize a block.
+        private_key = self._require_owner_key()
+        signature = sign_ed25519_message(private_key, message)
+        if not verify_governance_command(message, signature):
+            raise PermissionError("Owner signature verification failed.")
+        return f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:{signature}"
 
     def owner_update_economics(self, *, worker_pct: float, treasury_pct: float, burn_pct: float, reward_per_1k: float, min_vram: float, chat_base_fee: float | None = None, totp_code: str = "") -> dict[str, Any]:
-        if not self.is_owner():
-            raise PermissionError("Owner Master Key verification failed.")
+        self._require_owner_key()
         if self.is_2fa_confirmed() and (not totp_code or not verify_totp_code(self.totp_secret, totp_code)):
             raise PermissionError("Owner On-Chain 2FA required to update network economics!")
         total = round(float(worker_pct) + float(treasury_pct) + float(burn_pct), 2)
@@ -1111,10 +1135,9 @@ class BlackChpokChain:
             return dict(self.params)
 
     def owner_mint_tokens(self, *, recipient: str, amount: float, totp_code: str = "") -> ChpokBlock:
+        self._require_owner_key()
         if self.is_2fa_confirmed() and (not totp_code or not verify_totp_code(self.totp_secret, totp_code)):
             raise PermissionError("Owner 2FA Google Authenticator required for minting!")
-        if not self.is_owner():
-            raise PermissionError("Owner Master Key verification failed.")
         rcp = str(recipient or OWNER_TREASURY_ADDRESS).strip()
         if not rcp.startswith("chpok1") or len(rcp) < 20:
             raise ValueError("Invalid recipient address (must start with 'chpok1').")
