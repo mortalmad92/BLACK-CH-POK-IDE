@@ -882,7 +882,7 @@ class BlackChpokIDE(tk.Tk):
 
     def _build_activity_rail(self, parent) -> None:
         """Always-visible navigation; existing panels remain the only instances."""
-        rail = tk.Frame(parent, bg=theme.RAIL_BG, width=78, bd=0)
+        rail = tk.Frame(parent, bg=theme.RAIL_BG, width=156, bd=0)
         rail.grid(row=1, column=0, sticky="ns")
         rail.pack_propagate(False)
         self.activity_rail = rail
@@ -902,21 +902,21 @@ class BlackChpokIDE(tk.Tk):
                   "mcp": "MCP", "runtime": "Рушій"}
         for key, icon, tip, action in actions:
             button = widgets.HoverLabel(
-                rail, text=labels[key], icon=icon, icon_size=20, command=action, bg=theme.RAIL_BG,
+                rail, text=labels[key], icon=icon, icon_size=22, command=action, bg=theme.RAIL_BG,
                 fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
                 hover_fg=theme.FG_BRIGHT, active_bg=theme.ACCENT_SOFT,
-                active_fg=theme.ACCENT, font=theme.font(8, "bold"),
-                padx=3, pady=4, anchor="center", takefocus=True)
-            button.configure(compound="top", text=labels[key])
-            button.pack(fill="x", padx=3, pady=1)
+                active_fg=theme.ACCENT, font=theme.font(11, "bold"),
+                padx=12, pady=11, anchor="w", takefocus=True)
+            button.configure(compound="left", text="  " + labels[key])
+            button.pack(fill="x", padx=7, pady=3)
             widgets.Tip(button, tip)
             self._activity_buttons[key] = button
         settings_button = widgets.HoverLabel(
-            rail, text="Налашт.", icon="settings", icon_size=20, command=self.open_settings, bg=theme.RAIL_BG,
+            rail, text="Налаштування", icon="settings", icon_size=20, command=self.open_settings, bg=theme.RAIL_BG,
             fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
-            hover_fg=theme.FG_BRIGHT, font=theme.font(8, "bold"), pady=4)
-        settings_button.configure(compound="top", text="Налашт.")
-        settings_button.pack(side="bottom", fill="x", padx=3, pady=4)
+            hover_fg=theme.FG_BRIGHT, font=theme.font(10, "bold"), padx=10, pady=10, anchor="w")
+        settings_button.configure(compound="left", text="  Налаштування")
+        settings_button.pack(side="bottom", fill="x", padx=7, pady=8)
         widgets.Tip(settings_button, "Налаштування")
 
     def _build_workspace_bar(self) -> None:
@@ -942,9 +942,8 @@ class BlackChpokIDE(tk.Tk):
                 icon_size=16, command=action, bg=theme.BG_ALT,
                 fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
                 hover_fg=theme.FG_BRIGHT, active_bg=theme.ACCENT_SOFT,
-                active_fg=theme.ACCENT, font=theme.font(9, "bold"),
-                padx=10, pady=7, takefocus=True)
-            btn.bind("<Return>", lambda _e, callback=action: callback())
+                active_fg=theme.ACCENT, font=theme.font(11, "bold"),
+                padx=12, pady=9, takefocus=True)
             btn.pack(side="left", padx=(4, 0))
             widgets.Tip(btn, tip)
             self._workspace_buttons[key] = btn
@@ -1375,7 +1374,7 @@ class BlackChpokIDE(tk.Tk):
         # ── головна дія: новий чат (підпис українською)
         self.new_session_btn = tk.Label(
             self.sidebar, text="＋  Новий чат", bg=theme.BTN_BG, fg=theme.BTN_FG,
-            font=theme.font(10, "bold"), padx=12, pady=8, cursor="hand2", anchor="w",
+            font=theme.font(12, "bold"), padx=12, pady=12, cursor="hand2", anchor="center",
         )
         # Only the chat-list view owns this action. Other views use AI Agent.
         self.new_session_btn.bind("<Enter>", lambda _e: self.new_session_btn.configure(bg=theme.BTN_HOVER))
@@ -1622,18 +1621,24 @@ class BlackChpokIDE(tk.Tk):
         self.conversation_host.columnconfigure(0, weight=1)
         self.conversation_host.rowconfigure(1, weight=1)
         self.chat_column = self.conversation_host
-        agent_header = tk.Frame(self.conversation_host, bg=theme.BG_ALT)
-        agent_header.grid(row=0, column=0, sticky="ew")
-        agent_identity = tk.Frame(agent_header, bg=theme.BG_ALT)
-        agent_identity.pack(side="left", fill="x", expand=True, padx=12, pady=8)
-        tk.Label(agent_identity, text="AI агент", bg=theme.BG_ALT, fg=theme.FG_BRIGHT,
-                 font=theme.font(12, "bold"), anchor="w").pack(fill="x")
-        self.agent_chat_title = tk.Label(agent_identity, text="Новий чат", bg=theme.BG_ALT,
-                                         fg=theme.FG_DIM, font=theme.font(9), anchor="w")
+        agent_header = tk.Frame(self.conversation_host, bg=theme.BG)
+        agent_header.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 4))
+        identity_icon = tk.Label(agent_header, bg=theme.BG, bd=0)
+        identity_icon._image = icons.get_icon("agent", color=theme.ACCENT, size=36,
+                                              master=identity_icon)
+        identity_icon.configure(image=identity_icon._image)
+        identity_icon.pack(side="left", padx=(0, 12), pady=10)
+        agent_identity = tk.Frame(agent_header, bg=theme.BG)
+        agent_identity.pack(side="left", fill="x", expand=True, pady=8)
+        tk.Label(agent_identity, text="AI АГЕНТ", bg=theme.BG, fg=theme.FG_BRIGHT,
+                 font=theme.font(16, "bold"), anchor="w").pack(fill="x")
+        self.agent_chat_title = tk.Label(agent_identity, text="Локальний агент розробки", bg=theme.BG,
+                                         fg=theme.FG_DIM, font=theme.font(10), anchor="w")
         self.agent_chat_title.pack(fill="x", pady=(2, 0))
-        self.agent_header_state = tk.Label(agent_header, text="Очікує", bg=theme.BG_CARD,
-                                          fg=theme.FG_DIM, font=theme.font(9, "bold"),
-                                          padx=10, pady=5)
+        self.agent_header_state = tk.Label(agent_header, text="Очікує", bg=theme.ACCENT_SOFT,
+                                          fg=theme.FG_DIM, font=theme.font(10, "bold"),
+                                          padx=14, pady=6, highlightthickness=1,
+                                          highlightbackground=theme.BORDER_SOFT)
         self.agent_header_state.pack(side="right", padx=(0, 8))
         self.agent_new_chat_btn = widgets.IconButton(agent_header, "＋", self.new_chat_session,
                            tooltip="Новий чат")
@@ -6725,7 +6730,8 @@ class BlackChpokIDE(tk.Tk):
                                        fg=colours.get(state, theme.FG_FAINT))
             if hasattr(self, "agent_header_state"):
                 self.agent_header_state.configure(text=state.capitalize(),
-                                                  fg=colours.get(state, theme.FG_DIM))
+                                                  fg=colours.get(state, theme.FG_DIM),
+                                                  bg=theme.ACCENT_SOFT if state in ("готово", "працює") else theme.BG_CARD)
         except tk.TclError:
             pass
 
