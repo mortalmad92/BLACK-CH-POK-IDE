@@ -536,6 +536,65 @@ class WorkspaceDockTests(unittest.TestCase):
         BlackChpokIDE.quick_open(ui)
         ui.open_file_dialog.assert_called_once_with()
 
+    def test_reference_menus_dispatch_real_registered_actions(self):
+        from unittest.mock import patch
+        from blackchpok_ide import commands
+        ui = SimpleNamespace(show_side=Mock(), run_command=Mock())
+        entries = [
+            commands.Command("agent.test", "Agent action", "Агент", Mock()),
+            commands.Command("chat.test", "Chat action", "Чат", Mock()),
+            commands.Command("help.test", "Help action", "Довідка", Mock()),
+            commands.Command("help.disabled", "Disabled", "Довідка", Mock(),
+                             enabled=lambda: False),
+        ]
+        with patch.object(commands, "all_commands", return_value=entries):
+            agent = BlackChpokIDE._reference_menu_items(ui, "cat_agent")
+            help_rows = BlackChpokIDE._reference_menu_items(ui, "cat_help")
+        self.assertEqual(len(agent), 2)
+        agent[0][1]()
+        agent[1][1]()
+        self.assertEqual(len(help_rows), 2)
+        help_rows[0][1]()
+        self.assertIsNone(help_rows[1][1])
+        tools = BlackChpokIDE._reference_menu_items(ui, "cat_tools")
+        for _, action in tools:
+            action()
+        for key in ("agent.test", "chat.test", "help.test", "agent.web_tools"):
+            ui.run_command.assert_any_call(key)
+        for key in ("tools", "mcp", "skills", "rag", "neuromesh"):
+            ui.show_side.assert_any_call(key)
+
+    def test_rounded_chat_history_card_keeps_selection_and_actions(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.chat_list_panel import _SessionRow, ChatListPanel
+        self.root.deiconify()
+        self.root.geometry("1000x700")
+        chat = SimpleNamespace(id="one", workspace="", title="Test chat",
+            messages=[], pinned=False, archived=False, status="idle",
+            preview=lambda limit: "Example", age_text="now")
+        opened, archived, closed = Mock(), Mock(), Mock()
+        host = tk.Frame(self.root, bg=theme.BG_ALT)
+        host.pack(fill="x")
+        row = _SessionRow(host, chat, active=False, fonts=theme.Theme(self.root),
+            on_open=opened, on_menu=Mock(), on_archive=archived, on_close=closed)
+        row.pack(fill="x")
+        self.root.update()
+        ui = SimpleNamespace(_rows={"one": row})
+        ChatListPanel.set_active(ui, "one")
+        shape, = row.surface.find_withtag("surface")
+        self.assertEqual(row.surface.itemcget(shape, "outline"), theme.ACCENT)
+        self.assertEqual(row.surface.itemcget(shape, "fill"), theme.ACCENT_SOFT)
+        ChatListPanel.set_active(ui, "other")
+        self.assertFalse(row._active)
+        self.assertTrue(row.winfo_exists())
+        row.title_label.event_generate("<ButtonRelease-1>")
+        row.archive_btn.event_generate("<ButtonRelease-1>")
+        row.close_btn.event_generate("<ButtonRelease-1>")
+        self.root.update()
+        opened.assert_called_once_with()
+        archived.assert_called_once_with()
+        closed.assert_called_once_with()
+
     def test_chat_groups_use_actual_dates_and_pins(self):
         from datetime import datetime, timedelta
         from blackchpok_ide.chat_list_panel import chat_group
