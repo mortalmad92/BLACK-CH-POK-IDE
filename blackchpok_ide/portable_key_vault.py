@@ -177,7 +177,7 @@ def has_encrypted_wallet_artifacts(directory: Path) -> bool:
 
 
 def _revision_dirs(local_dir: Path, cloud_dir: Path, revision: str, *,
-                   create: bool = False) -> tuple[Path, Path]:
+                   create: bool = False, owner: bool = False) -> tuple[Path, Path]:
     if not re.fullmatch(r"[0-9a-f]{32}", revision):
         raise ValueError("Invalid backup revision identifier.")
     local_dir, cloud_dir = Path(local_dir), Path(cloud_dir)
@@ -187,7 +187,7 @@ def _revision_dirs(local_dir: Path, cloud_dir: Path, revision: str, *,
         raise ValueError("Independent vault directories required.")
     result = []
     for directory in (local_dir, cloud_dir):
-        root = directory / _REVISION_ROOT
+        root = directory / ("encrypted_owner_revisions" if owner else _REVISION_ROOT)
         dest = root / revision
         if root.is_symlink() or dest.is_symlink():
             raise ValueError("Symbolic-link revision paths are unsupported.")
@@ -344,4 +344,95 @@ def _recover_legacy_revision(local: Path, cloud: Path, kind: str,
         dest.parent.mkdir(mode=0o700, exist_ok=True)
         dest.mkdir(mode=0o700, exist_ok=True)
     stage_encrypted_pair(raw, kind, recovery_passphrase, local, cloud)
+    return raw
+
+
+def _owner_revision_material(revision: str, owner_passphrase: str,
+                             local: Path, cloud: Path, expected_digest: str | None = None
+                             ) -> tuple[bytes, bytes, bytes]:
+    manifest = _matching_copy(local, cloud, _MANIFEST)
+    digest = hashlib.sha256(manifest).hexdigest()
+    if expected_digest is not None and (
+            not re.fullmatch(r"[0-9a-f]{64}", expected_digest)
+            or not hmac.compare_digest(digest, expected_digest)):
+        raise ValueError("Owner revision checkpoint mismatch.")
+    try:
+        encoded = manifest.decode("ascii")
+        if json.loads(base64.b64decode(encoded, validate=True)).get("v") != 2:
+            raise ValueError("Unsupported manifest format.")
+        data = mesh.decrypt_cloud_vault(encoded, owner_passphrase)
+        if (set(data) != {"format", "revision", "owner_public", "key_sha256"}
+                or data["format"] != "blackchpok-owner-revision-v1"
+                or data["revision"] != revision
+                or data["owner_public"] != mesh.OWNER_PUBLIC_KEY_HEX):
+            raise ValueError("Owner manifest identity mismatch.")
+        if any((p / _NAMES["wallet"]).exists() or (p / _NAMES["wallet"]).is_symlink()
+               for p in (local, cloud)):
+            raise ValueError("Unexpected wallet data in owner revision.")
+        encrypted = _matching_copy(local, cloud, _NAMES["owner"])
+        if not hmac.compare_digest(hashlib.sha256(encrypted).hexdigest(), data["key_sha256"]):
+            raise ValueError("Owner key digest mismatch.")
+        raw = open_key(encrypted, "owner", owner_passphrase)
+        return manifest, encrypted, raw
+    except Exception:
+        raise ValueError("Owner revision authentication failed.") from None
+
+
+def create_owner_revision(owner_raw: bytes, owner_passphrase: str,
+                          local_dir: Path, cloud_dir: Path, *,
+                          wallet_passphrase: str) -> tuple[str, str]:
+    """Stage OWNER-only data in a separate namespace with a distinct phrase."""
+    _validate(owner_raw, "owner")
+    if not isinstance(owner_passphrase, str) or len(owner_passphrase) < 16:
+        raise ValueError("Use a strong independent owner recovery phrase.")
+    if not isinstance(wallet_passphrase, str) or len(wallet_passphrase) < 16:
+        raise ValueError("Wallet recovery phrase required for separation check.")
+    if hmac.compare_digest(owner_passphrase.encode("utf-8"),
+                           wallet_passphrase.encode("utf-8")):
+        raise ValueError("Owner and wallet recovery phrases must differ.")
+    revision = secrets.token_hex(16)
+    local, cloud = _revision_dirs(local_dir, cloud_dir, revision, create=True, owner=True)
+    stage_encrypted_pair(owner_raw, "owner", owner_passphrase, local, cloud)
+    encrypted = _read(local / _NAMES["owner"])
+    manifest = mesh.encrypt_cloud_vault({
+        "format": "blackchpok-owner-revision-v1", "revision": revision,
+        "owner_public": mesh.OWNER_PUBLIC_KEY_HEX,
+        "key_sha256": hashlib.sha256(encrypted).hexdigest(),
+    }, owner_passphrase).encode("ascii")
+    for directory in (local, cloud):
+        _publish(directory / _MANIFEST, manifest)
+    verified, blob, raw = _owner_revision_material(revision, owner_passphrase, local, cloud)
+    if not hmac.compare_digest(raw, owner_raw):
+        raise ValueError("Owner revision verification failed.")
+    for directory in (local, cloud):
+        for filename, expected in ((_MANIFEST, verified), (_NAMES["owner"], blob)):
+            if not hmac.compare_digest(_read(directory / filename), expected):
+                raise ValueError("Owner revision copy verification failed.")
+    return revision, hashlib.sha256(verified).hexdigest()
+
+
+def recover_owner_revision(revision: str, owner_passphrase: str,
+                           local_dir: Path, cloud_dir: Path, *,
+                           expected_manifest_sha256: str) -> bytes:
+    """Recover independently authenticated owner bytes with a trusted digest.
+
+    The digest must be retained outside the synchronized vault. No wallet
+    password, native wallet enrollment or legacy fallback is consulted.
+    """
+    if not isinstance(expected_manifest_sha256, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", expected_manifest_sha256):
+        raise ValueError("Trusted owner checkpoint required.")
+    local, cloud = _revision_dirs(local_dir, cloud_dir, revision, owner=True)
+    manifest, encrypted, raw = _owner_revision_material(
+        revision, owner_passphrase, local, cloud, expected_manifest_sha256)
+    for directory in (local, cloud):
+        directory.parent.mkdir(mode=0o700, exist_ok=True)
+        directory.mkdir(mode=0o700, exist_ok=True)
+        for filename, blob in ((_NAMES["owner"], encrypted), (_MANIFEST, manifest)):
+            path = directory / filename
+            if not path.exists():
+                _publish(path, blob)
+            if not hmac.compare_digest(_read(path), blob):
+                raise ValueError("Owner revision restoration failed.")
+    _owner_revision_material(revision, owner_passphrase, local, cloud, expected_manifest_sha256)
     return raw

@@ -471,10 +471,27 @@ class WalletCabinetDialog(tk.Toplevel):
         if password != confirmation:
             messagebox.showwarning(title, "Фрази не збігаються. Копії не створено.", parent=self)
             return
+        owner_password = owner_confirmation = None
+        options = {}
+        if include_owner:
+            owner_password = simpledialog.askstring(title,
+                "Окрема унікальна фраза OWNER (не менше 16 символів):",
+                show="*", parent=self)
+            if owner_password is None:
+                return
+            if len(owner_password) < 16 or owner_password == password:
+                messagebox.showwarning(title, "Фраза OWNER має бути довгою та відмінною від фрази гаманця.", parent=self)
+                return
+            owner_confirmation = simpledialog.askstring(title, "Повторіть фразу OWNER:",
+                                                         show="*", parent=self)
+            if owner_confirmation != owner_password:
+                messagebox.showwarning(title, "Фрази OWNER не збігаються. Копії не створено.", parent=self)
+                return
+            options["owner_recovery_passphrase"] = owner_password
         try:
             result = chain.prepare_encrypted_key_backup(
                 password, consent=True, include_owner=bool(include_owner), totp_code=code,
-                new_revision=True)
+                new_revision=True, **options)
         except Exception:
             # Do not display exception contents: a provider may include sensitive values.
             messagebox.showwarning(title,
@@ -483,11 +500,16 @@ class WalletCabinetDialog(tk.Toplevel):
                 parent=self)
             return
         finally:
-            password = confirmation = code = ""
+            password = confirmation = code = owner_password = owner_confirmation = ""
+            options.clear()
         if result.get("wallet") == "SYNCED" and (not include_owner or result.get("owner") == "SYNCED"):
             messagebox.showinfo(title,
                 "Зашифровані копії перевірено в обох папках. "
                 f"Версія: {result.get('revision', '-')}. "
+                + (f"\nOWNER: {result.get('owner_revision', '-')}. "
+                   f"\nКонтрольна сума OWNER: {result.get('owner_checkpoint', '-')}. "
+                   "\nЗбережіть ці два ідентифікатори поза синхронізованою папкою.\n"
+                   if include_owner else "") +
                 "Перевірте завершення синхронізації у хмарному клієнті. "
                 "Активні ключі не змінено; це резервний знімок, а не активне шифрування.",
                 parent=self)

@@ -330,3 +330,74 @@ class PortableKeyVaultTests(unittest.TestCase):
                 vault.recover_encrypted_revision(revision, "wallet", self.password,
                                                  self.local, self.cloud)
             self.assertFalse((local / "chpok_wallet.key.enc").exists())
+
+
+    def _separate_owner_fixture(self):
+        credential = "synthetic-separate-owner-revision"
+        legacy = hashlib.sha256(("CHPOK_OWNER_PUB:" + credential).encode()).hexdigest()
+        _, public = mesh.generate_ed25519_keypair(credential)
+        treasury = "chpok1owner" + legacy[:32]
+        fixture = patch.multiple(mesh, OWNER_PUBLIC_KEY=legacy, OWNER_PUBLIC_KEY_HEX=public,
+                                 OWNER_TREASURY_ADDRESS=treasury)
+        fixture.start()
+        self.addCleanup(fixture.stop)
+        return json.dumps({"private_key": credential, "public_key": legacy,
+                           "treasury_address": treasury}).encode()
+
+    def test_owner_revision_uses_independent_password_and_namespace(self):
+        owner = self._separate_owner_fixture()
+        phrase = "synthetic separate owner phrase"
+        revision, digest = vault.create_owner_revision(owner, phrase, self.local, self.cloud,
+                                                        wallet_passphrase=self.password)
+        folder = self.local / "encrypted_owner_revisions" / revision
+        self.assertFalse((folder / "chpok_wallet.key.enc").exists())
+        with self.assertRaises(ValueError):
+            vault.open_key((folder / "owner_master.key.enc").read_bytes(), "owner", self.password)
+        with self.assertRaises(ValueError):
+            vault.recover_owner_revision(revision, self.password, self.local, self.cloud,
+                                         expected_manifest_sha256=digest)
+        self.assertEqual(vault.recover_owner_revision(revision, phrase, self.local, self.cloud,
+                         expected_manifest_sha256=digest), owner)
+
+    def test_owner_revision_rejects_shared_phrase_before_writing(self):
+        owner = self._separate_owner_fixture()
+        with self.assertRaises(ValueError):
+            vault.create_owner_revision(owner, self.password, self.local, self.cloud,
+                                        wallet_passphrase=self.password)
+        self.assertEqual(list(self.local.iterdir()), [])
+        self.assertEqual(list(self.cloud.iterdir()), [])
+
+    def test_owner_revision_recovers_missing_copy_only_with_trusted_digest(self):
+        owner = self._separate_owner_fixture()
+        phrase = "synthetic separate owner phrase"
+        revision, digest = vault.create_owner_revision(owner, phrase, self.local, self.cloud,
+                                                        wallet_passphrase=self.password)
+        path = self.local / "encrypted_owner_revisions" / revision / "owner_master.key.enc"
+        path.unlink()
+        with self.assertRaises(ValueError):
+            vault.recover_owner_revision(revision, phrase, self.local, self.cloud,
+                                         expected_manifest_sha256="0"*64)
+        self.assertFalse(path.exists())
+        self.assertEqual(vault.recover_owner_revision(revision, phrase, self.local, self.cloud,
+                         expected_manifest_sha256=digest), owner)
+        self.assertTrue(path.exists())
+
+    def test_live_backup_separates_owner_and_wallet_revisions(self):
+        owner = self._separate_owner_fixture()
+        chain = self._live_fixture()
+        chain.google_email = ""
+        chain.owner_key_path.write_bytes(owner)
+        (self.cloud / "owner_master.key").write_bytes(owner)
+        phrase = "synthetic separate owner phrase"
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            code = mesh.compute_totp_code(chain.totp_secret)
+            with self.assertRaises(PermissionError):
+                chain.prepare_encrypted_key_backup(self.password, consent=True, include_owner=True,
+                                                   totp_code=code, new_revision=True)
+            result = chain.prepare_encrypted_key_backup(self.password, consent=True, include_owner=True,
+                        totp_code=code, new_revision=True, owner_recovery_passphrase=phrase)
+        self.assertFalse((self.local / "encrypted_key_revisions" / result["revision"]
+                          / "owner_master.key.enc").exists())
+        self.assertEqual(vault.recover_owner_revision(result["owner_revision"], phrase,
+                         self.local, self.cloud, expected_manifest_sha256=result["owner_checkpoint"]), owner)
+        self.assertEqual(chain.owner_key_path.read_bytes(), owner)

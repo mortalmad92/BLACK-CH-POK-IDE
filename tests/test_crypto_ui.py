@@ -138,10 +138,19 @@ class BackupDialogTests(unittest.TestCase):
     def test_owner_backup_requires_explicit_owner_choice(self):
         self.ui._owner_access_allowed = lambda: True
         self.chain.prepare_encrypted_key_backup.return_value = {"wallet": "SYNCED", "owner": "SYNCED"}
+        owner = "independent synthetic owner phrase"
+        self.simpledialog.askstring.side_effect = [self.password, self.password, owner, owner]
         self.invoke()
         self.assertEqual(self.messagebox.askyesno.call_count, 2)
         self.chain.prepare_encrypted_key_backup.assert_called_once_with(
-            self.password, consent=True, include_owner=True, totp_code="123456", new_revision=True)
+            self.password, consent=True, include_owner=True, totp_code="123456", new_revision=True,
+            owner_recovery_passphrase=owner)
+
+    def test_owner_cannot_reuse_wallet_phrase(self):
+        self.ui._owner_access_allowed = lambda: True
+        self.simpledialog.askstring.side_effect = [self.password, self.password, self.password]
+        self.invoke()
+        self.chain.prepare_encrypted_key_backup.assert_not_called()
 
     def test_error_does_not_display_provider_exception(self):
         self.chain.prepare_encrypted_key_backup.side_effect = RuntimeError("synthetic-sensitive-error")

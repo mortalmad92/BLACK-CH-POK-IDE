@@ -1148,11 +1148,12 @@ class BlackChpokChain:
 
     def prepare_encrypted_key_backup(self, recovery_passphrase: str, *,
                                      consent: bool = False, include_owner: bool = False,
-                                     totp_code: str = "", new_revision: bool = False) -> dict[str, str]:
+                                     totp_code: str = "", new_revision: bool = False,
+                                     owner_recovery_passphrase: str | None = None) -> dict[str, str]:
         """Opt-in staging only. No automatic login or plaintext deletion."""
         if consent is not True or getattr(self, "_isolated", False):
             raise PermissionError("Explicit live wallet backup consent is required.")
-        from .portable_key_vault import create_encrypted_revision, stage_encrypted_pair
+        from .portable_key_vault import create_encrypted_revision, create_owner_revision, stage_encrypted_pair
         vault = find_desktop_gdrive_vault()
         if vault is None:
             raise PermissionError("Configured synchronized vault is unavailable.")
@@ -1176,19 +1177,27 @@ class BlackChpokChain:
                 cloud_owner, _ = _validated_sync_data(vault / self.owner_key_path.name, True)
                 if not hmac.compare_digest(owner_raw, cloud_owner):
                     raise PermissionError("Owner copies require reconciliation before backup.")
+            if owner_raw is not None:
+                if (not new_revision or not isinstance(owner_recovery_passphrase, str)
+                        or len(owner_recovery_passphrase) < 16
+                        or not isinstance(recovery_passphrase, str)
+                        or len(recovery_passphrase) < 16
+                        or hmac.compare_digest(owner_recovery_passphrase.encode("utf-8"),
+                                               recovery_passphrase.encode("utf-8"))):
+                    raise PermissionError("Separate owner recovery phrase and revision required.")
             if new_revision:
                 revision = create_encrypted_revision(wallet_raw, recovery_passphrase,
-                    local_dir, vault, owner_raw=owner_raw)
+                    local_dir, vault)
                 result = {"wallet": "SYNCED", "revision": revision}
                 if owner_raw is not None:
-                    result["owner"] = "SYNCED"
+                    owner_revision, owner_digest = create_owner_revision(
+                        owner_raw, owner_recovery_passphrase, local_dir, vault,
+                        wallet_passphrase=recovery_passphrase)
+                    result.update(owner="SYNCED", owner_revision=owner_revision,
+                                  owner_checkpoint=owner_digest)
                 return result
-            result = {"wallet": stage_encrypted_pair(wallet_raw, "wallet",
+            return {"wallet": stage_encrypted_pair(wallet_raw, "wallet",
                         recovery_passphrase, local_dir, vault)}
-            if owner_raw is not None:
-                result["owner"] = stage_encrypted_pair(owner_raw, "owner",
-                            recovery_passphrase, local_dir, vault)
-            return result
 
     def owner_access_status(self) -> str:
         """Safe diagnostic code, without key material, email or file contents."""
