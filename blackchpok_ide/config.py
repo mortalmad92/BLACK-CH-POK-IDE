@@ -650,6 +650,8 @@ class AgentSettings:
     #: взагалі не вміють викликати інструменти (3B-клас): без примусу вони
     #: «розмовляють» замість роботи.
     model_decides: bool = True
+    # Same-model, bounded semantic preflight; legacy fallback is retained.
+    semantic_routing: bool = True
     #: ШУКАТИ В ІНТЕРНЕТІ НА КОЖЕН ЗАПИТ (вимога 21.11.2026).
     #:
     #: «Я взагалі просив, щоб до кожного запиту в локальній моделі додавався

@@ -1,0 +1,141 @@
+"""Exercise the real agent loop and file registry with a scripted model."""
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from blackchpok_ide.agent import AgentRunner, AgentSession
+from blackchpok_ide.agent_tools import ToolRegistry, TOOL_SCHEMAS
+from blackchpok_ide.llm_client import ChatResult
+from blackchpok_ide import permissions, semantic_router, task_lifecycle, tool_specs, tool_protocol
+
+
+def call(token, name, **arguments):
+    return {"id": token, "type": "function", "function": {
+        "name": name, "arguments": json.dumps(arguments)}}
+
+
+class RunnerLoopTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        runner = AgentRunner.__new__(AgentRunner)
+        runner.workspace = Path(temp.name)
+        runner.registry = ToolRegistry(runner.workspace)
+        runner.agent_settings = SimpleNamespace(
+            model_decides=True, max_steps=5, parallel_tools=False,
+            confirm_commands=False, auto_open_site=False, context_char_limit=24000)
+        runner.llm_settings = SimpleNamespace(model="scripted", max_tokens=512)
+        runner.tools_enabled = True
+        runner.permission_mode = permissions.WORKSPACE
+        runner._cancel = threading.Event()
+        runner._thread = SimpleNamespace(is_alive=lambda: True)
+        runner.state = SimpleNamespace(constraints=[], private=False)
+        runner.intent = None
+        runner.semantic_decision = None
+        runner.mcp_manager = None
+        runner.lifecycle = task_lifecycle.TurnLifecycle()
+        runner.session = AgentSession(runner.agent_settings, runner.workspace)
+        runner.session.add_user("Create and verify main.py")
+        runner._turn_user_text = "Create and verify main.py"
+        runner.session.build = lambda: list(runner.session.messages)
+        runner._observations = []
+        runner._touched_files = []
+        runner._error = ""
+        runner._last_answer = ""
+        runner._empty_turns = 0
+        runner._pending_hint = []
+        runner._syntax_repairs = 0
+        runner._evidence_retry_used = False
+        runner._schemas_dirty = False
+        names = {"write_file", "read_file", "list_dir"}
+        schemas = [item for item in TOOL_SCHEMAS if item["function"]["name"] in names]
+        runner._specs = tool_specs.specs_for_schemas(schemas)
+        runner.tool_schemas = Mock(return_value=schemas)
+        runner.refresh_budget_for_request = Mock()
+        runner._announce_budget = Mock()
+        runner.auto_free_context = Mock(return_value=0)
+        runner._render_digest = Mock()
+        runner._publish_stats = Mock()
+        runner._attach_capture = Mock()
+        runner._emit = Mock()
+        self.runner = runner
+
+    def run_script(self, *results):
+        self.runner._ask = Mock(side_effect=results)
+        with patch("blackchpok_ide.agent.time.sleep"):
+            self.runner._loop(Mock())
+
+    def require_file(self):
+        self.runner.semantic_decision = semantic_router.Decision(
+            semantic_router.Intent.CREATE, "Create main.py", frozenset(),
+            True, False, requirements=frozenset({task_lifecycle.Requirement.FILE_CHANGE}))
+
+    def test_file_creation_then_final_answer(self):
+        self.require_file()
+        self.run_script(
+            ChatResult("", [call("write-1", "write_file", path="main.py", content="print(1)\n")],
+                       finish_reason="tool_calls"),
+            ChatResult("Created main.py.", [], finish_reason="stop"))
+        self.assertEqual((self.runner.workspace / "main.py").read_text().strip(), "print(1)")
+        evidence = task_lifecycle.collect(self.runner._observations)
+        self.assertEqual(evidence.changed_paths, ("main.py",))
+        self.assertEqual(self.runner.lifecycle.model_steps, 2)
+        self.assertEqual(self.runner._error, "")
+        tools = [m for m in self.runner.session.messages if m["role"] == "tool"]
+        self.assertEqual([m["tool_call_id"] for m in tools], ["write-1"])
+        self.assertTrue(tool_protocol.decode(tools[0]["content"])["details"]["changed"])
+
+    def test_validation_repair_before_completion(self):
+        self.require_file()
+        self.run_script(
+            ChatResult("", [call("bad", "write_file", path="main.py", content="def bad(\n")],
+                       finish_reason="tool_calls"),
+            ChatResult("", [call("fix", "write_file", path="main.py", content="def good():\n    pass\n")],
+                       finish_reason="tool_calls"),
+            ChatResult("Repaired the file.", [], finish_reason="stop"))
+        self.assertEqual(self.runner._error, "")
+        self.assertEqual(self.runner.lifecycle.model_steps, 3)
+        self.assertFalse(self.runner._observations[0].details["validation"]["ok"])
+        self.assertTrue(self.runner._observations[1].details["validation"]["ok"])
+
+    def test_missing_evidence_recovers_without_automatic_write(self):
+        self.require_file()
+        self.run_script(
+            ChatResult("I will create the file.", [], finish_reason="stop"),
+            ChatResult("", [call("write", "write_file", path="main.py", content="pass\n")],
+                       finish_reason="tool_calls"),
+            ChatResult("Created main.py.", [], finish_reason="stop"))
+        self.assertTrue(self.runner._evidence_retry_used)
+        self.assertEqual(self.runner.lifecycle.model_steps, 3)
+        self.assertTrue((self.runner.workspace / "main.py").is_file())
+
+    def test_incomplete_provider_response_does_not_write(self):
+        self.run_script(ChatResult("", [
+            call("incomplete", "write_file", path="main.py", content="pass")],
+            finish_reason="length"))
+        self.assertFalse((self.runner.workspace / "main.py").exists())
+        self.assertTrue(self.runner._error)
+        self.assertEqual(self.runner._observations, [])
+
+    def test_duplicate_call_ids_do_not_dispatch(self):
+        repeated = call("same", "write_file", path="main.py", content="pass")
+        self.run_script(
+            ChatResult("", [repeated, repeated], finish_reason="tool_calls"),
+            ChatResult("No action taken.", [], finish_reason="stop"))
+        self.assertFalse((self.runner.workspace / "main.py").exists())
+        self.assertFalse(any(m.get("tool_calls") for m in self.runner.session.messages))
+
+    def test_no_stale_fallback_from_previous_turn(self):
+        self.runner.session.add_tool_result(
+            "old", "read_file",
+            SimpleNamespace(ok=True, output="OLD TASK SECRET"))
+        self.assertEqual(self.runner._answer_from_tools(), "")
+        self.assertEqual(self.runner._summarise_tool_results(), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,53 @@
+name: Agent runtime verification
+
+on:
+  push:
+    branches:
+      - refactor/agent-language-neutral-runtime
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-runtime-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  runtime:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install project requirements
+        run: python -m pip install -r requirements.txt
+      - name: Compile Python source
+        run: python -m compileall -q blackchpok_ide tests
+      - name: Targeted agent runtime regressions
+        shell: pwsh
+        run: |
+          $patterns = @(
+            "test_agent_runtime.py",
+            "test_semantic_router.py",
+            "test_tool_registry_budget.py",
+            "test_tool_protocol.py",
+            "test_structured_orchestrator.py",
+            "test_task_lifecycle.py",
+            "test_file_evidence.py",
+            "test_context_policy.py",
+            "test_runner_dispatch.py",
+            "test_runner_loop.py"
+          )
+          foreach ($pattern in $patterns) {
+            python -m unittest discover -s tests -p $pattern -v
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Full repository regression suite
+        run: python -m unittest discover -s tests -v

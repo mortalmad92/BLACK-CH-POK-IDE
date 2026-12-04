@@ -420,13 +420,6 @@ class LazyToolRouter:
         specs: Mapping[str, Any] | None = None,
         force_full: bool = False,
     ) -> bool:
-        self._lazy = False
-        self._eager = list(schemas)
-        return False
-        if int(budget_tokens or 0) >= 16384:
-            self._lazy = False
-            self._eager = list(schemas)
-            return False
         """Перебудувати реєстр. Повертає ``True``, якщо ввімкнено лінивість.
 
         ``budget_tokens`` — скільки токенів відведено під схеми. Якщо 0,
@@ -477,7 +470,7 @@ class LazyToolRouter:
         total_tokens = self._cost(list(fresh.values()), token_counter)
         over_count = len(fresh) > self._max_eager
         over_budget = bool(budget_tokens) and total_tokens > int(budget_tokens)
-        self._lazy = False
+        self._lazy = not force_full and (over_count or over_budget)
         self._budget = int(budget_tokens or 0)
         if force_full and (over_count or over_budget):
             why = []

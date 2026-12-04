@@ -1,0 +1,174 @@
+"""Language-independent turn states and conservative execution evidence."""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any, Iterable
+
+
+class Phase(str, Enum):
+    PREPARING = "preparing"
+    MODEL = "model"
+    EXECUTING = "executing"
+    VALIDATING = "validating"
+    RECOVERING = "recovering"
+    FINALIZING = "finalizing"
+    FINISHED = "finished"
+
+
+class Status(str, Enum):
+    REPLIED = "replied"
+    RESULT_READY = "result_ready"
+    PARTIAL = "partial"
+    BLOCKED = "blocked"
+    NEEDS_INPUT = "needs_input"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    DEGRADED = "degraded"
+
+
+class Requirement(str, Enum):
+    TOOL_RESULT = "tool_result"
+    FILE_CHANGE = "file_change"
+    COMMAND_SUCCESS = "command_success"
+
+
+# Discovery/context tools do not themselves prove the requested work was done.
+_SUPPORT_TOOLS = frozenset({"find_tools", "load_tools", "request_context"})
+_BLOCKED_CODES = frozenset({"permission_denied"})
+
+
+@dataclass(frozen=True)
+class Evidence:
+    successful: int = 0
+    unresolved: int = 0
+    blocked: int = 0
+    changed_paths: tuple[str, ...] = ()
+    successful_commands: int = 0
+
+
+def collect(observations: Iterable[Any]) -> Evidence:
+    """Summarize only runtime observations; never interpret generated prose."""
+    pending = {}
+    successful = 0
+    commands = 0
+    paths = set()
+    for item in observations:
+        if item is None or getattr(item, "duplicate", False):
+            continue
+        name = str(getattr(item, "name", ""))
+        arguments = getattr(item, "arguments", {})
+        key = (name, json.dumps(arguments, sort_keys=True, ensure_ascii=False,
+                                default=str))
+        details = getattr(item, "details", None) or {}
+        path = details.get("changed_path")
+        if isinstance(path, str) and path:
+            paths.add(path)
+        if getattr(item, "ok", False):
+            pending.pop(key, None)
+            if name not in _SUPPORT_TOOLS:
+                successful += 1
+            if type(details.get("exit_code")) is int and details["exit_code"] == 0:
+                commands += 1
+        else:
+            pending[key] = str(getattr(item, "code", ""))
+    return Evidence(successful, len(pending),
+                    sum(code in _BLOCKED_CODES for code in pending.values()),
+                    tuple(sorted(paths)), commands)
+
+
+def missing_evidence(evidence: Evidence, requirements: Iterable[Requirement]) -> tuple[str, ...]:
+    checks = {
+        Requirement.TOOL_RESULT: evidence.successful > 0,
+        Requirement.FILE_CHANGE: bool(evidence.changed_paths),
+        Requirement.COMMAND_SUCCESS: evidence.successful_commands > 0,
+    }
+    return tuple(sorted({requirement.value for requirement in requirements
+                         if not checks[requirement]}))
+
+
+@dataclass(frozen=True)
+class Outcome:
+    status: Status
+    reason: str
+    evidence: Evidence
+    model_steps: int
+    missing_requirements: tuple[str, ...] = ()
+
+    @property
+    def ok(self) -> bool:
+        return self.status in {Status.REPLIED, Status.RESULT_READY}
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"status": self.status.value, "reason": self.reason,
+                "model_steps": self.model_steps,
+                "successful_tools": self.evidence.successful,
+                "unresolved_calls": self.evidence.unresolved,
+                "blocked_calls": self.evidence.blocked,
+                "changed_paths": list(self.evidence.changed_paths),
+                "successful_commands": self.evidence.successful_commands,
+                "missing_requirements": list(self.missing_requirements)}
+
+
+_ALLOWED = {
+    Phase.PREPARING: {Phase.MODEL, Phase.EXECUTING, Phase.RECOVERING},
+    Phase.MODEL: {Phase.EXECUTING, Phase.VALIDATING, Phase.RECOVERING},
+    Phase.EXECUTING: {Phase.MODEL, Phase.VALIDATING, Phase.RECOVERING},
+    Phase.VALIDATING: {Phase.MODEL, Phase.EXECUTING, Phase.RECOVERING},
+    Phase.RECOVERING: {Phase.MODEL, Phase.EXECUTING, Phase.VALIDATING},
+}
+
+
+class TurnLifecycle:
+    def __init__(self) -> None:
+        self.phase = Phase.PREPARING
+        self.model_steps = 0
+        self.outcome: Outcome | None = None
+
+    def advance(self, phase: Phase) -> None:
+        if self.phase == phase and self.phase != Phase.FINISHED:
+            return
+        if phase not in _ALLOWED.get(self.phase, set()):
+            raise ValueError(f"Invalid transition: {self.phase.value} -> {phase.value}")
+        self.phase = phase
+
+    def model_request(self) -> None:
+        self.advance(Phase.MODEL)
+        self.model_steps += 1
+
+    def finish(self, observations: Iterable[Any], *, returned: bool,
+               cancelled: bool = False, error: bool = False,
+               degraded: bool = False, needs_input: bool = False,
+               needs_tools: bool = False, has_answer: bool = False,
+               requirements: Iterable[Requirement] = ()) -> Outcome:
+        if self.outcome is not None:
+            return self.outcome
+        self.phase = Phase.FINALIZING
+        evidence = collect(observations)
+        missing = missing_evidence(evidence, requirements)
+        has_effects = bool(evidence.successful or evidence.changed_paths)
+        if cancelled:
+            status, reason = Status.CANCELLED, "cancel_requested"
+        elif needs_input and not error:
+            status, reason = Status.NEEDS_INPUT, "clarification_required"
+        elif degraded:
+            status, reason = Status.DEGRADED, "offline_fallback"
+        elif evidence.blocked and not has_effects:
+            status, reason = Status.BLOCKED, "permission_denied"
+        elif error or not returned or evidence.unresolved:
+            status = Status.PARTIAL if has_effects else Status.FAILED
+            reason = "unresolved_tool_calls" if evidence.unresolved else "execution_incomplete"
+        elif needs_tools and not evidence.successful:
+            status, reason = Status.PARTIAL, "missing_execution_evidence"
+        elif missing:
+            status, reason = Status.PARTIAL, "missing_required_evidence"
+        elif evidence.successful:
+            status, reason = Status.RESULT_READY, "observed_tool_results"
+        elif has_answer:
+            status, reason = Status.REPLIED, "model_response"
+        else:
+            status, reason = Status.FAILED, "no_result"
+        self.outcome = Outcome(status, reason, evidence, self.model_steps, missing)
+        self.phase = Phase.FINISHED
+        return self.outcome

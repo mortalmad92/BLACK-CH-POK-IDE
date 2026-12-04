@@ -30,7 +30,8 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from . import tool_specs
+from . import tool_specs, tool_protocol
+from .tool_protocol import Code
 from .tool_specs import ToolSpec
 
 LOG = logging.getLogger("blackchpok.orchestrator")
@@ -127,6 +128,12 @@ class Observation:
     suspicious: tuple[str, ...] = ()
     #: Примітка для журналу (напр. про зайві параметри) — не для моделі.
     note: str = ""
+    code: str = ""
+    retryable: bool = False
+    details: dict[str, Any] = field(default_factory=dict)
+
+    def model_payload(self, limit: int = 12000) -> str:
+        return tool_protocol.encode(tool_protocol.observation_payload(self), limit)
 
     @property
     def for_model(self) -> str:
@@ -255,18 +262,6 @@ def _as_pair(result: Any) -> tuple[bool, str]:
     return ok, str(body)
 
 
-#: Помилки, після яких повтор справді може допомогти.
-_TRANSIENT_MARKERS: tuple[str, ...] = (
-    "timeout", "timed out", "таймаут", "connection", "з'єднання",
-    "connectionreset", "temporarily", "тимчасово", "resource busy",
-    "зайнятий", "try again", "спробуйте ще", "502", "503", "504",
-    # 429 — перевищення ліміту запитів. Хмарні провайдери віддають його
-    # регулярно, і саме повтор із паузою його лікує. Без цього маркера
-    # агент вважав відповідь «429 Too Many Requests» остаточною помилкою
-    # й здавався, хоч достатньо було зачекати секунду.
-    "429", "too many requests", "rate limit", "rate-limit",
-)
-
 #: Інструменти, після яких ЗБЕРЕЖЕНИЙ результат читання стає недійсним.
 #:
 #: Потрібно, щоб кеш дублікатів не віддавав моделі старий вміст файлу
@@ -276,11 +271,6 @@ _STATE_CHANGING: frozenset[str] = frozenset({
     "apply_patch", "run_command", "run_tests", "git_commit", "git_publish",
     "memory_store", "memory_forget", "install_package",
 })
-
-
-def _is_transient(text: str) -> bool:
-    low = (text or "").lower()
-    return any(marker in low for marker in _TRANSIENT_MARKERS)
 
 
 class Orchestrator:
@@ -369,7 +359,8 @@ class Orchestrator:
             if arguments is not None and not isinstance(arguments, Mapping):
                 self.rejected += 1
                 return Observation(name=name, ok=False, call_id=call_id, rejected=True,
-                                   error="Аргументи мають бути коректним об'єктом JSON.")
+                                   error="Аргументи мають бути коректним об'єктом JSON.",
+                                   code=Code.INVALID_ARGUMENTS.value, attempts=0)
         spec = self._specs.get(name)
         data = tool_specs.rename_aliases(arguments, spec.parameters if spec else {})
 
@@ -377,6 +368,7 @@ class Orchestrator:
         if spec is None:
             observation = Observation(
                 name=name, ok=False, call_id=call_id, arguments=data,
+                code=Code.UNKNOWN_TOOL.value, attempts=0, rejected=True,
                 error=(f"Інструмента «{name}» немає в реєстрі. "
                        "Обери інший — зі списку доступних."),
             )
@@ -389,8 +381,9 @@ class Orchestrator:
                 self.rejected += 1
             return Observation(
                 name=name, ok=False, call_id=call_id, arguments=data,
-                rejected=True,
+                rejected=True, code=Code.INVALID_ARGUMENTS.value, attempts=0,
                 error=tool_specs.format_issues(issues, spec),
+                details={"required": sorted(spec.required)},
             )
         # 2б. Зайві поля прибираємо, а не відкидаємо весь виклик: модель
         # часто додає ``file_path`` поруч із ``path``, і виклик цілком
@@ -409,7 +402,7 @@ class Orchestrator:
         )
         if self._should_stop is not None and self._should_stop():
             return Observation(name=name, ok=False, call_id=call_id, arguments=data,
-                               error="Скасовано.")
+                               error="Скасовано.", code=Code.CANCELLED.value, attempts=0)
         key = self.fingerprint(name, data)
         with self._lock:
             if not local_read:
@@ -430,22 +423,36 @@ class Orchestrator:
         attempts = 0
         ok = False
         body = ""
+        code = Code.EXECUTION_FAILED.value
+        retryable = False
+        details: dict[str, Any] = {}
         max_attempts = 1 + max(0, int(spec.retries)) if local_read else 1
         while attempts < max_attempts:
             if self._should_stop is not None and self._should_stop():
                 body = "Скасовано."
+                code = Code.CANCELLED.value
+                retryable = False
                 break
             attempts += 1
             try:
-                ok, body = _as_pair(self._executor(name, data))
+                raw_result = self._executor(name, data)
+                ok, body = _as_pair(raw_result)
+                code = str(getattr(raw_result, "code", "") or (
+                    Code.OK.value if ok else Code.EXECUTION_FAILED.value))
+                retryable = bool(getattr(raw_result, "retryable", False))
+                details = dict(getattr(raw_result, "details", None) or {})
             except Exception as exc:                  # noqa: BLE001
                 # Виняток інструмента не має валити хід агента: перетворюємо
                 # його на звичайну невдачу з текстом, який можна прочитати.
                 LOG.info("Інструмент %s впав: %s", name, exc, exc_info=True)
                 ok, body = False, f"{type(exc).__name__}: {exc}"
+                retryable = isinstance(exc, (TimeoutError, ConnectionError))
+                code = (Code.TIMEOUT.value if isinstance(exc, TimeoutError) else
+                        Code.TRANSIENT.value if retryable else Code.EXECUTION_FAILED.value)
+                details = {"exception_type": type(exc).__name__}
             if ok:
                 break
-            if attempts < max_attempts and _is_transient(body):
+            if attempts < max_attempts and retryable:
                 with self._lock:
                     self.retries += 1
                 if self._emit is not None:
@@ -468,6 +475,7 @@ class Orchestrator:
             error="" if ok else body,
             call_id=call_id, arguments=data, duration=duration,
             attempts=attempts, suspicious=tuple(markers),
+            code=code, retryable=retryable and local_read, details=details,
         )
         if extra:
             observation.note = ("зайві параметри проігноровано: "
@@ -522,12 +530,14 @@ class Orchestrator:
                     results[index] = Observation(
                         name=name, ok=False, call_id=token, arguments=dict(data),
                         error=f"Інструмент «{name}» не встиг за відведений час.",
+                        code=Code.TIMEOUT.value,
                     )
                 except Exception as exc:              # noqa: BLE001
                     name, data, token = calls[index]
                     results[index] = Observation(
                         name=name, ok=False, call_id=token, arguments=dict(data),
                         error=f"{type(exc).__name__}: {exc}",
+                        code=Code.EXECUTION_FAILED.value,
                     )
         return [item if item is not None else Observation(
             name="", ok=False, error="Виклик не виконано.") for item in results]

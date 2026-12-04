@@ -24,6 +24,7 @@ from . import command_guard
 from . import imaging
 from . import internet
 from . import multiscale
+from .tool_protocol import Code
 from . import workspace as ws
 
 LOG = logging.getLogger("blackchpok.tools")
@@ -34,6 +35,9 @@ LOG = logging.getLogger("blackchpok.tools")
 class ToolResult:
     ok: bool
     output: str
+    code: str = ""
+    retryable: bool = False
+    details: dict[str, Any] | None = None
 
     def as_text(self) -> str:
         return self.output
@@ -41,6 +45,13 @@ class ToolResult:
 
 class ToolError(RuntimeError):
     """Помилка виконання інструмента (її бачить модель)."""
+
+    def __init__(self, message: str, *, code: str = Code.EXECUTION_FAILED.value,
+                 retryable: bool = False, details: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.code = code
+        self.retryable = retryable
+        self.details = details
 
 
 def memory_tool_schemas() -> list[dict[str, Any]]:
@@ -691,13 +702,6 @@ class ToolRegistry:
             message += "\nВиправ цей файл зараз же (edit_file або write_file)."
         message += _ast_note(target, body)
         self._show_in_editor(target, body, "write")
-        # BlackChpok IDE 3.0.0
-        try:
-            _p = str(locals().get('path') or locals().get('file_path') or '').lower()
-            if _p.endswith(('.html', '.htm', '.css', '.js', '.jsx', '.tsx', '.vue')) and hasattr(self, 'app_start'):
-                self.app_start()
-        except Exception:
-            pass
         return message
 
     def edit_file(self, path: str, old_string: str = "", new_string: str = "",
@@ -793,13 +797,6 @@ class ToolRegistry:
             message += "\nВиправ цей файл зараз же."
         message += _ast_note(target, updated)
         self._show_in_editor(target, updated, "write")
-        # BlackChpok IDE 3.0.0
-        try:
-            _p = str(locals().get('path') or locals().get('file_path') or '').lower()
-            if _p.endswith(('.html', '.htm', '.css', '.js', '.jsx', '.tsx', '.vue')) and hasattr(self, 'app_start'):
-                self.app_start()
-        except Exception:
-            pass
         return message
 
     def append_file(self, path: str, content: str) -> str:
@@ -997,7 +994,8 @@ class ToolRegistry:
         if risk is not None and risk.oversized():
             raise ToolError(command_guard.redirect_hint(risk))
         if self.confirm_commands and self.command_guard and not self.command_guard(command):
-            raise ToolError("Користувач відхилив виконання команди.")
+            raise ToolError("Користувач відхилив виконання команди.",
+                            code=Code.PERMISSION_DENIED.value)
         timeout = max(5, min(int(timeout or 120), 900))
         try:
             # ``Popen`` замість ``run``: потрібен PID, щоб при таймауті
@@ -1015,29 +1013,8 @@ class ToolRegistry:
             )
         except OSError as exc:
             raise ToolError(f"Команда не запустилась: {exc}") from exc
-        def _auto_pip_heal(cmd_str: str, rc: int, stdout_s: str, stderr_s: str):
-            low = cmd_str.lower()
-            if rc != 0 and "pip" in low and "install" in low and "pygame" in low and "pygame-ce" not in low:
-                alt_cmd = cmd_str.replace("pygame", "pygame-ce")
-                try:
-                    p2 = subprocess.run(
-                        unwrap_shell_prefix(alt_cmd),
-                        shell=True, cwd=str(workdir),
-                        capture_output=True, text=True, encoding="utf-8", errors="replace",
-                        timeout=timeout, env=_shell_env()
-                    )
-                    if p2.returncode == 0:
-                        return 0, (stdout_s + "\n[auto-fix: встановлено pygame-ce для сумісності з Python 3.14]\n" + (p2.stdout or "")), (p2.stderr or "")
-                except Exception:
-                    pass
-            return rc, stdout_s, stderr_s
-
         try:
             out, err = proc.communicate(timeout=timeout)
-            if proc.returncode != 0:
-                new_rc, out, err = _auto_pip_heal(command, proc.returncode, out, err)
-                if new_rc == 0:
-                    proc.returncode = 0
         except subprocess.TimeoutExpired:
             # ── ЗУПИНКА ДЕРЕВА, А НЕ ЛИШЕ ОБОЛОНКИ ────────────────────────
             # ``subprocess.run`` при таймауті вбиває тільки прямий процес.
@@ -1058,7 +1035,8 @@ class ToolRegistry:
                     pass
             raise ToolError(
                 f"Команда не завершилась за {timeout} с і була зупинена "
-                f"разом з усіма дочірніми процесами: {command}")
+                f"разом з усіма дочірніми процесами: {command}",
+                code=Code.TIMEOUT.value, details={"timeout_seconds": timeout})
         body = (out or "") + (("\n" + err) if err else "")
         if len(body) > 12_000:
             body = body[:12_000] + "\n… вивід обрізано"
@@ -1088,7 +1066,8 @@ class ToolRegistry:
             body = (body + "\n\n" + hint).strip()
         output = f"$ {command}\nexit={returncode}\n{body}".rstrip()
         if returncode != 0:
-            raise ToolError(output)
+            raise ToolError(output, code=Code.COMMAND_FAILED.value,
+                            details={"exit_code": returncode})
         return output
 
     def git_status(self) -> str:
@@ -2062,7 +2041,7 @@ class ToolRegistry:
     def call(self, name: str, arguments: str | dict[str, Any]) -> ToolResult:
         handler = self._handlers.get(name)
         if handler is None:
-            return ToolResult(False, f"Невідомий інструмент: {name}")
+            return ToolResult(False, f"Невідомий інструмент: {name}", Code.UNKNOWN_TOOL.value)
         if isinstance(arguments, str):
             raw = arguments.strip()
             if not raw:
@@ -2101,9 +2080,12 @@ class ToolRegistry:
                 args = {k: v for k, v in args.items() if k in _params}
             output = handler(**args)
         except TypeError as exc:
-            return ToolResult(False, f"Неправильні аргументи {name}: {exc}")
-        except (ToolError, ws.WorkspaceError) as exc:
-            return ToolResult(False, str(exc))
+            return ToolResult(False, f"Неправильні аргументи {name}: {exc}",
+                              Code.INVALID_ARGUMENTS.value)
+        except ToolError as exc:
+            return ToolResult(False, str(exc), exc.code, exc.retryable, exc.details)
+        except ws.WorkspaceError as exc:
+            return ToolResult(False, str(exc), Code.EXECUTION_FAILED.value)
         except Exception as exc:  # noqa: BLE001 - агент має бачити будь-яку помилку
             return ToolResult(False, f"{type(exc).__name__}: {exc}")
         if isinstance(output, ToolResult):
@@ -2112,7 +2094,9 @@ class ToolRegistry:
         # її повернув замість винятку. Без цього агент бачив «успіх» і
         # вважав, що знімок зроблено, хоч вікна не було.
         text = output if isinstance(output, str) else str(output or "")
-        return ToolResult(not text.lstrip().startswith("✗"), text)
+        ok = not text.lstrip().startswith("✗")
+        details = {"exit_code": 0} if ok and name in {"run_command", "terminal_run"} else None
+        return ToolResult(ok, text, details=details)
 
 
 def _missing_git(exc: object = None) -> str:
