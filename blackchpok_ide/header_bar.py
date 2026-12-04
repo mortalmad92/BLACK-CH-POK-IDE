@@ -54,6 +54,23 @@ TEXT_SIZE = 12
 SMALL_SIZE = 11
 
 
+def header_group_rows(width: int, widths: list[int], gap: int = 12,
+                      margin: int = 10) -> list[list[int]]:
+    """Allocate whole groups to non-overlapping rows in original order."""
+    usable = max(1, width - 2 * margin)
+    rows: list[list[int]] = []
+    used = 0
+    for index, natural in enumerate(widths):
+        size = max(1, natural)
+        if not rows or (rows[-1] and used + gap + size > usable):
+            rows.append([])
+            used = 0
+        row = rows[-1]
+        used += (gap if row else 0) + size
+        row.append(index)
+    return rows
+
+
 class HeaderBar(tk.Frame):
     """Верхня панель швидкого доступу."""
 
@@ -92,6 +109,7 @@ class HeaderBar(tk.Frame):
         self.grid_propagate(False)
         self._mode = "wide"
         self._two_rows = False
+        self._header_layout_signature = None
         self._project = ""
         self._branch = ""
         self._changes = 0
@@ -106,6 +124,7 @@ class HeaderBar(tk.Frame):
         self._neon_bar_canvas.place(relx=0, rely=1, relwidth=1, anchor="sw")
         self._neon_bar_pos = 0
         self.bind("<Configure>", self._on_resize, add="+")
+        self.after_idle(self._refresh_header_layout)
         self.after(800, self._refresh_internet_async)
 
     # ── побудова ───────────────────────────────────────────────────────────
@@ -658,6 +677,7 @@ class HeaderBar(tk.Frame):
                     )
             except Exception:
                 pass
+            self._refresh_header_layout()
             self.after(2000, _poll_swarm_header)
 
         self.after(150, _poll_swarm_header)
@@ -872,7 +892,8 @@ class HeaderBar(tk.Frame):
     # ── стан ───────────────────────────────────────────────────────────────
     def set_project(self, name: str, *, workspace: str = "") -> None:
         self._project = name or ""
-        text = f"{name} ▾" if name else "проєкт не вибрано ▾"
+        display = name if len(name) <= 24 else name[:23] + "…"
+        text = f"{display} ▾" if name else "проєкт не вибрано ▾"
         try:
             self.project_btn.configure(text=text,
                                        fg=theme.FG_BRIGHT if name else theme.FG_DIM)
@@ -880,6 +901,7 @@ class HeaderBar(tk.Frame):
             pass
         if workspace:
             widgets.Tip(self.project_btn, f"Проєкт: {workspace}")
+        self.after_idle(self._refresh_header_layout)
 
     def set_agent(self, label: str, *, busy: bool = False) -> None:
         self._agent = label
@@ -1140,7 +1162,8 @@ class HeaderBar(tk.Frame):
     def set_git(self, branch: str, changes: int = 0) -> None:
         self._branch = branch or ""
         self._changes = int(changes or 0)
-        parts = [f"⑂ {branch or '—'}"]
+        display = branch if len(branch) <= 24 else branch[:23] + "…"
+        parts = [f"⑂ {display or '—'}"]
         if self._changes:
             parts.append(f"{self._changes}△")
         text = " ".join(parts) + " ▾"
@@ -1149,6 +1172,7 @@ class HeaderBar(tk.Frame):
                                    fg=theme.WARN if self._changes else theme.FG_DIM)
         except tk.TclError:
             pass
+        self.after_idle(self._refresh_header_layout)
 
     def set_command_enabled(self, key: str, enabled: bool) -> None:
         button = self._buttons.get(key)
@@ -1176,25 +1200,39 @@ class HeaderBar(tk.Frame):
         self._layout_header(width)
 
     def _layout_header(self, width: int) -> None:
-        brand, run, git, right = self._header_groups
-        two_rows = width < sum(group.winfo_reqwidth() for group in self._header_groups) + 60
-        if two_rows == self._two_rows:
+        groups = self._header_groups
+        widths = [group.winfo_reqwidth() for group in groups]
+        heights = [group.winfo_reqheight() for group in groups]
+        signature = (width, tuple(widths), tuple(heights))
+        if signature == self._header_layout_signature:
             return
-        self._two_rows = two_rows
-        if two_rows:
-            self._header_divider.grid_remove()
-            brand.grid_configure(columnspan=7)
-            run.grid_configure(column=0, columnspan=7, sticky="e")
-            git.grid_configure(row=1, column=0, columnspan=7)
-            right.grid_configure(row=1, column=0, columnspan=7)
-        else:
-            self._header_divider.grid()
-            brand.grid_configure(columnspan=1)
-            run.grid_configure(column=3, columnspan=1, sticky="w")
-            git.grid_configure(row=0, column=4, columnspan=1)
-            right.grid_configure(row=0, column=6, columnspan=1)
-        self.rowconfigure(1, minsize=HEADER_HEIGHT if two_rows else 0)
-        self.configure(height=HEADER_HEIGHT * (2 if two_rows else 1))
+        self._header_layout_signature = signature
+        margin, gap = 10, 12
+        rows = header_group_rows(width, widths, gap, margin)
+        self._two_rows = len(rows) > 1
+        self._header_divider.grid_remove()
+        # Place only existing groups, not copies of their controls. Two
+        # spanning grid cells used to overlap on each compact header row.
+        for group in groups:
+            if group.winfo_manager() == "grid":
+                group.grid_forget()
+        y = 0
+        for row in rows:
+            height = max(HEADER_HEIGHT, *(heights[i] + 4 for i in row))
+            x = margin
+            for i in row:
+                natural = min(widths[i], max(1, width - 2 * margin))
+                if i == len(groups) - 1:
+                    x = max(x, width - margin - natural)
+                groups[i].place(x=x, y=y + (height - heights[i]) // 2,
+                                width=natural, height=heights[i])
+                x += natural + gap
+            y += height
+        self.configure(height=y + 2)
+
+    def _refresh_header_layout(self) -> None:
+        if self.winfo_width() > 1:
+            self._layout_header(self.winfo_width())
 
     def _apply_mode(self, mode: str) -> None:
         """Компактні режими: ховаємо другорядне, головне лишається.
