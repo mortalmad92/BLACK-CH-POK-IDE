@@ -3,7 +3,13 @@ name: Agent runtime verification
 on:
   push:
     branches:
-      - refactor/agent-language-neutral-runtime
+      - main
+      - 'refactor/**'
+      - 'fix/**'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -46,8 +52,11 @@ jobs:
             "test_runner_loop.py"
           )
           foreach ($pattern in $patterns) {
+            if (-not (Test-Path (Join-Path 'tests' $pattern) -PathType Leaf)) {
+              throw "Missing targeted test module: $pattern"
+            }
             python -m unittest discover -s tests -p $pattern -v
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-      - name: Full repository regression suite
+      - name: Full discovered unittest suite
         run: python -m unittest discover -s tests -v
