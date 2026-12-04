@@ -5456,7 +5456,6 @@ class AgentRunner:
             try:
                 self.tools_enabled = True; self.refresh_budget_for_request(with_tools=True)
                 self._plan_nudged_cnt = 0
-                self._missing_py_nudged = 0
                 self._code_in_chat_nudged = 0
                 self._syntax_heal_nudged = 0
             except Exception:  # noqa: BLE001 - не має ламати хід
@@ -6547,13 +6546,6 @@ class AgentRunner:
                         pass
                     # BlackChpok IDE 3.1.0
                     _raw_q = str(getattr(self, "_last_user_text", "") or "")
-                    _q0 = str(getattr(self, "_last_user_text", "") or "").lower()
-                    _obs0 = " ".join(str(getattr(o, "output", "") or "") for o in (self._observations or []))
-                    _pn0 = int(getattr(self, "_missing_py_nudged", 0))
-                    if any(k in _q0 for k in ("python", ".py", "гру", "гра", "програму", "скрипт")) and self._observations and ".py" not in _obs0 and _pn0 < 2 and step < budget - 1:
-                        self._missing_py_nudged = _pn0 + 1
-                        self.session.messages.append({"role": "user", "content": "Створи основний файл програми на Python (game.py або main.py) через write_file. Конфігів недостатньо, потрібен робочий .py код."})
-                        continue
                     _q_full = _raw_q.lower()
                     _steps_planned = planner.parse_steps(_raw_q) if _raw_q else []
                     _is_complex = planner.is_big_task(_raw_q) or len(_steps_planned) >= 2 or any(w in _q_full for w in ("\u0441\u0430\u0439\u0442", "\u0433\u0440\u0443", "\u0431\u043e\u0442\u0430", "\u0441\u0442\u043e\u0440\u0456\u043d\u043a\u0443", "\u0437\u0430\u0441\u0442\u043e\u0441\u0443\u043d\u043e\u043a", "\u043f\u0440\u043e\u0433\u0440\u0430\u043c\u0443", "\u043a\u0430\u043b\u044c\u043a\u0443\u043b\u044f\u0442\u043e\u0440", "\u0434\u043e\u0434\u0430\u0442\u043e\u043a", "\u0440\u0435\u0444\u0430\u043a\u0442\u043e\u0440", "\u0430\u0443\u0434\u0438\u0442", "\u043f\u0435\u0440\u0435\u0432\u0456\u0440", "\u043f\u043e\u043b\u0430\u0433\u043e\u0434\u044c"))
@@ -6596,13 +6588,6 @@ class AgentRunner:
                     # Модель виконала інструмент і «нічого не сказала». Це
                     # нормальна поведінка локальних моделей, але користувач
                     # має побачити результат, а не порожню бульбашку.
-                    _q0 = str(getattr(self, "_last_user_text", "") or "").lower()
-                    _obs0 = " ".join(str(getattr(o, "output", "") or "") for o in (self._observations or []))
-                    _pn0 = int(getattr(self, "_missing_py_nudged", 0))
-                    if any(k in _q0 for k in ("python", ".py", "гру", "гра", "програму", "скрипт")) and self._observations and ".py" not in _obs0 and _pn0 < 2 and step < budget - 1:
-                        self._missing_py_nudged = _pn0 + 1
-                        self.session.messages.append({"role": "user", "content": "Створи основний файл програми на Python (game.py або main.py) через write_file. Конфігів недостатньо, потрібен робочий .py код."})
-                        continue
                     fallback = self._answer_from_tools()
                     if fallback:
                         self._last_answer = fallback
