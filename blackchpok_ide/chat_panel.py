@@ -2039,7 +2039,7 @@ class ChatPanel(tk.Frame):
             self._input_live_lbl.grid_remove()
             self._input_live_timer.grid_remove()
             self._input_live_bar.grid(row=0, column=0, sticky="ew", padx=1, pady=0)
-            self.composer_card.configure(highlightbackground=theme.ACCENT, highlightcolor=theme.ACCENT)
+            self.composer_card.surface.set_surface(theme.BG_INPUT, theme.ACCENT)
         except Exception: pass
         if getattr(self, "_input_live_after", None) is not None: return
         dots = ("\u25cf", "\u25c9", "\u25cb", "\u25c9")
@@ -2095,7 +2095,7 @@ class ChatPanel(tk.Frame):
                 self._input_live_after = None
             try:
                 self._input_live_bar.grid_remove()
-                self.composer_card.configure(highlightbackground=theme.BORDER_SOFT, highlightcolor=theme.BORDER_SOFT)
+                self.composer_card.surface.set_surface(theme.BG_INPUT, theme.BORDER_SOFT)
                 if hasattr(self, "hint_label"):
                     self.hint_label.configure(fg=theme.FG_FAINT)
                 if hasattr(self, "_refresh_hint"):
@@ -2142,7 +2142,7 @@ class ChatPanel(tk.Frame):
             if hasattr(self, "_input_live_bar"):
                 self._input_live_bar.grid_remove()
             if hasattr(self, "composer_card"):
-                self.composer_card.configure(highlightbackground=theme.BORDER_SOFT, highlightcolor=theme.BORDER_SOFT)
+                self.composer_card.surface.set_surface(theme.BG_INPUT, theme.BORDER_SOFT)
         except Exception:
             pass
         if self.runner:
