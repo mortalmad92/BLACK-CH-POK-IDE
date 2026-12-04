@@ -25,7 +25,7 @@ import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, messagebox, ttk
 from typing import Any, Optional
 
 from . import (
@@ -2113,6 +2113,8 @@ class BlackChpokIDE(tk.Tk):
     def _do_apply_sash(self) -> None:
         """Справжній перерахунок сашів (один раз на серію запитів)."""
         self._sash_pending = False
+        if self._dock_maximized:
+            return
         try:
             # Користувач тягне межу — його розмір недоторканний. Інакше
             # перерахунок на кожну подію <Configure> повертав саш на місце,
@@ -2287,7 +2289,7 @@ class BlackChpokIDE(tk.Tk):
                 pass
             total = self.h_split.winfo_width()
             panes = [str(pane) for pane in self.h_split.panes()]
-            if total > 1 and len(panes) >= 2:
+            if not self._dock_maximized and total > 1 and len(panes) >= 2:
                 roles = self._pane_roles(panes)
                 spans = workspace_geometry.pane_spans(
                     total, roles,
@@ -2300,7 +2302,7 @@ class BlackChpokIDE(tk.Tk):
                 if spans.get("preview", 0) >= 100:
                     self.layout.set("preview_width", spans["preview"])
             height = self.v_split.winfo_height()
-            if height > 0:
+            if height > 0 and not self._dock_maximized and self._chat_shown:
                 self.layout.set("composer_height", height - self.v_split.sashpos(0))
             if self._bottom_shown and not self._dock_maximized:
                 self.layout.set("bottom_height", self._bottom_height)
