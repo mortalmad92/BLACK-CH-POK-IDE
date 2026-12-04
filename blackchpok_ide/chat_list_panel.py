@@ -258,6 +258,11 @@ class _SessionRow(tk.Frame):
         except tk.TclError:
             pass
 
+    def set_active(self, active: bool) -> None:
+        self._active = bool(active)
+        self.title_label.configure(fg=theme.FG_BRIGHT if active else theme.FG)
+        self._recolor(theme.ACCENT_SOFT if active else theme.BG_CARD)
+
     def refresh_status(self) -> None:
         """Оновити статус-крапку й підпис (без перестворення рядка).
 
@@ -470,7 +475,8 @@ class ChatListPanel(tk.Frame):
     def set_active(self, chat_id: str) -> None:
         """Підсвітити активну сесію без перечитування сховища."""
         self._active_id = chat_id or ""
-
+        for row_id, row in self._rows.items():
+            row.set_active(row_id == self._active_id)
 
     def _animate_working_labels(self) -> None:
         """BlackChpok IDE 3.0.0."""
