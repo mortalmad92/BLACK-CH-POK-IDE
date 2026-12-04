@@ -76,6 +76,7 @@ from . import (
     session_header,
     task_plan,
     tools_panel,
+    tool_windows,
     queue_engine,
     trace_store,
     voice,
@@ -939,7 +940,7 @@ class BlackChpokIDE(tk.Tk):
             ("browser", "Браузер", self.toggle_browser_focus, "Вбудований браузер на всю робочу область"),
             ("debug", "Налагодження", lambda: self.apply_profile("debug"), "Термінал і контекст"),
             ("minimal", "Чат", lambda: self.apply_profile("minimal"), "Зосереджений діалог"),
-            ("models", "Моделі", self.open_model_hub, "Хаб на всю робочу область"),
+            ("models", "Моделі", self.open_model_hub, "Окреме вікно хабу моделей"),
         ):
             btn = widgets.HoverLabel(
                 bar, text=label, icon={"code": "code", "ai-agent": "agent", "web": "desktop",
@@ -953,10 +954,19 @@ class BlackChpokIDE(tk.Tk):
             btn.pack(side="left", padx=(4, 0))
             widgets.Tip(btn, tip)
             self._workspace_buttons[key] = btn
+        for label, icon, action, tip in (
+            ("Термінал", "terminal", self.toggle_terminal, "Окреме вікно термінала (Ctrl+`)"),
+            ("Пошук", "search", self.open_project_search, "Пошук у проєкті (Ctrl+Shift+F)"),
+        ):
+            button = widgets.HoverLabel(bar, text=label, icon=icon, icon_size=16,
+                command=action, bg=theme.BG_ALT, fg=theme.FG_DIM,
+                font=theme.font(10, "bold"), padx=10, pady=9)
+            button.pack(side="left", padx=(4, 0))
+            widgets.Tip(button, tip)
         for label, action, tip in (
             ("refresh", self.confirm_reset_layout, "Скинути компонування до типового"),
-            ("maximize", self.toggle_dock_maximized, "Розгорнути / відновити нижню панель"),
-            ("panel_bottom", self.toggle_bottom, "Нижня панель"),
+            ("maximize", self.toggle_dock_maximized, "Розгорнути / відновити останнє вікно інструментів"),
+            ("panel_bottom", self.toggle_bottom, "Показати останній інструмент / сховати всі вікна"),
             ("panel_right", self.toggle_context, "Інспектор контексту"),
             ("chat", self.toggle_chat, "Показати / сховати AI Agent (Ctrl+Alt+B)"),
             ("split", self.toggle_preview, "Показати / сховати Live Preview"),
@@ -1797,45 +1807,28 @@ class BlackChpokIDE(tk.Tk):
         )
         self.tabs.grid(row=0, column=0, sticky="nsew")
 
-        # ── смуга перетягування між редактором і нижньою панеллю ───────────
-        # Раніше висота нижньої панелі була ФІКСОВАНОЮ (grid з height), і
-        # користувач не міг її розтягнути: «панель не розтягується по
-        # розмірах». Тепер між редактором і панеллю лежить тонка смуга,
-        # яку тягнуть мишею — як у будь-якій IDE.
-        self.bottom_sash = tk.Frame(
-            self.main_area, bg=theme.BORDER, bd=0, highlightthickness=0,
-            height=6, cursor="sb_v_double_arrow")
-        self.bottom_sash.grid(row=2, column=0, sticky="ew")
-        self.bottom_sash.grid_remove()
-        self.bottom_sash.bind("<ButtonPress-1>", self._bottom_sash_press)
-        self.bottom_sash.bind("<B1-Motion>", self._bottom_sash_drag)
-        self.bottom_sash.bind("<ButtonRelease-1>", self._bottom_sash_release)
-        self.bottom_sash.bind("<Enter>",
-                              lambda _e: self.bottom_sash.configure(bg=theme.ACCENT))
-        self.bottom_sash.bind("<Leave>",
-                              lambda _e: self.bottom_sash.configure(bg=theme.BORDER))
-        #: Висота панелі, поки користувач тягне смугу.
-        self._sash_drag_from = 0
-        self._sash_drag_height = 0
-
-        # The dock spans the complete workspace, not the editor's narrow pane.
-        self.bottom_tabs = ttk.Notebook(self.main_area)
-        self.terminal = TerminalPanel(self.bottom_tabs, self.theme, Path(self.settings.workspace))
+        # Each tool has one persistent, non-modal native window. There is
+        # no shared bottom row to consume the conversation's height.
+        self.tool_windows = tool_windows.ToolWindows(self,
+            editor_provider=lambda: self.centre)
+        self._bottom_shown = False
+        self._bottom_height = int(self.settings.ui.bottom_height or 200)
+        self.terminal = TerminalPanel(self.tool_windows.create("terminal"), self.theme, Path(self.settings.workspace))
         self.terminal.on_status = self.set_status
-        self.project_search = ProjectSearch(self.bottom_tabs, self.theme,
+        self.project_search = ProjectSearch(self.tool_windows.create("search"), self.theme,
                                             self._project_root)
         self.project_search.on_open = lambda path, line: self.open_path(path, line)
-        self.model_hub = ModelHubPanel(self.bottom_tabs, self.theme, self.settings,
+        self.model_hub = ModelHubPanel(self.tool_windows.create("hub"), self.theme, self.settings,
                                        on_model_ready=self._on_hub_model_ready,
                                        on_before_delete=self._release_model_file)
-        self.preview = LivePreviewPanel(self.bottom_tabs, self.theme,
+        self.preview = LivePreviewPanel(self.main_area, self.theme,
                                         self._project_root,
                                         on_status=self.set_status,
                                         app=self.app)
         # ── Центр завдань: черга локального агента як повноцінна панель.
         # Кнопки тут викликають справжні дії виконавця, а не малюють стан.
         self.task_center = task_center.TaskCenter(
-            self.bottom_tabs, self.theme, self.task_queue,
+            self.tool_windows.create("tasks"), self.theme, self.task_queue,
             executor=self.executor,
             on_pause=self.pause_queue,
             on_resume=self.resume_queue,
@@ -1848,18 +1841,9 @@ class BlackChpokIDE(tk.Tk):
             on_status=self.set_status,
             chat_id_provider=self._active_chat_id,
         )
-        self.bottom_tabs.add(self.task_center, text="  ≡ Завдання  ")
-        self.bottom_tabs.add(self.terminal, text="  Термінал  ")
-        self.bottom_tabs.add(self.project_search, text="  Пошук  ")
-        self.bottom_tabs.add(self.model_hub, text="  Хаб моделей  ")
-        # removed duplicate bottom site tab: # removed duplicate bottom site tab: # removed duplicate bottom site tab: self.bottom_tabs.add(self.preview, text="  🌐 Сайт  ")
-        self.bottom_tabs.bind("<<NotebookTabChanged>>", self._on_bottom_tab)
-        self._bottom_shown = False
-        self._bottom_height = int(self.settings.ui.bottom_height or 200)
-        if self.settings.ui.bottom_visible:
-            # Показуємо через ту саму функцію, що й решта коду: вона ставить
-            # смугу перетягування й правильний номер рядка.
-            self._place_bottom(True)
+        for key, panel in (("terminal", self.terminal), ("search", self.project_search),
+                           ("hub", self.model_hub), ("tasks", self.task_center)):
+            self.tool_windows.attach(key, panel)
 
         # Стартовий екран живе поверх КОЛОНКИ ДІАЛОГУ: це стан «сесії ще
         # немає», і він має бути там, де користувач очікує почати роботу.
@@ -2360,11 +2344,16 @@ class BlackChpokIDE(tk.Tk):
             self.layout.set_visible(key, value)
         pages = {"tasks": self.task_center, "terminal": self.terminal,
                  "search": self.project_search, "hub": self.model_hub}
-        selected = str(self.bottom_tabs.select())
-        for key, page in pages.items():
-            if str(page) == selected:
-                self.layout.set_text("bottom_tab", key)
-                break
+        if hasattr(self, "tool_windows"):
+            self.layout.set_text("bottom_tab", self.tool_windows.last)
+            self.layout.set_visible("bottom", False)
+            self.layout.set_visible("dock_maximized", False)
+        else:
+            selected = str(self.bottom_tabs.select())
+            for key, page in pages.items():
+                if str(page) == selected:
+                    self.layout.set_text("bottom_tab", key)
+                    break
         layout.save(self.layout)
 
     def _restore_workspace_state(self) -> None:
@@ -2381,9 +2370,16 @@ class BlackChpokIDE(tk.Tk):
         self.toggle_preview(saved.is_visible("preview", False))
         pages = {"tasks": self.task_center, "terminal": self.terminal,
                  "search": self.project_search, "hub": self.model_hub}
-        page = pages.get(saved.get_text("bottom_tab", "tasks"), self.task_center)
-        self.bottom_tabs.select(page)
-        self.toggle_bottom(saved.is_visible("bottom", self.settings.ui.bottom_visible))
+        if hasattr(self, "tool_windows"):
+            # Old oversized bottom-dock geometry must not reopen over chat.
+            key = saved.get_text("bottom_tab", "tasks")
+            self.tool_windows.last = key if key in pages else "tasks"
+            self.layout.set_visible("bottom", False)
+            self.layout.set_visible("dock_maximized", False)
+        else:
+            page = pages.get(saved.get_text("bottom_tab", "tasks"), self.task_center)
+            self.bottom_tabs.select(page)
+            self.toggle_bottom(saved.is_visible("bottom", self.settings.ui.bottom_visible))
         if saved.is_visible("browser_focused", False) and self._preview_shown:
             self.toggle_browser_focus(True)
         if saved.is_visible("dock_maximized", False) and self._bottom_shown:
@@ -7774,7 +7770,10 @@ class BlackChpokIDE(tk.Tk):
         self.toggle_context(profile.context_visible)
         self.toggle_preview(profile.preview_visible)
         self._bottom_height = max(120, int(profile.bottom_height or 0))
-        self.toggle_bottom(profile.bottom_visible)
+        if not hasattr(self, "tool_windows"):
+            self.toggle_bottom(profile.bottom_visible)
+        elif profile.key == "minimal":
+            self.tool_windows.hide_all()
         if profile.key == "code" or profile.key == "web":
             self.show_side("explorer")
         elif profile.key == "ai-agent":
@@ -8355,7 +8354,9 @@ class BlackChpokIDE(tk.Tk):
         # grid() — `grid()` викидав віджет із PanedWindow, і сайдбар зникав
         # (перевірено: після show_side у side_split лишалась одна панель).
         # Compact and detailed queue views are mutually exclusive.
-        if (key == "queue" and getattr(self, "_bottom_shown", False)
+        if key == "queue" and hasattr(self, "tool_windows"):
+            self.tool_windows.hide("tasks")
+        elif (key == "queue" and getattr(self, "_bottom_shown", False)
                 and self.bottom_tabs.select() == str(self.task_center)):
             self._place_bottom(False)
         if not self._sidebar_visible():
@@ -8796,6 +8797,8 @@ class BlackChpokIDE(tk.Tk):
             self._chat_shown = True
             self._context_shown = False
             self._view = "chat"
+            if hasattr(self, "tool_windows"):
+                self.tool_windows.hide_all()
             if self._bottom_shown:
                 self._place_bottom(False)
             self._reorder_panes(with_centre=False)
@@ -8840,6 +8843,24 @@ class BlackChpokIDE(tk.Tk):
         висоту — не «з'їдаючи» весь екран. У режимі діалогу вона сама
         відкриває робочу область, бо інакше її не було б видно.
         """
+        if hasattr(self, "tool_windows"):
+            if which == "site":
+                self.toggle_preview(True)
+                return
+            key = "tasks" if which in ("tasks", "queue", "task_center") else (
+                which if which in ("search", "hub") else "terminal")
+            if key == "tasks" and self._active_side == "queue" and self._sidebar_visible():
+                self.show_side("explorer")
+            win = self.tool_windows.show(key)
+            if key == "hub":
+                self.model_hub.start()
+            elif key == "tasks":
+                self.task_center.refresh()
+            elif key == "search":
+                self.project_search.query_entry.focus_set()
+            elif key == "terminal":
+                self.terminal.entry.focus_set()
+            return
         if which != "hub":
             self._set_dock_maximized(False)
         # Select the requested page before revealing the dock. Otherwise a
@@ -8885,7 +8906,13 @@ class BlackChpokIDE(tk.Tk):
                 pass
 
     def _place_bottom(self, show: bool) -> None:
-        """Shared dock below every workspace pane."""
+        """Compatibility for legacy dock callers; the IDE uses independent windows."""
+        if hasattr(self, "tool_windows"):
+            if show:
+                self.show_bottom(self.tool_windows.last)
+            else:
+                self.tool_windows.hide_all()
+            return
         try:
             if show:
                 self.bottom_sash.grid()
@@ -8909,7 +8936,9 @@ class BlackChpokIDE(tk.Tk):
         self._sash_after(0)
 
     def _set_dock_maximized(self, enabled: bool) -> None:
-        """Expand the actual notebook without recreating any of its pages."""
+        """Legacy dock geometry; independent windows never resize the main IDE."""
+        if hasattr(self, "tool_windows"):
+            return
         enabled = bool(enabled)
         if enabled == self._dock_maximized:
             return
@@ -8932,6 +8961,10 @@ class BlackChpokIDE(tk.Tk):
         self._sash_after(0)
 
     def toggle_dock_maximized(self) -> None:
+        if hasattr(self, "tool_windows"):
+            self.show_bottom(self.tool_windows.last)
+            self.tool_windows.toggle_maximized()
+            return
         self._set_dock_maximized(not self._dock_maximized)
 
     # ── перетягування висоти нижньої панелі ───────────────────────────────
@@ -8974,14 +9007,27 @@ class BlackChpokIDE(tk.Tk):
         self.set_status(f"Висота панелі: {self._bottom_height} px")
 
     def toggle_terminal(self) -> None:
-        """The terminal shortcut selects Terminal; the dock toggle preserves tabs."""
+        """Toggle the existing terminal window without touching other tools."""
+        if hasattr(self, "tool_windows"):
+            if self.tool_windows.visible("terminal"):
+                self.tool_windows.hide("terminal")
+            else:
+                self.show_bottom("terminal")
+            return
         if self._bottom_shown and self.bottom_tabs.select() == str(self.terminal):
             self._place_bottom(False)
         else:
             self.show_bottom("terminal")
 
     def toggle_bottom(self, show: bool | None = None) -> None:
-        """Показати/сховати нижню панель (``None`` — перемкнути стан)."""
+        """Показати останній інструмент або сховати відкриті вікна."""
+        if hasattr(self, "tool_windows"):
+            target = not self.tool_windows.visible_keys() if show is None else bool(show)
+            if target:
+                self.show_bottom(self.tool_windows.last)
+            else:
+                self.tool_windows.hide_all()
+            return
         target = (not self._bottom_shown) if show is None else bool(show)
         if target:
             # Reopen the selected tab instead of resetting the dock to Terminal.
@@ -9674,8 +9720,6 @@ class BlackChpokIDE(tk.Tk):
     # ── хаб моделей ────────────────────────────────────────────────────────
     def open_model_hub(self) -> None:
         self.show_bottom("hub")
-        self._set_dock_maximized(True)
-        self._highlight_workspace("models")
 
     def open_first_run(self) -> None:
         self._close_popovers()
