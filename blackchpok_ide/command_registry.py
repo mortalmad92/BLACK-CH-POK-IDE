@@ -328,6 +328,9 @@ def register_all(window) -> None:
 
     # Real actions shared by the header, menus and command palette.
     register(commands.Command(
+        "agent.web_tools", "Інтернет та інструменти агента", "Агент",
+        lambda: window.show_side("tools"), group="agent", level=commands.MENU))
+    register(commands.Command(
         "agent.night_shift", "Нічна зміна (4 години)", "Агент",
         window.start_night_shift, group="agent", level=commands.MENU))
     register(commands.Command(

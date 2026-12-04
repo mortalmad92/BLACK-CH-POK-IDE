@@ -273,9 +273,9 @@ class HeaderBar(tk.Frame):
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, SMALL_SIZE, "bold"), padx=8, pady=3)
         self.quick_gemini_btn.configure(bg="#161B22", padx=6, pady=2)
         self.quick_gemini_btn.pack(side="left", padx=(0, 4))
-        widgets.Tip(self.quick_gemini_btn, "Gemini cloud tandem: permanently active")
+        widgets.Tip(self.quick_gemini_btn, "Open model selection")
         self.quick_web_btn = widgets.HoverLabel(
-            git, text="\U0001f50e Web Tools", command=lambda: self._command("agent.toggle_web"),
+            git, text="\U0001f50e Web Tools", command=lambda: self._command("agent.web_tools"),
             bg=theme.BG_CARD, fg=theme.FG, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, SMALL_SIZE, "bold"), padx=8, pady=3)
         self.quick_web_btn.configure(bg="#161B22", padx=6, pady=2)
@@ -1206,17 +1206,13 @@ class HeaderBar(tk.Frame):
 
     def _sync_quick_toggles(self) -> None:
         try:
-            from . import config as _cfg
-            st = _cfg.Settings.load()
-            w_on = True
-            g_on = True
-            self._web_on = w_on
-            self._gemini_on = g_on
+            # These are navigation actions, not switches. Activity pulses
+            # are based on actual requests, never a hard-coded ON claim.
             if not getattr(self, "_web_busy", False):
-                self.quick_web_btn.configure(text=f"\U0001f50e Web: {'ON' if w_on else 'OFF'}", fg=theme.SUCCESS if w_on else theme.FG_FAINT)
+                self.quick_web_btn.configure(text="\U0001f50e Web Tools", fg=theme.FG_DIM)
             self.update_pipeline_scheme()
             if not getattr(self, "_gemini_busy", False):
-                self.quick_gemini_btn.configure(text=f"\u2601 Gemini: {'ON' if g_on else 'OFF'}", fg=theme.ACCENT if g_on else theme.FG_FAINT)
+                self.quick_gemini_btn.configure(text="\u2601 Gemini", fg=theme.ACCENT)
             if not getattr(self, "_activity_poll_started", False):
                 self._activity_poll_started = True
                 self._pulse_phase = False
@@ -1238,13 +1234,13 @@ class HeaderBar(tk.Frame):
                 dot = "\u25cf" if self._pulse_phase else "\u25cb"
                 self.quick_web_btn.configure(text=f"\U0001f50e Web {dot}", fg=col)
             else:
-                self.quick_web_btn.configure(text="\U0001f50e Web: ON", fg=theme.SUCCESS)
+                self.quick_web_btn.configure(text="\U0001f50e Web Tools", fg=theme.FG_DIM)
             if g_busy:
                 col = theme.WARN if self._pulse_phase else theme.ACCENT
                 dot = "\u25cf" if self._pulse_phase else "\u25cb"
                 self.quick_gemini_btn.configure(text=f"\u2601 Gemini {dot}", fg=col)
             else:
-                self.quick_gemini_btn.configure(text="\u2601 Gemini: ON", fg=theme.ACCENT)
+                self.quick_gemini_btn.configure(text="\u2601 Gemini", fg=theme.ACCENT)
         except Exception:
             pass
         try:

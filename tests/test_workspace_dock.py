@@ -222,6 +222,78 @@ class WorkspaceDockTests(unittest.TestCase):
         ui.stop_site.assert_called_once_with()
         ui.stop_plan.assert_not_called()
 
+    def test_night_shift_sets_deadline_only_after_engine_starts(self):
+        from unittest.mock import patch
+        engine = SimpleNamespace(active=False)
+        ui = SimpleNamespace(autonomous_engine=engine, set_status=Mock(),
+                             start_autonomous=Mock())
+        with patch("blackchpok_ide.main_window.messagebox.askyesno", return_value=True), \
+             patch("blackchpok_ide.main_window.time.monotonic", return_value=100.0):
+            BlackChpokIDE.start_night_shift(ui)
+            self.assertFalse(hasattr(ui, "_night_shift_deadline"))
+            ui.start_autonomous.side_effect = lambda: setattr(engine, "active", True)
+            BlackChpokIDE.start_night_shift(ui)
+            self.assertEqual(ui._night_shift_deadline, 14500.0)
+
+    def test_night_shift_requests_graceful_stop_at_deadline(self):
+        from blackchpok_ide import autonomous
+        from unittest.mock import patch
+        engine = SimpleNamespace(active=True, state=autonomous.STATE_RUNNING)
+        ui = SimpleNamespace(autonomous_engine=engine, _night_shift_deadline=100,
+                             _autonomous_after="timer", stop_autonomous=Mock())
+        ui.stop_autonomous.side_effect = lambda: setattr(engine, "active", False)
+        with patch("blackchpok_ide.main_window.time.monotonic", return_value=100):
+            BlackChpokIDE._autonomous_tick(ui)
+        ui.stop_autonomous.assert_called_once_with()
+        self.assertIsNone(ui._night_shift_deadline)
+        self.assertIsNone(ui._autonomous_after)
+
+    def test_clear_current_chat_requires_confirmation_and_targets_one_chat(self):
+        from unittest.mock import patch
+        ui = SimpleNamespace(chat_store=Mock(), chat=Mock(),
+                             agent=SimpleNamespace(busy=False),
+                             autonomous_engine=SimpleNamespace(active=False),
+                             _agent_working=Mock(return_value=False),
+                             _load_chat_context=Mock(), _refresh_context=Mock(),
+                             chat_list=Mock(), _sync_chat_title=Mock(), set_status=Mock())
+        ui.chat_store.active.return_value = SimpleNamespace(id="active-chat")
+        ui.chat_store.clear_messages.return_value = True
+        with patch("blackchpok_ide.main_window.messagebox.askyesno", return_value=False):
+            BlackChpokIDE.clear_current_chat(ui)
+        ui.chat_store.clear_messages.assert_not_called()
+        with patch("blackchpok_ide.main_window.messagebox.askyesno", return_value=True):
+            BlackChpokIDE.clear_current_chat(ui)
+        ui.chat_store.clear_messages.assert_called_once_with("active-chat")
+        ui.chat.show_history.assert_called_once_with([])
+        ui._load_chat_context.assert_called_once_with("active-chat")
+
+    def test_restart_uses_same_managed_server_and_waits_until_ready(self):
+        from unittest.mock import patch
+        server = Mock()
+        server.base_url = "http://127.0.0.1:8080/v1"
+        server.config.port = 8080
+        server.running = True
+        server.stop.side_effect = lambda: setattr(server, "running", False)
+        server.start.side_effect = lambda: setattr(server, "running", True)
+        server.wait_ready.return_value = (True, "ready")
+        ui = SimpleNamespace(
+            settings=SimpleNamespace(llm=SimpleNamespace(base_url=server.base_url, model="chosen"),
+                                     engine=SimpleNamespace(ctx_size=4096)),
+            native_runtime=SimpleNamespace(loaded=False),
+            _managed_server=server, model_keeper=Mock(), _agent_working=Mock(return_value=False),
+            agent=SimpleNamespace(busy=False), autonomous_engine=SimpleNamespace(active=False),
+            set_status=Mock(), _invalidate_model_state=Mock(), server_state=Mock(),
+            _on_hub_model_ready=Mock(), _ui_call=lambda fn, *args: fn(*args))
+        def inline_thread(*, target, **kwargs):
+            return SimpleNamespace(start=target)
+        with patch("blackchpok_ide.main_window.threading.Thread", side_effect=inline_thread):
+            BlackChpokIDE.restart_model_server(ui)
+        server.stop.assert_called_once_with()
+        server.start.assert_called_once_with()
+        server.wait_ready.assert_called_once()
+        ui._on_hub_model_ready.assert_called_once_with(server.base_url, "chosen")
+        self.assertFalse(ui._model_restart_busy)
+
     def test_hide_maximized_dock_restores_workspace(self):
         ui = self.ui
         ui._set_dock_maximized(True)

@@ -1046,6 +1046,7 @@ class BlackChpokIDE(tk.Tk):
         """
         command_registry.register_all(self)
     def run_command(self, key: str) -> bool:
+        """Dispatch a UI action and surface failures instead of silent clicks."""
         _header_quick = {
             "file.open_dialog": self.open_file_dialog,
             "file.save_all": lambda: self.tabs.save_all(),
@@ -1069,9 +1070,13 @@ class BlackChpokIDE(tk.Tk):
             "agent.toggle_web": lambda: self.show_side("tools"),
         }
         if key in _header_quick:
-            _header_quick[key]()
+            try:
+                _header_quick[key]()
+            except Exception as exc:
+                LOG.exception("Команда шапки %s не виконана", key)
+                self.set_status(f"Не вдалося виконати команду {key}: {exc}")
+                return False
             return True
-        """Виконати команду з реєстру (шапка, палітра, меню — усе через неї)."""
         command = commands.get(key)
         if command is None:
             LOG.warning("Невідома команда: %s", key)
@@ -5389,17 +5394,37 @@ class BlackChpokIDE(tk.Tk):
                 or getattr(self, "_setup_busy", False)):
             self.set_status("Зупини агента або дочекайся завершення операції з моделлю.")
             return
-        keeper = self.model_keeper
-        if not keeper.loaded:
-            self.set_status("Немає запущеного рушія під керуванням IDE. "
+        selected_url = str(self.settings.llm.base_url or "").rstrip("/")
+        selected_name = str(self.settings.llm.model or "")
+        native = self.native_runtime
+        native_path = (str(native.model_path or "")
+                       if selected_url.startswith(("native://", "inproc://"))
+                       and native.loaded else "")
+        servers = (getattr(self, "_managed_server", None),
+                   getattr(getattr(self, "model_hub", None), "server", None))
+        server = next((item for item in servers if item is not None
+                       and str(item.base_url).rstrip("/") == selected_url), None)
+        if not native_path and server is None:
+            self.set_status("Обраним рушієм IDE не керує. "
                             "Завантаж локальну модель через Хаб моделей.")
             self.open_model_hub()
             return
+        engine = self.settings.engine
+        ctx = int(getattr(engine, "ctx_size", 0) or 0)
+        layers = int(getattr(engine, "native_gpu_layers", -1))
+        cache = str(getattr(engine, "native_cache_type", "") or "")
+        flash = str(getattr(engine, "native_flash_attn", "auto") or "auto")
         self._model_restart_busy = True
         self.set_status("Перезапуск локальної моделі…")
 
         def finish(ok: bool, detail: str = "") -> None:
             self._model_restart_busy = False
+            if ok and str(self.settings.llm.base_url or "").rstrip("/") == selected_url:
+                if native_path:
+                    self._on_native_model(native_path)
+                else:
+                    self.settings.engine.port = int(server.config.port)
+                    self._on_hub_model_ready(server.base_url, selected_name)
             self._invalidate_model_state(reason="перезапуск моделі")
             self.server_state.refresh(background=True)
             self.set_status("Модель перезапущено." if ok else
@@ -5407,13 +5432,28 @@ class BlackChpokIDE(tk.Tk):
 
         def work() -> None:
             try:
-                keeper.touch()
-                if not keeper.unload() or keeper.loaded:
-                    self._ui_call(finish, False, "рушій не зупинився")
-                    return
-                if not keeper.reload() or not keeper.loaded:
-                    self._ui_call(finish, False, "модель не завантажилась")
-                    return
+                self.model_keeper.touch()
+                if native_path:
+                    native.unload_model()
+                    if native.loaded:
+                        raise RuntimeError("Вбудований рушій не вивантажив модель.")
+                    native.load_model(native_path, ctx=ctx,
+                                      gpu_layers=None if layers == -1 else layers,
+                                      cache_type=cache, flash_attn=flash)
+                    if not native.loaded:
+                        raise RuntimeError("Модель не завантажилась.")
+                else:
+                    server.stop()
+                    if server.running:
+                        raise RuntimeError("Сервер не зупинився.")
+                    server.start()
+                    ready, detail = server.wait_ready(
+                        on_status=lambda text: self._ui_call(self.set_status, text))
+                    if not ready:
+                        server.stop()
+                        raise RuntimeError(detail)
+                    server.start_watchdog()
+                self.model_keeper.touch()
                 self._ui_call(finish, True)
             except Exception as exc:
                 LOG.exception("Перезапуск локальної моделі не вдався")
@@ -10155,6 +10195,13 @@ class BlackChpokIDE(tk.Tk):
         self.show_text_window(f"Спогад {memory_id[-8:]}", "\n".join(lines))
 
     # ── статус ─────────────────────────────────────────────────────────────
+    def report_callback_exception(self, exc_type, exc_value, traceback) -> None:
+        """Make Tk action failures visible even in a windowed executable."""
+        LOG.error("Помилка дії інтерфейсу: %s", exc_value,
+                  exc_info=(exc_type, exc_value, traceback))
+        if getattr(self, "status_label", None) is not None:
+            self.set_status(f"Помилка дії: {exc_value} — подробиці в журналі IDE.")
+
     def set_status(self, text: str) -> None:
         try:
             self.status_label.configure(text=text)
