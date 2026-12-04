@@ -17,6 +17,7 @@ class Code(str, Enum):
     COMMAND_FAILED = "command_failed"
     VALIDATION_FAILED = "validation_failed"
     EXECUTION_FAILED = "execution_failed"
+    INVALID_CALL_BATCH = "invalid_call_batch"
 
 
 VERSION = "blackchpok.tool/v1"
@@ -89,3 +90,24 @@ def observation_payload(observation: Any) -> dict[str, Any]:
         "truncated": False,
         "details": getattr(observation, "details", None) or {},
     }
+
+
+def valid_call_batch(calls: Any) -> bool:
+    """Reject ambiguous or missing call IDs before any execution or history write."""
+    if not isinstance(calls, list):
+        return False
+    seen = set()
+    for call in calls:
+        if not isinstance(call, dict):
+            return False
+        token = call.get("id")
+        function = call.get("function")
+        if not isinstance(token, str) or not token.strip() or token in seen:
+            return False
+        if not isinstance(function, dict):
+            return False
+        name = function.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return False
+        seen.add(token)
+    return True
