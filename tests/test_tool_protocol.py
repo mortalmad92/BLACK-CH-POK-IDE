@@ -50,6 +50,33 @@ class ToolProtocolTests(unittest.TestCase):
         self.assertLessEqual(len(smaller), 400)
         self.assertTrue(protocol.decode(smaller)["truncated"])
 
+    def test_large_metadata_preserves_untrusted_marker(self):
+        payload = protocol.observation_payload(observation(
+            output="untrusted content " * 200,
+            details={"large": "x" * 10000}))
+        body = protocol.encode(payload, 300)
+        self.assertLessEqual(len(body), 300)
+        decoded = protocol.decode(body)
+        self.assertTrue(decoded["untrusted"])
+        self.assertTrue(decoded["truncated"])
+        self.assertEqual(decoded["tool"], "read_file")
+        self.assertEqual(decoded["call_id"], "call_1")
+        self.assertNotIn("details", decoded)
+        smaller = protocol.clip(body, 130)
+        self.assertLessEqual(len(smaller), 130)
+        self.assertTrue(protocol.decode(smaller)["untrusted"])
+
+    def test_tiny_limit_preserves_minimum_envelope(self):
+        payload = protocol.observation_payload(observation(
+            ok=False, code="permission_denied", error="denied",
+            details={"large": "x" * 1000}))
+        decoded = protocol.decode(protocol.encode(payload, 1))
+        self.assertTrue(decoded["untrusted"])
+        self.assertTrue(decoded["truncated"])
+        self.assertFalse(decoded["ok"])
+        self.assertEqual(decoded["code"], "permission_denied")
+        self.assertEqual(decoded["output"], "")
+
     def test_legacy_history(self):
         self.assertIsNone(protocol.decode("ПОМИЛКА: legacy"))
         self.assertEqual(protocol.clip("legacy", 100), "legacy")

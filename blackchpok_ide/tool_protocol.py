@@ -24,11 +24,16 @@ VERSION = "blackchpok.tool/v1"
 
 
 def encode(payload: dict[str, Any], limit: int) -> str:
-    """Bound the data field without producing invalid or partial JSON."""
+    """Clip output, preserving protocol and trust metadata.
+
+    Limits smaller than the minimum valid envelope are best-effort: never
+    emit invalid JSON or remove the untrusted-data marker to fit them.
+    """
     data = dict(payload)
     body = str(data.get("output") or "")
     data["output"] = body
     data.setdefault("truncated", False)
+    data.setdefault("untrusted", True)
     def dump():
         return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     result = dump()
@@ -36,10 +41,18 @@ def encode(payload: dict[str, Any], limit: int) -> str:
         return result
     data["truncated"] = True
     data["output"] = ""
-    if len(dump()) >= limit:
-        # Keep protocol identity and outcome even if optional metadata is large.
-        data = {key: data[key] for key in
-                ("protocol", "ok", "code", "output", "truncated") if key in data}
+    if len(dump()) > limit:
+        # Drop bulky optional metadata before trust or outcome information.
+        original = data
+        data = {key: original[key] for key in
+                ("protocol", "ok", "code", "output", "truncated", "untrusted")
+                if key in original}
+        # Retain call identity and execution flags when the budget permits.
+        for key in ("tool", "call_id", "cached", "retryable", "rejected", "attempts"):
+            if key in original:
+                data[key] = original[key]
+                if len(dump()) > limit:
+                    del data[key]
     low, high = 0, min(len(body), max(0, limit))
     while low < high:
         mid = (low + high + 1) // 2
