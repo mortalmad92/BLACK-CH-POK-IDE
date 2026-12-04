@@ -47,6 +47,7 @@ from . import (
     deep_mode,
     diff_stats,
     header_bar,
+    icons,
     layout_profiles,
     workspace_geometry,
     longchat,
@@ -918,6 +919,11 @@ class BlackChpokIDE(tk.Tk):
         settings_button.configure(compound="left", text="  Налаштування")
         settings_button.pack(side="bottom", fill="x", padx=7, pady=8)
         widgets.Tip(settings_button, "Налаштування")
+        # Derive the width from the actual fonts and DPI instead of clipping
+        # localized captions inside a fixed-size icon rail.
+        rail.update_idletasks()
+        rail.configure(width=max(156, settings_button.winfo_reqwidth() + 14,
+                                 *(b.winfo_reqwidth() + 14 for b in self._activity_buttons.values())))
 
     def _build_workspace_bar(self) -> None:
         surface = tk.Frame(self.main_area, bg=theme.BORDER, bd=0)
@@ -1372,6 +1378,9 @@ class BlackChpokIDE(tk.Tk):
                                "Масштаб інтерфейсу: 100 → 110 → 125 → 150 %")
 
         # ── головна дія: новий чат (підпис українською)
+        self.chat_section_title = tk.Label(
+            self.sidebar, text="Чати", bg=theme.BG_ALT, fg=theme.FG_BRIGHT,
+            font=theme.font(17, "bold"), anchor="w", padx=4, pady=6)
         self.new_session_btn = tk.Label(
             self.sidebar, text="＋  Новий чат", bg=theme.BTN_BG, fg=theme.BTN_FG,
             font=theme.font(12, "bold"), padx=12, pady=12, cursor="hand2", anchor="center",
@@ -8359,12 +8368,18 @@ class BlackChpokIDE(tk.Tk):
         if not hasattr(self, "new_session_btn") or not hasattr(self, "agent_new_chat_btn"):
             return
         in_list = self._sidebar_visible() and self._active_side == "chats"
+        heading = getattr(self, "chat_section_title", None)
         if in_list:
+            if heading is not None and not heading.winfo_manager():
+                heading.pack(fill="x", padx=theme.SPACE_LG, pady=(6, 4),
+                             before=self.side_stack)
             if not self.new_session_btn.winfo_manager():
                 self.new_session_btn.pack(fill="x", padx=theme.SPACE_MD,
                                           pady=(0, theme.SPACE_MD), before=self.side_stack)
             self.agent_new_chat_btn.pack_forget()
         else:
+            if heading is not None:
+                heading.pack_forget()
             self.new_session_btn.pack_forget()
             if not self.agent_new_chat_btn.winfo_manager():
                 self.agent_new_chat_btn.pack(side="right", padx=4)
