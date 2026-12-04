@@ -47,11 +47,26 @@ class Palette(tk.Toplevel):
         self.bind("<Escape>", lambda _e: self.destroy())
         self.bind("<Destroy>", self._forget, add="+")
         self.lift()
-        self.after_idle(self.entry.focus_set)
+        self._focus_job = self.after_idle(self._focus_entry)
+
+    def _focus_entry(self) -> None:
+        self._focus_job = None
+        if self.winfo_viewable():
+            self.entry.focus_set()
 
     def _forget(self, event) -> None:
         if event.widget is self and getattr(self.master, "_active_palette", None) is self:
             self.master._active_palette = None
+
+    def destroy(self) -> None:
+        job = getattr(self, "_focus_job", None)
+        self._focus_job = None
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+        super().destroy()
 
     def _build(self, title: str, placeholder: str) -> None:
         self.configure(bg=theme.BG_INPUT)
@@ -113,15 +128,16 @@ class Palette(tk.Toplevel):
             self.listbox.selection_set(0)
             self.listbox.activate(0)
 
-    def _on_key(self, _event) -> None:
-        self._render(self.entry.get())
+    def _on_key(self, event) -> None:
+        if event.keysym not in ("Up", "Down", "Return", "Escape", "Tab"):
+            self._render(self.entry.get())
 
     def _move(self, step: int) -> str:
         if not self.filtered:
             return "break"
         current = self.listbox.curselection()
         index = (current[0] if current else 0) + step
-        index = max(0, min(len(self.filtered) - 1, index))
+        index = max(0, min(self.listbox.size() - 1, index))
         self.listbox.selection_clear(0, "end")
         self.listbox.selection_set(index)
         self.listbox.activate(index)

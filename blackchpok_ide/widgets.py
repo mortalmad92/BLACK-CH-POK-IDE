@@ -280,6 +280,11 @@ class Tip:
         widget.bind("<Enter>", self._schedule, add="+")
         widget.bind("<Leave>", self._hide, add="+")
         widget.bind("<ButtonPress>", self._hide, add="+")
+        widget.bind("<Destroy>", self._on_destroy, add="+")
+
+    def _on_destroy(self, event) -> None:
+        if event.widget is self.widget:
+            self._hide()
 
     def _schedule(self, _event=None) -> None:
         self._cancel()
@@ -297,6 +302,7 @@ class Tip:
             self._after = None
 
     def _show(self) -> None:
+        self._after = None
         if Tip._ACTIVE_TIP is not None and Tip._ACTIVE_TIP is not self:
             Tip._ACTIVE_TIP._hide()
         if self._win is not None or not self.text:
@@ -333,6 +339,8 @@ class Tip:
             except tk.TclError:
                 pass
             self._win = None
+        if Tip._ACTIVE_TIP is self:
+            Tip._ACTIVE_TIP = None
 
 
 # ─────────────────────────────────────────────────────────────────────────────

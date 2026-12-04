@@ -14,7 +14,7 @@ class WorkspaceDockTests(unittest.TestCase):
             self.root = tk.Tk()
         except tk.TclError as exc:
             self.skipTest(f"Tk display unavailable: {exc}")
-        self.addCleanup(self.root.destroy)
+        self.addCleanup(self._destroy_test_root)
         self.root.withdraw()
         area = tk.Frame(self.root)
         area.pack(fill="both", expand=True)
@@ -36,6 +36,13 @@ class WorkspaceDockTests(unittest.TestCase):
         self.ui._place_bottom = lambda show: BlackChpokIDE._place_bottom(self.ui, show)
         self.ui._set_dock_maximized = lambda enabled: BlackChpokIDE._set_dock_maximized(self.ui, enabled)
         self.page = page
+
+    def _destroy_test_root(self):
+        # The Tcl event queue can survive a destroyed Tk instance. Cancel
+        # only timers belonging to this test interpreter before destroying it.
+        for job in self.root.tk.splitlist(self.root.tk.call("after", "info")):
+            self.root.after_cancel(job)
+        self.root.destroy()
 
     def test_startup_layout_callback_uses_real_theme_roles(self):
         ui = self.ui
@@ -175,22 +182,53 @@ class WorkspaceDockTests(unittest.TestCase):
         self.root.deiconify()
         self.root.update()
         callback = Mock()
-        button = tk.Button(self.root, text="Other action", command=callback)
-        button.pack()
+        # Use the same event-bound control as the IDE, not the native Button
+        # class script that depends on actual OS pointer/Enter state.
+        button = widgets.HoverLabel(self.root, "Other action", callback)
+        button.place(x=8, y=8)
+        self.root.geometry("1000x700")
         self.root.update()
-        for _ in range(3):
+        for count in range(1, 4):
             palette = Palette(self.root, theme.Theme(self.root), "Commands", [
                 ("Action", "", Mock())])
             self.root.update()
+            self.assertTrue(palette.winfo_viewable())
+            self.assertTrue(button.winfo_viewable())
             self.assertIsNone(self.root.grab_current())
             self.assertIsNone(widgets.active_modal())
             button.event_generate("<ButtonPress-1>", x=3, y=3)
             button.event_generate("<ButtonRelease-1>", x=3, y=3)
             self.root.update()
+            self.assertEqual(callback.call_count, count)
             palette.destroy()
             self.root.update()
             self.assertIsNone(self.root.grab_current())
-        self.assertEqual(callback.call_count, 3)
+            self.assertIsNone(self.root._active_palette)
+
+    def test_palette_action_runs_once_after_close(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.palette import Palette
+        self.root.deiconify()
+        self.root.update()
+        seen = []
+        palette = Palette(self.root, theme.Theme(self.root), "Commands", [
+            ("Action", "", lambda: seen.append(
+                (self.root._active_palette, self.root.grab_current())))])
+        self.root.update()
+        palette._choose()
+        self.root.update()
+        self.assertEqual(seen, [(None, None)])
+
+    def test_destroyed_tooltip_cancels_pending_callback(self):
+        from blackchpok_ide import widgets
+        button = tk.Label(self.root, text="Tip")
+        tip = widgets.Tip(button, "Hint", delay=2000)
+        tip._schedule()
+        job = tip._after
+        self.assertIsNotNone(job)
+        button.destroy()
+        self.assertIsNone(tip._after)
+        self.assertNotIn(job, self.root.tk.splitlist(self.root.tk.call("after", "info")))
 
     def test_hidden_modal_releases_input_without_destroying_other_controls(self):
         from blackchpok_ide import widgets
