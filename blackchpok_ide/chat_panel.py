@@ -15,6 +15,7 @@ import threading
 import time
 import tkinter as tk
 from pathlib import Path
+from types import SimpleNamespace
 from tkinter import filedialog
 from typing import Callable, Optional
 
@@ -900,19 +901,6 @@ class ChatPanel(tk.Frame):
         self.bottom_box.columnconfigure(0, weight=1)
         self.bottom_box.rowconfigure(5, weight=1)
 
-        # 2a. Рядок швидких підказок над полем вводу.
-        #
-        # Кнопки «Поясни файл / Знайди помилки / Додай тести / Рефакторинг»
-        # прибрано на прохання користувача: вони дублювали звичайний текст і
-        # займали місце над полем. Те саме пишеться словами, а агент тепер
-        # сам визначає режим із запиту. Рядок лишається порожнім — його
-        # використовують черга й етапи нижче.
-        quick = tk.Frame(self.bottom_box, bg=theme.BG_ALT)
-        quick.grid(row=0, column=0, sticky="ew", padx=(theme.SPACE_SM, theme.SPACE_SM),
-                   pady=(0, theme.SPACE_SM))
-        quick.grid_remove()
-        self.quick_row = quick
-
         # 2a2. Черга завдань — компактний список над полем вводу.
         # Раніше черга жила окремою панеллю в сайдбарі: щоб побачити, що
         # агент виконуватиме далі, треба було піти з чату. Тепер вона тут,
@@ -1107,30 +1095,15 @@ class ChatPanel(tk.Frame):
         self.mode_btn = None
         self.mode_caption = None
 
-        prompt_chips_bar = tk.Frame(self.composer_host, bg=theme.BG_ALT)
-        prompt_chips_bar.grid(row=0, column=0, sticky="ew", padx=12, pady=(4, 2))
-        self._prompt_chips_bar = prompt_chips_bar
-        self._prompt_chips = []
-        def _use_chip(txt_p: str):
-            try:
-                draft = self.input_box.get("1.0", "end-1c")
-                self.input_box.insert("end-1c", ("\n\n" if draft.strip() else "") + txt_p)
-                self.input_box.focus_set()
-                self.input_box.see("end")
-            except Exception:
-                pass
-        for chip_lbl, chip_prompt in (
+        self._prompt_templates = (
             ("\u2728 \u0421\u0442\u0432\u043e\u0440\u0438\u0442\u0438 \u0432\u0435\u0431\u0441\u0430\u0439\u0442", "\u0421\u0442\u0432\u043e\u0440\u0438 \u0441\u0443\u0447\u0430\u0441\u043d\u0438\u0439 \u0430\u0434\u0430\u043f\u0442\u0438\u0432\u043d\u0438\u0439 \u0432\u0435\u0431\u0441\u0430\u0439\u0442 \u0456 \u0437\u0430\u043f\u0443\u0441\u0442\u0438 \u0439\u043e\u0433\u043e \u0432 Live Preview"),
             ("\U0001f50d \u041f\u0435\u0440\u0435\u0432\u0456\u0440\u0438\u0442\u0438 \u043f\u0440\u043e\u0454\u043a\u0442", "\u041f\u0440\u043e\u0430\u043d\u0430\u043b\u0456\u0437\u0443\u0439 \u0441\u0442\u0440\u0443\u043a\u0442\u0443\u0440\u0443 \u043f\u0440\u043e\u0454\u043a\u0442\u0443 \u0442\u0430 \u0437\u043d\u0430\u0439\u0434\u0438 \u043c\u043e\u0436\u043b\u0438\u0432\u0456 \u043f\u043e\u043c\u0438\u043b\u043a\u0438"),
             ("\u26a1 \u041e\u043f\u0442\u0438\u043c\u0456\u0437\u0443\u0432\u0430\u0442\u0438 \u043a\u043e\u0434", "\u041f\u043e\u043a\u0440\u0430\u0449 \u0448\u0432\u0438\u0434\u043a\u043e\u0434\u0456\u044e \u0442\u0430 \u0447\u0438\u0441\u0442\u043e\u0442\u0443 \u043a\u043e\u0434\u0443 \u0432 \u043f\u043e\u0442\u043e\u0447\u043d\u043e\u043c\u0443 \u0444\u0430\u0439\u043b\u0456"),
-        ):
-            ch_btn = widgets.HoverLabel(
-                prompt_chips_bar, text=chip_lbl, command=lambda p=chip_prompt: _use_chip(p),
-                bg=theme.BG_CARD, fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
-                hover_fg=theme.FG_BRIGHT, font=theme.font(8), padx=8, pady=3
-            )
-            ch_btn.pack(side="left", padx=(0, 6))
-            self._prompt_chips.append(ch_btn)
+        )
+        self._prompt_templates_btn = widgets.HoverLabel(
+            self.bottom_box, "Шаблони запитів ▾", self._show_prompt_templates,
+            bg=theme.BG_ALT, fg=theme.FG_DIM, font=theme.font(9), padx=8, pady=4)
+        self._prompt_templates_btn.grid(row=0, column=0, sticky="w", padx=theme.SPACE_SM)
         self.input_box = tk.Text(
             box, height=2, width=30, wrap="word", bd=0, highlightthickness=0,
             background=theme.BG_INPUT, foreground=theme.FG, insertbackground=theme.FG_BRIGHT,
@@ -1223,7 +1196,8 @@ class ChatPanel(tk.Frame):
             tools_row, "Черга: 0", self._show_hot_queue_popup,
             bg=theme.BG_INPUT, fg=theme.FG_FAINT, font=theme.font(8), padx=5)
         self.mode_label.grid(row=0, column=4, sticky="e", padx=(0, 8))
-        self.after(500, self._refresh_queue_badge)
+        self._queue_badge_job = self.after(500, self._tick_queue_badge)
+        self.bind("<Destroy>", self._cancel_queue_badge, add="+")
         self.queue_btn = widgets.IconButton(tools_row, "\u2630", self._queue_current, bg=theme.BG_CARD, fg=theme.FG, icon="list", size=22, tooltip="\u0414\u043e\u0434\u0430\u0442\u0438 \u0432 \u0447\u0435\u0440\u0433\u0443 \u0437\u0430\u0432\u0434\u0430\u043d\u044c")
         self.queue_btn.grid(row=0, column=5, padx=(0, 4))
         self.stop_btn = widgets.IconButton(tools_row, "\u23f9", self.stop, bg=theme.BG_CARD, fg=getattr(theme, "ERR", getattr(theme, "RED", "#f85149")), icon="stop", size=22, tooltip="\u0417\u0443\u043f\u0438\u043d\u0438\u0442\u0438 \u0430\u0433\u0435\u043d\u0442\u0430")
@@ -2805,25 +2779,26 @@ class ChatPanel(tk.Frame):
 
     # ── контекстне меню правої кнопки (вимога 21.11.2026) ──────────────────
     def _chat_menu(self, event, items, *, shortcuts=None) -> None:
-        previous = getattr(self, "_chat_context_menu", None)
-        if previous is not None:
-            previous.destroy()
-        menu = tk.Menu(self, tearoff=False)
-        self._chat_context_menu = menu
-        for label, action in items:
-            if not label:
-                menu.add_separator()
-            else:
-                menu.add_command(label=i18n.tr(label), command=action,
-                                 accelerator=(shortcuts or {}).get(label, ""),
-                                 state="normal" if action else "disabled")
-        try:
-            if getattr(event, "keysym", "") == "F10":
-                menu.tk_popup(event.widget.winfo_rootx() + 12, event.widget.winfo_rooty() + 18)
-            else:
-                menu.tk_popup(event.x_root, event.y_root)
-        finally:
-            menu.grab_release()
+        if getattr(event, "keysym", "") == "F10":
+            event = SimpleNamespace(x_root=event.widget.winfo_rootx() + 12,
+                                    y_root=event.widget.winfo_rooty() + 18)
+        if event is None:
+            event = SimpleNamespace(x_root=self.input_box.winfo_rootx() + 12,
+                                    y_root=self.input_box.winfo_rooty() + 18)
+        widgets.context_menu(self, items, event, shortcuts=shortcuts)
+
+    def _show_prompt_templates(self) -> None:
+        anchor = self._prompt_templates_btn
+        point = SimpleNamespace(x_root=anchor.winfo_rootx(),
+                                y_root=anchor.winfo_rooty() + anchor.winfo_height())
+        self._chat_menu(point, [(label, lambda p=prompt: self._insert_prompt_template(p))
+                                for label, prompt in self._prompt_templates])
+
+    def _insert_prompt_template(self, prompt: str) -> None:
+        draft = self.input_box.get("1.0", "end-1c")
+        self.input_box.insert("end-1c", ("\n\n" if draft.strip() else "") + prompt)
+        self.input_box.focus_set()
+        self.input_box.see("end")
 
     def _input_menu(self, event=None) -> str:
         """Права кнопка в полі вводу: вставити, скопіювати, вирізати, очистити.
@@ -3137,6 +3112,23 @@ class ChatPanel(tk.Frame):
         if self.on_status:
             self.on_status("Запит у черзі — стартує після поточного кроку.")
 
+    def _cancel_queue_badge(self, event=None) -> None:
+        if event is not None and event.widget is not self:
+            return
+        job = getattr(self, "_queue_badge_job", None)
+        self._queue_badge_job = None
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+
+    def _tick_queue_badge(self) -> None:
+        self._queue_badge_job = None
+        self._refresh_queue_badge()
+        if self.winfo_exists():
+            self._queue_badge_job = self.after(600, self._tick_queue_badge)
+
     def _refresh_queue_badge(self) -> None:
         try:
             hot_cnt = len(getattr(self, "_hot_queue", []) or [])
@@ -3155,60 +3147,35 @@ class ChatPanel(tk.Frame):
                 )
         except Exception:
             pass
-        try:
-            if self.winfo_exists():
-                self.after(600, self._refresh_queue_badge)
-        except Exception:
-            pass
 
     def _show_hot_queue_popup(self) -> None:
         hot_list = list(getattr(self, "_hot_queue", []) or [])
-        menu = tk.Menu(
-            self, tearoff=0, bg=theme.BG_CARD, fg=theme.FG,
-            activebackground=theme.ACCENT, activeforeground=theme.FG_BRIGHT,
-            font=theme.font(9), bd=1,
-        )
+        items = []
         if hot_list:
-            menu.add_command(
-                label=f"\u0423 \u0433\u0430\u0440\u044f\u0447\u0456\u0439 \u0447\u0435\u0440\u0437\u0456 ({len(hot_list)}):",
-                state="disabled",
-            )
-            menu.add_separator()
+            items.append((f"Гаряча черга ({len(hot_list)})", None))
             for idx, item in enumerate(hot_list):
                 short = str(item).replace("\n", " ").strip()
                 if len(short) > 54:
-                    short = short[:51] + "..."
-                def _remove_idx(i=idx):
-                    try:
-                        reqs = getattr(self, "_hot_queue", None)
-                        if isinstance(reqs, list) and 0 <= i < len(reqs):
-                            reqs.pop(i)
-                        self._refresh_queue_badge()
-                    except Exception:
-                        pass
-                menu.add_command(label=f"{idx + 1}. {short}  [\u2715]", command=_remove_idx)
-            menu.add_separator()
-            def _clear_all():
-                try:
+                    short = short[:51] + "…"
+                def remove(i=idx, expected=item):
                     reqs = getattr(self, "_hot_queue", None)
-                    if isinstance(reqs, list):
-                        reqs.clear()
+                    if isinstance(reqs, list) and 0 <= i < len(reqs) and reqs[i] == expected:
+                        reqs.pop(i)
                     self._refresh_queue_badge()
-                except Exception:
-                    pass
-            menu.add_command(label="\u041e\u0447\u0438\u0441\u0442\u0438\u0442\u0438 \u0433\u0430\u0440\u044f\u0447\u0443 \u0447\u0435\u0440\u0433\u0443", command=_clear_all)
+                items.append((f"{idx + 1}. {short}  [✕]", remove))
+            def clear():
+                reqs = getattr(self, "_hot_queue", None)
+                if isinstance(reqs, list):
+                    reqs.clear()
+                self._refresh_queue_badge()
+            items.extend([("", None), ("Очистити гарячу чергу", clear)])
         else:
-            menu.add_command(label="\u0413\u0430\u0440\u044f\u0447\u0430 \u0447\u0435\u0440\u0433\u0430 \u043f\u043e\u0440\u043e\u0436\u043d\u044f (0)", state="disabled")
+            items.append(("Гаряча черга порожня (0)", None))
         if self.on_open_queue:
-            menu.add_separator()
-            menu.add_command(label="\u0412\u0456\u0434\u043a\u0440\u0438\u0442\u0438 \u043f\u0430\u043d\u0435\u043b\u044c \u0437\u0430\u0432\u0434\u0430\u043d\u044c \u2192", command=self.on_open_queue)
-        try:
-            x = self.mode_label.winfo_rootx()
-            y = self.mode_label.winfo_rooty() - 8
-            menu.tk_popup(x, y)
-        except Exception:
-            if self.on_open_queue:
-                self.on_open_queue()
+            items.extend([("", None), ("Відкрити панель завдань →", self.on_open_queue)])
+        point = SimpleNamespace(x_root=self.mode_label.winfo_rootx(),
+                                y_root=self.mode_label.winfo_rooty() + self.mode_label.winfo_height())
+        self._chat_menu(point, items)
 
     def take_hot_request(self) -> str:
         """Узяти наступний «гарячий» запит (порожній рядок — черга пуста)."""
