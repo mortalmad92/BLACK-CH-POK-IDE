@@ -388,9 +388,40 @@ class WalletCabinetDialog(tk.Toplevel):
         box.insert("1.0", body)
         box.configure(state="disabled")
 
+    def _owner_access_allowed(self) -> bool:
+        try:
+            return self.node.chain.is_owner() is True
+        except Exception:
+            return False
+
+    def _sync_owner_access(self) -> bool:
+        """Revoke an already-open owner page when the key is no longer valid."""
+        allowed = self._owner_access_allowed()
+        page = getattr(self, "_owner_page", None)
+        if not allowed and page is not None:
+            # Destroy the entire page, not just the tab label. A stale widget
+            # reference or notebook selection cannot recover its controls.
+            self.nb.forget(page)
+            page.destroy()
+            self._owner_page = None
+        badge = getattr(self, "_role_badge", None)
+        if badge is not None:
+            badge.configure(text="OWNER" if allowed else "MEMBER",
+                            fg=theme.SUCCESS if allowed else theme.FG_DIM,
+                            bg=theme.ACCENT_SOFT if allowed else theme.BG_ELEVATED)
+        return allowed
+
+    def _require_owner_access(self) -> bool:
+        if self._sync_owner_access():
+            return True
+        messagebox.showwarning("BlackChpok Owner",
+            "Доступ заборонено: дійсний приватний ключ власника не підтверджено.",
+            parent=self)
+        return False
+
     def _run_owner_gpu_subagent_test(self, status_lbl: tk.Label | None = None) -> None:
         """Runs a realistic Warmup + 3-request heavy load P2P GPU subagent simulation on native://blackchpok."""
-        if not self.node.chain.is_owner():
+        if not self._require_owner_access():
             return
         if status_lbl is not None:
             status_lbl.configure(text="\u23f3 \u041f\u0440\u043e\u0433\u0440\u0456\u0432 GPU (Warmup) + 3 \u043d\u0430\u0432\u0430\u043d\u0442\u0430\u0436\u0443\u0432\u0430\u043b\u044c\u043d\u0456 \u0437\u0430\u043f\u0438\u0442\u0438...", fg=theme.WARN)
@@ -595,7 +626,8 @@ class WalletCabinetDialog(tk.Toplevel):
 
     def _refresh_live_views(self, force: bool = False) -> None:
         try:
-            st = self.node.status_dict()
+            allowed = self._sync_owner_access()
+            st = dict(self.node.status_dict(), is_owner=allowed)
             p_net = st["params"]
             self._update_network_overview(st)
             if hasattr(self, "bal_lbl"):
@@ -896,7 +928,8 @@ class WalletCabinetDialog(tk.Toplevel):
             values[key].configure(text=value)
 
     def _build(self) -> None:
-        st = self.node.status_dict()
+        self._owner_page = None
+        st = dict(self.node.status_dict(), is_owner=self._owner_access_allowed())
         chain_dir = self.node.chain.wallet_path.parent
         p_net = st["params"]
 
@@ -904,6 +937,7 @@ class WalletCabinetDialog(tk.Toplevel):
             self, _t("BlackChpok Account"), "BlackChpok Chain / Wallet & Ledger", "wallet")
         role = crypto_ui.status_pill(hero, "OWNER" if st["is_owner"] else "MEMBER",
                                     kind="success" if st["is_owner"] else "neutral")
+        self._role_badge = role
         role.pack(side="top", anchor="e", pady=(0, 4))
         self.gd_badge = tk.Label(left_h, text="● Checking Google Drive...", bg=theme.BG_ALT,
                                  fg=theme.FG_DIM, font=theme.font(9))
@@ -1583,8 +1617,9 @@ class WalletCabinetDialog(tk.Toplevel):
         btn_cp_node.pack(fill="x", padx=14, pady=(0, 14))
 
         #  Tab 3 (ONLY FOR OWNER): Full Economics & Minting 
-        if st["is_owner"]:
+        if self._owner_access_allowed():
             owner_page = crypto_ui.ScrollablePage(nb)
+            self._owner_page = owner_page
             tab_owner = owner_page.inner
             nb.add(owner_page, text="  \u265a \u041a\u0435\u0440\u0443\u0432\u0430\u043d\u043d\u044f \u0432\u043b\u0430\u0441\u043d\u0438\u043a\u0430  ")
 
@@ -1764,6 +1799,8 @@ class WalletCabinetDialog(tk.Toplevel):
             _update_tokenomics_sim()
 
             def _save_and_broadcast() -> None:
+                if not self._require_owner_access():
+                    return
                 code_2fa = ""
                 if self.node.chain.is_2fa_confirmed():
                     code_2fa = ask_2fa_numpad_dialog(
@@ -1817,7 +1854,7 @@ class WalletCabinetDialog(tk.Toplevel):
 
             tk.Button(
                 owner_tools_row, text="\u21bb \u041e\u043f\u0438\u0442\u0430\u0442\u0438 Mainline DHT",
-                command=lambda: self._publish_seed_to_gh(dht_stat_lbl),
+                command=lambda: self._publish_seed_to_gh(dht_stat_lbl) if self._require_owner_access() else None,
                 bg=theme.BG_INPUT, fg=theme.ACCENT, activebackground=theme.BORDER_SOFT,
                 font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=6, cursor="hand2",
             ).grid(row=0, column=0, sticky="ew", padx=(0, 4))
@@ -1875,6 +1912,8 @@ class WalletCabinetDialog(tk.Toplevel):
                 ).pack(side="left", padx=2)
 
             def _mint_self() -> None:
+                if not self._require_owner_access():
+                    return
                 try:
                     amt = float(mint_var.get().strip().replace(" ", ""))
                 except Exception:
@@ -1910,6 +1949,11 @@ class WalletCabinetDialog(tk.Toplevel):
                 command=_mint_self, bg=theme.BTN_BG, fg=theme.BTN_FG, activebackground=theme.BTN_HOVER,
                 font=("Segoe UI", 9, "bold"), relief="flat", padx=14, pady=8, cursor="hand2",
             ).pack(fill="x", padx=14, pady=(2, 12))
+
+        # Enforce on navigation as well as on every live refresh. A removed
+        # key revokes access even if the user has left the cabinet open.
+        nb.bind("<<NotebookTabChanged>>", lambda _e: self._sync_owner_access(), add="+")
+        self._sync_owner_access()
 
 
 class GlobalOnChainChatDialog(tk.Toplevel):
