@@ -4600,6 +4600,19 @@ class AgentRunner:
             "що вже відомо."
         ))
 
+    @staticmethod
+    def _activity_command(name, arguments) -> str:
+        """Command preview from structured arguments, not parsed display text."""
+        if not isinstance(arguments, dict):
+            return ""
+        if name == "run_tool":
+            name = str(arguments.get("name") or "")
+            arguments = arguments.get("arguments") or {}
+        if name == "run_command" and isinstance(arguments, dict):
+            command = arguments.get("command")
+            return command[:2000] if isinstance(command, str) else ""
+        return ""
+
     def _preview_event(self, observation: tool_orchestrator.Observation) -> dict[str, Any]:
         """Publish an exact changed path and a conservative auto-run decision."""
         path = str(observation.details.get("changed_path") or "")
@@ -4789,7 +4802,8 @@ class AgentRunner:
             call_id = f"auto_{index}"
             pretty = ", ".join(f"{k}={v}" for k, v in arguments.items() if str(v).strip())
             self._emit("tool_call", f"{name}({pretty})", name=name,
-                       arguments=pretty, call_id=call_id, auto=True)
+                       arguments=pretty, call_id=call_id, auto=True,
+                       command_text=self._activity_command(name, arguments))
             observation = engine.run(name, arguments, call_id=call_id)
             observations.append(observation)
             self._note_observation(observation)
@@ -4812,6 +4826,7 @@ class AgentRunner:
             head = body if len(body) <= 1200 else body[:1200] + "\n…"
             self._emit("tool_result", head, name=name, ok=observation.ok,
                        call_id=call_id, user_text=observation.for_user,
+                       effective_tool=observation.details.get("effective_tool", name),
                        **self._preview_event(observation))
             if observation.ok and observation.output.strip():
                 produced.append(observation.output.strip())
@@ -6873,7 +6888,8 @@ class AgentRunner:
             for name, arguments, call_id in prepared:
                 pretty = _pretty_arguments(json.dumps(arguments, ensure_ascii=False))
                 self._emit("tool_call", f"{name}({pretty})", name=name,
-                           arguments=pretty, call_id=call_id)
+                           arguments=pretty, call_id=call_id,
+                           command_text=self._activity_command(name, arguments))
             self.lifecycle.advance(task_lifecycle.Phase.EXECUTING)
             outcomes = self.orchestrator.run_batch(prepared) if prepared else []
             # Record the entire batch before any early termination decision.
@@ -7445,7 +7461,8 @@ class AgentRunner:
                        arguments=f"path={path}", call_id=f"salvage_{written}",
                        auto=True)
             self._emit("tool_result", outcome.output, name="write_file", ok=True,
-                       call_id=f"salvage_{written}")
+                       call_id=f"salvage_{written}",
+                       changed_path=(outcome.details or {}).get("changed_path", ""))
         if written:
             self._emit("status",
                        "Код був у чаті, а не у файлах — зберіг файли сам: "
@@ -7590,9 +7607,13 @@ class AgentRunner:
             if self._cancel.is_set():
                 return
             pretty = _pretty_arguments(json.dumps(arguments, ensure_ascii=False))
-            self._emit("tool_call", f"{name}({pretty})", name=name, arguments=pretty)
+            self._emit("tool_call", f"{name}({pretty})", name=name, arguments=pretty,
+                       call_id="offline", command_text=self._activity_command(name, arguments))
             outcome = self.call_tool(name, arguments)
-            self._emit("tool_result", outcome.output, name=name, ok=outcome.ok, call_id="offline")
+            details = outcome.details or {}
+            self._emit("tool_result", outcome.output, name=name, ok=outcome.ok,
+                       call_id="offline", changed_path=details.get("changed_path", ""),
+                       effective_tool=details.get("effective_tool", name))
             collected.append(outcome.output)
         answer = "\n\n".join(collected)
         # Офлайн-роутер віддає СПРАВЖНІ результати інструментів, але підпис
