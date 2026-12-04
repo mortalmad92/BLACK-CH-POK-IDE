@@ -219,18 +219,18 @@ class EditorTabs(tk.Frame):
         # The empty editor uses the same palette as every other workspace.
         # Cards invoke the same real handlers as the keyboard shortcuts.
         self.empty_hint = tk.Frame(self.content, bg=theme.BG_EDITOR, bd=0)
-        self.empty_hint.place(relx=0.5, rely=0.43, anchor="center", relwidth=0.86)
+        self.empty_hint.place(relx=0.5, rely=0.5, anchor="center", relwidth=0.86)
         self.empty_hint.columnconfigure(0, weight=1)
-        tk.Label(self.empty_hint, text="BLACKCHPOK / WORKSPACE",
+        tk.Label(self.empty_hint, text="РОБОЧА ОБЛАСТЬ",
                  bg=theme.BG_EDITOR, fg=theme.ACCENT,
                  font=theme.font(10, "bold")).pack(anchor="w", pady=(0, 8))
         tk.Label(self.empty_hint, text="Почни роботу над проєктом",
                  bg=theme.BG_EDITOR, fg=theme.FG_BRIGHT,
-                 font=theme.font(20, "bold"), justify="left").pack(anchor="w")
+                 font=theme.font(24, "bold"), justify="left", wraplength=600).pack(anchor="w")
         tk.Label(self.empty_hint, text="Відкрий файл у провіднику або вибери одну з дій нижче.",
                  bg=theme.BG_EDITOR, fg=theme.FG_DIM,
-                 font=theme.font(10), justify="left", wraplength=420).pack(
-                     anchor="w", pady=(6, 22))
+                 font=theme.font(12), justify="left", wraplength=600).pack(
+                     anchor="w", pady=(8, 24))
 
         grid_f = tk.Frame(self.empty_hint, bg=theme.BG_EDITOR)
         grid_f.pack(fill="x")
@@ -244,18 +244,21 @@ class EditorTabs(tk.Frame):
                             highlightcolor=theme.ACCENT, highlightthickness=1,
                             cursor="hand2", takefocus=bool(action))
             self.workspace_cards[key] = card
-            card.grid(row=r, column=c, sticky="nsew", padx=(0, 8), pady=(0, 8))
+            card.grid(row=r, column=c, sticky="nsew", padx=(0, 10), pady=(0, 10))
             mark = widgets.HoverLabel(card, text="", icon=icon, icon_size=24,
                                       bg=theme.BG_CARD, fg=theme.ACCENT, padx=0, pady=0)
-            mark.pack(anchor="w", padx=12, pady=(10, 4))
-            tk.Label(card, text=title, bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
-                     font=theme.font(10, "bold"), wraplength=180, justify="left").pack(
-                         anchor="w", padx=12)
-            tk.Label(card, text=description, bg=theme.BG_CARD, fg=theme.FG_DIM,
-                     font=theme.font(9), wraplength=180, justify="left").pack(
-                         anchor="w", padx=12, pady=(4, 8))
+            mark.pack(anchor="w", padx=16, pady=(14, 6))
+            title_label = tk.Label(card, text=title, bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
+                     font=theme.font(12, "bold"), wraplength=220, justify="left")
+            title_label.pack(anchor="w", padx=16)
+            detail_label = tk.Label(card, text=description, bg=theme.BG_CARD, fg=theme.FG_DIM,
+                     font=theme.font(10), wraplength=220, justify="left")
+            detail_label.pack(anchor="w", padx=16, pady=(6, 12))
             tk.Label(card, text=key_hint, bg=theme.BG_INPUT, fg=theme.FG_DIM,
-                     font=theme.font(8), padx=6, pady=3).pack(anchor="w", padx=12, pady=(0, 10))
+                     font=theme.font(9), padx=8, pady=4).pack(anchor="w", padx=16, pady=(0, 14))
+            card.bind("<Configure>", lambda e: (
+                title_label.configure(wraplength=max(50, e.width - 34)),
+                detail_label.configure(wraplength=max(50, e.width - 34))), add="+")
             # Tk synthetic key events depend on keyboard focus, modifier
             # state and platform. Dispatch the real callback instead.
             def invoke(_event=None):
@@ -308,18 +311,18 @@ class EditorTabs(tk.Frame):
                   "Ctrl+Shift+P", self.on_command_palette)
         _hub_card("sidebar", 1, 1, "sidebar", "Бічна панель", "Перемкни навігацію та файли.",
                   "Ctrl+B", self.on_toggle_sidebar)
-        # Retain the existing informational chain summary, without a second
-        # unrelated blue card in the centre of the editor.
-        tk.Label(self.empty_hint,
-                 text="Ed25519 · SHA-256 Ledger · Mainline DHT (BEP-5 Zero-IP) · Hard Cap 21,000,000 CHPOK",
-                 bg=theme.BG_EDITOR, fg=theme.FG_FAINT, font=theme.font(8),
-                 wraplength=420, justify="left").pack(anchor="w", pady=(12, 0))
+        # Chain information belongs to the dedicated Wallet / Chain views,
+        # not the empty code editor.
 
         def _fit_empty(_event=None):
             # Cap the dashboard on wide monitors; allow it to shrink in Web
             # split mode. The original editor and shortcuts remain intact.
             width = max(1, self.content.winfo_width())
-            self.empty_hint.place_configure(width=min(720, max(1, width - 32)), relwidth=0)
+            available = min(820, max(1, width - 40))
+            self.empty_hint.place_configure(width=available, relwidth=0)
+            for label in self.empty_hint.winfo_children():
+                if isinstance(label, tk.Label):
+                    label.configure(wraplength=max(50, available - 8))
         self.content.bind("<Configure>", _fit_empty, add="+")
 
     def _request_new_tab(self) -> None:
