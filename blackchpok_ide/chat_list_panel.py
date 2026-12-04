@@ -88,9 +88,10 @@ class _SessionRow(tk.Frame):
         narrow: bool = False,
     ) -> None:
         bg = theme.ACCENT_SOFT if active else theme.BG_CARD
-        super().__init__(master, bg=bg, bd=0, highlightthickness=1,
-                         highlightbackground=theme.ACCENT if active else theme.BORDER_SOFT,
-                         highlightcolor=theme.ACCENT, cursor="hand2", takefocus=True)
+        super().__init__(master, bg=master.cget("bg"), bd=0, highlightthickness=0,
+                         cursor="hand2", takefocus=True)
+        self.surface = widgets.RoundedSurface(self, fill=bg,
+            border=theme.ACCENT if active else theme.BORDER, radius=12)
         self.chat = chat
         self._bg = bg
         self._active = active
@@ -102,7 +103,7 @@ class _SessionRow(tk.Frame):
 
         # ── колонка 0: статус-індикатор агента
         self.dot = pulse.PulseDot(self, size=11, bg=bg, state=self._dot_state(chat.status))
-        self.dot.grid(row=0, column=0, rowspan=2, padx=(10, 8), pady=(9, 8))
+        self.dot.grid(row=0, column=0, rowspan=2, padx=(12, 9), pady=(12, 10))
 
         # ── колонка 1: назва + прев'ю
         _ws_raw = str(getattr(chat, "workspace", "") or "").strip()
@@ -164,7 +165,7 @@ class _SessionRow(tk.Frame):
             self._close)
         self.close_btn.pack(side="left")
 
-        for widget in (self, self.title_label, self.preview_label, self.meta_label):
+        for widget in (self, self.surface, self.title_label, self.preview_label, self.meta_label):
             widget.bind("<ButtonRelease-1>", lambda _e: self.after_idle(on_open))
             widget.bind("<Button-3>", lambda e: on_menu(chat, e))
             widget.bind("<Enter>", self._hover_on)
@@ -175,6 +176,9 @@ class _SessionRow(tk.Frame):
         self.status_label.bind("<Button-3>", lambda e: on_menu(chat, e))
         self.bind("<Return>", lambda _e: self.after_idle(on_open))
         self.bind("<space>", lambda _e: self.after_idle(on_open))
+        self.bind("<FocusIn>", lambda _e: self.surface.set_surface(self._bg, theme.ACCENT))
+        self.bind("<FocusOut>", lambda _e: self.surface.set_surface(
+            self._bg, theme.ACCENT if self._active else theme.BORDER))
         self.refresh_status()
 
     def _make_icon(self, text: str, tip: str, command) -> tk.Label:
@@ -233,13 +237,20 @@ class _SessionRow(tk.Frame):
     def _hover_off(self, _event=None) -> None:
         if self._active:
             return
+        try:
+            x, y = self.winfo_pointerxy()
+            if (self.winfo_rootx() <= x < self.winfo_rootx() + self.winfo_width()
+                    and self.winfo_rooty() <= y < self.winfo_rooty() + self.winfo_height()):
+                return
+        except tk.TclError:
+            pass
         self._recolor(theme.BG_CARD)
 
     def _recolor(self, bg: str) -> None:
         """Перефарбувати рядок і всі його підписи (колір береться з теми)."""
         self._bg = bg
         try:
-            self.configure(bg=bg)
+            self.surface.set_surface(bg, theme.ACCENT if self._active else theme.BORDER)
             for widget in (self.title_label, self.preview_label,
                            self.meta_label, self.status_label, self.dot,
                            self.actions_host, self.archive_btn, self.close_btn):
