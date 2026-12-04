@@ -6822,7 +6822,7 @@ class BlackChpokIDE(tk.Tk):
         """
         if not bool(getattr(self.settings.agent, "auto_open_site", True)):
             return
-        if not self._agent_wrote_site_files(text):
+        if Path(text).suffix.lower() not in self._SITE_SUFFIXES:
             return
         # Панель показуємо одразу: це дешево й дає людині сигнал, що робота
         # йде. Повторні виклики в межах пів секунди нічого не додають.
@@ -7022,7 +7022,10 @@ class BlackChpokIDE(tk.Tk):
                 # автоматично відкривав вкладку з браузером».
                 if (str(data.get("name")) in self._WRITE_TOOLS
                         and bool(data.get("ok", True))):
-                    self._auto_open_site_after_write(text)
+                    changed_path = str(data.get("changed_path") or "")
+                    auto_preview_allowed = bool(data.get("auto_preview_allowed", False))
+                    if changed_path and auto_preview_allowed:
+                        self._auto_open_site_after_write(changed_path)
                     def _auto_accept_agent_changes():
                         try:
                             cp = getattr(self, "changes_panel", None) or getattr(self, "changes", None)
@@ -7034,36 +7037,31 @@ class BlackChpokIDE(tk.Tk):
                         except Exception:
                             pass
                     self._ui_call(_auto_accept_agent_changes)
-                    _web_exts = (".html", ".htm", ".css", ".scss", ".sass", ".less", ".js", ".mjs", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".svg", ".php")
-                    _raw_info = f"{text} {data.get('args', '')}".lower()
-                    if any(ext in _raw_info for ext in _web_exts):
-                        def _stream_whole_webapp():
-                            self.file_tree.refresh()
-                            self._auto_show_preview()
-                            srv = getattr(self.live_preview, "server", None)
-                            if not bool(getattr(srv, "running", False)):
-                                if self.live_preview.inner.detect() is not None:
-                                    self.live_preview.start_server()
-                                    return
-                            safe.call_quiet(self.live_preview.on_file_saved, where="live webapp stream")
-                        self._ui_call(_stream_whole_webapp)
-                    elif any(ext in _raw_info for ext in (".py", ".cpp", ".cc", ".c", ".rs", ".go", ".ts", ".js", ".mjs", ".php", ".ps1", ".bat", ".sh")):
-                        def _stream_polyglot_code():
-                            import re as _re
-                            from . import polyglot_live
-                            self.file_tree.refresh()
-                            self._auto_show_preview()
-                            ws = Path(self.workspace).resolve()
-                            m_p = _re.search(r"([\\w./\\\\-]+\\.(?:py|cpp|cc|c|rs|go|ts|js|mjs|php|ps1|bat|sh))", f"{text} {data.get('args', '')}", _re.I)
-                            target_f = (ws / m_p.group(1)).resolve() if m_p else None
-                            if not target_f or not target_f.exists():
-                                py_files = sorted(ws.rglob("*.py"), key=lambda x: x.stat().st_mtime, reverse=True)
-                                target_f = py_files[0] if py_files else None
-                            if target_f is not None:
-                                live_url = polyglot_live.get_polyglot_live().notify_file_changed(ws, target_f)
-                                if live_url and live_url not in str(getattr(self.live_preview, "url", "") or ""):
-                                    self.live_preview.open_url(live_url)
-                        self._ui_call(_stream_polyglot_code)
+                    # Do not infer executable paths from natural-language tool output.
+                    # A save is not permission to start a process. Use the runtime's
+                    # explicit decision and exact changed path instead.
+                    if changed_path and auto_preview_allowed:
+                        root = Path(self.workspace).resolve()
+                        target = (root / changed_path).resolve()
+                        if target.is_relative_to(root) and target.is_file():
+                            suffix = target.suffix.lower()
+                            if suffix in self._SITE_SUFFIXES:
+                                def _stream_whole_webapp():
+                                    self.file_tree.refresh()
+                                    self._auto_show_preview()
+                                    safe.call_quiet(self.live_preview.on_file_saved,
+                                                    where="live webapp stream")
+                                self._ui_call(_stream_whole_webapp)
+                            elif suffix in {".py", ".cpp", ".cc", ".c", ".rs", ".go",
+                                            ".ps1", ".bat", ".sh"}:
+                                def _stream_polyglot_code(target_f=target, ws=root):
+                                    from . import polyglot_live
+                                    self.file_tree.refresh()
+                                    self._auto_show_preview()
+                                    live_url = polyglot_live.get_polyglot_live().notify_file_changed(ws, target_f)
+                                    if live_url and live_url not in str(getattr(self.live_preview, "url", "") or ""):
+                                        self.live_preview.open_url(live_url)
+                                self._ui_call(_stream_polyglot_code)
             elif kind in ("user", "start", "prompt"):
                 self._ui_call(lambda t=text: self._show_code_phrase_hook(t))
             elif kind == "error":
