@@ -147,6 +147,40 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertTrue(ui.layout.is_visible("preview"))
         save.assert_called_once_with(ui.layout)
 
+    def test_workspace_cards_dispatch_direct_callbacks_from_every_child(self):
+        from blackchpok_ide.tabs import EditorTabs
+        from blackchpok_ide import theme
+        callbacks = {key: Mock() for key in ("new", "open", "commands", "sidebar")}
+        tabs = EditorTabs(self.root, theme.Theme(self.root), SimpleNamespace(),
+                          on_new_tab=callbacks["new"], on_open_file=callbacks["open"],
+                          on_command_palette=callbacks["commands"],
+                          on_toggle_sidebar=callbacks["sidebar"])
+        tabs.pack(fill="both", expand=True)
+        self.root.geometry("1100x800")
+        self.root.deiconify()
+        self.root.update()
+        for key, card in tabs.workspace_cards.items():
+            for widget in (card, *card.winfo_children()):
+                callbacks[key].reset_mock()
+                widget.event_generate("<Button-1>", x=2, y=2)
+                self.root.update()
+                callbacks[key].assert_called_once_with()
+
+    def test_new_file_reveals_editor_before_creating_tab(self):
+        ui = SimpleNamespace(_browser_focused=True, _dock_maximized=False,
+                             _view="chat", set_view=Mock(), _hide_welcome=Mock(),
+                             tabs=Mock(), set_status=Mock())
+        BlackChpokIDE.new_file(ui)
+        ui.set_view.assert_called_once_with("workspace")
+        ui._hide_welcome.assert_called_once_with()
+        ui.tabs.new_file.assert_called_once_with()
+
+    def test_quick_open_without_project_uses_file_dialog(self):
+        ui = SimpleNamespace(_close_popovers=Mock(), has_project=lambda: False,
+                             open_file_dialog=Mock())
+        BlackChpokIDE.quick_open(ui)
+        ui.open_file_dialog.assert_called_once_with()
+
     def test_graphite_palette_is_distinct_and_readable(self):
         from blackchpok_ide import theme
         palette = theme.PALETTES["dark"]

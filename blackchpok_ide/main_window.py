@@ -1739,6 +1739,9 @@ class BlackChpokIDE(tk.Tk):
             on_changed=self._on_tabs_changed,
             on_new_tab=self.new_file,
             on_analysis=self._on_editor_analysis,
+            on_open_file=self.quick_open,
+            on_command_palette=self.command_palette,
+            on_toggle_sidebar=self.toggle_sidebar,
         )
         self.tabs.grid(row=0, column=0, sticky="nsew")
 
@@ -7895,8 +7898,11 @@ class BlackChpokIDE(tk.Tk):
         self.set_status("Елемент передано агенту — допиши прохання й натисни Enter.")
 
     def new_file(self) -> None:
+        if self._browser_focused or self._dock_maximized or self._view != "workspace":
+            self.set_view("workspace")
+        self._hide_welcome()
         self.tabs.new_file()
-        self.set_status("Новий файл")
+        self.set_status("Новий файл — Ctrl+S для збереження")
 
     def open_file_dialog(self) -> None:
         path = filedialog.askopenfilename(parent=self, title="Відкрити файл",
@@ -8224,12 +8230,21 @@ class BlackChpokIDE(tk.Tk):
         self.project_search.search_for(needle)
 
     def quick_open(self) -> None:
+        self._close_popovers()
+        # Never index the fallback home directory on an unbound workspace.
+        if not self.has_project():
+            self.open_file_dialog()
+            return
         root = Path(self.settings.workspace)
         files = ws.quick_open_index(root)
+        if not files:
+            self.open_file_dialog()
+            return
         items = [
             (ws.relative_to_root(root, path), "", lambda p=path: self.open_path(p))
             for path in files
         ]
+        items.append(("Відкрити файл з диска…", "Діалог вибору файлу", self.open_file_dialog))
         Palette(self, self.theme, "Швидке відкриття файлу", items)
 
     def command_palette(self) -> None:
