@@ -811,7 +811,11 @@ class AgentSession:
                    "Respect explicit user restrictions and ask for missing authorization when needed. "
                    "Inspect the workspace before editing existing files; do not invent files during an audit. "
                    "Prefer targeted edits, select project-appropriate tests and visual checks, and "
-                   "report which checks actually ran. Use the available tools according to their schemas.")
+                   "report which checks actually ran. Use the available tools according to their schemas. "
+                   "For a project web server, use the managed app_start/app_status tools rather than "
+                   "a foreground shell command that never exits. Discover tools via find_tools/load_tools "
+                   "when needed. Verify the actual running page using web_inspect, web_click, "
+                   "web_console or other appropriate browser tools; a file read is not a browser test.")
         return {"role": "system", "content": prompt}
 
     def context_tail(self) -> dict[str, Any] | None:
@@ -6210,9 +6214,13 @@ class AgentRunner:
         # «Модель повернула порожню відповідь» — хоч модель відповіла
         # цілком осмислено. Тому передаємо ПОВНИЙ перелік відомих імен.
         known = self._known_tool_names() if self.tools_enabled else []
+        # Use the output reserve computed for this request, not an unrelated
+        # stale client default. An unknown budget leaves the provider default.
+        planned_answer = int(getattr(getattr(self, "_context_budget", None), "answer", 0) or 0)
+        answer_limit = planned_answer if planned_answer > 0 else None
         if not getattr(self.agent_settings, "stream", True):
             return client.chat(messages, tools=tools_arg, tool_choice="auto",
-                               known_tools=known)
+                               max_tokens=answer_limit, known_tools=known)
 
         def on_text(piece: str) -> None:
             self._emit("token", piece)
@@ -6260,6 +6268,7 @@ class AgentRunner:
                 messages,
                 tools=tools_arg,
                 tool_choice="auto",
+                max_tokens=answer_limit,
                 on_text=on_text,
                 on_reasoning=on_reasoning,
                 on_tool_args=on_tool_args,
@@ -6281,7 +6290,7 @@ class AgentRunner:
             if self._cancel.is_set():
                 return ChatResult("", [], finish_reason="cancelled")
             return client.chat(messages, tools=tools_arg, tool_choice="auto",
-                               known_tools=known)
+                               max_tokens=answer_limit, known_tools=known)
 
     def _resolved_base_url(self) -> str:
         """Адреса сервера для запиту — з підтвердженням, що вона ЖИВА.
@@ -6411,6 +6420,8 @@ class AgentRunner:
         # лише словами в налаштуваннях.
         budget = self.step_budget
         self._steps_used = 0
+        length_retry_used = False
+        length_recovery_pending = False
         for step in range(budget):
             self._steps_used = step
             if step > 0:
@@ -6462,6 +6473,16 @@ class AgentRunner:
             except Exception:  # noqa: BLE001 - не має ламати хід
                 LOG.debug("Бюджет кроку не перераховано", exc_info=True)
             messages = self.session.build()
+            if length_recovery_pending:
+                # Shorten only the request copy of bulky tool output. Keep
+                # the full recorded observations, call IDs, user instructions
+                # and already-applied workspace changes intact.
+                messages = [
+                    dict(msg, content=tool_protocol.clip(msg["content"], 1000))
+                    if msg.get("role") == "tool" and isinstance(msg.get("content"), str)
+                    else msg for msg in messages
+                ]
+                length_recovery_pending = False
             self.lifecycle.model_request()
             result = self._ask(client, messages, schemas)
             elapsed = time.perf_counter() - started
@@ -6475,6 +6496,26 @@ class AgentRunner:
             self._publish_stats(result, messages, schemas=schemas,
                                 duration=elapsed)
             if agent_runtime.incomplete_reason(str(result.finish_reason or "")):
+                reason = str(result.finish_reason or "").lower()
+                if (reason in {"length", "max_tokens", "max_output_tokens"}
+                        and not length_retry_used and step < budget - 1
+                        and not self._cancel.is_set()):
+                    length_retry_used = True
+                    length_recovery_pending = True
+                    self.session.runtime_notice = json.dumps({
+                        "event": "generation_limit",
+                        "instruction": (
+                            "The preceding generation was incomplete and none of its tool calls "
+                            "were executed. Continue the current task from verified prior results. "
+                            "Do not repeat successful mutations. Use one small complete tool call "
+                            "at a time and read only necessary file ranges. Keep prose short."
+                        ),
+                    }, ensure_ascii=False)
+                    self.lifecycle.advance(task_lifecycle.Phase.RECOVERING)
+                    LOG.warning("Model generation reached %s at step %s; bounded recovery",
+                                reason, step + 1)
+                    self._emit("status", "Досягнуто ліміт генерації — одна контрольована спроба продовження.")
+                    continue
                 self._error = "Відповідь моделі не завершена: " + result.finish_reason
                 partial = llm_client.strip_tool_json(result.content or "", schemas).strip()
                 self._last_answer = (partial + "\n\n" if partial else "") + self._error

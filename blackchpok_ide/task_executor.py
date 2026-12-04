@@ -485,10 +485,11 @@ class QueueExecutor:
         total = len([t for t in self.queue.tasks if t.number])
         prompt = task_planner.step_prompt(task, total=total)
         prompt += (
-            "\n\nВАЖЛИВО: попередня спроба не дала результату на диску"
-            f" ({reason[:160]}). Не описуй дії словами — ВИКЛИКАЙ "
-            "інструмент (write_file / edit_file / run_command) і виконай "
-            "роботу фактично."
+            "\n\nThe previous attempt did not establish the required result"
+            f" ({reason[:160]}). Inspect existing evidence and choose an "
+            "appropriate authorized tool for this step. Do not rewrite files "
+            "merely to prove activity; verification may require browser or "
+            "read-only tools. Report the actual outcome."
         )
         self._notify(f"Крок {self._label(task)}: повторюю з підказкою.")
         try:

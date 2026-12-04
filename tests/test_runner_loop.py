@@ -116,10 +116,37 @@ class RunnerLoopTests(unittest.TestCase):
     def test_incomplete_provider_response_does_not_write(self):
         self.run_script(ChatResult("", [
             call("incomplete", "write_file", path="main.py", content="pass")],
-            finish_reason="length"))
+            finish_reason="length"),
+            ChatResult("", [
+                call("still-incomplete", "write_file", path="main.py", content="pass")],
+                finish_reason="length"))
+        self.assertEqual(self.runner._ask.call_count, 2)
         self.assertFalse((self.runner.workspace / "main.py").exists())
         self.assertTrue(self.runner._error)
         self.assertEqual(self.runner._observations, [])
+
+    def test_length_recovery_keeps_completed_work_and_discards_partial_calls(self):
+        self.require_file()
+        self.run_script(
+            ChatResult("", [call("good", "write_file", path="main.py", content="pass\n")],
+                       finish_reason="tool_calls"),
+            ChatResult("", [call("partial", "write_file", path="main.py", content="broken")],
+                       finish_reason="length"),
+            ChatResult("Created main.py.", [], finish_reason="stop"))
+        self.assertEqual((self.runner.workspace / "main.py").read_text().strip(), "pass")
+        self.assertEqual(self.runner._error, "")
+        self.assertEqual(self.runner.lifecycle.model_steps, 3)
+        self.assertEqual(len(self.runner._observations), 1)
+        self.assertEqual([m["tool_call_id"] for m in self.runner.session.messages
+                          if m["role"] == "tool"], ["good"])
+
+    def test_safety_stop_never_retries(self):
+        self.run_script(ChatResult("", [
+            call("blocked", "write_file", path="main.py", content="pass")],
+            finish_reason="content_filter"))
+        self.assertEqual(self.runner._ask.call_count, 1)
+        self.assertFalse((self.runner.workspace / "main.py").exists())
+        self.assertTrue(self.runner._error)
 
     def test_duplicate_call_ids_do_not_dispatch(self):
         repeated = call("same", "write_file", path="main.py", content="pass")

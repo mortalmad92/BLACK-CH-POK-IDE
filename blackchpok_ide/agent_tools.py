@@ -979,6 +979,16 @@ class ToolRegistry:
         if not (command or "").strip():
             raise ToolError("Порожня команда.")
         workdir = self.resolve(cwd or ".")
+        if (getattr(self, "app_controller", None) is not None
+                and command_guard.foreground_server(unwrap_shell_prefix(command))):
+            raise ToolError(
+                "run_command waits for process exit; a foreground HTTP server "
+                "would be killed at timeout. Use app_start and app_status for "
+                "the managed project preview, then browser tools to verify it. "
+                "For a custom server, use an appropriate managed process tool. "
+                "Do not repeat this foreground command.",
+                code=Code.INVALID_ARGUMENTS.value,
+                details={"not_executed": True, "recommended_tool": "app_start"})
         # ── ЗАПОБІЖНИК 1: команда чекатиме на ввід, якого не буде ──────────
         # Живий випадок: модель написала ``python - > out.txt`` і поклала
         # скрипт у ТЕКСТ команди. Інтерпретатор скрипта не отримав, вийшов
@@ -2414,7 +2424,9 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "run_command",
-            "description": "Виконати команду в робочій теці (cmd.exe). Для перевірок: python -m unittest, py_compile, pytest.",
+            "description": ("Run a finite command in the workspace and wait for exit "
+                            "(tests, builds, syntax checks). Not for persistent dev/HTTP servers: "
+                            "use app_start/app_status for the managed preview."),
             "parameters": {
                 "type": "object",
                 "properties": {
