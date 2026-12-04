@@ -311,6 +311,7 @@ class HeaderBar(tk.Frame):
 
         def _open_live_network_monitor():
             import threading as _thr
+            from . import crypto_ui
             top = self.winfo_toplevel()
             existing = getattr(top, "_chpok_net_mon", None)
             if existing is not None and existing.winfo_exists():
@@ -319,64 +320,61 @@ class HeaderBar(tk.Frame):
             win = tk.Toplevel(top)
             top._chpok_net_mon = win
             win.title("BlackChpok Chain ($CHPOK)  Live Network & Ledger Monitor")
-            win.configure(bg="#090e1a")
-            win.geometry("720x530")
-            win.minsize(640, 470)
+            win.configure(bg=theme.BG)
+            win.geometry("980x690")
+            win.minsize(800, 580)
             win.transient(top)
 
-            hdr = tk.Frame(win, bg="#0f172a", pady=12, padx=18)
-            hdr.pack(fill="x")
-            tk.Label(hdr, text="\u26d3  BlackChpok Chain ($CHPOK)", bg="#0f172a", fg="#38bdf8", font=("Segoe UI", 13, "bold")).pack(side="left")
-            tk.Label(hdr, text="  \u00b7  Live Telemetry", bg="#0f172a", fg="#94a3b8", font=("Segoe UI", 11)).pack(side="left")
-            tk.Label(hdr, text=" \u25cf LIVE ", bg="#064e3b", fg="#34d399", font=("Consolas", 9, "bold"), padx=6, pady=2).pack(side="right")
-            tk.Frame(win, bg="#1e293b", height=1).pack(fill="x")
+            _, header_right = crypto_ui.window_header(
+                win, "BlackChpok Chain", "Live network / Ledger telemetry", "network")
+            live_status = crypto_ui.status_pill(header_right, "LIVE", kind="neutral")
+            live_status.pack(anchor="e")
 
-            grid_f = tk.Frame(win, bg="#090e1a", padx=14, pady=10)
+            grid_f = tk.Frame(win, bg=theme.BG, padx=14, pady=10)
             grid_f.pack(fill="x")
             grid_f.columnconfigure(0, weight=1, uniform="col")
             grid_f.columnconfigure(1, weight=1, uniform="col")
 
             cards = {}
             for key, title, accent, r, c in [
-                ("net", "\U0001f310  P2P \u041c\u0435\u0440\u0435\u0436\u0430 \u0442\u0430 DHT", "#38bdf8", 0, 0),
-                ("chain", "\U0001f9f1  \u0421\u0442\u0430\u043d \u0431\u043b\u043e\u043a\u0447\u0435\u0439\u043d\u0443", "#34d399", 0, 1),
-                ("econ", "\U0001f48e  \u0415\u043c\u0456\u0441\u0456\u044f \u0442\u0430 \u0415\u043a\u043e\u043d\u043e\u043c\u0456\u043a\u0430", "#a78bfa", 1, 0),
-                ("gpu", "\u26a1  \u041b\u043e\u043a\u0430\u043b\u044c\u043d\u0438\u0439 GPU PoI \u0412\u043e\u0440\u043a\u0435\u0440", "#fbbf24", 1, 1),
+                ("net", "\U0001f310  P2P \u041c\u0435\u0440\u0435\u0436\u0430 \u0442\u0430 DHT", theme.ACCENT, 0, 0),
+                ("chain", "\U0001f9f1  \u0421\u0442\u0430\u043d \u0431\u043b\u043e\u043a\u0447\u0435\u0439\u043d\u0443", theme.SUCCESS, 0, 1),
+                ("econ", "\U0001f48e  \u0415\u043c\u0456\u0441\u0456\u044f \u0442\u0430 \u0415\u043a\u043e\u043d\u043e\u043c\u0456\u043a\u0430", theme.PURPLE, 1, 0),
+                ("gpu", "\u26a1  \u041b\u043e\u043a\u0430\u043b\u044c\u043d\u0438\u0439 GPU PoI \u0412\u043e\u0440\u043a\u0435\u0440", theme.WARN, 1, 1),
             ]:
-                outer = tk.Frame(grid_f, bg="#111827", highlightbackground="#1e293b", highlightthickness=1)
+                outer, lbl = crypto_ui.metric_card(
+                    grid_f, title=title.split("  ", 1)[-1], value="…",
+                    accent=accent, icon={"net": "network", "chain": "database",
+                                         "econ": "wallet", "gpu": "cpu"}[key],
+                    multiline=True)
                 outer.grid(row=r, column=c, sticky="nsew", padx=5, pady=5)
-                tk.Frame(outer, bg=accent, height=3).pack(fill="x")
-                inner = tk.Frame(outer, bg="#111827", padx=12, pady=9)
-                inner.pack(fill="both", expand=True)
-                tk.Label(inner, text=title, bg="#111827", fg=accent, font=("Segoe UI", 9, "bold")).pack(anchor="w")
-                lbl = tk.Label(inner, text="...", bg="#111827", fg="#e2e8f0", font=("Consolas", 9), justify="left", anchor="w")
-                lbl.pack(fill="x", pady=(6, 0))
                 cards[key] = lbl
 
-            peers_outer = tk.Frame(win, bg="#111827", highlightbackground="#1e293b", highlightthickness=1)
+            peers_outer = tk.Frame(win, bg=theme.BG_CARD, highlightbackground=theme.BG_INPUT, highlightthickness=1)
             peers_outer.pack(fill="both", expand=True, padx=19, pady=(2, 10))
-            tk.Frame(peers_outer, bg="#0ea5e9", height=2).pack(fill="x")
-            peers_box = tk.Frame(peers_outer, bg="#111827", padx=12, pady=8)
+            tk.Frame(peers_outer, bg=theme.ACCENT, height=2).pack(fill="x")
+            peers_box = tk.Frame(peers_outer, bg=theme.BG_CARD, padx=12, pady=8)
             peers_box.pack(fill="both", expand=True)
 
-            p_top = tk.Frame(peers_box, bg="#111827")
+            p_top = tk.Frame(peers_box, bg=theme.BG_CARD)
             p_top.pack(fill="x", pady=(0, 6))
-            tk.Label(p_top, text="\U0001f6e1  \u0410\u043a\u0442\u0438\u0432\u043d\u0456 P2P \u0432\u0443\u0437\u043b\u0438 (Zero-IP)", bg="#111827", fg="#94a3b8", font=("Segoe UI", 9, "bold")).pack(side="left")
+            tk.Label(p_top, text="\U0001f6e1  \u0410\u043a\u0442\u0438\u0432\u043d\u0456 P2P \u0432\u0443\u0437\u043b\u0438 (Zero-IP)", bg=theme.BG_CARD, fg=theme.FG_DIM, font=("Segoe UI", 9, "bold")).pack(side="left")
 
             p_autoscroll_v = tk.BooleanVar(value=True)
-            tk.Checkbutton(p_top, text="\u0410\u0432\u0442\u043e\u043f\u0440\u043e\u043a\u0440\u0443\u0442\u043a\u0430", variable=p_autoscroll_v, bg="#111827", fg="#38bdf8", selectcolor="#0f172a", activebackground="#111827", activeforeground="#38bdf8", font=("Segoe UI", 8, "bold")).pack(side="right", padx=(8, 0))
+            tk.Checkbutton(p_top, text="\u0410\u0432\u0442\u043e\u043f\u0440\u043e\u043a\u0440\u0443\u0442\u043a\u0430", variable=p_autoscroll_v, bg=theme.BG_CARD, fg=theme.ACCENT, selectcolor=theme.BG_ALT, activebackground=theme.BG_CARD, activeforeground=theme.ACCENT, font=("Segoe UI", 8, "bold")).pack(side="right", padx=(8, 0))
 
             p_search_v = tk.StringVar()
-            p_ent = tk.Entry(p_top, textvariable=p_search_v, width=26, bg="#0b1120", fg="#f8fafc", insertbackground="#38bdf8", font=("Segoe UI", 9), relief="flat", highlightbackground="#334155", highlightthickness=1)
+            p_ent = tk.Entry(p_top, textvariable=p_search_v, width=26, bg=theme.BG, fg=theme.FG_BRIGHT, insertbackground=theme.ACCENT, font=("Segoe UI", 9), relief="flat", highlightbackground=theme.BORDER_SOFT, highlightthickness=1)
             p_ent.pack(side="right", ipady=2)
-            tk.Label(p_top, text="\U0001f50d \u041f\u043e\u0448\u0443\u043a:", bg="#111827", fg="#94a3b8", font=("Segoe UI", 8, "bold")).pack(side="right", padx=(0, 5))
+            tk.Label(p_top, text="\U0001f50d \u041f\u043e\u0448\u0443\u043a:", bg=theme.BG_CARD, fg=theme.FG_DIM, font=("Segoe UI", 8, "bold")).pack(side="right", padx=(0, 5))
 
-            tree_wrap = tk.Frame(peers_box, bg="#111827")
+            tree_wrap = tk.Frame(peers_box, bg=theme.BG_CARD)
             tree_wrap.pack(fill="both", expand=True)
             p_ysb = ttk.Scrollbar(tree_wrap, orient="vertical")
 
             p_cols = ("wallet", "bal", "gpu", "seen", "act")
             peers_tree = ttk.Treeview(tree_wrap, columns=p_cols, show="headings", height=6, yscrollcommand=p_ysb.set)
+            crypto_ui.configure_table(peers_tree)
             p_ysb.configure(command=peers_tree.yview)
             p_ysb.pack(side="right", fill="y")
             peers_tree.pack(side="left", fill="both", expand=True)
@@ -423,7 +421,7 @@ class HeaderBar(tk.Frame):
                     win.clipboard_clear()
                     win.clipboard_append(w_addr)
                     win.update()
-                    sync_lbl.configure(text=f"\u2713 \u0421\u043a\u043e\u043f\u0456\u0439\u043e\u0432\u0430\u043d\u043e: {w_addr}", fg="#34d399")
+                    sync_lbl.configure(text=f"\u2713 \u0421\u043a\u043e\u043f\u0456\u0439\u043e\u0432\u0430\u043d\u043e: {w_addr}", fg=theme.SUCCESS)
 
             def _open_peer_in_explorer(_ev=None):
                 sel = peers_tree.selection()
@@ -441,9 +439,9 @@ class HeaderBar(tk.Frame):
             peers_tree.bind("<ButtonRelease-1>", _on_tree_click)
             peers_tree.bind("<Double-1>", _open_peer_in_explorer)
 
-            foot = tk.Frame(win, bg="#0f172a", padx=19, pady=10)
+            foot = tk.Frame(win, bg=theme.BG_ALT, padx=19, pady=10)
             foot.pack(fill="x")
-            sync_lbl = tk.Label(foot, text="\u2713 \u0422\u0435\u043b\u0435\u043c\u0435\u0442\u0440\u0456\u044f \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0430", bg="#0f172a", fg="#94a3b8", font=("Segoe UI", 9))
+            sync_lbl = tk.Label(foot, text="\u2713 \u0422\u0435\u043b\u0435\u043c\u0435\u0442\u0440\u0456\u044f \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0430", bg=theme.BG_ALT, fg=theme.FG_DIM, font=("Segoe UI", 9))
             sync_lbl.pack(side="left")
 
             def _copy_wallet():
@@ -452,14 +450,14 @@ class HeaderBar(tk.Frame):
                 if addr:
                     win.clipboard_clear()
                     win.clipboard_append(addr)
-                    sync_lbl.configure(text=f"\U0001f4cb \u0410\u0434\u0440е\u0441\u0443 \u0441\u043a\u043e\u043f\u0456\u0439\u043e\u0432\u0430\u043d\u043e: {addr[:18]}...", fg="#38bdf8")
+                    sync_lbl.configure(text=f"\U0001f4cb \u0410\u0434\u0440е\u0441\u0443 \u0441\u043a\u043e\u043f\u0456\u0439\u043e\u0432\u0430\u043d\u043e: {addr[:18]}...", fg=theme.ACCENT)
 
             def _sync_now():
                 p2p = getattr(top, "swarm_p2p", None)
                 if p2p is None:
-                    sync_lbl.configure(text="\u26a0 P2P \u0440\u0443\u0448\u0456\u0439 \u043d\u0435 \u0430\u043a\u0442\u0438\u0432\u043d\u0438\u0439", fg="#fbbf24")
+                    sync_lbl.configure(text="\u26a0 P2P \u0440\u0443\u0448\u0456\u0439 \u043d\u0435 \u0430\u043a\u0442\u0438\u0432\u043d\u0438\u0439", fg=theme.WARN)
                     return
-                sync_lbl.configure(text="\u23f3 \u041f\u043e\u0448\u0443\u043a \u0432\u0443\u0437\u043b\u0456\u0432 \u0443 Mainline DHT...", fg="#38bdf8")
+                sync_lbl.configure(text="\u23f3 \u041f\u043e\u0448\u0443\u043a \u0432\u0443\u0437\u043b\u0456\u0432 \u0443 Mainline DHT...", fg=theme.ACCENT)
                 def _bg():
                     try:
                         from . import dht_discovery
@@ -471,15 +469,15 @@ class HeaderBar(tk.Frame):
                             p2p.sync_with_peer(u)
                         cnt_now = len(getattr(p2p, "peers", {}))
                         if win.winfo_exists():
-                            win.after(0, lambda c=cnt_now: sync_lbl.configure(text=f"\u2713 \u0421\u0438\u043d\u0445\u0440\u043e\u043d\u0456\u0437\u043e\u0432\u0430\u043d\u043e (\u0430\u043a\u0442\u0438\u0432\u043d\u0438\u0445 \u043f\u0456\u0440\u0456\u0432: {c})", fg="#34d399"))
+                            win.after(0, lambda c=cnt_now: sync_lbl.configure(text=f"\u2713 \u0421\u0438\u043d\u0445\u0440\u043e\u043d\u0456\u0437\u043e\u0432\u0430\u043d\u043e (\u0430\u043a\u0442\u0438\u0432\u043d\u0438\u0445 \u043f\u0456\u0440\u0456\u0432: {c})", fg=theme.SUCCESS))
                     except Exception as exc:
                         if win.winfo_exists():
-                            win.after(0, lambda e=exc: sync_lbl.configure(text=f"\u2715 \u041f\u043e\u043c\u0438\u043b\u043a\u0430: {e}", fg="#f87171"))
+                            win.after(0, lambda e=exc: sync_lbl.configure(text=f"\u2715 \u041f\u043e\u043c\u0438\u043b\u043a\u0430: {e}", fg=theme.ERROR))
                 _thr.Thread(target=_bg, daemon=True).start()
 
-            tk.Button(foot, text="\U0001f504 Sync Now", command=_sync_now, bg="#1e293b", fg="#38bdf8", activebackground="#334155", activeforeground="#7dd3fc", relief="flat", font=("Segoe UI", 9, "bold"), padx=11, pady=5, cursor="hand2").pack(side="right", padx=(6, 0))
-            tk.Button(foot, text="\U0001f48e Open Wallet", command=lambda: (win.destroy(), getattr(top, "open_wallet_cabinet", lambda: None)()), bg="#0284c7", fg="#ffffff", activebackground="#0369a1", activeforeground="#ffffff", relief="flat", font=("Segoe UI", 9, "bold"), padx=11, pady=5, cursor="hand2").pack(side="right", padx=(6, 0))
-            tk.Button(foot, text="\U0001f4cb \u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0430\u0434\u0440\u0435\u0441\u0443", command=_copy_wallet, bg="#1e293b", fg="#cbd5e1", activebackground="#334155", activeforeground="#f8fafc", relief="flat", font=("Segoe UI", 9), padx=10, pady=5, cursor="hand2").pack(side="right")
+            tk.Button(foot, text="\U0001f504 Sync Now", command=_sync_now, bg=theme.BG_INPUT, fg=theme.ACCENT, activebackground=theme.BORDER_SOFT, activeforeground=theme.ACCENT_HOVER, relief="flat", font=("Segoe UI", 9, "bold"), padx=11, pady=5, cursor="hand2").pack(side="right", padx=(6, 0))
+            tk.Button(foot, text="\U0001f48e Open Wallet", command=lambda: (win.destroy(), getattr(top, "open_wallet_cabinet", lambda: None)()), bg=theme.BTN_BG, fg=theme.BTN_FG, activebackground=theme.BTN_HOVER, activeforeground=theme.BTN_FG, relief="flat", font=("Segoe UI", 9, "bold"), padx=11, pady=5, cursor="hand2").pack(side="right", padx=(6, 0))
+            tk.Button(foot, text="\U0001f4cb \u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0430\u0434\u0440\u0435\u0441\u0443", command=_copy_wallet, bg=theme.BG_INPUT, fg=theme.FG, activebackground=theme.BORDER_SOFT, activeforeground=theme.FG_BRIGHT, relief="flat", font=("Segoe UI", 9), padx=10, pady=5, cursor="hand2").pack(side="right")
 
             def _tick_mon():
                 if not win.winfo_exists():
@@ -494,6 +492,8 @@ class HeaderBar(tk.Frame):
                     dht_st = getattr(p2p, "dht_stats", {}) or {}
                     dht_n = int(dht_st.get("nodes_queried", 0))
                     st_word = "ONLINE" if p_run else "OFFLINE"
+                    live_status.configure(text=st_word, fg=theme.SUCCESS if p_run else theme.FG_DIM,
+                                          bg=theme.DIFF_ADD_BG if p_run else theme.BG_INPUT)
                     cards["net"].configure(text=f"Status: {st_word} ({upnp_s})\nPrivacy: Zero-IP Shield (AES-GCM)\nActive Nodes: {len(peers)} (DHT Nodes: {dht_n})")
                     if node is not None:
                         ch = node.chain
@@ -542,6 +542,7 @@ class HeaderBar(tk.Frame):
                         last_iid = iid
                         if w_addr in sel_wallets:
                             peers_tree.selection_add(iid)
+                    crypto_ui.stripe_rows(peers_tree)
                     if p_autoscroll_v.get() and last_iid is not None and not sel_wallets:
                         peers_tree.see(last_iid)
                 except Exception:
