@@ -210,41 +210,65 @@ class EditorTabs(tk.Frame):
         self.content.rowconfigure(0, weight=1)
         self.content.columnconfigure(0, weight=1)
 
-        self.empty_hint = tk.Frame(self.content, bg="#0d1424", bd=0, highlightthickness=0)
-        self.empty_hint.place(relx=0.5, rely=0.46, anchor="center")
+        # The empty editor uses the same palette as every other workspace.
+        # All four legacy shortcuts still invoke their original handlers.
+        self.empty_hint = tk.Frame(self.content, bg=theme.BG_EDITOR, bd=0)
+        self.empty_hint.place(relx=0.5, rely=0.43, anchor="center", relwidth=0.86)
+        self.empty_hint.columnconfigure(0, weight=1)
+        tk.Label(self.empty_hint, text="BLACKCHPOK / WORKSPACE",
+                 bg=theme.BG_EDITOR, fg=theme.ACCENT,
+                 font=theme.font(10, "bold")).pack(anchor="w", pady=(0, 8))
+        tk.Label(self.empty_hint, text="Почни роботу над проєктом",
+                 bg=theme.BG_EDITOR, fg=theme.FG_BRIGHT,
+                 font=theme.font(20, "bold"), justify="left").pack(anchor="w")
+        tk.Label(self.empty_hint, text="Відкрий файл у провіднику або вибери одну з дій нижче.",
+                 bg=theme.BG_EDITOR, fg=theme.FG_DIM,
+                 font=theme.font(10), justify="left", wraplength=420).pack(
+                     anchor="w", pady=(6, 22))
 
-        tk.Label(self.empty_hint, text="\u25c8  BlackChpok IDE 3.1.0", bg="#0d1424", fg="#f8fafc", font=("Segoe UI", 17, "bold")).pack(anchor="center")
-        tk.Label(self.empty_hint, text="Autonomous Cross-Platform AI Workspace \u00b7 BlackChpok Chain ($CHPOK)", bg="#0d1424", fg="#38bdf8", font=("Segoe UI", 9, "bold")).pack(anchor="center", pady=(3, 18))
-
-        grid_f = tk.Frame(self.empty_hint, bg="#0d1424")
-        grid_f.pack(fill="x", pady=(0, 12))
+        grid_f = tk.Frame(self.empty_hint, bg=theme.BG_EDITOR)
+        grid_f.pack(fill="x")
         grid_f.columnconfigure(0, weight=1, uniform="tcard")
         grid_f.columnconfigure(1, weight=1, uniform="tcard")
 
-        def _hub_card(r: int, c: int, icon: str, title: str, key_hint: str, accent: str, seq: str) -> None:
-            card = tk.Frame(grid_f, bg="#131c31", highlightbackground="#24324d", highlightthickness=1, cursor="hand2")
-            card.grid(row=r, column=c, sticky="nsew", padx=7, pady=7)
-            tk.Frame(card, bg=accent, height=3).pack(fill="x")
-            top = tk.Frame(card, bg="#131c31")
-            top.pack(fill="x", padx=14, pady=(10, 3))
-            tk.Label(top, text=f"{icon}  {title}", bg="#131c31", fg="#f8fafc", font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 14))
-            tk.Label(top, text=key_hint, bg="#1e293b", fg=accent, font=("Consolas", 8, "bold"), padx=7, pady=2).pack(side="right")
-            tk.Label(card, text="\u041d\u0430\u0442\u0438\u0441\u043d\u0456\u0442\u044c \u0434\u043b\u044f \u0448\u0432\u0438\u0434\u043a\u043e\u0433\u043e \u0437\u0430\u043f\u0443\u0441\u043a\u0443", bg="#131c31", fg="#94a3b8", font=("Segoe UI", 8)).pack(anchor="w", padx=14, pady=(0, 10))
-            for w in (card, top, *card.winfo_children(), *top.winfo_children()):
-                w.bind("<Button-1>", lambda _e, s=seq: self.winfo_toplevel().event_generate(s))
+        def _hub_card(r, c, icon, title, description, key_hint, seq):
+            card = tk.Frame(grid_f, bg=theme.BG_CARD, highlightbackground=theme.BORDER,
+                            highlightthickness=1, cursor="hand2", takefocus=True)
+            card.grid(row=r, column=c, sticky="nsew", padx=(0, 8), pady=(0, 8))
+            tk.Label(card, text=icon, bg=theme.BG_CARD, fg=theme.ACCENT,
+                     font=theme.font(16)).pack(anchor="w", padx=12, pady=(10, 4))
+            tk.Label(card, text=title, bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
+                     font=theme.font(10, "bold"), wraplength=180, justify="left").pack(
+                         anchor="w", padx=12)
+            tk.Label(card, text=description, bg=theme.BG_CARD, fg=theme.FG_DIM,
+                     font=theme.font(9), wraplength=180, justify="left").pack(
+                         anchor="w", padx=12, pady=(4, 8))
+            tk.Label(card, text=key_hint, bg=theme.BG_INPUT, fg=theme.FG_DIM,
+                     font=theme.font(8), padx=6, pady=3).pack(anchor="w", padx=12, pady=(0, 10))
+            def invoke(_event=None):
+                self.winfo_toplevel().event_generate(seq)
+            for widget in (card, *card.winfo_children()):
+                widget.bind("<Button-1>", invoke)
+            card.bind("<Return>", invoke)
 
-        _hub_card(0, 0, "\u2726", "\u0421\u0442\u0432\u043e\u0440\u0438\u0442\u0438 \u043d\u043e\u0432\u0438\u0439 \u0444\u0430\u0439\u043b", "Ctrl+N", "#38bdf8", "<Control-n>")
-        _hub_card(0, 1, "\u25a3", "\u0428\u0432\u0438\u0434\u043a\u0435 \u0432\u0456\u0434\u043a\u0440\u0438\u0442\u0442\u044f \u0444\u0430\u0439\u043b\u0443", "Ctrl+P", "#10b981", "<Control-p>")
-        _hub_card(1, 0, "\u26a1", "\u041f\u0430\u043b\u0456\u0442\u0440\u0430 \u043a\u043e\u043c\u0430\u043d\u0434 IDE", "Ctrl+Shift+P", "#a78bfa", "<Control-Shift-P>")
-        _hub_card(1, 1, "\u25eb", "\u0411\u043e\u043a\u043e\u0432\u0456 \u043f\u0430\u043d\u0435\u043b\u0456 \u0442\u0430 \u0444\u0430\u0439\u043b\u0438", "Ctrl+B", "#f59e0b", "<Control-b>")
+        _hub_card(0, 0, "＋", "Новий файл", "Створи файл у редакторі.", "Ctrl+N", "<Control-n>")
+        _hub_card(0, 1, "▤", "Відкрити файл", "Знайди файл у проєкті.", "Ctrl+P", "<Control-p>")
+        _hub_card(1, 0, "⌘", "Палітра команд", "Усі дії IDE в одному пошуку.",
+                  "Ctrl+Shift+P", "<Control-Shift-P>")
+        _hub_card(1, 1, "◫", "Бічна панель", "Перемкни навігацію та файли.", "Ctrl+B", "<Control-b>")
+        # Retain the existing informational chain summary, without a second
+        # unrelated blue card in the centre of the editor.
+        tk.Label(self.empty_hint,
+                 text="Ed25519 · SHA-256 Ledger · Mainline DHT (BEP-5 Zero-IP) · Hard Cap 21,000,000 CHPOK",
+                 bg=theme.BG_EDITOR, fg=theme.FG_FAINT, font=theme.font(8),
+                 wraplength=420, justify="left").pack(anchor="w", pady=(12, 0))
 
-        info_card = tk.Frame(self.empty_hint, bg="#131c31", highlightbackground="#24324d", highlightthickness=1)
-        info_card.pack(fill="x", padx=7, pady=(6, 0))
-        tk.Label(
-            info_card,
-            text="\u2713 Ed25519 + SHA-256 Ledger   \u00b7   \u2713 Mainline DHT (BEP-5 Zero-IP)   \u00b7   \u2713 Hard Cap 21,000,000 $CHPOK",
-            bg="#131c31", fg="#cbd5e1", font=("Segoe UI", 8, "bold"), padx=16, pady=9,
-        ).pack(anchor="center")
+        def _fit_empty(_event=None):
+            # Cap the dashboard on wide monitors; allow it to shrink in Web
+            # split mode. The original editor and shortcuts remain intact.
+            width = max(1, self.content.winfo_width())
+            self.empty_hint.place_configure(width=min(720, max(1, width - 32)), relwidth=0)
+        self.content.bind("<Configure>", _fit_empty, add="+")
 
     def _request_new_tab(self) -> None:
         if self.on_new_tab:

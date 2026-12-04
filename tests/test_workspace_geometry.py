@@ -64,6 +64,21 @@ class WorkspaceGeometryTests(unittest.TestCase):
         self.assertLessEqual(chat, int(1800 * .32))
         self.assertEqual(chat + editor + context, 1800)
 
+    def test_ultrawide_profile_chat_preferences(self):
+        from blackchpok_ide.layout_profiles import (
+            AI_AGENT, CODE_EDITOR, WEB_DEV, MINIMAL, preferred_chat_width)
+        self.assertEqual(preferred_chat_width(CODE_EDITOR, 1000), 440)
+        self.assertEqual(preferred_chat_width(CODE_EDITOR, 3000), 720)
+        self.assertEqual(preferred_chat_width(AI_AGENT, 3000), 860)
+        self.assertEqual(preferred_chat_width(WEB_DEV, 3000), 660)
+        self.assertEqual(preferred_chat_width(MINIMAL, 3000), 900)
+        for profile in (CODE_EDITOR, AI_AGENT, WEB_DEV):
+            roles = ["editor", "chat"] + (["preview"] if profile.preview_visible else [])
+            sizes = pane_widths(3000, roles, {"chat": preferred_chat_width(profile, 3000),
+                                             "preview": profile.preview_width})
+            self.assertGreater(sizes[0], sizes[1])
+            self.assertEqual(sum(sizes), 3000)
+
     def test_single_panel(self):
         self.assertEqual(pane_widths(900, ["editor"], {}), [900])
         self.assertEqual(pane_widths(900, [], {}), [])

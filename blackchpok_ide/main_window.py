@@ -922,6 +922,7 @@ class BlackChpokIDE(tk.Tk):
             ("chats", "◎", "Чати й агенти", lambda: self.show_side("chats")),
             ("explorer", "▤", "Файли", lambda: self.show_side("explorer")),
             ("queue", "≡", "Черга завдань", lambda: self.show_side("queue")),
+            ("tasks", "▣", "Центр виконання завдань", lambda: self.show_bottom("tasks")),
             ("changes", "±", "Зміни Git", lambda: self.show_side("changes")),
             ("search", "⌕", "Пошук проєкту", lambda: self.show_bottom("search")),
             ("browser", "🌐", "Вбудований браузер", self.open_live_browser),
@@ -982,6 +983,7 @@ class BlackChpokIDE(tk.Tk):
             ("⤢", self.toggle_dock_maximized, "Розгорнути / відновити нижню панель"),
             ("▣", self.toggle_bottom, "Нижня панель"),
             ("◫", self.toggle_context, "Інспектор контексту"),
+            ("◎", self.toggle_chat, "Показати / сховати AI Agent (Ctrl+Alt+B)"),
             ("◧", self.toggle_preview, "Показати / сховати Live Preview"),
         ):
             btn = widgets.IconButton(bar, label, action, bg=theme.BG_ALT,
@@ -1414,7 +1416,9 @@ class BlackChpokIDE(tk.Tk):
         # чати, центр завдань, файли проєкту й налаштування. Кожна веде на
         # реальну панель, тож користувачу не треба шукати їх у меню.
         nav_row = tk.Frame(self.sidebar, bg=theme.BG_ALT)
-        nav_row.pack(fill="x", padx=theme.SPACE_MD, pady=(0, theme.SPACE_SM))
+        # Keep the legacy controls and callbacks available, but the permanent
+        # activity rail already provides all four destinations.
+        self.legacy_quick_nav = nav_row
         self.quick_nav: dict[str, widgets.HoverLabel] = {}
         for key, caption, command, tip in (
             ("chats", "◍ Чати", lambda: self.show_side("chats"),
@@ -2497,7 +2501,9 @@ class BlackChpokIDE(tk.Tk):
         # Початковий вид: діалог або робоча область (як зберіг користувач).
         self._view = ""
         self.set_view(getattr(self.settings.ui, "view", "chat"))
-        self._highlight_workspace("code" if self._view == "workspace" else "minimal")
+        # A selected workspace is not necessarily the Code preset. Do not
+        # advertise a preset whose visibility settings have not been applied.
+        self._highlight_workspace("" if self._view == "workspace" else "minimal")
         if self._view == "workspace" and self.has_project():
             self.show_side("explorer")
 
@@ -7529,8 +7535,12 @@ class BlackChpokIDE(tk.Tk):
         if profile.sidebar_width:
             ui.sidebar_width = int(profile.sidebar_width)
             self.layout.set("sidebar_width", profile.sidebar_width)
-        ui.chat_width = int(profile.chat_width)
-        self.layout.set("chat_split", profile.chat_width)
+        # Selecting a preset scales its chat preference to the actual
+        # workspace, not a fixed laptop-sized width on ultrawide displays.
+        chat_width = layout_profiles.preferred_chat_width(
+            profile, self.h_split.winfo_width())
+        ui.chat_width = chat_width
+        self.layout.set("chat_split", chat_width)
         if profile.context_width:
             ui.context_width = int(profile.context_width)
             self.layout.set("context_width", profile.context_width)
