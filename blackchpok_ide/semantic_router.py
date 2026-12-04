@@ -60,6 +60,7 @@ def parse_decision(raw: str) -> Decision:
         body = body[8:-4].strip()
     if len(body) > 8192:
         raise ValueError("Decision exceeds size limit")
+
     def unique_object(pairs):
         out = {}
         for key, value in pairs:
@@ -83,7 +84,9 @@ def parse_decision(raw: str) -> Decision:
 
 
 def legacy_restrictions(labels: Sequence[str]) -> frozenset[Restriction]:
-    return frozenset(LEGACY_LABELS[item] for item in labels if item in LEGACY_LABELS)
+    typed = {item.value: item for item in Restriction}
+    return frozenset(typed.get(label) or LEGACY_LABELS[label]
+                     for label in labels if label in typed or label in LEGACY_LABELS)
 
 
 def classify(client: Any, text: str, recent: Sequence[str] = (),
@@ -147,7 +150,7 @@ def blocked_action(restrictions: frozenset[Restriction], name: str, *,
             return restriction.value
     # Arbitrary shell/extension/MCP actions cannot be proven to respect a
     # file/network/publish restriction solely from their names.
-    if restrictions and (name in execute or name.startswith(("mcp__", "router:", "custom_"))
+    if restrictions and (name in execute or name.startswith(("mcp__", "router:", "custom:"))
                          or name in {"self_repair", "delegate_to_swarm_subagents"}):
         if restrictions - {Restriction.NO_TESTS}:
             return "restricted_capability_unknown"
