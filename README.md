@@ -14,7 +14,6 @@ It is designed to help an AI agent work with real codebases rather than only gen
 
 ## Contents
 
-- [Screenshots](#screenshots--interface)
 - [Key Features](#key-features)
 - [Architecture Overview](#architecture-overview)
 - [System Requirements](#system-requirements)
@@ -24,28 +23,6 @@ It is designed to help an AI agent work with real codebases rather than only gen
 - [BlackChpok Chain](#blackchpok-chain)
 - [Roadmap and Project Status](#roadmap--project-status)
 - [Contributing](#contributing)
-
-## Screenshots & Interface
-
-A look at the current application workspace and its main development panels.
-
-![BLACKCHPOK IDE workspace](assets/workspace.png)
-
-**Autonomous agent workflow**
-
-![Autonomous agent workflow](assets/autonomous_full.png)
-
-**Integrated browser and web preview**
-
-![Embedded browser](assets/browser_embedded.png)
-
-**Project context and RAG**
-
-![RAG panel](assets/rag_panel.png)
-
-**Local model selection**
-
-![Model selector](assets/model_selector.png)
 
 ## Key Features
 
