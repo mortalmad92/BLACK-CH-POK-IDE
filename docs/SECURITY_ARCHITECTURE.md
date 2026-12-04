@@ -16,11 +16,11 @@ Windows, Linux and macOS must use a single portable security core. A user must b
 | Transaction signatures | Ed25519 | Implemented |
 | Ledger hashing | SHA-256 | Implemented |
 | Additional authentication | Optional TOTP / Google Authenticator; preserve on-chain binding | Existing functionality; further security audit required |
-| Platform key protection | Windows DPAPI/Hello or TPM; Linux Secret Service/KWallet or TPM; macOS Keychain/Touch ID or Secure Enclave where supported | Planned adapters, capability-dependent |
+| Platform key protection | Windows Credential Locker; Linux Secret Service/KWallet; macOS Keychain; optional hardware and biometric protection | Native credential-store adapter implemented; startup integration and real device tests pending |
 | Physical private-key files | Authenticated encryption, portable recovery, safe migration | Portable staging codec implemented; active wallet integration and migration pending |
 | Post-quantum signatures | Evaluate hybrid Ed25519 + ML-DSA (candidate ML-DSA-87) | Planned, protocol-versioned |
 | Post-quantum session establishment | Evaluate ML-KEM (candidate ML-KEM-1024) in an authenticated hybrid protocol | Planned |
-| CI | Windows, Linux and macOS test matrix | Required future verification |
+| CI | Windows, Linux and macOS test matrix | Portable key suite passed on all three platforms; full IDE matrix pending |
 
 ### Non-negotiable requirements
 
@@ -57,11 +57,11 @@ BLACKCHPOK IDE — мультиплатформене середовище дл�
 | Підписи транзакцій | Ed25519 | Реалізовано |
 | Хешування реєстру | SHA-256 | Реалізовано |
 | Додаткова авторизація | Необов'язковий Google Authenticator / TOTP зі збереженням прив'язки до блокчейну | Наявний функціонал; потрібен подальший аудит |
-| Системний захист | Windows: DPAPI/Hello або TPM; Linux: Secret Service/KWallet або TPM; macOS: Keychain/Touch ID або Secure Enclave за підтримки обладнання та API | Заплановані адаптери |
+| Системний захист | Windows Credential Locker; Linux Secret Service/KWallet; macOS Keychain; опційна апаратна та біометрична перевірка | Адаптер сховища реалізовано; інтеграція входу та перевірка на реальних пристроях попереду |
 | Фізичні приватні ключі | Автентифіковане шифрування та безпечне відновлення | Реалізовано переносимий формат і підготовку копій; інтеграція з активним гаманцем та міграція попереду |
 | Постквантові підписи | Оцінити гібрид Ed25519 + ML-DSA (кандидат ML-DSA-87) | Заплановано |
 | Постквантовий P2P | Оцінити ML-KEM (кандидат ML-KEM-1024) в автентифікованому гібридному протоколі | Заплановано |
-| CI | Матриця Windows, Linux, macOS | Обов'язкова майбутня перевірка |
+| CI | Матриця Windows, Linux, macOS | Переносимий формат пройшов CI на трьох ОС; повна матриця IDE попереду |
 
 ### Обов'язкові правила
 
@@ -89,3 +89,9 @@ BLACKCHPOK IDE — мультиплатформене середовище дл�
 `blackchpok_ide/portable_key_vault.py` implements authenticated, role-bound encrypted envelopes using the existing AES-256-GCM / Argon2id v2 codec. It preserves the exact input bytes, validates canonical wallet/owner identity, and stages identical `.key.enc` copies in two explicitly selected directories. Existing conflicting or partial files are never overwritten. A missing second copy can be resumed from the first. A recovery passphrase of at least 16 characters is required; length alone does not guarantee entropy. This is a library foundation, not an active wallet migration: no startup changes, no automatic plaintext deletion, no OS keychain integration, and no production keys used in tests. Directory locations must be trusted; a mounted folder is not proof of remote upload durability. Interrupted partial ciphertext requires explicit recovery. Test on all target platforms before enabling migration.
 
 Модуль зберігає точні байти ключа й поля 2FA, перевіряє роль та ідентичність, створює однакові зашифровані копії без перезапису наявних файлів. Автоматична міграція, системне сховище облікових даних і видалення старих копій ще не активовані.
+
+### Device enrollment / Реєстрація пристрою
+
+The `device_key_store.py` adapter uses explicit native keyring backends. Enrollment requires consent and authenticated decryption first. Records are scoped to ciphertext digest and role, not a global password. No plaintext or third-party file backend fallback. Revocation deletes only the remembered credential. The adapter currently stores the recovery passphrase in the selected native store; it does not establish hardware-bound non-exportability, biometric verification or isolation from malware running as the same user. Updating ciphertext requires re-enrollment. Real native backend availability must be tested on each desktop; CI uses mocks and does not enroll real credentials. The wallet does not yet call this adapter automatically. Linux KWallet may require optional system D-Bus dependencies. See https://keyring.readthedocs.io/en/stable/.
+
+Адаптер дозволяє запам'ятати пароль відновлення лише за явною згодою та після успішного розшифрування; прив'язка до шифротексту і ролі. Не записує пароль у звичайний файл. Не є гарантією апаратного захисту або біометрії; шкідливе ПЗ у тому самому сеансі залишається загрозою. Тести використовують імітації провайдерів; інтеграція в активний гаманець та перевірка реальних системних сховищ попереду.
