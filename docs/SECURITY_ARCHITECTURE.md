@@ -1,0 +1,85 @@
+# BLACKCHPOK IDE — Cross-platform security architecture
+
+[Українська](#українська) | [English](#english)
+
+## English
+
+**Status:** mandatory architectural direction; planned items below are not claims of completed implementation. Baseline: `c7e8979`, 210 passing tests reported on Windows. Linux and macOS execution has not been verified by that result.
+
+### Supported-platform target
+
+Windows, Linux and macOS must use a single portable security core. A user must be able to recover the same wallet and owner identity after reinstalling or moving to another supported OS, subject to valid recovery credentials.
+
+| Layer | Required direction | Status |
+|---|---|---|
+| Encrypted vault | AES-256-GCM with Argon2id, versioned format | Implemented for encrypted vault payloads; existing physical key files still require migration |
+| Transaction signatures | Ed25519 | Implemented |
+| Ledger hashing | SHA-256 | Implemented |
+| Additional authentication | Optional TOTP / Google Authenticator; preserve on-chain binding | Existing functionality; further security audit required |
+| Platform key protection | Windows DPAPI/Hello or TPM; Linux Secret Service/KWallet or TPM; macOS Keychain/Touch ID or Secure Enclave where supported | Planned adapters, capability-dependent |
+| Physical private-key files | Authenticated encryption, portable recovery, safe migration | Planned |
+| Post-quantum signatures | Evaluate hybrid Ed25519 + ML-DSA (candidate ML-DSA-87) | Planned, protocol-versioned |
+| Post-quantum session establishment | Evaluate ML-KEM (candidate ML-KEM-1024) in an authenticated hybrid protocol | Planned |
+| CI | Windows, Linux and macOS test matrix | Required future verification |
+
+### Non-negotiable requirements
+
+1. Keep the cryptographic core, key envelope, address derivation, ledger verification and network protocol OS-neutral. OS adapters are optional capabilities; lack of hardware or a provider cannot silently bypass authentication.
+2. Store encrypted backups using a portable format. A device-bound unlock credential must not be the only recovery route. An automatic unlock on an enrolled device must be backed by protected OS storage; a new device requires deliberate recovery/enrollment using a strong credential. Do not rely on a short PIN as the sole protection for a portable backup.
+3. Keep bidirectional vault synchronization: restore missing local copies from the configured cloud vault and back up missing remote copies from the local vault. Validate identity and integrity before copying; never overwrite conflicting identities or downgrade 2FA. Preserve identical canonical encrypted copies when encryption is deployed.
+4. Google Drive is a backup provider, not proof of owner identity. Support the installed desktop client where available and a configured mounted/synchronized folder or vetted provider adapter on Linux. Do not assume Google Drive Desktop exists on every OS.
+5. Member and owner use the same normal wallet access flow. Owner-only management is additionally gated by verified possession of the canonical owner credential; email, file presence, wallet address and UI flags alone do not grant privileges. Enforce authorization in the core, not only by hiding a tab. Keep owner diagnostics out of the ordinary member interface.
+6. Preserve the original private credentials, wallet addresses, balances, owner role, ledger history and 2FA bindings. Do not regenerate or disclose real keys. Do not silently rewrite ledger history.
+7. Migrate physical keys only after validating recovery and round-trip decryption with synthetic fixtures. Design crash recovery, conflict handling, authenticated versioning, atomic writes and protection against plaintext fallback. Do not delete legacy copies automatically before recovery is verified; document residual plaintext backups and their safe retirement.
+8. Post-quantum changes require a reviewed implementation, versioned wire format, authenticated key enrollment, replay/downgrade resistance, deterministic validation, explicit network activation and compatibility testing. Do not simply accept either signature in a hybrid scheme. Algorithm sizes and performance must be measured before choosing final parameters.
+9. Use synthetic credentials in all tests and logs. Never request or upload a real private key, TOTP seed, recovery password or raw key file to an AI agent, issue, commit or CI artifact.
+10. Validate installation, startup, vault sync, recovery, role authorization, 2FA, signature verification and cross-platform interchange on all target OSes. Report exactly which environments and features have been tested.
+
+### Release gates
+
+- All existing regression tests pass; no dropped functions or weakened checks.
+- New cryptographic and migration tests cover malformed input, wrong passwords, tampering, conflicting copies, interrupted writes, recovery and non-owner denial.
+- CI covers Windows, Linux and macOS, with explicit results and justified skips.
+- No production credentials or ledger data are used as test fixtures.
+- Protocol changes include documented compatibility and activation rules.
+
+## Українська
+
+**Статус:** обов'язковий архітектурний напрям, а не твердження про завершення всіх функцій. Базова версія: `c7e8979`; користувач підтвердив 210 успішних тестів на Windows. Це не підтверджує запуск на Linux або macOS.
+
+### Цільові платформи
+
+BLACKCHPOK IDE — мультиплатформене середовище для Windows, Linux та macOS. Усі платформи повинні використовувати спільне криптографічне ядро, формат ключів та правила блокчейну. Відновлення того самого гаманця й ідентичності власника після перевстановлення ОС або переходу на інший ПК має залишатися можливим за наявності дійсних облікових даних відновлення.
+
+| Компонент | Архітектурний напрям | Стан |
+|---|---|---|
+| Шифрування сейфа | AES-256-GCM + Argon2id, версійний формат | Реалізовано для зашифрованих сейфів; фізичні файли ключів ще потребують міграції |
+| Підписи транзакцій | Ed25519 | Реалізовано |
+| Хешування реєстру | SHA-256 | Реалізовано |
+| Додаткова авторизація | Необов'язковий Google Authenticator / TOTP зі збереженням прив'язки до блокчейну | Наявний функціонал; потрібен подальший аудит |
+| Системний захист | Windows: DPAPI/Hello або TPM; Linux: Secret Service/KWallet або TPM; macOS: Keychain/Touch ID або Secure Enclave за підтримки обладнання та API | Заплановані адаптери |
+| Фізичні приватні ключі | Автентифіковане шифрування та безпечне відновлення | Заплановано |
+| Постквантові підписи | Оцінити гібрид Ed25519 + ML-DSA (кандидат ML-DSA-87) | Заплановано |
+| Постквантовий P2P | Оцінити ML-KEM (кандидат ML-KEM-1024) в автентифікованому гібридному протоколі | Заплановано |
+| CI | Матриця Windows, Linux, macOS | Обов'язкова майбутня перевірка |
+
+### Обов'язкові правила
+
+1. Не прив'язувати криптографію, формат ключів, адреси, консенсус або протокол до конкретної ОС. Платформені адаптери повинні перевіряти доступність можливостей. Відсутність Windows Hello, TPM, Keychain чи іншого механізму не може означати успішну авторизацію.
+2. Зберігати переносимі зашифровані резервні копії. Автоматичний вхід на вже налаштованому пристрої можливий через захищене системне сховище; для нового пристрою потрібне відновлення або реєстрація з надійним секретом. Короткий PIN не може бути єдиним захистом переносимої копії.
+3. Зберігати двосторонню синхронізацію: ПК → хмара та хмара → ПК. Перед копіюванням перевіряти ідентичність і цілісність; не перезаписувати конфліктні ключі й не послаблювати 2FA. Після міграції зберігати однакові канонічні зашифровані копії.
+4. Google Drive — провайдер резервного копіювання, а не доказ прав власника. Підтримати офіційний клієнт там, де він доступний, та налаштовану змонтовану/синхронізовану папку або перевірений адаптер на Linux.
+5. MEMBER і OWNER використовують спільний процес входу в гаманець. Додаткова вкладка керування доступна лише після криптографічної перевірки канонічного ключа власника. Пошта, адреса, наявність файлу та прапорець UI не надають прав. Перевірку виконувати також у ядрі. Службову діагностику власника не показувати звичайним користувачам.
+6. Зберігати оригінальні приватні ключі, адреси, баланси, права власника, історію блокчейну і прив'язку 2FA. Не генерувати заміну для наявної ідентичності та не переписувати історію.
+7. Перед міграцією фізичних ключів перевірити розшифрування та відновлення на штучних тестових даних. Передбачити атомарні записи, відновлення після збою, конфлікти та захист від переходу на незашифрований формат. Не видаляти старі копії автоматично до підтвердження відновлення; документувати залишкові незашифровані копії.
+8. Постквантові підписи та P2P впроваджувати лише через перевірені бібліотеки, версійний протокол, автентифіковану реєстрацію ключів, захист від повторного відтворення та послаблення алгоритмів, узгоджену активацію в мережі й тести сумісності. Остаточні параметри вибирати після вимірювань продуктивності.
+9. Не читати, не збирати, не передавати, не комітити й не виводити справжні ключі, секрети TOTP, паролі відновлення чи вміст сховищ у процесі розробки. Використовувати лише штучні тестові ключі. Локальна програма може працювати з обліковими даними тільки в межах авторизованих функцій.
+10. Перевіряти встановлення, запуск, синхронізацію, відновлення, ролі, 2FA, підписи та перенесення даних на Windows, Linux і macOS. Не видавати результати однієї ОС за перевірку всіх платформ.
+
+### Критерії готовності
+
+- Усі наявні регресійні тести успішні; функціонал не урізано, захист не послаблено.
+- Нові тести перевіряють неправильні паролі, пошкодження, підміну, конфлікти, аварійне завершення запису, відновлення та відмову в доступі звичайним користувачам.
+- CI перевіряє три цільові ОС; пропуски тестів явно позначені.
+- Справжні ключі та реєстр користувача не використовуються як тестові дані.
+- Зміни протоколу мають документовані правила сумісності та активації.
