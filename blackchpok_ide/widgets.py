@@ -760,8 +760,16 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
     win.configure(bg=theme.BORDER_SOFT)
     _ACTIVE_CONTEXT_MENU = win
 
-    box = tk.Frame(win, bg=theme.BG_ELEVATED, padx=4, pady=4)
-    box.pack(padx=1, pady=1, fill="both", expand=True)
+    viewport = tk.Frame(win, bg=theme.BG_ELEVATED)
+    viewport.pack(padx=1, pady=1, fill="both", expand=True)
+    canvas = tk.Canvas(viewport, bg=theme.BG_ELEVATED, bd=0,
+                       highlightthickness=0, takefocus=0)
+    canvas.pack(side="left", fill="both", expand=True)
+    scrollbar = ttk.Scrollbar(viewport, orient="vertical", command=canvas.yview)
+    canvas.configure(yscrollcommand=scrollbar.set)
+    box = tk.Frame(canvas, bg=theme.BG_ELEVATED, padx=4, pady=4)
+    content_id = canvas.create_window((0, 0), window=box, anchor="nw")
+    max_width = max(100, min(680, win.winfo_screenwidth() - 60))
 
     rows = []
     selection = [-1]
@@ -829,7 +837,8 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
             lbl_s = str(label or "").strip()
             if lbl_s:
                 tk.Label(box, text=lbl_s, bg=theme.BG_ELEVATED, fg=theme.FG_FAINT,
-                         font=theme.font(8, "bold"), anchor="w", padx=12, pady=3).pack(fill="x")
+                         font=theme.font(8, "bold"), anchor="w", padx=12, pady=3,
+                         wraplength=max_width - 40, justify="left").pack(fill="x")
             else:
                 tk.Frame(box, bg=theme.BORDER_SOFT, height=1).pack(fill="x", padx=6, pady=4)
             continue
@@ -857,6 +866,7 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
                 box, text=lbl_txt, bg=theme.BG_ELEVATED, fg=theme.FG,
                 font=theme.font(10), anchor="w", padx=12, pady=5, cursor="hand2"
             )
+        row.configure(wraplength=max_width - 48, justify="left")
         is_active_item = str(label).lstrip().startswith("\u2713")
         base_bg = theme.BG_ACTIVE if is_active_item else theme.BG_ELEVATED
         base_fg = theme.ACCENT if is_active_item else theme.FG
@@ -876,10 +886,32 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
         row.bind("<space>", _invoke)
 
     win.update_idletasks()
+    content_width = min(max_width, max(120, box.winfo_reqwidth()))
+    canvas.itemconfigure(content_id, width=content_width)
+    win.update_idletasks()
+    content_height = box.winfo_reqheight()
+    visible_height = min(content_height, max(100, win.winfo_screenheight() - 100))
+    canvas.configure(width=content_width, height=visible_height,
+                     scrollregion=(0, 0, content_width, content_height),
+                     yscrollincrement=20)
+    if content_height > visible_height:
+        scrollbar.pack(side="right", fill="y")
+    win.update_idletasks()
     mw, mh = win.winfo_reqwidth(), win.winfo_reqheight()
     x, y = clamp_to_screen(win, getattr(event, "x_root", 100),
                            getattr(event, "y_root", 60), mw, mh)
     win.wm_geometry(f"+{x}+{y}")
+
+    def scroll_wheel(event):
+        step = ScrollFrame._wheel_step(event)
+        if step:
+            canvas.yview_scroll(step * 3, "units")
+        return "break"
+
+    for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+        win.bind(sequence, scroll_wheel, add="+")
+    win._menu_canvas = canvas
+
     def move(step):
         if not rows:
             return "break"
@@ -890,6 +922,15 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
         selection[0] = (old + step) % len(rows) if old >= 0 else (0 if step > 0 else len(rows)-1)
         row, _, _, _ = rows[selection[0]]
         row.configure(bg=theme.BG_ACTIVE, fg=theme.FG_BRIGHT)
+        # Keyboard navigation must reveal even the final item in a long menu.
+        top_y = canvas.canvasy(0)
+        bottom_y = top_y + canvas.winfo_height()
+        row_y = row.winfo_y()
+        if row_y < top_y:
+            canvas.yview_moveto(row_y / max(1, content_height))
+        elif row_y + row.winfo_height() > bottom_y:
+            canvas.yview_moveto(max(0, row_y + row.winfo_height()
+                                    - canvas.winfo_height() + 20) / max(1, content_height))
         return "break"
 
     def choose(_event=None):
