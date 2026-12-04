@@ -62,10 +62,12 @@ COLOR_PALETTE = {"play": "#6DD5A2", "stop": "#F08A96", "alert": "#F2BD75",
 
 
 def get_icon(name: str, color: str = "#CBD5E1", size: int = 16, *,
-             palette: bool = True) -> ImageTk.PhotoImage:
+             palette: bool = True, master=None) -> ImageTk.PhotoImage:
     import tkinter as tk
     from .outline_icons import render_icon
-    root = tk._default_root
+    # An explicitly supplied widget always wins over Tk's default root:
+    # another live interpreter (or failed teardown) may own that default.
+    root = master._root() if master is not None else tk._default_root
     base_hex = COLOR_PALETTE.get(name, color) if palette else color
     if root is not None:
         try:
@@ -76,6 +78,14 @@ def get_icon(name: str, color: str = "#CBD5E1", size: int = 16, *,
             base_hex = theme.FG_DIM
     # PhotoImages belong to a Tcl interpreter, not to the process.
     key = (root, name, base_hex, size)
+    if root is not None and not getattr(root, "_blackchpok_icon_cache_bound", False):
+        def drop_root_cache(event):
+            if event.widget is root:
+                for cached_key in list(_CACHE):
+                    if cached_key[0] is root:
+                        del _CACHE[cached_key]
+        root.bind("<Destroy>", drop_root_cache, add="+")
+        root._blackchpok_icon_cache_bound = True
     if key not in _CACHE:
         _CACHE[key] = ImageTk.PhotoImage(render_icon(name, base_hex, size), master=root)
     return _CACHE[key]
@@ -122,7 +132,7 @@ def apply_to_tree(root, size: int = 18) -> None:
                     if gname:
                         is_hdr = "HeaderBar" in str(w)
                         sz = 16 if rest else (22 if is_hdr else size)
-                        img = get_icon(gname, color=str(w.cget("foreground")), size=sz, palette=False)
+                        img = get_icon(gname, color=str(w.cget("foreground")), size=sz, palette=False, master=w)
                         w._vec_img_ref = img
                         w._vec_locked = True
                         if rest:
@@ -148,7 +158,7 @@ def install_global_tk_hook() -> None:
     _orig_label_cfg = _tk.Label.configure
     _orig_btn_cfg = _tk.Button.configure
 
-    def _patch_widget(self, kw):
+    def _patch_widget(self, kw, master=None):
         if getattr(self, "_semantic_icon", False) or "text" not in kw or kw.get("image"):
             return
         txt = str(kw.get("text") or "")
@@ -162,7 +172,8 @@ def install_global_tk_hook() -> None:
         if gname:
             in_hdr = "headerbar" in str(self).lower()
             sz = 16 if rest else (22 if in_hdr else 18)
-            img = get_icon(gname, color=kw.get("fg", kw.get("foreground", "#A5AFBC")), size=sz, palette=False)
+            img = get_icon(gname, color=kw.get("fg", kw.get("foreground", "#A5AFBC")), size=sz,
+                           palette=False, master=master if master is not None else getattr(self, "master", None))
             self._vec_img_ref = img
             self._vec_locked = True
             kw["image"] = img
@@ -176,11 +187,11 @@ def install_global_tk_hook() -> None:
                 kw["compound"] = "center"
 
     def _new_label_init(self, master=None, cnf={}, **kw):
-        _patch_widget(self, kw)
+        _patch_widget(self, kw, master)
         _orig_label_init(self, master, cnf, **kw)
 
     def _new_btn_init(self, master=None, cnf={}, **kw):
-        _patch_widget(self, kw)
+        _patch_widget(self, kw, master)
         _orig_btn_init(self, master, cnf, **kw)
 
     def _new_label_cfg(self, cnf=None, **kw):
@@ -212,7 +223,7 @@ def install_global_tk_hook() -> None:
                     gname, rest = GLYPH_MAP[txt.strip()], txt.strip()[1:].strip()
                 if gname:
                     from . import theme
-                    img = get_icon(gname, color=theme.FG_DIM, size=16, palette=False)
+                    img = get_icon(gname, color=theme.FG_DIM, size=16, palette=False, master=master)
                     self._vec_img_ref = img
                     kw["image"] = img
                     kw.pop("width", None)

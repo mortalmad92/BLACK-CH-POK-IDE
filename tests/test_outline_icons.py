@@ -34,6 +34,27 @@ class OutlineIconTests(unittest.TestCase):
 
 
 class IconWidgetTests(unittest.TestCase):
+    def test_icons_belong_to_the_explicit_widget_interpreter(self):
+        import tkinter as tk
+        from blackchpok_ide import icons, widgets
+        try:
+            first = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Tk display unavailable: {exc}")
+        self.addCleanup(first.destroy)
+        first.withdraw()
+        second = tk.Tk()
+        self.addCleanup(second.destroy)
+        second.withdraw()
+        a = icons.get_icon("plus", master=first)
+        b = icons.get_icon("plus", master=second)
+        self.assertIsNot(a, b)
+        self.assertIn(str(a), first.tk.splitlist(first.tk.call("image", "names")))
+        self.assertIn(str(b), second.tk.splitlist(second.tk.call("image", "names")))
+        button = widgets.IconButton(second, "＋", lambda: None)
+        self.assertIn(str(button.cget("image")),
+                      second.tk.splitlist(second.tk.call("image", "names")))
+
     def test_semantic_icon_hover_keeps_updated_text_and_callback(self):
         import tkinter as tk
         from unittest.mock import Mock

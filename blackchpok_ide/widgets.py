@@ -84,7 +84,7 @@ class HoverLabel(tk.Label):
         try:
             in_hdr = "headerbar" in str(self).lower()
             sz = self._icon_size or (16 if self._vec_rest else 22 if in_hdr else 18)
-            img = icons.get_icon(self._vec_name, color=color, size=sz, palette=False)
+            img = icons.get_icon(self._vec_name, color=color, size=sz, palette=False, master=self)
             self._vec_img_ref = img
             self._vec_locked = True
             if initial:
@@ -192,7 +192,7 @@ class IconButton(tk.Label):
             if ch in icons.GLYPH_MAP:
                 gname, rest = icons.GLYPH_MAP[ch], str(glyph).strip()[1:].strip()
         if gname:
-            self._vec_img = icons.get_icon(gname, color=fg, size=size, palette=False)
+            self._vec_img = icons.get_icon(gname, color=fg, size=size, palette=False, master=master)
             self._vec_img_ref = self._vec_img
             self._vec_locked = True
             super().__init__(
@@ -774,7 +774,7 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
         if gname:
             is_light_bg = str(theme.BG_ELEVATED).lower().startswith(("#f", "#e", "#d", "#c"))
             icon_col = "#1E293B" if is_light_bg else theme.FG
-            vec_img = icons.get_icon(gname, color=icon_col, size=16)
+            vec_img = icons.get_icon(gname, color=icon_col, size=16, master=box)
             row = tk.Label(
                 box, text=("  " + rest_txt if rest_txt else ""), image=vec_img, compound="left",
                 bg=theme.BG_ELEVATED, fg=theme.FG, font=theme.font(10),

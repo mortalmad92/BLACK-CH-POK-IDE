@@ -38,11 +38,21 @@ class WorkspaceDockTests(unittest.TestCase):
         self.page = page
 
     def _destroy_test_root(self):
-        # The Tcl event queue can survive a destroyed Tk instance. Cancel
-        # only timers belonging to this test interpreter before destroying it.
+        # Cancel the scheduled Tcl scripts without deleting their Python
+        # commands through the wrong widget. Each owner deletes its own
+        # registered commands during destroy().
         for job in self.root.tk.splitlist(self.root.tk.call("after", "info")):
-            self.root.after_cancel(job)
+            self.root.tk.call("after", "cancel", job)
         self.root.destroy()
+
+    def test_timer_cleanup_preserves_child_owned_tcl_commands(self):
+        child = tk.Toplevel(self.root)
+        job = child.after(60000, lambda: self.fail("Unexpected timer execution"))
+        script = self.root.tk.splitlist(self.root.tk.call("after", "info", job))[0]
+        self.root.tk.call("after", "cancel", job)
+        self.assertTrue(self.root.tk.call("info", "commands", script))
+        child.destroy()
+        self.assertFalse(self.root.tk.call("info", "commands", script))
 
     def test_startup_layout_callback_uses_real_theme_roles(self):
         ui = self.ui
