@@ -30,6 +30,40 @@ def window_header(parent, title: str, subtitle: str, icon: str):
     return labels, right
 
 
+class ScrollablePage(widgets.ScrollFrame):
+    """Keep account forms reachable without changing their callbacks."""
+
+    def __init__(self, parent):
+        super().__init__(parent, bg=theme.BG)
+        self.hide_scrollbar_when_needed = False
+        self.horizontal = ttk.Scrollbar(self, orient="horizontal", command=self.canvas.xview)
+        self.horizontal.grid(row=1, column=0, sticky="ew")
+        self.canvas.configure(xscrollcommand=self.horizontal.set)
+
+    def _on_canvas_configure(self, event) -> None:
+        self._fit(event.width)
+
+    def _fit(self, width=None) -> None:
+        width = self.canvas.winfo_width() if width is None else width
+        target = max(1, int(width), self.inner.winfo_reqwidth())
+        if float(self.canvas.itemcget(self._window, "width")) != target:
+            self.canvas.itemconfigure(self._window, width=target)
+
+    def sync_scrollregion(self) -> None:
+        try:
+            self._fit()
+            self.canvas.configure(scrollregion=self.canvas.bbox("all") or (0, 0, 0, 0))
+        except tk.TclError:
+            pass
+
+
+def ledger_addresses(values, tags):
+    """Use full addresses from the row metadata, never the abbreviated cells."""
+    if len(values) < 7 or len(tags) < 2:
+        return "", ""
+    return str(tags[0]), str(tags[1])
+
+
 def metric_card(parent, *, title, value="", subtitle="", accent=None, icon="inspect",
                 multiline=False):
     accent = accent or theme.ACCENT
@@ -46,10 +80,15 @@ def metric_card(parent, *, title, value="", subtitle="", accent=None, icon="insp
                      font=theme.font(10 if multiline else 15, "" if multiline else "bold"),
                      justify="left", anchor="w")
     label.pack(fill="x")
+    wrapped = [label]
     if subtitle:
-        tk.Label(card, text=subtitle, bg=theme.BG_CARD, fg=theme.FG_DIM,
+        detail = tk.Label(card, text=subtitle, bg=theme.BG_CARD, fg=theme.FG_DIM,
                  font=theme.font(9), anchor="w", justify="left",
-                 wraplength=260).pack(fill="x", pady=(5, 0))
+                 wraplength=260)
+        detail.pack(fill="x", pady=(5, 0))
+        wrapped.append(detail)
+    card.bind("<Configure>", lambda e: [w.configure(wraplength=max(60, e.width - 30))
+              for w in wrapped], add="+")
     return card, label
 
 
