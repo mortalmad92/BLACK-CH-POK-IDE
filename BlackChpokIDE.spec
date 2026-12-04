@@ -26,13 +26,15 @@ for optional in ("vibe_router", "rag_engine", "agent_tools", "night_shift", "PIL
 
 hiddenimports += collect_submodules("blackchpok_ide")
 
-datas = []
+datas = [
+    (str(ROOT / "blackchpok_ide" / "locale_uk_en.json"), "blackchpok_ide"),
+]
 for folder_name in ("assets", "skills", "docs"):
     src_dir = ROOT / folder_name
     if src_dir.is_dir():
         datas.append((str(src_dir), folder_name))
 
-for root_file in ("README.md", "README_UK.md", "agent_tools.py", "rag_engine.py", "night_shift.py"):
+for root_file in ("README.md", "README_UA.md", "agent_tools.py", "rag_engine.py", "night_shift.py"):
     rf = ROOT / root_file
     if rf.is_file():
         datas.append((str(rf), "."))
@@ -49,7 +51,7 @@ for pkg in ("PIL", "pygments"):
 
 excludes = [
     "matplotlib", "scipy", "PySide6", "PyQt5", "PyQt6",
-    "playwright", "pymupdf", "fitz", "pikepdf", "pypdf", "docx",
+    "playwright",
     "pytest", "IPython", "notebook",
 ]
 

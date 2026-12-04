@@ -91,6 +91,7 @@ class HeaderBar(tk.Frame):
         self.rowconfigure(0, minsize=HEADER_HEIGHT)
         self.grid_propagate(False)
         self._mode = "wide"
+        self._two_rows = False
         self._project = ""
         self._branch = ""
         self._changes = 0
@@ -102,7 +103,7 @@ class HeaderBar(tk.Frame):
         self._hidden: set[str] = set()
         self._build()
         self._neon_bar_canvas = tk.Canvas(self, height=2, bg=theme.BG_ALT, bd=0, highlightthickness=0)
-        self._neon_bar_canvas.pack(side="bottom", fill="x")
+        self._neon_bar_canvas.place(relx=0, rely=1, relwidth=1, anchor="sw")
         self._neon_bar_pos = 0
         self.bind("<Configure>", self._on_resize, add="+")
         self.after(800, self._refresh_internet_async)
@@ -257,7 +258,6 @@ class HeaderBar(tk.Frame):
 
         # ── git
         git = tk.Frame(self, bg=theme.BG_ALT)
-        # moved git to col 3
         self.net_status = widgets.HoverLabel(
             git, text="\u25cf Internet: \u2026", command=self._refresh_internet_async,
             bg=theme.BG_CARD, fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
@@ -301,11 +301,12 @@ class HeaderBar(tk.Frame):
 
         # ── праворуч: палітра команд, налаштування, «⋯»
         right = tk.Frame(self, bg=theme.BG_ALT)
-        git.grid(row=0, column=3, sticky="w", padx=(4, 4))
+        git.grid(row=0, column=4, sticky="w", padx=4)
         _spacer = tk.Frame(self, bg=theme.BG_ALT)
-        _spacer.grid(row=0, column=4, sticky="ew")
-        self.columnconfigure(4, weight=1)
-        right.grid(row=0, column=5, sticky="e", padx=(6, 10))
+        _spacer.grid(row=0, column=5, sticky="ew")
+        right.grid(row=0, column=6, sticky="e", padx=(6, 10))
+        self._header_groups = brand, run, git, right
+        self._header_divider = divider
 
         def _open_live_network_monitor():
             import threading as _thr
@@ -523,16 +524,15 @@ class HeaderBar(tk.Frame):
 
                     s_col = sort_state["col"]
                     s_rev = bool(sort_state["desc"])
-                    if s_col == "bal":
-                        rows_data.sort(key=lambda r: r, reverse=s_rev)
-                    elif s_col == "seen":
-                        rows_data.sort(key=lambda r: r, reverse=s_rev)
-                    elif s_col == "gpu":
-                        rows_data.sort(key=lambda r: r.lower(), reverse=s_rev)
+                    columns = {"wallet": 0, "bal": 1, "gpu": 2, "seen": 3}
+                    sort_index = columns.get(s_col, 0)
+                    if s_col in ("bal", "seen"):
+                        rows_data.sort(key=lambda row: row[sort_index], reverse=s_rev)
                     else:
-                        rows_data.sort(key=lambda r: r.lower(), reverse=s_rev)
+                        rows_data.sort(key=lambda row: row[sort_index].casefold(), reverse=s_rev)
 
-                    sel_wallets = {str(peers_tree.item(i, "values")) for i in peers_tree.selection() if peers_tree.item(i, "values")}
+                    selected_rows = (peers_tree.item(i, "values") for i in peers_tree.selection())
+                    sel_wallets = {str(values[0]) for values in selected_rows if values}
                     for item in peers_tree.get_children():
                         peers_tree.delete(item)
                     last_iid = None
@@ -1359,6 +1359,28 @@ class HeaderBar(tk.Frame):
             mode = "wide"
         if mode != self._mode:
             self._apply_mode(mode)
+        self._layout_header(width)
+
+    def _layout_header(self, width: int) -> None:
+        brand, run, git, right = self._header_groups
+        two_rows = width < sum(group.winfo_reqwidth() for group in self._header_groups) + 60
+        if two_rows == self._two_rows:
+            return
+        self._two_rows = two_rows
+        if two_rows:
+            self._header_divider.grid_remove()
+            brand.grid_configure(columnspan=7)
+            run.grid_configure(column=0, columnspan=7, sticky="e")
+            git.grid_configure(row=1, column=0, columnspan=7)
+            right.grid_configure(row=1, column=0, columnspan=7)
+        else:
+            self._header_divider.grid()
+            brand.grid_configure(columnspan=1)
+            run.grid_configure(column=3, columnspan=1, sticky="w")
+            git.grid_configure(row=0, column=4, columnspan=1)
+            right.grid_configure(row=0, column=6, columnspan=1)
+        self.rowconfigure(1, minsize=HEADER_HEIGHT if two_rows else 0)
+        self.configure(height=HEADER_HEIGHT * (2 if two_rows else 1))
 
     def _apply_mode(self, mode: str) -> None:
         """Компактні режими: ховаємо другорядне, головне лишається.

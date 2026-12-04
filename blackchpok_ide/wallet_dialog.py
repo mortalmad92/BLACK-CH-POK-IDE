@@ -1725,10 +1725,8 @@ class WalletCabinetDialog(tk.Toplevel):
                     p2p = getattr(self.master, "swarm_p2p", None)
                     if p2p is not None:
                         threading.Thread(target=p2p.broadcast_governance, args=(new_p,), daemon=True).start()
-                        if self.node.chain.blocks and self.node.chain.blocks[-1].recipient == "CHPOK_GOVERNANCE":
-                            threading.Thread(target=p2p.broadcast_block, args=(self.node.chain.blocks[-1],), daemon=True).start()
                     self._refresh_live_views(force=True)
-                    messagebox.showinfo("BlackChpok Governance", "\u2705 \u041f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u0438 \u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043d\u043e, \u043f\u0456\u0434\u043f\u0438\u0441\u0430\u043d\u043e Ed25519 + 2FA \u0442\u0430 \u0440\u043e\u0437\u0456\u0441\u043b\u0430\u043d\u043e \u0432 P2P-\u043c\u0435\u0440\u0435\u0436\u0443.", parent=self)
+                    messagebox.showinfo("BlackChpok Governance", "Підписані параметри збережено в реєстрі.", parent=self)
                 except Exception as exc:
                     messagebox.showerror("BlackChpok Governance", str(exc), parent=self)
 

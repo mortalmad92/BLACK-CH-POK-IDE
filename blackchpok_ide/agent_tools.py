@@ -302,7 +302,11 @@ class ToolRegistry:
         #: ``GIT_ASKPASS`` (див. :mod:`git_repo`), бо аргументи процесу на
         #: Windows видно іншим процесам.
         self.git_token: str = ""
-        self._handlers: dict[str, Callable[..., str]] = {
+        self.task_queue = None
+        self.queue_chat_id: Callable[[], str] = lambda: ""
+        self.preview_device: Callable[[str], None] | None = None
+        self._handlers: dict[str, Callable[..., str | ToolResult]] = {
+            "delegate_to_swarm_subagents": self.delegate_to_swarm_subagents,
             "read_file": self.read_file,
             "write_file": self.write_file,
             "edit_file": self.edit_file,
@@ -381,54 +385,63 @@ class ToolRegistry:
 
     # ── прив'язка керування застосунком ────────────────────────────────────
     def db_schema(self, path: str = "") -> ToolResult:
-        """Клікнути елемент на сторінці (за селектором або координатами)."""
+        """Переглянути таблиці SQLite у робочій теці."""
         import sqlite3
-        root = Path(self.workspace)
-        dbs = [root / path] if path else list(root.rglob("*.db")) + list(root.rglob("*.sqlite")) + list(root.rglob("*.sqlite3"))
-        dbs = [d for d in dbs if d.exists() and d.is_file() and ".venv" not in str(d)]
+        from contextlib import closing
+
+        dbs = [self.resolve(path)] if path else [
+            file for file in ws.walk_text_files(self.root)
+            if file.suffix.lower() in (".db", ".sqlite", ".sqlite3")
+        ]
+        dbs = [db for db in dbs if db.is_file() and db.resolve().is_relative_to(self.root)]
         if not dbs:
-            return ToolResult(True, "SQLite-... ...?? ? ......? ...? ?? ......??.")
-        out = []
+            return ToolResult(not path, "Баз SQLite у вказаному шляху не знайдено.")
+        out: list[str] = []
+        successes = 0
         for db in dbs[:5]:
             try:
-                con = sqlite3.connect(str(db))
-                tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
-                lines = [f"...?: {db.name}"]
-                for tbl in tables:
-                    cols = [f"{c[1]} ({c[2]})" for c in con.execute(f"PRAGMA table_info({tbl})").fetchall()]
-                    lines.append(f"  - {tbl}: {', '.join(cols)}")
-                con.close()
+                with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as con:
+                    lines = [f"База SQLite: {db.relative_to(self.root)}"]
+                    for (table,) in con.execute("SELECT name FROM sqlite_master WHERE type='table'"):
+                        columns = con.execute("SELECT name, type FROM pragma_table_info(?)", (table,))
+                        cols = [f"{name} ({kind})" for name, kind in columns]
+                        lines.append(f"  - {table}: {', '.join(cols)}")
                 out.append("\n".join(lines))
-            except Exception as exc:
-                out.append(f"...? {db.name}: ......? ......? ({exc})")
-        return ToolResult(True, "\n\n".join(out))
+                successes += 1
+            except sqlite3.Error as exc:
+                out.append(f"Не вдалося прочитати {db.name}: {exc}")
+        return ToolResult(bool(successes), "\n\n".join(out))
 
     def review_code(self, path: str = "") -> ToolResult:
         """BlackChpok IDE 3.0.0."""
         import ast
-        root = Path(self.workspace)
-        targets = [root / path] if path else [p for p in root.rglob("*.py") if ".venv" not in str(p) and "__pycache__" not in str(p)]
+        target = self.resolve(path or ".")
+        if not target.exists():
+            return ToolResult(False, f"Файл не знайдено: {path}")
+        targets = [target] if target.is_file() else [
+            item for item in ws.walk_text_files(target) if item.suffix.lower() == ".py"
+        ]
         issues = []
         checked = 0
         for f in targets[:60]:
-            if not f.exists() or not f.is_file():
+            if not f.is_file() or not f.resolve().is_relative_to(self.root):
                 continue
             checked += 1
             try:
-                src = f.read_text(encoding="utf-8", errors="ignore")
+                src, _encoding = ws.read_text_file(f)
                 ast.parse(src, filename=str(f))
                 for idx, line in enumerate(src.splitlines(), 1):
                     if "TODO" in line or "FIXME" in line:
                         issues.append(f"{f.name}:{idx} - {line.strip()[:80]}")
             except SyntaxError as exc:
                 issues.append(f"{f.name}:{exc.lineno} - SyntaxError: {exc.msg}")
-        summary = f".........? ......: {checked}. ......?? .........: {len(issues)}."
+        summary = f"Перевірено файлів: {checked}. Знайдено зауважень: {len(issues)}."
         return ToolResult(True, summary + ("\n" + "\n".join(issues[:25]) if issues else ""))
 
     def night_shift(self, phrase: str = "...... ...?? 4 ......") -> ToolResult:
         """BlackChpok IDE 3.0.0."""
         import importlib.util, sys
-        root = Path(self.workspace).resolve()
+        root = self.root
         ns_file = Path(__file__).resolve().parent.parent / "night_shift.py"
         if not ns_file.exists():
             return ToolResult(False, "...... night_shift.py ?? ......?? ? ...... IDE.")
@@ -446,8 +459,7 @@ class ToolRegistry:
             q = str(query or '').strip()
             if uncensored_only and 'abliterated' not in q.lower():
                 q = f'{q} abliterated'.strip()
-            job = _mh.search(q, sources=('huggingface',), limit=12)
-            hits = job.wait(timeout=15.0)
+            hits = _mh.search(q, sources=('huggingface',), limit=12)
             if not hits:
                 return f'No models found for {q}.'
             out = [f'Found {len(hits)} models for {q}:']
@@ -456,41 +468,42 @@ class ToolRegistry:
                 out.append(f'- {h.model_id} | {h.name} {icons} | {h.size_text}')
             return '\n'.join(out)
         except Exception as exc:
-            return f'Model Hub search error: {exc}'
+            raise ToolError(f'Помилка пошуку в Model Hub: {exc}') from exc
 
     def hub_download_model(self, model_id: str) -> str:
         try:
             from . import model_hub as _mh
-            files = _mh.resolve_files(str(model_id or '').strip())
-            ggufs = [f for f in files if str(f.filename).lower().endswith('.gguf') and 'mmproj' not in str(f.filename).lower()]
+            model_id = _mh.parse_ref(model_id)
+            files = _mh.resolve_files(model_id)
+            ggufs = [f for f in files if str(f.get('name', '')).lower().endswith('.gguf')
+                     and 'mmproj' not in str(f.get('name', '')).lower() and not f.get('multipart')]
             if not ggufs:
-                return f'No GGUF files in {model_id}.'
+                raise ToolError(f'Цілих файлів GGUF у {model_id} не знайдено.')
             pick = ggufs[0]
-            dl = _mh.Download(pick, dest_dir=_mh.models_dir())
+            hit = _mh.ModelHit(source='huggingface', model_id=model_id,
+                               filename=pick['name'], size_bytes=int(pick.get('size') or 0))
+            dl = _mh.download_model(hit)
             dl.start()
-            return f'Download started: {pick.filename} ({pick.size_text}) -> {_mh.models_dir()}'
+            return f'Завантаження запущено: {hit.filename} ({hit.size_text})'
+        except ToolError:
+            raise
         except Exception as exc:
-            return f'Model Hub download error: {exc}'
+            raise ToolError(f'Помилка завантаження з Model Hub: {exc}') from exc
 
     def queue_add_task(self, title: str, detail: str = '') -> str:
-        try:
-            from . import queue_engine as _qe
-            store = _qe.QueueStore()
-            item = store.add(str(title or '').strip(), detail=str(detail or '').strip())
-            return f'Task queued: [{item.id}] {item.title}'
-        except Exception as exc:
-            return f'Queue add error: {exc}'
+        if self.task_queue is None:
+            raise ToolError("Черга задач IDE не підключена.")
+        item = self.task_queue.add(title, detail=detail, chat_id=self.queue_chat_id())
+        if item is None:
+            raise ToolError("Вкажи назву задачі.")
+        return f"Додано до черги: [{item.id}] {item.title}"
 
     def queue_list_tasks(self) -> str:
-        try:
-            from . import queue_engine as _qe
-            store = _qe.QueueStore()
-            items = list(getattr(store, 'items', []) or [])
-            if not items:
-                return 'Task queue is empty.'
-            return '\n'.join(f'- [{it.status}] {it.title}' for it in items[:25])
-        except Exception as exc:
-            return f'Queue read error: {exc}'
+        if self.task_queue is None:
+            raise ToolError("Черга задач IDE не підключена.")
+        chat_id = self.queue_chat_id()
+        items = [item for item in self.task_queue.tasks if not item.chat_id or item.chat_id == chat_id]
+        return '\n'.join(f'- [{it.status}] {it.title}' for it in items[:25]) or "Черга задач порожня."
 
     def terminal_run(self, command: str) -> str:
         return self.run_command(command)
@@ -499,17 +512,14 @@ class ToolRegistry:
         return self.search_text(query)
 
     def set_preview_device(self, device: str = "desktop") -> ToolResult:
-        """BlackChpok IDE 3.0.0."""
-        ctrl = getattr(self, "_app_controller", None)
-        win = getattr(ctrl, "window", None) if ctrl is not None else None
-        lp = getattr(win, "live_preview", None) if win is not None else None
-        if lp is not None and hasattr(lp, "set_viewport_mode"):
-            try:
-                win.after(0, lambda: (win.toggle_preview(True), lp.set_viewport_mode(device)))
-                return ToolResult(True, f"Live Preview .........? ? ...??: {device} (......??=mobile, ......?=tablet, ...?'...?=desktop).")
-            except Exception as exc:
-                return ToolResult(False, f"......? .........?? ......: {exc}")
-        return ToolResult(True, f"...?? .........? .........??: {device}.")
+        """Передати зміну формату вікну Live Preview."""
+        device = device.strip().lower()
+        if device not in {"mobile", "phone", "smartphone", "tablet", "desktop", "pc"}:
+            return ToolResult(False, "Вибери формат mobile, tablet або desktop.")
+        if self.preview_device is None:
+            return ToolResult(False, "Live Preview не підключено.")
+        self.preview_device(device)
+        return ToolResult(True, f"Запит на перемикання Live Preview: {device}.")
 
     def attach_app_controller(self, controller) -> None:
         """Підключити :class:`app_control.AppController` вікна IDE.
@@ -618,9 +628,13 @@ class ToolRegistry:
         return ws.safe_join(self.root, relative or ".")
 
     # ── інструменти ────────────────────────────────────────────────────────
-    def read_file(self, path: str, start_line: int = 1, end_line: int = 0) -> str:
+    def read_file(self, path: str, start_line: int = 1, end_line: int = 0,
+                  raw: bool = False) -> str:
         target = self.resolve(path)
         content, _encoding = ws.read_text_file(target)
+        if raw and int(start_line or 1) == 1 and not int(end_line or 0):
+            self._show_in_editor(target, content, "open")
+            return content
         lines = content.splitlines()
         rel = ws.relative_to_root(self.root, target)
         if not lines:
@@ -637,7 +651,7 @@ class ToolRegistry:
         if end < len(lines):
             body += f"\n… (файл має {len(lines)} рядків, показано до {end})"
         self._show_in_editor(target, content, "open")
-        return f"# {rel} ({len(lines)} рядків)\n{body}"
+        return f"# {rel} ({len(lines)} рядків) | Для змін використовуй edit_file(path, start_line, end_line, new_string)\n{body}"
 
     def write_file(self, path: str, content: str) -> str:
         target = self.resolve(path)
@@ -686,11 +700,36 @@ class ToolRegistry:
             pass
         return message
 
-    def edit_file(self, path: str, old_string: str, new_string: str, replace_all: bool = False) -> str:
+    def edit_file(self, path: str, old_string: str = "", new_string: str = "",
+                  replace_all: bool = False, start_line: int = 0, end_line: int = 0) -> str:
         target = self.resolve(path)
         content, _encoding = ws.read_text_file(target)
+        sl = int(start_line or 0)
+        el = int(end_line or 0)
+        if sl > 0:
+            lines_arr = content.splitlines()
+            total = len(lines_arr)
+            if sl > total:
+                raise ToolError(f"У файлі лише {total} рядків, а start_line={sl}.")
+            end_idx = min(total, el if el >= sl else sl)
+            repl_lines = (new_string or "").splitlines()
+            updated_lines = lines_arr[:sl - 1] + repl_lines + lines_arr[end_idx:]
+            updated = "\n".join(updated_lines) + ("\n" if content.endswith("\n") else "")
+            issue = _syntax_issue(target, updated) or _json_issue(target, updated)
+            ws.write_text_file(target, updated)
+            rel = ws.relative_to_root(self.root, target)
+            new_total = len(updated_lines)
+            ctx_s = max(1, sl - 2)
+            ctx_e = min(new_total, sl + len(repl_lines) + 2)
+            ctx_preview = "\n".join(f"{n:>4} | {updated_lines[n-1]}" for n in range(ctx_s, ctx_e + 1))
+            msg = f"Точково оновлено {rel} (рядки {sl}{end_idx} -> {len(repl_lines)} рядк.; тепер у файлі {new_total} рядків):\n{ctx_preview}" 
+            if issue:
+                msg += f"\nУВАГА: синтаксична помилка  {issue}\nВиправ зараз же через edit_file."
+            msg += _ast_note(target, updated)
+            self._show_in_editor(target, updated, "write")
+            return msg
         if old_string == "":
-            raise ToolError("old_string не може бути порожнім; для нового файлу використай write_file.")
+            raise ToolError("Вкажи start_line/end_line або непорожній old_string; для нового файлу використай write_file.")
         ast_symbol = ""
         count = content.count(old_string)
         if count == 0 and target.suffix.lower() in (".py", ".pyw", ".pyi"):
@@ -819,16 +858,20 @@ class ToolRegistry:
         """Delegate independent subtasks to parallel remote GPU subagents in BlackChpok Chain ($CHPOK)."""
         tasks = [str(s).strip() for s in (subtasks or []) if str(s).strip()]
         if not tasks:
-            return "No subtasks provided."
+            raise ToolError("Вкажи підзадачі для Swarm.")
         try:
             from . import swarm_p2p
             eng = getattr(swarm_p2p, "ACTIVE_SWARM_ENGINE", None)
-            if eng is None or not getattr(eng, "peers", None):
-                return "No online BlackChpok Chain P2P peers available right now; handle subtasks locally."
+            if eng is None or not eng._running or not eng.peers:
+                raise ToolError("У Swarm немає активних вузлів. Виконай підзадачі локально.")
             results = eng.execute_plan_parallel(tasks[:6])
+            if not results:
+                raise ToolError("Вузли Swarm не повернули результатів.")
             return f"Swarm P2P completed {len(results)} subtasks across {len(eng.peers)} peers: {results}"
+        except ToolError:
+            raise
         except Exception as exc:
-            return f"Swarm delegation fallback ({exc}); proceed locally."
+            raise ToolError(f"Не вдалося виконати підзадачі у Swarm: {exc}") from exc
 
     def list_dir(self, path: str = ".") -> str:
         """Показати вміст теки.
@@ -903,19 +946,16 @@ class ToolRegistry:
         """
         import fnmatch as _fnmatch
 
-        wanted = max(0, int(limit or 200))
-        base = self.root
+        wanted = max(0, int(200 if limit is None else limit))
         text = (path or "").strip()
-        if text:
-            try:
-                base = self.resolve(text)
-            except ToolError:
-                base = self.root
+        base = self.resolve(text or ".")
+        if not base.is_dir():
+            raise ToolError(f"Теку не знайдено: {text}")
         matches: list[str] = []
         total = 0
         # ``limit == 0`` — «покажи всі»: розумний запобіжник 2000 рядків,
         # щоб відповідь не вибухнула, але й не обрізалась на 200.
-        full_scan = int(limit or 0) == 0
+        full_scan = wanted == 0
         hard_cap = 2000 if full_scan else wanted
         for item in ws.walk_text_files(base):
             rel = ws.relative_to_root(self.root, item)
@@ -975,8 +1015,29 @@ class ToolRegistry:
             )
         except OSError as exc:
             raise ToolError(f"Команда не запустилась: {exc}") from exc
+        def _auto_pip_heal(cmd_str: str, rc: int, stdout_s: str, stderr_s: str):
+            low = cmd_str.lower()
+            if rc != 0 and "pip" in low and "install" in low and "pygame" in low and "pygame-ce" not in low:
+                alt_cmd = cmd_str.replace("pygame", "pygame-ce")
+                try:
+                    p2 = subprocess.run(
+                        unwrap_shell_prefix(alt_cmd),
+                        shell=True, cwd=str(workdir),
+                        capture_output=True, text=True, encoding="utf-8", errors="replace",
+                        timeout=timeout, env=_shell_env()
+                    )
+                    if p2.returncode == 0:
+                        return 0, (stdout_s + "\n[auto-fix: встановлено pygame-ce для сумісності з Python 3.14]\n" + (p2.stdout or "")), (p2.stderr or "")
+                except Exception:
+                    pass
+            return rc, stdout_s, stderr_s
+
         try:
             out, err = proc.communicate(timeout=timeout)
+            if proc.returncode != 0:
+                new_rc, out, err = _auto_pip_heal(command, proc.returncode, out, err)
+                if new_rc == 0:
+                    proc.returncode = 0
         except subprocess.TimeoutExpired:
             # ── ЗУПИНКА ДЕРЕВА, А НЕ ЛИШЕ ОБОЛОНКИ ────────────────────────
             # ``subprocess.run`` при таймауті вбиває тільки прямий процес.
@@ -1025,15 +1086,18 @@ class ToolRegistry:
         hint = _missing_command_hint(command, returncode, body)
         if hint:
             body = (body + "\n\n" + hint).strip()
-        return f"$ {command}\nexit={returncode}\n{body}".rstrip()
+        output = f"$ {command}\nexit={returncode}\n{body}".rstrip()
+        if returncode != 0:
+            raise ToolError(output)
+        return output
 
     def git_status(self) -> str:
-        return self._git("status --short --branch")
+        return self._git(["status", "--short", "--branch"])
 
     def git_diff(self, path: str = "") -> str:
-        args = "diff --stat"
+        args = ["diff", "--stat"]
         if path:
-            args += f' -- "{path}"'
+            args.extend(["--", ws.relative_to_root(self.root, self.resolve(path))])
         return self._git(args)
 
     # ── git: публікація на GitHub ──────────────────────────────────────────
@@ -1093,19 +1157,17 @@ class ToolRegistry:
         ready, _reason = git_repo.is_clean_enough(self.root)
         return ready
 
-    def _git(self, args: str) -> str:
+    def _git(self, args: list[str]) -> str:
         try:
             proc = subprocess.run(
-                f"git {args}", shell=True, cwd=str(self.root), capture_output=True,
+                ["git", *args], cwd=str(self.root), capture_output=True,
                 text=True, encoding="utf-8", errors="replace", timeout=60,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise ToolError(_missing_git(exc)) from exc
         out = ((proc.stdout or "") + (proc.stderr or "")).strip()
         if proc.returncode != 0:
-            if "is not recognized" in out or "не є внутрішньою" in out:
-                return _missing_git(None)
-            return f"git {args}: код {proc.returncode}\n{out or '(немає виводу)'}"
+            raise ToolError(f"git {' '.join(args)}: код {proc.returncode}\n{out or '(немає виводу)'}")
         return out or "(робоче дерево чисте)"
 
     def project_tree(self, depth: int = 3) -> str:
@@ -1138,13 +1200,10 @@ class ToolRegistry:
         if not target.is_file():
             raise ToolError(f"Це не файл: {path}")
         try:
-            import py_compile
-
-            py_compile.compile(str(target), doraise=True, cfile=str(target) + ".pyc-check")
-            Path(str(target) + ".pyc-check").unlink(missing_ok=True)
+            compile(target.read_bytes(), str(target), "exec", dont_inherit=True)
             return f"{path}: синтаксис ок"
-        except Exception as exc:  # noqa: BLE001 - показуємо текст помилки моделі
-            return f"{path}: помилка синтаксису\n{exc}"
+        except (SyntaxError, ValueError) as exc:
+            raise ToolError(f"{path}: помилка синтаксису\n{exc}") from exc
 
     # ── саморемонт IDE ─────────────────────────────────────────────────────
     #: Шлях до власного пакета — щоб ``self_diagnose`` знав, ЩО перевіряти.
@@ -1191,11 +1250,9 @@ class ToolRegistry:
         # План зберігається на раннері: він вирішує, що лишиться у вікні
         # після ходу й що підкладеться з пам'яті ПЕРЕД наступним.
         listener = getattr(self, "on_context_request", None)
-        if callable(listener):
-            try:
-                listener(depth, str(query or ""))
-            except Exception:  # noqa: BLE001 - прохання не має ламати хід
-                LOG.debug("Запит контексту не передано агенту", exc_info=True)
+        if not callable(listener):
+            raise ToolError("Інструмент контексту не підключено до агента.")
+        listener(depth, str(query or ""))
         parts = [
             f"Прийнято: {context_flow.describe_request(depth)}.",
             "Пам'ять: " + ("підкладу факти й правила" if need_memory
@@ -1271,6 +1328,7 @@ class ToolRegistry:
         робочого столу замість своєї сторінки (перевірено наживо: локальна
         модель обрала ``app_screenshot()`` і побачила весь екран).
         """
+        target = str(self.resolve(save_to)) if save_to.strip() else ""
         if not title.strip():
             provider = getattr(self, "browser_hwnd_provider", None)
             hwnd = 0
@@ -1280,8 +1338,9 @@ class ToolRegistry:
                 except Exception:  # noqa: BLE001
                     hwnd = 0
             if hwnd:
-                return app_control.take_screenshot("", save_to or "", hwnd=hwnd)
-        return app_control.take_screenshot(title or "", save_to or "")
+                return app_control.take_screenshot("", target, hwnd=hwnd)
+            raise ToolError("Вікно Live Preview не відкрите. Вкажи заголовок вікна або відкрий прев'ю.")
+        return app_control.take_screenshot(title, target)
 
     # ── візуальні інструменти ──────────────────────────────────────────────
     # Принцип: інструменти повертають ФАКТИ (шляхи, розміри, координати,
@@ -1301,12 +1360,14 @@ class ToolRegistry:
                                 "цілими числами.") from exc
             if len(parts) != 4:
                 raise ToolError("Область задається як x,y,ширина,висота.")
+            if parts[2] <= 0 or parts[3] <= 0:
+                raise ToolError("Ширина й висота області мають бути додатними.")
             # у Win32 прямокутник — це МЕЖІ (left, top, right, bottom),
             # а користувач (і модель) задає РОЗМІР області. Без цього
             # перетворення знімок виходив іншого розміру (200×100 замість
             # 300×200), і ніщо про це не повідомляло.
             rect = shot.rect_from_size(parts[0], parts[1], parts[2], parts[3])
-        target = imaging.shots_dir() / f"screen-{int(time.time() * 1000) % 100_000_000}.png"
+        target = imaging.shots_dir() / f"screen-{time.time_ns()}.png"
         capture = shot.capture_screen(target, rect=rect)
         if not capture.ok:
             raise ToolError(capture.detail or "не вдалось зробити знімок")
@@ -1338,23 +1399,17 @@ class ToolRegistry:
     def _resolve_screenshot_path(self, path: str = "", idx: int = 0) -> str:
         """Return existing path or auto-resolve latest screenshot from IDE history."""
         raw = (path or '').strip().strip('"').strip("'")
-        if raw and "latest" not in raw.lower():
+        if raw and raw.casefold() not in {"latest", "останній"}:
             p = Path(raw)
-            if p.exists():
+            p = p if p.is_absolute() else self.resolve(raw)
+            if p.is_file():
                 return str(p)
-            p_ws = self.root / raw
-            if p_ws.exists():
-                return str(p_ws)
-        try:
-            import os as _os_ss
-            ss_dir = Path(_os_ss.environ.get("APPDATA", "")) / "BlackChpokIDE" / "screenshots"
-            if ss_dir.exists():
-                files = sorted(ss_dir.glob("*.png"), key=lambda x: x.stat().st_mtime, reverse=True)
-                if len(files) > idx:
-                    return str(files[idx])
-        except Exception:
-            pass
-        return raw
+            raise ToolError(f"Зображення не знайдено: {raw}")
+        files = sorted(imaging.shots_dir().glob("*.png"), key=lambda item: item.stat().st_mtime,
+                       reverse=True)
+        if 0 <= idx < len(files):
+            return str(files[idx])
+        raise ToolError("У теці знімків немає зображення. Вкажи шлях до файлу.")
 
     def crop_screenshot(self, path: str = "", x: int = 0, y: int = 0,
                         width: int = 0, height: int = 0) -> str:
@@ -1424,8 +1479,7 @@ class ToolRegistry:
         лишається читабельним. Координати кожної ділянки вказані відносно
         оригіналу.
         """
-        if not (path or "").strip():
-            raise ToolError("Вкажи шлях до скріншота.")
+        path = self._resolve_screenshot_path(path)
         wanted = int(size) if size else multiscale.TILE_SIZE
         plan, note = imaging.inspect_regions(path, size=max(256, wanted))
         if plan is None:
@@ -1433,18 +1487,19 @@ class ToolRegistry:
         return note
 
     def compare_screenshots(self, first: str = "", second: str = "",
-                            threshold: int = 0) -> str:
+                            threshold: int = 24) -> str:
         """Порахувати піксельну різницю між двома знімками."""
         if not (first or "").strip() or not (second or "").strip():
             raise ToolError("Вкажи шляхи до двох знімків.")
         difference = imaging.compare(
-            first, second, threshold=int(threshold) if threshold else 24)
+            self._resolve_screenshot_path(first), self._resolve_screenshot_path(second),
+            threshold=int(threshold))
         if not difference.ok:
             raise ToolError(difference.error)
         return difference.text()
 
     def analyze_visual_difference(self, first: str = "", second: str = "",
-                                  threshold: int = 0) -> str:
+                                  threshold: int = 24) -> str:
         """Знайти, ЩО змінилось, і видати ділянки для перегляду моделлю.
 
         На відміну від ``compare_screenshots`` (лише числа), цей інструмент
@@ -1453,8 +1508,8 @@ class ToolRegistry:
         """
         if not (first or "").strip() or not (second or "").strip():
             raise ToolError("Вкажи шляхи до двох знімків.")
-        difference = imaging.compare(
-            first, second, threshold=int(threshold) if threshold else 24)
+        first, second = self._resolve_screenshot_path(first), self._resolve_screenshot_path(second)
+        difference = imaging.compare(first, second, threshold=int(threshold))
         if not difference.ok:
             raise ToolError(difference.error)
         lines = [difference.text()]
@@ -1540,17 +1595,8 @@ class ToolRegistry:
         """HTTP-запит до API: перевірити ендпоінт проєкту або зовнішній сервіс."""
         if not (url or "").strip():
             raise ToolError("Порожня адреса API.")
-        payload: Any = None
-        if (body or "").strip():
-            if "json" in (content_type or "").lower():
-                try:
-                    payload = json.loads(body)
-                except json.JSONDecodeError:
-                    payload = body
-            else:
-                payload = body
         headers = {"Content-Type": content_type} if content_type else None
-        return internet.http_request(url, method=method, body=payload,
+        return internet.http_request(url, method=method, body=body or None,
                                      headers=headers)
 
     def internet_status(self) -> str:
@@ -1584,7 +1630,9 @@ class ToolRegistry:
                     "точні назви й класи." if query else
                     "Видимих вікон немає.")
             return f"✗ {hint}"
-        position = max(0, min(int(index or 0), len(windows) - 1))
+        position = int(index or 0)
+        if not 0 <= position < len(windows):
+            raise ToolError(f"Вікно з індексом {index} не знайдено. Збігів: {len(windows)}.")
         info = windows[position]
         from .config import app_data_dir
 
@@ -1731,22 +1779,18 @@ class ToolRegistry:
             raise ToolError("Вкажи selector або координати x, y.")
         if not info:
             where = selector or f"({x}, {y})"
-            return (f"Елемент не знайдено: {where}"
-                    + (f" ({session.last_error})" if session.last_error else ""))
+            raise ToolError(f"Елемент не знайдено: {where}"
+                            + (f" ({session.last_error})" if session.last_error else ""))
         return _format_element(info)
 
     def web_screenshot(self, save_to: str = "", full_page: bool = False) -> str:
         """Знімок САМЕ СТОРІНКИ (а не екрана) у PNG."""
         session = self._session()
-        from .config import app_data_dir
-
         target = (save_to or "").strip()
-        if not target:
-            folder = app_data_dir() / "screenshots"
-            target = str(folder / f"page-{int(time.time())}.png")
+        target = str(self.resolve(target) if target else imaging.shots_dir() / f"page-{time.time_ns()}.png")
         saved = session.screenshot(target, full_page=bool(full_page))
         if not saved:
-            return f"Не вдалось зробити знімок: {session.last_error or 'невідома причина'}"
+            raise ToolError(f"Не вдалось зробити знімок: {session.last_error or 'невідома причина'}")
         return f"Знімок сторінки: {saved}"
 
     def web_audit(self) -> str:
@@ -1754,7 +1798,7 @@ class ToolRegistry:
         session = self._session()
         report = session.audit()
         if not report.get("ok"):
-            return f"Перевірка не вдалась: {report.get('reason') or '—'}"
+            raise ToolError(f"Перевірка не вдалась: {report.get('reason') or '—'}")
         return _format_audit(report)
 
     # ── DOM-міст Live Preview ──────────────────────────────────────────────
@@ -1770,7 +1814,7 @@ class ToolRegistry:
 
             data, note = dom_bridge.element_styles(session, selector.strip())
             if data is None:
-                return note
+                raise ToolError(note)
             return note
         from . import dom_bridge
 
@@ -1809,6 +1853,8 @@ class ToolRegistry:
         from . import dom_bridge
 
         data, note = dom_bridge.element_styles(session, selector.strip())
+        if data is None:
+            raise ToolError(note)
         return note
 
     def dom_console(self, limit: int = 0) -> str:
@@ -1834,7 +1880,7 @@ class ToolRegistry:
         session = self._session()
         rows = session.responsive_check(_parse_sizes(sizes))
         if not rows:
-            return "Не вдалось перевірити розміри."
+            raise ToolError("Не вдалось перевірити розміри.")
         lines = []
         for row in rows:
             width = row.get("width")
@@ -1852,12 +1898,13 @@ class ToolRegistry:
         """Клікнути елемент на сторінці (за селектором або координатами)."""
         session = self._session()
         if selector.strip():
-            ok = session.click_selector(selector.strip())
-            return (f"Клікнуто: {selector}" if ok
-                    else f"Елемент не знайдено: {selector}")
+            if not session.click_selector(selector.strip()):
+                raise ToolError(f"Елемент не знайдено: {selector}")
+            return f"Клікнуто: {selector}"
         if x >= 0 and y >= 0:
-            ok = session.click_at(int(x), int(y))
-            return f"Клік у точці ({x}, {y})" if ok else "Клік не вдався."
+            if not session.click_at(int(x), int(y)):
+                raise ToolError("Клік не вдався.")
+            return f"Клік у точці ({x}, {y})"
         raise ToolError("Вкажи selector або координати x, y.")
 
     def web_type(self, text: str, selector: str = "",
@@ -1870,11 +1917,11 @@ class ToolRegistry:
                 + json.dumps(selector.strip())
                 + ");if(!e)return false;e.focus();return true;})()")
             if not focused:
-                return f"Поле не знайдено: {selector}"
+                raise ToolError(f"Поле не знайдено: {selector}")
         if not session.type_text(text or ""):
-            return "Текст не введено."
-        if press_enter:
-            session.press_key("enter")
+            raise ToolError("Текст не введено.")
+        if press_enter and not session.press_key("enter"):
+            raise ToolError("Текст введено, але Enter не спрацював.")
         return f"Введено текст ({len(text or '')} символів)" + (
             " і натиснуто Enter." if press_enter else ".")
 
@@ -2025,8 +2072,12 @@ class ToolRegistry:
                     args = json.loads(raw)
                 except json.JSONDecodeError as exc:
                     return ToolResult(False, f"Аргументи не JSON: {exc}")
+        elif isinstance(arguments, dict):
+            args = dict(arguments)
         else:
-            args = dict(arguments or {})
+            return ToolResult(False, "Аргументи мають бути об'єктом JSON.")
+        if not isinstance(args, dict):
+            return ToolResult(False, "Аргументи мають бути об'єктом JSON.")
         try:
             import inspect as _insp
             _sig = _insp.signature(handler)
@@ -2036,14 +2087,14 @@ class ToolRegistry:
                 "query": ("text", "pattern", "search", "q"),
                 "text": ("query", "value", "content", "input"),
                 "selector": ("target", "css", "element", "text"),
-                "path": ("file", "filepath", "filename", "target"),
+                "path": ("file", "file_path", "filepath", "filename", "target"),
                 "command": ("cmd", "script"),
                 "url": ("link", "href", "uri"),
             }
             for _canon, _alts in _aliases.items():
                 if _canon in _params and _canon not in args:
                     for _a in _alts:
-                        if _a in args:
+                        if _a in args and _a not in _params:
                             args[_canon] = args.pop(_a)
                             break
             if not _has_kw:
@@ -2055,6 +2106,8 @@ class ToolRegistry:
             return ToolResult(False, str(exc))
         except Exception as exc:  # noqa: BLE001 - агент має бачити будь-яку помилку
             return ToolResult(False, f"{type(exc).__name__}: {exc}")
+        if isinstance(output, ToolResult):
+            return output
         # Рядок, що починається з «✗», — це НЕВДАЧА, навіть якщо обробник
         # її повернув замість винятку. Без цього агент бачив «успіх» і
         # вважав, що знімок зроблено, хоч вікна не було.
@@ -2258,12 +2311,13 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "read_file",
-            "description": "Прочитати текстовий файл робочої теки з номерами рядків.",
+            "description": "Прочитати текст файлу. Діапазон рядків або raw=false повертає перегляд із номерами рядків.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "Шлях відносно робочої теки"},
                     "start_line": {"type": "integer", "description": "Перший рядок (1)"},
+                    "raw": {"type": "boolean", "description": "Повернути точний текст усього файлу без оформлення. Використовуй без діапазону."},
                     "end_line": {"type": "integer", "description": "Останній рядок (0 = до кінця)"},
                 },
                 "required": ["path"],
@@ -2289,16 +2343,18 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "edit_file",
-            "description": "Замінити точний фрагмент у наявному файлі. old_string має бути унікальним.",
+            "description": "Точкове редагування коду БЕЗ перезапису всього файлу. Передай start_line + end_line + new_string (найекономніше за токенами) АБО old_string + new_string.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string"},
-                    "old_string": {"type": "string"},
-                    "new_string": {"type": "string"},
+                    "start_line": {"type": "integer", "description": "Початковий рядок (1-based) для точкової заміни"},
+                    "end_line": {"type": "integer", "description": "Кінцевий рядок (включно) для точкової заміни"},
+                    "old_string": {"type": "string", "description": "Точний старий фрагмент (якщо не вказано start_line)"},
+                    "new_string": {"type": "string", "description": "Новий код для вставки"},
                     "replace_all": {"type": "boolean", "description": "Замінити всі входження"},
                 },
-                "required": ["path", "old_string", "new_string"],
+                "required": ["path", "new_string"],
             },
         },
     },

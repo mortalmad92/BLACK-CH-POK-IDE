@@ -97,8 +97,8 @@ COLOR_PALETTE: dict[str, str] = {
     "camera": "#34D399", "maximize": "#CBD5E1", "close": "#F87171", "brand": "#38BDF8",
 }
 
-def get_icon(name: str, color: str = "#CBD5E1", size: int = 16) -> ImageTk.PhotoImage:
-    base_hex = COLOR_PALETTE.get(name, color)
+def get_icon(name: str, color: str = "#CBD5E1", size: int = 16, *, palette: bool = True) -> ImageTk.PhotoImage:
+    base_hex = COLOR_PALETTE.get(name, color) if palette else color
     key = (name, base_hex, size)
     if key in _CACHE:
         return _CACHE[key]
@@ -216,6 +216,13 @@ def get_icon(name: str, color: str = "#CBD5E1", size: int = 16) -> ImageTk.Photo
     elif name == "send":
         d.line([(mid, q - 8), (mid, p + 12)], fill=col, width=w + 2)
         d.line([(p + 14, mid - 4), (mid, p + 10), (q - 14, mid - 4)], fill=col, width=w + 2)
+    elif name == "copy":
+        gap = S // 7
+        d.line([(p, q - gap), (p, p), (q - gap, p)], fill=col, width=w)
+        d.rounded_rectangle((p + gap, p + gap, q, q), radius=w, outline=col, width=w)
+    elif name == "edit":
+        d.line([(p, q), (q, p)], fill=col, width=w + 2)
+        d.line([(p, q), (mid, q)], fill=col, width=w)
     elif name == "clear":
         d.polygon([(p + 18, p + 12), (q - 4, p + 12), (q - 4, q - 12), (p + 18, q - 12), (p + 2, mid)], outline=col, width=w)
         d.line([(mid - 2, mid - 8), (mid + 12, mid + 8)], fill=col, width=w)

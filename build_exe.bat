@@ -10,7 +10,7 @@ echo.
 
 set "PY=%~dp0.venv\Scripts\python.exe"
 if not exist "%PY%" (
-  echo [1/5] .venv не знайдено - створюю...
+  echo [1/4] .venv не знайдено - створюю...
   where py >nul 2>nul
   if %errorlevel%==0 (
     py -m venv .venv
@@ -24,7 +24,7 @@ if not exist "%PY%" (
   exit /b 1
 )
 
-echo [1/5] Перевіряю PyInstaller...
+echo [1/4] Перевіряю PyInstaller...
 "%PY%" -m PyInstaller --version >nul 2>nul
 if errorlevel 1 (
   echo       встановлюю pyinstaller...
@@ -42,7 +42,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-echo [2/5] Самоперевірка коду...
+echo [2/4] Самоперевірка коду...
 "%PY%" "%~dp0main.py" --selftest
 if errorlevel 1 (
   echo ПОМИЛКА: самоперевірка не пройдена.
@@ -51,18 +51,12 @@ if errorlevel 1 (
 )
 
 echo.
-echo [3/5] Іконка...
-if not exist "%~dp0assets\icon.ico" (
-  "%PY%" "%~dp0tools\make_icon.py"
-)
-
-echo.
-echo [4/5] Чищу попередні артефакти...
+echo [3/4] Чищу попередні артефакти...
 if exist "%~dp0build" rmdir /s /q "%~dp0build"
 if exist "%~dp0dist" rmdir /s /q "%~dp0dist"
 
 echo.
-echo [5/5] Збираю BlackChpok.exe (це може зайняти 1-3 хвилини)...
+echo [4/4] Збираю BlackChpok.exe (це може зайняти 1-3 хвилини)...
 "%PY%" -m PyInstaller --noconfirm --clean "%~dp0BlackChpokIDE.spec"
 if errorlevel 1 (
   echo.

@@ -47,7 +47,7 @@ from . import trace_store
 from . import autonomy
 from . import context_flow
 from . import web_learning
-from .agent_tools import TOOL_SCHEMAS, ToolRegistry, ToolResult
+from .agent_tools import TOOL_SCHEMAS, ToolError, ToolRegistry, ToolResult
 from .config import (
     DEFAULT_SYSTEM_PROMPT,
     COMPACT_SYSTEM_PROMPT,
@@ -1729,6 +1729,7 @@ class AgentRunner:
         workspace: Path,
     ) -> None:
         self.registry = registry
+        self.registry.attach_context_request(self._on_context_request)
         self.llm_settings = llm_settings
         self.agent_settings = agent_settings
         self.workspace = Path(workspace)
@@ -2213,6 +2214,10 @@ class AgentRunner:
         needed = 0
         try:
             needed = self._needed_tokens(with_tools=with_tools)
+            _msg_cnt = len(getattr(self.session, "messages", []) or ())
+            _obs_cnt = len(getattr(self, "_observations", None) or ())
+            if _msg_cnt <= 4 and _obs_cnt == 0 and needed > 15000:
+                needed = 15000
         except Exception:                        # noqa: BLE001
             LOG.debug("Потребу в контексті не виміряно", exc_info=True)
         settings = getattr(self, "agent_settings", None)
@@ -3096,6 +3101,7 @@ class AgentRunner:
             _vis_rule = (
                 "\n[\u0412\u0406\u0417\u0423\u0410\u041b\u042c\u041d\u0410 \u0412\u0406\u0414\u041b\u0410\u0414\u041a\u0410 \u0422\u0410 \u0421\u041a\u0420\u0406\u041d\u0428\u041e\u0422\u0418]: "
                 "\u0422\u0438 \u0412\u041c\u0406\u0404\u0428 \u0440\u043e\u0431\u0438\u0442\u0438 \u0441\u043a\u0440\u0456\u043d\u0448\u043e\u0442\u0438 \u0447\u0435\u0440\u0435\u0437 project_screenshot (\u0434\u043b\u044f \u0441\u0430\u0439\u0442\u0443 \u0432 Live Preview) "
+        "ЗАВЖДИ редагуй наявні файли точково за номерами рядків через edit_file(path, start_line, end_line, new_string), НЕ перезаписуй весь файл через write_file. "
                 "\u0442\u0430 app_screenshot (\u0434\u043b\u044f \u0432\u0456\u043a\u043d\u0430 \u043f\u0440\u043e\u0433\u0440\u0430\u043c\u0438/\u0435\u043a\u0440\u0430\u043d\u0430)! "
                 "\u041f\u0456\u0441\u043b\u044f \u0441\u0442\u0432\u043e\u0440\u0435\u043d\u043d\u044f \u0430\u0431\u043e \u0437\u043c\u0456\u043d\u0438 UI/\u0441\u0430\u0439\u0442\u0443/GUI-\u043f\u0440\u043e\u0433\u0440\u0430\u043c\u0438 \u041e\u0411\u041e\u0412'\u042f\u0417\u041a\u041e\u0412\u041e \u0432\u0438\u043a\u043b\u0438\u043a\u0430\u0439 project_screenshot \u0430\u0431\u043e app_screenshot, "
                 "\u0449\u043e\u0431 \u043f\u0435\u0440\u0435\u0432\u0456\u0440\u0438\u0442\u0438 \u0432\u0435\u0440\u0441\u0442\u043a\u0443/\u0432\u0456\u0434\u0441\u0443\u0442\u043d\u0456\u0441\u0442\u044c \u043f\u043e\u043c\u0438\u043b\u043e\u043a \u0442\u0430 \u043f\u043e\u043a\u0430\u0437\u0430\u0442\u0438 \u0437\u043d\u0456\u043c\u043e\u043a \u043a\u043e\u0440\u0438\u0441\u0442\u0443\u0432\u0430\u0447\u0443 \u0432 \u0447\u0430\u0442\u0456.\n"
@@ -3337,6 +3343,8 @@ class AgentRunner:
             return False, "Перевищено час очікування відповіді."
         if self._error:
             return False, self._error
+        if self._degraded:
+            return False, self._last_answer or "Модель недоступна."
         return True, self._last_answer or "Готово."
 
     # ── інструменти ────────────────────────────────────────────────────────
@@ -3718,6 +3726,7 @@ class AgentRunner:
             self._specs or {},
             emit=self._emit,
             allow_parallel=bool(getattr(self.agent_settings, "parallel_tools", True)),
+            should_stop=self._cancel.is_set,
         )
         self.orchestrator = engine
         return engine
@@ -4157,7 +4166,12 @@ class AgentRunner:
         дії роутера, і команди користувача. Тому саме тут — перевірка
         режиму дозволів, і жодного іншого місця виконання бути не має.
         """
-        data = _arguments_dict(arguments)
+        try:
+            data = _arguments_dict(arguments)
+        except ValueError as exc:
+            return ToolResult(False, str(exc))
+        if name in permissions.EXEC_TOOLS:
+            data = tool_specs.rename_aliases(data, {"command": {}})
         decision = permissions.check_tool(
             name, data,
             mode=self.permission_mode,
@@ -4175,24 +4189,18 @@ class AgentRunner:
             # Тепер заборона перевіряється на ЄДИНІЙ точці виконання.
             self._emit("status", f"Пропущено на прохання користувача: {name}")
             return ToolResult(False, f"Користувач заборонив цю дію: {blocked}")
-        if decision.needs_confirmation and self.registry.command_guard is not None:
+        registry_confirms = name in permissions.EXEC_TOOLS and self.registry.confirm_commands
+        if decision.needs_confirmation and not registry_confirms and self.registry.command_guard is not None:
             command = str(data.get("command") or "")
             if command and not self.registry.command_guard(command):
                 return ToolResult(False, "Користувач відхилив виконання команди.")
         if name == "publish_social":
             return self._publish_social(data)
-        # Запам'ятовуємо файли, які агент записав: перед завершенням ходу
-        # перевіримо, чи компілюється код (див. ``_broken_python``).
-        if name in ("write_file", "edit_file"):
-            clean = str(data.get("path") or "").strip()
-            if clean and clean not in self._touched_files:
-                self._touched_files.append(clean)
         if name == "list_skills":
             if self.skill_book is None:
                 return ToolResult(False, "Скіли не завантажені.")
             return ToolResult(True, self.skill_book.describe())
         if name == "read_skill":
-            data = _arguments_dict(arguments)
             skill = self.skill_book.get(str(data.get("name") or "")) if self.skill_book else None
             if skill is None:
                 return ToolResult(False, f"Скіла «{data.get('name')}» не знайдено.")
@@ -4206,7 +4214,7 @@ class AgentRunner:
         if name.startswith(extensions_module.CUSTOM_PREFIX):
             return self._run_custom_tool(name, data)
         if name.startswith("router:"):
-            return self._call_router_intent(name[len("router:"):], _arguments_dict(arguments))
+            return self._call_router_intent(name[len("router:"):], data)
         # ── Саморемонт: агент перевіряє Й ВИПРАВЛЯЄ себе ────────────────────
         # Навіщо інструментом, а не «вбудованим кроком». Модель має вміти
         # сама з'ясувати, ЩО ЇЇ БЛОКУЄ, замість того щоб писати в чат
@@ -4224,7 +4232,7 @@ class AgentRunner:
         manager = self.mcp_manager
         if name.startswith("mcp__") and manager is not None:
             try:
-                ok, text = manager.call(name, _arguments_dict(arguments))
+                ok, text = manager.call(name, data)
             except Exception as exc:  # noqa: BLE001
                 return ToolResult(False, f"{type(exc).__name__}: {exc}")
             return ToolResult(ok, text)
@@ -4236,7 +4244,12 @@ class AgentRunner:
         # має шанс одразу обрати правильну.
         if name not in self.registry.handled_names() and not name.startswith("mcp__"):
             return ToolResult(False, self._unknown_tool_hint(name))
-        return self.registry.call(name, arguments)
+        result = self.registry.call(name, data)
+        if result.ok and name in ("write_file", "edit_file", "append_file"):
+            path = str(data.get("path") or "").strip()
+            if path and path not in self._touched_files:
+                self._touched_files.append(path)
+        return result
 
     # ── Саморозширення: виконання інструментів ────────────────────────────
     def _extend(self, name: str, data: dict[str, Any]) -> ToolResult:
@@ -4630,8 +4643,8 @@ class AgentRunner:
 
     def _repair_arguments(
         self,
-        prepared: list[tuple[str, dict[str, Any], str]],
-    ) -> list[tuple[str, dict[str, Any], str]]:
+        prepared: list[tuple[str, dict[str, Any] | str, str]],
+    ) -> list[tuple[str, dict[str, Any] | str, str]]:
         """Доповнити аргументи виклику, яких модель не передала.
 
         ЗАМІРЯНО ЖИВИМ ПРОГОНОМ на справжній моделі (Qwen2.5-VL-3B):
@@ -4674,15 +4687,18 @@ class AgentRunner:
                 if not isinstance(function, dict):
                     continue
                 try:
-                    data = json.loads(str(function.get("arguments") or "{}"))
-                except (TypeError, ValueError):
+                    data = _arguments_dict(function.get("arguments"))
+                except ValueError:
                     continue
-                path = str((data or {}).get("path") or "").strip()
+                path = str(data.get("path") or "").strip()
                 if path and path not in known:
                     known.insert(0, path)
 
-        repaired: list[tuple[str, dict[str, Any], str]] = []
+        repaired: list[tuple[str, dict[str, Any] | str, str]] = []
         for name, arguments, call_id in prepared:
+            if isinstance(arguments, str):
+                repaired.append((name, arguments, call_id))
+                continue
             data = dict(arguments or {})
             spec = (self._specs or {}).get(name)
             required = tuple(getattr(spec, "required", ()) or ())
@@ -4784,28 +4800,9 @@ class AgentRunner:
     def _hint_advice(self) -> str:
         return ""
 
-    def _may_override_model(self, result: Any = None) -> bool:
-        """Чи можна виконати дію роутера ПОПРИ рішення моделі.
-
-        Правило одне: евристика втручається ЛИШЕ тоді, коли модель не
-        впоралась сама. «Не впоралась» означає:
-
-        * вона не викликала ЖОДНОГО інструмента цього ходу — і
-        * її текст не містить блоку коду (це не спроба зробити роботу).
-
-        Якщо модель узяла інструмент — її вибір остаточний. Саме цього
-        вимагав користувач: «хай сама підбирає інструменти, а не буде
-        захардкодена».
-        """
-        if not getattr(self.agent_settings, "model_decides", True):
-            # Стара поведінка: слабка модель без нативних викликів.
-            return True
-        if self._observations:
-            return False
-        content = str(getattr(result, "content", "") or "") if result else ""
-        if content and self._wrote_code_in_chat(content):
-            return False
-        return True
+    def _may_override_model(self) -> bool:
+        """Автоматично виконувати підказки лише в режимі роутера."""
+        return not getattr(self.agent_settings, "model_decides", True)
 
     def _run_hints(self) -> bool:
         """Виконати дії, які знайшов роутер, замість порожньої балачки.
@@ -4819,17 +4816,7 @@ class AgentRunner:
         виконується, а користувач бачить людське пояснення, а не сирий
         вивід інструмента.
 
-        ── ЛИШЕ КОЛИ МОДЕЛЬ НЕ ВПОРАЛАСЬ ────────────────────────────────
-        Вимога користувача (21.11.2026): «дай їй свободу думок і хай сама
-        підбирає інструменти, а не буде захардкодена».
-
-        Тому тут є дві умови, і ОБИДВІ мусять виконуватись:
-
-        1. ``model_decides`` вимкнено (модель не вміє викликати інструменти), АБО
-        2. модель відповіла ПОРОЖНЬО/словами й нічого не зробила.
-
-        Коли модель узяла інструмент сама — цей шлях не втручається взагалі:
-        її рішення важливіше за здогад евристики.
+        У режимі вибору моделі ці підказки передаються їй у контексті.
         """
         self._hints_need_continue = False
         hints = self._pending_hint or []
@@ -5468,6 +5455,10 @@ class AgentRunner:
             # 24 000 — рівно те, від чого ця вимога й рятує.
             try:
                 self.tools_enabled = True; self.refresh_budget_for_request(with_tools=True)
+                self._plan_nudged_cnt = 0
+                self._missing_py_nudged = 0
+                self._code_in_chat_nudged = 0
+                self._syntax_heal_nudged = 0
             except Exception:  # noqa: BLE001 - не має ламати хід
                 LOG.debug("Бюджет під запит не перераховано", exc_info=True)
             # ── Відповідь на наше ж питання про GitHub ─────────────────────
@@ -5476,13 +5467,15 @@ class AgentRunner:
             # завдання й пішов би до моделі шукати, що саме оновити.
             # Тут відповідь однозначна: відправляємо зміни (або пояснюємо,
             # чому ні) і завершуємо хід.
-            if self._answers_git_offer(text):
-                self._emit("status", "Відповідь на питання про GitHub — "
-                                     "відправляю зміни.")
+            _ga = self._answers_git_offer(text)
+            if _ga is True:
+                self._emit("status", "GitHub: відправляю зміни.")
                 outcome = self.publish_to_git()
                 ok = outcome.ok
-                if not ok:
-                    self._error = outcome.output
+                if not ok: self._error = outcome.output
+                return
+            if _ga == "declined_only":
+                self._emit("assistant", "Добре, на GitHub не відправляю.", step=0, final=True)
                 return
             # Спершу дивимось, чи фраза взагалі просить дію. Якщо так —
             # кажемо моделі, які саме інструменти тут доречні: малі локальні
@@ -5496,6 +5489,15 @@ class AgentRunner:
             # Стоїть ПІСЛЯ роутера: якщо роутер уже впізнав пошук, дублювати
             # не треба; якщо ні, але питання про ціну/курс/погоду/новини —
             # пошук додається примусово.
+            _low_q = (text or "").lower()
+            if any(k in _low_q for k in ("папц", "тец", "проєкт", "проект", "файл", "робили", "лежить", "є тут")):
+                try:
+                    _ws_p = Path(self.workspace).resolve()
+                    _items = [str(f.relative_to(_ws_p)) for f in sorted(_ws_p.rglob("*")) if f.is_file() and ".venv" not in f.parts and ".git" not in f.parts][:25]
+                    if _items:
+                        self.session.messages.append({"role": "system", "content": f"Реальні файли у робочій теці {_ws_p.name}: " + ", ".join(_items)})
+                except Exception:
+                    pass
             self._web_rule_hint(text)
             if self._pending_hint:
                 names = ", ".join(hint.describe() for hint in self._pending_hint[:4])
@@ -5657,7 +5659,7 @@ class AgentRunner:
             self._emit("done", ok=ok and not self._error, degraded=self._degraded)
             if self.on_finished:
                 try:
-                    self.on_finished(ok and not self._error,
+                    self.on_finished(ok and not self._error and not self._degraded,
                                      self._last_answer or self._error)
                 except Exception:  # noqa: BLE001
                     LOG.debug("on_finished впав", exc_info=True)
@@ -5824,38 +5826,32 @@ class AgentRunner:
         return text
 
     def _answers_git_offer(self, text: str) -> bool:
-        """Чи це ствердна відповідь на питання «оновити файли на GitHub?».
-
-        Умови вузькі навмисно: питаємо ЛИШЕ тоді, коли ми щойно самі
-        поставили це питання (``_git_asked``), і лише на коротку ствердну
-        відповідь. Інакше «так» у звичайній розмові перетворювалось би на
-        ``git push`` — а це незворотна зовнішня дія.
-
-        Слова порівнюємо за МЕЖАМИ слів, а не підрядком: «так» входить у
-        «тактика», а «ок» — у «потік». Підрядковий збіг відправив би зміни
-        на GitHub у відповідь на «розкажи про тактику».
-        """
+        body = str(text or "").strip().lower()
+        if any(p in body for p in ("не питай", "без github", "без гітхаб")):
+            self._git_asked = False
+            self._git_declined = True
         if not self._git_asked or self._git_published:
             return False
-        body = str(text or "").strip().lower()
-        if not body or len(body) > 60:
+        if not body:
             return False
-        no_words = ("ні", "no", "пізніше", "later", "скасуй", "ніколи")
-        for word in no_words:
-            if re.search(rf"(?<![\w\u0400-\u04FF]){re.escape(word)}"
-                         rf"(?![\w\u0400-\u04FF])", body):
-                return False
-        yes_words = ("так", "ага", "давай", "ок", "ok", "yes", "yep", "sure",
-                     "онови", "оновити", "відправ", "запуш", "publish", "push",
-                     "звісно", "да")
-        for word in yes_words:
-            if re.search(rf"(?<![\w\u0400-\u04FF]){re.escape(word)}"
-                         rf"(?![\w\u0400-\u04FF])", body):
+        for w in ("ні", "no", "пізніше", "later", "скасуй", "ніколи", "не треба", "не потрібно"):
+            if re.search(rf"(?<![\\w\\u0400-\\u04FF]){re.escape(w)}(?![\\w\\u0400-\\u04FF])", body):
+                self._git_asked = False
+                self._git_declined = True
+                return "declined_only" if len(body) <= 24 else False
+        if len(body) > 45:
+            self._git_asked = False
+            return False
+        for w in ("так", "ага", "давай", "ок", "ok", "yes", "yep", "sure", "онови", "відправ", "запуш", "publish", "push", "звісно", "да"):
+            if re.search(rf"(?<![\\w\\u0400-\\u04FF]){re.escape(w)}(?![\\w\\u0400-\\u04FF])", body):
+                self._git_asked = False
                 return True
+        self._git_asked = False
         return False
 
     def _offer_git_publish(self, *, ok: bool) -> None:
-        if not ok or not self._touched_files or self._git_asked or self.state.private:
+        return
+        if not ok or not self._touched_files or self._git_asked or getattr(self, "_git_declined", False) or self.state.private:
             return
         if not getattr(self.agent_settings, "git_offer_publish", True):
             return
@@ -6084,14 +6080,10 @@ class AgentRunner:
         спроба через секунду майже завжди проходить — і це дешевше, ніж
         перевести всю роботу в офлайн-режим, який не вміє правити файли.
         """
-        if not self.llm_settings.model:
+        if not self.llm_settings.model or self._cancel.is_set():
             return False
         self._emit("status", "Модель не відповіла — пробую ще раз.")
-        try:
-            time.sleep(1.5)
-        except Exception:  # noqa: BLE001 - пауза не має ламати повторну спробу
-            LOG.debug("Пауза перед повторною спробою не вдалась", exc_info=True)
-        if self._cancel.is_set():
+        if self._cancel.wait(1.5):
             return False
         try:
             self._loop(client)
@@ -6179,6 +6171,14 @@ class AgentRunner:
         (:func:`model_profile.text_tool_protocol`), а розбирає його
         ``llm_client.extract_tool_calls``.
         """
+        if self._cancel.is_set():
+            return ChatResult("", [], finish_reason="cancelled")
+        # Local chat templates such as Qwen accept a single leading system turn.
+        if any(m.get("role") == "system" for m in messages[1:]):
+            system_text = "\n\n".join(m["content"] for m in messages
+                                      if m.get("role") == "system")
+            messages = [{"role": "system", "content": system_text},
+                        *(m for m in messages if m.get("role") != "system")]
         tools_arg = schemas
         caps = self.model_caps
         if tools_arg and caps is not None and not caps.native_tools:
@@ -6246,37 +6246,24 @@ class AgentRunner:
                 on_reasoning=on_reasoning,
                 on_tool_args=on_tool_args,
                 should_stop=self._cancel.is_set,
-                known_tools=self._known_tool_names(),
+                known_tools=known,
             )
-        except LLMError as exc:
-            # ── Відкат на звичайний запит, а не здача ────────────────────
-            # Дефект, через який користувач бачив «модель не працює»:
-            # тут стояло ``raise``, тобто БУДЬ-ЯКИЙ збій стріму одразу
-            # завершував хід. А стрім обривається найчастіше на дрібниці —
-            # сервер закрив з'єднання (``WinError 10054``), спрацював
-            # проміжний проксі, спрацював таймаут мовчання. Звичайний
-            # (нестрімовий) запит у тих самих умовах проходить:
-            #
-            #   19:40:47 Стрімінг не вдався ([WinError 10054] …)
-            #   19:40:47 → агент здався, хоч ``chat`` працює
-            #
-            # Тепер: якщо це НЕ та сама помилка, що вб'є й звичайний запит
-            # (401/403/404 — неправильний ключ або адреса), пробуємо
-            # звичайним шляхом. Це рівно те, чим стрім і має бути —
-            # зручністю, а не єдиним шляхом до моделі.
-            text = str(exc)
-            fatal = any(marker in text for marker in
-                        ("HTTP 401", "HTTP 403", "HTTP 404", "Модель не вибрана"))
-            if fatal or self._cancel.is_set():
+        except Exception as exc:
+            if self._cancel.is_set():
+                return ChatResult("", [], finish_reason="cancelled")
+            detail = str(exc)
+            if isinstance(exc, LLMError) and any(
+                marker in detail
+                for marker in ("HTTP 401", "HTTP 403", "HTTP 404", "Модель не вибрана")
+            ):
                 raise
             LOG.warning("Стрімінг не вдався (%s) — повторюю звичайним запитом",
-                        text[:160])
-            self._emit("status",
-                       "Стрімінг обірвався — повторюю звичайним запитом.")
-            return client.chat(messages, tools=tools_arg, tool_choice="auto")
-        except Exception as exc:  # noqa: BLE001 - стрімінг не має ламати агента
-            LOG.warning("Стрімінг не вдався (%s), повторюю звичайним запитом", exc)
-            return client.chat(messages, tools=tools_arg, tool_choice="auto")
+                        detail[:160])
+            self._emit("status", "Стрімінг обірвався — повторюю звичайним запитом.")
+            if self._cancel.is_set():
+                return ChatResult("", [], finish_reason="cancelled")
+            return client.chat(messages, tools=tools_arg, tool_choice="auto",
+                               known_tools=known)
 
     def _resolved_base_url(self) -> str:
         """Адреса сервера для запиту — з підтвердженням, що вона ЖИВА.
@@ -6536,7 +6523,8 @@ class AgentRunner:
                 # результатів інструментів, а не з того, що модель написала.
                 if final:
                     cleaned = response_engine.final_answer(
-                        visible, self._observations or [], fallback=visible)
+                        visible, self._observations or [], fallback=visible,
+                        expects_action=self._expects_action())
                     if cleaned != visible:
                         self._emit("status",
                                    "Відповідь містила службовий текст — "
@@ -6559,12 +6547,42 @@ class AgentRunner:
                         pass
                     # BlackChpok IDE 3.1.0
                     _raw_q = str(getattr(self, "_last_user_text", "") or "")
+                    _q0 = str(getattr(self, "_last_user_text", "") or "").lower()
+                    _obs0 = " ".join(str(getattr(o, "output", "") or "") for o in (self._observations or []))
+                    _pn0 = int(getattr(self, "_missing_py_nudged", 0))
+                    if any(k in _q0 for k in ("python", ".py", "гру", "гра", "програму", "скрипт")) and self._observations and ".py" not in _obs0 and _pn0 < 2 and step < budget - 1:
+                        self._missing_py_nudged = _pn0 + 1
+                        self.session.messages.append({"role": "user", "content": "Створи основний файл програми на Python (game.py або main.py) через write_file. Конфігів недостатньо, потрібен робочий .py код."})
+                        continue
                     _q_full = _raw_q.lower()
                     _steps_planned = planner.parse_steps(_raw_q) if _raw_q else []
                     _is_complex = planner.is_big_task(_raw_q) or len(_steps_planned) >= 2 or any(w in _q_full for w in ("\u0441\u0430\u0439\u0442", "\u0433\u0440\u0443", "\u0431\u043e\u0442\u0430", "\u0441\u0442\u043e\u0440\u0456\u043d\u043a\u0443", "\u0437\u0430\u0441\u0442\u043e\u0441\u0443\u043d\u043e\u043a", "\u043f\u0440\u043e\u0433\u0440\u0430\u043c\u0443", "\u043a\u0430\u043b\u044c\u043a\u0443\u043b\u044f\u0442\u043e\u0440", "\u0434\u043e\u0434\u0430\u0442\u043e\u043a", "\u0440\u0435\u0444\u0430\u043a\u0442\u043e\u0440", "\u0430\u0443\u0434\u0438\u0442", "\u043f\u0435\u0440\u0435\u0432\u0456\u0440", "\u043f\u043e\u043b\u0430\u0433\u043e\u0434\u044c"))
                     _max_nudges = max(4, min(12, len(_steps_planned) + 2))
                     _nudge_cnt = int(getattr(self, "_plan_nudged_cnt", 0))
                     _done_marker = any(tag in visible.lower() for tag in ("[\u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043d\u043e]", "\u0443\u0441\u0456 \u0435\u0442\u0430\u043f\u0438 \u0432\u0438\u043a\u043e\u043d\u0430\u043d\u043e", "\u0432\u0441\u0456 \u043f\u0443\u043d\u043a\u0442\u0438 \u0432\u0438\u043a\u043e\u043d\u0430\u043d\u043e"))
+                    _sn = int(getattr(self, "_syntax_heal_nudged", 0))
+                    if _sn < 2 and step < budget - 1:
+                        _bad_py = []
+                        for _tf in getattr(self, "_touched_files", ()) or ():
+                            _tp = (Path(self.workspace) / _tf).resolve()
+                            if _tp.suffix.lower() == ".py" and _tp.exists():
+                                try:
+                                    ast.parse(_tp.read_text("utf-8", errors="replace"))
+                                except SyntaxError as _se:
+                                    _bad_py.append(f"{_tf} (рядок {_se.lineno}: {_se.msg})")
+                        if _bad_py:
+                            self._syntax_heal_nudged = _sn + 1
+                            self.session.messages.append({"role": "user", "content": "У зміненому файлі лишилась синтаксична помилка: " + "; ".join(_bad_py) + ". Прочитай проблемні рядки через read_file і виправ через edit_file!"})
+                            continue
+                    _has_file_write = any(getattr(o, "ok", False) and getattr(o, "name", "") in ("write_file", "edit_file", "append_file") for o in (self._observations or []))
+                    _cn = int(getattr(self, "_code_in_chat_nudged", 0))
+                    _low_user = (text or "").lower()
+                    _wants_work = self._expects_action() or any(w in _low_user for w in ("продовж", "далі", "дороби", "допиши", "закінчи", "виправ", "створи", "напиши", "додай"))
+                    if _wants_work and not _has_file_write and _cn < 2 and step < budget - 1:
+                        if "```" in visible or len(self._observations or []) == 0:
+                            self._code_in_chat_nudged = _cn + 1
+                            self.session.messages.append({"role": "user", "content": "Не пиши план або код у чат без збереження! Виклич read_file, а потім edit_file(path=..., start_line=..., end_line=..., new_string=...) зараз же."})
+                            continue
                     if _is_complex and not _done_marker and _nudge_cnt < _max_nudges and step < budget - 1 and len(self._observations or []) > 0:
                         self._plan_nudged_cnt = _nudge_cnt + 1
                         self.auto_free_context()
@@ -6578,6 +6596,13 @@ class AgentRunner:
                     # Модель виконала інструмент і «нічого не сказала». Це
                     # нормальна поведінка локальних моделей, але користувач
                     # має побачити результат, а не порожню бульбашку.
+                    _q0 = str(getattr(self, "_last_user_text", "") or "").lower()
+                    _obs0 = " ".join(str(getattr(o, "output", "") or "") for o in (self._observations or []))
+                    _pn0 = int(getattr(self, "_missing_py_nudged", 0))
+                    if any(k in _q0 for k in ("python", ".py", "гру", "гра", "програму", "скрипт")) and self._observations and ".py" not in _obs0 and _pn0 < 2 and step < budget - 1:
+                        self._missing_py_nudged = _pn0 + 1
+                        self.session.messages.append({"role": "user", "content": "Створи основний файл програми на Python (game.py або main.py) через write_file. Конфігів недостатньо, потрібен робочий .py код."})
+                        continue
                     fallback = self._answer_from_tools()
                     if fallback:
                         self._last_answer = fallback
@@ -6597,7 +6622,7 @@ class AgentRunner:
                     # і лише потім — чесна причина з поясненням.
                     if (self._pending_hint and not self._observations
                             and step < budget - 1
-                            and self._may_override_model(result)):
+                            and self._may_override_model()):
                         self._emit("status",
                                    "Модель мовчить — пробую виконати дію напряму.")
                         if self._run_hints():
@@ -6669,7 +6694,7 @@ class AgentRunner:
                 if self._pending_hint and (
                         len(result.content.strip()) < 300
                         or self._wrote_code_in_chat(result.content)) \
-                        and self._may_override_model(result):
+                        and self._may_override_model():
                     if self._run_hints():
                         return
                 # ── Роутер прочитав файл, але правку ще НЕ зробив ───────────
@@ -7243,9 +7268,14 @@ class AgentRunner:
             # ``pkg/mod.py`` запуск ``python mod.py`` шукав файл у корені й
             # падав з «can't open file», а справжня помилка скрипта не
             # перевірялась зовсім (тихий пропуск).
-            text = self.registry.run_command(
+            self.registry.run_command(
                 f'"{sys.executable}" "{rel}"', timeout=20,
-                cwd=str(self.workspace)) or ""
+                cwd=str(self.workspace))
+            return False
+        except ToolError as exc:
+            text = str(exc)
+            if not text.startswith("$ "):
+                return False
         except Exception:  # noqa: BLE001 - перевірка не має ламати цикл
             LOG.debug("Пробний запуск не вдався", exc_info=True)
             return False
@@ -7253,9 +7283,6 @@ class AgentRunner:
         # не показуємо її моделі як провину її файлу.
         if "can't open file" in text or "No such file or directory" in text:
             LOG.info("Пробний запуск %s не знайшов файл — пропускаю", rel)
-            return False
-        failed = ("Traceback" in text) or ("Error" in text and "OK" not in text)
-        if not failed:
             return False
         self._emit("status", f"Пробний запуск {rel} впав — виправляю.")
         self.session.add_user(
@@ -7459,7 +7486,6 @@ class AgentRunner:
                        auto=True)
             self._emit("tool_result", outcome.output, name="write_file", ok=True,
                        call_id=f"salvage_{written}")
-            self._touched_files.append(path)
         if written:
             self._emit("status",
                        "Код був у чаті, а не у файлах — зберіг файли сам: "
@@ -7693,17 +7719,19 @@ def _path_from_caption(info: str, body: str, start: int) -> str:
     return ""
 
 
-def _arguments_dict(raw: str | dict[str, Any]) -> dict[str, Any]:
+def _arguments_dict(raw: Any) -> dict[str, Any]:
     if isinstance(raw, dict):
         return dict(raw)
-    text = (raw or "").strip()
-    if not text:
+    if raw is None or isinstance(raw, str) and not raw.strip():
         return {}
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        return {}
-    return data if isinstance(data, dict) else {}
+    if isinstance(raw, str):
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError("Аргументи мають бути коректним об'єктом JSON.") from exc
+        if isinstance(data, dict):
+            return data
+    raise ValueError("Аргументи мають бути коректним об'єктом JSON.")
 
 
 def _pretty_arguments(raw: str) -> str:

@@ -78,7 +78,7 @@ WRITE_TOOLS = frozenset({
 })
 
 #: Інструменти, які виконують команди (найризикованіші).
-EXEC_TOOLS = frozenset({"run_command"})
+EXEC_TOOLS = frozenset({"run_command", "terminal_run"})
 
 #: Мережеві й серверні дії MCP, які міняють стан, але не файли.
 MCP_MUTATING = frozenset({

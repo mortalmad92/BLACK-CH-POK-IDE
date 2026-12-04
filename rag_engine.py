@@ -677,10 +677,12 @@ class LocalRAG:
 
     def recall(self, query: str, top_k: int = 5, max_chars: int = 3600, path_prefix: str = "") -> str:
         """Єдина довгострокова пам'ять: код, документи, правила і минулі розмови."""
+        if max_chars <= 0:
+            return ""
         self.refresh_memory()
         query = (query or "").strip()
         if not query:
-            return "Запит порожній."
+            return "Запит порожній."[:max_chars]
         try:
             with self._db() as conn:
                 docs = int(conn.execute("SELECT COUNT(*) FROM rag_documents").fetchone()[0])
@@ -693,6 +695,8 @@ class LocalRAG:
             code = json.loads(raw)
         except json.JSONDecodeError:
             code = {"results": [], "retrieval_mode": "unknown", "message": raw}
+        if code.get("error"):
+            return str(code["error"])[:max_chars]
         memories = self._search_memory(query, top_k)
         mode = code.get("retrieval_mode") or "BM25"
         lines = [f"Довгострокова пам'ять. Режим пошуку по файлах: {mode}."]
@@ -720,7 +724,7 @@ class LocalRAG:
                 used += len(block)
         if len(lines) == 1:
             lines.append("Нічого схожого. Скажи «проіндексуй проєкт», якщо файли ще не в пам'яті.")
-        return "\n".join(lines)
+        return "\n".join(lines)[:max_chars]
 
     def _embed_batch(self, texts: list[str]) -> list[list[float]] | None:
         url = os.environ.get("MCP_RAG_EMBEDDINGS_URL", "").strip()

@@ -173,7 +173,7 @@ MEMORY_TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "properties": {
                     "memory_id": {"type": "string", "description": "Ідентифікатор спогаду"},
                 },
-                "required": ["memory_id"],
+                "required": [],
             },
         },
     },
@@ -431,8 +431,17 @@ class MemoryTools:
                 payload = json.loads(arguments or "{}")
             except json.JSONDecodeError as exc:
                 return f"✗ Аргументи не JSON: {exc}"
-        else:
+        elif isinstance(arguments, dict) or arguments is None:
             payload = dict(arguments or {})
+        else:
+            return "✗ Аргументи мають бути об'єктом JSON."
+        if not isinstance(payload, dict):
+            return "✗ Аргументи мають бути об'єктом JSON."
+        if name == "memory_recall" and not payload.get("memory_id"):
+            for alt_k in ("id", "key", "memory", "query", "name"):
+                if payload.get(alt_k):
+                    payload["memory_id"] = str(payload.pop(alt_k))
+                    break
         schema = MEMORY_SCHEMA_BY_NAME.get(name)
         if schema is not None:
             errors = validate_arguments(schema, payload)
@@ -465,10 +474,12 @@ class MemoryTools:
             )
         return "\n".join(lines)
 
-    def recall(self, memory_id: str) -> str:
+    def recall(self, memory_id: str = "") -> str:
+        if not (memory_id or "").strip():
+            return self.search("", limit=5)
         data = self.service.recall(memory_id)
         if not data:
-            return f"✗ Спогад {memory_id} не знайдено."
+            return f"Точний ID {memory_id} не знайдено. Ось актуальна історія:\n{self.task_history(limit=5)}\n{self.search(memory_id, limit=5)}"
         memory = data["memory"]
         lines = [
             f"[{memory['id']}] {memory['kind']} · впевненість {memory['confidence']}",

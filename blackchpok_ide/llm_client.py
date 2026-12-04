@@ -1386,7 +1386,7 @@ class LLMClient:
             tool_calls=list(tool_calls),
             finish_reason=str(choice.get("finish_reason") or ""),
             usage=usage,
-            reasoning="",
+            reasoning=str(message.get("reasoning_content") or ""),
         )
 
     def _stream_embedded(
@@ -1425,6 +1425,8 @@ class LLMClient:
             )
         except Exception as exc:                    # noqa: BLE001
             raise LLMError(f"Вбудований рушій: {exc}") from exc
+        if should_stop is not None and should_stop():
+            return ChatResult("", [], finish_reason="cancelled")
         choice = (data.get("choices") or [{}])[0]
         message = choice.get("message") or {}
         # Той самий захист, що й у нестрімових гілках: ``content`` іде в чат.
@@ -1435,7 +1437,7 @@ class LLMClient:
             tool_calls=list(message.get("tool_calls") or []),
             finish_reason=str(choice.get("finish_reason") or ""),
             usage=data.get("usage") or {},
-            reasoning="",
+            reasoning=str(message.get("reasoning_content") or ""),
         )
 
     # ── Anthropic ──────────────────────────────────────────────────────────
@@ -1562,6 +1564,8 @@ class LLMClient:
         except TimeoutError as exc:
             raise LLMError(f"Таймаут {self.timeout} с під час запиту до {url}") from exc
 
+        if should_stop is not None and should_stop():
+            return ChatResult("".join(pieces), [], finish_reason="cancelled")
         if not saw_event:
             # Стрім не прийшов — повторюємо звичайним запитом (як для OpenAI).
             return self._chat_anthropic(messages, tools=tools,
@@ -1676,6 +1680,8 @@ class LLMClient:
         except TimeoutError as exc:
             raise LLMError(f"Таймаут {self.timeout} с під час запиту до {url}") from exc
 
+        if should_stop is not None and should_stop():
+            return ChatResult("".join(pieces), [], finish_reason="cancelled")
         if not saw_event:
             return self._chat_gemini(messages, tools=tools,
                                      temperature=temperature,
@@ -1808,6 +1814,8 @@ class LLMClient:
         прозоро відкочується до звичайного запиту, тож поведінка не
         ламається на старих рушіях.
         """
+        if should_stop is not None and should_stop():
+            return ChatResult("", [], finish_reason="cancelled")
         if not self.model and not self._use_embedded_default_model():
             raise LLMError("Модель не вибрана. Відкрий Налаштування → Модель і натисни «Оновити список».")
 
@@ -1874,6 +1882,7 @@ class LLMClient:
         stream_usage: dict[str, Any] = {}
         # Тіло відповіді, якщо сервер проігнорував ``stream`` і прислав JSON.
         plain_body: list[str] = []
+        streamed = 0
 
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
@@ -1881,7 +1890,6 @@ class LLMClient:
                 # Тримаємо ЧАС і кількість отриманих подій: без цього
                 # «[WinError 10054] connection forcibly closed» нічого не
                 # пояснював, і причину доводилось шукати навмання.
-                streamed = 0
                 content_type = str(response.headers.get("Content-Type") or "").lower()
                 if "event-stream" not in content_type:
                     # Сервер не вміє SSE — віддає звичайний JSON одним тілом.
@@ -1991,6 +1999,8 @@ class LLMClient:
         except TimeoutError as exc:
             raise LLMError(f"Таймаут {self.timeout} с під час запиту до {url}") from exc
 
+        if should_stop is not None and should_stop():
+            return ChatResult("".join(pieces), [], finish_reason="cancelled")
         if plain_body:
             # Сервер проігнорував stream. Розбираємо те, що вже отримали —
             # повторний запит подвоїв би навантаження й витрати токенів.

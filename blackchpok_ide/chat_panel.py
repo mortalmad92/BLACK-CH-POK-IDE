@@ -25,7 +25,7 @@ from . import (autonomy, command_menu, deep_mode, deep_view, effort, markdown_vi
 from .agent import AgentEvent, AgentRunner
 from .agent_tools import ToolRegistry
 from .config import Settings
-from . import i18n
+from . import i18n, icons
 
 LOG = logging.getLogger("blackchpok.chat")
 
@@ -120,7 +120,7 @@ class _MessageCard(tk.Frame):
     """
 
     #: Відступ під карткою (px): розділяє повідомлення, не роблячи дірок.
-    GAP = 14
+    GAP = 10
 
     #: Розмір іконок дій (pt). Було 8 — на 4K-екрані цілитись мишею важко.
     ACTION_FONT_SIZE = 12
@@ -134,7 +134,7 @@ class _MessageCard(tk.Frame):
                     txt = str(child.cget("text") or "").strip()
                 except Exception:
                     pass
-                if txt in ("\u21bb", "\u29c9", "\u270e", "\u2715", "\u2713", "\u2192"):
+                if txt in ("\u21bb", "\U0001f4cb", "\u270e", "\u2715", "\u2713", "\u2192"):
                     if txt in seen:
                         child.destroy()
                     else:
@@ -147,15 +147,17 @@ class _MessageCard(tk.Frame):
         self.is_user = role == ROLE_USER
         _card_bg = theme.BG_ELEVATED if self.is_user else theme.BG_CARD
         _stripe_col = theme.CHAT_USER if self.is_user else theme.PURPLE
-        super().__init__(master, bg=_card_bg, bd=0, highlightthickness=1, highlightbackground=theme.BORDER)
+        super().__init__(master, bg=_card_bg, bd=0, highlightthickness=1,
+                         highlightbackground=theme.BORDER_SOFT)
         self.fonts = fonts
         self.role = role
         self._bg = _card_bg
         self._accent = _stripe_col
         bg = _card_bg
 
-        stripe = tk.Frame(self, bg=_stripe_col, width=3, bd=0, highlightthickness=0)
-        stripe.pack(side="left", fill="y")
+        if self.is_user:
+            stripe = tk.Frame(self, bg=_stripe_col, width=2, bd=0, highlightthickness=0)
+            stripe.pack(side="left", fill="y")
 
         body = tk.Frame(self, bg=_card_bg, bd=0, highlightthickness=0)
         body.pack(side="left", fill="both", expand=True,
@@ -201,7 +203,7 @@ class _MessageCard(tk.Frame):
         _raw_t = str(text or "").strip()
         _tip = str(tooltip or "").strip()
         _low_tip = _tip.lower()
-        if "\u043a\u043e\u043f\u0456" in _low_tip or _raw_t in ("\u29c9", "\u2398"):
+        if "\u043a\u043e\u043f\u0456" in _low_tip or _raw_t in ("\U0001f4cb", "\u2398"):
             _clean_label = i18n.tr("copy")
             _act_key = "copy"
         elif "\u043f\u043e\u0432\u0442\u043e\u0440" in _low_tip or _raw_t in ("\u21bb", "\u21ba", "\u21b6", "\u27f3"):
@@ -216,11 +218,11 @@ class _MessageCard(tk.Frame):
         else:
             _clean_label = _raw_t
             _act_key = _tip or _raw_t
+        icon = {"copy": "copy", "retry": "refresh", "edit": "edit", "continue": "play"}.get(_act_key)
 
         for _existing in list(self.extra.winfo_children()):
             try:
-                if getattr(_existing, "_act_key", None) == _act_key or str(_existing.cget("text") or "") == _clean_label:
-                    _existing.configure(text=_clean_label)
+                if getattr(_existing, "_act_key", None) == _act_key:
                     _existing.command = command
                     return _existing
             except Exception:
@@ -231,9 +233,13 @@ class _MessageCard(tk.Frame):
                                    font=theme.font(9),
                                    padx=7, pady=2, anchor="center")
         label._act_key = _act_key
+        if icon:
+            label._vec_img_ref = icons.get_icon(icon, color=theme.FG_DIM, size=18, palette=False)
+            label._vec_locked = True
+            label.configure(text="", image=label._vec_img_ref, compound="center")
         label.pack(side="left", padx=(2, 0))
-        if tooltip:
-            widgets.Tip(label, tooltip)
+        if tooltip or icon:
+            widgets.Tip(label, tooltip or _clean_label)
         return label
 
 
@@ -684,6 +690,8 @@ class ChatPanel(tk.Frame):
 
         _td_head = tk.Frame(self.thoughts_dock, bg=theme.BG_CARD)
         _td_head.grid(row=1, column=0, columnspan=2, sticky="ew", padx=6, pady=(2, 0))
+        tk.Label(_td_head, text="Хід роботи", bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
+                 font=theme.font(9, "bold"), padx=6, pady=4).pack(side="left")
 
         self._thoughts_grip = tk.Frame(self.thoughts_dock, bg=theme.BORDER, height=3, cursor="sb_v_double_arrow")
         self._thoughts_grip.grid(row=0, column=0, columnspan=2, sticky="ew")
@@ -741,16 +749,17 @@ class ChatPanel(tk.Frame):
         self._thoughts_text.grid(row=2, column=0, sticky="nsew", padx=(4, 0), pady=(0, 4))
         self._thoughts_scroll.configure(command=self._thoughts_text.yview)
         self._thoughts_text.configure(yscrollcommand=self._thoughts_scroll.set)
-        self._thoughts_text.tag_configure("stage", foreground=theme.ACCENT, font=theme.font(8, "bold"))
-        self._thoughts_text.tag_configure("thought", foreground="#9CA3AF")
-        self._thoughts_text.tag_configure("step", foreground="#7DD3FC")
         self._thoughts_text.configure(font=theme.font(9), spacing1=2, spacing3=2, padx=10, pady=6)
-        self._thoughts_text.tag_configure("stage", foreground="#93C5FD", font=theme.font(9, "bold"))
-        self._thoughts_text.tag_configure("step_num", foreground="#64748B", font=theme.font(8, "bold"))
-        self._thoughts_text.tag_configure("step", foreground="#CBD5E1", font=theme.font(9))
-        self._thoughts_text.tag_configure("copy_btn", foreground="#38BDF8", font=theme.font(8, "bold"))
-        self._thoughts_text.tag_configure("thought_url", foreground="#38BDF8", underline=True, font=theme.font(9, "bold"))
-        self._thoughts_text.tag_configure("thought_url_hint", foreground="#64748B", font=theme.font(8, "italic"))
+        self._thoughts_text.tag_configure("stage", foreground=theme.FG_BRIGHT,
+                                          font=theme.font(9, "bold"), spacing1=6)
+        self._thoughts_text.tag_configure("step_num", foreground=theme.FG_FAINT)
+        self._thoughts_text.tag_configure("step", foreground=theme.FG, lmargin2=24)
+        self._thoughts_text.tag_configure("copy_btn", foreground=theme.ACCENT, font=theme.font(8, "bold"))
+        self._thoughts_text.tag_configure("thought_url", foreground=theme.ACCENT, underline=True)
+        self._thoughts_text.bind("<Button-3>", self._thought_menu)
+        self._thoughts_text.bind("<Shift-F10>", self._thought_menu)
+        self._thoughts_text.bind("<Control-a>", lambda _event: (self._select_widget(self._thoughts_text), "break")[1])
+        self._thoughts_text.bind("<Control-c>", lambda _event: (widgets.clipboard_copy(self._thoughts_text), "break")[1])
         self.after(350, self._load_thought_stages)
         self._thoughts_canvas.grid_remove()
         self._thoughts_body = tk.Frame(self._thoughts_canvas, bg=theme.BG_CARD)
@@ -921,8 +930,8 @@ class ChatPanel(tk.Frame):
             widget.bind("<Button-1>", lambda _e: self._thought_toggle())
 
         # 2b. Сам композер: одна компактна картка, без «стіни» на весь екран.
-        self._composer_grip = tk.Frame(self.bottom_box, bg=theme.BORDER_SOFT, height=5, cursor="sb_v_double_arrow")
-        self._composer_grip.grid(row=3, column=0, sticky="ew", padx=theme.SPACE_MD, pady=(2, 2))
+        self._composer_grip = tk.Frame(self.bottom_box, bg=theme.BORDER_SOFT, height=4, cursor="sb_v_double_arrow")
+        self._composer_grip.grid(row=4, column=0, sticky="ew", padx=theme.SPACE_MD, pady=2)
         self._grip_start_y = 0
         self._grip_start_sash = 0
 
@@ -947,7 +956,8 @@ class ChatPanel(tk.Frame):
                 idx = getattr(self, "_grip_sash_idx", max(0, len(vs.panes()) - 2))
                 total_h = int(vs.winfo_height())
                 dy = ev.y_root - self._grip_start_y
-                new_sash = max(160, min(total_h - 95, self._grip_start_sash + dy))
+                new_sash = min(max(0, total_h - theme.COMPOSER_HEIGHT),
+                               max(160, self._grip_start_sash + dy))
                 vs.sashpos(idx, new_sash)
                 if hasattr(top, "layout"):
                     top.layout.set("composer_height", total_h - new_sash)
@@ -956,6 +966,19 @@ class ChatPanel(tk.Frame):
 
         self._composer_grip.bind("<ButtonPress-1>", _on_grip_press)
         self._composer_grip.bind("<B1-Motion>", _on_grip_drag)
+
+        def _reset_composer_height(_event) -> str:
+            top = self.winfo_toplevel()
+            split = getattr(top, "v_split", None)
+            if split is not None and len(split.panes()) >= 2:
+                self._grip_start_sash = 0
+                split.sashpos(len(split.panes()) - 2,
+                              max(0, split.winfo_height() - theme.COMPOSER_HEIGHT))
+                if hasattr(top, "layout"):
+                    top.layout.set("composer_height", theme.COMPOSER_HEIGHT)
+            return "break"
+
+        self._composer_grip.bind("<Double-Button-1>", _reset_composer_height)
         self._composer_grip.bind("<Enter>", lambda _e: self._composer_grip.configure(bg=theme.ACCENT))
         self._composer_grip.bind("<Leave>", lambda _e: self._composer_grip.configure(bg=theme.BORDER_SOFT))
         widgets.Tip(self._composer_grip, "\u041f\u043e\u0442\u044f\u0433\u043d\u0456\u0442\u044c \u0432\u0433\u043e\u0440\u0443 \u0430\u0431\u043e \u0432\u043d\u0438\u0437, \u0449\u043e\u0431 \u0437\u043c\u0456\u043d\u0438\u0442\u0438 \u0432\u0438\u0441\u043e\u0442\u0443 \u043f\u043e\u043b\u044f \u0432\u0432\u043e\u0434\u0443")
@@ -988,10 +1011,20 @@ class ChatPanel(tk.Frame):
         #   2 — рядок дій (＋, /, дозволи, модель, черга, голос, надіслати)
         #   3 — підказка під полем
         self.space_row = tk.Frame(box, bg=theme.BG_INPUT)
-        self.space_row.grid(row=0, column=0, sticky="ew",
-                            padx=(theme.SPACE_MD, theme.SPACE_MD),
-                            pady=(theme.SPACE_SM, 0))
         self.space_row.columnconfigure(2, weight=1)
+        self._input_live_bar = tk.Frame(box, bg=theme.BG_INPUT)
+        self._input_live_bar.columnconfigure(1, weight=1)
+        self._input_wave_canvas = tk.Canvas(self._input_live_bar, height=3, bg=theme.BG_INPUT, bd=0, highlightthickness=0)
+        self._input_wave_canvas.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 3))
+        self._input_live_dot = tk.Label(self._input_live_bar, text="\u25cf", bg=theme.BG_INPUT, fg=theme.ACCENT, font=theme.font(9, "bold"))
+        self._input_live_dot.grid(row=1, column=0, padx=(theme.SPACE_LG, 5), pady=(0, 2))
+        self._input_live_lbl = tk.Label(self._input_live_bar, text="Модель працює...", bg=theme.BG_INPUT, fg=theme.FG_BRIGHT, font=theme.font(8, "bold"), anchor="w")
+        self._input_live_lbl.grid(row=1, column=1, sticky="ew", pady=(0, 2))
+        self._input_live_timer = tk.Label(self._input_live_bar, text="0.0с", bg=theme.BG_INPUT, fg=theme.FG_DIM, font=theme.font(8), anchor="e")
+        self._input_live_timer.grid(row=1, column=2, padx=(6, theme.SPACE_LG), pady=(0, 2))
+        self._input_live_after = None
+        self._input_live_t0 = 0.0
+        self._input_live_phase = 0
 
         # ── ПІГУЛКИ ТЕКИ БІЛЬШЕ НЕМАЄ (21.11.2026) ────────────────────────
         # Вимога користувача: «Заборони змінювати привязку до однієї теки.
@@ -1039,14 +1072,14 @@ class ChatPanel(tk.Frame):
             ch_btn = widgets.HoverLabel(
                 prompt_chips_bar, text=chip_lbl, command=lambda p=chip_prompt: _use_chip(p),
                 bg=theme.BG_CARD, fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
-                hover_fg=theme.FG_BRIGHT, font=theme.font(8), padx=14, pady=4
+                hover_fg=theme.FG_BRIGHT, font=theme.font(8), padx=8, pady=3
             )
             ch_btn.pack(side="left", padx=(0, 6))
         self.input_box = tk.Text(
             box, height=2, width=30, wrap="word", bd=0, highlightthickness=0,
             background=theme.BG_INPUT, foreground=theme.FG, insertbackground=theme.FG_BRIGHT,
             font=self.fonts.chat, padx=theme.SPACE_LG, pady=theme.SPACE_MD,
-            spacing1=1, spacing3=2,
+            spacing1=1, spacing3=2, undo=True,
         )
         # ``sticky="nsew"``, а не лише ``ew``: поле вводу мусить забирати
         # залишок висоти композера. З ``ew`` воно лишалось рівно два рядки,
@@ -1067,7 +1100,11 @@ class ChatPanel(tk.Frame):
         # Гарячі клавіші були, а правий клік нічого не робив: людина, яка
         # звикла до контекстного меню, не могла ні вставити, ні скопіювати.
         self.input_box.bind("<Button-3>", self._input_menu)
+        self.input_box.bind("<Shift-F10>", self._input_menu)
         self.input_box.bind("<<Modified>>", self._on_input_modified)
+        self.input_prompt = tk.Label(self.input_box, text="Напишіть повідомлення…",
+                                     bg=theme.BG_INPUT, fg=theme.FG_DIM, font=self.fonts.chat)
+        self.input_prompt.bind("<Button-1>", lambda _event: self.input_box.focus_set())
 
         #: Смуга прикріплених зображень — над полем вводу.
         #:
@@ -1113,11 +1150,11 @@ class ChatPanel(tk.Frame):
         # вгадування типу за розширенням: користувач не бачив, що агент
         # узагалі вміє дивитись зображення.
         widgets.IconButton(tools_row, "\uff0b", self._attach_file, bg=theme.BG_CARD, fg=theme.FG,
-                           font=theme.font(13, "bold"), size=30, tooltip="\u0414\u043e\u0434\u0430\u0442\u0438 \u0444\u0430\u0439\u043b").grid(
+                           icon="paperclip", size=22, tooltip="\u0414\u043e\u0434\u0430\u0442\u0438 \u0444\u0430\u0439\u043b").grid(
             row=0, column=0, padx=(0, 4))
-        self.commands_btn = tk.Label(tools_row, text="/", bg=theme.BG_CARD, fg=theme.FG, font=theme.font(12, "bold"), width=3, pady=4, cursor="hand2")
+        self.commands_btn = widgets.IconButton(tools_row, "/", self.toggle_command_menu,
+                                                bg=theme.BG_CARD, fg=theme.FG, icon="command", size=22)
         self.commands_btn.grid(row=0, column=1, padx=(0, 6))
-        self.commands_btn.bind("<Button-1>", lambda _e: self.toggle_command_menu())
         widgets.Tip(self.commands_btn, "\u041a\u043e\u043c\u0430\u043d\u0434\u0438 (/)")
         self.permission_label = None
         self.model_button = tk.Label(tools_row, text="", bg=theme.BG_CARD, fg=theme.FG, font=theme.font(8), padx=10, pady=5, cursor="hand2")
@@ -1128,24 +1165,22 @@ class ChatPanel(tk.Frame):
         self.mode_label.grid(row=0, column=4, sticky="e", padx=(0, 8))
         self.mode_label.bind("<Button-1>", lambda _e: self._show_hot_queue_popup())
         self.after(500, self._refresh_queue_badge)
-        self.queue_btn = widgets.IconButton(tools_row, "\u2630", self._queue_current, bg=theme.BG_CARD, fg=theme.FG, font=theme.font(12), size=30, tooltip="\u0414\u043e\u0434\u0430\u0442\u0438 \u0432 \u0447\u0435\u0440\u0433\u0443 \u0437\u0430\u0432\u0434\u0430\u043d\u044c")
+        self.queue_btn = widgets.IconButton(tools_row, "\u2630", self._queue_current, bg=theme.BG_CARD, fg=theme.FG, icon="list", size=22, tooltip="\u0414\u043e\u0434\u0430\u0442\u0438 \u0432 \u0447\u0435\u0440\u0433\u0443 \u0437\u0430\u0432\u0434\u0430\u043d\u044c")
         self.queue_btn.grid(row=0, column=5, padx=(0, 4))
-        self.stop_btn = widgets.IconButton(tools_row, "\u23f9", self.stop, bg=theme.BG_CARD, fg=getattr(theme, "ERR", getattr(theme, "RED", "#f85149")), font=theme.font(12), size=30, tooltip="\u0417\u0443\u043f\u0438\u043d\u0438\u0442\u0438 \u0430\u0433\u0435\u043d\u0442\u0430")
+        self.stop_btn = widgets.IconButton(tools_row, "\u23f9", self.stop, bg=theme.BG_CARD, fg=getattr(theme, "ERR", getattr(theme, "RED", "#f85149")), icon="stop", size=22, tooltip="\u0417\u0443\u043f\u0438\u043d\u0438\u0442\u0438 \u0430\u0433\u0435\u043d\u0442\u0430")
         self.stop_btn.grid(row=0, column=6, padx=(0, 4))
         self.voice_settings = voice.VoiceSettings()
         self.voice_btn = voice_panel.VoiceButton(tools_row, self.fonts, settings=self.voice_settings, on_text=self._on_voice_text, on_status=self._note, bg=theme.BG_CARD)
         self.voice_btn.grid(row=0, column=7, padx=(0, 4))
-        self.image_btn = widgets.IconButton(tools_row, "\U0001f5bc", self._attach_image_dialog, bg=theme.BG_CARD, fg=theme.FG, font=theme.font(12), size=30, tooltip="\u0414\u043e\u0434\u0430\u0442\u0438 \u0437\u043e\u0431\u0440\u0430\u0436\u0435\u043d\u043d\u044f")
+        self.image_btn = widgets.IconButton(tools_row, "\U0001f5bc", self._attach_image_dialog, bg=theme.BG_CARD, fg=theme.FG, icon="image", size=22, tooltip="\u0414\u043e\u0434\u0430\u0442\u0438 \u0437\u043e\u0431\u0440\u0430\u0436\u0435\u043d\u043d\u044f")
         self.image_btn.grid(row=0, column=8, padx=(0, 6))
-        self.send_btn = widgets.IconButton(tools_row, "\u27a4", self._send_from_box, bg=theme.ACCENT, fg=theme.ON_ACCENT, font=theme.font(13, "bold"), size=32, tooltip="\u041d\u0430\u0434\u0456\u0441\u043b\u0430\u0442\u0438 (Enter)")
+        self.send_btn = widgets.IconButton(tools_row, "\u27a4", self._send_from_box, bg=theme.ACCENT, fg=theme.ON_ACCENT, hover_bg=theme.ACCENT_HOVER, icon="send", size=24, tooltip="\u041d\u0430\u0434\u0456\u0441\u043b\u0430\u0442\u0438 (Enter)")
         self.send_btn.grid(row=0, column=9)
 
         # 2c. Смуга статистики контексту — тонкий рядок під композером.
-        # Рядок 4, а не 3: композер зайняв row=3, і два віджети в одній
-        # комірці grid накладались — поле вводу зникало з екрана.
         self.stats_bar = stats_bar.StatsBar(self.bottom_box, self.fonts, bg=theme.BG_ALT)
-        self.stats_bar.grid(row=5, column=0, sticky="ew", padx=theme.SPACE_SM,
-                           pady=(2, theme.SPACE_LG))
+        self.stats_bar.grid(row=6, column=0, sticky="ew", padx=theme.SPACE_SM,
+                           pady=(2, theme.SPACE_SM))
 
         # Композер у зовнішньому контейнері (для тестів і вбудовування).
         #
@@ -1163,9 +1198,6 @@ class ChatPanel(tk.Frame):
             except tk.TclError:
                 pass
         self.after(180, self._sync_input_height)
-
-        #: Рядок, який забирає весь залишок висоти композера.
-        self.bottom_box.rowconfigure(4, weight=1)
 
         # Показати поточний режим дозволів і модель одразу після побудови.
         self._paint_permission_label()
@@ -1225,16 +1257,10 @@ class ChatPanel(tk.Frame):
         self._cards.append(card)
 
     def _wrap_width(self) -> int:
-        return min(860, max(360, self.winfo_width() - 64))
-        """Ширина тексту в картках — за фактичною шириною стрічки.
-
-        Стрічка живе в обмеженій колонці (``max_content_width``), тому
-        беремо ширину ``feed``, а не панелі: інакше довгі рядки обрізались
-        би на правому краї. Мінімум 220 px лишає текст читабельним навіть
-        у вузькому вікні.
-        """
+        """Ширина тексту за фактичною шириною стрічки з урахуванням полів."""
         width = 0
-        for candidate in (self.feed, getattr(self.scroll, "canvas", None), self):
+        for candidate in (getattr(self, "feed", None),
+                          getattr(getattr(self, "scroll", None), "canvas", None), self):
             try:
                 if candidate is not None and candidate.winfo_exists():
                     width = candidate.winfo_width()
@@ -1244,23 +1270,12 @@ class ChatPanel(tk.Frame):
                 break
         if width <= 40:
             width = self.settings.ui.chat_width
-        return max(220, width - theme.SPACE_XL * 2)
+        return max(40, width - theme.SPACE_XL * 2)
 
     def _new_card(self, role: str, accent: str = theme.FG_DIM,
                   bg: str = theme.BG_CARD) -> _MessageCard:
-        # Усе на одному полотні — жодних «коробок». Раніше картки малювались
-        # на BG_CARD (світліше за полотно), і розмова виглядала як стос сірих
-        # блоків: журнал роботи, diff і відповіді мали власні прямокутники.
-        # Тепер ієрархію тримають лише відступ, акцентна смужка в репліці
-        # людини й типографіка — як у сучасних агентних редакторах.
-        is_user = role == ROLE_USER
-        card = _MessageCard(self.feed, self.fonts, role, accent=accent, bg=theme.BG)
-        # Запит користувача дістає акцентну смужку ліворуч: око одразу
-        # відрізняє «що попросили» від «що зробив агент», не читаючи підписів.
-        side = theme.SPACE_SM if is_user else 2
-        card.pack(fill="x", padx=side, pady=(2, _MessageCard.GAP))
-        if is_user:
-            tk.Frame(card, bg=theme.CHAT_USER, width=2).place(x=0, y=2, relheight=0.96)
+        card = _MessageCard(self.feed, self.fonts, role, accent=accent, bg=bg)
+        card.pack(fill="x", padx=theme.SPACE_SM, pady=(2, _MessageCard.GAP))
         self._cards.append(card)
         self._trim_cards()
         card.role_name = role
@@ -1364,6 +1379,8 @@ class ChatPanel(tk.Frame):
         except tk.TclError:
             return
         self._bind_text_wheel(widget)
+        widget.bind("<Button-3>", lambda event: self._text_menu(event, card))
+        widget.bind("<Shift-F10>", lambda event: self._text_menu(event, card))
 
     def _bind_text_wheel(self, widget: tk.Text) -> None:
         """Колесо миші над текстом картки прокручує СТРІЧКУ, а не текст.
@@ -1927,7 +1944,89 @@ class ChatPanel(tk.Frame):
         if self.on_busy_change:
             safe.call_quiet(self.on_busy_change, busy, where="оновлення стану агента")
 
+    def _set_input_live_status(self, text: str) -> None:
+        clean = (text or "").strip()
+        if clean and hasattr(self, "_input_live_lbl"):
+            try: self._input_live_lbl.configure(text=clean)
+            except tk.TclError: pass
+
+    def _start_input_live_indicator(self) -> None:
+        if not hasattr(self, "_input_live_bar"): return
+        import time as _t
+        self._input_live_t0, self._input_live_phase = _t.monotonic(), 0
+        try:
+            self._input_live_lbl.configure(text="Модель виконує запит...")
+            self._input_live_timer.configure(text="0.0с")
+            self._input_live_dot.grid_remove()
+            self._input_live_lbl.grid_remove()
+            self._input_live_timer.grid_remove()
+            self._input_live_bar.grid(row=0, column=0, sticky="ew", padx=1, pady=0)
+            self.composer_card.configure(highlightbackground=theme.ACCENT, highlightcolor=theme.ACCENT)
+        except Exception: pass
+        if getattr(self, "_input_live_after", None) is not None: return
+        dots = ("\u25cf", "\u25c9", "\u25cb", "\u25c9")
+        cols = (getattr(theme, "ACCENT", "#38bdf8"), getattr(theme, "SUCCESS", "#22c55e"), getattr(theme, "ACCENT", "#38bdf8"), getattr(theme, "INFO", "#60a5fa"))
+        def _tick() -> None:
+            if not getattr(self, "_busy", False):
+                self._input_live_after = None
+                return
+            try:
+                self._input_live_phase += 1
+                col = cols[self._input_live_phase % 4]
+                self._input_live_dot.configure(text=dots[self._input_live_phase % 4], fg=col)
+                _el = max(0.0, _t.monotonic() - self._input_live_t0)
+                self._input_live_timer.configure(text=f"{_el:.1f}с")
+                _st = getattr(self, "_input_live_status", "Модель виконує запит...")
+                if hasattr(self, "hint_label"):
+                    self.hint_label.configure(text=f" {_st}  {_el:.1f}с", fg=col)
+                c = self._input_wave_canvas
+                c.delete("wave")
+                w = max(60, c.winfo_width())
+                sw = max(48, int(w * 0.28))
+                pos = (self._input_live_phase * 14) % (w + sw) - sw
+                c.create_rectangle(0, 0, w, 3, fill=theme.BORDER_SOFT, outline="", tags="wave")
+                c.create_rectangle(pos, 0, pos + sw, 3, fill=col, outline="", tags="wave")
+                self._input_live_after = self.after(65, _tick)
+            except tk.TclError:
+                self._input_live_after = None
+        self._input_live_after = self.after(40, _tick)
+
+    def _ensure_input_live_running(self, status_text: str = "") -> None:
+        if not getattr(self, "_busy", False):
+            return
+        if getattr(self, "_input_live_hide_after", None) is not None:
+            try: self.after_cancel(self._input_live_hide_after)
+            except Exception: pass
+            self._input_live_hide_after = None
+        if getattr(self, "_input_live_after", None) is None:
+            self._start_input_live_indicator()
+        if status_text:
+            self._set_input_live_status(status_text)
+
+    def _stop_input_live_indicator(self) -> None:
+        if getattr(self, "_input_live_hide_after", None) is not None:
+            try: self.after_cancel(self._input_live_hide_after)
+            except Exception: pass
+        def _do_hide() -> None:
+            self._input_live_hide_after = None
+            if getattr(self, "_busy", False):
+                return
+            if getattr(self, "_input_live_after", None) is not None:
+                try: self.after_cancel(self._input_live_after)
+                except Exception: pass
+                self._input_live_after = None
+            try:
+                self._input_live_bar.grid_remove()
+                self.composer_card.configure(highlightbackground=theme.BORDER_SOFT, highlightcolor=theme.BORDER_SOFT)
+                if hasattr(self, "hint_label"):
+                    self.hint_label.configure(fg=theme.FG_FAINT)
+                if hasattr(self, "_refresh_hint"):
+                    self._refresh_hint()
+            except Exception: pass
+        self._input_live_hide_after = self.after(650, _do_hide)
+
     def _start_spinner(self) -> None:
+        self._start_input_live_indicator()
         if self._spin_after is not None:
             return
         frames = "◐◓◑◒"
@@ -1944,6 +2043,7 @@ class ChatPanel(tk.Frame):
         self._spin_after = self.after(220, tick)
 
     def _stop_spinner(self) -> None:
+        self._stop_input_live_indicator()
         if self._spin_after is not None:
             try:
                 self.after_cancel(self._spin_after)
@@ -1956,6 +2056,17 @@ class ChatPanel(tk.Frame):
             pass
 
     def new_chat(self) -> None:
+        self._busy = False
+        try:
+            if getattr(self, "_input_live_after", None) is not None:
+                self.after_cancel(self._input_live_after)
+                self._input_live_after = None
+            if hasattr(self, "_input_live_bar"):
+                self._input_live_bar.grid_remove()
+            if hasattr(self, "composer_card"):
+                self.composer_card.configure(highlightbackground=theme.BORDER_SOFT, highlightcolor=theme.BORDER_SOFT)
+        except Exception:
+            pass
         if self.runner:
             self.runner.reset()
         self._clear_work_log()
@@ -2081,7 +2192,7 @@ class ChatPanel(tk.Frame):
                     self._body_text(card, text, tag_colour=theme.FG_BRIGHT)
                     card.add_action("\u21ba", lambda t=text: self.rerun(t), "\u041f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
                     card.add_action("\u270e", lambda t=text: self.set_text(t), "\u0420\u0435\u0434\u0430\u0433\u0443\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
-                    card.add_action("\u29c9", lambda t=text: self._copy(t), "\u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
+                    card.add_action("\U0001f4cb", lambda t=text: self._copy(t), "\u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
                     self.transcript.add(f"\n{ROLE_USER}\n{text}\n")
                 elif role == "assistant":
                     self._add_assistant(text)
@@ -2581,27 +2692,6 @@ class ChatPanel(tk.Frame):
             raw = self.input_box.get("1.0", "end-1c")
             disp = max(1, raw.count("\n") + 1)
         target = max(2, min(12, disp))
-        cur_h = int(self.input_box.cget("height") or 2)
-        if cur_h != target:
-            self.input_box.configure(height=target)
-        try:
-            host = self.bottom_box.master
-            if isinstance(host, tk.PanedWindow) and len(host.panes()) >= 2:
-                total_h = host.winfo_height()
-                if total_h > 260:
-                    want_composer = 118 + (target - 2) * 22
-                    host.sash_place(0, 0, max(180, total_h - want_composer))
-        except Exception:
-            pass
-
-    def _sync_input_height(self) -> None:
-        try:
-            raw = self.input_box.get("1.0", "end-1c")
-            disp = int(self.input_box.count("1.0", "end-1c", "displaylines")[0] or 1) if raw else 1
-        except Exception:
-            raw = self.input_box.get("1.0", "end-1c")
-            disp = max(1, raw.count("\n") + 1)
-        target = max(2, min(12, disp))
         if int(self.input_box.cget("height") or 2) != target:
             self.input_box.configure(height=target)
         try:
@@ -2620,7 +2710,6 @@ class ChatPanel(tk.Frame):
         self.input_box.edit_modified(False)
         self._refresh_hint()
         self._sync_input_height()
-        self._sync_input_height()
 
     def _select_all(self, _event=None) -> str:
         """Ctrl+A — виділити весь текст у полі введення."""
@@ -2633,6 +2722,27 @@ class ChatPanel(tk.Frame):
         return "break"
 
     # ── контекстне меню правої кнопки (вимога 21.11.2026) ──────────────────
+    def _chat_menu(self, event, items, *, shortcuts=None) -> None:
+        previous = getattr(self, "_chat_context_menu", None)
+        if previous is not None:
+            previous.destroy()
+        menu = tk.Menu(self, tearoff=False)
+        self._chat_context_menu = menu
+        for label, action in items:
+            if not label:
+                menu.add_separator()
+            else:
+                menu.add_command(label=i18n.tr(label), command=action,
+                                 accelerator=(shortcuts or {}).get(label, ""),
+                                 state="normal" if action else "disabled")
+        try:
+            if getattr(event, "keysym", "") == "F10":
+                menu.tk_popup(event.widget.winfo_rootx() + 12, event.widget.winfo_rooty() + 18)
+            else:
+                menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
     def _input_menu(self, event=None) -> str:
         """Права кнопка в полі вводу: вставити, скопіювати, вирізати, очистити.
 
@@ -2651,22 +2761,18 @@ class ChatPanel(tk.Frame):
         * **Виділити все**;
         * **Очистити поле** — те, що найчастіше потрібно після довгого тексту.
         """
+        self.input_box.focus_set()
         has_selection = self._has_selection()
-        items: list[tuple[str, Optional[Callable[[], None]]]] = [
-            ("Вставити", self._clip_paste),
-        ]
-        if has_selection:
-            items.append(("Копіювати", self._clip_copy))
-            items.append(("Вирізати", self._clip_cut))
-        items.extend([
-            ("", None),
-            ("Виділити все", self._select_all),
-            ("Очистити поле", self._clear_input),
-        ])
-        try:
-            widgets.context_menu(self, items, event)
-        except tk.TclError:
-            pass
+        if not has_selection and getattr(event, "num", None) == 3:
+            self.input_box.mark_set("insert", f"@{event.x},{event.y}")
+        shortcuts = {"Вирізати": "Ctrl+X", "Копіювати": "Ctrl+C",
+                     "Вставити": "Ctrl+V", "Виділити все": "Ctrl+A"}
+        self._chat_menu(event, [
+            ("Вирізати", self._clip_cut if has_selection else None),
+            ("Копіювати", self._clip_copy if has_selection else None),
+            ("Вставити", self._clip_paste), ("", None),
+            ("Виділити все", self._select_all), ("Очистити поле", self._clear_input),
+        ], shortcuts=shortcuts)
         return "break"
 
     def _has_selection(self) -> bool:
@@ -2695,24 +2801,22 @@ class ChatPanel(tk.Frame):
         widget = event.widget if event is not None else None
         selected = ""
         try:
-            selected = widget.selection_get() if widget is not None else ""
-        except Exception:                        # noqa: BLE001 - немає виділення
+            selected = widget.get("sel.first", "sel.last") if widget is not None else ""
+        except (AttributeError, tk.TclError):
             selected = ""
         own = str(getattr(card, "text", "") or "")
         items: list[tuple[str, Optional[Callable[[], None]]]] = []
         if selected:
             items.append(("Копіювати виділене",
                           lambda t=selected: self._copy(t)))
-        items.append(("Копіювати цю відповідь", lambda: self._copy(own)))
+        label = "Копіювати запит" if card.is_user else "Копіювати цю відповідь"
+        items.append((label, lambda: self._copy(own)))
         items.append(("Виділити все", lambda w=widget: self._select_widget(w)))
         items.extend([
             ("", None),
             ("Вставити в поле вводу", self._paste_into_input),
         ])
-        try:
-            widgets.context_menu(self, items, event)
-        except tk.TclError:
-            pass
+        self._chat_menu(event, items)
         return "break"
 
     def _select_widget(self, widget) -> None:
@@ -2726,61 +2830,23 @@ class ChatPanel(tk.Frame):
 
     def _paste_into_input(self) -> None:
         """Вставити буфер обміну в поле вводу (з будь-якої картки)."""
-        try:
-            text = str(self.clipboard_get() or "")
-        except tk.TclError:
-            self._note("Буфер обміну порожній.")
-            return
-        if not text:
-            self._note("Буфер обміну порожній.")
-            return
-        self._clear_placeholder()
-        try:
-            self.input_box.insert("insert", text)
+        if widgets.clipboard_paste(self.input_box):
             self.input_box.focus_set()
-        except tk.TclError:
-            return
-        self._note("Вставлено в поле вводу.")
+            self._refresh_hint()
 
     def _clip_copy(self) -> str:
         """Ctrl+C — скопіювати виділене з поля."""
-        try:
-            selected = self.input_box.get("sel.first", "sel.last")
-        except tk.TclError:
-            return "break"
-        try:
-            self.clipboard_clear()
-            self.clipboard_append(selected)
-        except tk.TclError:
-            pass
+        widgets.clipboard_copy(self.input_box)
         return "break"
 
     def _clip_cut(self) -> str:
         """Ctrl+X — вирізати виділене з поля."""
-        try:
-            selected = self.input_box.get("sel.first", "sel.last")
-        except tk.TclError:
-            return "break"
-        try:
-            self.clipboard_clear()
-            self.clipboard_append(selected)
-            self.input_box.delete("sel.first", "sel.last")
-        except tk.TclError:
-            pass
+        widgets.clipboard_cut(self.input_box)
         return "break"
 
     def _clip_paste(self, _event=None) -> str:
         """Ctrl+V — вставити з буфера обміну."""
-        try:
-            text = self.clipboard_get()
-        except tk.TclError:
-            return "break"
-        try:
-            if self.input_box.tag_ranges("sel"):
-                self.input_box.delete("sel.first", "sel.last")
-            self.input_box.insert("insert", text)
-        except tk.TclError:
-            pass
+        self._paste_into_input()
         return "break"
 
     def _on_return(self, event) -> str:
@@ -2835,7 +2901,14 @@ class ChatPanel(tk.Frame):
         if self.runner and self.runner.busy:
             self._note("Зачекай: агент ще виконує попередній запит.", kind="error")
             return
-        self._note(f"Повторюю запит: {clean[:80]}")
+        if getattr(self, "_cards", None):
+            last_c = self._cards[-1]
+            if getattr(last_c, "is_user", False) and str(getattr(last_c, "text", "") or "").strip() == clean:
+                try:
+                    last_c.destroy()
+                    self._cards.pop()
+                except Exception:
+                    pass
         self._send(clean)
 
     def edit_last_message(self) -> None:
@@ -2867,9 +2940,12 @@ class ChatPanel(tk.Frame):
     def _refresh_hint(self) -> None:
         """Оновити підказку залежно від того, чи поле заповнене."""
         try:
-            filled = bool(self.input_box.get("1.0", "end-1c").strip())
-            self.hint_label.configure(
-                text="" if filled else "Enter — надіслати · Shift+Enter — новий рядок")
+            filled = bool(self.input_box.get("1.0", "end-1c"))
+            self.hint_label.configure(text="Enter — надіслати · Shift+Enter — новий рядок")
+            if filled:
+                self.input_prompt.place_forget()
+            else:
+                self.input_prompt.place(x=theme.SPACE_LG, y=theme.SPACE_MD)
         except (tk.TclError, AttributeError):
             pass
 
@@ -3099,10 +3175,18 @@ class ChatPanel(tk.Frame):
         # BlackChpok IDE 3.0.0
         self._post_answer_quiet = False
         try:
-            while self._cards and getattr(self._cards[-1], "role_name", "") == ROLE_USER:
+            while self._cards:
+                _last = self._cards[-1]
+                _is_u = bool(getattr(_last, "is_user", False)) or getattr(_last, "role", "") == ROLE_USER or getattr(_last, "title", "") == ROLE_USER
+                if not _is_u:
+                    break
                 _old_c = self._cards.pop()
                 if _old_c.winfo_exists():
                     _old_c.destroy()
+            _sess = getattr(getattr(self, "runner", None), "session", None)
+            _msgs = getattr(_sess, "messages", None)
+            while isinstance(_msgs, list) and _msgs and isinstance(_msgs[-1], dict) and _msgs[-1].get("role") == "user":
+                _msgs.pop()
         except Exception:
             pass
         text = (text or "").strip()
@@ -3156,7 +3240,7 @@ class ChatPanel(tk.Frame):
                 self._body_text(card, text, tag_colour=theme.FG_BRIGHT)
                 card.add_action("\u21ba", lambda t=text: self.rerun(t), "\u041f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
                 card.add_action("\u270e", lambda t=text: self.set_text(t), "\u0420\u0435\u0434\u0430\u0433\u0443\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
-                card.add_action("\u29c9", lambda t=text: self._copy(t), "\u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
+                card.add_action("\U0001f4cb", lambda t=text: self._copy(t), "\u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
                 # Іконки прикріплень лишаються й тут: велике завдання теж
                 # може йти зі скриншотом, і саме цей шлях показує картку
                 # замість звичайного ``_send``.
@@ -3172,7 +3256,7 @@ class ChatPanel(tk.Frame):
         self._body_text(card, text, tag_colour=theme.FG_BRIGHT)
         card.add_action("\u21ba", lambda t=text: self.rerun(t), "\u041f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
         card.add_action("\u270e", lambda t=text: self.set_text(t), "\u0420\u0435\u0434\u0430\u0433\u0443\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
-        card.add_action("\u29c9", lambda t=text: self._copy(t), "\u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
+        card.add_action("\U0001f4cb", lambda t=text: self._copy(t), "\u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
         # ── Що саме пішло моделі разом із цим запитом ─────────────────────
         # Знімки прикріплені й одразу зникають зі смуги композера: чергу
         # очищає ``session.build()`` на першому ж кроці. Без цієї копії
@@ -3222,6 +3306,7 @@ class ChatPanel(tk.Frame):
 
     # ── етапи задачі ───────────────────────────────────────────────────────
     def _arrow_thought(self, text: str, *, show: bool = True) -> None:
+        self._set_input_live_status(text)
         """Показати/сховати зону «думки агента» над формою вводу.
 
         Думки живуть ОКРЕМИМ вікном над полем вводу, а не в стрічці чату:
@@ -3251,6 +3336,7 @@ class ChatPanel(tk.Frame):
             pass
 
     def _thought_append(self, text: str) -> None:
+        self._ensure_input_live_running()
         """Дописати рядок у вікно думок (без дублів поспіль)."""
         widget = getattr(self, "_thought_text", None)
         if widget is None or not text:
@@ -3425,6 +3511,51 @@ class ChatPanel(tk.Frame):
         safe.call_quiet(self.on_case_start, self._last_user_text or "Етапи задачі",
                         where="відкриття справи зі смуги етапів")
 
+    def _deep_narration(self, text: str) -> None:
+        clean = (text or "").strip()
+        if not clean:
+            return
+        try:
+            dc = getattr(self, "_deep_card", None)
+            if dc is not None and hasattr(dc, "add_narration"):
+                dc.add_narration(clean)
+                return
+        except Exception:
+            pass
+        try:
+            self._note(clean)
+        except Exception:
+            pass
+
+    def set_deep_plan(self, steps) -> None:
+        items = [str(s).strip() for s in (steps or []) if str(s).strip()]
+        if not items:
+            return
+        try:
+            if hasattr(self, "stage_strip") and self.stage_strip is not None:
+                if hasattr(self.stage_strip, "set_stages"):
+                    self.stage_strip.set_stages(items)
+                elif hasattr(self.stage_strip, "load_plan"):
+                    self.stage_strip.load_plan(items)
+            top = self.winfo_toplevel()
+            vs = getattr(top, "v_split", None)
+            if vs is not None and len(vs.panes()) >= 2:
+                idx_s = len(vs.panes()) - 2
+                cur_s = int(vs.sashpos(idx_s))
+                max_s = max(160, int(vs.winfo_height()) - (theme.COMPOSER_HEIGHT + 58))
+                if cur_s > max_s:
+                    vs.sashpos(idx_s, max_s)
+        except Exception:
+            pass
+        try:
+            dc = getattr(self, "_deep_card", None)
+            if dc is not None and hasattr(dc, "set_plan"):
+                dc.set_plan(items)
+            elif hasattr(self, "_deep_narration"):
+                self._deep_narration("План дій:\n" + "\n".join(f"{i+1}. {st}" for i, st in enumerate(items)))
+        except Exception:
+            pass
+
     def _plan_deep(self, text: str) -> None:
         """Скласти план у фоні, показати його й аж тоді почати роботу.
 
@@ -3447,7 +3578,9 @@ class ChatPanel(tk.Frame):
 
         def work() -> None:
             steps, error = deep_mode.plan_tasks(text, llm, root=root)
-            self._planner_queue.put((steps, error))
+            q = getattr(self, "_planner_queue", None)
+            if q is not None:
+                q.put((steps, error))
 
         threading.Thread(target=work, daemon=True).start()
         self._poll_planner(text)
@@ -3636,7 +3769,6 @@ class ChatPanel(tk.Frame):
                     self._thought_stages[-1]["expanded"] = False
                     self._build_thought_stages_accordion()
                     self._save_thought_stages()
-                    self._save_thought_stages()
             except Exception:
                 pass
             self.end_deep(ok=ok)
@@ -3677,6 +3809,7 @@ class ChatPanel(tk.Frame):
         self._stream_dirty = True
 
     def _flush_stream(self) -> None:
+        self._ensure_input_live_running()
         """Показати накопичений стрім (виклик із циклу подій, не з потоку).
 
         Текст під час генерації малюється ТИМ САМИМ рендерером, що й
@@ -3825,6 +3958,7 @@ class ChatPanel(tk.Frame):
         self._render_markdown(card, text, key_prefix=f"a{len(self._cards)}")
         self.transcript.add(f"\n{role}\n{text}\n")
         self._remember("assistant", text)
+        card.add_action("\U0001f4cb", lambda t=text: self._copy(t), "Копіювати відповідь")
         card.add_action("⇥", lambda: self._insert_last_code(card), "Вставити код у редактор")
         self._scroll_to_end()
 
@@ -4089,7 +4223,7 @@ class ChatPanel(tk.Frame):
         items.append(("", None))
         items.append(("Копіювати всю розмову",
                       lambda: self._copy(self.transcript.get())))
-        widgets.context_menu(self, items, event)
+        self._chat_menu(event, items)
 
     def _all_code(self, card: _MessageCard) -> str:
         """Увесь код із ЦІЄЇ відповіді, розділений порожнім рядком."""
@@ -4164,7 +4298,7 @@ class ChatPanel(tk.Frame):
         )
         _sep.pack(side="left", fill="x", expand=True)
         _cp_stage_btn = widgets.HoverLabel(
-            _stage_box, text="\u29c9 \u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438",
+            _stage_box, text="\U0001f4cb \u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438",
             command=lambda lines=_stage_log_lines: self._copy("\n".join(lines)),
             bg=theme.BG_CARD, fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=theme.font(8), padx=6, pady=0,
@@ -4309,14 +4443,12 @@ class ChatPanel(tk.Frame):
         import re as _re
         clean_ln = _re.sub(r"\[([^\]\n]+)\]\s*\((https?://[^)\s]+)\)", r"\1 (\2)", clean_ln)
         parts = _re.split(r"(https?://[^\s\)\]>\"']+)", clean_ln)
-        note = " (\u0432\u0456\u0434\u043a\u0440\u0438\u0454\u0442\u044c\u0441\u044f \u0443 \u0432\u043d\u0443\u0442\u0440\u0456\u0448\u043d\u044c\u043e\u043c\u0443 \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u0456)"
         for p in parts:
             if not p:
                 continue
             if p.startswith(("http://", "https://")):
                 u_tag = f"url_{abs(hash(p))}_{tw.index('end')}"
                 tw.insert("end", p, ("thought_url", u_tag))
-                tw.insert("end", note, ("thought_url_hint", u_tag))
                 tw.tag_bind(u_tag, "<Button-1>", lambda _e, u=p: self._open_thought_url(u))
                 tw.tag_bind(u_tag, "<Enter>", lambda _e: tw.configure(cursor="hand2"))
                 tw.tag_bind(u_tag, "<Leave>", lambda _e: tw.configure(cursor="arrow"))
@@ -4332,19 +4464,23 @@ class ChatPanel(tk.Frame):
             if not tw.winfo_exists():
                 return
             stages = getattr(self, "_thought_stages", [])
+            if stages:
+                self.thoughts_dock.grid()
+            else:
+                self.thoughts_dock.grid_remove()
+            position, end = tw.yview()
             tw.configure(state="normal")
             tw.delete("1.0", "end")
-            w_steps = "\u043a\u0440\u043e\u043a\u0456\u0432"
-            w_copy = "\u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438"
-            w_query = "\u0417\u0430\u043f\u0438\u0442"
+            w_copy = i18n.tr("copy")
+            w_query = i18n.tr("Запит")
             for idx, stg in enumerate(stages):
                 expanded = bool(stg.get("expanded", False))
                 arrow = "\u25be" if expanded else "\u25b8"
                 title = str(stg.get("title") or w_query).replace("\u2500", "").strip()
                 lines = stg.get("lines", [])
                 tag_hdr, tag_cp = f"hdr_{idx}", f"cp_{idx}"
-                tw.insert("end", f"{arrow} \u2116{idx + 1} \u00b7 {title} ({len(lines)} {w_steps})   ", ("stage", tag_hdr))
-                tw.insert("end", f"[\u29c9 {w_copy}]\n", ("copy_btn", tag_cp))
+                tw.insert("end", f"{arrow} {title}   ", ("stage", tag_hdr))
+                tw.insert("end", "\U0001f4cb Копіювати\n", ("copy_btn", tag_cp))
                 tw.tag_bind(tag_hdr, "<Button-1>", lambda _e, i=idx: self._toggle_thought_stage(i))
                 tw.tag_bind(tag_cp, "<Button-1>", lambda _e, i=idx: self._copy_thought_stage(i))
                 if expanded:
@@ -4354,8 +4490,10 @@ class ChatPanel(tk.Frame):
                         self._insert_thought_line_rich(tw, cln)
                     tw.insert("end", "\n")
             tw.configure(state="disabled")
-            if stages and stages[-1].get("expanded", False):
+            if end >= 0.999 and stages and stages[-1].get("expanded", False):
                 tw.see("end")
+            else:
+                tw.yview_moveto(position)
         except Exception:
             pass
 
@@ -4370,6 +4508,20 @@ class ChatPanel(tk.Frame):
         if 0 <= idx < len(stages):
             stg = stages[idx]
             self._copy((stg.get("title", "") + "\n" + "\n".join(stg.get("lines", []))).strip())
+
+    def _thought_menu(self, event) -> str:
+        def copy_log():
+            self._copy("\n\n".join(
+                "\n".join([stage.get("title", ""), *stage.get("lines", [])])
+                for stage in self._thought_stages
+            ))
+
+        self._chat_menu(event, [
+            ("Копіювати виділене", lambda: widgets.clipboard_copy(self._thoughts_text)),
+            ("Копіювати журнал", copy_log if getattr(self, "_thought_stages", []) else None),
+            ("Виділити все", lambda: self._select_widget(self._thoughts_text)),
+        ])
+        return "break"
 
     def _append_thought_text(self, line: str, tag: str = "thought") -> None:
         if not hasattr(self, "_thoughts_text"):
@@ -4396,25 +4548,22 @@ class ChatPanel(tk.Frame):
                 _ts0 = __import__("datetime").datetime.now().strftime("%H:%M:%S")
                 _q0 = (getattr(self, "_last_user_text", "") or "\u0417\u0430\u043f\u0438\u0442").strip()[:60]
                 self._thought_stages.append({"title": f"[{_ts0}] {_q0}", "lines": [], "expanded": True})
+                self._build_thought_stages_accordion()
             cur_stg = self._thought_stages[-1]
             cur_stg["lines"].append(line)
             if cur_stg.get("expanded", True):
+                follow = tw.yview()[1] >= 0.999
                 snum = len(cur_stg["lines"])
                 cln = str(line or "").lstrip(" ").strip()
                 tw.configure(state="normal")
                 tw.insert("end", f"    {snum:02d}. ", "step_num")
                 self._insert_thought_line_rich(tw, cln)
                 tw.configure(state="disabled")
-                tw.see("end")
+                if follow:
+                    tw.see("end")
         except Exception:
             pass
 
-        try:
-            if hasattr(self, "_thoughts_text") and self._thoughts_text is not None:
-                if int(str(self._thoughts_text.index("end-1c")).split(".")) > 220:
-                    self._thoughts_text.delete("1.0", "80.0")
-        except Exception:
-            pass
     def _pin_thought_line(self, text: str, *, color: str = "") -> None:
         clean = " ".join(str(text or "").split()).strip()
         if clean:
@@ -4436,6 +4585,7 @@ class ChatPanel(tk.Frame):
         self._scroll_to_end()
 
     def _add_git_offer(self, event: AgentEvent) -> None:
+        return
         """Показати питання «оновити файли на GitHub?» із кнопками.
 
         Чому кнопки, а не лише текст: ``push`` незворотний, і «так» мусить
@@ -4473,6 +4623,7 @@ class ChatPanel(tk.Frame):
             return
 
     def _add_status(self, text: str) -> None:
+        self._set_input_live_status(text)
         if text and "...... ........." not in str(text):
             self._pin_thought_line(text, color=theme.FG_FAINT)
         """Службовий статус агента — у журнал, без окремих ноток.
@@ -4705,7 +4856,7 @@ class ChatPanel(tk.Frame):
             self._body_text(card, clean, tag_colour=theme.FG_BRIGHT)
             card.add_action("\u21ba", lambda t=clean: self.rerun(t), "\u041f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
             card.add_action("\u270e", lambda t=clean: self.set_text(t), "\u0420\u0435\u0434\u0430\u0433\u0443\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
-            card.add_action("\u29c9", lambda t=clean: self._copy(t), "\u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
+            card.add_action("\U0001f4cb", lambda t=clean: self._copy(t), "\u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
             self._pending_role = None
             self.transcript.add(f"\n{ROLE_USER}\n{clean}\n")
             return
@@ -4719,18 +4870,11 @@ class ChatPanel(tk.Frame):
 
     # ── дії з текстом ──────────────────────────────────────────────────────
     def _copy(self, text: str) -> None:
-        try:
-            val = str(text or "")
-            if val:
-                top = self.winfo_toplevel()
-                top.clipboard_clear()
-                top.clipboard_append(val)
-                top.update()
-        except Exception:
-            pass
+        if not text:
+            return
         try:
             self.clipboard_clear()
-            self.clipboard_append(text or "")
+            self.clipboard_append(text)
             self._note("Скопійовано в буфер обміну.")
         except tk.TclError:
             pass

@@ -360,6 +360,9 @@ class BlackChpokIDE(tk.Tk):
         # Двигуни
         self.skill_book = skills_module.SkillBook(root)
         self.task_queue = queue_engine.TaskQueue()
+        self.registry.task_queue = self.task_queue
+        self.registry.queue_chat_id = self._active_chat_id
+        self.registry.preview_device = self._schedule_preview_device
         # ── виконавець плану: веде кроки черги реальними діями агента.
         # Створюється ДО розкладки, бо центр завдань у нижній панелі вже
         # показує кнопки, підключені до нього. Сам агент створюється
@@ -4493,6 +4496,7 @@ class BlackChpokIDE(tk.Tk):
         self._close_project_gate()
         self._hide_welcome()          # оверлей стартового екрана ховаємо
         self.chat.show_history(chat.messages)
+        self.chat.load_thoughts_for_chat(chat_id)
         self._load_chat_context(chat_id)
         # Агент працює в теці ЦЬОГО чату, навіть якщо до того була відкрита інша.
         self._apply_workspace(folder)
@@ -6228,6 +6232,18 @@ class BlackChpokIDE(tk.Tk):
             return False
 
     def _on_git_offer(self, details: dict) -> None:
+        self.set_status("GitHub: є непубліковані зміни (пуш через меню Git).")
+        return
+        try:
+            _r = getattr(getattr(self, "chat", None), "runner", None)
+            _hp = int(getattr(getattr(self, "chat", None), "hot_pending", 0) or 0)
+            _st = getattr(getattr(self, "chat", None), "stage_strip", None)
+            _has_pending_stages = any(getattr(s, "state", "") in ("pending", "running") for s in (getattr(_st, "stages", None) or []))
+            if (_r is not None and getattr(_r, "busy", False)) or _hp > 0 or _has_pending_stages:
+                self.after(1500, lambda d=dict(details): self._on_git_offer(d))
+                return
+        except Exception:
+            pass
         """Питання «оновити файли на GitHub?» — діалог із «Так / Ні».
 
         Чому діалог, а не автовідправка. ``git push`` незворотний: коміт
@@ -6255,14 +6271,13 @@ class BlackChpokIDE(tk.Tk):
             + "\nЗміни стануть видимими всім, хто має доступ до репозиторію."
         )
         try:
-            answer = messagebox.askyesno("GitHub", question, parent=self)
-        except tk.TclError:
-            return
-        if not answer:
-            self.set_status("GitHub не оновлено — ви змінили рішення.")
-            self.chat.transcript.add("· GitHub не оновлено.\n")
-            return
-        self.github_publish()
+            _r = getattr(getattr(self, "chat", None), "runner", None)
+            if _r is not None:
+                _r._git_declined = True
+                _r._git_asked = False
+        except Exception:
+            pass
+        self.set_status(f"GitHub: готово до публікації ({len(changed)} файл.)  напиши запуш на github, коли потрібно.")
 
     def github_publish(self) -> None:
         """Закомітити й відправити зміни на GitHub (спільна точка входу).
@@ -7032,6 +7047,25 @@ class BlackChpokIDE(tk.Tk):
                                     return
                             safe.call_quiet(self.live_preview.on_file_saved, where="live webapp stream")
                         self._ui_call(_stream_whole_webapp)
+                    elif any(ext in _raw_info for ext in (".py", ".cpp", ".cc", ".c", ".rs", ".go", ".ts", ".js", ".mjs", ".php", ".ps1", ".bat", ".sh")):
+                        def _stream_polyglot_code():
+                            import re as _re
+                            from . import polyglot_live
+                            self.file_tree.refresh()
+                            self._auto_show_preview()
+                            ws = Path(self.workspace).resolve()
+                            m_p = _re.search(r"([\\w./\\\\-]+\\.(?:py|cpp|cc|c|rs|go|ts|js|mjs|php|ps1|bat|sh))", f"{text} {data.get('args', '')}", _re.I)
+                            target_f = (ws / m_p.group(1)).resolve() if m_p else None
+                            if not target_f or not target_f.exists():
+                                py_files = sorted(ws.rglob("*.py"), key=lambda x: x.stat().st_mtime, reverse=True)
+                                target_f = py_files[0] if py_files else None
+                            if target_f is not None:
+                                live_url = polyglot_live.get_polyglot_live().notify_file_changed(ws, target_f)
+                                if live_url and live_url not in str(getattr(self.live_preview, "url", "") or ""):
+                                    self.live_preview.open_url(live_url)
+                        self._ui_call(_stream_polyglot_code)
+            elif kind in ("user", "start", "prompt"):
+                self._ui_call(lambda t=text: self._show_code_phrase_hook(t))
             elif kind == "error":
                 self.case_book.add_step(text or "Помилка", status=cases_panel.FAILED)
             elif kind == "done":
@@ -8429,6 +8463,13 @@ class BlackChpokIDE(tk.Tk):
         self._sash_after(0)
 
     # ── живий прев'ю (права колонка) ───────────────────────────────────────
+    def _schedule_preview_device(self, device: str) -> None:
+        def apply() -> None:
+            self.toggle_preview(True)
+            self.live_preview.set_viewport_mode(device)
+
+        self.after(0, apply)
+
     def toggle_preview(self, show: bool | None = None) -> bool:
         """Показати/сховати колонку Live Preview із застосунком."""
         target = (not self._preview_shown) if show is None else bool(show)
@@ -8449,6 +8490,20 @@ class BlackChpokIDE(tk.Tk):
             except (tk.TclError, AttributeError):
                 pass
         return self._preview_shown
+
+    def _show_code_phrase_hook(self, user_text: str) -> None:
+        low = (user_text or "").lower()
+        if any(k in low for k in ("покажи", "відкрий", "превю", "браузер")) and any(w in low for w in ("програм", "гру", "гра", "код", "скрипт", "файл", ".py", ".cpp", ".js")):
+            from . import polyglot_live
+            self._auto_show_preview()
+            ws = Path(self.workspace).resolve()
+            exts = (".py", ".cpp", ".cc", ".c", ".rs", ".go", ".ts", ".js", ".mjs", ".php", ".ps1")
+            cands = [f for f in ws.rglob("*") if f.is_file() and f.suffix.lower() in exts and ".venv" not in f.parts]
+            if cands:
+                latest = max(cands, key=lambda x: x.stat().st_mtime)
+                u = polyglot_live.get_polyglot_live().notify_file_changed(ws, latest)
+                if u and u not in str(getattr(self.live_preview, "url", "") or ""):
+                    self.live_preview.open_url(u)
 
     def _auto_show_preview(self) -> None:
         """Агент запустив застосунок — показуємо сайт і відкриваємо адресу.

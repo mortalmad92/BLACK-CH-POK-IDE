@@ -257,14 +257,17 @@ def image_info(path: Path | str) -> ImageInfo:
         return info
     info.exists = True
     try:
-        head = target.read_bytes()[:32]
+        with target.open("rb") as stream:
+            head = stream.read(32)
     except OSError as exc:
         info.error = str(exc)
         return info
     if head.startswith(multiscale.PNG_SIGNATURE):
         info.format = "PNG"
-        if len(head) >= 24:
+        if len(head) >= 24 and head[12:16] == b"IHDR":
             info.width, info.height = struct_unpack(head[16:24])
+        if not info.width or not info.height:
+            info.error = "пошкоджений заголовок PNG"
         return info
     if head.startswith(b"\xff\xd8"):
         info.format = "JPEG"
@@ -276,9 +279,10 @@ def image_info(path: Path | str) -> ImageInfo:
     if head.startswith(b"BM"):
         info.format = "BMP"
         try:
-            raw = target.read_bytes()[:26]
-            info.width = int.from_bytes(raw[18:22], "little", signed=True)
-            info.height = abs(int.from_bytes(raw[22:26], "little", signed=True))
+            if len(head) < 26:
+                raise ValueError("truncated BMP header")
+            info.width = int.from_bytes(head[18:22], "little", signed=True)
+            info.height = abs(int.from_bytes(head[22:26], "little", signed=True))
         except (OSError, ValueError, IndexError):
             info.error = "не вдалось прочитати розміри BMP"
         return info

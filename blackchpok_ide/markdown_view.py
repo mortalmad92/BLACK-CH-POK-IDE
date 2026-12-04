@@ -618,7 +618,13 @@ class MarkdownRenderer:
         header = f"  {language}  ·  копіювати"
         if hidden:
             header += f"  ·  показано {self._collapse_limit} з {len(lines)} рядків"
+        self._code_copy_seq = int(getattr(self, "_code_copy_seq", 0)) + 1
+        cp_tag = f"md_code_cp_{self._code_copy_seq}"
+        hdr_start = self.text.index("end-1c")
         self._insert(header + "\n", "md_code_header")
+        hdr_end = self.text.index("end-1c")
+        self.text.tag_add(cp_tag, hdr_start, hdr_end)
+        self._bind_code_copy(cp_tag, segment.text, header)
         if shown_body:
             self._insert_code(shown_body, segment.language)
         self._insert("  " + "─" * self.RULE_WIDTH + "\n", "md_code_footer")
@@ -629,6 +635,39 @@ class MarkdownRenderer:
                 "md_code_footer",
             )
         self._insert("\n", base_tag)
+
+    def _bind_code_copy(self, tag: str, full_code: str, orig_header: str) -> None:
+        w = self.text
+        def _do_copy(_ev=None):
+            try:
+                w.clipboard_clear()
+                w.clipboard_append(full_code)
+                w.update()
+                r = w.tag_ranges(tag)
+                if len(r) >= 2:
+                    ok_h = orig_header.replace("копіювати", "скопійовано \u2713")
+                    st = str(w.cget("state"))
+                    w.configure(state="normal")
+                    w.delete(r[0], r[1])
+                    w.insert(r[0], ok_h + "\n", ("md_code_header", tag))
+                    w.configure(state=st)
+                    def _back():
+                        try:
+                            if not w.winfo_exists(): return
+                            r2 = w.tag_ranges(tag)
+                            if len(r2) >= 2:
+                                st2 = str(w.cget("state"))
+                                w.configure(state="normal")
+                                w.delete(r2[0], r2[1])
+                                w.insert(r2[0], orig_header + "\n", ("md_code_header", tag))
+                                w.configure(state=st2)
+                        except Exception: pass
+                    w.after(1800, _back)
+            except Exception: pass
+            return "break"
+        w.tag_bind(tag, "<Button-1>", _do_copy)
+        w.tag_bind(tag, "<Enter>", lambda _e: w.configure(cursor="hand2"))
+        w.tag_bind(tag, "<Leave>", lambda _e: w.configure(cursor="arrow"))
 
     def _insert_code(self, body: str, language: str) -> None:
         """Вставити код із підсвіткою синтаксису (``syntax``), якщо вийде.

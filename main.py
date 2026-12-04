@@ -240,16 +240,6 @@ def run_selftest() -> int:
     return 0 if failures == 0 else 1
 
 
-try:
-    from blackchpok_ide.cli_logger import setup_clean_terminal_logging, print_startup_banner
-    from blackchpok_ide import swarm_mesh as _sm
-    setup_clean_terminal_logging()
-    _ch = _sm.BlackChpokChain()
-    print_startup_banner(chain_address=_ch.address, measured_tps=_sm.GLOBAL_TPS_TELEMETRY.median_tps(12.0), samples=_sm.GLOBAL_TPS_TELEMETRY.sample_count())
-except Exception:
-    pass
-
-
 def main(argv: list[str] | None = None) -> int:
     _ensure_stdio()
     _ensure_repo_on_path()
@@ -277,6 +267,24 @@ def main(argv: list[str] | None = None) -> int:
 
     from blackchpok_ide import run
 
+    if args.audit_tools is not None:
+        import os
+        from blackchpok_ide import in_app_audit
+
+        audit_workspace = in_app_audit.prepare_sandbox()
+        os.environ["BLACKCHPOK_HOME"] = str(audit_workspace.parent / "profile")
+        os.environ["BLACKCHPOK_AUDIT_LIMIT"] = str(int(args.audit_tools or 0))
+        return run(audit_workspace)
+
+    try:
+        from blackchpok_ide.cli_logger import setup_clean_terminal_logging, print_startup_banner
+        from blackchpok_ide import swarm_mesh as _sm
+        setup_clean_terminal_logging()
+        _ch = _sm.BlackChpokChain()
+        print_startup_banner(chain_address=_ch.address, measured_tps=_sm.GLOBAL_TPS_TELEMETRY.median_tps(12.0), samples=_sm.GLOBAL_TPS_TELEMETRY.sample_count())
+    except Exception:
+        pass
+
     _ide_dir = Path(__file__).resolve().parent
     _ws_arg = Path(args.workspace).resolve() if getattr(args, "workspace", None) else _ide_dir
     if _ws_arg == _ide_dir or _ide_dir in _ws_arg.parents:
@@ -297,17 +305,6 @@ def main(argv: list[str] | None = None) -> int:
         else:
             _ws_arg = (Path.home() / "BlackChpokProjects")
             _ws_arg.mkdir(parents=True, exist_ok=True)
-    if getattr(args, "audit_tools", None) is not None:
-        import os
-        from blackchpok_ide import in_app_audit
-        from blackchpok_ide.config import Settings as _AudSettings
-        os.environ["BLACKCHPOK_AUDIT_LIMIT"] = str(int(args.audit_tools or 0))
-        _ws_arg = in_app_audit.prepare_sandbox()
-        _st_aud = _AudSettings.load()
-        _st_aud.workspace = str(_ws_arg)
-        if hasattr(_st_aud, "project_chosen"):
-            _st_aud.project_chosen = True
-        _st_aud.save()
     return run(_ws_arg)
 
 

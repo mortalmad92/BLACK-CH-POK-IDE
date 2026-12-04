@@ -166,7 +166,7 @@ class ModelHubPanel(ttk.Frame):
         widgets.Tip(reset_btn, "Очистити поле пошуку й список результатів")        # Явна кнопка вставки: коли в буфері вже лежить назва моделі, це
         # швидше за Ctrl+V і не залежить від фокуса клавіатури.
         self.paste_btn = ttk.Button(
-            search, text="⧉ Вставити", style="Icon.TButton",
+            search, text="📋 Вставити", style="Icon.TButton",
             command=self._paste_query)
         self.paste_btn.grid(row=0, column=3, padx=(4, 0))
 

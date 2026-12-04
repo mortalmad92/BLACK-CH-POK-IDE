@@ -370,9 +370,41 @@ class EditorTabs(tk.Frame):
         if not typewrite or len(content) > 8000:
             editor.set_text(content)
             editor.modified = False
+            self._highlight_agent_diff(editor, current, content)
             return True
         self._type_change(editor, current, content, token)
+        self.after(220, lambda ed=editor, old_t=current, new_t=content: self._highlight_agent_diff(ed, old_t, new_t))
         return True
+
+    def _highlight_agent_diff(self, editor, old_text: str, new_text: str) -> None:
+        import difflib
+        if not old_text or old_text == new_text:
+            return
+        old_lines = old_text.splitlines()
+        new_lines = new_text.splitlines()
+        sm = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
+        changed_ranges: list[tuple[int, int]] = []
+        for tag, _i1, _i2, j1, j2 in sm.get_opcodes():
+            if tag in ("replace", "insert") and j2 > j1:
+                changed_ranges.append((j1 + 1, j2))
+        if not changed_ranges:
+            return
+        txt = getattr(editor, "text", None)
+        if txt is None:
+            return
+        try:
+            txt.tag_configure("agent_patch_hl", background="#123c2a")
+            txt.tag_remove("agent_patch_hl", "1.0", "end")
+            for start_ln, end_ln in changed_ranges:
+                txt.tag_add("agent_patch_hl", f"{start_ln}.0", f"{end_ln}.end + 1c")
+            first_ln = changed_ranges[0][0]
+            if hasattr(editor, "goto_line"):
+                editor.goto_line(first_ln)
+            else:
+                txt.see(f"{first_ln}.0")
+            self.after(4500, lambda w=txt: w.tag_remove("agent_patch_hl", "1.0", "end") if w.winfo_exists() else None)
+        except Exception:
+            pass
 
     def _type_change(self, editor: CodeEditor, old: str, new: str, token: int) -> None:
         """Замінити відмінну середину тексту короткими вставками."""

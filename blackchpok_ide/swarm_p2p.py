@@ -278,12 +278,22 @@ class SwarmP2PEngine:
                 if not engine_ref._check_ip_rate_limit(client_ip):
                     self._send_json(429, {"error": "Rate limit exceeded (Anti-Flood)"})
                     return
-                length = int(self.headers.get("Content-Length") or 0)
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    self._send_json(400, {"error": "Invalid Content-Length"})
+                    return
                 if length < 0 or length > 262144:
                     self._send_json(413, {"error": "Payload too large (max 256 KB)"})
                     return
-                raw = self.rfile.read(length).decode("utf-8", errors="replace") if length > 0 else "{}"
-                data = json.loads(raw) if raw.strip().startswith("{") else {}
+                try:
+                    data = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                except (ValueError, RecursionError):
+                    self._send_json(400, {"error": "Invalid JSON body"})
+                    return
+                if not isinstance(data, dict):
+                    self._send_json(400, {"error": "Expected a JSON object"})
+                    return
 
                 if self.path == "/swarm/infer":
                     st = engine_ref.node.status_dict()
@@ -298,7 +308,11 @@ class SwarmP2PEngine:
                         if swarm_mesh.address_from_pubkey(req_pub) != req_addr or not swarm_mesh.verify_ed25519_signature(req_pub, f"INFER:{req_addr}:{prompt[:128]}", req_sig):
                             self._send_json(403, {"error": "Invalid Ed25519 requester signature"})
                             return
-                    max_tok = min(1024, max(32, int(data.get("max_tokens") or 256)))
+                    try:
+                        max_tok = min(1024, max(32, int(data.get("max_tokens") or 256)))
+                    except (TypeError, ValueError, OverflowError):
+                        self._send_json(400, {"error": "Invalid max_tokens"})
+                        return
                     if not prompt:
                         self._send_json(400, {"error": "Empty prompt"})
                         return
@@ -375,12 +389,13 @@ class SwarmP2PEngine:
 
     def stop(self) -> None:
         self._running = False
-        if self._server is not None:
+        server = self._server
+        self._server = None
+        if server is not None:
             try:
-                self._server.server_close()
-            except Exception:
-                pass
-            self._server = None
+                server.shutdown()
+            finally:
+                server.server_close()
 
 
     def punch_peer_nat(self, peer_url: str) -> bool:
@@ -482,29 +497,27 @@ class SwarmP2PEngine:
             cand = [self.node.chain.blocks[0].__class__(**b) for b in raw_blocks]
             if len(cand) > len(self.node.chain.blocks):
                 ok_sec, _ = self.node.chain.validate_ledger_security(cand)
-                fin_h = getattr(getattr(self.node.chain, "fork_consensus", None), "finalized_hash", "")
-                fin_ok = (not fin_h) or any(getattr(b, "block_hash", "") == fin_h for b in cand)
-                if ok_sec and fin_ok:
+                if ok_sec:
                     with self.node.chain._lock:
-                        self.node.chain.blocks = cand
-                        self.node.chain._save_chain(cand)
+                        fin_h = self.node.chain.fork_consensus.finalized_hash
+                        fin_ok = not fin_h or any(b.block_hash == fin_h for b in cand)
+                        if fin_ok and len(cand) > len(self.node.chain.blocks):
+                            self.node.chain._save_chain(cand)
+                            self.node.chain.blocks = cand
             self.peers[peer_url]["last_seen"] = time.time()
             return True
         except Exception:
             return True
 
     def broadcast_governance(self, params: dict[str, Any]) -> int:
-        sent = 0
-        payload = json.dumps({"params": params}, ensure_ascii=False).encode("utf-8")
-        for purl in list(self.peers.keys()):
-            try:
-                req = urllib.request.Request(f"{purl}/swarm/governance", data=payload, method="POST", headers={"Content-Type": "application/json"})
-                with urllib.request.urlopen(req, timeout=3) as resp:
-                    if resp.status == 200:
-                        sent += 1
-            except Exception:
-                pass
-        return sent
+        block = params.get("_last_gov_block")
+        if not isinstance(block, dict) or block.get("recipient") != "CHPOK_GOVERNANCE":
+            return 0
+        try:
+            signed_block = swarm_mesh.ChpokBlock(**block)
+        except TypeError:
+            return 0
+        return self.broadcast_block(signed_block)
 
     def broadcast_block(self, blk: Any) -> int:
         sent = 0

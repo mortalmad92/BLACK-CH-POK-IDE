@@ -169,6 +169,12 @@ class ContextBreakdown:
     messages_tokens: int = 0      # історія діалогу (повідомлення + результати)
     total_tokens: int = 0         # реальний prompt_tokens від сервера
 
+    def __post_init__(self) -> None:
+        self.system_tokens = max(0, int(self.system_tokens or 0))
+        self.tools_tokens = max(0, int(self.tools_tokens or 0))
+        self.messages_tokens = max(0, int(self.messages_tokens or 0))
+        self.total_tokens = max(0, int(self.total_tokens or 0))
+
     @property
     def estimated_total(self) -> int:
         return self.system_tokens + self.tools_tokens + self.messages_tokens

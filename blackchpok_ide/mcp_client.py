@@ -577,7 +577,9 @@ class McpClient:
         tool_name = str(name or "")
         if not tool_name:
             return False, "Порожня назва MCP-інструмента."
-        args = arguments if isinstance(arguments, dict) else {}
+        if arguments is not None and not isinstance(arguments, dict):
+            return False, "Аргументи MCP-інструмента мають бути об'єктом JSON."
+        args = arguments or {}
         result = self._request("tools/call", {"name": tool_name, "arguments": args})
         if not isinstance(result, dict):
             return False, str(result)
@@ -1206,12 +1208,14 @@ class McpManager:
         """Викликати ``mcp__сервер__інструмент``; невідомі назви — ``(False, текст)``."""
         if not isinstance(name, str) or not name.strip():
             return False, "Порожня назва MCP-інструмента."
+        if arguments is not None and not isinstance(arguments, dict):
+            return False, "Аргументи MCP-інструмента мають бути об'єктом JSON."
         client = self._match(name)
         if client is None:
             available = sorted(item["full_name"] for item in self.tool_catalog())[:8]
             hint = ", ".join(available) if available else "немає"
             return False, f"Невідомий MCP-інструмент «{name}». Доступні: {hint}."
-        args = arguments if isinstance(arguments, dict) else {}
+        args = arguments or {}
         try:
             return client.call_namespaced(name, args)
         except McpError as exc:

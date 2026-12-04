@@ -27,7 +27,7 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from . import tool_specs
@@ -298,13 +298,17 @@ class Orchestrator:
         emit: Callable[..., None] | None = None,
         allow_parallel: bool = True,
         max_workers: int = 4,
+        should_stop: Callable[[], bool] | None = None,
     ) -> None:
         self._executor = executor
+        self._should_stop = should_stop
         self._specs = dict(specs or {})
         self._emit = emit
         self._allow_parallel = allow_parallel
         self._max_workers = max(1, int(max_workers))
         self._seen: dict[str, Observation] = {}
+        self._cache_revision = 0
+        self._active_mutations = 0
         self._lock = threading.Lock()
         #: Лічильники для звіту й метрик.
         self.calls = 0
@@ -355,15 +359,19 @@ class Orchestrator:
     def run(
         self,
         name: str,
-        arguments: Mapping[str, Any] | None = None,
+        arguments: Mapping[str, Any] | str | None = None,
         *,
         call_id: str = "",
     ) -> Observation:
         """Виконати один виклик: перевірити, виконати, повторити, пояснити."""
-        data = tool_specs.rename_aliases(arguments)
         with self._lock:
             self.calls += 1
+            if arguments is not None and not isinstance(arguments, Mapping):
+                self.rejected += 1
+                return Observation(name=name, ok=False, call_id=call_id, rejected=True,
+                                   error="Аргументи мають бути коректним об'єктом JSON.")
         spec = self._specs.get(name)
+        data = tool_specs.rename_aliases(arguments, spec.parameters if spec else {})
 
         # 1. Невідомий інструмент — не виконуємо навмання.
         if spec is None:
@@ -391,45 +399,42 @@ class Orchestrator:
         if extra:
             data = {key: value for key, value in data.items() if key not in extra}
 
-        # 3. Той самий виклик уже дав результат у цьому ході — не дублюємо.
-        #
-        # ── Але кеш мусить бути ЧЕСНИМ ────────────────────────────────────
-        # Раніше кеш віддавався завжди. Наслідок, який ламав роботу агента:
-        # модель читала файл, змінювала його, потім читала ЩЕ РАЗ тим самим
-        # ``read_file`` — і отримувала СТАРИЙ вміст із кеша. Вона бачила, що
-        # її правка «не застосувалась», і починала переписувати файл знову
-        # (у журналі — серія однакових ``write_file`` до ліміту кроків).
-        #
-        # Тому кеш інвалідується, щойно будь-який інструмент ЗМІНИВ стан:
-        # після запису/видалення/команди попередні результати читання вже
-        # не описують реальність. Повторювати сам ЗАПИС із тими самими
-        # аргументами теж не можна — але його вже відсікає ``_RepeatGuard``
-        # в агенті; тут важливо лише не брехати про вміст файлів.
+        # Кешуємо лише локальне читання. Дії з побічними ефектами
+        # скидають старі результати, навіть якщо самі повертають помилку.
+        local_read = (
+            spec.risk == tool_specs.RISK_READ_ONLY
+            and name not in _STATE_CHANGING
+            and spec.category != "mcp"
+            and not name.startswith(("mcp__", "router:"))
+        )
+        if self._should_stop is not None and self._should_stop():
+            return Observation(name=name, ok=False, call_id=call_id, arguments=data,
+                               error="Скасовано.")
         key = self.fingerprint(name, data)
-        if name in _STATE_CHANGING:
-            with self._lock:
+        with self._lock:
+            if not local_read:
+                self._active_mutations += 1
+                self._cache_revision += 1
                 if self._seen:
                     self._seen.clear()
                     self._invalidated += 1
-            previous = None
-        else:
-            with self._lock:
-                previous = self._seen.get(key)
-        if previous is not None and previous.ok:
+            revision = self._cache_revision
+            previous = self._seen.get(key) if local_read else None
+        if previous is not None:
             with self._lock:
                 self.duplicates += 1
-            return Observation(
-                name=name, ok=True, output=previous.output, call_id=call_id,
-                arguments=data, duplicate=True, duration=0.0,
-            )
+            return replace(previous, call_id=call_id, arguments=data,
+                           duplicate=True, duration=0.0, attempts=0)
 
-        # 4. Виконуємо з обмеженим числом спроб.
         started = time.perf_counter()
         attempts = 0
         ok = False
         body = ""
-        max_attempts = 1 + max(0, int(spec.retries))
+        max_attempts = 1 + max(0, int(spec.retries)) if local_read else 1
         while attempts < max_attempts:
+            if self._should_stop is not None and self._should_stop():
+                body = "Скасовано."
+                break
             attempts += 1
             try:
                 ok, body = _as_pair(self._executor(name, data))
@@ -469,15 +474,18 @@ class Orchestrator:
                                 + ", ".join(sorted(extra)))
         with self._lock:
             self.executed += 1
-            # Невдалий виклик теж запам'ятовуємо: повтор із тим самим
-            # результатом — це зациклення, і його треба бачити.
-            self._seen[key] = observation
+            if not local_read:
+                # Читання, розпочате під час виконання цієї дії, вже застаріло.
+                self._active_mutations -= 1
+                self._cache_revision += 1
+            elif ok and not self._active_mutations and revision == self._cache_revision:
+                self._seen[key] = observation
         return observation
 
     # ── пакет викликів ──────────────────────────────────────────────────────
     def run_batch(
         self,
-        calls: Sequence[tuple[str, Mapping[str, Any], str]],
+        calls: Sequence[tuple[str, Mapping[str, Any] | str, str]],
     ) -> list[Observation]:
         """Виконати кілька викликів, зберігши порядок результатів.
 
@@ -492,24 +500,19 @@ class Orchestrator:
             return [self.run(name, data, call_id=token)
                     for name, data, token in calls]
 
-        parallel_flags = [self._parallel_ok(name) for name, _data, _token in calls]
-        if sum(parallel_flags) < 2:
+        if not all(self._parallel_ok(name) and isinstance(data, Mapping)
+                   for name, data, _token in calls):
             return [self.run(name, data, call_id=token)
                     for name, data, token in calls]
 
         results: list[Observation | None] = [None] * len(calls)
-        pending = [(index, item) for index, item in enumerate(calls)
-                   if parallel_flags[index]]
-        serial = [(index, item) for index, item in enumerate(calls)
-                  if not parallel_flags[index]]
-
-        def worker(item: tuple[str, Mapping[str, Any], str]) -> Observation:
+        def worker(item: tuple[str, Mapping[str, Any] | str, str]) -> Observation:
             name, data, token = item
             return self.run(name, data, call_id=token)
 
-        with ThreadPoolExecutor(max_workers=min(self._max_workers, len(pending))) as pool:
+        with ThreadPoolExecutor(max_workers=min(self._max_workers, len(calls))) as pool:
             futures = {pool.submit(worker, item): index
-                       for index, item in pending}
+                       for index, item in enumerate(calls)}
             for future, index in futures.items():
                 try:
                     results[index] = future.result(timeout=self._timeout_for(
@@ -526,8 +529,6 @@ class Orchestrator:
                         name=name, ok=False, call_id=token, arguments=dict(data),
                         error=f"{type(exc).__name__}: {exc}",
                     )
-        for index, item in serial:
-            results[index] = worker(item)
         return [item if item is not None else Observation(
             name="", ok=False, error="Виклик не виконано.") for item in results]
 
@@ -535,7 +536,11 @@ class Orchestrator:
         spec = self._specs.get(name)
         if spec is None:
             return False
-        return bool(spec.parallel_safe) and spec.risk == tool_specs.RISK_READ_ONLY
+        return (
+            bool(spec.parallel_safe) and spec.risk == tool_specs.RISK_READ_ONLY
+            and name not in _STATE_CHANGING and spec.category != "mcp"
+            and not name.startswith(("mcp__", "router:"))
+        )
 
     def _timeout_for(self, name: str) -> float:
         spec = self._specs.get(name)
@@ -546,12 +551,13 @@ class Orchestrator:
     def reset_turn(self) -> None:
         """Почати новий хід: забути виконані виклики, лишити лічильники."""
         with self._lock:
+            self._cache_revision += 1
             self._seen.clear()
 
 
-def plan_batch(calls: Iterable[Mapping[str, Any]]) -> list[tuple[str, dict[str, Any], str]]:
+def plan_batch(calls: Iterable[Mapping[str, Any]]) -> list[tuple[str, dict[str, Any] | str, str]]:
     """Перетворити сирі ``tool_calls`` моделі у трійки для :meth:`run_batch`."""
-    prepared: list[tuple[str, dict[str, Any], str]] = []
+    prepared: list[tuple[str, dict[str, Any] | str, str]] = []
     for index, call in enumerate(calls or ()):
         if not isinstance(call, Mapping):
             continue
@@ -567,12 +573,12 @@ def plan_batch(calls: Iterable[Mapping[str, Any]]) -> list[tuple[str, dict[str, 
         else:
             import json
 
-            text = str(raw or "").strip()
+            text = "" if raw is None else str(raw).strip()
             try:
                 parsed = json.loads(text) if text else {}
             except json.JSONDecodeError:
-                parsed = {}
-            arguments = parsed if isinstance(parsed, dict) else {}
+                parsed = None
+            arguments = parsed if isinstance(parsed, dict) else text
         token = str(call.get("id") or f"call_{index}")
         prepared.append((name, arguments, token))
     return prepared

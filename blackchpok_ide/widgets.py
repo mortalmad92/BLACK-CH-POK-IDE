@@ -156,19 +156,21 @@ class IconButton(tk.Label):
     def __init__(self, master, glyph: str, command: Optional[Callable[[], None]] = None,
                  bg: str = theme.BG_ALT, fg: str = theme.FG,
                  hover_bg: str = theme.BG_HOVER, hover_fg: str = theme.FG_BRIGHT,
-                 font=None, tooltip: str = "", size: int = 22, **kwargs):
+                 font=None, tooltip: str = "", size: int = 22, icon: str = "", **kwargs):
         self._cmd = command
         self._base_bg = bg
         self._hover_bg = hover_bg
         self._glyph = glyph
         self._icon_size = size
         gname, rest = icons.resolve_glyph(str(glyph or "").lstrip())
+        if icon:
+            gname, rest = icon, ""
         if not gname and str(glyph or "").strip():
             ch = str(glyph).strip()
             if ch in icons.GLYPH_MAP:
                 gname, rest = icons.GLYPH_MAP[ch], str(glyph).strip()[1:].strip()
         if gname:
-            self._vec_img = icons.get_icon(gname, color=fg, size=size)
+            self._vec_img = icons.get_icon(gname, color=fg, size=size, palette=not icon)
             self._vec_img_ref = self._vec_img
             self._vec_locked = True
             super().__init__(
@@ -471,21 +473,26 @@ class ScrollFrame(ttk.Frame):
         self._window = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
         self.inner.bind("<Configure>", self._on_inner_configure)
         self.canvas.bind("<Configure>", self._on_canvas_configure)
-        # Прив'язка до полотна — коли курсор просто над ним.
-        self.canvas.bind("<MouseWheel>", self._on_wheel, add="+")
-        self.canvas.bind("<Button-4>", self._on_wheel, add="+")
-        self.canvas.bind("<Button-5>", self._on_wheel, add="+")
-        # Підписи, картки й інші віджети всередині теж мають крутити стрічку.
-        # ``bind_all`` тут безпечний, бо обробник сам перевіряє, чи подія
-        # належить ЦЬОМУ полотну (див. :meth:`_owns`).
-        self.bind_all("<MouseWheel>", self._on_wheel, add="+")
-        self.bind_all("<Button-4>", self._on_wheel, add="+")
-        self.bind_all("<Button-5>", self._on_wheel, add="+")
+        window = self.winfo_toplevel()
+        if not getattr(window, "_scroll_frame_wheel_bound", False):
+            for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                window.bind(sequence, ScrollFrame._dispatch_wheel, add="+")
+            window._scroll_frame_wheel_bound = True
         self.hide_scrollbar_when_needed = True
         #: 0 = без обмеження; інакше максимальна ширина вмісту в пікселях.
         self.max_content_width = int(max_content_width or 0)
         #: Мінімальні поля з боків, коли вміст уже вужчий за полотно.
         self.gutter = int(gutter or 0)
+
+    @staticmethod
+    def _dispatch_wheel(event) -> Optional[str]:
+        """Спрямувати колесо до найближчого контейнера під курсором."""
+        widget = event.widget
+        while widget is not None:
+            if isinstance(widget, ScrollFrame):
+                return widget._on_wheel(event)
+            widget = getattr(widget, "master", None)
+        return None
 
     def _owns(self, widget) -> bool:
         """Чи віджет належить цьому полотну (тоді колесо — наше)."""
@@ -511,10 +518,7 @@ class ScrollFrame(ttk.Frame):
     def _on_wheel(self, event) -> Optional[str]:
         """Прокрутити стрічку на крок колеса.
 
-        Обробник спільний для полотна й ``bind_all``, тому спершу
-        перевіряємо, чи подія справді з цієї стрічки. ``tk.Text`` усередині
-        перехоплює колесо власною прив'язкою (він теж крутить стрічку), тож
-        подвійної прокрутки не буває.
+        ``tk.Text`` у картках може викликати цей метод зі свого обробника.
         """
         if not self._owns(getattr(event, "widget", None)):
             return None
@@ -535,7 +539,7 @@ class ScrollFrame(ttk.Frame):
         delta = int(getattr(event, "delta", 0) or 0)
         if delta:
             return -int(delta / 120) or (-1 if delta > 0 else 1)
-        number = int(getattr(event, "num", 0) or 0)
+        number = getattr(event, "num", None)
         if number == 4:
             return -1
         if number == 5:
@@ -756,21 +760,40 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
 def _selection(widget) -> str:
     """Виділений текст віджета (порожній рядок, якщо виділення немає)."""
     try:
+        if isinstance(widget, tk.Text):
+            return widget.get("sel.first", "sel.last")
+        if isinstance(widget, (tk.Entry, ttk.Entry)):
+            return widget.get()[widget.index("sel.first"):widget.index("sel.last")]
         return str(widget.selection_get() or "")
     except Exception:                            # noqa: BLE001 - немає виділення
         return ""
 
 
-def _replace_selection(widget, text: str) -> None:
+def _replace_selection(widget, text: str) -> bool:
     """Вставити текст, замінивши виділення (для Entry і Text)."""
     try:
-        widget.delete("sel.first", "sel.last")
-    except Exception:                            # noqa: BLE001 - виділення немає
-        pass
-    try:
-        widget.insert("insert", text)
-    except Exception:                            # noqa: BLE001 - віджет лише для читання
-        pass
+        if str(widget.cget("state")) in ("disabled", "readonly"):
+            return False
+        if isinstance(widget, tk.Text):
+            widget.edit_separator()
+            if widget.tag_ranges("sel"):
+                start = widget.index("sel.first")
+                widget.mark_set("insert", start)
+                widget.replace(start, "sel.last", text)
+            else:
+                widget.insert("insert", text)
+            widget.edit_separator()
+            widget.see("insert")
+        elif widget.selection_present():
+            start = widget.index("sel.first")
+            widget.delete(start, "sel.last")
+            widget.insert(start, text)
+            widget.icursor(start + len(text))
+        else:
+            widget.insert("insert", text)
+        return True
+    except (AttributeError, tk.TclError):
+        return False
 
 
 def clipboard_copy(widget) -> str:
@@ -813,8 +836,7 @@ def clipboard_paste(widget) -> bool:
         return False
     if not text:
         return False
-    _replace_selection(widget, text)
-    return True
+    return _replace_selection(widget, text)
 
 
 def clipboard_select_all(widget) -> None:

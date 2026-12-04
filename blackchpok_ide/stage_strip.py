@@ -78,7 +78,18 @@ class StageStrip(tk.Frame):
         self.grid_remove()
 
     # ── дані ───────────────────────────────────────────────────────────────
+    def _coerce_stages(self, stages):
+        from . import task_plan
+        out = []
+        for idx, item in enumerate(stages or [], 1):
+            if isinstance(item, str):
+                out.append(task_plan.Stage(index=idx, title=item.strip(), state=task_plan.STAGE_PENDING))
+            else:
+                out.append(item)
+        return out
+
     def set_stages(self, stages: Sequence[task_plan.Stage], *, goal: str = "") -> None:
+        stages = self._coerce_stages(stages)
         """Показати етапи задачі (перемальовує лише при зміні)."""
         self._stages = list(stages or ())
         self._goal = " ".join((goal or "").split())

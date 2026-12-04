@@ -125,6 +125,14 @@ def _params(temperature: float | None, max_tokens: int | None,
     return params.normalised()
 
 
+def _split_thinking(text: str) -> tuple[str, str]:
+    stripped = text.lstrip()
+    if not stripped.startswith("<think>"):
+        return text, ""
+    reasoning, _, answer = stripped[len("<think>"):].partition("</think>")
+    return answer.lstrip(), reasoning.strip()
+
+
 def chat(
     messages: list[dict[str, Any]],
     *,
@@ -158,6 +166,7 @@ def chat(
         timeout=float(timeout) if timeout and timeout > 0 else 0.0,
     )
     text = payload_in.get("text") or ""
+    text, reasoning = _split_thinking(text)
     tool_calls = payload_in.get("tool_calls") or []
     finish_reason = payload_in.get("finish_reason") or "stop"
     # ``NativeRuntime.generate`` віддає вже словник ``stats.to_dict()``,
@@ -177,6 +186,7 @@ def chat(
                 "message": {
                     "role": "assistant",
                     "content": _strip_calls(text, tool_calls),
+                    "reasoning_content": reasoning,
                     **({"tool_calls": tool_calls} if tool_calls else {}),
                 },
                 "finish_reason": ("tool_calls" if tool_calls else finish_reason),
@@ -216,7 +226,8 @@ def chat_stream(
     hello.py…» → 11 с, порожня тека, у чаті сирий JSON).
     """
     rt = _ensure_loaded(model)
-    del on_reasoning                       # рушій поки не відділяє «думки»
+    pending = ""
+    phase = "prefix"
     text_parts: list[str] = []
     stats = None
     tool_calls: list[dict[str, Any]] = []
@@ -235,13 +246,41 @@ def chat_stream(
         if not piece:
             continue
         text_parts.append(piece)
+        if phase != "answer":
+            pending += piece
+            if phase == "prefix":
+                prefix = pending.lstrip()
+                if not prefix or ("<think>".startswith(prefix) and prefix != "<think>"):
+                    continue
+                if prefix.startswith("<think>"):
+                    pending = prefix[len("<think>"):]
+                    phase = "thinking"
+                else:
+                    phase = "answer"
+            if phase == "thinking":
+                before, end, after = pending.partition("</think>")
+                if not end:
+                    # Keep a possible closing tag split across token boundaries.
+                    cut = max(0, len(pending) - len("</think>") + 1)
+                    before, pending = pending[:cut], pending[cut:]
+                if on_reasoning and before:
+                    try:
+                        on_reasoning(before)
+                    except Exception:
+                        LOG.debug("on_reasoning callback failed", exc_info=True)
+                if not end:
+                    continue
+                pending = after
+                phase = "answer"
+            piece, pending = pending, ""
         if on_text is not None:
             try:
                 on_text(piece)
             except Exception:                    # noqa: BLE001 - UI не має ламати стрім
                 LOG.debug("on_text упав", exc_info=True)
     full = "".join(text_parts)
-    content = _strip_calls(full, tool_calls)
+    answer, reasoning = _split_thinking(full)
+    content = _strip_calls(answer, tool_calls)
     elapsed_ms = (time.perf_counter() - started) * 1000.0
     usage = _usage(stats, rt) if stats is not None else {
         "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
@@ -257,6 +296,7 @@ def chat_stream(
                 "message": {
                     "role": "assistant",
                     "content": content,
+                    "reasoning_content": reasoning,
                     **({"tool_calls": tool_calls} if tool_calls else {}),
                 },
                 "finish_reason": "tool_calls" if tool_calls else finish_reason,

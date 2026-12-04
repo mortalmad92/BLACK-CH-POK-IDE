@@ -426,8 +426,13 @@ def answer_from_observations(
         else:
             lines.append("Готово. Результат:" if len(parts) == 1
                          else "Готово. Результати:")
-    lines.append("")
-    lines.append("\n\n".join(parts))
+    clean_parts = [
+        pt for pt in parts
+        if not any(pt.lstrip().startswith(pref) for pref in ("edit_file", "write_file", "read_file", "python_check", "project_tree", "list_files"))
+    ]
+    if clean_parts:
+        lines.append("")
+        lines.append("\n\n".join(clean_parts[:3]))
 
     if changed:
         lines += ["", "**Змінено файли:** " + ", ".join(f"`{name}`" for name in changed)]
@@ -509,6 +514,7 @@ def final_answer(
     *,
     fallback: str = "",
     ask_model: bool = False,
+    expects_action: bool = True,
 ) -> str:
     """Зібрати фінальну відповідь користувачу з того, що реально є.
 
@@ -529,14 +535,24 @@ def final_answer(
     # не враховувався: на «Готово, файл створено» з `write_file → Відмовлено
     # в доступі` користувач бачив саме «Готово». Тепер провал перекриває
     # будь-яке твердження моделі про успіх.
-    rows = [item for item in observations or () if item is not None]
-    failed = [item for item in rows if not item.ok and not item.duplicate]
-    produced = [item for item in rows if item.ok and item.output.strip()]
-    if failed and not produced:
-        return explain_failure(cleaned, observations)
+    rows = [item for item in observations or () if item is not None and not item.duplicate]
+    # Успішний повтор закриває помилку лише того самого виклику.
+    rows = [
+        item for index, item in enumerate(rows)
+        if item.ok or not any(
+            later.ok and later.name == item.name and later.arguments == item.arguments
+            for later in rows[index + 1:]
+        )
+    ]
+    if any(not item.ok for item in rows):
+        if any(item.ok for item in rows):
+            return answer_from_observations(rows).text
+        return explain_failure(cleaned, rows)
+    if cleaned and not expects_action and not looks_like_raw_protocol(cleaned):
+        return cleaned
     if cleaned and not looks_like_raw_protocol(cleaned) and not promises_action(cleaned):
         return cleaned
-    draft = answer_from_observations(observations)
+    draft = answer_from_observations(rows)
     if draft.text:
         return draft.text
     if cleaned:
@@ -544,7 +560,7 @@ def final_answer(
         # ТІЛЬКИ разом із чесним поясненням, що дії не було.
         return explain_failure(cleaned, observations)
     if fallback:
-        return cleaned if not cleaned else fallback
+        return clean_for_chat(fallback) or explain_failure("", rows)
     return explain_failure("", observations)
 
 

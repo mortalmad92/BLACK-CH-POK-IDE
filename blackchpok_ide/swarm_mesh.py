@@ -6,6 +6,8 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
+import math
 import os
 import platform
 import re
@@ -13,6 +15,7 @@ import secrets
 import shutil
 import struct
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass
@@ -255,7 +258,7 @@ def verify_governance_command(payload: str, signature_hex: str) -> bool:
 def address_from_pubkey(pub_hex: str) -> str:
     """Derives canonical chpok1... address strictly from Ed25519 public key hex."""
     raw = str(pub_hex or "").strip().lower()
-    if len(raw) != 64:
+    if not re.fullmatch(r"[0-9a-f]{64}", raw):
         return ""
     return "chpok1" + hashlib.sha256(bytes.fromhex(raw)).hexdigest()[:38]
 
@@ -420,19 +423,17 @@ def generate_ed25519_keypair(seed_hex: str) -> tuple[str, str]:
 def sign_ed25519_message(priv_hex: str, message: str) -> str:
     try:
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-        sk = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(priv_hex[:64]))
-        return sk.sign(message.encode("utf-8")).hex()
-    except Exception:
-        pub_h = hashlib.sha512(b"ED25519_FALLBACK_PUB:" + bytes.fromhex(priv_hex[:64])).hexdigest()[:64]
-        return hmac.new(pub_h.encode("ascii"), message.encode("utf-8"), hashlib.sha256).hexdigest()
+    except ImportError as exc:
+        raise RuntimeError("Ed25519 signing requires cryptography.") from exc
+    sk = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(priv_hex[:64]))
+    return sk.sign(message.encode("utf-8")).hex()
 
 
 def verify_ed25519_signature(pub_hex: str, message: str, sig_hex: str) -> bool:
     try:
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     except ImportError:
-        expected = hmac.new(pub_hex[:64].encode("ascii"), message.encode("utf-8"), hashlib.sha256).hexdigest()
-        return hmac.compare_digest(expected, sig_hex)
+        return False
     try:
         if not pub_hex or len(pub_hex.strip()) != 64 or not sig_hex:
             return False
@@ -624,8 +625,9 @@ def verify_single_key_hashes(key_path: Path, is_owner_file: bool = False) -> tup
             addr = str(data.get("address") or "")
             if len(sec) < 32:
                 return False, "Wallet secret corrupted!"
-            expected_addr = f"chpok1{hashlib.sha256(sec.encode('utf-8')).hexdigest()[:38]}"
-            if not hmac.compare_digest(addr, expected_addr):
+            legacy_addr = f"chpok1{hashlib.sha256(sec.encode('utf-8')).hexdigest()[:38]}"
+            _, public_key = generate_ed25519_keypair(sec)
+            if not (hmac.compare_digest(addr, address_from_pubkey(public_key)) or hmac.compare_digest(addr, legacy_addr)):
                 return False, "Wallet address SHA-256 hash mismatch!"
             return True, "Wallet key hashes verified"
     except Exception as exc:
@@ -887,6 +889,12 @@ TEST_SIMULATION_CLIENT_SEED = hashlib.sha256(b"BLACKCHPOK_OFFICIAL_P2P_SIMULATIO
 TEST_SIMULATION_CLIENT_PUBKEY, TEST_SIMULATION_CLIENT_PRIVKEY = generate_ed25519_keypair(TEST_SIMULATION_CLIENT_SEED)
 TEST_SIMULATION_CLIENT_ADDRESS = address_from_pubkey(TEST_SIMULATION_CLIENT_PUBKEY)
 
+DEFAULT_NETWORK_PARAMS = {
+    "worker_share_pct": 90.0, "treasury_fee_pct": 7.0, "burn_pct": 3.0,
+    "reward_per_1k_tokens": 0.5, "min_vram_gb": 6.0, "chat_base_fee_chpok": 0.0000034,
+}
+
+
 class BlackChpokChain:
     def __init__(self, data_dir: Path | None = None, *, isolated: bool = False) -> None:
         base = data_dir or default_chain_dir()
@@ -927,11 +935,12 @@ class BlackChpokChain:
         self.replay_guard = BlockhashReplayGuard()
         self.fork_consensus = ForkLockoutConsensus()
         self.blocks: list[ChpokBlock] = self._load_or_init_chain()
+        self.sync_params_from_chain()
         for _blk in self.blocks[-150:]:
             self.replay_guard.register_blockhash(getattr(_blk, "block_hash", ""))
 
     def _load_params(self) -> dict[str, Any]:
-        defaults = {"worker_share_pct": 90.0, "treasury_fee_pct": 7.0, "burn_pct": 3.0, "reward_per_1k_tokens": 0.5, "min_vram_gb": 6.0}
+        defaults = dict(DEFAULT_NETWORK_PARAMS)
         if self.params_path.is_file():
             try:
                 defaults.update(json.loads(self.params_path.read_text(encoding="utf-8")))
@@ -997,38 +1006,73 @@ class BlackChpokChain:
             pkt["signature"] = f"ed25519:{self.public_key_hex}:{sign_ed25519_message(self.private_key_hex, msg)}"
         return pkt
 
+    @staticmethod
+    def _governance_params(block: ChpokBlock) -> dict[str, float]:
+        prefix, pubkey, signature = block.signature.partition("|2FA:")[0].split(":", 2)
+        fingerprint = block.gpu_fingerprint
+        message = (
+            f"TX:{block.index}:{block.prev_hash}:{block.sender}:"
+            f"CHPOK_GOVERNANCE:0.0:0.0:0.0:{fingerprint}"
+        )
+        if (
+            block.sender != OWNER_TREASURY_ADDRESS
+            or prefix != "owner_ed25519" or pubkey != OWNER_PUBLIC_KEY_HEX
+            or any((block.amount_chpok, block.fee_treasury, block.burned_chpok))
+            or not fingerprint.startswith("GOV:")
+            or not verify_governance_command(message, signature)
+        ):
+            raise ValueError("Invalid CHPOK governance authorization")
+        fields = dict(part.split("=", 1) for part in fingerprint[4:].split(":"))
+        params = {
+            "worker_share_pct": round(float(fields["w"]), 2),
+            "treasury_fee_pct": round(float(fields["t"]), 2),
+            "burn_pct": round(float(fields["b"]), 2),
+        }
+        if not all(0 <= value <= 100 for value in params.values()) or abs(sum(params.values()) - 100) > 0.05:
+            raise ValueError("Invalid CHPOK governance percentages")
+        for field, key, low, high, digits in (
+            ("r", "reward_per_1k_tokens", 0.0001, 5.0, 6),
+            ("v", "min_vram_gb", 6.0, math.inf, 1),
+            ("cf", "chat_base_fee_chpok", 0.0000001, math.inf, 8),
+        ):
+            if field in fields:
+                value = round(float(fields[field]), digits)
+                if not math.isfinite(value) or not low <= value <= high:
+                    raise ValueError(f"Invalid CHPOK governance value: {field}")
+                params[key] = value
+        return params
+
     def sync_params_from_chain(self, chain_blocks: list[ChpokBlock] | None = None) -> dict[str, Any]:
-        """Reads the latest verified CHPOK_GOVERNANCE block from the ledger and applies network parameters."""
-        blks = chain_blocks if chain_blocks is not None else getattr(self, "blocks", [])
-        latest_gov_fp = ""
-        for b in blks:
-            if b.recipient == "CHPOK_GOVERNANCE" and str(b.gpu_fingerprint or "").startswith("GOV:"):
-                if str(b.signature or "").startswith(f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:"):
-                    latest_gov_fp = str(b.gpu_fingerprint)
-        if not latest_gov_fp:
-            return self.params
-        try:
-            kv = dict(part.split("=", 1) for part in latest_gov_fp[4:].split(":") if "=" in part)
-            w_p = round(float(kv["w"]), 2)
-            t_p = round(float(kv["t"]), 2)
-            b_p = round(float(kv["b"]), 2)
-            if abs((w_p + t_p + b_p) - 100.0) <= 0.05:
-                updated = dict(self.params)
-                updated["worker_share_pct"] = w_p
-                updated["treasury_fee_pct"] = t_p
-                updated["burn_pct"] = b_p
-                if "r" in kv:
-                    updated["reward_per_1k_tokens"] = max(0.0001, min(5.0, round(float(kv["r"]), 6)))
-                if "v" in kv:
-                    updated["min_vram_gb"] = max(6.0, round(float(kv["v"]), 1))
-                if "cf" in kv:
-                    updated["chat_base_fee_chpok"] = max(0.0000001, round(float(kv["cf"]), 8))
-                if updated != self.params:
-                    self.params = updated
-                    self.params_path.write_text(json.dumps(self.params, indent=2), encoding="utf-8")
-        except Exception:
-            pass
+        """Apply authenticated governance updates in ledger order."""
+        blocks = chain_blocks if chain_blocks is not None else getattr(self, "blocks", [])
+        updated = dict(self.params)
+        updated.update(DEFAULT_NETWORK_PARAMS)
+        updated.pop("_last_gov_block", None)
+        for block in blocks:
+            if block.recipient == "CHPOK_GOVERNANCE":
+                try:
+                    updated.update(self._governance_params(block))
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+        if updated != self.params:
+            self.params = updated
+            try:
+                self.params_path.write_text(json.dumps(updated, indent=2), encoding="utf-8")
+            except OSError:
+                logging.getLogger(__name__).warning("Could not update the CHPOK parameter cache", exc_info=True)
         return self.params
+
+    def _sign_owner_block(self, message: str) -> str:
+        data = json.loads(self.owner_key_path.read_text(encoding="utf-8"))
+        credential = str(data.get("private_key") or "")
+        if re.fullmatch(r"[0-9a-fA-F]{64}", credential):
+            signature = sign_ed25519_message(credential, message)
+            if verify_governance_command(message, signature):
+                return f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:{signature}"
+        private_key, public_key = generate_ed25519_keypair(credential)
+        if public_key != OWNER_PUBLIC_KEY_HEX:
+            raise PermissionError("Owner key does not match the CHPOK Ed25519 public key.")
+        return f"owner_ed25519:{public_key}:{sign_ed25519_message(private_key, message)}"
 
     def owner_update_economics(self, *, worker_pct: float, treasury_pct: float, burn_pct: float, reward_per_1k: float, min_vram: float, chat_base_fee: float | None = None, totp_code: str = "") -> dict[str, Any]:
         if not self.is_owner():
@@ -1044,36 +1088,27 @@ class BlackChpokChain:
         b_clean = round(float(burn_pct), 2)
         r_clean = max(0.0001, min(5.0, round(float(reward_per_1k), 6)))
         v_clean = max(6.0, round(float(min_vram), 1))
-        self.params = {
-            "worker_share_pct": w_clean,
-            "treasury_fee_pct": t_clean,
-            "burn_pct": b_clean,
-            "reward_per_1k_tokens": r_clean,
-            "min_vram_gb": v_clean,
-            "chat_base_fee_chpok": cur_chat_fee,
-        }
-        self.params_path.write_text(json.dumps(self.params, indent=2), encoding="utf-8")
-
-        # ????????? ????????? ???? CHPOK_GOVERNANCE ? ?????? chpok_ledger.json
         with self._lock:
             prev = self.blocks[-1]
             idx, ts = prev.index + 1, time.time()
-            _od = json.loads(self.owner_key_path.read_text(encoding="utf-8"))
-            _owner_priv = str(_od.get("private_key") or "")
-            tx_msg = f"TX:{idx}:{prev.block_hash}:{self.address}:CHPOK_GOVERNANCE:0.0:0.0:0.0"
-            _ed_hex = hmac.new(_owner_priv.encode("utf-8"), tx_msg.encode("utf-8"), hashlib.sha256).hexdigest()
-            sig = f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:{_ed_hex}"
-            commit_2fa = self.get_onchain_2fa_commitment(self.address)
-            if commit_2fa:
-                p2fa = hashlib.sha256(f"{commit_2fa}:{prev.block_hash}:CHPOK_GOVERNANCE:0.0".encode("utf-8")).hexdigest()
-                sig = f"{sig}|2FA:{p2fa}"
             gov_fp = f"GOV:w={w_clean}:t={t_clean}:b={b_clean}:r={r_clean}:v={v_clean}:cf={cur_chat_fee}"
-            bh = self._compute_hash(idx, ts, prev.block_hash, self.address, "CHPOK_GOVERNANCE", 0.0, 0.0, 0.0, gov_fp, 0, sig)
-            blk = ChpokBlock(idx, ts, prev.block_hash, self.address, "CHPOK_GOVERNANCE", 0.0, 0.0, 0.0, gov_fp, 0, sig, bh)
-            self.blocks.append(blk)
-            self._save_chain(self.blocks)
+            sender = OWNER_TREASURY_ADDRESS
+            tx_msg = f"TX:{idx}:{prev.block_hash}:{sender}:CHPOK_GOVERNANCE:0.0:0.0:0.0:{gov_fp}"
+            sig = self._sign_owner_block(tx_msg)
+            commit_2fa = self.get_onchain_2fa_commitment(sender)
+            if commit_2fa:
+                p2fa = hashlib.sha256(f"{commit_2fa}:{prev.block_hash}:CHPOK_GOVERNANCE:0.0".encode()).hexdigest()
+                sig = f"{sig}|2FA:{p2fa}"
+            bh = self._compute_hash(idx, ts, prev.block_hash, sender, "CHPOK_GOVERNANCE", 0.0, 0.0, 0.0, gov_fp, 0, sig)
+            blk = ChpokBlock(idx, ts, prev.block_hash, sender, "CHPOK_GOVERNANCE", 0.0, 0.0, 0.0, gov_fp, 0, sig, bh)
+            candidate = self.blocks + [blk]
+            ok, reason = self.validate_ledger_security(candidate)
+            if not ok:
+                raise ValueError(reason)
+            self._save_chain(candidate)
+            self.blocks = candidate
             self.params["_last_gov_block"] = asdict(blk)
-        return self.params
+            return dict(self.params)
 
     def owner_mint_tokens(self, *, recipient: str, amount: float, totp_code: str = "") -> ChpokBlock:
         if self.is_2fa_confirmed() and (not totp_code or not verify_totp_code(self.totp_secret, totp_code)):
@@ -1084,21 +1119,18 @@ class BlackChpokChain:
         if not rcp.startswith("chpok1") or len(rcp) < 20:
             raise ValueError("Invalid recipient address (must start with 'chpok1').")
         amt = round(float(amount), 6)
-        if amt <= 0.0:
+        if not math.isfinite(amt) or amt <= 0.0:
             raise ValueError("Mint amount must be positive.")
         if amt > 500_000.0:
             raise ValueError("Single mint safety limit exceeded (max 500,000 $CHPOK per transaction).")
-        supply_now = self.total_minted_supply()
-        if supply_now + amt > MAX_SUPPLY_CHPOK:
-            raise PermissionError(f"Hard cap 21M exceeded: only {max(0.0, MAX_SUPPLY_CHPOK - supply_now):,.2f} $CHPOK available.")
         with self._lock:
+            supply_now = self.total_minted_supply()
+            if supply_now + amt > MAX_SUPPLY_CHPOK:
+                raise PermissionError(f"Hard cap 21M exceeded: only {max(0.0, MAX_SUPPLY_CHPOK - supply_now):,.2f} $CHPOK available.")
             prev = self.blocks[-1]
             idx, ts = prev.index + 1, time.time()
-            _od = json.loads(self.owner_key_path.read_text(encoding="utf-8"))
-            _owner_priv = str(_od.get("private_key") or "")
             tx_msg = f"TX:{idx}:{prev.block_hash}:OWNER_MINT:{rcp}:{amt}:0.0:0.0"
-            _ed_hex = hmac.new(_owner_priv.encode("utf-8"), tx_msg.encode("utf-8"), hashlib.sha256).hexdigest()
-            sig = f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:{_ed_hex}"
+            sig = self._sign_owner_block(tx_msg)
             commit_2fa = self.get_onchain_2fa_commitment(self.address)
             if commit_2fa:
                 p2fa = hashlib.sha256(f"{commit_2fa}:{prev.block_hash}:{rcp}:{amt}".encode("utf-8")).hexdigest()
@@ -1106,8 +1138,12 @@ class BlackChpokChain:
             fp = f"OWNER_GOVERNANCE|TO:{rcp[:14]}"
             bh = self._compute_hash(idx, ts, prev.block_hash, "OWNER_MINT", rcp, amt, 0.0, 0.0, fp, 0, sig)
             blk = ChpokBlock(idx, ts, prev.block_hash, "OWNER_MINT", rcp, amt, 0.0, 0.0, fp, 0, sig, bh)
-            self.blocks.append(blk)
-            self._save_chain(self.blocks)
+            candidate = self.blocks + [blk]
+            ok, reason = self.validate_ledger_security(candidate)
+            if not ok:
+                raise ValueError(reason)
+            self._save_chain(candidate)
+            self.blocks = candidate
             return blk
 
 
@@ -1125,9 +1161,9 @@ class BlackChpokChain:
                     return str(d["address"]), str(d["secret"]), _ts, bool(d.get("passkey_enabled", False)), str(d.get("google_email") or "")
             except Exception:
                 pass
-        hw_seed = compute_hardware_anchor()
-        secret = hashlib.sha256(f"CHPOK_HW_WALLET:{hw_seed}".encode()).hexdigest()
-        addr = f"chpok1{hashlib.sha256(secret.encode()).hexdigest()[:38]}"
+        secret = secrets.token_hex(32)
+        _, public_key = generate_ed25519_keypair(secret)
+        addr = address_from_pubkey(public_key)
         totp = generate_totp_secret()
         self._save_wallet_fields(addr, secret, totp, False, "")
         return addr, secret, totp, False, ""
@@ -1316,9 +1352,7 @@ class BlackChpokChain:
                 fp = f"2FA_COMMIT:{commit_hex}"
                 tx_msg = f"TX:{idx}:{prev.block_hash}:{self.address}:CHPOK_2FA_BIND:0.0:0.0:0.0"
                 if self.address == OWNER_TREASURY_ADDRESS and self.owner_key_path.is_file():
-                    _od = json.loads(self.owner_key_path.read_text(encoding="utf-8"))
-                    _tx_ed = hmac.new(str(_od.get("private_key") or "").encode("utf-8"), tx_msg.encode("utf-8"), hashlib.sha256).hexdigest()
-                    sig = f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:{_tx_ed}"
+                    sig = self._sign_owner_block(tx_msg)
                 else:
                     _tx_ed = sign_ed25519_message(self.private_key_hex, tx_msg)
                     sig = f"ed25519:{self.public_key_hex}:{_tx_ed}"
@@ -1406,15 +1440,10 @@ class BlackChpokChain:
             try:
                 loaded = [ChpokBlock(**b) for b in json.loads(self.chain_path.read_text(encoding="utf-8"))]
                 if loaded and self.verify_chain(loaded):
-                    if loaded[0].amount_chpok == 0.0 and loaded[0].recipient == OWNER_TREASURY_ADDRESS:
-                        g0 = loaded[0]
-                        nh = self._compute_hash(0, g0.timestamp, g0.prev_hash, g0.sender, g0.recipient, 1000000.0, 0.0, 0.0, g0.gpu_fingerprint, 0, g0.signature)
-                        loaded[0] = ChpokBlock(0, g0.timestamp, g0.prev_hash, g0.sender, g0.recipient, 1000000.0, 0.0, 0.0, g0.gpu_fingerprint, 0, g0.signature, nh)
-                        if len(loaded) == 1:
-                            self._save_chain(loaded)
                     return loaded
-            except Exception:
-                pass
+            except Exception as exc:
+                raise ValueError("Could not load the existing CHPOK ledger.") from exc
+            raise ValueError("The existing CHPOK ledger failed hash verification.")
         ts = time.time()
         sig = hmac.new(self._secret.encode(), b"GENESIS", hashlib.sha256).hexdigest()
         h = self._compute_hash(0, ts, "0" * 64, "GENESIS", OWNER_TREASURY_ADDRESS, 1000000.0, 0.0, 0.0, "GENESIS", 0, sig)
@@ -1423,11 +1452,24 @@ class BlackChpokChain:
         return genesis
 
     def _save_chain(self, blocks: list[ChpokBlock]) -> None:
+        document = json.dumps([asdict(b) for b in blocks], indent=2, allow_nan=False)
+        temporary_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self.chain_path.parent, delete=False,
+            ) as temporary:
+                temporary_path = Path(temporary.name)
+                temporary.write(document)
+                temporary.flush()
+                os.fsync(temporary.fileno())
+            temporary_path.replace(self.chain_path)
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
         if blocks:
             last_b = blocks[-1]
             self.replay_guard.register_blockhash(getattr(last_b, "block_hash", ""))
             self.fork_consensus.record_vote(int(getattr(last_b, "index", 0)), getattr(last_b, "block_hash", ""))
-        self.chain_path.write_text(json.dumps([asdict(b) for b in blocks], indent=2), encoding="utf-8")
         self.sync_params_from_chain(blocks)
 
     def verify_chain(self, blocks: list[ChpokBlock] | None = None) -> bool:
@@ -1567,20 +1609,31 @@ class BlackChpokChain:
         balances: dict[str, float] = {}
         total_minted = 0.0
         now_ts = time.time()
+        reward_rate = DEFAULT_NETWORK_PARAMS["reward_per_1k_tokens"]
 
-        for b in chain_blocks:
+        for index, b in enumerate(chain_blocks):
+            if b.index != index or (b.sender == "GENESIS") != (index == 0):
+                return False, f"Invalid block position at #{index}"
             if b.block_hash in seen_hashes or (b.signature and b.signature in seen_sigs):
                 return False, f"Replay/Duplicate block detected at #{b.index}"
             seen_hashes.add(b.block_hash)
             if b.signature:
                 seen_sigs.add(b.signature)
-            if float(b.timestamp) > now_ts + 90.0:
+            timestamp = float(b.timestamp)
+            if not math.isfinite(timestamp) or timestamp > now_ts + 90.0:
                 return False, f"Future timestamp manipulation at #{b.index}"
             amt = float(b.amount_chpok)
             fee = float(b.fee_treasury)
             burn = float(b.burned_chpok)
+            if not all(math.isfinite(value) for value in (amt, fee, burn)):
+                return False, f"Non-finite amount at #{b.index}"
             if amt < 0.0 or fee < 0.0 or burn < 0.0:
                 return False, f"Negative value exploit at #{b.index}"
+            if index == 0 and (
+                b.prev_hash != "0" * 64 or b.recipient != OWNER_TREASURY_ADDRESS
+                or amt not in (0.0, 1_000_000.0) or fee or burn
+            ):
+                return False, "Invalid genesis block"
             if b.sender == "COINBASE_POI":
                 toks_b = int(getattr(b, "tokens_computed", 0))
                 if toks_b <= 0 or toks_b > 60_000:
@@ -1594,7 +1647,7 @@ class BlackChpokChain:
                     return False, f"Forged GPU allocation percentage ({alloc_val}%) at #{b.index}"
                 mined_before = max(0.0, total_minted - 1_000_000.0)
                 ep_b = min(10, int(mined_before // 2_000_000.0))
-                cfg_base_b = float(self.params.get("reward_per_1k_tokens", 0.50)) * 0.08
+                cfg_base_b = reward_rate * 0.08
                 max_gross_b = (toks_b / 1000.0) * cfg_base_b * (0.5 ** ep_b) * (alloc_val / 100.0)
                 if (amt + fee + burn) > max_gross_b + 0.0001:
                     return False, f"COINBASE_POI reward inflation exploit ({amt + fee + burn:.6f} > {max_gross_b:.6f}) at #{b.index}"
@@ -1607,6 +1660,8 @@ class BlackChpokChain:
                 if day_sum > 8.0001:
                     return False, f"Daily 8.0 $CHPOK node cap exceeded ({day_sum:.4f}) at #{b.index}"
             raw_sig_main, _, raw_sig_2fa = b.signature.partition("|2FA:") if isinstance(b.signature, str) else ("", "", "")
+            if index and not raw_sig_main.startswith(("ed25519:", "owner_ed25519:")):
+                return False, f"Missing Ed25519 signature at #{b.index}"
             if b.recipient == "CHPOK_2FA_BIND" and str(b.gpu_fingerprint or "").startswith("2FA_COMMIT:"):
                 bound_2fa[b.sender] = str(b.gpu_fingerprint).split(":", 1)[1].strip()
             elif b.sender in bound_2fa and b.recipient not in ("CHPOK_GLOBAL_CHAT", "CHPOK_2FA_BIND"):
@@ -1617,22 +1672,21 @@ class BlackChpokChain:
                 if b.sender == TEST_SIMULATION_CLIENT_ADDRESS or b.recipient == TEST_SIMULATION_CLIENT_ADDRESS:
                     return False, f"Anti-dupe violation: TEST_SIMULATION_CLIENT_ADDRESS is forbidden on live mainnet ledger at #{b.index}"
             if b.recipient == "CHPOK_GOVERNANCE":
-                if not (isinstance(raw_sig_main, str) and raw_sig_main.startswith(f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:")):
-                    return False, f"Unauthorized CHPOK_GOVERNANCE block (requires Owner Governance Key) at #{b.index}"
-                fp_g = str(b.gpu_fingerprint or "")
-                if not fp_g.startswith("GOV:"):
-                    return False, f"Malformed CHPOK_GOVERNANCE payload at #{b.index}"
-            if isinstance(raw_sig_main, str) and raw_sig_main.startswith("owner_ed25519:"):
-                _oparts = raw_sig_main.split(":", 2)
-                if len(_oparts) != 3 or _oparts != OWNER_PUBLIC_KEY_HEX or len(_oparts) != 128:
-                    return False, f"Invalid Owner Ed25519 signature format at #{b.index}"
-                if b.sender != OWNER_TREASURY_ADDRESS and b.recipient != OWNER_TREASURY_ADDRESS and b.sender != "OWNER_MINT":
+                try:
+                    reward_rate = self._governance_params(b).get("reward_per_1k_tokens", reward_rate)
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    return False, f"Invalid CHPOK_GOVERNANCE block at #{b.index}"
+            elif raw_sig_main.startswith("owner_ed25519:"):
+                _, pubkey, signature = raw_sig_main.split(":", 2)
+                if b.sender == "COINBASE_POI" and b.recipient == OWNER_TREASURY_ADDRESS:
+                    message = f"POI:{b.index}:{b.prev_hash}:{b.recipient}:{amt}:{fee}:{burn}:{int(b.tokens_computed)}"
+                elif b.sender in (OWNER_TREASURY_ADDRESS, "OWNER_MINT"):
+                    message = f"TX:{b.index}:{b.prev_hash}:{b.sender}:{b.recipient}:{amt}:{fee}:{burn}"
+                else:
                     return False, f"Owner signature used for non-owner address at #{b.index}"
-                if b.sender == "OWNER_MINT":
-                    _om_msg = f"OWNER_MINT:{b.index}:{b.prev_hash}:{b.recipient}:{b.amount_chpok}"
-                    if not verify_ed25519_message(OWNER_PUBLIC_KEY_HEX, _om_msg, _oparts):
-                        return False, f"Forged OWNER_MINT Ed25519 signature blocked at #{b.index}"
-            elif isinstance(raw_sig_main, str) and raw_sig_main.startswith("ed25519:"):
+                if pubkey != OWNER_PUBLIC_KEY_HEX or not verify_governance_command(message, signature):
+                    return False, f"Invalid Owner Ed25519 signature at #{b.index}"
+            elif raw_sig_main.startswith("ed25519:"):
                 _parts = raw_sig_main.split(":", 2)
                 if len(_parts) != 3:
                     return False, f"Malformed Ed25519 signature at #{b.index}"
@@ -1674,15 +1728,18 @@ class BlackChpokChain:
 
     def accept_external_block(self, blk_dict: dict[str, Any]) -> bool:
         with self._lock:
-            blk = ChpokBlock(**blk_dict)
-            if any(b.block_hash == blk.block_hash for b in self.blocks):
-                return True
-            cand = self.blocks + [blk]
-            ok_sec, _ = self.validate_ledger_security(cand)
+            try:
+                blk = ChpokBlock(**blk_dict)
+                if any(b == blk for b in self.blocks):
+                    return True
+                cand = self.blocks + [blk]
+                ok_sec, _ = self.validate_ledger_security(cand)
+            except (TypeError, ValueError, OverflowError):
+                return False
             if not ok_sec:
                 return False
+            self._save_chain(cand)
             self.blocks = cand
-            self._save_chain(self.blocks)
             return True
 
     def total_supply(self) -> float:
@@ -1725,16 +1782,10 @@ class BlackChpokChain:
             ts = time.time()
             _poi_msg = f"POI:{idx}:{prev.block_hash}:{self.address}:{net}:{fee}:{burn}:{int(tokens_computed)}"
             if self.address == OWNER_TREASURY_ADDRESS and self.owner_key_path.is_file():
-                _od = json.loads(self.owner_key_path.read_text(encoding="utf-8"))
-                _poi_ed = hmac.new(str(_od.get("private_key") or "").encode("utf-8"), _poi_msg.encode("utf-8"), hashlib.sha256).hexdigest()
-                sig = f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:{_poi_ed}"
+                sig = self._sign_owner_block(_poi_msg)
             else:
                 if address_from_pubkey(getattr(self, "public_key_hex", "")) != self.address:
-                    _sim_priv, _sim_pub = generate_ed25519_keypair(f"worker_sim_{id(self)}")
-                    self.private_key_hex = _sim_priv
-                    self.public_key_hex = _sim_pub
-                    self.address = address_from_pubkey(_sim_pub)
-                    _poi_msg = f"POI:{idx}:{prev.block_hash}:{self.address}:{net}:{fee}:{burn}:{int(tokens_computed)}"
+                    raise PermissionError("The wallet address does not match its Ed25519 key.")
                 _poi_ed = sign_ed25519_message(self.private_key_hex, _poi_msg)
                 sig = f"ed25519:{self.public_key_hex}:{_poi_ed}"
             bh = self._compute_hash(idx, ts, prev.block_hash, "COINBASE_POI", self.address, net, fee, burn, gpu_fingerprint, int(tokens_computed), sig)
@@ -1748,8 +1799,8 @@ class BlackChpokChain:
         if not rcp.startswith("chpok1"):
             raise ValueError("Recipient address must start with 'chpok1'.")
         amt = round(float(amount), 6)
-        if amt <= 0:
-            raise ValueError("Amount must be positive.")
+        if not math.isfinite(amt) or amt <= 0:
+            raise ValueError("Amount must be finite and positive.")
         if self.is_2fa_confirmed():
             if not totp_code or not verify_totp_code(self.totp_secret, totp_code):
                 raise PermissionError("2FA Google Authenticator required: invalid or missing 6-digit code!")
@@ -1770,9 +1821,7 @@ class BlackChpokChain:
                 raise ValueError(f"Insufficient balance on {snd_addr} (need {total_need} $CHPOK).")
             _tx_msg = f"TX:{idx}:{prev.block_hash}:{snd_addr}:{rcp}:{amt}:{fee}:{burn}"
             if snd_addr == OWNER_TREASURY_ADDRESS and self.owner_key_path.is_file():
-                _od = json.loads(self.owner_key_path.read_text(encoding="utf-8"))
-                _tx_ed = hmac.new(str(_od.get("private_key") or "").encode("utf-8"), _tx_msg.encode("utf-8"), hashlib.sha256).hexdigest()
-                sig = f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:{_tx_ed}"
+                sig = self._sign_owner_block(_tx_msg)
             else:
                 _tx_ed = sign_ed25519_message(self.private_key_hex, _tx_msg)
                 sig = f"ed25519:{self.public_key_hex}:{_tx_ed}"
@@ -1819,16 +1868,10 @@ class BlackChpokChain:
             fp = f"CHAT:{clean}"
             tx_msg = f"TX:{idx}:{prev.block_hash}:{snd_addr}:CHPOK_GLOBAL_CHAT:0.0:{treasury_cut}:{burn}"
             if snd_addr == OWNER_TREASURY_ADDRESS and self.owner_key_path.is_file():
-                _od = json.loads(self.owner_key_path.read_text(encoding="utf-8"))
-                _tx_ed = hmac.new(str(_od.get("private_key") or "").encode("utf-8"), tx_msg.encode("utf-8"), hashlib.sha256).hexdigest()
-                sig = f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:{_tx_ed}"
+                sig = self._sign_owner_block(tx_msg)
             else:
                 _tx_ed = sign_ed25519_message(self.private_key_hex, tx_msg)
                 sig = f"ed25519:{self.public_key_hex}:{_tx_ed}"
-            _c2_commit = self.get_onchain_2fa_commitment(snd_addr)
-            if _c2_commit and totp_code and verify_totp_code(self.totp_secret, totp_code):
-                _p2fa = hashlib.sha256(f"{_c2_commit}:{prev.block_hash}:{rcp}:{amt}".encode("utf-8")).hexdigest()
-                sig = f"{sig}|2FA:{_p2fa}"
             bh = self._compute_hash(idx, ts, prev.block_hash, snd_addr, "CHPOK_GLOBAL_CHAT", 0.0, treasury_cut, burn, fp, 0, sig)
             blk = ChpokBlock(idx, ts, prev.block_hash, snd_addr, "CHPOK_GLOBAL_CHAT", 0.0, treasury_cut, burn, fp, 0, sig, bh)
             self.blocks.append(blk)

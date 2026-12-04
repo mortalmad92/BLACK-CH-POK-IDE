@@ -165,7 +165,7 @@ class ToolSpec:
 
 _NOTES: dict[str, dict[str, Any]] = {
     "read_file": {
-        "purpose": "прочитати файл із номерами рядків",
+        "purpose": "прочитати текст файлу або переглянути діапазон рядків",
         "category": "files", "risk": RISK_READ_ONLY,
         "side_effects": "немає",
         "failure_modes": (
@@ -436,9 +436,9 @@ def spec_for(schema: Mapping[str, Any]) -> ToolSpec:
         purpose = "зовнішній інструмент" if name.startswith(("mcp__", "router:")) \
             else "дія"
 
-    risk = str(note.get("risk") or RISK_READ_ONLY)
+    risk = str(note.get("risk") or RISK_EXTERNAL)
     if risk not in RISK_ORDER:
-        risk = RISK_READ_ONLY
+        risk = RISK_EXTERNAL
     category = str(note.get("category") or ("mcp" if name.startswith(("mcp__", "router:"))
                                             else "files"))
     failures = note.get("failure_modes") or ()
@@ -507,7 +507,7 @@ def _default_output(name: str, risk: str) -> str:
 def _default_output_hint(name: str) -> str:
     """Що саме повертає інструмент — одним реченням (для документації)."""
     hints = {
-        "read_file": "вміст файлу з номерами рядків або повідомлення про помилку",
+        "read_file": "текст файлу, нумерований перегляд або повідомлення про помилку",
         "list_dir": "перелік записів теки з розмірами (по рядку на запис)",
         "search_text": "рядки «файл:рядок:текст», по одному збігу на рядок",
         "find_files": "шляхи знайдених файлів, по одному на рядок",
@@ -620,7 +620,8 @@ ARG_ALIASES: dict[str, str] = {
 }
 
 
-def rename_aliases(arguments: Mapping[str, Any] | None) -> dict[str, Any]:
+def rename_aliases(arguments: Mapping[str, Any] | None,
+                   parameters: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Привести знайомі псевдоніми параметрів до імен зі схеми.
 
     Наявний ключ завжди перемагає псевдонім: якщо модель передала і
@@ -628,6 +629,8 @@ def rename_aliases(arguments: Mapping[str, Any] | None) -> dict[str, Any]:
     """
     data = dict(arguments or {})
     for alias, proper in ARG_ALIASES.items():
+        if parameters is not None and (alias in parameters or proper not in parameters):
+            continue
         if alias in data and proper not in data:
             data[proper] = data.pop(alias)
     return data
@@ -642,7 +645,7 @@ def arg_issues(spec: ToolSpec, arguments: Mapping[str, Any] | None) -> list[ArgI
     інакше один зайвий ключ (``file_path`` замість ``path``) відкидав би
     цілком робочий виклик.
     """
-    data = rename_aliases(arguments)
+    data = rename_aliases(arguments, spec.parameters)
     issues: list[ArgIssue] = []
     for name in spec.required:
         if name not in data or data[name] in (None, "", [], {}):

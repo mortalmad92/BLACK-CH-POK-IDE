@@ -461,6 +461,19 @@ def extract_native_calls(
 
     # ── 2. Формат Qwen: <tool_call>{json}</tool_call> ────────────────────
     for inner in re.findall(r"<tool_call>\s*(.*?)\s*</tool_call>", body, re.DOTALL):
+        function = re.fullmatch(r"<function=([\w.-]+)>(.*?)</function>", inner, re.S)
+        if function:
+            params = function[2].strip()
+            arguments = {}
+            while params:
+                param = re.match(r"<parameter=([\w.-]+)>\n?(.*?)\n?</parameter>", params, re.S)
+                if not param or param[1] in arguments:
+                    break
+                arguments[param[1]] = param[2]
+                params = params[param.end():].strip()
+            if not params:
+                accept(function[1], arguments)
+            continue
         for candidate in (inner, inner.strip("`"),
                           re.sub(r"^```(?:json)?|```$", "", inner).strip()):
             try:

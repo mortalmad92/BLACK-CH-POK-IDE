@@ -1,10 +1,10 @@
 """In-App E2E Tool Audit Runner integrated with MainWindow & Agent."""
 from __future__ import annotations
-import json, shutil, subprocess, time
+import json, subprocess, tempfile, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-import tempfile as _tf; SANDBOX = Path(_tf.gettempdir()) / "blackchpok_audit_sandbox"
+SANDBOX: Path | None = None
 REPORT_MD = ROOT / "tool_audit_report.md"
 REPORT_JSON = ROOT / "tool_audit_report.json"
 
@@ -97,8 +97,8 @@ PROMPTS_BY_TOOL.update({
 })
 
 def prepare_sandbox() -> Path:
-    if SANDBOX.exists():
-        shutil.rmtree(SANDBOX, ignore_errors=True)
+    global SANDBOX
+    SANDBOX = Path(tempfile.mkdtemp(prefix="blackchpok-audit-")) / "workspace"
     SANDBOX.mkdir(parents=True, exist_ok=True)
     (SANDBOX / "sample.py").write_text('MAGIC_TOKEN = "BLACKCHPOK_2026"\n\ndef answer() -> int:\n    return 42\n', encoding="utf-8")
     (SANDBOX / "app_demo.py").write_text('import time\nprint("Demo app started")\ntime.sleep(1)\n', encoding="utf-8")
@@ -110,6 +110,11 @@ def prepare_sandbox() -> Path:
 def attach_to_window(win, limit: int = 0) -> None:
     import re as _re
     from . import agent_tools
+    from .config import app_data_dir
+
+    sandbox = SANDBOX
+    if sandbox is None or app_data_dir().resolve() != (sandbox.parent / "profile").resolve():
+        raise RuntimeError("Аудит інструментів потребує окремого профілю IDE.")
     schemas = getattr(agent_tools, "TOOL_SCHEMAS", [])
     reg_set = {s.get("function", {}).get("name") for s in schemas if s.get("function", {}).get("name")}
     tool_names = [k for k in PROMPTS_BY_TOOL if k in reg_set] + [n for n in reg_set if n not in PROMPTS_BY_TOOL]
@@ -132,10 +137,6 @@ def attach_to_window(win, limit: int = 0) -> None:
         REPORT_MD.write_text("\n".join(md), encoding="utf-8")
 
     try:
-        _ex0 = getattr(win, "executor", None)
-        _q0 = getattr(win, "task_queue", None) or getattr(win, "queue", None) or getattr(_ex0, "queue", None)
-        if _q0 is not None:
-            _q0.clear()
         if hasattr(win, "chat"):
             win.chat.folder_guard = None
     except Exception:
@@ -148,16 +149,10 @@ def attach_to_window(win, limit: int = 0) -> None:
             win.after(400, _boot_queue)
             return
         try:
-            _old_id = getattr(win, "_current_chat_id", None) or getattr(getattr(win, "chat", None), "chat_id", None)
-            if hasattr(win, "chat_store") and hasattr(win.chat_store, "list_ids"):
-                for _cid_old in list(win.chat_store.list_ids()):
-                    win.chat_store.delete(_cid_old)
             if hasattr(win, "new_chat"):
                 win.new_chat()
             if hasattr(win, "chat") and hasattr(win.chat, "clear"):
                 win.chat.clear()
-            if _old_id and hasattr(win, "chat_store") and hasattr(win.chat_store, "delete"):
-                win.chat_store.delete(_old_id)
             if hasattr(win, "_refresh_chat_list"):
                 win._refresh_chat_list()
         except Exception:
@@ -169,7 +164,7 @@ def attach_to_window(win, limit: int = 0) -> None:
         except Exception:
             pass
         try:
-            _sb = prepare_sandbox() if not SANDBOX.exists() else SANDBOX
+            _sb = sandbox
             if getattr(win, "settings", None) is not None:
                 win.settings.workspace = str(_sb)
                 if hasattr(win.settings, "project_chosen"):
@@ -216,10 +211,7 @@ def attach_to_window(win, limit: int = 0) -> None:
         ex = getattr(win, "executor", None)
         if q is None or st["idx"] >= len(st["task_ids"]):
             _write_report()
-            if q is not None:
-                q.clear()
             print(f"\n[IN-APP AUDIT DONE] Report saved: {REPORT_MD}")
-            shutil.rmtree(SANDBOX, ignore_errors=True)
             win.after(500, win.destroy)
             return
 

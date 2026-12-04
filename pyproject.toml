@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "blackchpok-ide"
 version = "3.1.0"
 description = "BlackChpok IDE — локальна IDE з агентом і MCP-інструментами"
-readme = "README_UK.md"
+readme = "README_UA.md"
 requires-python = ">=3.11"
 license = { text = "Proprietary" }
 authors = [{ name = "BlackChpok" }]
@@ -14,7 +14,7 @@ authors = [{ name = "BlackChpok" }]
 # Базові залежності. Опційні описані в requirements.txt з поясненнями:
 # без них IDE запускається, але частина можливостей вимикається.
 dependencies = [
-    "mcp[cli]>=3.0.0,<3.0.0",
+    "cryptography>=42.0.0",
     "pypdf>=5.0.0,<7.0.0",
     "python-docx>=1.1.0,<3.0.0",
     "openai>=1.40.0",
@@ -33,6 +33,9 @@ full = [
 dev = [
     "ruff>=0.6.0",
 ]
+
+[tool.setuptools]
+py-modules = ["rag_engine"]
 
 [tool.setuptools.packages.find]
 include = ["blackchpok_ide*"]
