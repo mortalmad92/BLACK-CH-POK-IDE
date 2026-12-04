@@ -21,12 +21,14 @@ class Palette(tk.Toplevel):
         items: list[tuple[str, str, Callable[[], None]]],
         *,
         placeholder: str = "Фільтр…",
+        action_label: str = "Виконати",
     ) -> None:
         super().__init__(master)
         self.fonts = fonts
         self.items = items
         self.filtered = items[:]
         self._placeholder = placeholder
+        self._action_label = action_label
         # Search and commands are ordinary nonmodal windows. Never grab
         # the entire IDE for a palette, especially while handling a click.
         existing = widgets.active_modal()
@@ -81,44 +83,48 @@ class Palette(tk.Toplevel):
         tk.Label(body, text=placeholder, bg=theme.BG_INPUT, fg=theme.FG_DIM,
                  font=theme.font(9), anchor="w").pack(fill="x", padx=16)
 
-        self.entry = tk.Entry(body, bg=theme.BG_INPUT, fg=theme.FG_BRIGHT,
+        self.query_var = tk.StringVar(master=self)
+        self.entry = tk.Entry(body, textvariable=self.query_var,
+                              bg=theme.BG_EDITOR, fg=theme.FG_BRIGHT,
                               insertbackground=theme.FG_BRIGHT, relief="flat",
-                              font=self.fonts.ui, width=60)
-        self.entry.configure(bg=theme.BG_EDITOR, highlightthickness=1,
-                             highlightbackground=theme.BORDER, highlightcolor=theme.ACCENT)
+                              font=self.fonts.ui, width=40,
+                              highlightthickness=1, highlightbackground=theme.BORDER,
+                              highlightcolor=theme.ACCENT)
         self.entry.pack(fill="x", padx=16, pady=(5, 12), ipady=7)
-        self.entry.insert(0, "")
-        self.entry.bind("<KeyRelease>", self._on_key)
-        self.entry.bind("<Return>", lambda _e: self._choose())
+        self.entry.bind("<Return>", self._choose)
         self.entry.bind("<Down>", lambda _e: self._move(1))
         self.entry.bind("<Up>", lambda _e: self._move(-1))
-        self.entry.bind("<Escape>", lambda _e: self.destroy())
+        widgets.attach_edit_actions(self.entry)
 
-        ttk.Separator(body).pack(fill="x", pady=(0, 4))
+        footer = tk.Frame(body, bg=theme.BG_INPUT)
+        footer.pack(side="bottom", fill="x", padx=16, pady=(6, 12))
+        self.result_count = tk.Label(footer, text="", bg=theme.BG_INPUT,
+                                     fg=theme.FG_DIM, font=theme.font(9))
+        self.result_count.pack(side="left")
+        ttk.Button(footer, text="Скасувати", command=self.destroy).pack(side="right")
+        self.choose_btn = ttk.Button(footer, text=self._action_label,
+                                     command=self._choose, style="Accent.TButton")
+        self.choose_btn.pack(side="right", padx=6)
 
+        results = tk.Frame(body, bg=theme.BG_CARD, highlightthickness=1,
+                           highlightbackground=theme.BORDER_SOFT)
+        results.pack(fill="both", expand=True, padx=16, pady=(0, 4))
+        scrollbar = ttk.Scrollbar(results, orient="vertical")
+        scrollbar.pack(side="right", fill="y")
         self.listbox = tk.Listbox(
-            body, bg=theme.BG_CARD, fg=theme.FG, selectbackground=theme.ACCENT_SOFT,
+            results, bg=theme.BG_CARD, fg=theme.FG, selectbackground=theme.ACCENT_SOFT,
             selectforeground=theme.FG_BRIGHT, relief="flat", highlightthickness=0,
             font=self.fonts.ui, height=12, activestyle="none", exportselection=False,
+            yscrollcommand=scrollbar.set,
         )
-        results = tk.Frame(body, bg=theme.BG_INPUT)
-        results.pack(fill="both", expand=True, padx=16, pady=(0, 4))
-        # The list was created with body as master; pack into its child host.
-        self.listbox.pack(in_=results, side="left", fill="both", expand=True)
-        scrollbar = ttk.Scrollbar(results, orient="vertical", command=self.listbox.yview)
-        scrollbar.pack(side="right", fill="y")
-        self.listbox.configure(yscrollcommand=scrollbar.set)
-        self.listbox.bind("<Double-1>", lambda _e: self._choose())
-        self.listbox.bind("<Return>", lambda _e: self._choose())
-        footer = tk.Frame(body, bg=theme.BG_INPUT)
-        footer.pack(side="bottom", fill="x", padx=12, pady=(4, 10))
-        self.result_count = tk.Label(footer, text="", bg=theme.BG_INPUT, fg=theme.FG_DIM,
-                                     font=theme.font(9))
-        self.result_count.pack(side="left")
-        ttk.Button(footer, text="Закрити", command=self.destroy).pack(side="right")
-        self.choose_btn = ttk.Button(footer, text="Виконати", command=self._choose,
-                                     style="Accent.TButton")
-        self.choose_btn.pack(side="right", padx=6)
+        self.listbox.pack(side="left", fill="both", expand=True, padx=4, pady=4)
+        scrollbar.configure(command=self.listbox.yview)
+        self.listbox.bind("<Double-1>", self._choose)
+        self.listbox.bind("<Return>", self._choose)
+        self.empty_label = tk.Label(results, text="Нічого не знайдено",
+                                    bg=theme.BG_CARD, fg=theme.FG_DIM,
+                                    font=self.fonts.ui)
+        self.query_var.trace_add("write", self._on_query_changed)
         self._render()
 
     def _center(self) -> None:
@@ -139,15 +145,19 @@ class Palette(tk.Toplevel):
         for label, hint, _action in self.filtered[:200]:
             text = f"{label}" + (f"    {hint}" if hint else "")
             self.listbox.insert("end", text)
-        self.result_count.configure(text=f"Знайдено: {len(self.filtered)}")
+        count = len(self.filtered)
+        self.result_count.configure(text=(f"Показано 200 із {count}" if count > 200
+                                          else f"Знайдено: {count}"))
         self.choose_btn.state(["!disabled"] if self.filtered else ["disabled"])
         if self.filtered:
+            self.empty_label.place_forget()
             self.listbox.selection_set(0)
             self.listbox.activate(0)
+        else:
+            self.empty_label.place(relx=0.5, rely=0.5, anchor="center")
 
-    def _on_key(self, event) -> None:
-        if event.keysym not in ("Up", "Down", "Return", "Escape", "Tab"):
-            self._render(self.entry.get())
+    def _on_query_changed(self, *_args) -> None:
+        self._render(self.query_var.get())
 
     def _move(self, step: int) -> str:
         if not self.filtered:
@@ -161,19 +171,16 @@ class Palette(tk.Toplevel):
         self.listbox.see(index)
         return "break"
 
-    def _choose(self) -> None:
+    def _choose(self, _event=None) -> str:
+        if not self.filtered:
+            return "break"
         selection = self.listbox.curselection()
-        if not selection:
-            if not self.filtered:
-                self.destroy()
-                return
-            index = 0
-        else:
-            index = selection[0]
+        index = selection[0] if selection else 0
         _label, _hint, action = self.filtered[index]
         owner = self.master
         self.destroy()
         owner.after_idle(action)
+        return "break"
 
 
 class SearchDialog(tk.Toplevel):
@@ -185,51 +192,84 @@ class SearchDialog(tk.Toplevel):
         self.editor = editor
         self.title("Пошук у файлі")
         self.configure(bg=theme.BG_INPUT)
-        self.resizable(False, False)
+        self.resizable(True, False)
         self.transient(master)
+        existing = widgets.active_modal()
+        if existing is not None:
+            self.destroy()
+            widgets.lift_modal(existing)
+            return
+        previous = getattr(master, "_active_search_dialog", None)
+        if previous is not None and previous.winfo_exists():
+            previous.destroy()
+        master._active_search_dialog = self
+        self.bind("<Destroy>", self._forget, add="+")
         self._build()
         self.bind("<Escape>", lambda _e: self.destroy())
-        self.bind("<Return>", lambda _e: self.find_next())
-        self.bind("<Shift-Return>", lambda _e: self.find_prev())
-        self.update_idletasks()
-        x = master.winfo_rootx() + master.winfo_width() - 420
-        y = master.winfo_rooty() + 20
-        self.geometry(f"+{max(0, x)}+{max(0, y)}")
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
+        self.find_entry.bind("<Return>", lambda _e: (self.find_next(), "break")[1])
+        self.find_entry.bind("<Shift-Return>", lambda _e: (self.find_prev(), "break")[1])
+        self.replace_entry.bind("<Return>", lambda _e: (self.replace_one(), "break")[1])
+        widgets.place_window(self, width=max(480, self.winfo_reqwidth()), center_on=master)
+        self.minsize(460, self.winfo_reqheight())
+        self.lift()
+
+    def _forget(self, event) -> None:
+        if event.widget is self and getattr(self.master, "_active_search_dialog", None) is self:
+            self.master._active_search_dialog = None
 
     def _build(self) -> None:
-        frame = tk.Frame(self, bg=theme.BG_INPUT, padx=12, pady=10)
+        frame = tk.Frame(self, bg=theme.BG_INPUT, padx=16, pady=14)
         frame.pack(fill="both", expand=True)
+        frame.columnconfigure(0, weight=1)
+        tk.Label(frame, text="Пошук і заміна", bg=theme.BG_INPUT,
+                 fg=theme.FG_BRIGHT, font=theme.font(12, "bold"),
+                 anchor="w").grid(row=0, column=0, sticky="ew", pady=(0, 8))
 
-        tk.Label(frame, text="Знайти", bg=theme.BG_INPUT, fg=theme.FG_DIM, font=self.fonts.ui_small).grid(row=0, column=0, sticky="w")
-        self.find_entry = tk.Entry(frame, bg=theme.BG, fg=theme.FG, insertbackground=theme.FG_BRIGHT,
-                                   relief="flat", font=self.fonts.mono_small, width=34)
-        self.find_entry.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(2, 6), ipady=3)
+        self.find_var = tk.StringVar(master=self)
+        self.case_var = tk.BooleanVar(master=self, value=False)
+        self.regex_var = tk.BooleanVar(master=self, value=False)
+
+        def field(label, row, variable=None):
+            tk.Label(frame, text=label, bg=theme.BG_INPUT, fg=theme.FG_DIM,
+                     font=self.fonts.ui_small, anchor="w").grid(row=row, column=0, sticky="ew")
+            entry = tk.Entry(frame, bg=theme.BG_EDITOR, fg=theme.FG,
+                             insertbackground=theme.FG_BRIGHT, relief="flat",
+                             font=self.fonts.ui, width=30, highlightthickness=1,
+                             highlightbackground=theme.BORDER, highlightcolor=theme.ACCENT)
+            if variable is not None:
+                entry.configure(textvariable=variable)
+            entry.grid(row=row + 1, column=0, sticky="ew", pady=(4, 10), ipady=6)
+            widgets.attach_edit_actions(entry)
+            return entry
+
+        self.find_entry = field("Знайти", 1, self.find_var)
+        self.replace_entry = field("Замінити на", 3)
+        options = tk.Frame(frame, bg=theme.BG_INPUT)
+        options.grid(row=5, column=0, sticky="ew")
+        ttk.Checkbutton(options, text="Врахувати регістр", variable=self.case_var,
+                        command=self._live_highlight).pack(side="left", padx=(0, 12))
+        ttk.Checkbutton(options, text="Regex", variable=self.regex_var,
+                        command=self._live_highlight).pack(side="left")
+
+        actions = tk.Frame(frame, bg=theme.BG_INPUT)
+        actions.grid(row=6, column=0, sticky="ew", pady=(12, 4))
+        self.prev_btn = ttk.Button(actions, text="← Назад", command=self.find_prev)
+        self.next_btn = ttk.Button(actions, text="Далі →", command=self.find_next)
+        self.replace_btn = ttk.Button(actions, text="Замінити", command=self.replace_one)
+        self.replace_all_btn = ttk.Button(actions, text="Замінити все", style="Accent.TButton",
+                                          command=self.replace_all)
+        for button in (self.prev_btn, self.next_btn, self.replace_btn, self.replace_all_btn):
+            button.pack(side="left", padx=(0, 5), fill="x", expand=True)
+        footer = tk.Frame(frame, bg=theme.BG_INPUT)
+        footer.grid(row=7, column=0, sticky="ew", pady=(6, 0))
+        self.info = tk.Label(footer, text="", bg=theme.BG_INPUT,
+                             fg=theme.FG_DIM, font=self.fonts.ui_small, anchor="w")
+        self.info.pack(side="left", fill="x", expand=True)
+        ttk.Button(footer, text="Закрити", command=self.destroy).pack(side="right")
+        self.find_var.trace_add("write", lambda *_args: self._live_highlight())
+        self._live_highlight()
         self.find_entry.focus_set()
-        self.find_entry.bind("<KeyRelease>", lambda _e: self._live_highlight())
-
-        tk.Label(frame, text="Замінити на", bg=theme.BG_INPUT, fg=theme.FG_DIM, font=self.fonts.ui_small).grid(row=2, column=0, sticky="w")
-        self.replace_entry = tk.Entry(frame, bg=theme.BG, fg=theme.FG, insertbackground=theme.FG_BRIGHT,
-                                      relief="flat", font=self.fonts.mono_small, width=34)
-        self.replace_entry.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(2, 8), ipady=3)
-
-        self.case_var = tk.BooleanVar(value=False)
-        self.regex_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(frame, text="Врахувати регістр", variable=self.case_var,
-                        command=self._live_highlight).grid(row=4, column=0, sticky="w")
-        ttk.Checkbutton(frame, text="Regex", variable=self.regex_var,
-                        command=self._live_highlight).grid(row=4, column=1, sticky="w")
-
-        ttk.Button(frame, text="←", width=3, style="Icon.TButton",
-                   command=self.find_prev).grid(row=5, column=0, sticky="w", pady=(8, 0))
-        ttk.Button(frame, text="в†’", width=3, style="Icon.TButton",
-                   command=self.find_next).grid(row=5, column=1, sticky="w", pady=(8, 0))
-        ttk.Button(frame, text="Замінити", style="Flat.TButton",
-                   command=self.replace_one).grid(row=5, column=2, sticky="e", pady=(8, 0))
-        ttk.Button(frame, text="Усе", style="Accent.TButton",
-                   command=self.replace_all).grid(row=5, column=3, sticky="e", pady=(8, 0))
-
-        self.info = tk.Label(frame, text="", bg=theme.BG_INPUT, fg=theme.FG_DIM, font=self.fonts.ui_small)
-        self.info.grid(row=6, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
     def _search_options(self) -> tuple[str, bool, bool]:
         # Ім'я НЕ ``_options``: це внутрішній метод tkinter (``Misc._options``),
@@ -239,25 +279,33 @@ class SearchDialog(tk.Toplevel):
 
     def _live_highlight(self) -> None:
         needle, regex, case = self._search_options()
+        for button in (self.prev_btn, self.next_btn, self.replace_btn, self.replace_all_btn):
+            button.state(["!disabled"] if needle and self.editor else ["disabled"])
         if not self.editor:
             return
-        count = self.editor.highlight_all_matches(needle, regex=regex, case=case)
-        self.info.configure(text=f"Збігів: {count}" if needle else "")
+        try:
+            count = self.editor.highlight_all_matches(needle, regex=regex, case=case)
+            self.info.configure(text=f"Збігів: {count}" if needle else "Введіть текст для пошуку")
+        except (tk.TclError, ValueError) as exc:
+            self.info.configure(text=str(exc))
 
     def find_next(self) -> None:
         needle, regex, case = self._search_options()
-        if not needle:
+        if not needle or not self.editor:
             return
-        if not self.editor.search(needle, regex=regex, case=case):
-            self.info.configure(text="Більше збігів немає")
+        found = self.editor.search(needle, regex=regex, case=case)
         self._live_highlight()
+        if not found:
+            self.info.configure(text="Збігів немає")
 
     def find_prev(self) -> None:
         needle, regex, case = self._search_options()
-        if not needle:
+        if not needle or not self.editor:
             return
-        self.editor.search(needle, backwards=True, regex=regex, case=case)
+        found = self.editor.search(needle, backwards=True, regex=regex, case=case)
         self._live_highlight()
+        if not found:
+            self.info.configure(text="Збігів немає")
 
     def replace_one(self) -> None:
         if not self.editor:
