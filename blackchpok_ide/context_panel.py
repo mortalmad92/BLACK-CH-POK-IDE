@@ -142,7 +142,7 @@ class ContextPanel(tk.Frame):
         head.grid(row=0, column=0, sticky="ew")
         head.columnconfigure(0, weight=1)
 
-        self.head_label = tk.Label(head, text="КОНТЕКСТ", bg=theme.BG_ALT,
+        self.head_label = tk.Label(head, text="ІНСПЕКТОР", bg=theme.BG_ALT,
                                    fg=theme.FG_FAINT,
                                    font=theme.font(8, "bold"), anchor="w")
         self.head_label.grid(row=0, column=0, sticky="w",
@@ -153,8 +153,21 @@ class ContextPanel(tk.Frame):
         self.collapse_btn.grid(row=0, column=1, sticky="e",
                                padx=(0, theme.SPACE_SM))
 
+        filters = tk.Frame(self, bg=theme.BG_ALT)
+        filters.grid(row=1, column=0, sticky="ew", padx=4, pady=4)
+        self._filter_buttons = {}
+        for key, label in (("all", "Усі"), ("agent", "Агент"), ("tools", "Tools"), ("project", "Файли")):
+            button = widgets.HoverLabel(
+                filters, text=label, command=lambda k=key: self.select_section(k),
+                bg=theme.BG_ALT, fg=theme.FG_DIM, active_bg=theme.BG_ACTIVE,
+                active_fg=theme.ACCENT, font=theme.font(8), padx=5, pady=4)
+            button.pack(side="left")
+            self._filter_buttons[key] = button
+        self._sections = {}
+        self.rowconfigure(1, weight=0)
+        self.rowconfigure(2, weight=1)
         self.scroll = widgets.ScrollFrame(self, bg=theme.BG_ALT)
-        self.scroll.grid(row=1, column=0, sticky="nsew")
+        self.scroll.grid(row=2, column=0, sticky="nsew")
         host = self.scroll.inner
 
         # Секція «агент» іде ПЕРШОЮ: це найважливіше, що робить IDE.
@@ -170,6 +183,20 @@ class ContextPanel(tk.Frame):
         self.tabs_section = self._section(host, "ВІДКРИТІ ВКЛАДКИ", "tabs")
         self.changes_section = self._section(host, "ЗМІНИ", "changes")
         self.files_section = self._section(host, "ФАЙЛИ", "files")
+        self.select_section("all")
+
+    def select_section(self, key: str) -> None:
+        """Filter existing live inspector sections, without rebuilding them."""
+        groups = {"all": tuple(self._sections), "agent": ("agent",),
+                  "tools": ("tools",), "project": ("project", "tabs", "changes", "files")}
+        if key not in groups:
+            return
+        for frame in self._sections.values():
+            frame.pack_forget()
+        for name in groups[key]:
+            self._sections[name].pack(fill="x")
+        for name, button in self._filter_buttons.items():
+            button.set_active(name == key)
 
     def _collapse(self) -> None:
         if self.on_toggle_collapse is not None:
@@ -185,11 +212,13 @@ class ContextPanel(tk.Frame):
             pass
 
     def _section(self, host: tk.Misc, title: str, key: str) -> dict[str, tk.Frame]:
-        head = widgets.SectionHeader(host, title)
+        section = tk.Frame(host, bg=theme.BG_ALT)
+        self._sections[key] = section
+        head = widgets.SectionHeader(section, title)
         head.pack(fill="x")
-        body = tk.Frame(host, bg=theme.BG_ALT)
+        body = tk.Frame(section, bg=theme.BG_ALT)
         body.pack(fill="x", padx=0, pady=(0, 4))
-        widgets.Divider(host, colour=theme.BORDER)
+        widgets.Divider(section, colour=theme.BORDER)
         return {"head": head, "body": body}  # type: ignore[return-value]
 
     # ── наповнення ─────────────────────────────────────────────────────────

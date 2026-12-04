@@ -120,7 +120,7 @@ class _MessageCard(tk.Frame):
     """
 
     #: Відступ під карткою (px): розділяє повідомлення, не роблячи дірок.
-    GAP = 10
+    GAP = 6
 
     #: Розмір іконок дій (pt). Було 8 — на 4K-екрані цілитись мишею важко.
     ACTION_FONT_SIZE = 12
@@ -145,10 +145,13 @@ class _MessageCard(tk.Frame):
     def __init__(self, master: tk.Misc, fonts: theme.Theme, role: str, *, accent: str = theme.FG_DIM,
                  bg: str = theme.BG_CARD) -> None:
         self.is_user = role == ROLE_USER
-        _card_bg = theme.BG_ELEVATED if self.is_user else theme.BG_CARD
+        # User requests are distinct cards; agent replies read as a clean
+        # document on the conversation surface, rather than nested boxes.
+        _card_bg = theme.BG_ELEVATED if self.is_user else theme.BG
         _stripe_col = theme.CHAT_USER if self.is_user else theme.PURPLE
-        super().__init__(master, bg=_card_bg, bd=0, highlightthickness=1,
-                         highlightbackground=theme.BORDER_SOFT)
+        super().__init__(master, bg=_card_bg, bd=0,
+                         highlightthickness=1 if self.is_user else 0,
+                         highlightbackground=theme.BORDER)
         self.fonts = fonts
         self.role = role
         self._bg = _card_bg
@@ -161,8 +164,8 @@ class _MessageCard(tk.Frame):
 
         body = tk.Frame(self, bg=_card_bg, bd=0, highlightthickness=0)
         body.pack(side="left", fill="both", expand=True,
-                  padx=(theme.SPACE_LG, theme.SPACE_LG),
-                  pady=(theme.SPACE_MD, theme.SPACE_MD))
+                  padx=(theme.SPACE_MD, theme.SPACE_MD),
+                  pady=(theme.SPACE_SM, theme.SPACE_SM))
 
         head = tk.Frame(body, bg=bg)
         head.pack(fill="x", pady=(0, theme.SPACE_XS))
@@ -734,7 +737,7 @@ class ChatPanel(tk.Frame):
 
         self._thoughts_text = tk.Text(
             self.thoughts_dock,
-            height=7,
+            height=5,
             bg=theme.BG_CARD,
             fg=theme.FG_DIM,
             font=theme.font(8),
@@ -774,20 +777,44 @@ class ChatPanel(tk.Frame):
             lambda e: self._thoughts_canvas.itemconfigure(_tb_win, width=e.width),
         )
 
-        def _toggle_td(_e=None):
-            if self._thoughts_text.winfo_viewable():
-                self._thoughts_text.grid_remove(); self._thoughts_scroll.grid_remove()
-                _td_btn.configure(text="\u25b8")
-            else:
-                self._thoughts_text.grid(); self._thoughts_scroll.grid()
-                _td_btn.configure(text="\u25be")
+        # Collapsing the log changes only its presentation.
+        self._timeline_mode = "collapsed"
+        self._thoughts_text.grid_remove()
+        self._thoughts_scroll.grid_remove()
+
+        def _show_timeline(mode):
+            self._timeline_mode = mode
+            self._thoughts_text.grid_remove()
+            self._thoughts_canvas.grid_remove()
+            self._thoughts_scroll.grid_remove()
+            if mode == "text":
+                self._thoughts_text.grid()
+                self._thoughts_scroll.configure(command=self._thoughts_text.yview)
+                self._thoughts_scroll.grid()
+            elif mode == "details":
+                self._thoughts_canvas.grid()
+                self._thoughts_scroll.configure(command=self._thoughts_canvas.yview)
+                self._thoughts_scroll.grid()
+            _td_btn.configure(text="▸" if mode == "collapsed" else "▾")
+            _td_details.set_active(mode == "details")
+            _td_text.set_active(mode == "text")
 
         _td_btn = widgets.HoverLabel(
-            _td_head, text="\u25be", command=_toggle_td,
+            _td_head, text="▸", command=lambda: _show_timeline(
+                "text" if self._timeline_mode == "collapsed" else "collapsed"),
             bg=theme.BG_CARD, fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
-            hover_fg=theme.FG_BRIGHT, font=theme.font(9, "bold"), padx=6, pady=0,
-        )
+            hover_fg=theme.FG_BRIGHT, font=theme.font(9, "bold"), padx=6, pady=0)
         _td_btn.pack(side="right")
+        _td_details = widgets.HoverLabel(
+            _td_head, text="Дії", command=lambda: _show_timeline("details"),
+            bg=theme.BG_CARD, fg=theme.FG_DIM, active_bg=theme.BG_ACTIVE,
+            active_fg=theme.ACCENT, font=theme.font(8), padx=5, pady=2)
+        _td_details.pack(side="right")
+        _td_text = widgets.HoverLabel(
+            _td_head, text="Журнал", command=lambda: _show_timeline("text"),
+            bg=theme.BG_CARD, fg=theme.FG_DIM, active_bg=theme.BG_ACTIVE,
+            active_fg=theme.ACCENT, font=theme.font(8), padx=5, pady=2)
+        _td_text.pack(side="right")
 
         # Заголовок сесії будує оболонка (він на всю ширину робочої області),
         # але стан («●», назва чату, спінер) живе тут. Ці два підписи —

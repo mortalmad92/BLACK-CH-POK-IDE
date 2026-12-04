@@ -102,7 +102,7 @@ class HeaderBar(tk.Frame):
         self._labels: dict[str, tk.Label] = {}
         self._hidden: set[str] = set()
         self._build()
-        self._neon_bar_canvas = tk.Canvas(self, height=2, bg=theme.BG_ALT, bd=0, highlightthickness=0)
+        self._neon_bar_canvas = tk.Canvas(self, height=2, bg=theme.BORDER, bd=0, highlightthickness=0)
         self._neon_bar_canvas.place(relx=0, rely=1, relwidth=1, anchor="sw")
         self._neon_bar_pos = 0
         self.bind("<Configure>", self._on_resize, add="+")
@@ -139,8 +139,8 @@ class HeaderBar(tk.Frame):
         self.logo = logo; self._brand_vec_img = icons.get_icon("brand", color=theme.ACCENT, size=42); logo.configure(image=self._brand_vec_img, text=""); logo.pack(side="left")
         brand_title = tk.Frame(brand, bg=theme.BG_ALT)
         brand_title.pack(side="left", padx=(6, 10))
-        tk.Label(brand_title, text="BlackChpok", bg=theme.BG_ALT, fg=theme.FG_BRIGHT, font=(UI_FONT, 14, "bold")).pack(side="left")
-        tk.Label(brand_title, text="AI", bg=theme.BG_ALT, fg="#38BDF8", font=(UI_FONT, 14, "bold")).pack(side="left")
+        tk.Label(brand_title, text="BLACKCHPOK", bg=theme.BG_ALT, fg=theme.FG_BRIGHT, font=(UI_FONT, 12, "bold")).pack(side="left")
+        tk.Label(brand_title, text=" IDE", bg=theme.BG_ALT, fg=theme.ACCENT, font=(UI_FONT, 10, "bold")).pack(side="left")
         for ck, ct in (("cat_file", i18n.tr("cat_file")), ("cat_edit", i18n.tr("cat_edit")), ("cat_view", i18n.tr("cat_view")), ("cat_mode", i18n.tr("cat_mode"))):
             cb = widgets.HoverLabel(brand, text=ct, command=lambda k=ck: self._menu(k), bg=theme.BG_ALT, fg=theme.FG, hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT, font=(UI_FONT, 9), width=8, padx=4, pady=4)
             cb.pack(side="left", padx=1); self._buttons[ck] = cb
@@ -250,9 +250,11 @@ class HeaderBar(tk.Frame):
         ):
             button = widgets.HoverLabel(
                 run, text=icon, command=lambda k=key: self._command(k),
-                bg=theme.BG_ALT, fg=theme.FG, hover_bg=theme.BG_HOVER,
-                hover_fg=theme.FG_BRIGHT, font=(UI_FONT, ICON_SIZE), padx=8, pady=3)
-            button.pack(side="left", padx=1)
+                bg=theme.BG_ALT, fg={"run.start": theme.SUCCESS, "run.stop": theme.ERROR}.get(key, theme.FG_DIM),
+                hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
+                font=(UI_FONT, ICON_SIZE), padx=8, pady=3)
+            if key != "run.browser":
+                button.pack(side="left", padx=1)
             widgets.Tip(button, tip)
             self._buttons[key] = button
 
@@ -271,14 +273,14 @@ class HeaderBar(tk.Frame):
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, SMALL_SIZE, "bold"), padx=8, pady=3)
         self.quick_gemini_btn.configure(bg="#161B22", padx=6, pady=2)
         self.quick_gemini_btn.pack(side="left", padx=(0, 4))
-        widgets.Tip(self.quick_gemini_btn, "Gemini cloud tandem: permanently active")
+        widgets.Tip(self.quick_gemini_btn, "Open model selection")
         self.quick_web_btn = widgets.HoverLabel(
-            git, text="\U0001f50e Web: ON", command=lambda: self._command("agent.toggle_web"),
+            git, text="\U0001f50e Web Tools", command=lambda: self._command("agent.web_tools"),
             bg=theme.BG_CARD, fg=theme.FG, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, SMALL_SIZE, "bold"), padx=8, pady=3)
         self.quick_web_btn.configure(bg="#161B22", padx=6, pady=2)
         self.quick_web_btn.pack(side="left", padx=(0, 4))
-        widgets.Tip(self.quick_web_btn, "Multi-engine web search: permanently active")
+        widgets.Tip(self.quick_web_btn, "Open web search and agent tools")
         self.quick_hub_btn = widgets.HoverLabel(
             git, text="\U0001f4e6 Hub", command=lambda: self._command("view.model_hub"),
             bg=theme.BG_ALT, fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
@@ -310,6 +312,7 @@ class HeaderBar(tk.Frame):
 
         def _open_live_network_monitor():
             import threading as _thr
+            from . import crypto_ui
             top = self.winfo_toplevel()
             existing = getattr(top, "_chpok_net_mon", None)
             if existing is not None and existing.winfo_exists():
@@ -318,64 +321,61 @@ class HeaderBar(tk.Frame):
             win = tk.Toplevel(top)
             top._chpok_net_mon = win
             win.title("BlackChpok Chain ($CHPOK)  Live Network & Ledger Monitor")
-            win.configure(bg="#090e1a")
-            win.geometry("720x530")
-            win.minsize(640, 470)
+            win.configure(bg=theme.BG)
+            win.geometry("980x690")
+            win.minsize(800, 580)
             win.transient(top)
 
-            hdr = tk.Frame(win, bg="#0f172a", pady=12, padx=18)
-            hdr.pack(fill="x")
-            tk.Label(hdr, text="\u26d3  BlackChpok Chain ($CHPOK)", bg="#0f172a", fg="#38bdf8", font=("Segoe UI", 13, "bold")).pack(side="left")
-            tk.Label(hdr, text="  \u00b7  Live Telemetry", bg="#0f172a", fg="#94a3b8", font=("Segoe UI", 11)).pack(side="left")
-            tk.Label(hdr, text=" \u25cf LIVE ", bg="#064e3b", fg="#34d399", font=("Consolas", 9, "bold"), padx=6, pady=2).pack(side="right")
-            tk.Frame(win, bg="#1e293b", height=1).pack(fill="x")
+            _, header_right = crypto_ui.window_header(
+                win, "BlackChpok Chain", "Live network / Ledger telemetry", "network")
+            live_status = crypto_ui.status_pill(header_right, "LIVE", kind="neutral")
+            live_status.pack(anchor="e")
 
-            grid_f = tk.Frame(win, bg="#090e1a", padx=14, pady=10)
+            grid_f = tk.Frame(win, bg=theme.BG, padx=14, pady=10)
             grid_f.pack(fill="x")
             grid_f.columnconfigure(0, weight=1, uniform="col")
             grid_f.columnconfigure(1, weight=1, uniform="col")
 
             cards = {}
             for key, title, accent, r, c in [
-                ("net", "\U0001f310  P2P \u041c\u0435\u0440\u0435\u0436\u0430 \u0442\u0430 DHT", "#38bdf8", 0, 0),
-                ("chain", "\U0001f9f1  \u0421\u0442\u0430\u043d \u0431\u043b\u043e\u043a\u0447\u0435\u0439\u043d\u0443", "#34d399", 0, 1),
-                ("econ", "\U0001f48e  \u0415\u043c\u0456\u0441\u0456\u044f \u0442\u0430 \u0415\u043a\u043e\u043d\u043e\u043c\u0456\u043a\u0430", "#a78bfa", 1, 0),
-                ("gpu", "\u26a1  \u041b\u043e\u043a\u0430\u043b\u044c\u043d\u0438\u0439 GPU PoI \u0412\u043e\u0440\u043a\u0435\u0440", "#fbbf24", 1, 1),
+                ("net", "\U0001f310  P2P \u041c\u0435\u0440\u0435\u0436\u0430 \u0442\u0430 DHT", theme.ACCENT, 0, 0),
+                ("chain", "\U0001f9f1  \u0421\u0442\u0430\u043d \u0431\u043b\u043e\u043a\u0447\u0435\u0439\u043d\u0443", theme.SUCCESS, 0, 1),
+                ("econ", "\U0001f48e  \u0415\u043c\u0456\u0441\u0456\u044f \u0442\u0430 \u0415\u043a\u043e\u043d\u043e\u043c\u0456\u043a\u0430", theme.PURPLE, 1, 0),
+                ("gpu", "\u26a1  \u041b\u043e\u043a\u0430\u043b\u044c\u043d\u0438\u0439 GPU PoI \u0412\u043e\u0440\u043a\u0435\u0440", theme.WARN, 1, 1),
             ]:
-                outer = tk.Frame(grid_f, bg="#111827", highlightbackground="#1e293b", highlightthickness=1)
+                outer, lbl = crypto_ui.metric_card(
+                    grid_f, title=title.split("  ", 1)[-1], value="…",
+                    accent=accent, icon={"net": "network", "chain": "database",
+                                         "econ": "wallet", "gpu": "cpu"}[key],
+                    multiline=True)
                 outer.grid(row=r, column=c, sticky="nsew", padx=5, pady=5)
-                tk.Frame(outer, bg=accent, height=3).pack(fill="x")
-                inner = tk.Frame(outer, bg="#111827", padx=12, pady=9)
-                inner.pack(fill="both", expand=True)
-                tk.Label(inner, text=title, bg="#111827", fg=accent, font=("Segoe UI", 9, "bold")).pack(anchor="w")
-                lbl = tk.Label(inner, text="...", bg="#111827", fg="#e2e8f0", font=("Consolas", 9), justify="left", anchor="w")
-                lbl.pack(fill="x", pady=(6, 0))
                 cards[key] = lbl
 
-            peers_outer = tk.Frame(win, bg="#111827", highlightbackground="#1e293b", highlightthickness=1)
+            peers_outer = tk.Frame(win, bg=theme.BG_CARD, highlightbackground=theme.BG_INPUT, highlightthickness=1)
             peers_outer.pack(fill="both", expand=True, padx=19, pady=(2, 10))
-            tk.Frame(peers_outer, bg="#0ea5e9", height=2).pack(fill="x")
-            peers_box = tk.Frame(peers_outer, bg="#111827", padx=12, pady=8)
+            tk.Frame(peers_outer, bg=theme.ACCENT, height=2).pack(fill="x")
+            peers_box = tk.Frame(peers_outer, bg=theme.BG_CARD, padx=12, pady=8)
             peers_box.pack(fill="both", expand=True)
 
-            p_top = tk.Frame(peers_box, bg="#111827")
+            p_top = tk.Frame(peers_box, bg=theme.BG_CARD)
             p_top.pack(fill="x", pady=(0, 6))
-            tk.Label(p_top, text="\U0001f6e1  \u0410\u043a\u0442\u0438\u0432\u043d\u0456 P2P \u0432\u0443\u0437\u043b\u0438 (Zero-IP)", bg="#111827", fg="#94a3b8", font=("Segoe UI", 9, "bold")).pack(side="left")
+            tk.Label(p_top, text="\U0001f6e1  \u0410\u043a\u0442\u0438\u0432\u043d\u0456 P2P \u0432\u0443\u0437\u043b\u0438 (Zero-IP)", bg=theme.BG_CARD, fg=theme.FG_DIM, font=("Segoe UI", 9, "bold")).pack(side="left")
 
             p_autoscroll_v = tk.BooleanVar(value=True)
-            tk.Checkbutton(p_top, text="\u0410\u0432\u0442\u043e\u043f\u0440\u043e\u043a\u0440\u0443\u0442\u043a\u0430", variable=p_autoscroll_v, bg="#111827", fg="#38bdf8", selectcolor="#0f172a", activebackground="#111827", activeforeground="#38bdf8", font=("Segoe UI", 8, "bold")).pack(side="right", padx=(8, 0))
+            tk.Checkbutton(p_top, text="\u0410\u0432\u0442\u043e\u043f\u0440\u043e\u043a\u0440\u0443\u0442\u043a\u0430", variable=p_autoscroll_v, bg=theme.BG_CARD, fg=theme.ACCENT, selectcolor=theme.BG_ALT, activebackground=theme.BG_CARD, activeforeground=theme.ACCENT, font=("Segoe UI", 8, "bold")).pack(side="right", padx=(8, 0))
 
             p_search_v = tk.StringVar()
-            p_ent = tk.Entry(p_top, textvariable=p_search_v, width=26, bg="#0b1120", fg="#f8fafc", insertbackground="#38bdf8", font=("Segoe UI", 9), relief="flat", highlightbackground="#334155", highlightthickness=1)
+            p_ent = tk.Entry(p_top, textvariable=p_search_v, width=26, bg=theme.BG, fg=theme.FG_BRIGHT, insertbackground=theme.ACCENT, font=("Segoe UI", 9), relief="flat", highlightbackground=theme.BORDER_SOFT, highlightthickness=1)
             p_ent.pack(side="right", ipady=2)
-            tk.Label(p_top, text="\U0001f50d \u041f\u043e\u0448\u0443\u043a:", bg="#111827", fg="#94a3b8", font=("Segoe UI", 8, "bold")).pack(side="right", padx=(0, 5))
+            tk.Label(p_top, text="\U0001f50d \u041f\u043e\u0448\u0443\u043a:", bg=theme.BG_CARD, fg=theme.FG_DIM, font=("Segoe UI", 8, "bold")).pack(side="right", padx=(0, 5))
 
-            tree_wrap = tk.Frame(peers_box, bg="#111827")
+            tree_wrap = tk.Frame(peers_box, bg=theme.BG_CARD)
             tree_wrap.pack(fill="both", expand=True)
             p_ysb = ttk.Scrollbar(tree_wrap, orient="vertical")
 
             p_cols = ("wallet", "bal", "gpu", "seen", "act")
             peers_tree = ttk.Treeview(tree_wrap, columns=p_cols, show="headings", height=6, yscrollcommand=p_ysb.set)
+            crypto_ui.configure_table(peers_tree)
             p_ysb.configure(command=peers_tree.yview)
             p_ysb.pack(side="right", fill="y")
             peers_tree.pack(side="left", fill="both", expand=True)
@@ -422,7 +422,7 @@ class HeaderBar(tk.Frame):
                     win.clipboard_clear()
                     win.clipboard_append(w_addr)
                     win.update()
-                    sync_lbl.configure(text=f"\u2713 \u0421\u043a\u043e\u043f\u0456\u0439\u043e\u0432\u0430\u043d\u043e: {w_addr}", fg="#34d399")
+                    sync_lbl.configure(text=f"\u2713 \u0421\u043a\u043e\u043f\u0456\u0439\u043e\u0432\u0430\u043d\u043e: {w_addr}", fg=theme.SUCCESS)
 
             def _open_peer_in_explorer(_ev=None):
                 sel = peers_tree.selection()
@@ -440,9 +440,9 @@ class HeaderBar(tk.Frame):
             peers_tree.bind("<ButtonRelease-1>", _on_tree_click)
             peers_tree.bind("<Double-1>", _open_peer_in_explorer)
 
-            foot = tk.Frame(win, bg="#0f172a", padx=19, pady=10)
+            foot = tk.Frame(win, bg=theme.BG_ALT, padx=19, pady=10)
             foot.pack(fill="x")
-            sync_lbl = tk.Label(foot, text="\u2713 \u0422\u0435\u043b\u0435\u043c\u0435\u0442\u0440\u0456\u044f \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0430", bg="#0f172a", fg="#94a3b8", font=("Segoe UI", 9))
+            sync_lbl = tk.Label(foot, text="\u2713 \u0422\u0435\u043b\u0435\u043c\u0435\u0442\u0440\u0456\u044f \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0430", bg=theme.BG_ALT, fg=theme.FG_DIM, font=("Segoe UI", 9))
             sync_lbl.pack(side="left")
 
             def _copy_wallet():
@@ -451,14 +451,14 @@ class HeaderBar(tk.Frame):
                 if addr:
                     win.clipboard_clear()
                     win.clipboard_append(addr)
-                    sync_lbl.configure(text=f"\U0001f4cb \u0410\u0434\u0440е\u0441\u0443 \u0441\u043a\u043e\u043f\u0456\u0439\u043e\u0432\u0430\u043d\u043e: {addr[:18]}...", fg="#38bdf8")
+                    sync_lbl.configure(text=f"\U0001f4cb \u0410\u0434\u0440е\u0441\u0443 \u0441\u043a\u043e\u043f\u0456\u0439\u043e\u0432\u0430\u043d\u043e: {addr[:18]}...", fg=theme.ACCENT)
 
             def _sync_now():
                 p2p = getattr(top, "swarm_p2p", None)
                 if p2p is None:
-                    sync_lbl.configure(text="\u26a0 P2P \u0440\u0443\u0448\u0456\u0439 \u043d\u0435 \u0430\u043a\u0442\u0438\u0432\u043d\u0438\u0439", fg="#fbbf24")
+                    sync_lbl.configure(text="\u26a0 P2P \u0440\u0443\u0448\u0456\u0439 \u043d\u0435 \u0430\u043a\u0442\u0438\u0432\u043d\u0438\u0439", fg=theme.WARN)
                     return
-                sync_lbl.configure(text="\u23f3 \u041f\u043e\u0448\u0443\u043a \u0432\u0443\u0437\u043b\u0456\u0432 \u0443 Mainline DHT...", fg="#38bdf8")
+                sync_lbl.configure(text="\u23f3 \u041f\u043e\u0448\u0443\u043a \u0432\u0443\u0437\u043b\u0456\u0432 \u0443 Mainline DHT...", fg=theme.ACCENT)
                 def _bg():
                     try:
                         from . import dht_discovery
@@ -470,15 +470,15 @@ class HeaderBar(tk.Frame):
                             p2p.sync_with_peer(u)
                         cnt_now = len(getattr(p2p, "peers", {}))
                         if win.winfo_exists():
-                            win.after(0, lambda c=cnt_now: sync_lbl.configure(text=f"\u2713 \u0421\u0438\u043d\u0445\u0440\u043e\u043d\u0456\u0437\u043e\u0432\u0430\u043d\u043e (\u0430\u043a\u0442\u0438\u0432\u043d\u0438\u0445 \u043f\u0456\u0440\u0456\u0432: {c})", fg="#34d399"))
+                            win.after(0, lambda c=cnt_now: sync_lbl.configure(text=f"\u2713 \u0421\u0438\u043d\u0445\u0440\u043e\u043d\u0456\u0437\u043e\u0432\u0430\u043d\u043e (\u0430\u043a\u0442\u0438\u0432\u043d\u0438\u0445 \u043f\u0456\u0440\u0456\u0432: {c})", fg=theme.SUCCESS))
                     except Exception as exc:
                         if win.winfo_exists():
-                            win.after(0, lambda e=exc: sync_lbl.configure(text=f"\u2715 \u041f\u043e\u043c\u0438\u043b\u043a\u0430: {e}", fg="#f87171"))
+                            win.after(0, lambda e=exc: sync_lbl.configure(text=f"\u2715 \u041f\u043e\u043c\u0438\u043b\u043a\u0430: {e}", fg=theme.ERROR))
                 _thr.Thread(target=_bg, daemon=True).start()
 
-            tk.Button(foot, text="\U0001f504 Sync Now", command=_sync_now, bg="#1e293b", fg="#38bdf8", activebackground="#334155", activeforeground="#7dd3fc", relief="flat", font=("Segoe UI", 9, "bold"), padx=11, pady=5, cursor="hand2").pack(side="right", padx=(6, 0))
-            tk.Button(foot, text="\U0001f48e Open Wallet", command=lambda: (win.destroy(), getattr(top, "open_wallet_cabinet", lambda: None)()), bg="#0284c7", fg="#ffffff", activebackground="#0369a1", activeforeground="#ffffff", relief="flat", font=("Segoe UI", 9, "bold"), padx=11, pady=5, cursor="hand2").pack(side="right", padx=(6, 0))
-            tk.Button(foot, text="\U0001f4cb \u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0430\u0434\u0440\u0435\u0441\u0443", command=_copy_wallet, bg="#1e293b", fg="#cbd5e1", activebackground="#334155", activeforeground="#f8fafc", relief="flat", font=("Segoe UI", 9), padx=10, pady=5, cursor="hand2").pack(side="right")
+            tk.Button(foot, text="\U0001f504 Sync Now", command=_sync_now, bg=theme.BG_INPUT, fg=theme.ACCENT, activebackground=theme.BORDER_SOFT, activeforeground=theme.ACCENT_HOVER, relief="flat", font=("Segoe UI", 9, "bold"), padx=11, pady=5, cursor="hand2").pack(side="right", padx=(6, 0))
+            tk.Button(foot, text="\U0001f48e Open Wallet", command=lambda: (win.destroy(), getattr(top, "open_wallet_cabinet", lambda: None)()), bg=theme.BTN_BG, fg=theme.BTN_FG, activebackground=theme.BTN_HOVER, activeforeground=theme.BTN_FG, relief="flat", font=("Segoe UI", 9, "bold"), padx=11, pady=5, cursor="hand2").pack(side="right", padx=(6, 0))
+            tk.Button(foot, text="\U0001f4cb \u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0430\u0434\u0440\u0435\u0441\u0443", command=_copy_wallet, bg=theme.BG_INPUT, fg=theme.FG, activebackground=theme.BORDER_SOFT, activeforeground=theme.FG_BRIGHT, relief="flat", font=("Segoe UI", 9), padx=10, pady=5, cursor="hand2").pack(side="right")
 
             def _tick_mon():
                 if not win.winfo_exists():
@@ -493,6 +493,8 @@ class HeaderBar(tk.Frame):
                     dht_st = getattr(p2p, "dht_stats", {}) or {}
                     dht_n = int(dht_st.get("nodes_queried", 0))
                     st_word = "ONLINE" if p_run else "OFFLINE"
+                    live_status.configure(text=st_word, fg=theme.SUCCESS if p_run else theme.FG_DIM,
+                                          bg=theme.DIFF_ADD_BG if p_run else theme.BG_INPUT)
                     cards["net"].configure(text=f"Status: {st_word} ({upnp_s})\nPrivacy: Zero-IP Shield (AES-GCM)\nActive Nodes: {len(peers)} (DHT Nodes: {dht_n})")
                     if node is not None:
                         ch = node.chain
@@ -541,6 +543,7 @@ class HeaderBar(tk.Frame):
                         last_iid = iid
                         if w_addr in sel_wallets:
                             peers_tree.selection_add(iid)
+                    crypto_ui.stripe_rows(peers_tree)
                     if p_autoscroll_v.get() and last_iid is not None and not sel_wallets:
                         peers_tree.see(last_iid)
                 except Exception:
@@ -700,16 +703,16 @@ class HeaderBar(tk.Frame):
             top._chpok_global_chat_win = wallet_dialog.GlobalOnChainChatDialog(top, node=node)
 
         self.chat_btn = widgets.HoverLabel(
-            right, text="💬 Chat",
+            right, text="Chat", icon="chat", icon_size=18,
             command=_open_global_chat,
-            bg=theme.BG_ELEVATED, fg="#38bdf8", hover_bg=theme.BG_HOVER,
+            bg=theme.BG_ELEVATED, fg=theme.FG, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, TEXT_SIZE, "bold"),
             padx=theme.SPACE_MD, pady=4)
         self.chat_btn.pack(side="left", padx=(0, 6))
         widgets.Tip(self.chat_btn, "Open Standalone Global On-Chain Chat ($CHPOK)  requires Wallet login")
 
         self.wallet_btn = widgets.HoverLabel(
-            right, text="\U0001f48e Wallet",
+            right, text="Wallet", icon="wallet", icon_size=18,
             command=lambda: getattr(self.winfo_toplevel(), "open_wallet_cabinet", lambda: None)(),
             bg=theme.ACCENT_SOFT, fg=theme.ACCENT, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, TEXT_SIZE, "bold"),
@@ -717,7 +720,7 @@ class HeaderBar(tk.Frame):
         self.wallet_btn.pack(side="left", padx=(0, theme.SPACE_SM))
 
         self.palette_btn = widgets.HoverLabel(
-            right, text="⌕ Команди", command=self._on_palette,
+            right, text="Команди", icon="command", icon_size=18, command=self._on_palette,
             bg=theme.BG_CARD, fg=theme.FG, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, TEXT_SIZE),
             padx=theme.SPACE_MD, pady=4)
@@ -728,7 +731,7 @@ class HeaderBar(tk.Frame):
             right, text="⚙", command=lambda: self._command("view.settings"),
             bg=theme.BG_ALT, fg=theme.FG, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, ICON_SIZE), padx=8, pady=2)
-        self.settings_btn.pack(side="left")
+        # Settings is on the persistent activity rail.
 
         def _switch_ui_lang():
             _nl = i18n.toggle_lang()
@@ -776,8 +779,8 @@ class HeaderBar(tk.Frame):
             self, text="\U0001f41e", command=self.run_dropdown_self_test,
             bg=theme.BG_ALT, fg="#EF4444", hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, ICON_SIZE), padx=6, pady=4)
-        self.bug_btn.place(relx=1.0, x=-12, rely=0.5, anchor="e")
-        self.bug_btn.lift()
+        # UI self-test remains callable from the command registry, not a
+        # permanent developer button overlapping the language selector.
         widgets.Tip(self.bug_btn, "\u041f\u043e\u0432\u043d\u0430 \u0441\u0430\u043c\u043e\u0434\u0456\u0430\u0433\u043d\u043e\u0441\u0442\u0438\u043a\u0430 UI + \u0442\u0435\u0441\u0442\u0438 (\u043a\u043e\u043f\u0456\u044e\u0454 \u0432 \u0431\u0443\u0444\u0435\u0440 Ctrl+V)")
         self._buttons["ui.test_dropdowns"] = self.bug_btn
 
@@ -819,26 +822,16 @@ class HeaderBar(tk.Frame):
         dd_keys = ("cat_file", "cat_edit", "cat_view", "cat_mode", "agent", "model", "project", "git")
 
         def _close_all_popups():
-            try:
-                top = self.winfo_toplevel()
-                for w in list(top.winfo_children()):
-                    if w.winfo_class() == "Toplevel":
-                        try:
-                            w.grab_release()
-                        except Exception:
-                            pass
-                        w.destroy()
-            except Exception:
-                pass
+            # Only close menus/popovers owned by the navigation system.
+            # Wallet, settings and other independent dialogs must survive.
+            widgets.close_context_menu()
+            widgets.close_popovers()
 
         def _switch_to(hit_key: str, immediate: bool = False):
             if not hit_key:
                 return
-            if hit_key == self._active_dd_key:
-                top = self.winfo_toplevel()
-                tops = [w for w in top.winfo_children() if w.winfo_class() == "Toplevel" and w.winfo_ismapped()]
-                if tops:
-                    return
+            if hit_key == self._active_dd_key and widgets.context_menu_open():
+                return
             self._active_dd_key = hit_key
             if self._dd_timer is not None:
                 try:
@@ -847,15 +840,15 @@ class HeaderBar(tk.Frame):
                     pass
                 self._dd_timer = None
             def _open_new(k=hit_key):
+                self._dd_timer = None
+                if self.grab_current() is not None:
+                    return
                 _close_all_popups()
                 try:
                     from . import widgets
                     if getattr(widgets.Tip, "_ACTIVE_TIP", None) is not None:
                         widgets.Tip._ACTIVE_TIP._hide()
                     top = self.winfo_toplevel()
-                    for attr in ("_model_popup", "_mode_popup", "_git_popup", "_project_popup"):
-                        if hasattr(top, attr):
-                            setattr(top, attr, None)
                 except Exception:
                     pass
                 if k == "agent":
@@ -977,7 +970,7 @@ class HeaderBar(tk.Frame):
 
                         items_m.append(("", None))
                         items_m.append(("📦  Керувати моделями (Хаб)", lambda: self._command("view.model_hub")))
-                        items_m.append(("⟳  Перезапустити рушій моделі", lambda: top._restart_model_server() if hasattr(top, "_restart_model_server") else None))
+                        items_m.append(("⟳  Перезапустити рушій моделі", lambda: self._command("model.restart")))
                         widgets.context_menu(self, items_m, _EvM())
                         return
                 self._menu(k)
@@ -1213,17 +1206,13 @@ class HeaderBar(tk.Frame):
 
     def _sync_quick_toggles(self) -> None:
         try:
-            from . import config as _cfg
-            st = _cfg.Settings.load()
-            w_on = True
-            g_on = True
-            self._web_on = w_on
-            self._gemini_on = g_on
+            # These are navigation actions, not switches. Activity pulses
+            # are based on actual requests, never a hard-coded ON claim.
             if not getattr(self, "_web_busy", False):
-                self.quick_web_btn.configure(text=f"\U0001f50e Web: {'ON' if w_on else 'OFF'}", fg=theme.SUCCESS if w_on else theme.FG_FAINT)
+                self.quick_web_btn.configure(text="\U0001f50e Web Tools", fg=theme.FG_DIM)
             self.update_pipeline_scheme()
             if not getattr(self, "_gemini_busy", False):
-                self.quick_gemini_btn.configure(text=f"\u2601 Gemini: {'ON' if g_on else 'OFF'}", fg=theme.ACCENT if g_on else theme.FG_FAINT)
+                self.quick_gemini_btn.configure(text="\u2601 Gemini", fg=theme.ACCENT)
             if not getattr(self, "_activity_poll_started", False):
                 self._activity_poll_started = True
                 self._pulse_phase = False
@@ -1245,13 +1234,13 @@ class HeaderBar(tk.Frame):
                 dot = "\u25cf" if self._pulse_phase else "\u25cb"
                 self.quick_web_btn.configure(text=f"\U0001f50e Web {dot}", fg=col)
             else:
-                self.quick_web_btn.configure(text="\U0001f50e Web: ON", fg=theme.SUCCESS)
+                self.quick_web_btn.configure(text="\U0001f50e Web Tools", fg=theme.FG_DIM)
             if g_busy:
                 col = theme.WARN if self._pulse_phase else theme.ACCENT
                 dot = "\u25cf" if self._pulse_phase else "\u25cb"
                 self.quick_gemini_btn.configure(text=f"\u2601 Gemini {dot}", fg=col)
             else:
-                self.quick_gemini_btn.configure(text="\u2601 Gemini: ON", fg=theme.ACCENT)
+                self.quick_gemini_btn.configure(text="\u2601 Gemini", fg=theme.ACCENT)
         except Exception:
             pass
         try:
@@ -1342,7 +1331,8 @@ class HeaderBar(tk.Frame):
         if button is None:
             return
         try:
-            button.configure(fg=theme.FG_DIM if enabled else theme.FG_FAINT)
+            button.configure(state="normal" if enabled else "disabled",
+                             fg=theme.FG_DIM if enabled else theme.FG_FAINT)
         except tk.TclError:
             pass
 
@@ -1390,11 +1380,10 @@ class HeaderBar(tk.Frame):
         віджети, а прибираємо цілі групи — і кожна прибрана команда
         лишається в меню «⋯» (там перелічені ВСІ команди програми).
 
-        Live Browser не ховаємо ніколи: це окремий робочий режим, і саме
-        на вузькому екрані він найпотрібніший.
+        Live Browser має власний робочий режим; дубль у шапці не потрібен.
         """
         self._mode = mode
-        keep_always = {"run.browser", "view.settings", "agent.stop"}
+        keep_always = {"agent.stop"}
         hide: set[str] = set()
         if mode in ("compact", "narrow"):
             hide = {"run.terminal", "edit.redo"}
@@ -1402,6 +1391,8 @@ class HeaderBar(tk.Frame):
             hide = {"run.terminal", "edit.redo", "edit.undo", "file.open",
                     "run.stop", "agent.stop"}
         hide -= keep_always
+        # These commands have canonical homes in the workspace bar or palette.
+        hide.update(("run.browser", "ui.test_dropdowns"))
         self._hidden = set(hide)
         for key, button in self._buttons.items():
             try:
@@ -1413,7 +1404,7 @@ class HeaderBar(tk.Frame):
             except tk.TclError:
                 pass
         try:
-            self.palette_btn.configure(text="⌕" if mode != "wide" else "⌕ Команди")
+            self.palette_btn.configure(text="" if mode != "wide" else "Команди")
             self.server_label.configure(
                 text="" if mode == "narrow" else (self._server[0] or "сервер"))
         except tk.TclError:

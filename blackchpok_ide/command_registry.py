@@ -198,7 +198,7 @@ def register_all(window) -> None:
         group="run", level=commands.PRIMARY, icon="⏹",
         enabled=window.has_project))
     register(commands.Command(
-        "run.terminal", "Термінал", "Вигляд", window.toggle_bottom, "Ctrl+`",
+        "run.terminal", "Термінал", "Вигляд", window.toggle_terminal, "Ctrl+`",
         group="run", level=commands.PRIMARY, icon="⌨"))
     register(commands.Command(
         "run.browser", "Live Browser", "Сайт", window.open_live_browser, "",
@@ -325,6 +325,23 @@ def register_all(window) -> None:
         register(commands.Command(
             key, label, "Вигляд", lambda p=profile: window.apply_profile(p),
             level=commands.PALETTE))
+
+    # Real actions shared by the header, menus and command palette.
+    register(commands.Command(
+        "agent.web_tools", "Інтернет та інструменти агента", "Агент",
+        lambda: window.show_side("tools"), group="agent", level=commands.MENU))
+    register(commands.Command(
+        "agent.night_shift", "Нічна зміна (4 години)", "Агент",
+        window.start_night_shift, group="agent", level=commands.MENU))
+    register(commands.Command(
+        "agent.clear_chat", "Очистити поточний чат", "Чат",
+        window.clear_current_chat, group="agent", level=commands.MENU))
+    register(commands.Command(
+        "model.restart", "Перезапустити рушій моделі", "Модель",
+        window.restart_model_server, group="agent", level=commands.MENU))
+    register(commands.Command(
+        "ui.test_dropdowns", "Самоперевірка інтерфейсу", "Довідка",
+        window.header_bar.run_dropdown_self_test, level=commands.PALETTE))
 
     # ── Довідка
     register(commands.Command(

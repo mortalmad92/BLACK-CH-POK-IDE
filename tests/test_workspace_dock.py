@@ -1,0 +1,308 @@
+"""Exercise the actual dock controller with real Tk geometry, no model/server."""
+import tkinter as tk
+from tkinter import ttk
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from blackchpok_ide.main_window import BlackChpokIDE
+
+
+class WorkspaceDockTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            self.root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Tk display unavailable: {exc}")
+        self.addCleanup(self.root.destroy)
+        self.root.withdraw()
+        area = tk.Frame(self.root)
+        area.pack(fill="both", expand=True)
+        area.rowconfigure(1, weight=1)
+        area.columnconfigure(0, weight=1)
+        split = ttk.PanedWindow(area, orient="horizontal")
+        split.grid(row=1, column=0, sticky="nsew")
+        sash = tk.Frame(area, height=6)
+        sash.grid(row=2, column=0, sticky="ew")
+        sash.grid_remove()
+        tabs = ttk.Notebook(area)
+        page = tk.Frame(tabs)
+        tabs.add(page, text="Terminal")
+        self.ui = SimpleNamespace(main_area=area, h_split=split,
+                                  bottom_sash=sash, bottom_tabs=tabs,
+                                  _dock_maximized=False, _bottom_shown=False,
+                                  _bottom_height=220, _sash_after=Mock(),
+                                  _highlight_workspace=Mock())
+        self.ui._place_bottom = lambda show: BlackChpokIDE._place_bottom(self.ui, show)
+        self.ui._set_dock_maximized = lambda enabled: BlackChpokIDE._set_dock_maximized(self.ui, enabled)
+        self.page = page
+
+    def test_startup_layout_callback_uses_real_theme_roles(self):
+        ui = self.ui
+        ui._apply_sash_positions = Mock()
+        BlackChpokIDE._restore_user_panel_layout(ui)
+        ui._apply_sash_positions.assert_called_once()
+
+    def test_graphite_palette_is_distinct_and_readable(self):
+        from blackchpok_ide import theme
+        palette = theme.PALETTES["dark"]
+        self.assertEqual(palette["BG_EDITOR"], "#191B1F")
+        def luminance(color):
+            values = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            linear = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
+                      for v in values]
+            return sum(v * w for v, w in zip(linear, (.2126, .7152, .0722)))
+        for fg, bg in (("FG", "BG"), ("FG_DIM", "BG_ALT"), ("FG_FAINT", "BG_ALT"),
+                       ("BTN_FG", "BTN_BG"), ("ACCENT", "ACCENT_SOFT")):
+            light, dark = sorted((luminance(palette[fg]), luminance(palette[bg])), reverse=True)
+            self.assertGreaterEqual((light + .05) / (dark + .05), 4.5, (fg, bg))
+
+    def test_shared_dock_and_maximize_restore_keep_same_page(self):
+        ui = self.ui
+        ui._place_bottom(True)
+        self.assertEqual(int(ui.bottom_tabs.grid_info()["row"]), 3)
+        ui._set_dock_maximized(True)
+        self.assertEqual(ui.h_split.winfo_manager(), "")
+        self.assertEqual(ui.main_area.grid_rowconfigure(3)["weight"], 1)
+        self.assertEqual(ui.bottom_tabs.tabs(), (str(self.page),))
+        ui._set_dock_maximized(False)
+        self.assertEqual(ui.h_split.winfo_manager(), "grid")
+        self.assertEqual(ui.main_area.grid_rowconfigure(1)["weight"], 1)
+        self.assertEqual(ui.bottom_tabs.tabs(), (str(self.page),))
+
+    def test_network_overview_does_not_expose_private_status_fields(self):
+        from blackchpok_ide.wallet_dialog import WalletCabinetDialog
+        metrics = WalletCabinetDialog._overview_metrics({
+            "chain_height": 12, "chain_valid": False, "is_owner": False,
+            "totp_secret": "private-test-secret", "totp_uri": "private-test-uri",
+        })
+        self.assertEqual(metrics["blocks"], "12")
+        self.assertEqual(metrics["valid"], "Не пройдено")
+        self.assertEqual(metrics["role"], "Учасник")
+        self.assertNotIn("private-test", str(metrics))
+
+    def test_browser_focus_preserves_all_original_widgets(self):
+        ui = self.ui
+        for name in ("conversation_host", "centre", "preview_host", "context_host"):
+            setattr(ui, name, tk.Frame(ui.h_split))
+        ui._chat_shown = ui._preview_shown = ui._context_shown = True
+        ui._browser_focused = False
+        reorder = lambda: BlackChpokIDE._reorder_panes(ui, with_centre=True)
+        reorder()
+        original = ui.h_split.panes()
+        self.assertEqual(original, tuple(str(getattr(ui, name)) for name in
+                         ("centre", "preview_host", "conversation_host", "context_host")))
+        ui._browser_focused = True
+        reorder()
+        self.assertEqual(ui.h_split.panes(), (str(ui.preview_host),))
+        ui._browser_focused = False
+        reorder()
+        self.assertEqual(ui.h_split.panes(), original)
+        self.assertTrue(all(ui.h_split.nametowidget(name).winfo_exists() for name in original))
+
+    def test_detailed_tasks_replace_compact_queue(self):
+        ui = self.ui
+        ui.task_center = tk.Frame(ui.bottom_tabs)
+        ui.bottom_tabs.add(ui.task_center, text="Tasks")
+        ui.bottom_tabs.select(ui.task_center)
+        ui.task_center.refresh = Mock()
+        ui.model_hub = object()
+        ui.project_search = object()
+        ui._active_side = "queue"
+        ui._bottom_shown = True
+        ui._sidebar_visible = Mock(return_value=True)
+        ui.show_side = Mock()
+        BlackChpokIDE._activate_bottom_tab(ui)
+        ui.show_side.assert_called_once_with("explorer")
+        ui.task_center.refresh.assert_called_once()
+        ui.show_side.reset_mock()
+        ui._bottom_shown = False
+        BlackChpokIDE._activate_bottom_tab(ui)
+        ui.show_side.assert_not_called()
+
+    def test_direct_dock_restore_replaces_visible_compact_queue(self):
+        ui = self.ui
+        ui.task_center = tk.Frame(ui.bottom_tabs)
+        ui.bottom_tabs.add(ui.task_center, text="Tasks")
+        ui.bottom_tabs.select(ui.task_center)
+        ui._active_side = "queue"
+        ui._sidebar_visible = Mock(return_value=True)
+        ui.show_side = Mock()
+        ui._place_bottom(True)
+        self.assertTrue(ui._bottom_shown)
+        ui.show_side.assert_called_once_with("explorer")
+
+    def test_open_terminal_from_hidden_tasks_keeps_compact_queue(self):
+        ui = self.ui
+        ui.terminal = self.page
+        ui.task_center = tk.Frame(ui.bottom_tabs)
+        ui.bottom_tabs.add(ui.task_center, text="Tasks")
+        ui.bottom_tabs.select(ui.task_center)
+        ui._active_side = "queue"
+        ui._sidebar_visible = Mock(return_value=True)
+        ui.show_side = Mock()
+        ui.model_hub = object()
+        ui.project_search = object()
+        ui._activate_bottom_tab = lambda: BlackChpokIDE._activate_bottom_tab(ui)
+        BlackChpokIDE.show_bottom(ui, "terminal")
+        self.assertTrue(ui._bottom_shown)
+        self.assertEqual(ui.bottom_tabs.select(), str(ui.terminal))
+        ui.show_side.assert_not_called()
+
+    def test_terminal_shortcut_targets_terminal_not_last_dock_tab(self):
+        ui = self.ui
+        ui.terminal = self.page
+        other = tk.Frame(ui.bottom_tabs)
+        ui.bottom_tabs.add(other, text="Tasks")
+        ui.bottom_tabs.select(other)
+        ui._bottom_shown = True
+        ui.show_bottom = Mock()
+        BlackChpokIDE.toggle_terminal(ui)
+        ui.show_bottom.assert_called_once_with("terminal")
+        ui.bottom_tabs.select(ui.terminal)
+        BlackChpokIDE.toggle_terminal(ui)
+        self.assertFalse(ui._bottom_shown)
+
+    def test_toggle_bottom_preserves_selected_tab(self):
+        ui = self.ui
+        other = tk.Frame(ui.bottom_tabs)
+        ui.bottom_tabs.add(other, text="Tasks")
+        ui.bottom_tabs.select(other)
+        ui._activate_bottom_tab = Mock()
+        BlackChpokIDE.toggle_bottom(ui, True)
+        self.assertEqual(ui.bottom_tabs.select(), str(other))
+        BlackChpokIDE.toggle_bottom(ui, False)
+        BlackChpokIDE.toggle_bottom(ui, True)
+        self.assertEqual(ui.bottom_tabs.select(), str(other))
+
+    def test_single_pause_resume_control_dispatches_correctly(self):
+        from blackchpok_ide.task_center import TaskCenter
+        ui = SimpleNamespace(queue=SimpleNamespace(paused=False, progress=Mock(return_value={"paused": 0})),
+                             _chat_id=lambda: "chat", _pause=Mock(), _resume=Mock())
+        TaskCenter._pause_or_resume(ui)
+        ui._pause.assert_called_once()
+        ui.queue.paused = True
+        TaskCenter._pause_or_resume(ui)
+        ui._resume.assert_called_once()
+        ui.queue.paused = False
+        ui.queue.progress.return_value = {"paused": 1}
+        TaskCenter._pause_or_resume(ui)
+        self.assertEqual(ui._resume.call_count, 2)
+
+    def test_action_widgets_dispatch_and_respect_disabled_state(self):
+        from blackchpok_ide import widgets
+        for factory in (widgets.HoverLabel, widgets.Chip, widgets.IconButton):
+            action = Mock()
+            button = factory(self.root, "Action", action)
+            button.invoke()
+            action.assert_called_once_with()
+            action.reset_mock()
+            button._on_key()
+            action.assert_called_once_with()
+            action.reset_mock()
+            button.configure(state="disabled")
+            button.invoke()
+            button._on_key()
+            action.assert_not_called()
+
+    def test_context_menu_close_preserves_independent_dialog(self):
+        from blackchpok_ide import widgets
+        dialog = tk.Toplevel(self.root)
+        widgets.context_menu(self.root, [("Action", Mock())],
+                             SimpleNamespace(x_root=10, y_root=10))
+        widgets.close_context_menu()
+        self.assertTrue(dialog.winfo_exists())
+
+    def test_header_stop_targets_site_not_agent_plan(self):
+        from blackchpok_ide import commands
+        ui = Mock(spec=BlackChpokIDE)
+        ui.stop_site = Mock()
+        ui.stop_plan = Mock()
+        self.assertTrue(BlackChpokIDE.run_command(ui, "run.stop"))
+        ui.stop_site.assert_called_once_with()
+        ui.stop_plan.assert_not_called()
+
+    def test_night_shift_sets_deadline_only_after_engine_starts(self):
+        from unittest.mock import patch
+        engine = SimpleNamespace(active=False)
+        ui = SimpleNamespace(autonomous_engine=engine, set_status=Mock(),
+                             start_autonomous=Mock())
+        with patch("blackchpok_ide.main_window.messagebox.askyesno", return_value=True), \
+             patch("blackchpok_ide.main_window.time.monotonic", return_value=100.0):
+            BlackChpokIDE.start_night_shift(ui)
+            self.assertFalse(hasattr(ui, "_night_shift_deadline"))
+            ui.start_autonomous.side_effect = lambda: setattr(engine, "active", True)
+            BlackChpokIDE.start_night_shift(ui)
+            self.assertEqual(ui._night_shift_deadline, 14500.0)
+
+    def test_night_shift_requests_graceful_stop_at_deadline(self):
+        from blackchpok_ide import autonomous
+        from unittest.mock import patch
+        engine = SimpleNamespace(active=True, state=autonomous.STATE_RUNNING)
+        ui = SimpleNamespace(autonomous_engine=engine, _night_shift_deadline=100,
+                             _autonomous_after="timer", stop_autonomous=Mock())
+        ui.stop_autonomous.side_effect = lambda: setattr(engine, "active", False)
+        with patch("blackchpok_ide.main_window.time.monotonic", return_value=100):
+            BlackChpokIDE._autonomous_tick(ui)
+        ui.stop_autonomous.assert_called_once_with()
+        self.assertIsNone(ui._night_shift_deadline)
+        self.assertIsNone(ui._autonomous_after)
+
+    def test_clear_current_chat_requires_confirmation_and_targets_one_chat(self):
+        from unittest.mock import patch
+        ui = SimpleNamespace(chat_store=Mock(), chat=Mock(),
+                             agent=SimpleNamespace(busy=False),
+                             autonomous_engine=SimpleNamespace(active=False),
+                             _agent_working=Mock(return_value=False),
+                             _load_chat_context=Mock(), _refresh_context=Mock(),
+                             chat_list=Mock(), _sync_chat_title=Mock(), set_status=Mock())
+        ui.chat_store.active.return_value = SimpleNamespace(id="active-chat")
+        ui.chat_store.clear_messages.return_value = True
+        with patch("blackchpok_ide.main_window.messagebox.askyesno", return_value=False):
+            BlackChpokIDE.clear_current_chat(ui)
+        ui.chat_store.clear_messages.assert_not_called()
+        with patch("blackchpok_ide.main_window.messagebox.askyesno", return_value=True):
+            BlackChpokIDE.clear_current_chat(ui)
+        ui.chat_store.clear_messages.assert_called_once_with("active-chat")
+        ui.chat.show_history.assert_called_once_with([])
+        ui._load_chat_context.assert_called_once_with("active-chat")
+
+    def test_restart_uses_same_managed_server_and_waits_until_ready(self):
+        from unittest.mock import patch
+        server = Mock()
+        server.base_url = "http://127.0.0.1:8080/v1"
+        server.config.port = 8080
+        server.running = True
+        server.stop.side_effect = lambda: setattr(server, "running", False)
+        server.start.side_effect = lambda: setattr(server, "running", True)
+        server.wait_ready.return_value = (True, "ready")
+        ui = SimpleNamespace(
+            settings=SimpleNamespace(llm=SimpleNamespace(base_url=server.base_url, model="chosen"),
+                                     engine=SimpleNamespace(ctx_size=4096)),
+            native_runtime=SimpleNamespace(loaded=False),
+            _managed_server=server, model_keeper=Mock(), _agent_working=Mock(return_value=False),
+            agent=SimpleNamespace(busy=False), autonomous_engine=SimpleNamespace(active=False),
+            set_status=Mock(), _invalidate_model_state=Mock(), server_state=Mock(),
+            _on_hub_model_ready=Mock(), _ui_call=lambda fn, *args: fn(*args))
+        def inline_thread(*, target, **kwargs):
+            return SimpleNamespace(start=target)
+        with patch("blackchpok_ide.main_window.threading.Thread", side_effect=inline_thread):
+            BlackChpokIDE.restart_model_server(ui)
+        server.stop.assert_called_once_with()
+        server.start.assert_called_once_with()
+        server.wait_ready.assert_called_once()
+        ui._on_hub_model_ready.assert_called_once_with(server.base_url, "chosen")
+        self.assertFalse(ui._model_restart_busy)
+
+    def test_hide_maximized_dock_restores_workspace(self):
+        ui = self.ui
+        ui._set_dock_maximized(True)
+        ui._place_bottom(False)
+        self.assertFalse(ui._dock_maximized)
+        self.assertFalse(ui._bottom_shown)
+        self.assertEqual(ui.h_split.winfo_manager(), "grid")
+        self.assertEqual(ui.bottom_tabs.winfo_manager(), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

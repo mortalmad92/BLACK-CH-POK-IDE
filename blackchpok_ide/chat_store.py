@@ -961,6 +961,7 @@ class ChatStore:
         # ЦІЛКОМ. Лишити хроніку означало б, що після очищення модель усе
         # ще пам'ятає стару розмову — це суперечило б дії користувача.
         chat.digest = {}
+        chat.state = {}
         chat.updated_at = time.time()
         self.save()
         return True

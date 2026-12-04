@@ -40,10 +40,15 @@ class HoverLabel(tk.Label):
         padx: int = 8,
         pady: int = 3,
         anchor: str = "w",
+        icon: str = "",
+        icon_size: int | None = None,
         **kwargs,
     ) -> None:
         if font is None:
             font = theme.font(9)
+        self._semantic_icon = bool(icon)
+        self._icon_size = icon_size
+        kwargs.setdefault("takefocus", bool(callable(command)))
         super().__init__(master, text=text, bg=bg, fg=fg, font=font, padx=padx, pady=pady,
                          anchor=anchor, bd=0, highlightthickness=0, cursor="hand2", **kwargs)
         # Кольори кешуються як РОЛІ палітри (ключі теми), а не лише значення:
@@ -67,22 +72,27 @@ class HoverLabel(tk.Label):
         self.bind("<Leave>", self._on_leave)
         self.bind("<Button-1>", self._on_press)
         self.bind("<ButtonRelease-1>", self._on_release)
-        self._vec_name, self._vec_rest = icons.resolve_glyph(text)
+        self.bind("<Return>", self._on_key)
+        self.bind("<space>", self._on_key)
+        self._vec_name, self._vec_rest = (icon, text) if icon else icons.resolve_glyph(text)
         if self._vec_name:
-            self._apply_vec_icon(fg)
+            self._apply_vec_icon(fg, initial=True)
 
-    def _apply_vec_icon(self, color: str) -> None:
+    def _apply_vec_icon(self, color: str, *, initial: bool = False) -> None:
         if not getattr(self, "_vec_name", None):
             return
         try:
             in_hdr = "headerbar" in str(self).lower()
-            sz = (24 if self._vec_rest else 34) if in_hdr else (15 if self._vec_rest else 18)
-            img = icons.get_icon(self._vec_name, color=color, size=sz)
+            sz = self._icon_size or (16 if self._vec_rest else 22 if in_hdr else 18)
+            img = icons.get_icon(self._vec_name, color=color, size=sz, palette=False)
             self._vec_img_ref = img
-            if self._vec_rest:
-                super().configure(image=img, text=" " + self._vec_rest, compound="left", width=0, height=0)
+            self._vec_locked = True
+            if initial:
+                super().configure(image=img, text=(" " + self._vec_rest if self._vec_rest else ""),
+                                  compound="left" if self._vec_rest else "center", width=0, height=0)
             else:
-                super().configure(image=img, text="", compound="center", width=0, height=0)
+                # Hover must not restore an obsolete model/project label.
+                super().configure(image=img)
         except Exception:
             pass
 
@@ -101,6 +111,10 @@ class HoverLabel(tk.Label):
         active_bg = theme.value_of(self._role_active_bg, self._active_bg)
         active_fg = theme.value_of(self._role_active_fg, self._active_fg)
         return bg, fg, hover_bg, hover_fg, active_bg, active_fg
+
+    def refresh_icon(self) -> None:
+        """Re-tint the existing icon without modifying its current label."""
+        self._apply_vec_icon(str(self.cget("foreground")))
 
     def set_command(self, command: Optional[Callable[[], None]]) -> None:
         self._command = command
@@ -129,10 +143,18 @@ class HoverLabel(tk.Label):
             _bg, _fg, hover_bg, _hover_fg, _a_bg, _a_fg = self._colours()
             super().configure(bg=hover_bg)
 
+    def invoke(self):
+        if str(self.cget("state")) != "disabled" and callable(self._command):
+            return self._command()
+        return None
+
+    def _on_key(self, _event=None):
+        self.invoke()
+        return "break"
+
     def _on_release(self, _event=None) -> None:
         self._on_leave()
-        if self._command is not None:
-            self._command()
+        self.invoke()
 
 
 FG_ACTIVE_FG = theme.FG_BRIGHT
@@ -156,7 +178,7 @@ class IconButton(tk.Label):
     def __init__(self, master, glyph: str, command: Optional[Callable[[], None]] = None,
                  bg: str = theme.BG_ALT, fg: str = theme.FG,
                  hover_bg: str = theme.BG_HOVER, hover_fg: str = theme.FG_BRIGHT,
-                 font=None, tooltip: str = "", size: int = 22, icon: str = "", **kwargs):
+                 font=None, tooltip: str = "", size: int = 18, icon: str = "", **kwargs):
         self._cmd = command
         self._base_bg = bg
         self._hover_bg = hover_bg
@@ -170,7 +192,7 @@ class IconButton(tk.Label):
             if ch in icons.GLYPH_MAP:
                 gname, rest = icons.GLYPH_MAP[ch], str(glyph).strip()[1:].strip()
         if gname:
-            self._vec_img = icons.get_icon(gname, color=fg, size=size, palette=not icon)
+            self._vec_img = icons.get_icon(gname, color=fg, size=size, palette=False)
             self._vec_img_ref = self._vec_img
             self._vec_locked = True
             super().__init__(
@@ -187,7 +209,11 @@ class IconButton(tk.Label):
             Tip(self, tooltip)
         self.bind("<Enter>", self._on_enter)
         self.bind("<Leave>", self._on_leave)
+        self.configure(takefocus=kwargs.get("takefocus", bool(callable(command))),
+                       state=kwargs.get("state", "normal"))
         self.bind("<ButtonRelease-1>", self._on_click)
+        self.bind("<Return>", self._on_key)
+        self.bind("<space>", self._on_key)
 
     def _on_enter(self, _e=None):
         try:
@@ -201,9 +227,17 @@ class IconButton(tk.Label):
         except Exception:
             pass
 
+    def invoke(self):
+        if str(self.cget("state")) != "disabled" and callable(self._cmd):
+            return self._cmd()
+        return None
+
     def _on_click(self, _e=None):
-        if callable(self._cmd):
-            self._cmd()
+        self.invoke()
+
+    def _on_key(self, _e=None):
+        self.invoke()
+        return "break"
 
 
 class Pill(tk.Frame):
@@ -666,6 +700,25 @@ class ScrollFrame(ttk.Frame):
 
 _ACTIVE_CONTEXT_MENU: Optional[tk.Toplevel] = None
 
+
+def context_menu_open() -> bool:
+    try:
+        return bool(_ACTIVE_CONTEXT_MENU is not None
+                    and _ACTIVE_CONTEXT_MENU.winfo_exists()
+                    and _ACTIVE_CONTEXT_MENU.winfo_ismapped())
+    except tk.TclError:
+        return False
+
+
+def close_context_menu() -> None:
+    global _ACTIVE_CONTEXT_MENU
+    menu, _ACTIVE_CONTEXT_MENU = _ACTIVE_CONTEXT_MENU, None
+    if menu is not None:
+        try:
+            menu.destroy()
+        except tk.TclError:
+            pass
+
 def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[], None]]]],
                  event) -> None:
     try:
@@ -675,12 +728,7 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
         pass
     """BlackChpok IDE 3.0.0."""
     global _ACTIVE_CONTEXT_MENU
-    if _ACTIVE_CONTEXT_MENU is not None:
-        try:
-            _ACTIVE_CONTEXT_MENU.destroy()
-        except Exception:
-            pass
-        _ACTIVE_CONTEXT_MENU = None
+    close_context_menu()
 
     top = master.winfo_toplevel()
     win = tk.Toplevel(top)
@@ -741,11 +789,13 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
         row.bind("<Leave>", lambda _e, r=row, bbg=base_bg, bfg=base_fg: r.configure(bg=bbg, fg=bfg))
         def _invoke(_e, fn=command):
             _close_menu()
-            try:
-                fn()
-            except Exception:
-                pass
+            # Tk's callback error reporting must see failures, not silently
+            # treat a broken command as a successful menu click.
+            fn()
+        row.configure(takefocus=True)
         row.bind("<ButtonRelease-1>", _invoke)
+        row.bind("<Return>", _invoke)
+        row.bind("<space>", _invoke)
 
     win.update_idletasks()
     mw, mh = win.winfo_reqwidth(), win.winfo_reqheight()
