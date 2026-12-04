@@ -726,6 +726,55 @@ class WorkspaceDockTests(unittest.TestCase):
         for callback in callbacks.values():
             self.assertEqual(callback.call_count, 3)
 
+    def test_activity_tabs_use_verified_tool_events_and_reset(self):
+        from blackchpok_ide.agent import AgentEvent, AgentRunner
+        from blackchpok_ide.work_log import ActivityLedger
+        ledger = ActivityLedger()
+        ledger.record(AgentEvent("tool_call", "write", {"name": "write_file", "call_id": "a"}))
+        ledger.record(AgentEvent("tool_call", "command", {"name": "run_command",
+            "call_id": "b", "command_text": "python -m unittest"}))
+        ledger.record(AgentEvent("tool_result", "error", {"name": "run_command",
+            "call_id": "b", "ok": False}))
+        ledger.record(AgentEvent("tool_result", "written", {"name": "write_file",
+            "call_id": "a", "ok": True, "changed_path": "src/main.py"}))
+        ledger.record(AgentEvent("tool_result", "claimed change", {"name": "write_file",
+            "call_id": "c", "ok": False, "changed_path": "not_verified.py"}))
+        ledger.record(AgentEvent("tool_result", "no evidence", {"name": "write_file",
+            "call_id": "d", "ok": True}))
+        self.assertEqual([r["path"] for r in ledger.view("files")], ["src/main.py"])
+        self.assertEqual(ledger.view("commands")[0]["command"], "python -m unittest")
+        self.assertFalse(ledger.view("commands")[0]["ok"])
+        self.assertEqual(len(ledger.view("results")), 4)
+        self.assertEqual(AgentRunner._activity_command("run_tool", {
+            "name": "run_command", "arguments": {"command": "echo test"}}), "echo test")
+        self.assertEqual(AgentRunner._activity_command("read_file", {"path": "main.py"}), "")
+        ledger.clear()
+        for mode in ("files", "commands", "results"):
+            self.assertEqual(ledger.view(mode), [])
+
+    def test_activity_result_view_renders_actual_events_and_empty_state(self):
+        from blackchpok_ide.agent import AgentEvent
+        from blackchpok_ide.chat_panel import ChatPanel
+        from blackchpok_ide.work_log import ActivityLedger
+        view = tk.Text(self.root, state="disabled")
+        ledger = ActivityLedger()
+        ledger.record(AgentEvent("tool_result", "actual output", {"name": "write_file",
+            "ok": True, "changed_path": "main.py"}))
+        ui = SimpleNamespace(_activity_text=view, _activity=ledger, _timeline_mode="files",
+                             _open_activity_file=Mock(), _show_full=Mock())
+        ChatPanel._render_activity(ui)
+        self.assertEqual(view.get("1.0", "end-1c").strip(), "main.py")
+        self.assertTrue(view.tag_ranges("activity_0"))
+        ui._timeline_mode = "results"
+        ChatPanel._render_activity(ui)
+        self.assertIn("write_file", view.get("1.0", "end-1c"))
+        self.assertIn("Успішно", view.get("1.0", "end-1c"))
+        self.assertTrue(view.tag_ranges("activity_0"))
+        ledger.clear()
+        ChatPanel._render_activity(ui)
+        self.assertFalse(view.tag_ranges("activity_0"))
+        self.assertEqual(view.cget("state"), "disabled")
+
     def test_timeline_size_is_clamped_and_restored(self):
         from blackchpok_ide.chat_panel import ChatPanel
         from blackchpok_ide import layout
