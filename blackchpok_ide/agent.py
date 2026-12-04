@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-from . import agent_runtime
+from . import agent_runtime, task_lifecycle
 from . import context_budget
 from . import context_stats
 from . import conversation
@@ -1824,6 +1824,8 @@ class AgentRunner:
         self.model_caps: Optional[model_profile.ModelProfile] = None
         #: Оркестратор інструментів: реальне виконання з перевіркою аргументів.
         self.orchestrator: Optional[tool_orchestrator.Orchestrator] = None
+        self.lifecycle = task_lifecycle.TurnLifecycle()
+        self._needs_input = False
         #: Реєстр описів інструментів (зберігається разом зі схемами).
         self._specs: dict[str, tool_specs.ToolSpec] = {}
         #: Виконані за хід спостереження — для фінальної відповіді й traces.
@@ -2542,6 +2544,16 @@ class AgentRunner:
         if fresh:
             self.session.reset()
         self._cancel.clear()
+        self.lifecycle = task_lifecycle.TurnLifecycle()
+        self._needs_input = False
+        self.orchestrator = None
+        self._steps_used = 0
+        self._asked_context = None
+        self._context_plan_cache = None
+        self.session.action_prompt = ""
+        self.session.hint_prompt = ""
+        self._think_buf = ""
+        self._in_think_stream = False
         self._touched_files = []
         self.intent = None
         self.semantic_decision = None
@@ -5412,58 +5424,59 @@ class AgentRunner:
             self._emit("status", "Модель не повернула валідний намір; використовую сумісний контекст.")
 
     def _run(self, text: str) -> None:
-        self.session.workspace = self.workspace
-        self.session.add_user(text)
-        # ── Поправка користувача — сигнал навчання ────────────────────────
-        # «Модель + інтернет + користувач має агент самонавчатися» (вимога
-        # 21.11.2026). Якщо людина каже «неправильно, треба ось так» — це
-        # найцінніший урок, і він має потрапити в пам'ять наприкінці ходу.
-        # Прапорець скидається щоразу: він описує САМЕ цей хід.
-        self._user_corrected = selflearning.looks_like_correction(text)
-        self._user_correction = " ".join(str(text or "").split())[:300] \
-            if self._user_corrected else ""
-        # Мережа й факти цього ходу теж скидаються: інакше урок поніс би
-        # знання з ПОПЕРЕДНЬОГО запиту.
-        self._web_query = ""
-        self._web_digest = ""
-        self._web_facts = 0
-        self._web_context_cache = None
-        # ── Промпт збираємо ТУТ, у фоновому потоці ──────────────────────────
-        # ``start()`` викликається з потоку інтерфейсу, і раніше збирав
-        # промпт синхронно: інтернет-пошук «на кожен запит» (до 25 с на
-        # джерело), читання пам'яті NEUROMESH і планування блокували
-        # чергу повідомлень вікна — користувач бачив «Not Responding»,
-        # хоч модель ще навіть не отримала запит. Тепер важка збірка йде
-        # тут, а інтерфейс живе.
-        # ── Самовідновлення адреси сервера ────────────────────────────────
-        # Реальний випадок із логу користувача: рушій піднявся на 8081 (бо
-        # 8080 тримав Steam), а в налаштуваннях лишився 8080. Агент стукав у
-        # Steam і діставав HTTP 404 — «модель не працює», хоч вона працювала.
-        #
-        # Тепер адреса ЗВІРЯЄТЬСЯ з тим, що справді слухає, ПЕРЕД першим
-        # запитом. Це не «вгадування»: якщо жоден порт не відповідає, нічого
-        # не змінюємо й далі працює звичайна обробка помилки.
-        #
-        # Перевіряємо ЛИШЕ коли є модель: без неї запиту не буде взагалі
-        # (нижче — «Модель не вибрана»), і мережева проба лише з'їдала б
-        # час. Саме це зривало живі тести з офлайн-фолбеком.
-        resolved = (self._resolved_base_url()
-                    if str(getattr(self.llm_settings, "model", "") or "").strip()
-                    else str(getattr(self.llm_settings, "base_url", "") or ""))
-        client = LLMClient(
-            resolved,
-            self.llm_settings.model,
-            self.llm_settings.api_key,
-            temperature=self.llm_settings.temperature,
-            max_tokens=self.llm_settings.max_tokens,
-            timeout=self.llm_settings.timeout,
-            reasoning_effort=getattr(self.llm_settings, "reasoning_effort", ""),
-            # Повторні спроби показуємо в чаті: без цього людина бачила
-            # «агент працює», хоч запит іще жодного разу не дійшов до моделі.
-            on_retry=self._on_llm_retry,
-        )
         ok = False
+        client = None
         try:
+            self.session.workspace = self.workspace
+            self.session.add_user(text)
+            # ── Поправка користувача — сигнал навчання ────────────────────────
+            # «Модель + інтернет + користувач має агент самонавчатися» (вимога
+            # 21.11.2026). Якщо людина каже «неправильно, треба ось так» — це
+            # найцінніший урок, і він має потрапити в пам'ять наприкінці ходу.
+            # Прапорець скидається щоразу: він описує САМЕ цей хід.
+            self._user_corrected = selflearning.looks_like_correction(text)
+            self._user_correction = " ".join(str(text or "").split())[:300] \
+                if self._user_corrected else ""
+            # Мережа й факти цього ходу теж скидаються: інакше урок поніс би
+            # знання з ПОПЕРЕДНЬОГО запиту.
+            self._web_query = ""
+            self._web_digest = ""
+            self._web_facts = 0
+            self._web_context_cache = None
+            # ── Промпт збираємо ТУТ, у фоновому потоці ──────────────────────────
+            # ``start()`` викликається з потоку інтерфейсу, і раніше збирав
+            # промпт синхронно: інтернет-пошук «на кожен запит» (до 25 с на
+            # джерело), читання пам'яті NEUROMESH і планування блокували
+            # чергу повідомлень вікна — користувач бачив «Not Responding»,
+            # хоч модель ще навіть не отримала запит. Тепер важка збірка йде
+            # тут, а інтерфейс живе.
+            # ── Самовідновлення адреси сервера ────────────────────────────────
+            # Реальний випадок із логу користувача: рушій піднявся на 8081 (бо
+            # 8080 тримав Steam), а в налаштуваннях лишився 8080. Агент стукав у
+            # Steam і діставав HTTP 404 — «модель не працює», хоч вона працювала.
+            #
+            # Тепер адреса ЗВІРЯЄТЬСЯ з тим, що справді слухає, ПЕРЕД першим
+            # запитом. Це не «вгадування»: якщо жоден порт не відповідає, нічого
+            # не змінюємо й далі працює звичайна обробка помилки.
+            #
+            # Перевіряємо ЛИШЕ коли є модель: без неї запиту не буде взагалі
+            # (нижче — «Модель не вибрана»), і мережева проба лише з'їдала б
+            # час. Саме це зривало живі тести з офлайн-фолбеком.
+            resolved = (self._resolved_base_url()
+                        if str(getattr(self.llm_settings, "model", "") or "").strip()
+                        else str(getattr(self.llm_settings, "base_url", "") or ""))
+            client = LLMClient(
+                resolved,
+                self.llm_settings.model,
+                self.llm_settings.api_key,
+                temperature=self.llm_settings.temperature,
+                max_tokens=self.llm_settings.max_tokens,
+                timeout=self.llm_settings.timeout,
+                reasoning_effort=getattr(self.llm_settings, "reasoning_effort", ""),
+                # Повторні спроби показуємо в чаті: без цього людина бачила
+                # «агент працює», хоч запит іще жодного разу не дійшов до моделі.
+                on_retry=self._on_llm_retry,
+            )
             if not self.llm_settings.model:
                 # ── Вбудований рушій: назва моделі НЕ обов'язкова ───────────
                 # ``native://blackchpok`` — це не адреса сервера: рушій бере
@@ -5525,10 +5538,13 @@ class AgentRunner:
                 self._emit("status", "GitHub: відправляю зміни.")
                 outcome = self.publish_to_git()
                 ok = outcome.ok
+                self._last_answer = outcome.output
                 if not ok: self._error = outcome.output
                 return
             if _ga == "declined_only":
-                self._emit("assistant", "Добре, на GitHub не відправляю.", step=0, final=True)
+                self._last_answer = "Добре, на GitHub не відправляю."
+                self._emit("assistant", self._last_answer, step=0, final=True)
+                ok = True
                 return
             # Спершу дивимось, чи фраза взагалі просить дію. Якщо так —
             # кажемо моделі, які саме інструменти тут доречні: малі локальні
@@ -5578,6 +5594,7 @@ class AgentRunner:
             if self._may_override_model() and self.intent is not None and intent_engine.needs_clarification(self.intent):
                 question = response_engine.clarifying_question(self.intent)
             if question:
+                self._needs_input = True
                 self.state.ask(question, self.intent.missing_information[0]
                                if self.intent.missing_information else "об'єкт")
                 self._last_answer = question
@@ -5613,6 +5630,7 @@ class AgentRunner:
                         "зараз вимкнені. Увімкни їх у налаштуваннях агента — "
                         "і я перевірю фактами, а не словами.")
                 self._last_answer = note
+                self._error = note
                 self._emit("assistant", note, final=True)
                 return
             # ── Звичайна розмова: без інструментів і без плану ────────────
@@ -5641,12 +5659,22 @@ class AgentRunner:
             ok = not self._error
         except LLMError as exc:
             LOG.info("LLM недоступна: %s", exc)
+            if self._cancel.is_set():
+                return
+            if self._observations:
+                # Do not restart a partially executed turn or replay its side effects.
+                self._error = str(exc)
+                partial = self._answer_from_tools()
+                self._last_answer = (partial + "\n\n" if partial else "") + self._error
+                self._emit("assistant", self._last_answer, final=True)
+                return
+            self.lifecycle.advance(task_lifecycle.Phase.RECOVERING)
             # ── Спершу: можливо, просто змінилась адреса ───────────────────
             # Реальний випадок із логу: рушій на 8081, клієнт на 8080 →
             # HTTP 404 на кожен запит. Це НЕ привід іти в офлайн-роутер:
             # модель працює, треба лише знайти її порт. Шукаємо ЛИШЕ тут,
             # після реальної помилки, щоб не платити за пошук у кожному ході.
-            if self._recover_server_url(client):
+            if client is not None and self._recover_server_url(client):
                 try:
                     self._loop(client)
                     ok = not self._error
@@ -5661,10 +5689,12 @@ class AgentRunner:
             # (перевірено наживо: «у файлі calc.py додай multiply» →
             # «Модель недоступна — працюю локальним роутером» → лише
             # read_file, файл без змін).
-            if self._retry_once(client):
+            if client is not None and self._retry_once(client):
                 ok = not self._error
                 return
-            if self.agent_settings.offline_fallback:
+            if self._cancel.is_set():
+                return
+            if self.agent_settings.offline_fallback and self.tools_enabled and not self._observations:
                 if self.intent is None:
                     self._prepare_understanding(text)
                 self._emit("status", "Модель недоступна — працюю локальним роутером.")
@@ -5682,35 +5712,54 @@ class AgentRunner:
             self._error = f"{type(exc).__name__}: {exc}"
             self._emit("error", self._error)
         finally:
-            self._pending_hint = []
-            self._record_trace(ok=ok and not self._error)
-            self._remember_outcome(ok=ok and not self._error)
-            # ── Самонавчання: висновки з цього ходу ───────────────────────
-            # Стоїть ПЕРЕД ``done``: якщо агент щось вивчив, людина має
-            # побачити це одразу, а не шукати в панелі пам'яті.
-            self._learn_from_turn(ok=ok and not self._error)
-            # ── СВІЖИЙ КОНТЕКСТ ПІСЛЯ ХОДУ ────────────────────────────────
-            # Вимога користувача: «не обов'язково тримати все в контексті
-            # постійно — на один запит весь контекст, потім у довгострокову
-            # пам'ять і новий контекст». Стоїть ПІСЛЯ ``_learn_from_turn``:
-            # уроки робляться з фактів ходу, і вони мають бути записані до
-            # того, як історія зникне з вікна.
-            self._reset_context_after_turn()
-            # ── «Оновити файли на GitHub?» — ЛИШЕ після успішної роботи ────
-            # Питаємо тут, у ``finally``: до цього моменту вже відомо, чи
-            # робота справді відбулась, і чи є що відправляти. Питання перед
-            # ``done`` — щоб людина бачила його одразу після відповіді.
-            self._offer_git_publish(ok=ok and not self._error)
-            # ``ok`` лишається правдивим для локального роутера (це справжня
-            # відповідь), але ``_degraded`` каже викликачу, що модель не
-            # працювала: крок плану тоді не закривається як виконаний.
-            self._emit("done", ok=ok and not self._error, degraded=self._degraded)
-            if self.on_finished:
-                try:
-                    self.on_finished(ok and not self._error and not self._degraded,
-                                     self._last_answer or self._error)
-                except Exception:  # noqa: BLE001
-                    LOG.debug("on_finished впав", exc_info=True)
+            self._finish_turn(ok)
+
+    def _finish_turn(self, returned: bool) -> None:
+        """Derive one terminal outcome before memory, UI and queue callbacks."""
+        self._pending_hint = []
+        semantic = getattr(self, "semantic_decision", None)
+        needs_input = self._needs_input or (
+            semantic is not None and semantic.intent == semantic_router.Intent.CLARIFY
+            and not self._observations and bool(self._last_answer))
+        outcome = self.lifecycle.finish(
+            self._observations or [], returned=returned,
+            cancelled=self._cancel.is_set(), error=bool(self._error),
+            degraded=self._degraded, needs_input=needs_input,
+            needs_tools=bool(semantic is not None and semantic.needs_tools),
+            has_answer=bool(self._last_answer))
+        if not outcome.ok and outcome.status not in {
+                task_lifecycle.Status.NEEDS_INPUT, task_lifecycle.Status.DEGRADED}:
+            if not self._error:
+                self._error = {
+                    "cancel_requested": "Роботу скасовано.",
+                    "permission_denied": "Виконання заблоковано дозволами.",
+                    "missing_execution_evidence": "Виконання завдання не підтверджено результатами інструментів.",
+                    "unresolved_tool_calls": "Не всі виклики інструментів завершилися успішно.",
+                    "execution_incomplete": "Виконання не завершено.",
+                    "no_result": "Результат відсутній.",
+                }.get(outcome.reason, "Завдання не підтверджено.")
+            self._emit("status", self._error)
+        # A failure in optional memory/telemetry must not suppress the done event.
+        for action in (
+            lambda: self._record_trace(ok=outcome.ok),
+            lambda: self._remember_outcome(ok=outcome.ok),
+            lambda: self._learn_from_turn(ok=outcome.ok),
+            self._reset_context_after_turn,
+            lambda: self._offer_git_publish(ok=outcome.ok),
+        ):
+            try:
+                action()
+            except Exception:  # noqa: BLE001
+                LOG.debug("Turn finalization hook failed", exc_info=True)
+        self._emit("done", ok=outcome.ok, degraded=self._degraded,
+                   outcome=outcome.as_dict())
+        if self.on_finished:
+            try:
+                detail = (self._last_answer if outcome.ok else
+                          self._error or self._last_answer)
+                self.on_finished(outcome.ok, detail)
+            except Exception:  # noqa: BLE001
+                LOG.debug("on_finished failed", exc_info=True)
 
     def _reset_context_after_turn(self) -> int:
         """Перенести хід у пам'ять і лишити свіже вікно (якщо ввімкнено).
@@ -6492,6 +6541,7 @@ class AgentRunner:
             except Exception:  # noqa: BLE001 - не має ламати хід
                 LOG.debug("Бюджет кроку не перераховано", exc_info=True)
             messages = self.session.build()
+            self.lifecycle.model_request()
             result = self._ask(client, messages, schemas)
             elapsed = time.perf_counter() - started
             if self._cancel.is_set():
@@ -6539,6 +6589,7 @@ class AgentRunner:
             if visible and result.tool_calls:
                 visible = llm_client.strip_tool_json(visible, schemas).strip()
             if not result.tool_calls:
+                self.lifecycle.advance(task_lifecycle.Phase.VALIDATING)
                 if self._validation_retry(step, budget):
                     if visible:
                         self._emit("assistant", visible, step=step, final=False)
@@ -6857,6 +6908,7 @@ class AgentRunner:
                 pretty = _pretty_arguments(json.dumps(arguments, ensure_ascii=False))
                 self._emit("tool_call", f"{name}({pretty})", name=name,
                            arguments=pretty, call_id=call_id)
+            self.lifecycle.advance(task_lifecycle.Phase.EXECUTING)
             outcomes = self.orchestrator.run_batch(prepared) if prepared else []
             # Record the entire batch before any early termination decision.
             for observation in outcomes:
@@ -6867,8 +6919,6 @@ class AgentRunner:
                     zip(prepared, outcomes)):
                 # Результат мусить відповідати ВИКЛИКУ за id: інакше сервер
                 # моделі відповідає 400 («tool message without tool_calls»).
-                if observation.ok and name in ("write_file", "edit_file", "append_file", "run_command", "memory_store"):
-                    repeat.reset()
                 # ── Зір агента: знімок одразу йде в контекст моделі ────────
                 if observation.ok:
                     self._attach_capture(
@@ -6935,6 +6985,7 @@ class AgentRunner:
             if stop_after_batch:
                 self._emit("assistant", self._last_answer, final=True)
                 return
+            self.lifecycle.advance(task_lifecycle.Phase.VALIDATING)
             # ── Перевірка синтаксису ПІСЛЯ кожної дії ──────────────────────
             # Місце саме тут, а не в гілці «модель нічого не викликала»:
             # заміряно наживо — модель увесь час повертає tool_calls і
@@ -7550,6 +7601,7 @@ class AgentRunner:
             self._emit("assistant", message)
             return
         collected: list[str] = []
+        self.lifecycle.advance(task_lifecycle.Phase.EXECUTING)
         for name, arguments in steps:
             if self._cancel.is_set():
                 return
