@@ -742,6 +742,16 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
     close_context_menu()
 
     top = master.winfo_toplevel()
+    # Capture focus BEFORE mapping the popup: Windows can activate the
+    # overrideredirect window as soon as it is shown.
+    try:
+        focus = top.focus_get()
+        if focus is None or focus.winfo_toplevel() is not top:
+            focus = master
+    except (tk.TclError, KeyError):
+        focus = master
+    if isinstance(master, (tk.Text, tk.Entry, ttk.Entry)):
+        focus = master
     win = tk.Toplevel(top)
     win.withdraw()
     win.wm_overrideredirect(True)
@@ -757,13 +767,18 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
     bindings = []
     key_bindings = []
     key_tag = str(win) + "_menu_keys"
-    focus = None
+    focus_job = None
     def _forget(event):
         global _ACTIVE_CONTEXT_MENU
         if event.widget is not win:
             return
         if _ACTIVE_CONTEXT_MENU is win:
             _ACTIVE_CONTEXT_MENU = None
+        if focus_job is not None:
+            try:
+                top.after_cancel(focus_job)
+            except tk.TclError:
+                pass
         for sequence, binding in bindings:
             try:
                 top.unbind(sequence, binding)
@@ -784,15 +799,24 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
         key_bindings.clear()
     win.bind("<Destroy>", _forget, add="+")
 
-    def _close_menu(_ev=None):
+    def _restore_focus():
+        try:
+            if focus.winfo_exists() and focus.winfo_viewable():
+                focus.focus_force()
+        except tk.TclError:
+            pass
+
+    def _close_menu(_ev=None, *, restore=True):
         try:
             win.destroy()
         except tk.TclError:
             pass
+        if restore:
+            _restore_focus()
         return "break"
 
     def _outside(_event):
-        _close_menu()
+        _close_menu(restore=False)
         # The original widget must still receive its click.
         return None
 
@@ -852,9 +876,6 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
     x, y = clamp_to_screen(win, getattr(event, "x_root", 100),
                            getattr(event, "y_root", 60), mw, mh)
     win.wm_geometry(f"+{x}+{y}")
-    win.deiconify()
-    win.lift()
-
     def move(step):
         if not rows:
             return "break"
@@ -872,35 +893,37 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
             return rows[selection[0]][1]()
         return "break"
 
-    # Keep the original text field focused (and its selection intact). The
-    # menu never grabs input, including inside an existing modal dialog.
+    # Install the key route before mapping the popup, not after the
+    # window manager has had a chance to change focus.
+    focus.bindtags((key_tag, *focus.bindtags()))
+    for sequence, callback in (("<Escape>", _close_menu),
+                               ("<Up>", lambda e: move(-1)),
+                               ("<Down>", lambda e: move(1)),
+                               ("<Return>", choose)):
+        binding = top.bind_class(key_tag, sequence, callback)
+        if binding:
+            key_bindings.append((sequence, binding))
+        win.bind(sequence, callback)
+
     def bind_outside():
-        nonlocal focus
+        nonlocal focus_job
+        focus_job = None
         if not win.winfo_exists():
             return
         for sequence in ("<ButtonPress-1>", "<ButtonPress-3>"):
             binding = top.bind(sequence, _outside, add="+")
             if binding:
                 bindings.append((sequence, binding))
-        try:
-            focus = top.focus_get() or master
-            # Before widget-level handlers: Enter in the composer must not
-            # send a message while a context menu is handling the key.
-            focus.bindtags((key_tag, *focus.bindtags()))
-            for sequence, callback in (("<Escape>", _close_menu),
-                                       ("<Up>", lambda e: move(-1)),
-                                       ("<Down>", lambda e: move(1)),
-                                       ("<Return>", choose)):
-                binding = top.bind_class(key_tag, sequence, callback)
-                if binding:
-                    key_bindings.append((sequence, binding))
-        except (tk.TclError, KeyError):
-            pass
-    top.after_idle(bind_outside)
-    win.bind("<Escape>", _close_menu)
-    win.bind("<Up>", lambda e: move(-1))
-    win.bind("<Down>", lambda e: move(1))
-    win.bind("<Return>", choose)
+        # Mapping a popup may activate it on Windows. Return focus to
+        # the original field after mapping has completed.
+        _restore_focus()
+        win.lift()
+
+    win.deiconify()
+    win.update_idletasks()
+    _restore_focus()
+    win.lift()
+    focus_job = top.after_idle(bind_outside)
     # Exposed only for deterministic interaction tests.
     win._menu_move = move
     win._menu_choose = choose
