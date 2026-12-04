@@ -462,6 +462,61 @@ class WorkspaceDockTests(unittest.TestCase):
         first.assert_not_called()
         second.assert_called_once_with()
 
+    def test_settings_navigation_preserves_forms_and_tab_identity(self):
+        from blackchpok_ide.settings_dialog import SettingsDialog
+        from blackchpok_ide import theme
+        parent = tk.Frame(self.root)
+        parent.pack(fill="both", expand=True)
+        theme.Theme(self.root)
+        ui = SimpleNamespace()
+        names = ("model", "runtime", "editor", "agent", "sections", "mcp",
+                 "cloud", "social", "voice")
+        entries = {}
+        def make_form(master, name):
+            form = ttk.Frame(master)
+            entry = ttk.Entry(form)
+            entry.pack()
+            entries[name] = entry
+            return form
+        for name in names:
+            setattr(ui, f"_{name}_tab", lambda master, n=name: make_form(master, n))
+        SettingsDialog._build_sections(ui, parent)
+        self.root.geometry("820x620")
+        self.root.deiconify()
+        self.root.update()
+        self.assertEqual(len(ui.notebook.tabs()), 9)
+        entries["model"].insert(0, "draft value")
+        for page in ui._section_pages.values():
+            ui._section_buttons[str(page)].invoke()
+            self.root.update()
+            self.assertEqual(ui.notebook.select(), str(page))
+            self.assertTrue(ui._section_buttons[str(page)]._active)
+            self.assertEqual(sum(b._active for b in ui._section_buttons.values()), 1)
+        ui.notebook.select(0)
+        self.root.update()
+        self.assertEqual(entries["model"].get(), "draft value")
+        self.assertTrue(ui._section_buttons[ui.notebook.select()]._active)
+
+    def test_settings_page_keeps_overflow_reachable(self):
+        from blackchpok_ide.settings_dialog import _SettingsPage
+        from blackchpok_ide import theme
+        theme.Theme(self.root)
+        page = _SettingsPage(self.root)
+        page.pack(fill="both", expand=True)
+        tk.Frame(page.inner, width=1400, height=1400).pack()
+        self.root.geometry("720x480")
+        self.root.deiconify()
+        self.root.update()
+        page.sync_scrollregion()
+        self.assertGreater(page.inner.winfo_reqheight(), page.canvas.winfo_height())
+        self.assertGreater(page.inner.winfo_reqwidth(), page.canvas.winfo_width())
+        page.canvas.yview_moveto(1)
+        page.canvas.xview_moveto(1)
+        self.assertAlmostEqual(page.canvas.yview()[1], 1.0)
+        self.assertAlmostEqual(page.canvas.xview()[1], 1.0)
+        self.assertTrue(page.scroll.winfo_ismapped())
+        self.assertTrue(page.horizontal.winfo_ismapped())
+
     def test_graphite_palette_is_distinct_and_readable(self):
         from blackchpok_ide import theme
         palette = theme.PALETTES["dark"]
