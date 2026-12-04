@@ -107,72 +107,70 @@ class TaskCenter(tk.Frame):
         self.rowconfigure(1, weight=1)
 
         # ── шапка: назва, лічильники, смуга прогресу
-        head = tk.Frame(self, bg=theme.BG_ALT)
-        head.grid(row=0, column=0, sticky="ew")
+        summary = widgets.Card(self, bg=theme.BG_CARD, border=theme.BORDER, radius=12)
+        summary.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 6))
+        head = summary.inner
         head.columnconfigure(1, weight=1)
 
-        title_row = tk.Frame(head, bg=theme.BG_ALT)
+        title_row = tk.Frame(head, bg=theme.BG_CARD)
         title_row.grid(row=0, column=0, columnspan=2, sticky="ew",
                        padx=(theme.SPACE_LG, theme.SPACE_MD),
                        pady=(theme.SPACE_MD, 2))
         title_row.columnconfigure(1, weight=1)
 
         self.title_label = tk.Label(
-            title_row, text="ЧЕРГА ЗАВДАНЬ ЛОКАЛЬНОГО АГЕНТА",
-            bg=theme.BG_ALT, fg=theme.FG_DIM, font=theme.font(9, "bold"),
+            title_row, text="Завдання агента",
+            bg=theme.BG_CARD, fg=theme.FG_BRIGHT, font=theme.font(13, "bold"),
             anchor="w")
         self.title_label.grid(row=0, column=0, sticky="w")
 
-        self.stage_label = tk.Label(title_row, text="", bg=theme.BG_ALT,
-                                    fg=theme.FG_FAINT, font=theme.font(8),
+        self.stage_label = tk.Label(title_row, text="", bg=theme.BG_CARD,
+                                    fg=theme.FG_DIM, font=theme.font(10),
                                     anchor="e")
         self.stage_label.grid(row=0, column=1, sticky="e", padx=(theme.SPACE_MD, 0))
 
-        counters = tk.Frame(head, bg=theme.BG_ALT)
+        counters = tk.Frame(head, bg=theme.BG_CARD)
         counters.grid(row=1, column=0, columnspan=2, sticky="ew",
                       padx=(theme.SPACE_LG, theme.SPACE_MD), pady=(0, theme.SPACE_SM))
 
         self.count_labels: dict[str, tk.Label] = {}
         for key, caption in (("total", "усього"), ("done", "завершено"),
                              ("pending", "у черзі"), ("errors", "помилки")):
-            cell = tk.Frame(counters, bg=theme.BG_ALT)
+            cell = tk.Frame(counters, bg=theme.BG_CARD)
             cell.pack(side="left", padx=(0, theme.SPACE_XL))
-            value = tk.Label(cell, text="0", bg=theme.BG_ALT, fg=theme.FG_BRIGHT,
-                             font=theme.font(12, "bold"), anchor="w")
+            value = tk.Label(cell, text="0", bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
+                             font=theme.font(14, "bold"), anchor="w")
             value.pack(side="left")
-            tk.Label(cell, text=caption, bg=theme.BG_ALT, fg=theme.FG_FAINT,
+            tk.Label(cell, text=caption, bg=theme.BG_CARD, fg=theme.FG_FAINT,
                      font=theme.font(8), anchor="w").pack(
                 side="left", padx=(theme.SPACE_XS, 0), pady=(4, 0))
             self.count_labels[key] = value
 
         # Кнопка «додати крок» у шапці: чергу наповнює й людина.
         self.add_btn = widgets.HoverLabel(
-            counters, text="＋ крок", command=self._add_dialog, bg=theme.BG_ALT,
-            fg=theme.FG_DIM, hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
-            font=theme.font(8), padx=theme.SPACE_MD, pady=2, anchor="center")
+            counters, text="＋ Додати крок", command=self._add_dialog, bg=theme.BG_CARD,
+            fg=theme.ACCENT, hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
+            font=theme.font(10, "bold"), padx=theme.SPACE_MD, pady=5, anchor="center")
         self.add_btn.pack(side="right")
         widgets.Tip(self.add_btn, "Додати власний крок у чергу")
 
         # Смуга прогресу малюється вручну: ttk.Progressbar на темному тлі
         # дає світлу рамку, яка вибивається з дизайну.
-        self.progress = tk.Canvas(head, height=4, bg=theme.BG_ALT, bd=0,
+        self.progress = tk.Canvas(head, height=6, bg=theme.BG_INPUT, bd=0,
                                   highlightthickness=0, takefocus=0)
         self.progress.grid(row=2, column=0, columnspan=2, sticky="ew",
                            padx=(theme.SPACE_LG, theme.SPACE_MD),
                            pady=(0, theme.SPACE_SM))
         self._progress_bar = self.progress.create_rectangle(
-            0, 0, 0, 4, outline="", fill=theme.ACCENT)
+            0, 0, 0, 6, outline="", fill=theme.ACCENT)
         self.progress.bind("<Configure>", lambda _e: self._paint_progress())
-
-        widgets.Divider(self, colour=theme.BORDER, autopack=False).grid(
-            row=0, column=0, sticky="sew")
 
         # ── тіло: список кроків │ межа │ деталі
         # Вага — ЛИШЕ в списку й деталях. Роздільник стоїть у власній
         # колонці без ваги: раніше вагу 2 отримувала саме колонка межі, і
         # панель деталей з'їжджала в куток шириною в кілька символів.
         body = tk.Frame(self, bg=theme.BG)
-        body.grid(row=1, column=0, sticky="nsew")
+        body.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 6))
         body.columnconfigure(0, weight=3, minsize=240)
         body.columnconfigure(1, weight=0)
         body.columnconfigure(2, weight=2, minsize=220)
@@ -187,17 +185,20 @@ class TaskCenter(tk.Frame):
             text=("Черга порожня.\n\n"
                   "Напиши велике завдання в чаті — локальна модель сама\n"
                   "розкладе його на кроки й почне виконувати."),
-            bg=theme.BG, fg=theme.FG_FAINT, font=theme.font(9),
-            justify="left", anchor="w")
-        self.empty_label.pack(anchor="w", padx=theme.SPACE_LG, pady=theme.SPACE_XL)
+            bg=theme.BG, fg=theme.FG_DIM, font=theme.font(11),
+            justify="left", anchor="w", wraplength=420)
+        self.empty_label.pack(anchor="w", padx=theme.SPACE_LG, pady=theme.SPACE_MD)
+        self.list_host.bind("<Configure>", lambda e: self.empty_label.configure(
+            wraplength=max(80, e.width - 32)), add="+")
 
         # Вертикальна межа між списком і деталями — окремою колонкою,
         # щоб вона не залежала від висоти вмісту.
         widgets.Divider(body, colour=theme.BORDER, orient="vertical",
                         autopack=False).grid(row=0, column=1, sticky="ns")
 
-        self.detail_host = tk.Frame(body, bg=theme.BG_ALT)
-        self.detail_host.grid(row=0, column=2, sticky="nsew")
+        detail_card = widgets.Card(body, bg=theme.BG_ALT, border=theme.BORDER, radius=12)
+        detail_card.grid(row=0, column=2, sticky="nsew", padx=(8, 0))
+        self.detail_host = detail_card.inner
         self.detail_host.columnconfigure(0, weight=1)
         self.detail_host.rowconfigure(1, weight=1)
         self._build_details()
@@ -207,7 +208,7 @@ class TaskCenter(tk.Frame):
 
         # ── кнопки керування
         foot = tk.Frame(self, bg=theme.BG_ALT)
-        foot.grid(row=3, column=0, sticky="ew")
+        foot.grid(row=3, column=0, sticky="ew", padx=12, pady=(4, 8))
         self.footer = foot
 
         self.pause_btn = widgets.Chip(foot, "⏸ Пауза", self._pause_or_resume, font=theme.font(9))
@@ -451,13 +452,14 @@ class TaskCenter(tk.Frame):
     def _paint_progress(self) -> None:
         try:
             width = max(1, self.progress.winfo_width() - 2)
-            total = len(self.queue.tasks)
-            done = self.queue.counts()[queue_engine.DONE]
+            counts = self.queue.progress(chat_id=self._chat_id())
+            total = counts["total"]
+            done = counts["done"]
             fraction = (done / total) if total else 0.0
-            errors = self.queue.counts()[queue_engine.FAILED]
+            errors = counts["errors"]
             colour = theme.ERROR if errors else theme.ACCENT
             self.progress.coords(self._progress_bar, 0, 0,
-                                 int(width * fraction), 4)
+                                 int(width * fraction), self.progress.winfo_height())
             self.progress.itemconfigure(self._progress_bar, fill=colour)
         except tk.TclError:
             return
@@ -528,12 +530,12 @@ class TaskCenter(tk.Frame):
         selected = task.id == self.selected_id
         bg = theme.BG_ACTIVE if selected else theme.BG_CARD
 
-        row = tk.Frame(self.list_host, bg=bg, cursor="hand2",
-                       highlightthickness=1,
-                       highlightbackground=(theme.ACCENT_SOFT if selected
-                                            else theme.BORDER))
+        row = tk.Frame(self.list_host, bg=self.list_host.cget("bg"),
+                       cursor="hand2", takefocus=True, highlightthickness=0)
+        row.surface = widgets.RoundedSurface(row, fill=bg,
+            border=theme.ACCENT if selected else theme.BORDER, radius=10)
         row.pack(fill="x", padx=(theme.SPACE_MD, theme.SPACE_SM),
-                 pady=(0, theme.SPACE_XS))
+                 pady=(0, 6))
         row.columnconfigure(2, weight=1)
 
         # Номер кроку — обов'язковий, як у макеті («01», «02»).
@@ -564,14 +566,14 @@ class TaskCenter(tk.Frame):
                         else theme.FG)
         wrap = max(160, min(520, self.list_host.winfo_width() - 120 or 320))
         title = tk.Label(row, text=task.title or task.text[:80], bg=bg,
-                         fg=title_colour, font=theme.font(9),
+                         fg=title_colour, font=theme.font(11),
                          justify="left", anchor="w", wraplength=wrap)
         title.grid(row=0, column=2, sticky="ew", pady=(theme.SPACE_SM, 0),
                    padx=(0, theme.SPACE_SM))
 
         # Статус — коротким бейджем праворуч.
         badge = tk.Label(row, text=STATUS_BADGES.get(status, status.upper()),
-                         bg=bg, fg=colour, font=theme.font(7, "bold"), anchor="e")
+                         bg=bg, fg=colour, font=theme.font(9, "bold"), anchor="e")
         badge.grid(row=0, column=3, sticky="ne",
                    padx=(0, theme.SPACE_SM), pady=(theme.SPACE_SM + 2, 0))
 
@@ -589,10 +591,24 @@ class TaskCenter(tk.Frame):
             spacer = tk.Frame(row, bg=bg, height=4)
             spacer.grid(row=1, column=2, sticky="ew")
 
-        for widget in (row, number, title, badge):
-            widget.bind("<Button-1>", lambda _e, tid=task.id: self.select(tid))
+        def select_row(_event=None):
+            self.after_idle(self.select, task.id)
+            return "break"
+        for widget in (row, *row.winfo_children()):
+            widget.bind("<ButtonRelease-1>", select_row)
             widget.bind("<Button-3>", lambda e, t=task: self._task_menu(t, e))
+        row.bind("<Return>", select_row)
+        row.bind("<space>", select_row)
+        row.bind("<FocusIn>", lambda _e: row.surface.set_surface(bg, theme.ACCENT))
+        row.bind("<FocusOut>", lambda _e: row.surface.set_surface(
+            bg, theme.ACCENT if selected else theme.BORDER))
         title.bind("<Double-1>", lambda _e, t=task: self._open_files(t))
+        def fit(e):
+            title.configure(wraplength=max(60, e.width - number.winfo_reqwidth()
+                - dot.winfo_reqwidth() - badge.winfo_reqwidth() - 48))
+            if subtitle and subtitle != task.status_label:
+                sub.configure(wraplength=max(60, e.width - 94))
+        row.bind("<Configure>", fit, add="+")
         return row
 
     def _task_menu(self, task: queue_engine.QueueTask, event) -> None:
