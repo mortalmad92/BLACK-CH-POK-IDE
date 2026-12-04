@@ -8,7 +8,7 @@ from pathlib import Path
 from tkinter import ttk
 from typing import Callable, Optional
 
-from . import theme, widgets, workspace as ws
+from . import icons, theme, widgets, workspace as ws
 
 
 class Palette(tk.Toplevel):
@@ -80,18 +80,26 @@ class Palette(tk.Toplevel):
 
         self.title_label = tk.Label(body, text=title, bg=theme.BG_INPUT, fg=theme.FG_BRIGHT,
                                     font=theme.font(12, "bold"), anchor="w")
-        self.title_label.pack(fill="x", padx=16, pady=(14, 4))
+        self.title_label.configure(font=theme.font(15, "bold"))
+        self.title_label.pack(fill="x", padx=20, pady=(18, 6))
         tk.Label(body, text=placeholder, bg=theme.BG_INPUT, fg=theme.FG_DIM,
-                 font=theme.font(9), anchor="w").pack(fill="x", padx=16)
+                 font=theme.font(10), anchor="w").pack(fill="x", padx=20)
 
+        field = widgets.Card(body, bg=theme.BG_EDITOR, border=theme.BORDER_SOFT, radius=10)
+        field.pack(fill="x", padx=20, pady=(6, 14))
+        search_icon = tk.Label(field.inner, bg=theme.BG_EDITOR, bd=0)
+        search_icon._image = icons.get_icon("search", color=theme.FG_DIM, size=20, master=search_icon)
+        search_icon.configure(image=search_icon._image)
+        search_icon.pack(side="left", padx=(8, 6))
         self.query_var = tk.StringVar(master=self)
-        self.entry = tk.Entry(body, textvariable=self.query_var,
+        self.entry = tk.Entry(field.inner, textvariable=self.query_var,
                               bg=theme.BG_EDITOR, fg=theme.FG_BRIGHT,
                               insertbackground=theme.FG_BRIGHT, relief="flat",
-                              font=self.fonts.ui, width=40,
-                              highlightthickness=1, highlightbackground=theme.BORDER,
-                              highlightcolor=theme.ACCENT)
-        self.entry.pack(fill="x", padx=16, pady=(5, 12), ipady=7)
+                              font=self.fonts.ui, width=40, bd=0,
+                              highlightthickness=0)
+        self.entry.pack(side="left", fill="x", expand=True, padx=(0, 8), ipady=7)
+        self.entry.bind("<FocusIn>", lambda _e: field.surface.set_surface(theme.BG_EDITOR, theme.ACCENT), add="+")
+        self.entry.bind("<FocusOut>", lambda _e: field.surface.set_surface(theme.BG_EDITOR, theme.BORDER_SOFT), add="+")
         self.entry.bind("<Return>", self._choose)
         self.entry.bind("<Down>", lambda _e: self._move(1))
         self.entry.bind("<Up>", lambda _e: self._move(-1))
@@ -107,15 +115,16 @@ class Palette(tk.Toplevel):
                                      command=self._choose, style="Accent.TButton")
         self.choose_btn.pack(side="right", padx=6)
 
-        results = tk.Frame(body, bg=theme.BG_CARD, highlightthickness=1,
-                           highlightbackground=theme.BORDER_SOFT)
-        results.pack(fill="both", expand=True, padx=16, pady=(0, 4))
+        result_card = widgets.Card(body, bg=theme.BG_CARD, border=theme.BORDER_SOFT,
+                                   radius=12)
+        result_card.pack(fill="both", expand=True, padx=20, pady=(0, 4))
+        results = result_card.inner
         scrollbar = ttk.Scrollbar(results, orient="vertical")
         scrollbar.pack(side="right", fill="y")
         self.listbox = tk.Listbox(
             results, bg=theme.BG_CARD, fg=theme.FG, selectbackground=theme.ACCENT_SOFT,
             selectforeground=theme.FG_BRIGHT, relief="flat", highlightthickness=0,
-            font=self.fonts.ui, height=12, activestyle="none", exportselection=False,
+            font=theme.font(12), height=10, activestyle="none", exportselection=False,
             yscrollcommand=scrollbar.set,
         )
         self.listbox.pack(side="left", fill="both", expand=True, padx=4, pady=4)
@@ -130,7 +139,7 @@ class Palette(tk.Toplevel):
 
     def _center(self) -> None:
         """Розмістити палітру по центру батька, не виходячи за екран."""
-        widgets.place_window(self, width=640, height=380, center_on=self.master)
+        widgets.place_window(self, width=640, height=460, center_on=self.master)
 
     def _render(self, query: str = "") -> None:
         query = query.strip().lower()
