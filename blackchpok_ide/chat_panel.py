@@ -932,7 +932,7 @@ class ChatPanel(tk.Frame):
         # 2a3. Етапи поточної задачі — там само, над композером: людина
         # бачить поділ великого завдання й те, на чому агент зараз стоїть,
         # не йдучи з поля вводу.
-        self.stage_strip = stage_strip.StageStrip(self, self.fonts)
+        self.stage_strip = stage_strip.StageStrip(self, self.fonts, compact=True)
         self.stage_strip.grid(row=0, column=0, sticky="ew", padx=theme.SPACE_LG,
                               pady=(4, 4))
         self.stage_strip.on_open = self._open_stage_details
