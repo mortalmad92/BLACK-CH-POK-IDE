@@ -386,25 +386,75 @@ def verify_windows_hello_passkey(prompt: str = "Confirm Passkey / Windows Hello"
         return True, "Local Windows session verified"
 
 
+# Version 2 uses standard authenticated encryption and a memory-hard KDF.
+# Fixed parameters prevent attacker-controlled memory/time allocations.
+_VAULT_V2_AAD = b"BlackChpokIDE:vault:v2:Argon2id:64MiB:3:4:AES-256-GCM"
+_VAULT_MAX_B64 = 4 * 1024 * 1024
+
+
+def _vault_v2_key(passphrase: str, salt: bytes) -> bytes:
+    from argon2.low_level import Type, hash_secret_raw
+    return hash_secret_raw(passphrase.encode("utf-8"), salt, time_cost=3,
+                           memory_cost=65536, parallelism=4, hash_len=32,
+                           type=Type.ID, version=19)
+
+
 def encrypt_cloud_vault(payload: dict[str, Any], passphrase: str) -> str:
-    salt = secrets.token_bytes(16)
-    dk = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, 200_000, dklen=32)
-    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    stream = b"".join(hashlib.sha256(dk + i.to_bytes(4, "big")).digest() for i in range((len(raw) // 32) + 1))
-    cipher = bytes(a ^ b for a, b in zip(raw, stream[:len(raw)]))
-    mac = hmac.new(dk, salt + cipher, hashlib.sha256).hexdigest()
-    return base64.b64encode(json.dumps({"v": 1, "salt": base64.b64encode(salt).decode(), "cipher": base64.b64encode(cipher).decode(), "mac": mac}).encode()).decode()
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    if not isinstance(payload, dict) or not isinstance(passphrase, str) or not passphrase:
+        raise ValueError("Invalid vault input.")
+    salt, nonce = secrets.token_bytes(16), secrets.token_bytes(12)
+    key = _vault_v2_key(passphrase, salt)
+    raw = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    if len(raw) > 2 * 1024 * 1024:
+        raise ValueError("Vault payload too large.")
+    cipher = AESGCM(key).encrypt(nonce, raw, _VAULT_V2_AAD)
+    env = {"v": 2, "salt": base64.b64encode(salt).decode("ascii"),
+           "nonce": base64.b64encode(nonce).decode("ascii"),
+           "cipher": base64.b64encode(cipher).decode("ascii")}
+    return base64.b64encode(json.dumps(env).encode("utf-8")).decode("ascii")
 
 
 def decrypt_cloud_vault(blob_b64: str, passphrase: str) -> dict[str, Any]:
-    env = json.loads(base64.b64decode(blob_b64.encode()).decode())
-    salt, cipher = base64.b64decode(env["salt"]), base64.b64decode(env["cipher"])
-    dk = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, 200_000, dklen=32)
-    if not hmac.compare_digest(hmac.new(dk, salt + cipher, hashlib.sha256).hexdigest(), env["mac"]):
-        raise ValueError("Invalid vault password.")
-    stream = b"".join(hashlib.sha256(dk + i.to_bytes(4, "big")).digest() for i in range((len(cipher) // 32) + 1))
-    return json.loads(bytes(a ^ b for a, b in zip(cipher, stream[:len(cipher)])).decode("utf-8"))
-
+    """Read authenticated v2 or legacy v1. Never write or downgrade on read."""
+    try:
+        if not isinstance(blob_b64, str) or len(blob_b64) > _VAULT_MAX_B64:
+            raise ValueError("Invalid vault size.")
+        env = json.loads(base64.b64decode(blob_b64, validate=True).decode("utf-8"))
+        if not isinstance(env, dict) or type(env.get("v")) is not int:
+            raise ValueError("Invalid vault version.")
+        salt = base64.b64decode(env["salt"], validate=True)
+        cipher = base64.b64decode(env["cipher"], validate=True)
+        if len(salt) != 16:
+            raise ValueError("Invalid vault salt.")
+        if env["v"] == 2:
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+            if set(env) != {"v", "salt", "nonce", "cipher"}:
+                raise ValueError("Invalid vault envelope.")
+            nonce = base64.b64decode(env["nonce"], validate=True)
+            if len(nonce) != 12 or len(cipher) < 16:
+                raise ValueError("Invalid vault nonce or ciphertext.")
+            raw = AESGCM(_vault_v2_key(passphrase, salt)).decrypt(nonce, cipher, _VAULT_V2_AAD)
+        elif env["v"] == 1:
+            # Existing backups and enrolled authenticator secrets remain readable.
+            if set(env) != {"v", "salt", "cipher", "mac"}:
+                raise ValueError("Invalid legacy vault envelope.")
+            dk = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, 200_000, dklen=32)
+            if not hmac.compare_digest(hmac.new(dk, salt + cipher, hashlib.sha256).hexdigest(), env["mac"]):
+                raise ValueError("Invalid vault password.")
+            stream = b"".join(hashlib.sha256(dk + i.to_bytes(4, "big")).digest()
+                              for i in range((len(cipher) // 32) + 1))
+            raw = bytes(a ^ b for a, b in zip(cipher, stream[:len(cipher)]))
+        else:
+            raise ValueError("Unsupported vault version.")
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("Invalid vault payload.")
+        return data
+    except ImportError:
+        raise RuntimeError("Vault encryption requires cryptography and argon2-cffi.") from None
+    except Exception:
+        raise ValueError("Invalid vault password or damaged vault.") from None
 
 
 def generate_ed25519_keypair(seed_hex: str) -> tuple[str, str]:

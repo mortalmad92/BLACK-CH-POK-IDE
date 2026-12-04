@@ -430,11 +430,13 @@ class WalletCabinetDialog(tk.Toplevel):
                             bg=theme.ACCENT_SOFT if allowed else theme.BG_ELEVATED)
         diagnostic = getattr(self, "_owner_diagnostic", None)
         if diagnostic is not None:
-            code = self.node.chain.owner_access_status()
-            if code == "OWNER_VERIFIED" and not allowed:
-                code = "OWNER_VAULT_" + getattr(self, "_vault_owner_status", "UNVERIFIED")
-            diagnostic.configure(text=f"Owner access: {code}",
-                                 fg=theme.SUCCESS if allowed else theme.FG_DIM)
+            if allowed:
+                diagnostic.configure(text="Owner access: OWNER_VERIFIED", fg=theme.SUCCESS)
+                if not diagnostic.winfo_manager():
+                    diagnostic.pack(anchor="w", pady=(2, 0), after=self.gd_badge)
+            else:
+                diagnostic.configure(text="")
+                diagnostic.pack_forget()
         return allowed
 
     def _require_owner_access(self) -> bool:
@@ -828,7 +830,7 @@ class WalletCabinetDialog(tk.Toplevel):
             self._vault_owner_status = res.get("owner", "DRIVE_OFFLINE")
             if res.get("connected") and (res.get("wallet") != "SYNCED"
                     or res.get("owner") not in ("ABSENT", "SYNCED")):
-                _set_hdr(f"Google Drive: wallet={res.get('wallet')} / owner={res.get('owner')}", theme.WARN)
+                _set_hdr("Google Drive: потрібна перевірка синхронізації ключів", theme.WARN)
             elif not res.get("connected"):
                 _set_hdr(f"\u2705 \u0423\u0441\u043f\u0456\u0445! \u0417\u0431\u0435\u0440\u0435\u0436\u0435\u043d\u043e \u043b\u043e\u043a\u0430\u043b\u044c\u043d\u043e (Google Drive \u043d\u0435 \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u043e) \u00b7 {now_s}", theme.SUCCESS)
             else:
@@ -864,7 +866,7 @@ class WalletCabinetDialog(tk.Toplevel):
                 )
             elif res.get("wallet") != "SYNCED" or res.get("owner") not in ("ABSENT", "SYNCED"):
                 self.gd_badge.configure(
-                    text=f"Google Drive: wallet={res.get('wallet')} / owner={res.get('owner')}",
+                    text="Google Drive: потрібна перевірка синхронізації ключів",
                     fg=theme.WARN)
             else:
                 chk = int(res.get("checked", 0))
@@ -979,7 +981,8 @@ class WalletCabinetDialog(tk.Toplevel):
         self.gd_badge.pack(anchor="w", pady=(4, 0))
         self._owner_diagnostic = tk.Label(left_h, text="", bg=theme.BG_ALT,
                                          fg=theme.FG_DIM, font=theme.font(8))
-        self._owner_diagnostic.pack(anchor="w", pady=(2, 0))
+        if st["is_owner"]:
+            self._owner_diagnostic.pack(anchor="w", pady=(2, 0))
         rate_str = f"{_t('Network Rate:')} {p_net['reward_per_1k_tokens']:.2f} CHPOK / 1k tok  (GPU: {p_net['worker_share_pct']:.1f}%)"
         self.rate_badge = tk.Label(left_h, text=rate_str, bg=theme.BG_ALT,
                                    fg=theme.ACCENT, font=theme.font(9))
