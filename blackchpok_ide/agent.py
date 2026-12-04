@@ -3523,7 +3523,7 @@ class AgentRunner:
             from . import tool_router
 
             if text:
-                hints = list(tool_router.confident(text))
+                hints = []
         except Exception:  # noqa: BLE001 - підказки необов'язкові
             LOG.debug("Підказки роутера не отримано", exc_info=True)
         loaded: list[str] = []
@@ -4936,28 +4936,6 @@ class AgentRunner:
         # і модель сама зробила ``edit_file``.
         # BlackChpok IDE 3.1.0
         # BlackChpok IDE 3.1.0
-        if not getattr(self, "_forced_web_done", False):
-            web_hints = [h for h in hints if getattr(h, "tool", "") == "search_web"]
-            if web_hints:
-                self._forced_web_done = True
-                try:
-                    from . import internet
-                    q_web = str((web_hints[0].args or {}).get("query") or "").strip()
-                    if q_web:
-                        self._emit("status", "...?? ...?? ...? ? .........")
-                        res = internet.search(q_web[:220])
-                        body = res.as_text() if hasattr(res, "as_text") else str(res)
-                        if body and len(body.strip()) > 30:
-                            self.session.messages.append({
-                                "role": "user",
-                                "content": (
-                                    f"......?? ......... ...? ? ......... ?? ......? {q_web}:\n{body[:6000]}\n\n"
-                                    "?? ...... ... ...... ...?? ... ...??, ......?? ......... .........?? ...??. ?? ......?."
-                                ),
-                            })
-                            return False
-                except Exception:
-                    pass
 
         changed = [hint.tool for hint in hints
                    if hint.tool in ("write_file", "edit_file", "append_file")]
@@ -5513,10 +5491,7 @@ class AgentRunner:
             # Для ДОВГОГО завдання (технічне завдання, список вимог) підказки
             # не працюють: евристика вихоплює з тексту URL і назви пакетів,
             # а потім виконує їх замість моделі — і справжня робота губиться.
-            self._pending_hint = (
-                tool_router.confident(text)
-                if self.tools_enabled and len(text.strip()) < 400 else []
-            )
+            self._pending_hint = []
             # ── Залізне правило: свіжі дані — лише з інтернету ─────────────
             # Стоїть ПІСЛЯ роутера: якщо роутер уже впізнав пошук, дублювати
             # не треба; якщо ні, але питання про ціну/курс/погоду/новини —

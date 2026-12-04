@@ -8080,11 +8080,13 @@ class BlackChpokIDE(tk.Tk):
             self.tabs.save_current()
         self.show_bottom("terminal")
         if path.suffix == ".py":
-            self.terminal.run(f'"{sys.executable}" "{path}"')
+            self.terminal.run(f'& "{sys.executable}" "{path}"')
+        elif path.suffix == ".ps1":
+            self.terminal.run(f'& "{path}"')
         elif path.suffix in {".bat", ".cmd"}:
-            self.terminal.run(f'"{path}"')
+            self.terminal.run(f'& cmd.exe /c "{path}"')
         else:
-            self.set_status(f"F5 запускає лише .py та .bat (файл {path.suffix}).")
+            self.set_status(f"F5 запускає лише .py, .ps1 та .bat (файл {path.suffix}).")
 
     def run_tests(self) -> None:
         self.show_bottom("terminal")

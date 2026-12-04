@@ -120,20 +120,30 @@ class ItemState:
 REQUIREMENTS: tuple[Requirement, ...] = (
     Requirement("openai", "openai", "зв'язок із моделлю (OpenAI-сумісний API)",
                 required=True),
+    Requirement("cryptography", "cryptography", "шифрування ключів і гаманця",
+                required=True),
     Requirement("mcp", "mcp", "MCP-сервери та їхні інструменти", required=True),
     Requirement("pypdf", "pypdf", "читання PDF у контексті", required=False),
     Requirement("python-docx", "docx", "читання .docx у контексті", required=False),
-    Requirement("pymupdf", "pymupdf", "швидке читання PDF і рендер сторінок",
+    Requirement("pymupdf", "fitz", "швидке читання PDF і рендер сторінок",
                 required=False),
+    Requirement("pikepdf", "pikepdf", "обробка та оптимізація PDF", required=False),
     Requirement("ollama", "ollama", "робота з локальним Ollama", required=False),
     Requirement("numpy", "numpy", "векторний пошук RAG", required=False),
-    Requirement("pillow", "PIL", "скріншоти застосунку в чаті", required=False),
+    Requirement("pillow", "PIL", "скріншоти застосунку та зображення в чаті",
+                required=False),
     Requirement("pygments", "pygments", "розширена підсвітка синтаксису",
                 required=False),
 )
 
 #: Зовнішні програми.
 TOOLS: tuple[Tool, ...] = (
+    Tool("pwsh", "PowerShell 7.7.0", "сучасний термінал UTF-8 та запуск скриптів IDE",
+         winget_id="Microsoft.PowerShell",
+         download_url="https://github.com"),
+    Tool("GoogleDriveFS.exe", "Google Drive", "синхронізація проєктів і ключів між ПК",
+         winget_id="Google.GoogleDrive",
+         download_url="https://google.com"),
     Tool("git", "Git", "історія комітів і точний diff",
          winget_id="Git.Git", download_url="https://git-scm.com/download/win"),
     Tool("node", "Node.js", "запуск Node.js-проєктів у живому прев'ю",
@@ -172,7 +182,25 @@ def module_available(module: str) -> bool:
 
 
 def tool_available(exe: str) -> bool:
-    return bool(shutil.which(exe))
+    if shutil.which(exe):
+        return True
+    if sys.platform == "win32":
+        low = (exe or "").lower()
+        if low in ("pwsh", "pwsh.exe"):
+            for base in (os.environ.get("ProgramFiles", r"C:\Program Files"),
+                         os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")):
+                if (Path(base) / "PowerShell" / "7" / "pwsh.exe").exists():
+                    return True
+        if low in ("googledrivefs.exe", "googledrive"):
+            for base in (os.environ.get("ProgramFiles", r"C:\Program Files"),
+                         os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+                         os.environ.get("LOCALAPPDATA", "")):
+                if not base:
+                    continue
+                dfs = Path(base) / "Google" / "Drive File Stream"
+                if dfs.exists() and any(dfs.rglob("GoogleDriveFS.exe")):
+                    return True
+    return False
 
 
 def pip_available() -> bool:

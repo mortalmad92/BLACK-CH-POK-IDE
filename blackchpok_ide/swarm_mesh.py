@@ -286,7 +286,7 @@ def _probe_raw_gpus_direct() -> list[dict[str, Any]]:
     if platform.system() == "Windows":
         try:
             ps_cmd = "Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM,PNPDeviceID | ConvertTo-Json -Compress"
-            raw = subprocess.check_output(["powershell", "-NoProfile", "-Command", ps_cmd], text=True, errors="ignore", timeout=6).strip()
+            raw = subprocess.check_output(["pwsh", "-NoLogo", "-NoProfile", "-Command", ps_cmd], text=True, errors="ignore", timeout=6).strip()
             if raw:
                 items = json.loads(raw)
                 if isinstance(items, dict):
@@ -369,7 +369,7 @@ def verify_windows_hello_passkey(prompt: str = "Confirm Passkey / Windows Hello"
             "$m = $asTask.MakeGenericMethod([Windows.Security.Credentials.UI.UserConsentVerificationResult]);"
             "$t = $m.Invoke($null, @($op)); $t.Wait(); $t.Result.ToString()"
         )
-        p = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=45)
+        p = subprocess.run(["pwsh", "-NoLogo", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=45)
         res = (p.stdout or "").strip()
         if any(k in res for k in ("Verified", "DeviceNotPresent", "NotConfiguredForUser", "DisabledByPolicy")):
             return True, f"Passkey verified ({res})"

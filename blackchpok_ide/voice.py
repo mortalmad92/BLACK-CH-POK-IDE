@@ -76,7 +76,7 @@ class SpeechResult:
 
 def _powershell() -> str:
     """Шлях до PowerShell (у Windows є завжди)."""
-    for name in ("powershell.exe", "powershell", "pwsh.exe", "pwsh"):
+    for name in ("pwsh.exe", "pwsh", "powershell.exe", "powershell"):
         found = shutil.which(name)
         if found:
             return found

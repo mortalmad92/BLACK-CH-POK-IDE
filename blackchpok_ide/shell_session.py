@@ -119,6 +119,9 @@ def _strip_prompt(text: str) -> str:
 def available_shell() -> str:
     """Повернути шлях до оболонки, яку буде використано за замовчуванням."""
     if IS_WINDOWS:
+        pwsh = shutil.which("pwsh.exe") or shutil.which("pwsh")
+        if pwsh:
+            return pwsh
         comspec = os.environ.get("COMSPEC", "")
         if comspec and Path(comspec).exists():
             return comspec
