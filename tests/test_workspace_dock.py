@@ -319,6 +319,8 @@ class WorkspaceDockTests(unittest.TestCase):
             action.assert_called_once_with()
             self.assertEqual(int(card.winfo_children()[0].cget("width")), 3)
             self.assertEqual(int(control.cget("pady")), 4)
+            self.assertIsInstance(card.avatar, tk.Canvas)
+            self.assertGreaterEqual(len(card.avatar.find_all()), 2)
 
     def test_workspace_cards_dispatch_direct_callbacks_from_every_child(self):
         from blackchpok_ide.tabs import EditorTabs
@@ -561,6 +563,52 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertIsNone(strip._spin_job)
         strip.destroy()
 
+    def test_compact_task_card_shows_real_progress_and_preserves_plan(self):
+        from blackchpok_ide import task_plan, theme
+        from blackchpok_ide.stage_strip import StageStrip
+        host = tk.Frame(self.root)
+        host.pack(fill="x")
+        strip = StageStrip(host, theme.Theme(self.root), compact=True)
+        strip.grid()
+        stages = [
+            task_plan.Stage(index=1, text="Read project", state=task_plan.STAGE_DONE),
+            task_plan.Stage(index=2, text="Test actual changes", state=task_plan.STAGE_RUNNING),
+            task_plan.Stage(index=3, text="Review result", state=task_plan.STAGE_PENDING),
+        ]
+        strip.set_stages(stages)
+        self.assertEqual(strip.current_label.cget("text"), "Test actual changes")
+        self.assertEqual(float(strip.progress["value"]), 33)
+        self.assertFalse(strip.list_host.winfo_manager())
+        strip.detail_btn.invoke()
+        self.assertEqual(strip.list_host.winfo_manager(), "grid")
+        self.assertEqual(set(strip._marks), {1, 2, 3})
+        strip.update_stage(2, task_plan.STAGE_DONE)
+        strip.update_stage(3, task_plan.STAGE_RUNNING)
+        self.assertEqual(strip.current_label.cget("text"), "Review result")
+        self.assertEqual(float(strip.progress["value"]), 67)
+        strip.detail_btn.invoke()
+        self.assertFalse(strip.list_host.winfo_manager())
+        strip.clear()
+
+    def test_reference_navigation_rail_keeps_real_actions_and_full_labels(self):
+        from blackchpok_ide import theme
+        theme.Theme(self.root)
+        host = tk.Frame(self.root)
+        host.pack(fill="both", expand=True)
+        ui = SimpleNamespace(show_side=Mock(), show_bottom=Mock(), open_settings=Mock())
+        BlackChpokIDE._build_activity_rail(ui, host)
+        self.root.deiconify()
+        self.root.update()
+        self.assertEqual(len(ui._activity_buttons), 8)
+        for button in ui._activity_buttons.values():
+            self.assertEqual(str(button.cget("compound")), "left")
+            self.assertGreaterEqual(ui.activity_rail.winfo_width(), button.winfo_reqwidth())
+            button.invoke()
+        ui.show_bottom.assert_called_once_with("tasks")
+        self.assertEqual(ui.show_side.call_count, 7)
+        ui.show_side.assert_any_call("chats")
+        ui.show_side.assert_any_call("runtime")
+
     def test_composer_reflow_keeps_every_action_available(self):
         from blackchpok_ide.chat_panel import ChatPanel
         host = tk.Frame(self.root)
@@ -779,7 +827,8 @@ class WorkspaceDockTests(unittest.TestCase):
     def test_graphite_palette_is_distinct_and_readable(self):
         from blackchpok_ide import theme
         palette = theme.PALETTES["dark"]
-        self.assertEqual(palette["BG_EDITOR"], "#191B1F")
+        self.assertEqual(palette["BG_EDITOR"], "#141820")
+        self.assertEqual(palette["ACCENT"], "#65E7AC")
         def luminance(color):
             values = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
             linear = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
