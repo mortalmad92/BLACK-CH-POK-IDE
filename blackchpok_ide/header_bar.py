@@ -177,7 +177,7 @@ class HeaderBar(tk.Frame):
             bg=theme.BG_ALT, fg=theme.FG, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, 9), width=9, padx=4, pady=4)
         self.model_btn.pack(side="left", padx=(1, 4))
-        widgets.Tip(self.model_btn, "\u0412\u0438\u0431\u0456\u0440 \u043b\u043e\u043a\u0430\u043b\u044c\u043d\u043e\u0457 \u0447\u0438 \u0445\u043c\u0430\u0440\u043d\u043e\u0457 \u043c\u043e\u0434\u0435\u043b\u0456")
+        self._model_tip = widgets.Tip(self.model_btn, "Вибір локальної чи хмарної моделі")
         self._buttons["model"] = self.model_btn
 
         divider = tk.Frame(self, bg=theme.BORDER, width=1, height=HEADER_HEIGHT - 18)
@@ -189,7 +189,7 @@ class HeaderBar(tk.Frame):
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, TEXT_SIZE),
             padx=theme.SPACE_SM, pady=3)
         self.project_btn.pack(side="left", padx=(theme.SPACE_MD, 0))
-        widgets.Tip(self.project_btn, "Проєкт: відкрити теку, створити нову, останні")
+        self._project_tip = widgets.Tip(self.project_btn, "Проєкт: відкрити теку, створити нову, останні")
         self._buttons["project"] = self.project_btn
 
         # ── файли: створити / відкрити / зберегти / скасувати / повторити
@@ -723,7 +723,7 @@ class HeaderBar(tk.Frame):
             top._chpok_global_chat_win = wallet_dialog.GlobalOnChainChatDialog(top, node=node)
 
         self.chat_btn = widgets.HoverLabel(
-            right, text="Chat", icon="chat", icon_size=18,
+            right, text="Мережевий чат", icon="chat", icon_size=18,
             command=_open_global_chat,
             bg=theme.BG_ELEVATED, fg=theme.FG, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, TEXT_SIZE, "bold"),
@@ -732,7 +732,7 @@ class HeaderBar(tk.Frame):
         widgets.Tip(self.chat_btn, "Open Standalone Global On-Chain Chat ($CHPOK)  requires Wallet login")
 
         self.wallet_btn = widgets.HoverLabel(
-            right, text="Wallet", icon="wallet", icon_size=18,
+            right, text="Гаманець", icon="wallet", icon_size=18,
             command=lambda: getattr(self.winfo_toplevel(), "open_wallet_cabinet", lambda: None)(),
             bg=theme.ACCENT_SOFT, fg=theme.ACCENT, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, TEXT_SIZE, "bold"),
@@ -899,8 +899,9 @@ class HeaderBar(tk.Frame):
                                        fg=theme.FG_BRIGHT if name else theme.FG_DIM)
         except tk.TclError:
             pass
-        if workspace:
-            widgets.Tip(self.project_btn, f"Проєкт: {workspace}")
+        description = f"Проєкт: {workspace}" if workspace else "Проєкт: відкрити теку, створити нову, останні"
+        self._project_tip._raw_tip_text = description
+        self._project_tip.text = i18n.translate_text(description)
         self.after_idle(self._refresh_header_layout)
 
     def set_agent(self, label: str, *, busy: bool = False) -> None:
@@ -916,9 +917,14 @@ class HeaderBar(tk.Frame):
         colour = theme.FG_DIM if online else theme.WARN
         try:
             suffix = "локальна" if local else "хмара"
-            self.model_btn.configure(text=f"⊟ {label} · {suffix} ▾", fg=colour)
+            display = label if len(label) <= 24 else label[:23] + "…"
+            self.model_btn.configure(text=f"{display} ▾", fg=colour)
+            description = f"{label}\n{suffix} · Вибір моделі"
+            self._model_tip._raw_tip_text = description
+            self._model_tip.text = i18n.translate_text(description)
         except tk.TclError:
             pass
+        self.after_idle(self._refresh_header_layout)
 
     def set_model_status(self, online: Optional[bool], *, detail: str = "") -> None:
         """ВЕЛИКИЙ статус моделі: «● МОДЕЛЬ ОНЛАЙН» / «● МОДЕЛЬ ОФЛАЙН».
