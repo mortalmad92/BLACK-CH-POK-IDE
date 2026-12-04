@@ -24,7 +24,7 @@ from tkinter import ttk
 from typing import Callable, Optional
 
 from . import icons, theme, widgets
-from . import i18n, model_caps
+from . import i18n
 
 #: Висота шапки: один рядок із великими іконками.
 #:
@@ -816,216 +816,40 @@ class HeaderBar(tk.Frame):
         self._on_command(key)
 
     def _bind_hover_dropdowns(self) -> None:
-        """BlackChpok IDE 3.0.0."""
-        self._active_dd_key = ""
-        self._dd_timer = None
-        dd_keys = ("cat_file", "cat_edit", "cat_view", "cat_mode", "agent", "model", "project", "git")
+        """Dismiss navigation popups outside the header; open only on click.
 
-        def _close_all_popups():
-            # Only close menus/popovers owned by the navigation system.
-            # Wallet, settings and other independent dialogs must survive.
-            widgets.close_context_menu()
-            widgets.close_popovers()
-
-        def _switch_to(hit_key: str, immediate: bool = False):
-            if not hit_key:
-                return
-            if hit_key == self._active_dd_key and widgets.context_menu_open():
-                return
-            self._active_dd_key = hit_key
-            if self._dd_timer is not None:
-                try:
-                    self.after_cancel(self._dd_timer)
-                except Exception:
-                    pass
-                self._dd_timer = None
-            def _open_new(k=hit_key):
-                self._dd_timer = None
-                if self.grab_current() is not None:
-                    return
-                _close_all_popups()
-                try:
-                    from . import widgets
-                    if getattr(widgets.Tip, "_ACTIVE_TIP", None) is not None:
-                        widgets.Tip._ACTIVE_TIP._hide()
-                    top = self.winfo_toplevel()
-                except Exception:
-                    pass
-                if k == "agent":
-                    b = self._buttons.get("agent")
-                    if b is not None:
-                        class _Ev:
-                            x_root = b.winfo_rootx()
-                            y_root = b.winfo_rooty() + b.winfo_height() + 2
-                        from . import widgets
-                        widgets.context_menu(self, [
-                            ("\u2726  \u0421\u043a\u0456\u043b\u0438 \u0430\u0433\u0435\u043d\u0442\u0430", lambda: self._command("side.skills")),
-                            ("\u2692  \u0406\u043d\u0441\u0442\u0440\u0443\u043c\u0435\u043d\u0442\u0438 \u0430\u0433\u0435\u043d\u0442\u0430", lambda: self._command("side.tools")),
-                            ("\u25eb  \u0411\u0430\u0437\u0430 \u0437\u043d\u0430\u043d\u044c (RAG)", lambda: self._command("side.rag")),
-                            ("", None),
-                            ("\u2261  \u0427\u0435\u0440\u0433\u0430 \u0437\u0430\u0434\u0430\u0447", lambda: self._command("view.queue")),
-                            ("\u221e  \u0410\u0432\u0442\u043e\u043d\u043e\u043c\u043d\u0438\u0439 \u0440\u0435\u0436\u0438\u043c", lambda: self._command("view.autonomous")),
-                        ], _Ev())
-                        return
-                if k == "model":
-                    b = self._buttons.get("model")
-                    if b is not None:
-                        class _EvM:
-                            x_root = b.winfo_rootx()
-                            y_root = b.winfo_rooty() + b.winfo_height() + 4
-                        from . import widgets, providers
-                        from pathlib import Path as _P
-                        top = self.winfo_toplevel()
-                        state_file = _P.home() / "AppData" / "Roaming" / "BlackChpokIDE" / "last_model.txt"
-                        saved_m = state_file.read_text(encoding="utf-8").strip() if state_file.exists() else ""
-                        cur_m = (
-                            getattr(top, "_last_selected_model", "")
-                            or saved_m
-                            or str(getattr(getattr(getattr(top, "settings", None), "llm", None), "model", "") or "")
-                        ).strip().lower()
-
-                        def _apply_direct(entry_obj: providers.ModelEntry, display_name: str):
-                            setattr(top, "_last_selected_model", display_name)
-                            try:
-                                state_file.parent.mkdir(parents=True, exist_ok=True)
-                                state_file.write_text(display_name, encoding="utf-8")
-                            except Exception:
-                                pass
-                            try:
-                                b.configure(text=f"⊟  {display_name[:26]}  ▾")
-                            except Exception:
-                                pass
-                            if hasattr(top, "_on_model_selected"):
-                                top._on_model_selected(entry_obj)
-
-                        items_m = []
-                        # 1. ?????? ??????? ?????? / ??????????? ???????? ?????? (.gguf)
-                        ggufs = []
-                        for d_cand in (
-                            _P.cwd() / "models",
-                            _P.cwd() / "userdata" / "models",
-                            _P.home() / "AppData" / "Roaming" / "BlackChpokIDE" / "models",
-                        ):
-                            if d_cand.exists():
-                                ggufs.extend(sorted(d_cand.rglob("*.gguf")))
-                        seen = set()
-                        local_items = []
-                        for gp in ggufs:
-                            stem = gp.stem
-                            if "mmproj" in stem.lower() or stem in seen:
-                                continue
-                            seen.add(stem)
-                            is_cur = bool(cur_m) and (stem.lower() == cur_m or stem.lower() in cur_m or cur_m in stem.lower())
-                            mark = "✓  " if is_cur else "⊟  "
-                            caps = model_caps.detect(stem, filename=gp.name, local_path=gp)
-                            _badges_l = caps.icon_text()
-                            _suffix_l = f"   {_badges_l}" if _badges_l else ""
-                            import inspect as _insp_m
-                            _me_params = _insp_m.signature(providers.ModelEntry).parameters
-                            _me_kw = {
-                                "name": stem,
-                                "provider_key": "native",
-                "kind": "local",
-                                "kind": "local",
-                "kind": "local",
-                                "kind": "local",
-                                "provider_label": "Local GPU",
-                                "base_url": "",
-                                "api_key": "",
-                                "path": str(gp),
-                                "is_local": True,
-                                "online": True,
-                                "vision": bool(getattr(caps, "images", False)),
-                            }
-                            entry_l = providers.ModelEntry(**{k: v for k, v in _me_kw.items() if k in _me_params})
-                            local_items.append((f"{mark}{stem}{_suffix_l}", lambda e=entry_l, n=stem: _apply_direct(e, n)))
-
-                        if local_items:
-                            items_m.append(("ЛОКАЛЬНІ МОДЕЛІ (GPU / RAM)", None))
-                            items_m.extend(local_items)
-
-                        # 2. ?????? ??????? ??????????? ?????? ?????? (?? ??????? API-????)
-                        cloud_items = []
-                        try:
-                            st_obj = getattr(top, "settings", None)
-                            if st_obj is not None:
-                                for ce in providers.catalogue(st_obj, probed=getattr(top, "_probe_state", None)):
-                                    if not ce.is_local and str(getattr(ce, "api_key", "") or "").strip():
-                                        is_c = bool(cur_m) and (ce.name.lower() == cur_m or ce.name.lower() in cur_m)
-                                        cm = "✓  " if is_c else "☁  "
-                                        _badges_c = model_caps.detect(ce.name).icon_text()
-                                        _suffix_c = f"   {_badges_c}" if _badges_c else ""
-                                        cloud_items.append((f"{cm}{ce.name}  ({ce.provider_label}){_suffix_c}", lambda e=ce, n=ce.name: _apply_direct(e, n)))
-                        except Exception:
-                            pass
-
-                        if cloud_items:
-                            if items_m:
-                                items_m.append(("", None))
-                            items_m.append(("ДОДАНІ ХМАРНІ МОДЕЛІ", None))
-                            items_m.extend(cloud_items)
-
-                        if not items_m:
-                            items_m.append(("Немає доданих моделей (.gguf або API-ключів)", None))
-
-                        items_m.append(("", None))
-                        items_m.append(("📦  Керувати моделями (Хаб)", lambda: self._command("view.model_hub")))
-                        items_m.append(("⟳  Перезапустити рушій моделі", lambda: self._command("model.restart")))
-                        widgets.context_menu(self, items_m, _EvM())
-                        return
-                self._menu(k)
-            if immediate:
-                _open_new()
-            else:
-                self._dd_timer = self.after(45, _open_new)
-
-        def _on_global_motion(event):
-            try:
-                px, py = event.x_root, event.y_root
-                hy1 = self.winfo_rooty()
-                hy2 = hy1 + self.winfo_height()
-                if not (hy1 <= py <= hy2):
-                    return
-                for k in dd_keys:
-                    b = self._buttons.get(k)
-                    if b is None or not b.winfo_ismapped():
-                        continue
-                    bx1 = b.winfo_rootx() - 2
-                    bx2 = bx1 + b.winfo_width() + 4
-                    if bx1 <= px <= bx2:
-                        _switch_to(k, immediate=False)
-                        return
-            except Exception:
-                pass
-
-        # BlackChpok IDE 3.0.0
-        for k in dd_keys:
-            b = self._buttons.get(k)
-            if b is not None:
-                b.bind("<Enter>", lambda _e, key=k: _switch_to(key, immediate=False), add="+")
-
-        self._on_global_motion_fn = _on_global_motion
+        Hover never opens menus or scans models. In particular a delayed
+        hover callback cannot replace the popup the user just clicked.
+        """
         top = self.winfo_toplevel()
-        top.bind("<Motion>", _on_global_motion, add="+")
 
-        def _on_outside_click(ev):
+        def on_outside_click(event):
             try:
-                w = ev.widget
-                if w is None or str(w.winfo_toplevel()) != str(top):
+                widget = event.widget
+                if widget.winfo_toplevel() is not top:
                     return
-                hy1, hy2 = self.winfo_rooty(), self.winfo_rooty() + self.winfo_height()
-                if not (hy1 <= ev.y_root <= hy2):
-                    _close_all_popups()
-                    self._active_dd_key = ""
-            except Exception:
+                if not self.winfo_rooty() <= event.y_root < self.winfo_rooty() + self.winfo_height():
+                    widgets.close_context_menu()
+                    widgets.close_popovers()
+            except (tk.TclError, AttributeError):
                 pass
-        top.bind("<ButtonPress-1>", _on_outside_click, add="+")
+
+        top.bind("<ButtonPress-1>", on_outside_click, add="+")
 
     def run_dropdown_self_test(self) -> None:
         from . import ui_diagnostics
         ui_diagnostics.run_full_ui_audit(self)
 
     def _menu(self, which: str) -> None:
+        # Called from a release event. Let that event finish before a
+        # Toplevel takes focus or a menu is rebuilt.
+        self.after_idle(lambda: self._open_menu(which))
+
+    def _open_menu(self, which: str) -> None:
+        if widgets.active_modal() is not None:
+            widgets.lift_modal(widgets.active_modal())
+            return
+        widgets.close_context_menu()
         handler = {
             "project": self._on_project_menu,
             "agent": self._on_agent_menu,

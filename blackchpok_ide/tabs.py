@@ -260,7 +260,9 @@ class EditorTabs(tk.Frame):
             # state and platform. Dispatch the real callback instead.
             def invoke(_event=None):
                 if callable(action):
-                    action()
+                    # Finish Tk's mouse dispatch before a callback can open
+                    # a new window or hide/reparent this card.
+                    self.after_idle(action)
                 return "break"
 
             def paint(active):
@@ -287,7 +289,8 @@ class EditorTabs(tk.Frame):
             shortcut = card.winfo_children()[-1]
             for widget in (card, *card.winfo_children()):
                 widget.configure(cursor="hand2" if callable(action) else "arrow")
-                widget.bind("<Button-1>", invoke)
+                widget.bind("<Button-1>", lambda _e: card.focus_set())
+                widget.bind("<ButtonRelease-1>", invoke)
                 widget.bind("<Enter>", enter)
                 widget.bind("<Leave>", leave)
             card.bind("<Return>", invoke)

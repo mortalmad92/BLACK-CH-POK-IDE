@@ -992,7 +992,7 @@ class BlackChpokIDE(tk.Tk):
             on_palette=self.command_palette,
             on_project_menu=lambda anchor: self._show_project_menu(anchor),
             on_model_menu=lambda anchor: self.show_model_selector(anchor=anchor),
-            on_agent_menu=lambda anchor: self.show_mode_menu(anchor=anchor),
+            on_agent_menu=lambda anchor: self._header_menu("cat_mode", anchor),
             on_git_menu=lambda anchor: self._show_git_menu(anchor),
             on_more_menu=lambda anchor: self._show_more_menu(anchor),
             # Клік по великому статусу моделі відкриває самодіагностику:
@@ -1204,6 +1204,8 @@ class BlackChpokIDE(tk.Tk):
                 self._show_git_menu(anchor)
             elif which == "cat_mode":
                 self._popup(anchor, [
+                    ("Поточний режим агента", lambda: self.show_mode_menu(anchor)),
+                    ("", None),
                     ("\u221e  \u0410\u0432\u0442\u043e\u043d\u043e\u043c\u043d\u0438\u0439 \u0440\u0435\u0436\u0438\u043c (\u0441\u0442\u0430\u0440\u0442 / \u0441\u0442\u043e\u043f)", self.show_autonomous),
                     ("\u2261  \u0410\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0437\u0430\u0446\u0456\u0457 \u0442\u0430 \u0447\u0435\u0440\u0433\u0430 \u0437\u0430\u0434\u0430\u0447", lambda: self.show_side("queue")),
                     ("\u263d  \u041d\u0456\u0447\u043d\u0430 \u0437\u043c\u0456\u043d\u0430 (4 \u0433\u043e\u0434 \u0441\u0430\u043c\u043e\u0432\u0434\u043e\u0441\u043a\u043e\u043d\u0430\u043b\u0435\u043d\u043d\u044f)", self.start_night_shift),
@@ -3605,6 +3607,10 @@ class BlackChpokIDE(tk.Tk):
 
     def _drain_ui(self) -> None:
         try:
+            # A hidden dialog cannot legitimately own input. Recover only
+            # stale grabs, never a visible confirmation or settings dialog.
+            if widgets.recover_hidden_grab(self):
+                LOG.warning("Released a hidden dialog's input grab")
             for _ in range(100):
                 try:
                     func, args = self._ui_queue.get_nowait()
@@ -9835,6 +9841,7 @@ class BlackChpokIDE(tk.Tk):
         губилось між ними.
         """
         try:
+            widgets.close_context_menu()
             widgets.close_popovers()
         except Exception:  # noqa: BLE001 - прибирання не має ламати дію
             pass

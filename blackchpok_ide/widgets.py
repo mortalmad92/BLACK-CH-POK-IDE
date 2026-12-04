@@ -122,8 +122,8 @@ class HoverLabel(tk.Label):
     def set_active(self, active: bool) -> None:
         self._active = active
         bg, fg, _hover_bg, _hover_fg, active_bg, active_fg = self._colours()
-        c_fg = active_fg if active else fg
-        super().configure(bg=active_bg if active else bg, fg=c_fg)
+        c_fg = (active_fg or fg) if active else fg
+        super().configure(bg=(active_bg or bg) if active else bg, fg=c_fg)
         self._apply_vec_icon(c_fg)
 
     def _on_enter(self, _event=None) -> None:
@@ -1189,55 +1189,70 @@ _ACTIVE_MODAL: Optional[tk.Misc] = None
 
 
 def acquire_modal(window: tk.Misc) -> bool:
-    """Зробити вікно модальним, якщо інше модальне вже не відкрите.
-
-    Раніше два діалоги могли відкритись одночасно (наприклад «Налаштування»
-    і «Вибір моделі»): обидва викликали ``grab_set()``, введення ділилось
-    між ними, і застосунок зависав. Повертає True, якщо вдалось захопити
-    введення.
-    """
+    """Acquire input only for a visible, explicitly modal dialog."""
     global _ACTIVE_MODAL
-    existing = _ACTIVE_MODAL
+    existing = active_modal()
     if existing is not None and existing is not window:
-        try:
-            if existing.winfo_exists():
-                return False
-        except tk.TclError:
-            pass
+        return False
     try:
+        window.update_idletasks()
+        if not window.winfo_viewable():
+            return False
+        current = window.grab_current()
+        if current is not None and current is not window:
+            return False
         window.grab_set()
     except tk.TclError:
         return False
     _ACTIVE_MODAL = window
-    try:
-        window.bind("<Destroy>", lambda _e=None: release_modal(window), add="+")
-    except tk.TclError:
-        pass
+
+    def ended(event):
+        # Toplevel bindtags also receive events from child controls.
+        if event.widget is window:
+            release_modal(window)
+
+    window.bind("<Destroy>", ended, add="+")
+    window.bind("<Unmap>", ended, add="+")
     return True
 
 
 def release_modal(window: tk.Misc) -> None:
-    """Звільнити введення (виклик при закритті вікна)."""
+    """Release only this window's own grab, not another active dialog."""
     global _ACTIVE_MODAL
     if _ACTIVE_MODAL is window:
         _ACTIVE_MODAL = None
     try:
-        window.grab_release()
-    except tk.TclError:
+        if window.grab_current() is window:
+            window.grab_release()
+    except (tk.TclError, KeyError):
         pass
 
 
 def active_modal() -> Optional[tk.Misc]:
-    """Вікно, що зараз тримає введення (або ``None``)."""
+    """Return an actual visible grab owner, never a stale hidden dialog."""
+    global _ACTIVE_MODAL
     window = _ACTIVE_MODAL
     if window is None:
         return None
     try:
-        if window.winfo_exists():
+        if window.winfo_exists() and window.winfo_viewable() and window.grab_current() is window:
             return window
-    except tk.TclError:
+    except (tk.TclError, KeyError):
         pass
+    release_modal(window)
     return None
+
+
+def recover_hidden_grab(root: tk.Misc) -> bool:
+    """Recover input only from an unmapped Toplevel; preserve live dialogs."""
+    try:
+        owner = root.grab_current()
+        if isinstance(owner, tk.Toplevel) and not owner.winfo_viewable():
+            release_modal(owner)
+            return True
+    except (tk.TclError, KeyError):
+        pass
+    return False
 
 
 def lift_modal(window: tk.Misc) -> None:
@@ -1378,6 +1393,7 @@ def open_only_modal(window: tk.Misc) -> bool:
     Один виклик замість трьох кроків у кожному діалозі — так жоден новий
     діалог не забуде прибрати картки під собою.
     """
+    close_context_menu()
     close_popovers()
     return acquire_modal(window)
 

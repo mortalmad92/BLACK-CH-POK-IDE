@@ -131,14 +131,12 @@ class SettingsDialog(tk.Toplevel):
         # Одне модальне вікно за раз і жодних спливних карток під ним:
         # інакше «Налаштування» й «Вибір моделі» ділили введення, а картка
         # моделі лишалась поверх діалогу — застосунок виглядав завислим.
-        self._has_grab = widgets.open_only_modal(self)
-        if not self._has_grab:
-            # Уже щось відкрите — не дублюємо діалог, лише піднімаємо його.
+        existing = widgets.active_modal()
+        if existing is not None:
             self.destroy()
-            existing = widgets.active_modal()
-            if existing is not None:
-                widgets.lift_modal(existing)
+            widgets.lift_modal(existing)
             return
+        self._has_grab = False
         try:
             theme.apply_modern_ttk_2026(self)
         except Exception:
@@ -155,6 +153,10 @@ class SettingsDialog(tk.Toplevel):
         self.minsize(720, 480)
         self.resizable(True, True)
         widgets.remember_window(self, "settings")
+        self._has_grab = widgets.open_only_modal(self)
+        # Never leave an invisible window holding input. If the platform
+        # refuses a grab, the ordinary titled dialog remains usable.
+        self.lift()
 
     def _build(self) -> None:
         # Footer пакується ПЕРШИМ (side="bottom"): pack резервує нижню смугу

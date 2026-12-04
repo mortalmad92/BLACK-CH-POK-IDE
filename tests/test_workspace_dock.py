@@ -164,7 +164,50 @@ class WorkspaceDockTests(unittest.TestCase):
                 callbacks[key].reset_mock()
                 widget.event_generate("<Button-1>", x=2, y=2)
                 self.root.update()
+                callbacks[key].assert_not_called()
+                widget.event_generate("<ButtonRelease-1>", x=2, y=2)
+                self.root.update()
                 callbacks[key].assert_called_once_with()
+
+    def test_palette_open_close_does_not_capture_main_window_input(self):
+        from blackchpok_ide import theme, widgets
+        from blackchpok_ide.palette import Palette
+        self.root.deiconify()
+        self.root.update()
+        callback = Mock()
+        button = tk.Button(self.root, text="Other action", command=callback)
+        button.pack()
+        self.root.update()
+        for _ in range(3):
+            palette = Palette(self.root, theme.Theme(self.root), "Commands", [
+                ("Action", "", Mock())])
+            self.root.update()
+            self.assertIsNone(self.root.grab_current())
+            self.assertIsNone(widgets.active_modal())
+            button.event_generate("<ButtonPress-1>", x=3, y=3)
+            button.event_generate("<ButtonRelease-1>", x=3, y=3)
+            self.root.update()
+            palette.destroy()
+            self.root.update()
+            self.assertIsNone(self.root.grab_current())
+        self.assertEqual(callback.call_count, 3)
+
+    def test_hidden_modal_releases_input_without_destroying_other_controls(self):
+        from blackchpok_ide import widgets
+        self.root.deiconify()
+        dialog = tk.Toplevel(self.root)
+        child = tk.Label(dialog, text="Child")
+        child.pack()
+        self.root.update()
+        self.assertTrue(widgets.acquire_modal(dialog))
+        child.destroy()
+        self.root.update()
+        self.assertIs(widgets.active_modal(), dialog)
+        dialog.withdraw()
+        self.root.update()
+        self.assertIsNone(widgets.active_modal())
+        self.assertIsNone(self.root.grab_current())
+        dialog.destroy()
 
     def test_new_file_reveals_editor_before_creating_tab(self):
         ui = SimpleNamespace(_browser_focused=True, _dock_maximized=False,

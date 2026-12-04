@@ -27,21 +27,34 @@ class Palette(tk.Toplevel):
         self.items = items
         self.filtered = items[:]
         self._placeholder = placeholder
-        self._build(title, placeholder)
-        self.transient(master)
-        # Одне модальне вікно за раз і без спливних карток під ним.
-        if not widgets.open_only_modal(self):
-            existing = widgets.active_modal()
+        # Search and commands are ordinary nonmodal windows. Never grab
+        # the entire IDE for a palette, especially while handling a click.
+        existing = widgets.active_modal()
+        if existing is not None:
             self.destroy()
-            if existing is not None:
-                widgets.lift_modal(existing)
+            widgets.lift_modal(existing)
             return
+        previous = getattr(master, "_active_palette", None)
+        if previous is not None and previous.winfo_exists():
+            previous.destroy()
+        master._active_palette = self
+        self.title(title)
+        self.transient(master)
+        self.minsize(420, 280)
+        self._build(title, placeholder)
         self._center()
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
         self.bind("<Escape>", lambda _e: self.destroy())
+        self.bind("<Destroy>", self._forget, add="+")
+        self.lift()
+        self.after_idle(self.entry.focus_set)
+
+    def _forget(self, event) -> None:
+        if event.widget is self and getattr(self.master, "_active_palette", None) is self:
+            self.master._active_palette = None
 
     def _build(self, title: str, placeholder: str) -> None:
         self.configure(bg=theme.BG_INPUT)
-        self.overrideredirect(True)
         wrapper = tk.Frame(self, bg=theme.BORDER_SOFT, padx=1, pady=1)
         wrapper.pack(fill="both", expand=True)
         body = tk.Frame(wrapper, bg=theme.BG_INPUT)
@@ -72,8 +85,11 @@ class Palette(tk.Toplevel):
         self.listbox.pack(fill="both", expand=True, padx=4, pady=(0, 4))
         self.listbox.bind("<Double-1>", lambda _e: self._choose())
         self.listbox.bind("<Return>", lambda _e: self._choose())
+        footer = tk.Frame(body, bg=theme.BG_INPUT)
+        footer.pack(side="bottom", fill="x", padx=12, pady=(4, 10))
+        ttk.Button(footer, text="Закрити", command=self.destroy).pack(side="right")
+        ttk.Button(footer, text="Виконати", command=self._choose).pack(side="right", padx=6)
         self._render()
-        self.after(50, lambda: (self.entry.focus_set(), self.geometry("")))
 
     def _center(self) -> None:
         """Розмістити палітру по центру батька, не виходячи за екран."""
@@ -122,8 +138,9 @@ class Palette(tk.Toplevel):
         else:
             index = selection[0]
         _label, _hint, action = self.filtered[index]
+        owner = self.master
         self.destroy()
-        action()
+        owner.after_idle(action)
 
 
 class SearchDialog(tk.Toplevel):
