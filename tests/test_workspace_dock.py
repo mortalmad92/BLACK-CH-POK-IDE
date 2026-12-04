@@ -104,6 +104,81 @@ class WorkspaceDockTests(unittest.TestCase):
         McpPanel.restart(ui)
         ui._notify.assert_called_once()
 
+    def test_mcp_catalog_expands_all_tools_and_survives_refresh(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.mcp_panel import McpPanel
+        from blackchpok_ide.widgets import HoverLabel
+        manager = Mock()
+        manager.status = {"test-server": "працює"}
+        tools = [{"name": f"tool_{i}", "description": ""} for i in range(20)]
+        manager.tool_catalog.return_value = tools
+        manager.get.return_value = SimpleNamespace(tools=tools)
+        restart = Mock()
+        panel = McpPanel(self.root, theme.Theme(self.root), manager,
+                         lambda: None, on_restart=restart)
+        panel.pack(fill="both", expand=True)
+        panel.refresh()
+        self.root.deiconify()
+        self.root.update()
+        self.assertIn("20", panel.summary.cget("text"))
+        card = panel.host.winfo_children()[0]
+        toggle = next(w for w in card.winfo_children() if isinstance(w, HoverLabel))
+        self.assertIn("(20)", toggle.cget("text"))
+        toggle.invoke()
+        self.root.update()
+        self.assertIn("test-server", panel._expanded_servers)
+        detail = next(w for w in card.winfo_children() if isinstance(w, tk.Frame))
+        self.assertEqual(len(detail.winfo_children()), 20)
+        self.assertTrue(detail.winfo_ismapped())
+        panel.refresh()
+        self.root.update()
+        card = panel.host.winfo_children()[0]
+        detail = next(w for w in card.winfo_children() if isinstance(w, tk.Frame))
+        self.assertTrue(detail.winfo_ismapped())
+        panel._set_loading(True)
+        panel.restart_btn.invoke()
+        panel.load_btn.invoke()
+        restart.assert_not_called()
+        self.assertEqual(str(panel.load_btn.cget("state")), "disabled")
+        panel._set_loading(False)
+        panel.restart_btn.invoke()
+        restart.assert_called_once_with()
+
+    def test_neuromesh_maintenance_and_results_survive_refresh(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.neuromesh_panel import NeuromeshPanel
+        from unittest.mock import patch
+        opened = Mock()
+        with patch.object(NeuromeshPanel, "refresh"):
+            panel = NeuromeshPanel(self.root, theme.Theme(self.root), lambda: None,
+                                   on_open_memory=opened)
+        panel.pack(fill="both", expand=True)
+        self.root.deiconify()
+        self.root.update()
+        self.assertFalse(panel.maintenance_host.winfo_ismapped())
+        panel.maintenance_btn.invoke()
+        self.root.update()
+        self.assertTrue(panel.maintenance_host.winfo_ismapped())
+        self.assertEqual(len(panel.maintenance_buttons), 6)
+        panel.maintenance_btn.invoke()
+        self.root.update()
+        self.assertFalse(panel.maintenance_host.winfo_ismapped())
+        memory = {"id": "memory-id", "kind": "fact", "content": "found", "confidence": 1}
+        panel._apply_hits({"hits": [{"memory": memory, "explanation": "match"}]})
+        self.root.update()
+        self.assertTrue(panel._results_mode)
+        panel._apply_status({"recent": [{"id": "recent-id", "content": "recent"}]})
+        self.assertIn("1", panel.results_title.cget("text"))
+        card = next(w for w in panel.list_host.winfo_children() if isinstance(w, tk.Frame))
+        heading = card.winfo_children()[0]
+        self.assertIn("ory-id", heading.cget("text"))
+        heading.event_generate("<ButtonRelease-1>")
+        self.root.update()
+        opened.assert_called_once_with("memory-id")
+        panel.recent_btn.invoke()
+        self.assertFalse(panel._results_mode)
+        self.assertEqual(panel.results_title.cget("text"), "Останні спогади")
+
     def test_memory_project_never_falls_back_to_process_directory(self):
         from blackchpok_ide.neuromesh_panel import NeuromeshPanel
         ui = SimpleNamespace(_root_provider=lambda: None)
