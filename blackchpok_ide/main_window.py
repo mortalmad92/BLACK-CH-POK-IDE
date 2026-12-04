@@ -7020,7 +7020,7 @@ class BlackChpokIDE(tk.Tk):
                 # ── Агент пише сайт — браузер відкривається САМ ────────────
                 # Пряма вимога: «коли агент почав писати сайт, то сам
                 # автоматично відкривав вкладку з браузером».
-                if (str(data.get("name")) in self._WRITE_TOOLS
+                if (str(data.get("effective_tool") or data.get("name")) in self._WRITE_TOOLS
                         and bool(data.get("ok", True))):
                     changed_path = str(data.get("changed_path") or "")
                     auto_preview_allowed = bool(data.get("auto_preview_allowed", False))
