@@ -12,6 +12,7 @@ import json
 import platform
 import re
 import threading
+from pathlib import Path
 
 from . import portable_key_vault as vault
 from .portable_key_vault import open_key
@@ -209,3 +210,71 @@ def recover_pinned_revision(address: str, kind: str, recovery_passphrase: str,
         return vault.recover_encrypted_revision(
             checkpoint[0], kind, recovery_passphrase, local_dir, cloud_dir,
             expected_manifest_sha256=checkpoint[1])
+
+
+def _pinned_wallet_material(backend, address: str, local_dir: Path, cloud_dir: Path):
+    checkpoint = _parse_checkpoint(_call(backend, "get_password", _checkpoint_account(address)))
+    if checkpoint is None:
+        raise PermissionError("No trusted recovery checkpoint on this device.")
+    local, cloud = vault._revision_dirs(local_dir, cloud_dir, checkpoint[0])
+    manifest = vault._matching_copy(local, cloud, vault._MANIFEST)
+    if not hmac.compare_digest(hashlib.sha256(manifest).hexdigest(), checkpoint[1]):
+        raise PermissionError("Pinned revision does not match its trusted checkpoint.")
+    encrypted = vault._matching_copy(local, cloud, vault._NAMES["wallet"])
+    return checkpoint, local, cloud, encrypted
+
+
+def _open_pinned_wallet(checkpoint, local: Path, cloud: Path, encrypted: bytes,
+                        address: str, recovery_passphrase: str) -> dict:
+    _, blobs, keys = vault._verified_revision(local, cloud, checkpoint[0],
+                                              recovery_passphrase, checkpoint[1])
+    if not hmac.compare_digest(blobs[vault._NAMES["wallet"]], encrypted):
+        raise PermissionError("Encrypted wallet changed during verification.")
+    data = json.loads(keys["wallet"].decode("utf-8-sig"))
+    if data.get("address") != address:
+        raise PermissionError("Pinned wallet identity mismatch.")
+    return data
+
+
+def enroll_pinned_wallet(address: str, recovery_passphrase: str,
+                          local_dir: Path, cloud_dir: Path, *,
+                          consent: bool = False) -> None:
+    """Enroll the wallet unlock credential only for the independently pinned revision.
+
+    Does not grant owner privileges, bypass wallet 2FA, or modify wallet files.
+    A shared revision passphrase can also decrypt its owner envelope; enrollment
+    therefore must not be presented as hardware isolation of the owner secret.
+    """
+    if consent is not True:
+        raise PermissionError("Explicit device enrollment consent is required.")
+    with _LOCK:
+        backend = _native_backend()
+        checkpoint, local, cloud, encrypted = _pinned_wallet_material(
+            backend, address, local_dir, cloud_dir)
+        _open_pinned_wallet(checkpoint, local, cloud, encrypted, address, recovery_passphrase)
+        if _parse_checkpoint(_call(backend, "get_password", _checkpoint_account(address))) != checkpoint:
+            raise PermissionError("Trusted checkpoint changed during enrollment.")
+        remember_unlock(encrypted, "wallet", recovery_passphrase, consent=True)
+
+
+def open_pinned_wallet_data(address: str, local_dir: Path, cloud_dir: Path, *,
+                            recovery_passphrase: str | None = None) -> dict:
+    """Read authenticated wallet data into memory, without any filesystem writes.
+
+    An explicit passphrase works without device enrollment. Otherwise the
+    exact wallet ciphertext must have a remembered native unlock credential.
+    This is a storage reader, not authorization for a transaction or cabinet.
+    """
+    with _LOCK:
+        backend = _native_backend()
+        checkpoint, local, cloud, encrypted = _pinned_wallet_material(
+            backend, address, local_dir, cloud_dir)
+        password = recovery_passphrase
+        if password is None:
+            password = _call(backend, "get_password", _account(encrypted, "wallet"))
+        if not isinstance(password, str) or not password:
+            raise PermissionError("Device not enrolled; recovery passphrase required.")
+        result = _open_pinned_wallet(checkpoint, local, cloud, encrypted, address, password)
+        if _parse_checkpoint(_call(backend, "get_password", _checkpoint_account(address))) != checkpoint:
+            raise PermissionError("Trusted checkpoint changed during unlock.")
+        return result

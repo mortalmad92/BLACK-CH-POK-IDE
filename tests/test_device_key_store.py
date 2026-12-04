@@ -185,3 +185,78 @@ class RecoveryCheckpointTests(unittest.TestCase):
         with self.assertRaises(device.DeviceStoreUnavailable):
             self.pin(self.revision(), consent=True)
         self.backend.set_password.assert_not_called()
+
+
+    def test_pinned_wallet_reader_manual_and_remembered_without_plaintext_files(self):
+        revision = self.revision()
+        self.pin(revision, consent=True)
+        with self.assertRaises(PermissionError):
+            device.open_pinned_wallet_data(self.address, self.local, self.cloud)
+        self.assertEqual(device.open_pinned_wallet_data(self.address, self.local, self.cloud,
+                         recovery_passphrase=self.password), json.loads(self.raw))
+        with self.assertRaises(PermissionError):
+            device.enroll_pinned_wallet(self.address, self.password, self.local, self.cloud)
+        device.enroll_pinned_wallet(self.address, self.password, self.local, self.cloud, consent=True)
+        self.assertEqual(device.open_pinned_wallet_data(self.address, self.local, self.cloud),
+                         json.loads(self.raw))
+        self.assertFalse((self.local / "chpok_wallet.key").exists())
+        self.assertFalse((self.cloud / "chpok_wallet.key").exists())
+
+    def test_reader_does_not_repair_or_fall_back_to_plaintext(self):
+        import shutil
+        revision = self.revision()
+        self.pin(revision, consent=True)
+        path = self.local / "encrypted_key_revisions" / revision
+        shutil.rmtree(path)
+        self.assertEqual(device.open_pinned_wallet_data(self.address, self.local, self.cloud,
+                         recovery_passphrase=self.password), json.loads(self.raw))
+        self.assertFalse(path.exists())
+        (self.local / "chpok_wallet.key").write_bytes(self.raw)
+        manifest = self.cloud / "encrypted_key_revisions" / revision / "revision.manifest.enc"
+        manifest.write_bytes(b"tampered")
+        with self.assertRaises(PermissionError):
+            device.open_pinned_wallet_data(self.address, self.local, self.cloud,
+                                            recovery_passphrase=self.password)
+        self.assertFalse(path.exists())
+
+    def test_remembered_unlock_rejects_new_revision_until_enrolled(self):
+        first = self.revision()
+        old = self.pin(first, consent=True)
+        device.enroll_pinned_wallet(self.address, self.password, self.local, self.cloud, consent=True)
+        second = self.revision()
+        self.pin(second, consent=True, expected_previous=old)
+        with self.assertRaises(PermissionError):
+            device.open_pinned_wallet_data(self.address, self.local, self.cloud)
+        self.assertEqual(device.open_pinned_wallet_data(self.address, self.local, self.cloud,
+                         recovery_passphrase=self.password), json.loads(self.raw))
+
+    def test_chain_preflight_refuses_stale_snapshot_and_preserves_live_data(self):
+        import threading
+        revision = self.revision()
+        self.pin(revision, consent=True)
+        chain = mesh.BlackChpokChain.__new__(mesh.BlackChpokChain)
+        chain.wallet_path = self.local / "chpok_wallet.key"
+        chain.wallet_path.write_bytes(self.raw)
+        chain.address = self.address
+        chain._secret = json.loads(self.raw)["secret"]
+        chain._isolated = False
+        chain._lock = threading.Lock()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            self.assertEqual(chain.verify_encrypted_wallet_startup(
+                recovery_passphrase=self.password), "ENCRYPTED_STARTUP_VERIFIED")
+            updated = json.loads(self.raw)
+            updated["totp_confirmed"] = True
+            updated["totp_secret_enc"] = "synthetic"
+            changed = json.dumps(updated).encode()
+            chain.wallet_path.write_bytes(changed)
+            with self.assertRaises(PermissionError):
+                chain.verify_encrypted_wallet_startup(recovery_passphrase=self.password)
+            self.assertEqual(chain.wallet_path.read_bytes(), changed)
+
+    def test_wrong_passphrase_cannot_enroll_pinned_wallet(self):
+        revision = self.revision()
+        self.pin(revision, consent=True)
+        self.backend.set_password.reset_mock()
+        with self.assertRaises(ValueError):
+            device.enroll_pinned_wallet(self.address, "wrong", self.local, self.cloud, consent=True)
+        self.backend.set_password.assert_not_called()

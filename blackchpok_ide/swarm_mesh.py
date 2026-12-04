@@ -1348,6 +1348,30 @@ class BlackChpokChain:
             return blk
 
 
+    def verify_encrypted_wallet_startup(self, *,
+                                        recovery_passphrase: str | None = None) -> str:
+        """Preflight encrypted startup without changing the running wallet.
+
+        Until encrypted persistence is integrated, this method verifies exact
+        equality with the current wallet including its security settings.
+        It does not switch the active storage backend or bypass authorization.
+        """
+        if getattr(self, "_isolated", False):
+            raise PermissionError("Encrypted startup is unavailable in isolated mode.")
+        from .device_key_store import open_pinned_wallet_data
+        vault = find_desktop_gdrive_vault()
+        if vault is None:
+            raise PermissionError("Configured synchronized vault unavailable.")
+        with self._lock, _KEY_SYNC_LOCK:
+            _, current = _validated_sync_data(self.wallet_path, False)
+            if current.get("address") != self.address or current.get("secret") != self._secret:
+                raise PermissionError("Running wallet identity changed.")
+            data = open_pinned_wallet_data(self.address, self.wallet_path.parent, vault,
+                                          recovery_passphrase=recovery_passphrase)
+            if data != current:
+                raise PermissionError("Encrypted snapshot is stale or differs from active wallet.")
+            return "ENCRYPTED_STARTUP_VERIFIED"
+
     def _load_wallet(self) -> tuple[str, str, str, bool, str]:
         # A corrupt, unreadable or locked wallet is not a first launch.
         # Never replace an existing identity with newly generated credentials.
