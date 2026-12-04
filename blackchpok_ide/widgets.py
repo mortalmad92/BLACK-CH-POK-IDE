@@ -755,6 +755,7 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
     win = tk.Toplevel(top)
     win.withdraw()
     win.wm_overrideredirect(True)
+    win.transient(top)
     register_popover(win)
     win.configure(bg=theme.BORDER_SOFT)
     _ACTIVE_CONTEXT_MENU = win
@@ -916,13 +917,13 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
                 bindings.append((sequence, binding))
         # Mapping a popup may activate it on Windows. Return focus to
         # the original field after mapping has completed.
-        _restore_focus()
         win.lift()
+        _restore_focus()
 
     win.deiconify()
     win.update_idletasks()
-    _restore_focus()
     win.lift()
+    _restore_focus()
     focus_job = top.after_idle(bind_outside)
     # Exposed only for deterministic interaction tests.
     win._menu_move = move
