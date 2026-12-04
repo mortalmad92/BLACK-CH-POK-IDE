@@ -130,17 +130,17 @@ class _SessionRow(tk.Frame):
         self.title_label = tk.Label(
             self, text=title, bg=bg,
             fg=theme.FG_BRIGHT if active else theme.FG,
-            font=theme.font(10, "bold"),
+            font=theme.font(11, "bold"),
             anchor="w", justify="left",
         )
-        self.title_label.grid(row=0, column=1, sticky="ew", padx=(0, 4), pady=(8, 0))
+        self.title_label.grid(row=0, column=1, sticky="ew", padx=(0, 4), pady=(12, 0))
 
         preview = chat.preview(46 if narrow else 72) or _ws_name or "Порожня сесія"
         self.preview_label = tk.Label(
             self, text=preview, bg=bg, fg=theme.FG_DIM,
-            font=theme.font(9), anchor="w", justify="left",
+            font=theme.font(10), anchor="w", justify="left",
         )
-        self.preview_label.grid(row=1, column=1, sticky="ew", padx=(0, 4), pady=(3, 8))
+        self.preview_label.grid(row=1, column=1, sticky="ew", padx=(0, 4), pady=(4, 9))
 
         self.meta_label = tk.Label(self, text=chat.age_text, bg=bg, fg=theme.FG_DIM,
                                    font=theme.font(8), anchor="e")
@@ -360,22 +360,22 @@ class ChatListPanel(tk.Frame):
         self.search_entry.bind("<FocusOut>", lambda _e: self._show_search_placeholder(True) if not self.search_entry.get().strip() else None)
         self.search_entry.bind("<KeyRelease>", self._on_search)
         self.search_entry.bind("<Escape>", lambda _e: self._clear_search())
-        self._search_placeholder = "\u041f\u043e\u0448\u0443\u043a\u2026"
+        self._search_placeholder = "Пошук у чатах…"
         self._has_placeholder = False
         self._show_search_placeholder(True)
 
         head = tk.Frame(self, bg=theme.BG_ALT)
         head.grid(row=2, column=0, sticky="ew", padx=(16, 12), pady=(2, 4))
         head.columnconfigure(0, weight=1)
-        self.section_label = tk.Label(head, text="Чати й агенти", bg=theme.BG_ALT,
-                                      fg=theme.FG, font=theme.font(10, "bold"),
+        self.section_label = tk.Label(head, text="Історія розмов", bg=theme.BG_ALT,
+                                      fg=theme.FG_DIM, font=theme.font(10, "bold"),
                                       anchor="w")
         self.section_label.grid(row=0, column=0, sticky="w")
         widgets.Tip(self.section_label,
                     "Один список: кожна розмова — це сесія агента. "
                     "Іконки праворуч архівують або закривають чат.")
         self.count_label = tk.Label(head, text="", bg=theme.BG_ALT, fg=theme.FG_FAINT,
-                                    font=theme.font(7), anchor="e")
+                                    font=theme.font(9), anchor="e")
         self.count_label.grid(row=0, column=1, sticky="e")
 
         # ── список
@@ -549,7 +549,7 @@ class ChatListPanel(tk.Frame):
             compact=self.compact,
             narrow=self._narrow(),
         )
-        row.pack(fill="x", padx=4, pady=(0, 5))
+        row.pack(fill="x", padx=8, pady=(0, 8))
         self._rows[chat.id] = row
 
     def _narrow(self) -> bool:
