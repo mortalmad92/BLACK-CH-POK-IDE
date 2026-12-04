@@ -248,10 +248,10 @@ class SearchDialog(tk.Toplevel):
         self.replace_entry = field("Замінити на", 3)
         options = tk.Frame(frame, bg=theme.BG_INPUT)
         options.grid(row=5, column=0, sticky="ew")
-        ttk.Checkbutton(options, text="Врахувати регістр", variable=self.case_var,
-                        command=self._live_highlight).pack(side="left", padx=(0, 12))
-        ttk.Checkbutton(options, text="Regex", variable=self.regex_var,
-                        command=self._live_highlight).pack(side="left")
+        ttk.Checkbutton(options, text="Врахувати регістр", variable=self.case_var
+                        ).pack(side="left", padx=(0, 12))
+        ttk.Checkbutton(options, text="Regex", variable=self.regex_var
+                        ).pack(side="left")
 
         actions = tk.Frame(frame, bg=theme.BG_INPUT)
         actions.grid(row=6, column=0, sticky="ew", pady=(12, 4))
@@ -268,7 +268,8 @@ class SearchDialog(tk.Toplevel):
                              fg=theme.FG_DIM, font=self.fonts.ui_small, anchor="w")
         self.info.pack(side="left", fill="x", expand=True)
         ttk.Button(footer, text="Закрити", command=self.destroy).pack(side="right")
-        self.find_var.trace_add("write", lambda *_args: self._live_highlight())
+        for variable in (self.find_var, self.case_var, self.regex_var):
+            variable.trace_add("write", lambda *_args: self._live_highlight())
         self._live_highlight()
         self.find_entry.focus_set()
 
@@ -276,7 +277,9 @@ class SearchDialog(tk.Toplevel):
         # Ім'я НЕ ``_options``: це внутрішній метод tkinter (``Misc._options``),
         # і перекриття його з іншою сигнатурою валить створення діалогу з
         # ``TypeError: SearchDialog._options() takes 1 positional argument``.
-        return self.find_entry.get(), self.regex_var.get(), self.case_var.get()
+        # Tcl write traces run before the Entry synchronizes its display.
+        # Read the authoritative variable, not the possibly stale widget text.
+        return self.find_var.get(), self.regex_var.get(), self.case_var.get()
 
     def _live_highlight(self) -> None:
         needle, regex, case = self._search_options()
@@ -346,20 +349,20 @@ class SearchDialog(tk.Toplevel):
     def replace_all(self) -> None:
         if not self.editor:
             return
-        needle = self.find_entry.get()
+        needle, regex, case = self._search_options()
         replacement = self.replace_entry.get()
         if not needle:
             return
         content = self.editor.get_text()
-        if self.regex_var.get():
-            flags = 0 if self.case_var.get() else re.IGNORECASE
+        if regex:
+            flags = 0 if case else re.IGNORECASE
             try:
                 updated, count = re.subn(needle, replacement, content, flags=flags)
             except (re.error, IndexError) as exc:
                 self.info.configure(text=f"Regex: {exc}")
                 return
         else:
-            if self.case_var.get():
+            if case:
                 count = content.count(needle)
                 updated = content.replace(needle, replacement)
             else:
