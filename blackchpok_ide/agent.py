@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-from . import agent_runtime, task_lifecycle
+from . import agent_runtime, file_evidence, task_lifecycle
 from . import context_budget
 from . import context_stats
 from . import conversation
@@ -4146,18 +4146,26 @@ class AgentRunner:
         if name not in self.registry.handled_names() and not name.startswith("mcp__"):
             return ToolResult(False, self._unknown_tool_hint(name),
                               tool_protocol.Code.UNKNOWN_TOOL.value)
+        path = (str(data.get("path") or "").strip()
+                if name in {"write_file", "edit_file", "append_file", "delete_file"} else "")
+        before = file_evidence.snapshot(self.workspace, path) if path else None
         result = self.registry.call(name, data)
-        if result.ok and name in ("write_file", "edit_file", "append_file"):
-            path = str(data.get("path") or "").strip()
-            if path and path not in self._touched_files:
-                self._touched_files.append(path)
-            if path:
-                details = dict(result.details or {})
-                details["changed_path"] = path
-                diagnostics = agent_runtime.workspace_diagnostics(self.workspace, [path])
-                details["validation"] = json.loads(agent_runtime.validation_feedback(diagnostics))
-                result = ToolResult(result.ok, result.output, result.code,
-                                    result.retryable, details)
+        if before is not None:
+            after = file_evidence.snapshot(self.workspace, path)
+            details = dict(result.details or {})
+            details.update(file_evidence.describe_change(before, after))
+            if details.get("changed") or result.ok:
+                actual = after.path
+                if actual not in self._touched_files:
+                    self._touched_files.append(actual)
+                diagnostics = agent_runtime.workspace_diagnostics(self.workspace, [actual])
+                validation = json.loads(agent_runtime.validation_feedback(diagnostics))
+                validation["checked"] = (
+                    after.state == "present" and
+                    Path(actual).suffix.lower() in {".py", ".pyw", ".pyi", ".json"})
+                details["validation"] = validation
+            result = ToolResult(result.ok, result.output, result.code,
+                                result.retryable, details)
         return result
 
     # ── Саморозширення: виконання інструментів ────────────────────────────
@@ -4561,6 +4569,8 @@ class AgentRunner:
             and not getattr(self.agent_settings, "confirm_commands", True)
             and not getattr(self.registry, "confirm_commands", True)
             and not self.state.private and not restrictions
+            and observation.details.get("validation", {}).get("ok", True)
+            and observation.details.get("after_state") == "present"
         )
         return {"changed_path": path, "auto_preview_allowed": bool(allowed)}
 
@@ -5574,6 +5584,7 @@ class AgentRunner:
                     "cancel_requested": "Роботу скасовано.",
                     "permission_denied": "Виконання заблоковано дозволами.",
                     "missing_execution_evidence": "Виконання завдання не підтверджено результатами інструментів.",
+                    "missing_required_evidence": "Не отримано всіх необхідних підтверджень результату.",
                     "unresolved_tool_calls": "Не всі виклики інструментів завершилися успішно.",
                     "execution_incomplete": "Виконання не завершено.",
                     "no_result": "Результат відсутній.",
