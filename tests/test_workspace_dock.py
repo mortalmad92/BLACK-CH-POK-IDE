@@ -857,6 +857,54 @@ class WorkspaceDockTests(unittest.TestCase):
             button._on_key()
             action.assert_not_called()
 
+    def test_context_menu_keys_do_not_send_chat_or_capture_input(self):
+        from blackchpok_ide import widgets, theme
+        theme.Theme(self.root)
+        self.root.deiconify()
+        field = tk.Text(self.root, height=2)
+        field.pack()
+        sent, chosen, disabled = Mock(), Mock(), Mock()
+        field.bind("<Return>", lambda e: (sent(), "break")[1])
+        field.focus_force()
+        self.root.update()
+        original = field.bindtags()
+        widgets.context_menu(field, [("Disabled", None), ("", None), ("Choose", chosen)],
+                             SimpleNamespace(x_root=20, y_root=20))
+        self.root.update()
+        self.assertIsNone(self.root.grab_current())
+        field.event_generate("<Down>")
+        field.event_generate("<Return>")
+        self.root.update()
+        chosen.assert_called_once_with()
+        sent.assert_not_called()
+        self.assertEqual(field.bindtags(), original)
+        self.assertFalse(widgets.context_menu_open())
+        field.event_generate("<Return>")
+        sent.assert_called_once_with()
+
+    def test_chat_templates_preserve_draft_and_queue_refresh_does_not_schedule(self):
+        from blackchpok_ide.chat_panel import ChatPanel
+        field = tk.Text(self.root)
+        field.pack()
+        field.insert("1.0", "draft")
+        ChatPanel._insert_prompt_template(SimpleNamespace(input_box=field), "template")
+        self.assertEqual(field.get("1.0", "end-1c"), "draft\n\ntemplate")
+        label = tk.Label(self.root)
+        ui = SimpleNamespace(_hot_queue=["one"], mode_label=label,
+                             winfo_toplevel=lambda: self.root, after=Mock())
+        ChatPanel._refresh_queue_badge(ui)
+        ChatPanel._refresh_queue_badge(ui)
+        ui.after.assert_not_called()
+        self.assertIn("1", label.cget("text"))
+        ui._refresh_queue_badge = Mock()
+        ui.winfo_exists = lambda: True
+        ui._tick_queue_badge = Mock()
+        ui.after.return_value = "job"
+        ChatPanel._tick_queue_badge(ui)
+        ui._refresh_queue_badge.assert_called_once_with()
+        ui.after.assert_called_once_with(600, ui._tick_queue_badge)
+        self.assertEqual(ui._queue_badge_job, "job")
+
     def test_context_menu_close_preserves_independent_dialog(self):
         from blackchpok_ide import widgets
         dialog = tk.Toplevel(self.root)
