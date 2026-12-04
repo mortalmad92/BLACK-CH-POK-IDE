@@ -779,7 +779,7 @@ class BlackChpokIDE(tk.Tk):
                               command=lambda: self.show_side("rag"))
         view_menu.add_command(label="Інструменти агента", accelerator="Ctrl+Alt+T",
                               command=lambda: self.show_side("tools"))
-        view_menu.add_command(label="Черга завдань", accelerator="Ctrl+Alt+J", command=lambda: self.show_side("queue"))
+        view_menu.add_command(label="Компактна черга завдань", accelerator="Ctrl+Alt+J", command=lambda: self.show_side("queue"))
         view_menu.add_command(label="MCP-сервери", command=lambda: self.show_side("mcp"))
         view_menu.add_separator()
         view_menu.add_command(label="Хаб моделей…", accelerator="Ctrl+Shift+M", command=self.open_model_hub)
@@ -921,17 +921,12 @@ class BlackChpokIDE(tk.Tk):
         actions = (
             ("chats", "chat", "Чати й агенти", lambda: self.show_side("chats")),
             ("explorer", "files", "Файли", lambda: self.show_side("explorer")),
-            ("queue", "list", "Черга завдань", lambda: self.show_side("queue")),
-            ("tasks", "tasks", "Центр виконання завдань", lambda: self.show_bottom("tasks")),
+            ("tasks", "tasks", "Центр завдань", lambda: self.show_bottom("tasks")),
             ("changes", "git", "Зміни Git", lambda: self.show_side("changes")),
-            ("search", "search", "Пошук проєкту", lambda: self.show_bottom("search")),
-            ("browser", "globe", "Вбудований браузер", self.open_live_browser),
-            ("models", "models", "Хаб моделей", self.open_model_hub),
             ("neuromesh", "infinity", "NEUROMESH", lambda: self.show_side("neuromesh")),
             ("tools", "wrench", "Інструменти", lambda: self.show_side("tools")),
             ("mcp", "mcp", "MCP", lambda: self.show_side("mcp")),
             ("runtime", "cpu", "Локальний рушій", lambda: self.show_side("runtime")),
-            ("crypto", "network", "Кабінет криптомережі", self.open_wallet_cabinet),
         )
         for key, icon, tip, action in actions:
             button = widgets.HoverLabel(
@@ -966,7 +961,6 @@ class BlackChpokIDE(tk.Tk):
             ("debug", "Debug", lambda: self.apply_profile("debug"), "Термінал і контекст"),
             ("minimal", "Чат", lambda: self.apply_profile("minimal"), "Зосереджений діалог"),
             ("models", "Моделі", self.open_model_hub, "Хаб на всю робочу область"),
-            ("crypto", "Crypto", self.open_wallet_cabinet, "Кабінет мережі"),
         ):
             btn = widgets.HoverLabel(
                 bar, text=label, icon={"code": "code", "ai-agent": "agent", "web": "desktop",
@@ -1067,7 +1061,7 @@ class BlackChpokIDE(tk.Tk):
             "view.settings": self.open_settings,
             "ui.test_dropdowns": lambda: self.header_bar.run_dropdown_self_test(),
             "view.model_hub": self.open_model_hub,
-            "view.terminal": self.toggle_bottom,
+            "view.terminal": lambda: self.show_bottom("terminal"),
             "view.sidebar": self.toggle_sidebar,
             "run.start": self.start_site,
             "run.stop": self.stop_plan,
@@ -1400,7 +1394,7 @@ class BlackChpokIDE(tk.Tk):
             self.sidebar, text="＋  Новий чат", bg=theme.BTN_BG, fg=theme.BTN_FG,
             font=theme.font(10, "bold"), padx=12, pady=8, cursor="hand2", anchor="w",
         )
-        self.new_session_btn.pack(fill="x", padx=theme.SPACE_MD, pady=(0, theme.SPACE_MD))
+        # Only the chat-list view owns this action. Other views use AI Agent.
         self.new_session_btn.bind("<Enter>", lambda _e: self.new_session_btn.configure(bg=theme.BTN_HOVER))
         self.new_session_btn.bind("<Leave>", lambda _e: self.new_session_btn.configure(bg=theme.BTN_BG))
         self.new_session_btn.bind("<Button-1>", lambda _e: self.new_chat_session())
@@ -1449,8 +1443,8 @@ class BlackChpokIDE(tk.Tk):
         # Сам заголовок («ЧАТИ Й АГЕНТИ») не малюємо: коли ліворуч лишились
         # тільки чати, він дублював вкладку списку тим самим словом.
         panel_head = tk.Frame(self.sidebar, bg=theme.BG_ALT)
-        panel_head.pack(fill="x", padx=theme.SPACE_LG, pady=(theme.SPACE_MD, 2))
-
+        # The activity rail already provides navigation back to chats.
+        # Each content panel owns its title; don't repeat it above the panel.
         self.panel_home = widgets.HoverLabel(
             panel_head, text="", command=self._panel_home, bg=theme.BG_ALT,
             fg=theme.FG_DIM, hover_bg=theme.BG_ALT, hover_fg=theme.FG_BRIGHT,
@@ -1601,9 +1595,7 @@ class BlackChpokIDE(tk.Tk):
                                     fg=theme.FG_FAINT, font=theme.font(8), anchor="w")
         self.local_label.pack(side="left", padx=(theme.SPACE_SM, 0), pady=(0, 2))
         widgets.Tip(self.local_label, "Local-first: дані й моделі лишаються на цьому комп'ютері")
-        widgets.IconButton(state_row, "◔", self.open_settings, bg=theme.BG_ALT,
-                           fg=theme.FG_FAINT, font=theme.font(10),
-                           tooltip="Налаштування (Ctrl+,)").pack(side="right")
+        # Settings has a permanent destination on the activity rail.
 
     # 2. Центр: заголовок сесії + робоча область
     def _build_centre(self, outer: tk.Misc) -> None:
@@ -1647,10 +1639,9 @@ class BlackChpokIDE(tk.Tk):
         agent_header.grid(row=0, column=0, sticky="ew")
         tk.Label(agent_header, text="AI AGENT", bg=theme.BG_ALT, fg=theme.ACCENT,
                  font=theme.font(10, "bold")).pack(side="left", padx=12, pady=8)
-        widgets.IconButton(agent_header, "＋", self.new_chat_session,
-                           tooltip="Новий чат").pack(side="right", padx=4)
-        widgets.IconButton(agent_header, "≡", lambda: self.show_bottom("tasks"),
-                           tooltip="Черга завдань").pack(side="right", padx=2)
+        self.agent_new_chat_btn = widgets.IconButton(agent_header, "＋", self.new_chat_session,
+                           tooltip="Новий чат")
+        self.agent_new_chat_btn.pack(side="right", padx=4)
 
         # Вертикальний поділ: стрічка діалогу зверху, композер знизу.
         self.v_split = ttk.PanedWindow(self.conversation_host, orient="vertical")
@@ -1671,7 +1662,7 @@ class BlackChpokIDE(tk.Tk):
         self.chat.on_apply_code = self._apply_code_from_chat
         self.chat.on_queue_task = self._queue_from_chat
         self.chat.on_split_task = self._split_task_to_queue
-        self.chat.on_open_queue = lambda: self.show_side("queue")
+        self.chat.on_open_queue = lambda: self.show_bottom("tasks")
         self.chat.on_open_skills = lambda: self.show_side("skills")
         self.chat.on_new_chat = self._on_new_chat
         self.chat.on_busy_change = self._on_chat_busy
@@ -5493,7 +5484,7 @@ class BlackChpokIDE(tk.Tk):
         added = self.queue_panel.add_text(text)
         self._update_queue_badge()
         if added:
-            self.show_side("queue")
+            self.show_bottom("tasks")
         return added
 
     def _split_task_to_queue(self, text: str) -> None:
@@ -7569,6 +7560,8 @@ class BlackChpokIDE(tk.Tk):
         elif profile.key == "ai-agent":
             self.show_side("chats")
             self.show_bottom("tasks")
+        if profile.key in ("web", "debug"):
+            self.show_bottom("terminal")
         self._highlight_workspace(profile.key)
         if profile.sidebar_width:
             try:
@@ -8127,6 +8120,10 @@ class BlackChpokIDE(tk.Tk):
         # Панель живе в PanedWindow: повертаємо її саме туди, а не через
         # grid() — `grid()` викидав віджет із PanedWindow, і сайдбар зникав
         # (перевірено: після show_side у side_split лишалась одна панель).
+        # Compact and detailed queue views are mutually exclusive.
+        if (key == "queue" and getattr(self, "_bottom_shown", False)
+                and self.bottom_tabs.select() == str(self.task_center)):
+            self._place_bottom(False)
         if not self._sidebar_visible():
             self._sidebar_add()
         widget = self._side_widgets.get(key)
@@ -8139,6 +8136,7 @@ class BlackChpokIDE(tk.Tk):
         self._paint_panel_title(key)
         widget.pack(fill="both", expand=True)
         self._active_side = key
+        self._sync_new_chat_action()
         if key == "outline":
             self.outline.update_for(self.tabs.current())
         elif key == "skills":
@@ -8154,6 +8152,21 @@ class BlackChpokIDE(tk.Tk):
         elif key == "changes":
             self.changes_panel.refresh()
         self._sync_rail_state(key)
+
+    def _sync_new_chat_action(self) -> None:
+        """One visible New Chat action, owned by the current navigation view."""
+        if not hasattr(self, "new_session_btn") or not hasattr(self, "agent_new_chat_btn"):
+            return
+        in_list = self._sidebar_visible() and self._active_side == "chats"
+        if in_list:
+            if not self.new_session_btn.winfo_manager():
+                self.new_session_btn.pack(fill="x", padx=theme.SPACE_MD,
+                                          pady=(0, theme.SPACE_MD), before=self.side_stack)
+            self.agent_new_chat_btn.pack_forget()
+        else:
+            self.new_session_btn.pack_forget()
+            if not self.agent_new_chat_btn.winfo_manager():
+                self.agent_new_chat_btn.pack(side="right", padx=4)
 
     def _paint_panel_title(self, key: str) -> None:
         """Заголовок панелі: назва й шлях назад до списку чатів.
@@ -8222,6 +8235,7 @@ class BlackChpokIDE(tk.Tk):
         else:
             self._sidebar_forget()
             self._sync_rail_state("")
+        self._sync_new_chat_action()
         self._sash_after(0)
         self._sync_reveal_button()
 
@@ -8617,6 +8631,8 @@ class BlackChpokIDE(tk.Tk):
         if current is self.model_hub:
             self.model_hub.start()
         elif current is self.task_center:
+            if getattr(self, "_active_side", "") == "queue" and self._sidebar_visible():
+                self.show_side("explorer")
             self.task_center.refresh()
         elif current is self.project_search:
             try:
@@ -8710,7 +8726,10 @@ class BlackChpokIDE(tk.Tk):
         """Показати/сховати нижню панель (``None`` — перемкнути стан)."""
         target = (not self._bottom_shown) if show is None else bool(show)
         if target:
-            self.show_bottom("terminal")
+            # Reopen the selected tab instead of resetting the dock to Terminal.
+            if not self._bottom_shown:
+                self._place_bottom(True)
+                self._activate_bottom_tab()
         elif self._bottom_shown:
             self._place_bottom(False)
 

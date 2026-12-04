@@ -253,7 +253,8 @@ class HeaderBar(tk.Frame):
                 bg=theme.BG_ALT, fg={"run.start": theme.SUCCESS, "run.stop": theme.ERROR}.get(key, theme.FG_DIM),
                 hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
                 font=(UI_FONT, ICON_SIZE), padx=8, pady=3)
-            button.pack(side="left", padx=1)
+            if key != "run.browser":
+                button.pack(side="left", padx=1)
             widgets.Tip(button, tip)
             self._buttons[key] = button
 
@@ -730,7 +731,7 @@ class HeaderBar(tk.Frame):
             right, text="⚙", command=lambda: self._command("view.settings"),
             bg=theme.BG_ALT, fg=theme.FG, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, ICON_SIZE), padx=8, pady=2)
-        self.settings_btn.pack(side="left")
+        # Settings is on the persistent activity rail.
 
         def _switch_ui_lang():
             _nl = i18n.toggle_lang()
@@ -778,8 +779,8 @@ class HeaderBar(tk.Frame):
             self, text="\U0001f41e", command=self.run_dropdown_self_test,
             bg=theme.BG_ALT, fg="#EF4444", hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, ICON_SIZE), padx=6, pady=4)
-        self.bug_btn.place(relx=1.0, x=-12, rely=0.5, anchor="e")
-        self.bug_btn.lift()
+        # UI self-test remains callable from the command registry, not a
+        # permanent developer button overlapping the language selector.
         widgets.Tip(self.bug_btn, "\u041f\u043e\u0432\u043d\u0430 \u0441\u0430\u043c\u043e\u0434\u0456\u0430\u0433\u043d\u043e\u0441\u0442\u0438\u043a\u0430 UI + \u0442\u0435\u0441\u0442\u0438 (\u043a\u043e\u043f\u0456\u044e\u0454 \u0432 \u0431\u0443\u0444\u0435\u0440 Ctrl+V)")
         self._buttons["ui.test_dropdowns"] = self.bug_btn
 
@@ -1396,7 +1397,7 @@ class HeaderBar(tk.Frame):
         на вузькому екрані він найпотрібніший.
         """
         self._mode = mode
-        keep_always = {"run.browser", "view.settings", "agent.stop"}
+        keep_always = {"agent.stop"}
         hide: set[str] = set()
         if mode in ("compact", "narrow"):
             hide = {"run.terminal", "edit.redo"}
@@ -1404,6 +1405,8 @@ class HeaderBar(tk.Frame):
             hide = {"run.terminal", "edit.redo", "edit.undo", "file.open",
                     "run.stop", "agent.stop"}
         hide -= keep_always
+        # These commands have canonical homes in the workspace bar or palette.
+        hide.update(("run.browser", "ui.test_dropdowns"))
         self._hidden = set(hide)
         for key, button in self._buttons.items():
             try:
@@ -1415,7 +1418,7 @@ class HeaderBar(tk.Frame):
             except tk.TclError:
                 pass
         try:
-            self.palette_btn.configure(text="⌕" if mode != "wide" else "⌕ Команди")
+            self.palette_btn.configure(text="" if mode != "wide" else "Команди")
             self.server_label.configure(
                 text="" if mode == "narrow" else (self._server[0] or "сервер"))
         except tk.TclError:

@@ -210,13 +210,12 @@ class TaskCenter(tk.Frame):
         foot.grid(row=3, column=0, sticky="ew")
         self.footer = foot
 
-        self.pause_btn = widgets.Chip(foot, "⏸ Пауза", self._pause, font=theme.font(9))
+        self.pause_btn = widgets.Chip(foot, "⏸ Пауза", self._pause_or_resume, font=theme.font(9))
         self.pause_btn.pack(side="left", padx=(theme.SPACE_LG, theme.SPACE_SM),
                             pady=theme.SPACE_SM)
         self.resume_btn = widgets.Chip(foot, "▶ Продовжити", self._resume,
                                        font=theme.font(9))
-        self.resume_btn.pack(side="left", padx=(0, theme.SPACE_SM),
-                             pady=theme.SPACE_SM)
+        # One stateful control replaces the two competing resume buttons.
         self.stop_btn = widgets.Chip(foot, "■ Зупинити", self._stop, font=theme.font(9))
         self.stop_btn.pack(side="left", padx=(0, theme.SPACE_SM), pady=theme.SPACE_SM)
         self.retry_btn = widgets.Chip(foot, "↻ Повторити", self._retry_selected,
@@ -275,6 +274,12 @@ class TaskCenter(tk.Frame):
         self.refresh()
 
     # ── кнопки ─────────────────────────────────────────────────────────────
+    def _pause_or_resume(self) -> None:
+        if self.queue.paused or self.queue.progress(chat_id=self._chat_id())["paused"] > 0:
+            self._resume()
+        else:
+            self._pause()
+
     def _pause(self) -> None:
         if self.on_pause is not None:
             self.on_pause()
@@ -460,11 +465,9 @@ class TaskCenter(tk.Frame):
     def _paint_buttons(self, progress: dict[str, int]) -> None:
         active = any(t.active for t in self.queue.tasks)
         try:
-            self.pause_btn.configure(text="▶ Продовжити" if self.queue.paused else "⏸ Пауза")
-            # «Продовжити» має сенс, коли є пауза або призупинені кроки.
             resumable = self.queue.paused or progress["paused"] > 0
-            self.resume_btn.configure(
-                fg=theme.FG if resumable else theme.FG_FAINT)
+            self.pause_btn.configure(text="▶ Продовжити" if resumable else "⏸ Пауза",
+                                     fg=theme.FG)
             self.stop_btn.configure(fg=theme.FG if active else theme.FG_FAINT)
             has_failed = progress["errors"] > 0
             self.retry_btn.configure(fg=theme.FG if has_failed else theme.FG_FAINT)

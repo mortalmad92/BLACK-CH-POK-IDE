@@ -100,6 +100,47 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertEqual(ui.h_split.panes(), original)
         self.assertTrue(all(ui.h_split.nametowidget(name).winfo_exists() for name in original))
 
+    def test_detailed_tasks_replace_compact_queue(self):
+        ui = self.ui
+        ui.task_center = tk.Frame(ui.bottom_tabs)
+        ui.bottom_tabs.add(ui.task_center, text="Tasks")
+        ui.bottom_tabs.select(ui.task_center)
+        ui.task_center.refresh = Mock()
+        ui.model_hub = object()
+        ui.project_search = object()
+        ui._active_side = "queue"
+        ui._sidebar_visible = Mock(return_value=True)
+        ui.show_side = Mock()
+        BlackChpokIDE._activate_bottom_tab(ui)
+        ui.show_side.assert_called_once_with("explorer")
+        ui.task_center.refresh.assert_called_once()
+
+    def test_toggle_bottom_preserves_selected_tab(self):
+        ui = self.ui
+        other = tk.Frame(ui.bottom_tabs)
+        ui.bottom_tabs.add(other, text="Tasks")
+        ui.bottom_tabs.select(other)
+        ui._activate_bottom_tab = Mock()
+        BlackChpokIDE.toggle_bottom(ui, True)
+        self.assertEqual(ui.bottom_tabs.select(), str(other))
+        BlackChpokIDE.toggle_bottom(ui, False)
+        BlackChpokIDE.toggle_bottom(ui, True)
+        self.assertEqual(ui.bottom_tabs.select(), str(other))
+
+    def test_single_pause_resume_control_dispatches_correctly(self):
+        from blackchpok_ide.task_center import TaskCenter
+        ui = SimpleNamespace(queue=SimpleNamespace(paused=False, progress=Mock(return_value={"paused": 0})),
+                             _chat_id=lambda: "chat", _pause=Mock(), _resume=Mock())
+        TaskCenter._pause_or_resume(ui)
+        ui._pause.assert_called_once()
+        ui.queue.paused = True
+        TaskCenter._pause_or_resume(ui)
+        ui._resume.assert_called_once()
+        ui.queue.paused = False
+        ui.queue.progress.return_value = {"paused": 1}
+        TaskCenter._pause_or_resume(ui)
+        self.assertEqual(ui._resume.call_count, 2)
+
     def test_hide_maximized_dock_restores_workspace(self):
         ui = self.ui
         ui._set_dock_maximized(True)
