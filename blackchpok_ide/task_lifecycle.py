@@ -28,6 +28,12 @@ class Status(str, Enum):
     DEGRADED = "degraded"
 
 
+class Requirement(str, Enum):
+    TOOL_RESULT = "tool_result"
+    FILE_CHANGE = "file_change"
+    COMMAND_SUCCESS = "command_success"
+
+
 # Discovery/context tools do not themselves prove the requested work was done.
 _SUPPORT_TOOLS = frozenset({"find_tools", "load_tools", "request_context"})
 _BLOCKED_CODES = frozenset({"permission_denied"})
@@ -39,12 +45,14 @@ class Evidence:
     unresolved: int = 0
     blocked: int = 0
     changed_paths: tuple[str, ...] = ()
+    successful_commands: int = 0
 
 
 def collect(observations: Iterable[Any]) -> Evidence:
     """Summarize only runtime observations; never interpret generated prose."""
     pending = {}
     successful = 0
+    commands = 0
     paths = set()
     for item in observations:
         if item is None or getattr(item, "duplicate", False):
@@ -53,18 +61,31 @@ def collect(observations: Iterable[Any]) -> Evidence:
         arguments = getattr(item, "arguments", {})
         key = (name, json.dumps(arguments, sort_keys=True, ensure_ascii=False,
                                 default=str))
+        details = getattr(item, "details", None) or {}
+        path = details.get("changed_path")
+        if isinstance(path, str) and path:
+            paths.add(path)
         if getattr(item, "ok", False):
             pending.pop(key, None)
             if name not in _SUPPORT_TOOLS:
                 successful += 1
-            path = (getattr(item, "details", None) or {}).get("changed_path")
-            if isinstance(path, str) and path:
-                paths.add(path)
+            if type(details.get("exit_code")) is int and details["exit_code"] == 0:
+                commands += 1
         else:
             pending[key] = str(getattr(item, "code", ""))
     return Evidence(successful, len(pending),
                     sum(code in _BLOCKED_CODES for code in pending.values()),
-                    tuple(sorted(paths)))
+                    tuple(sorted(paths)), commands)
+
+
+def missing_evidence(evidence: Evidence, requirements: Iterable[Requirement]) -> tuple[str, ...]:
+    checks = {
+        Requirement.TOOL_RESULT: evidence.successful > 0,
+        Requirement.FILE_CHANGE: bool(evidence.changed_paths),
+        Requirement.COMMAND_SUCCESS: evidence.successful_commands > 0,
+    }
+    return tuple(sorted({requirement.value for requirement in requirements
+                         if not checks[requirement]}))
 
 
 @dataclass(frozen=True)
@@ -73,6 +94,7 @@ class Outcome:
     reason: str
     evidence: Evidence
     model_steps: int
+    missing_requirements: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -84,7 +106,9 @@ class Outcome:
                 "successful_tools": self.evidence.successful,
                 "unresolved_calls": self.evidence.unresolved,
                 "blocked_calls": self.evidence.blocked,
-                "changed_paths": list(self.evidence.changed_paths)}
+                "changed_paths": list(self.evidence.changed_paths),
+                "successful_commands": self.evidence.successful_commands,
+                "missing_requirements": list(self.missing_requirements)}
 
 
 _ALLOWED = {
@@ -116,30 +140,35 @@ class TurnLifecycle:
     def finish(self, observations: Iterable[Any], *, returned: bool,
                cancelled: bool = False, error: bool = False,
                degraded: bool = False, needs_input: bool = False,
-               needs_tools: bool = False, has_answer: bool = False) -> Outcome:
+               needs_tools: bool = False, has_answer: bool = False,
+               requirements: Iterable[Requirement] = ()) -> Outcome:
         if self.outcome is not None:
             return self.outcome
         self.phase = Phase.FINALIZING
         evidence = collect(observations)
+        missing = missing_evidence(evidence, requirements)
+        has_effects = bool(evidence.successful or evidence.changed_paths)
         if cancelled:
             status, reason = Status.CANCELLED, "cancel_requested"
         elif needs_input and not error:
             status, reason = Status.NEEDS_INPUT, "clarification_required"
         elif degraded:
             status, reason = Status.DEGRADED, "offline_fallback"
-        elif evidence.blocked and not evidence.successful:
+        elif evidence.blocked and not has_effects:
             status, reason = Status.BLOCKED, "permission_denied"
         elif error or not returned or evidence.unresolved:
-            status = Status.PARTIAL if evidence.successful else Status.FAILED
+            status = Status.PARTIAL if has_effects else Status.FAILED
             reason = "unresolved_tool_calls" if evidence.unresolved else "execution_incomplete"
         elif needs_tools and not evidence.successful:
             status, reason = Status.PARTIAL, "missing_execution_evidence"
+        elif missing:
+            status, reason = Status.PARTIAL, "missing_required_evidence"
         elif evidence.successful:
             status, reason = Status.RESULT_READY, "observed_tool_results"
         elif has_answer:
             status, reason = Status.REPLIED, "model_response"
         else:
             status, reason = Status.FAILED, "no_result"
-        self.outcome = Outcome(status, reason, evidence, self.model_steps)
+        self.outcome = Outcome(status, reason, evidence, self.model_steps, missing)
         self.phase = Phase.FINISHED
         return self.outcome
