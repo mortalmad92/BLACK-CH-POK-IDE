@@ -100,6 +100,53 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertIn((True, str(button)), findings)
         action.assert_not_called()
 
+    def test_layout_preserves_semantic_selection_and_geometry(self):
+        from blackchpok_ide import layout
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "layout.json"
+            saved = layout.Layout()
+            saved.set_text("active_side", "neuromesh")
+            saved.set_text("bottom_tab", "terminal")
+            saved.set_text("main", "1200x800+110+55")
+            saved.set_visible("preview", False)
+            saved.set("chat_split", 510)
+            layout.save(saved, path)
+            restored = layout.load(path)
+            self.assertEqual(restored.get_text("active_side"), "neuromesh")
+            self.assertEqual(restored.get_text("bottom_tab"), "terminal")
+            self.assertEqual(restored.get_text("main"), "1200x800+110+55")
+            self.assertFalse(restored.is_visible("preview"))
+            self.assertEqual(restored.get("chat_split"), 510)
+
+    def test_window_geometry_is_reachable_after_screen_change(self):
+        from blackchpok_ide.layout import safe_geometry
+        self.assertEqual(safe_geometry("1200x800+110+55", 3440, 1440),
+                         "1200x800+110+55")
+        self.assertEqual(safe_geometry("3000x1300+2000+900", 1920, 1080),
+                         "1920x1040+0+0")
+        self.assertEqual(safe_geometry("broken", 1920, 1080), "")
+
+    def test_workspace_state_uses_stable_tab_names(self):
+        from blackchpok_ide import layout
+        from unittest.mock import patch
+        ui = self.ui
+        ui.layout = layout.Layout()
+        ui._active_side, ui._view = "mcp", "workspace"
+        ui._sidebar_visible = lambda: True
+        ui._chat_shown = ui._preview_shown = True
+        ui._context_shown = ui._browser_focused = False
+        ui.task_center, ui.terminal, ui.project_search, ui.model_hub = (
+            Mock(), self.page, Mock(), Mock())
+        ui.bottom_tabs.select(self.page)
+        with patch("blackchpok_ide.layout.save") as save:
+            BlackChpokIDE._remember_workspace_state(ui)
+        self.assertEqual(ui.layout.get_text("bottom_tab"), "terminal")
+        self.assertEqual(ui.layout.get_text("active_side"), "mcp")
+        self.assertTrue(ui.layout.is_visible("preview"))
+        save.assert_called_once_with(ui.layout)
+
     def test_graphite_palette_is_distinct_and_readable(self):
         from blackchpok_ide import theme
         palette = theme.PALETTES["dark"]

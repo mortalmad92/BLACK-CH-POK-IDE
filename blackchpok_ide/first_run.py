@@ -330,6 +330,8 @@ class FirstRunWizard(tk.Toplevel):
     def _center(self, master: tk.Misc) -> None:
         """Розмістити майстер по центру батька, гарантовано в межах екрана."""
         widgets.place_window(self, width=680, height=620, center_on=master)
+        self.resizable(True, True)
+        widgets.remember_window(self, "first_run")
 
     # ── навігація кроками ──────────────────────────────────────────────────
     def show_step(self, key: str) -> None:

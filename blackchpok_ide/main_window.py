@@ -644,45 +644,14 @@ class BlackChpokIDE(tk.Tk):
                 pass
 
     def _apply_start_geometry(self) -> None:
-        """Відкрити вікно на весь екран (або збереженим розміром).
-
-        Чому на весь екран: в IDE чотири колонки — навігація, діалог,
-        редактор і контекст. У вікні 1560×940 діалог лишався вузькою
-        смужкою, а форма вводу зникала за межами екрана. Користувач просив:
-        «розширити вікна на повному екрані».
-
-        Якщо користувач змінив розмір мишкою, ``_remember_layout`` зберіг
-        його — тоді відкриваємо саме той розмір, а не нав'язуємо свій.
-        """
-        saved = None
+        """Restore main-window geometry before constructing the workspace."""
         try:
-            saved = self.layout.get("window_size", "") if hasattr(self, "layout") else None
-        except Exception:  # noqa: BLE001
-            saved = None
-        if saved and isinstance(saved, str) and "x" in saved:
-            try:
-                self.geometry(saved)
-                return
-            except tk.TclError:
-                pass
-        # Типово — максимальний робочий простір екрана (без панелі задач).
-        try:
-            screen_w = self.winfo_screenwidth()
-            screen_h = self.winfo_screenheight()
-            self.geometry(f"{max(1020, screen_w)}x{max(640, screen_h - 80)}+0+0")
+            width = max(1020, self.winfo_screenwidth() - 40)
+            height = max(640, self.winfo_screenheight() - 80)
+            self.geometry(f"{width}x{height}+0+0")
         except tk.TclError:
             self.geometry("1560x940")
-        # Розгорнути на весь екран після побудови — щоб Tk не скинув
-        # розмір, коли віджети почнуть просити місце.
-        try:
-            self.state("zoomed")
-        except tk.TclError:
-            pass
-        # Після розгортання саші ТРЕБА перерахувати: вони були розставлені
-        # під початковий розмір, і при 3440 px діалог лишався вузькою
-        # смужкою зліва, а решта вікна — порожньою.
-        for delay in (60, 240, 600):
-            self._sash_after(delay)
+        widgets.remember_window(self, "main", default_zoomed=True)
 
     def _apply_icon(self) -> None:
         from .config import resource_dir
@@ -913,7 +882,7 @@ class BlackChpokIDE(tk.Tk):
 
     def _build_activity_rail(self, parent) -> None:
         """Always-visible navigation; existing panels remain the only instances."""
-        rail = tk.Frame(parent, bg=theme.RAIL_BG, width=56, bd=0)
+        rail = tk.Frame(parent, bg=theme.RAIL_BG, width=78, bd=0)
         rail.grid(row=1, column=0, sticky="ns")
         rail.pack_propagate(False)
         self.activity_rail = rail
@@ -928,21 +897,25 @@ class BlackChpokIDE(tk.Tk):
             ("mcp", "mcp", "MCP", lambda: self.show_side("mcp")),
             ("runtime", "cpu", "Локальний рушій", lambda: self.show_side("runtime")),
         )
+        labels = {"chats": "Чати", "explorer": "Файли", "tasks": "Завдання",
+                  "changes": "Git", "neuromesh": "Пам'ять", "tools": "Засоби",
+                  "mcp": "MCP", "runtime": "Рушій"}
         for key, icon, tip, action in actions:
             button = widgets.HoverLabel(
-                rail, text="", icon=icon, icon_size=22, command=action, bg=theme.RAIL_BG,
+                rail, text=labels[key], icon=icon, icon_size=20, command=action, bg=theme.RAIL_BG,
                 fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
                 hover_fg=theme.FG_BRIGHT, active_bg=theme.ACCENT_SOFT,
-                active_fg=theme.ACCENT, font=theme.font(15),
-                padx=6, pady=7, anchor="center", takefocus=True)
-            button.bind("<Return>", lambda _e, callback=action: callback())
-            button.pack(fill="x", padx=5, pady=2)
+                active_fg=theme.ACCENT, font=theme.font(8, "bold"),
+                padx=3, pady=4, anchor="center", takefocus=True)
+            button.configure(compound="top", text=labels[key])
+            button.pack(fill="x", padx=3, pady=1)
             widgets.Tip(button, tip)
             self._activity_buttons[key] = button
         settings_button = widgets.HoverLabel(
-            rail, text="", icon="settings", icon_size=22, command=self.open_settings, bg=theme.RAIL_BG,
+            rail, text="Налашт.", icon="settings", icon_size=20, command=self.open_settings, bg=theme.RAIL_BG,
             fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
-            hover_fg=theme.FG_BRIGHT, font=theme.font(13), pady=7)
+            hover_fg=theme.FG_BRIGHT, font=theme.font(8, "bold"), pady=4)
+        settings_button.configure(compound="top", text="Налашт.")
         settings_button.pack(side="bottom", fill="x", padx=3, pady=4)
         widgets.Tip(settings_button, "Налаштування")
 
@@ -955,10 +928,10 @@ class BlackChpokIDE(tk.Tk):
         self._workspace_buttons = {}
         for key, label, action, tip in (
             ("code", "Код", lambda: self.apply_profile("code"), "Редактор і файли"),
-            ("ai-agent", "Агент", lambda: self.apply_profile("ai-agent"), "Агент і черга"),
-            ("web", "Web", lambda: self.apply_profile("web"), "Код і живе прев'ю"),
+            ("ai-agent", "AI агент", lambda: self.apply_profile("ai-agent"), "Агент і черга"),
+            ("web", "Сайт", lambda: self.apply_profile("web"), "Код і живе прев'ю"),
             ("browser", "Браузер", self.toggle_browser_focus, "Вбудований браузер на всю робочу область"),
-            ("debug", "Debug", lambda: self.apply_profile("debug"), "Термінал і контекст"),
+            ("debug", "Налагодження", lambda: self.apply_profile("debug"), "Термінал і контекст"),
             ("minimal", "Чат", lambda: self.apply_profile("minimal"), "Зосереджений діалог"),
             ("models", "Моделі", self.open_model_hub, "Хаб на всю робочу область"),
         ):
@@ -976,7 +949,7 @@ class BlackChpokIDE(tk.Tk):
             widgets.Tip(btn, tip)
             self._workspace_buttons[key] = btn
         for label, action, tip in (
-            ("refresh", self.reset_layout, "Скинути компонування"),
+            ("refresh", self.confirm_reset_layout, "Скинути компонування до типового"),
             ("maximize", self.toggle_dock_maximized, "Розгорнути / відновити нижню панель"),
             ("panel_bottom", self.toggle_bottom, "Нижня панель"),
             ("panel_right", self.toggle_context, "Інспектор контексту"),
@@ -2284,21 +2257,6 @@ class BlackChpokIDE(tk.Tk):
     def _remember_layout(self) -> None:
         """Запам'ятати поточні позиції сашів."""
         try:
-            # Розмір вікна: користувач міг розтягнути його мишкою, і
-            # наступний запуск має відкритись так само (див. _apply_start_geometry).
-            try:
-                if self.state() != "zoomed":
-                    self.layout.set("window_size",
-                                    f"{self.winfo_width()}x{self.winfo_height()}")
-                elif self.layout.get("window_size", ""):
-                    # Розгорнуте вікно перекриває збережений розмір — тоді
-                    # прибираємо його, щоб наступний запуск знову був повним.
-                    try:
-                        self.layout.values.pop("window_size", None)
-                    except (AttributeError, TypeError):
-                        pass
-            except (tk.TclError, ValueError, AttributeError):
-                pass
             # Ширина лівої панелі — її тепер можна тягнути мишею.
             try:
                 if self._sidebar_visible() and not self._sidebar_collapsed:
@@ -2330,9 +2288,60 @@ class BlackChpokIDE(tk.Tk):
                 self.layout.set("composer_height", height - self.v_split.sashpos(0))
             if self._bottom_shown and not self._dock_maximized:
                 self.layout.set("bottom_height", self._bottom_height)
-            layout.save(self.layout)
+            self._remember_workspace_state()
         except (tk.TclError, ValueError):
             pass
+
+    def _remember_workspace_state(self) -> None:
+        """Persist semantic pane identities, independent of Tk widget paths."""
+        self.layout.set_text("active_side", self._active_side)
+        self.layout.set_text("view", self._view)
+        for key, value in (
+            ("sidebar", self._sidebar_visible()), ("chat", self._chat_shown),
+            ("context", self._context_shown), ("preview", self._preview_shown),
+            ("bottom", self._bottom_shown), ("dock_maximized", self._dock_maximized),
+            ("browser_focused", self._browser_focused),
+        ):
+            self.layout.set_visible(key, value)
+        pages = {"tasks": self.task_center, "terminal": self.terminal,
+                 "search": self.project_search, "hub": self.model_hub}
+        selected = str(self.bottom_tabs.select())
+        for key, page in pages.items():
+            if str(page) == selected:
+                self.layout.set_text("bottom_tab", key)
+                break
+        layout.save(self.layout)
+
+    def _restore_workspace_state(self) -> None:
+        """Restore visibility and selection after the project/chat are bound."""
+        saved = self.layout
+        side = saved.get_text("active_side", "chats")
+        if side not in self._side_widgets:
+            side = "chats"
+        self.show_side(side)
+        self.toggle_sidebar(saved.is_visible("sidebar", True))
+        self.set_view(saved.get_text("view", self.settings.ui.view))
+        self.show_chat(saved.is_visible("chat", True))
+        self.toggle_context(saved.is_visible("context", self.settings.ui.context_visible))
+        self.toggle_preview(saved.is_visible("preview", False))
+        pages = {"tasks": self.task_center, "terminal": self.terminal,
+                 "search": self.project_search, "hub": self.model_hub}
+        page = pages.get(saved.get_text("bottom_tab", "tasks"), self.task_center)
+        self.bottom_tabs.select(page)
+        self.toggle_bottom(saved.is_visible("bottom", self.settings.ui.bottom_visible))
+        if saved.is_visible("browser_focused", False) and self._preview_shown:
+            self.toggle_browser_focus(True)
+        if saved.is_visible("dock_maximized", False) and self._bottom_shown:
+            self._set_dock_maximized(True)
+        self._sync_rail_state(self._active_side if self._sidebar_visible() else "")
+        self._sync_reveal_button()
+        self._apply_sash_positions()
+
+    def confirm_reset_layout(self) -> None:
+        if messagebox.askyesno("Скинути розкладку",
+                               "Повернути типове розташування та розміри панелей?",
+                               parent=self):
+            self.reset_layout()
 
     def reset_layout(self) -> None:
         """Скинути розкладку до типових значень."""
@@ -2503,14 +2512,10 @@ class BlackChpokIDE(tk.Tk):
 
         # Початковий вид: діалог або робоча область (як зберіг користувач).
         self._view = ""
-        self.set_view(getattr(self.settings.ui, "view", "chat"))
-        # A selected workspace is not necessarily the Code preset. Do not
-        # advertise a preset whose visibility settings have not been applied.
-        self._highlight_workspace("" if self._view == "workspace" else "minimal")
-        if self._view == "workspace" and self.has_project():
-            self.show_side("explorer")
-
-        self._sync_rail_state(getattr(self, "_active_side", ""))
+        self._restore_workspace_state()
+        # Browser and maximized dock have their own active presentation.
+        if not self._browser_focused and not self._dock_maximized:
+            self._highlight_workspace("" if self._view == "workspace" else "minimal")
         # Кнопка «☰» у шапці має відповідати реальному стану панелі одразу
         # після старту: якщо панель згорнута, розгорнути її треба мишею.
         self._sync_reveal_button()
@@ -3556,6 +3561,7 @@ class BlackChpokIDE(tk.Tk):
         widgets.Chip(footer, "Закрити", win.destroy).pack(side="right")
         # Вікно має бути в межах екрана, а не «900x600 з лівого верхнього кута».
         widgets.place_window(win, width=900, height=600, center_on=self)
+        widgets.remember_window(win, "text_report")
 
     def _copy_text(self, text: str) -> None:
         try:
@@ -4927,6 +4933,7 @@ class BlackChpokIDE(tk.Tk):
         window.configure(bg=theme.BG)
         window.geometry("760x560")
         window.transient(self)
+        widgets.remember_window(window, "agent_quality")
         # Шрифт беремо з теми вікна (``self.theme``), а не з ``self.fonts``:
         # такого атрибута у вікна немає, і кнопка меню падала з
         # AttributeError замість того, щоб показати звіт.
@@ -7976,6 +7983,7 @@ class BlackChpokIDE(tk.Tk):
             if window is None or not window.winfo_exists():
                 window = tk.Toplevel(self)
                 window.geometry("820x480")
+                widgets.remember_window(window, "agent_draft")
                 window.configure(bg=theme.BG)
                 window.protocol("WM_DELETE_WINDOW", self._hide_agent_draft)
                 label = tk.Label(window, text="Чернетка моделі — ще не записано",

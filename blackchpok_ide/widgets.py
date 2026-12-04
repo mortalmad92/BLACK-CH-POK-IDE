@@ -1107,6 +1107,79 @@ def place_window(window: tk.Misc, *, width: int = 0, height: int = 0,
         return
 
 
+def remember_window(window: tk.Misc, key: str, *, default_zoomed: bool = False) -> None:
+    """Persist a real window's position/size without moving popovers.
+
+    Each window has an independent stable key. A normal rectangle survives
+    maximize/minimize; configure events are debounced and the last valid
+    rectangle is flushed on destruction.
+    """
+    from . import layout
+
+    if getattr(window, "_window_memory_key", None):
+        return
+    window._window_memory_key = key
+    path = layout.layout_path().with_name("windows.json")
+    saved = layout.load(path)
+    geometry = saved.get_text(key)
+    try:
+        min_w, min_h = window.minsize()
+        restored = layout.safe_geometry(geometry, window.winfo_screenwidth(),
+                                        window.winfo_screenheight(), min_w, min_h)
+        if restored:
+            window.geometry(restored)
+        if saved.is_visible(key + ".zoomed", default_zoomed):
+            try:
+                window.state("zoomed")
+            except tk.TclError:
+                pass
+    except tk.TclError:
+        pass
+    cache = {"geometry": restored if 'restored' in locals() else "", "zoomed": False}
+    pending = [None]
+
+    def flush():
+        pending[0] = None
+        if not cache["geometry"] and not cache["zoomed"]:
+            return
+        state = layout.load(path)
+        if cache["geometry"]:
+            state.set_text(key, cache["geometry"])
+        state.set_visible(key + ".zoomed", cache["zoomed"])
+        layout.save(state, path)
+
+    def capture(event=None):
+        if event is not None and event.widget is not window:
+            return
+        try:
+            state = window.state()
+            if state not in ("normal", "zoomed") or not window.winfo_ismapped():
+                return
+            cache["zoomed"] = state == "zoomed"
+            if state == "normal" and window.winfo_width() > 1 and window.winfo_height() > 1:
+                cache["geometry"] = window.geometry()
+            if pending[0] is not None:
+                window.after_cancel(pending[0])
+            pending[0] = window.after(350, flush)
+        except tk.TclError:
+            return
+
+    def closed(event):
+        if event.widget is not window:
+            return
+        if pending[0] is not None:
+            try:
+                window.after_cancel(pending[0])
+            except tk.TclError:
+                pass
+        flush()
+
+    window.bind("<Configure>", capture, add="+")
+    window.bind("<Map>", capture, add="+")
+    window.bind("<Destroy>", closed, add="+")
+    window.after_idle(capture)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Модальні вікна
 # ─────────────────────────────────────────────────────────────────────────────

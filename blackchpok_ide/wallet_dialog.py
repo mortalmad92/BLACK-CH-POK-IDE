@@ -1933,6 +1933,7 @@ class GlobalOnChainChatDialog(tk.Toplevel):
             master._chpok_2fa_verified_until = time.time() + (_c_mins * 60)
             self.deiconify()
         self._build_ui()
+        widgets.remember_window(self, "global_chat")
         self._tick_chat()
 
     def _on_close(self) -> None:

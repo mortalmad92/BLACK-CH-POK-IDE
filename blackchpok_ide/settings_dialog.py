@@ -152,6 +152,9 @@ class SettingsDialog(tk.Toplevel):
         self._ensure_text_queue()
         # Позиція під розмір діалогу й межі екрана, а не «десь зверху».
         widgets.place_window(self, width=1060, height=660, center_on=master)
+        self.minsize(720, 480)
+        self.resizable(True, True)
+        widgets.remember_window(self, "settings")
 
     def _build(self) -> None:
         # Footer пакується ПЕРШИМ (side="bottom"): pack резервує нижню смугу
@@ -374,6 +377,8 @@ class SettingsDialog(tk.Toplevel):
 
     def _fit_height(self, notebook: ttk.Notebook, footer: ttk.Frame) -> None:
         """Підібрати висоту діалогу під вміст, не виходячи за екран."""
+        if getattr(self, "_window_memory_key", None):
+            return  # tab changes must not recenter a manually positioned window
         try:
             needed = notebook.winfo_reqheight() + footer.winfo_reqheight() + 40
             limit = max(560, self.winfo_screenheight() - 120)
