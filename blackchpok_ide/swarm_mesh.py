@@ -27,7 +27,10 @@ MIN_DISCRETE_VRAM_GB = 6.0
 MAX_SUPPLY_CHPOK = 21_000_000.0
 HALVING_INTERVAL_CHPOK = 2_100_000.0
 
-OWNER_PUBLIC_KEY_HEX = "5cb2b8cf81eddc588a73904103ec59556d1df82f9a9d43ff97fac99968eb3bce"
+# Canonical public Ed25519 key derived from the existing owner credential.
+# Public-only correction: never derive or trust a consensus key from an incoming
+# block, a mutable wallet setting, or an unverified local owner file.
+OWNER_PUBLIC_KEY_HEX = "7eb67c2b757f40cf1a918a135a776b8e8a166868607d06ab803154c30a788146"
 
 
 

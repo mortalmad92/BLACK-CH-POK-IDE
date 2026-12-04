@@ -4,11 +4,20 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
 from blackchpok_ide import swarm_mesh as mesh
 from blackchpok_ide.wallet_dialog import WalletCabinetDialog
+
+
+class OwnerPublicPinTests(unittest.TestCase):
+    def test_canonical_public_pin_matches_owner_confirmed_public_key(self):
+        self.assertEqual(mesh.OWNER_PUBLIC_KEY_HEX, "7eb67c2b757f40cf1a918a135a776b8e8a166868607d06ab803154c30a788146")
+        self.assertNotEqual(mesh.OWNER_PUBLIC_KEY_HEX, "5cb2b8cf81eddc588a73904103ec59556d1df82f9a9d43ff97fac99968eb3bce")
+        self.assertEqual(len(bytes.fromhex(mesh.OWNER_PUBLIC_KEY_HEX)), 32)
 
 
 class OwnerAuthorizationTests(unittest.TestCase):
@@ -101,6 +110,32 @@ class OwnerAuthorizationTests(unittest.TestCase):
         for field in ("public_key", "treasury_address"):
             self.write(dict(self.data, **{field: "modified"}))
             self.assert_denied()
+
+    def test_mint_and_governance_require_current_canonical_signature(self):
+        self.write()
+        chain = self.chain
+        chain._lock = threading.Lock()
+        chain.address = mesh.OWNER_TREASURY_ADDRESS
+        chain.params = dict(mesh.DEFAULT_NETWORK_PARAMS)
+        ts = time.time() - 1
+        prev = "0" * 64
+        sender, recipient = "GENESIS", mesh.OWNER_TREASURY_ADDRESS
+        sig = "test-genesis"
+        bh = chain._compute_hash(0, ts, prev, sender, recipient,
+                                 1_000_000.0, 0.0, 0.0, "GENESIS", 0, sig)
+        chain.blocks = [mesh.ChpokBlock(0, ts, prev, sender, recipient,
+                                       1_000_000.0, 0.0, 0.0, "GENESIS", 0, sig, bh)]
+        minted = chain.owner_mint_tokens(recipient=recipient, amount=1)
+        self.assertTrue(minted.signature.startswith("owner_ed25519:" + mesh.OWNER_PUBLIC_KEY_HEX + ":"))
+        chain.owner_update_economics(worker_pct=80, treasury_pct=15,
+                                    burn_pct=5, reward_per_1k=.5, min_vram=6)
+        self.assertEqual(chain.validate_ledger_security(chain.blocks), (True, "OK"))
+        self.assertEqual(chain._governance_params(chain.blocks[-1])["worker_share_pct"], 80.0)
+        # A different public pin must not authorize even otherwise valid blocks.
+        _, unrelated = mesh.generate_ed25519_keypair("unrelated-previous-pin-fixture")
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", unrelated):
+            self.assertFalse(chain.validate_ledger_security(chain.blocks)[0])
+            self.assertFalse(chain.is_owner())
 
     def test_existing_2fa_still_blocks_owner_operations(self):
         self.write()
