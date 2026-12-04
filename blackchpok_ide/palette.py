@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import tkinter as tk
 from pathlib import Path
 from tkinter import ttk
@@ -286,14 +287,20 @@ class SearchDialog(tk.Toplevel):
         try:
             count = self.editor.highlight_all_matches(needle, regex=regex, case=case)
             self.info.configure(text=f"Збігів: {count}" if needle else "Введіть текст для пошуку")
-        except (tk.TclError, ValueError) as exc:
-            self.info.configure(text=str(exc))
+        except (tk.TclError, ValueError, re.error) as exc:
+            for button in (self.prev_btn, self.next_btn, self.replace_btn, self.replace_all_btn):
+                button.state(["disabled"])
+            self.info.configure(text=f"Помилка пошуку: {exc}")
 
     def find_next(self) -> None:
         needle, regex, case = self._search_options()
         if not needle or not self.editor:
             return
-        found = self.editor.search(needle, regex=regex, case=case)
+        try:
+            found = self.editor.search(needle, regex=regex, case=case)
+        except (tk.TclError, re.error) as exc:
+            self.info.configure(text=f"Помилка пошуку: {exc}")
+            return
         self._live_highlight()
         if not found:
             self.info.configure(text="Збігів немає")
@@ -302,7 +309,11 @@ class SearchDialog(tk.Toplevel):
         needle, regex, case = self._search_options()
         if not needle or not self.editor:
             return
-        found = self.editor.search(needle, backwards=True, regex=regex, case=case)
+        try:
+            found = self.editor.search(needle, backwards=True, regex=regex, case=case)
+        except (tk.TclError, re.error) as exc:
+            self.info.configure(text=f"Помилка пошуку: {exc}")
+            return
         self._live_highlight()
         if not found:
             self.info.configure(text="Збігів немає")
@@ -311,10 +322,25 @@ class SearchDialog(tk.Toplevel):
         if not self.editor:
             return
         selected = self.editor.selected_text()
-        needle = self.find_entry.get()
-        if selected and (selected == needle or selected.lower() == needle.lower()):
-            self.editor.text.delete("sel.first", "sel.last")
-            self.editor.text.insert("insert", self.replace_entry.get())
+        needle, regex, case = self._search_options()
+        if not needle:
+            return
+        replacement = self.replace_entry.get()
+        if selected:
+            try:
+                if regex:
+                    match = re.fullmatch(needle, selected, 0 if case else re.IGNORECASE)
+                    matches = match is not None
+                    if match is not None:
+                        replacement = match.expand(replacement)
+                else:
+                    matches = selected == needle if case else selected.casefold() == needle.casefold()
+                if matches:
+                    self.editor.text.delete("sel.first", "sel.last")
+                    self.editor.text.insert("insert", replacement)
+            except (re.error, tk.TclError, IndexError) as exc:
+                self.info.configure(text=f"Помилка заміни: {exc}")
+                return
         self.find_next()
 
     def replace_all(self) -> None:
@@ -326,12 +352,10 @@ class SearchDialog(tk.Toplevel):
             return
         content = self.editor.get_text()
         if self.regex_var.get():
-            import re
-
             flags = 0 if self.case_var.get() else re.IGNORECASE
             try:
                 updated, count = re.subn(needle, replacement, content, flags=flags)
-            except re.error as exc:
+            except (re.error, IndexError) as exc:
                 self.info.configure(text=f"Regex: {exc}")
                 return
         else:
@@ -339,8 +363,6 @@ class SearchDialog(tk.Toplevel):
                 count = content.count(needle)
                 updated = content.replace(needle, replacement)
             else:
-                import re
-
                 count = len(re.findall(re.escape(needle), content, re.IGNORECASE))
                 updated = re.sub(re.escape(needle), replacement.replace("\\", "\\\\"), content, flags=re.IGNORECASE)
         self.editor.set_text(updated)
