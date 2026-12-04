@@ -8,10 +8,12 @@ from __future__ import annotations
 import hashlib
 import hmac
 import importlib
+import json
 import platform
 import re
 import threading
 
+from . import portable_key_vault as vault
 from .portable_key_vault import open_key
 
 _SERVICE = "BlackChpokIDE.PortableKeyVault.v1"
@@ -108,3 +110,102 @@ def forget_unlock(encrypted: bytes, kind: str) -> None:
             _call(backend, "delete_password", account)
         if _call(backend, "get_password", account) is not None:
             raise DeviceStoreUnavailable("Device enrollment could not be removed.")
+
+
+def _checkpoint_account(address: str) -> str:
+    if not isinstance(address, str) or not re.fullmatch(r"chpok1[0-9a-f]{38,64}", address):
+        raise ValueError("Invalid wallet address.")
+    return "checkpoint:" + address
+
+
+def _parse_checkpoint(value: str | None) -> tuple[str, str] | None:
+    if value is None:
+        return None
+    try:
+        data = json.loads(value)
+        if (set(data) != {"revision", "manifest_sha256"}
+                or not re.fullmatch(r"[0-9a-f]{32}", data["revision"])
+                or not re.fullmatch(r"[0-9a-f]{64}", data["manifest_sha256"])):
+            raise ValueError()
+        return data["revision"], data["manifest_sha256"]
+    except Exception:
+        raise DeviceStoreUnavailable("Invalid stored recovery checkpoint.") from None
+
+
+def load_checkpoint(address: str) -> tuple[str, str] | None:
+    """Read a device's trusted revision, not a cloud-supplied latest pointer."""
+    account = _checkpoint_account(address)
+    with _LOCK:
+        return _parse_checkpoint(_call(_native_backend(), "get_password", account))
+
+
+def pin_verified_revision(address: str, revision: str, recovery_passphrase: str,
+                          local_dir, cloud_dir, *, consent: bool = False,
+                          expected_previous: tuple[str, str] | None = None,
+                          previous_passphrase: str | None = None) -> tuple[str, str]:
+    """Pin a verified snapshot with explicit consent and compare-and-set.
+
+    Existing checkpoints are never replaced implicitly. Advancement also
+    verifies the previous pinned snapshot and preservation of its wallet
+    identity, protected fields and owner credential, if present. A missing
+    previous revision requires a separate deliberate recovery procedure.
+    """
+    if consent is not True:
+        raise PermissionError("Explicit checkpoint consent required.")
+    account = _checkpoint_account(address)
+    with _LOCK:
+        backend = _native_backend()
+        current = _parse_checkpoint(_call(backend, "get_password", account))
+        if current != expected_previous:
+            raise PermissionError("Trusted checkpoint changed or was not supplied.")
+        local, cloud = vault._revision_dirs(local_dir, cloud_dir, revision)
+        manifest, _, keys = vault._verified_revision(local, cloud, revision, recovery_passphrase)
+        wallet = json.loads(keys["wallet"].decode("utf-8-sig"))
+        if wallet.get("address") != address:
+            raise PermissionError("Revision wallet identity mismatch.")
+        new = (revision, hashlib.sha256(manifest).hexdigest())
+        if current == new:
+            return new
+        if current is not None:
+            old_local, old_cloud = vault._revision_dirs(local_dir, cloud_dir, current[0])
+            _, _, old_keys = vault._verified_revision(
+                old_local, old_cloud, current[0],
+                recovery_passphrase if previous_passphrase is None else previous_passphrase,
+                current[1])
+            old_wallet = json.loads(old_keys["wallet"].decode("utf-8-sig"))
+            from .swarm_mesh import _wallet_protection_preserved
+            if not _wallet_protection_preserved(wallet, old_wallet):
+                raise PermissionError("Revision would change identity or weaken wallet protection.")
+            if "owner" in old_keys and ("owner" not in keys or
+                    not hmac.compare_digest(keys["owner"], old_keys["owner"])):
+                raise PermissionError("Revision would discard or change the pinned owner key.")
+        encoded = json.dumps({"revision": new[0], "manifest_sha256": new[1]}, sort_keys=True)
+        # Re-read before writing to detect changes during verification.
+        if _parse_checkpoint(_call(backend, "get_password", account)) != current:
+            raise PermissionError("Trusted checkpoint changed during verification.")
+        _call(backend, "set_password", account, encoded)
+        if _parse_checkpoint(_call(backend, "get_password", account)) != new:
+            raise DeviceStoreUnavailable("Recovery checkpoint could not be verified.")
+        return new
+
+
+def recover_pinned_revision(address: str, kind: str, recovery_passphrase: str,
+                            local_dir, cloud_dir) -> bytes:
+    """Recover only the revision pinned in the native credential store.
+
+    Missing/unavailable checkpoint is an error, never a cloud fallback.
+    """
+    _checkpoint_account(address)
+    with _LOCK:
+        backend = _native_backend()
+        checkpoint = _parse_checkpoint(_call(backend, "get_password", _checkpoint_account(address)))
+        if checkpoint is None:
+            raise PermissionError("No trusted recovery checkpoint on this device.")
+        local, cloud = vault._revision_dirs(local_dir, cloud_dir, checkpoint[0])
+        _, _, keys = vault._verified_revision(local, cloud, checkpoint[0],
+                                               recovery_passphrase, checkpoint[1])
+        if json.loads(keys["wallet"].decode("utf-8-sig")).get("address") != address:
+            raise PermissionError("Pinned wallet identity mismatch.")
+        return vault.recover_encrypted_revision(
+            checkpoint[0], kind, recovery_passphrase, local_dir, cloud_dir,
+            expected_manifest_sha256=checkpoint[1])

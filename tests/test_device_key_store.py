@@ -1,5 +1,7 @@
 """Native credential-store contract tests; never touch the real OS keyring."""
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -104,3 +106,82 @@ class NativeBackendSelectionTests(unittest.TestCase):
                     device.importlib, "import_module", side_effect=ImportError()):
                 with self.assertRaises(device.DeviceStoreUnavailable):
                     device._native_backend()
+
+
+class RecoveryCheckpointTests(unittest.TestCase):
+    def setUp(self):
+        DeviceKeyStoreTests.setUp(self)
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.local = Path(tmp.name) / "local"
+        self.cloud = Path(tmp.name) / "cloud"
+        self.local.mkdir()
+        self.cloud.mkdir()
+        self.address = json.loads(self.raw)["address"]
+
+    def revision(self, raw=None):
+        return vault.create_encrypted_revision(self.raw if raw is None else raw,
+                    self.password, self.local, self.cloud)
+
+    def pin(self, revision, **kwargs):
+        return device.pin_verified_revision(self.address, revision, self.password,
+                    self.local, self.cloud, **kwargs)
+
+    def test_checkpoint_requires_explicit_consent_and_authenticated_revision(self):
+        revision = self.revision()
+        with self.assertRaises(PermissionError):
+            self.pin(revision)
+        with self.assertRaises(ValueError):
+            device.pin_verified_revision(self.address, revision, "wrong",
+                                          self.local, self.cloud, consent=True)
+        self.backend.set_password.assert_not_called()
+
+    def test_checkpoint_recovery_refuses_missing_or_unavailable_store(self):
+        with self.assertRaises(PermissionError):
+            device.recover_pinned_revision(self.address, "wallet", self.password,
+                                           self.local, self.cloud)
+        self.backend.get_password.side_effect = OSError()
+        with self.assertRaises(device.DeviceStoreUnavailable):
+            device.recover_pinned_revision(self.address, "wallet", self.password,
+                                           self.local, self.cloud)
+
+    def test_checkpoint_advance_and_recover_only_selected_revision(self):
+        first = self.revision()
+        old = self.pin(first, consent=True)
+        data = json.loads(self.raw)
+        data["gpu_allocation_pct"] = 50
+        updated = json.dumps(data).encode()
+        second = self.revision(updated)
+        with self.assertRaises(PermissionError):
+            self.pin(second, consent=True)
+        new = self.pin(second, consent=True, expected_previous=old)
+        self.assertEqual(device.load_checkpoint(self.address), new)
+        self.assertEqual(device.recover_pinned_revision(self.address, "wallet",
+                         self.password, self.local, self.cloud), updated)
+        with self.assertRaises(ValueError):
+            vault.recover_encrypted_revision(first, "wallet", self.password,
+                         self.local, self.cloud, expected_manifest_sha256=new[1])
+
+    def test_checkpoint_rejects_identity_change_and_2fa_downgrade(self):
+        data = json.loads(self.raw)
+        data["totp_confirmed"] = True
+        data["totp_secret_enc"] = "synthetic"
+        first = self.revision(json.dumps(data).encode())
+        old = self.pin(first, consent=True)
+        weaker = self.revision()
+        with self.assertRaises(PermissionError):
+            self.pin(weaker, consent=True, expected_previous=old)
+        self.assertEqual(device.load_checkpoint(self.address), old)
+        secret = "b" * 64
+        _, pub = mesh.generate_ed25519_keypair(secret)
+        another = self.revision(json.dumps({"address": mesh.address_from_pubkey(pub),
+                                            "secret": secret}).encode())
+        with self.assertRaises(PermissionError):
+            self.pin(another, consent=True, expected_previous=old)
+        self.assertEqual(device.load_checkpoint(self.address), old)
+
+    def test_corrupted_checkpoint_is_not_treated_as_first_enrollment(self):
+        self.entries[device._SERVICE, device._checkpoint_account(self.address)] = "broken"
+        with self.assertRaises(device.DeviceStoreUnavailable):
+            self.pin(self.revision(), consent=True)
+        self.backend.set_password.assert_not_called()
