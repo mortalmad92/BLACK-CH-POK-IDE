@@ -755,6 +755,9 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
     rows = []
     selection = [-1]
     bindings = []
+    key_bindings = []
+    key_tag = str(win) + "_menu_keys"
+    focus = None
     def _forget(event):
         global _ACTIVE_CONTEXT_MENU
         if event.widget is not win:
@@ -767,6 +770,18 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
             except tk.TclError:
                 pass
         bindings.clear()
+        if focus is not None:
+            try:
+                focus.bindtags(tuple(tag for tag in focus.bindtags() if tag != key_tag))
+            except tk.TclError:
+                pass
+        for sequence, binding in key_bindings:
+            try:
+                top.unbind_class(key_tag, sequence)
+                top.deletecommand(binding)
+            except tk.TclError:
+                pass
+        key_bindings.clear()
     win.bind("<Destroy>", _forget, add="+")
 
     def _close_menu(_ev=None):
@@ -860,17 +875,27 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
     # Keep the original text field focused (and its selection intact). The
     # menu never grabs input, including inside an existing modal dialog.
     def bind_outside():
+        nonlocal focus
         if not win.winfo_exists():
             return
-        for sequence, callback in (("<ButtonPress-1>", _outside),
-                                   ("<ButtonPress-3>", _outside),
-                                   ("<Escape>", _close_menu),
-                                   ("<Up>", lambda e: move(-1)),
-                                   ("<Down>", lambda e: move(1)),
-                                   ("<Return>", choose)):
-            binding = top.bind(sequence, callback, add="+")
+        for sequence in ("<ButtonPress-1>", "<ButtonPress-3>"):
+            binding = top.bind(sequence, _outside, add="+")
             if binding:
                 bindings.append((sequence, binding))
+        try:
+            focus = top.focus_get() or master
+            # Before widget-level handlers: Enter in the composer must not
+            # send a message while a context menu is handling the key.
+            focus.bindtags((key_tag, *focus.bindtags()))
+            for sequence, callback in (("<Escape>", _close_menu),
+                                       ("<Up>", lambda e: move(-1)),
+                                       ("<Down>", lambda e: move(1)),
+                                       ("<Return>", choose)):
+                binding = top.bind_class(key_tag, sequence, callback)
+                if binding:
+                    key_bindings.append((sequence, binding))
+        except (tk.TclError, KeyError):
+            pass
     top.after_idle(bind_outside)
     win.bind("<Escape>", _close_menu)
     win.bind("<Up>", lambda e: move(-1))
