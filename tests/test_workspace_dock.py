@@ -229,6 +229,65 @@ class WorkspaceDockTests(unittest.TestCase):
         self.root.update()
         self.assertEqual(seen, [(None, None)])
 
+    def test_palette_live_filter_and_empty_enter(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.palette import Palette
+        self.root.deiconify()
+        first, second = Mock(), Mock()
+        palette = Palette(self.root, theme.Theme(self.root), "Files",
+                          [("index.html", "", first), ("script.js", "", second)],
+                          action_label="Відкрити")
+        palette.entry.insert(0, "missing")
+        self.assertTrue(palette.choose_btn.instate(["disabled"]))
+        self.assertEqual(palette._choose(), "break")
+        self.assertTrue(palette.winfo_exists())
+        palette.query_var.set("script")
+        self.assertEqual(palette.listbox.size(), 1)
+        self.assertEqual(palette.choose_btn.cget("text"), "Відкрити")
+        palette._choose()
+        self.root.update()
+        first.assert_not_called()
+        second.assert_called_once_with()
+
+    def test_search_dialog_single_instance_and_invalid_regex(self):
+        import re
+        from blackchpok_ide import theme
+        from blackchpok_ide.palette import SearchDialog
+        editor = Mock()
+        editor.highlight_all_matches.side_effect = lambda needle, regex, case: (
+            len(re.findall(needle, "abc abc")) if regex else 2)
+        first = SearchDialog(self.root, theme.Theme(self.root), editor)
+        second = SearchDialog(self.root, theme.Theme(self.root), editor)
+        self.assertFalse(first.winfo_exists())
+        self.assertIs(self.root._active_search_dialog, second)
+        second.regex_var.set(True)
+        second.find_var.set("[")
+        self.assertTrue(second.next_btn.instate(["disabled"]))
+        self.assertIn("Помилка", second.info.cget("text"))
+        second.find_var.set("abc")
+        self.assertFalse(second.next_btn.instate(["disabled"]))
+        self.assertIn("2", second.info.cget("text"))
+        second.next_btn.invoke()
+        editor.search.assert_called_once_with("abc", regex=True, case=False)
+        self.assertIsNone(self.root.grab_current())
+        second.destroy()
+        self.assertIsNone(self.root._active_search_dialog)
+
+    def test_replace_one_respects_case_and_regex_groups(self):
+        from blackchpok_ide.palette import SearchDialog
+        editor = Mock()
+        editor.selected_text.return_value = "ABC"
+        ui = SimpleNamespace(editor=editor, _search_options=lambda: ("abc", False, True),
+                             replace_entry=Mock(), find_next=Mock(), info=Mock())
+        ui.replace_entry.get.return_value = "changed"
+        SearchDialog.replace_one(ui)
+        editor.text.delete.assert_not_called()
+        ui._search_options = lambda: ("(A)(BC)", True, True)
+        ui.replace_entry.get.return_value = r"\2-\1"
+        SearchDialog.replace_one(ui)
+        editor.text.delete.assert_called_once_with("sel.first", "sel.last")
+        editor.text.insert.assert_called_once_with("insert", "BC-A")
+
     def test_destroyed_tooltip_cancels_pending_callback(self):
         from blackchpok_ide import widgets
         button = tk.Label(self.root, text="Tip")
