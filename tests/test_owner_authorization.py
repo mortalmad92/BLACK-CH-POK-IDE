@@ -112,6 +112,58 @@ class OwnerAuthorizationTests(unittest.TestCase):
                 burn_pct=3, reward_per_1k=.5, min_vram=6)
         self.chain._save_chain.assert_not_called()
 
+    def test_owner_restore_from_drive_does_not_replace_either_copy(self):
+        vault = self.path.parent / "drive"
+        vault.mkdir()
+        cloud = vault / self.path.name
+        cloud.write_text(json.dumps(self.data), encoding="utf-8-sig")
+        original = cloud.read_bytes()
+        self.assertTrue(mesh.restore_missing_owner_key(self.path.parent, vault))
+        self.assertTrue(self.chain.is_owner())
+        self.assertEqual(cloud.read_bytes(), original)
+        self.path.write_text("invalid local file", encoding="utf-8")
+        self.assertFalse(mesh.restore_missing_owner_key(self.path.parent, vault))
+        self.assertEqual(self.path.read_text(), "invalid local file")
+        self.assertEqual(cloud.read_bytes(), original)
+        self.assertFalse(self.chain.is_owner())
+
+    def test_invalid_drive_owner_file_is_not_imported(self):
+        vault = self.path.parent / "drive"
+        vault.mkdir()
+        cloud = vault / self.path.name
+        cloud.write_text(json.dumps(dict(self.data, private_key="not-owner")),
+                         encoding="utf-8")
+        self.assertFalse(mesh.restore_missing_owner_key(self.path.parent, vault))
+        self.assertFalse(self.path.exists())
+
+    def test_safe_diagnostics_distinguish_key_failures(self):
+        self.assertEqual(self.chain.owner_access_status(), "OWNER_LOCAL_KEY_MISSING")
+        self.path.write_text("{", encoding="utf-8")
+        self.assertEqual(self.chain.owner_access_status(), "OWNER_KEY_FORMAT_INVALID")
+        self.write(dict(self.data, public_key="wrong"))
+        self.assertEqual(self.chain.owner_access_status(), "OWNER_IDENTITY_MISMATCH")
+        self.write()
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", "0" * 64):
+            self.assertEqual(self.chain.owner_access_status(), "OWNER_SIGNATURE_MISMATCH")
+        self.chain.google_email = "member@example.invalid"
+        self.assertEqual(self.chain.owner_access_status(), "OWNER_ACCOUNT_MISMATCH")
+        self.chain.google_email = self.owner_email
+        self.assertEqual(self.chain.owner_access_status(), "OWNER_VERIFIED")
+
+    def test_owner_page_is_created_when_verified_key_becomes_available(self):
+        ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain),
+                             _owner_page=None, _role_badge=None)
+        ui._owner_access_allowed = lambda: WalletCabinetDialog._owner_access_allowed(ui)
+        def build_page():
+            ui._owner_page = object()
+        ui._build_owner_page = Mock(side_effect=build_page)
+        self.assertFalse(WalletCabinetDialog._sync_owner_access(ui))
+        ui._build_owner_page.assert_not_called()
+        self.write()
+        self.assertTrue(WalletCabinetDialog._sync_owner_access(ui))
+        self.assertTrue(WalletCabinetDialog._sync_owner_access(ui))
+        ui._build_owner_page.assert_called_once_with()
+
     def test_revoked_key_removes_open_owner_page_and_badge(self):
         import tkinter as tk
         from tkinter import ttk

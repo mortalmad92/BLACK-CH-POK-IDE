@@ -492,6 +492,20 @@ def find_desktop_gdrive_vault() -> Path | None:
     candidates.extend([Path.home() / "Google Drive" / "My Drive", Path.home() / "Google Drive"])
     for root in candidates:
         try:
+            vault = root / "BlackChpokIDE_Vault"
+            if vault.is_dir() and (vault / "owner_master.key").is_file():
+                return vault
+        except OSError:
+            continue
+    for root in candidates:
+        try:
+            vault = root / "BlackChpokIDE_Vault"
+            if vault.is_dir() and (vault / "chpok_wallet.key").is_file():
+                return vault
+        except OSError:
+            continue
+    for root in candidates:
+        try:
             if root.is_dir() and (root / "desktop.ini").exists() or (root.parent == root and root.exists() and "google" in str(root).lower()):
                 vdir = root / "BlackChpokIDE_Vault"
                 vdir.mkdir(parents=True, exist_ok=True)
@@ -543,7 +557,11 @@ def sync_keys_with_desktop_gdrive(chain_dir: Path) -> str:
     vdir = find_desktop_gdrive_vault()
     if vdir is None:
         return ""
-    for fname in ("owner_master.key", "chpok_wallet.key", "user_identity.key", "wallet.json"):
+    # Owner identity is not a mutable wallet preference. Never replace either
+    # copy just because its timestamp is newer. Restore only a missing local
+    # copy after verifying the canonical signing key on this PC.
+    restore_missing_owner_key(chain_dir, vdir)
+    for fname in ("chpok_wallet.key", "user_identity.key", "wallet.json"):
         loc = chain_dir / fname
         cld = vdir / fname
         if cld.is_file():
@@ -639,12 +657,37 @@ def _verified_owner_private_key(data: dict[str, Any]) -> str:
     raise PermissionError("Owner key cannot sign with the canonical Ed25519 key.")
 
 
+def restore_missing_owner_key(chain_dir: Path, vault_dir: Path) -> bool:
+    """Restore a verified owner file locally, without changing the Drive copy.
+
+    Exclusive creation prevents racing a pre-existing key. No key contents,
+    hashes or signatures are returned, logged or sent over the network.
+    """
+    local = Path(chain_dir) / "owner_master.key"
+    source = Path(vault_dir) / "owner_master.key"
+    if local.exists():
+        return False
+    try:
+        raw = source.read_bytes()
+        _verified_owner_private_key(json.loads(raw.decode("utf-8-sig")))
+        with local.open("xb") as out:
+            try:
+                out.write(raw)
+            except OSError:
+                out.close()
+                local.unlink(missing_ok=True)
+                raise
+        return True
+    except Exception:
+        return False
+
+
 def verify_single_key_hashes(key_path: Path, is_owner_file: bool = False) -> tuple[bool, str]:
     """Cryptographically verifies internal SHA-256 hashes of a key file."""
     if not key_path.is_file():
         return False, f"Missing key file: {key_path.name}"
     try:
-        data = json.loads(key_path.read_text(encoding="utf-8"))
+        data = json.loads(key_path.read_text(encoding="utf-8-sig"))
         if is_owner_file:
             _verified_owner_private_key(data)
             return True, "Owner identity and Ed25519 signing key verified"
@@ -659,6 +702,8 @@ def verify_single_key_hashes(key_path: Path, is_owner_file: bool = False) -> tup
                 return False, "Wallet address SHA-256 hash mismatch!"
             return True, "Wallet key hashes verified"
     except Exception as exc:
+        if is_owner_file:
+            return False, "Owner key verification failed"
         return False, f"Key parse error: {exc}"
 
 
@@ -978,18 +1023,45 @@ class BlackChpokChain:
 
     def _require_owner_key(self) -> str:
         if getattr(self, "_force_non_owner", False) or getattr(self, "_isolated", False):
-            raise PermissionError("Owner access disabled for this node.")
+            raise PermissionError("OWNER_NODE_DISABLED")
         try:
-            data = json.loads(self.owner_key_path.read_text(encoding="utf-8"))
-            private_key = _verified_owner_private_key(data)
-            mail = str(self.google_email or "").strip().lower()
-            if mail and not hmac.compare_digest(
-                    hashlib.sha256(mail.encode("utf-8")).hexdigest(), OWNER_EMAIL_HASH):
-                raise PermissionError("Owner account mismatch.")
-            return private_key
+            data = json.loads(self.owner_key_path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            raise PermissionError("OWNER_LOCAL_KEY_MISSING") from None
+        except (UnicodeError, ValueError):
+            raise PermissionError("OWNER_KEY_FORMAT_INVALID") from None
         except Exception:
-            # Never surface secret values, file contents, or parsing details.
-            raise PermissionError("Owner Master Key verification failed.") from None
+            raise PermissionError("OWNER_KEY_UNREADABLE") from None
+        try:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: F401
+        except ImportError:
+            raise PermissionError("OWNER_CRYPTO_UNAVAILABLE") from None
+        try:
+            private_key = _verified_owner_private_key(data)
+        except PermissionError as exc:
+            # Map only fixed, developer-defined errors; never expose raw values.
+            code = {
+                "Invalid Owner Master Key.": "OWNER_KEY_FORMAT_INVALID",
+                "Owner private key missing.": "OWNER_PRIVATE_KEY_MISSING",
+                "Owner Master Key identity mismatch.": "OWNER_IDENTITY_MISMATCH",
+                "Owner key cannot sign with the canonical Ed25519 key.": "OWNER_SIGNATURE_MISMATCH",
+            }.get(str(exc), "OWNER_KEY_INVALID")
+            raise PermissionError(code) from None
+        except Exception:
+            raise PermissionError("OWNER_KEY_INVALID") from None
+        mail = str(self.google_email or "").strip().lower()
+        if mail and not hmac.compare_digest(
+                hashlib.sha256(mail.encode("utf-8")).hexdigest(), OWNER_EMAIL_HASH):
+            raise PermissionError("OWNER_ACCOUNT_MISMATCH")
+        return private_key
+
+    def owner_access_status(self) -> str:
+        """Safe diagnostic code, without key material, email or file contents."""
+        try:
+            self._require_owner_key()
+            return "OWNER_VERIFIED"
+        except PermissionError as exc:
+            return str(exc)
 
     def is_owner(self) -> bool:
         try:
