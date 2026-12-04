@@ -275,12 +275,12 @@ class HeaderBar(tk.Frame):
         self.quick_gemini_btn.pack(side="left", padx=(0, 4))
         widgets.Tip(self.quick_gemini_btn, "Gemini cloud tandem: permanently active")
         self.quick_web_btn = widgets.HoverLabel(
-            git, text="\U0001f50e Web: ON", command=lambda: self._command("agent.toggle_web"),
+            git, text="\U0001f50e Web Tools", command=lambda: self._command("agent.toggle_web"),
             bg=theme.BG_CARD, fg=theme.FG, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, SMALL_SIZE, "bold"), padx=8, pady=3)
         self.quick_web_btn.configure(bg="#161B22", padx=6, pady=2)
         self.quick_web_btn.pack(side="left", padx=(0, 4))
-        widgets.Tip(self.quick_web_btn, "Multi-engine web search: permanently active")
+        widgets.Tip(self.quick_web_btn, "Open web search and agent tools")
         self.quick_hub_btn = widgets.HoverLabel(
             git, text="\U0001f4e6 Hub", command=lambda: self._command("view.model_hub"),
             bg=theme.BG_ALT, fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
@@ -822,26 +822,16 @@ class HeaderBar(tk.Frame):
         dd_keys = ("cat_file", "cat_edit", "cat_view", "cat_mode", "agent", "model", "project", "git")
 
         def _close_all_popups():
-            try:
-                top = self.winfo_toplevel()
-                for w in list(top.winfo_children()):
-                    if w.winfo_class() == "Toplevel":
-                        try:
-                            w.grab_release()
-                        except Exception:
-                            pass
-                        w.destroy()
-            except Exception:
-                pass
+            # Only close menus/popovers owned by the navigation system.
+            # Wallet, settings and other independent dialogs must survive.
+            widgets.close_context_menu()
+            widgets.close_popovers()
 
         def _switch_to(hit_key: str, immediate: bool = False):
             if not hit_key:
                 return
-            if hit_key == self._active_dd_key:
-                top = self.winfo_toplevel()
-                tops = [w for w in top.winfo_children() if w.winfo_class() == "Toplevel" and w.winfo_ismapped()]
-                if tops:
-                    return
+            if hit_key == self._active_dd_key and widgets.context_menu_open():
+                return
             self._active_dd_key = hit_key
             if self._dd_timer is not None:
                 try:
@@ -850,15 +840,15 @@ class HeaderBar(tk.Frame):
                     pass
                 self._dd_timer = None
             def _open_new(k=hit_key):
+                self._dd_timer = None
+                if self.grab_current() is not None:
+                    return
                 _close_all_popups()
                 try:
                     from . import widgets
                     if getattr(widgets.Tip, "_ACTIVE_TIP", None) is not None:
                         widgets.Tip._ACTIVE_TIP._hide()
                     top = self.winfo_toplevel()
-                    for attr in ("_model_popup", "_mode_popup", "_git_popup", "_project_popup"):
-                        if hasattr(top, attr):
-                            setattr(top, attr, None)
                 except Exception:
                     pass
                 if k == "agent":
@@ -980,7 +970,7 @@ class HeaderBar(tk.Frame):
 
                         items_m.append(("", None))
                         items_m.append(("📦  Керувати моделями (Хаб)", lambda: self._command("view.model_hub")))
-                        items_m.append(("⟳  Перезапустити рушій моделі", lambda: top._restart_model_server() if hasattr(top, "_restart_model_server") else None))
+                        items_m.append(("⟳  Перезапустити рушій моделі", lambda: self._command("model.restart")))
                         widgets.context_menu(self, items_m, _EvM())
                         return
                 self._menu(k)
@@ -1345,7 +1335,8 @@ class HeaderBar(tk.Frame):
         if button is None:
             return
         try:
-            button.configure(fg=theme.FG_DIM if enabled else theme.FG_FAINT)
+            button.configure(state="normal" if enabled else "disabled",
+                             fg=theme.FG_DIM if enabled else theme.FG_FAINT)
         except tk.TclError:
             pass
 

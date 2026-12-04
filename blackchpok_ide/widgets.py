@@ -48,6 +48,7 @@ class HoverLabel(tk.Label):
             font = theme.font(9)
         self._semantic_icon = bool(icon)
         self._icon_size = icon_size
+        kwargs.setdefault("takefocus", bool(callable(command)))
         super().__init__(master, text=text, bg=bg, fg=fg, font=font, padx=padx, pady=pady,
                          anchor=anchor, bd=0, highlightthickness=0, cursor="hand2", **kwargs)
         # Кольори кешуються як РОЛІ палітри (ключі теми), а не лише значення:
@@ -71,6 +72,8 @@ class HoverLabel(tk.Label):
         self.bind("<Leave>", self._on_leave)
         self.bind("<Button-1>", self._on_press)
         self.bind("<ButtonRelease-1>", self._on_release)
+        self.bind("<Return>", self._on_key)
+        self.bind("<space>", self._on_key)
         self._vec_name, self._vec_rest = (icon, text) if icon else icons.resolve_glyph(text)
         if self._vec_name:
             self._apply_vec_icon(fg, initial=True)
@@ -140,10 +143,18 @@ class HoverLabel(tk.Label):
             _bg, _fg, hover_bg, _hover_fg, _a_bg, _a_fg = self._colours()
             super().configure(bg=hover_bg)
 
+    def invoke(self):
+        if str(self.cget("state")) != "disabled" and callable(self._command):
+            return self._command()
+        return None
+
+    def _on_key(self, _event=None):
+        self.invoke()
+        return "break"
+
     def _on_release(self, _event=None) -> None:
         self._on_leave()
-        if self._command is not None:
-            self._command()
+        self.invoke()
 
 
 FG_ACTIVE_FG = theme.FG_BRIGHT
@@ -198,7 +209,11 @@ class IconButton(tk.Label):
             Tip(self, tooltip)
         self.bind("<Enter>", self._on_enter)
         self.bind("<Leave>", self._on_leave)
+        self.configure(takefocus=kwargs.get("takefocus", bool(callable(command))),
+                       state=kwargs.get("state", "normal"))
         self.bind("<ButtonRelease-1>", self._on_click)
+        self.bind("<Return>", self._on_key)
+        self.bind("<space>", self._on_key)
 
     def _on_enter(self, _e=None):
         try:
@@ -212,9 +227,17 @@ class IconButton(tk.Label):
         except Exception:
             pass
 
+    def invoke(self):
+        if str(self.cget("state")) != "disabled" and callable(self._cmd):
+            return self._cmd()
+        return None
+
     def _on_click(self, _e=None):
-        if callable(self._cmd):
-            self._cmd()
+        self.invoke()
+
+    def _on_key(self, _e=None):
+        self.invoke()
+        return "break"
 
 
 class Pill(tk.Frame):
@@ -677,6 +700,25 @@ class ScrollFrame(ttk.Frame):
 
 _ACTIVE_CONTEXT_MENU: Optional[tk.Toplevel] = None
 
+
+def context_menu_open() -> bool:
+    try:
+        return bool(_ACTIVE_CONTEXT_MENU is not None
+                    and _ACTIVE_CONTEXT_MENU.winfo_exists()
+                    and _ACTIVE_CONTEXT_MENU.winfo_ismapped())
+    except tk.TclError:
+        return False
+
+
+def close_context_menu() -> None:
+    global _ACTIVE_CONTEXT_MENU
+    menu, _ACTIVE_CONTEXT_MENU = _ACTIVE_CONTEXT_MENU, None
+    if menu is not None:
+        try:
+            menu.destroy()
+        except tk.TclError:
+            pass
+
 def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[], None]]]],
                  event) -> None:
     try:
@@ -686,12 +728,7 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
         pass
     """BlackChpok IDE 3.0.0."""
     global _ACTIVE_CONTEXT_MENU
-    if _ACTIVE_CONTEXT_MENU is not None:
-        try:
-            _ACTIVE_CONTEXT_MENU.destroy()
-        except Exception:
-            pass
-        _ACTIVE_CONTEXT_MENU = None
+    close_context_menu()
 
     top = master.winfo_toplevel()
     win = tk.Toplevel(top)
@@ -752,11 +789,13 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
         row.bind("<Leave>", lambda _e, r=row, bbg=base_bg, bfg=base_fg: r.configure(bg=bbg, fg=bfg))
         def _invoke(_e, fn=command):
             _close_menu()
-            try:
-                fn()
-            except Exception:
-                pass
+            # Tk's callback error reporting must see failures, not silently
+            # treat a broken command as a successful menu click.
+            fn()
+        row.configure(takefocus=True)
         row.bind("<ButtonRelease-1>", _invoke)
+        row.bind("<Return>", _invoke)
+        row.bind("<space>", _invoke)
 
     win.update_idletasks()
     mw, mh = win.winfo_reqwidth(), win.winfo_reqheight()

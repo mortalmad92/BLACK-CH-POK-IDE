@@ -189,6 +189,39 @@ class WorkspaceDockTests(unittest.TestCase):
         TaskCenter._pause_or_resume(ui)
         self.assertEqual(ui._resume.call_count, 2)
 
+    def test_action_widgets_dispatch_and_respect_disabled_state(self):
+        from blackchpok_ide import widgets
+        for factory in (widgets.HoverLabel, widgets.Chip, widgets.IconButton):
+            action = Mock()
+            button = factory(self.root, "Action", action)
+            button.invoke()
+            action.assert_called_once_with()
+            action.reset_mock()
+            button._on_key()
+            action.assert_called_once_with()
+            action.reset_mock()
+            button.configure(state="disabled")
+            button.invoke()
+            button._on_key()
+            action.assert_not_called()
+
+    def test_context_menu_close_preserves_independent_dialog(self):
+        from blackchpok_ide import widgets
+        dialog = tk.Toplevel(self.root)
+        widgets.context_menu(self.root, [("Action", Mock())],
+                             SimpleNamespace(x_root=10, y_root=10))
+        widgets.close_context_menu()
+        self.assertTrue(dialog.winfo_exists())
+
+    def test_header_stop_targets_site_not_agent_plan(self):
+        from blackchpok_ide import commands
+        ui = Mock(spec=BlackChpokIDE)
+        ui.stop_site = Mock()
+        ui.stop_plan = Mock()
+        self.assertTrue(BlackChpokIDE.run_command(ui, "run.stop"))
+        ui.stop_site.assert_called_once_with()
+        ui.stop_plan.assert_not_called()
+
     def test_hide_maximized_dock_restores_workspace(self):
         ui = self.ui
         ui._set_dock_maximized(True)

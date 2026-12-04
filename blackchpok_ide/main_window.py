@@ -1064,7 +1064,7 @@ class BlackChpokIDE(tk.Tk):
             "view.terminal": self.toggle_terminal,
             "view.sidebar": self.toggle_sidebar,
             "run.start": self.start_site,
-            "run.stop": self.stop_plan,
+            "run.stop": self.stop_site,
             "run.browser": self.open_live_browser,
             "agent.toggle_web": lambda: self.show_side("tools"),
         }
@@ -1074,11 +1074,14 @@ class BlackChpokIDE(tk.Tk):
         """Виконати команду з реєстру (шапка, палітра, меню — усе через неї)."""
         command = commands.get(key)
         if command is None:
-            LOG.debug("Невідома команда: %s", key)
+            LOG.warning("Невідома команда: %s", key)
+            self.set_status(f"Невідома команда: {key}")
             return False
+        was_enabled = command.is_enabled()
         ok = command.run()
-        if not ok and command.enabled is not None:
-            self.set_status(f"«{command.label}» зараз недоступна.")
+        if not ok:
+            self.set_status(f"«{command.label}» зараз недоступна." if not was_enabled
+                            else f"Не вдалося виконати «{command.label}» — дивись журнал IDE.")
         self._refresh_header()
         return ok
 
@@ -1225,7 +1228,7 @@ class BlackChpokIDE(tk.Tk):
                 self._popup(anchor, [
                     ("\u221e  \u0410\u0432\u0442\u043e\u043d\u043e\u043c\u043d\u0438\u0439 \u0440\u0435\u0436\u0438\u043c (\u0441\u0442\u0430\u0440\u0442 / \u0441\u0442\u043e\u043f)", self.show_autonomous),
                     ("\u2261  \u0410\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0437\u0430\u0446\u0456\u0457 \u0442\u0430 \u0447\u0435\u0440\u0433\u0430 \u0437\u0430\u0434\u0430\u0447", lambda: self.show_side("queue")),
-                    ("\u263d  \u041d\u0456\u0447\u043d\u0430 \u0437\u043c\u0456\u043d\u0430 (4 \u0433\u043e\u0434 \u0441\u0430\u043c\u043e\u0432\u0434\u043e\u0441\u043a\u043e\u043d\u0430\u043b\u0435\u043d\u043d\u044f)", lambda: self.run_command("agent.night_shift") if hasattr(self, "run_command") else self.show_autonomous()),
+                    ("\u263d  \u041d\u0456\u0447\u043d\u0430 \u0437\u043c\u0456\u043d\u0430 (4 \u0433\u043e\u0434 \u0441\u0430\u043c\u043e\u0432\u0434\u043e\u0441\u043a\u043e\u043d\u0430\u043b\u0435\u043d\u043d\u044f)", self.start_night_shift),
                     ("", None),
                     ("\u2726  \u0421\u043a\u0456\u043b\u0438 \u0430\u0433\u0435\u043d\u0442\u0430", lambda: self.show_side("skills")),
                     ("\u25eb  \u0411\u0430\u0437\u0430 \u0437\u043d\u0430\u043d\u044c (RAG)", lambda: self.show_side("rag")),
@@ -1233,7 +1236,7 @@ class BlackChpokIDE(tk.Tk):
                     ("", None),
                     ("\uff0b  \u041d\u043e\u0432\u0438\u0439 \u0447\u0430\u0442", self.new_chat),
                     ("\u2913  \u0415\u043a\u0441\u043f\u043e\u0440\u0442 \u0447\u0430\u0442\u0443", self.export_current_chat),
-                    ("\u2715  \u041e\u0447\u0438\u0441\u0442\u0438\u0442\u0438 \u043f\u043e\u0442\u043e\u0447\u043d\u0438\u0439 \u0447\u0430\u0442", lambda: self.chat.clear() if hasattr(self.chat, "clear") else None),
+                    ("\u2715  \u041e\u0447\u0438\u0441\u0442\u0438\u0442\u0438 \u043f\u043e\u0442\u043e\u0447\u043d\u0438\u0439 \u0447\u0430\u0442", self.clear_current_chat),
                 ])
             return
         """Меню шапки: ``git`` і «⋯».
@@ -1267,7 +1270,7 @@ class BlackChpokIDE(tk.Tk):
             label = command.label
             if command.shortcut:
                 label = f"{label}  ({command.shortcut})"
-            rows.append((label, command.run if command.is_enabled() else None))
+            rows.append((label, (lambda k=command.key: self.run_command(k)) if command.is_enabled() else None))
         return rows
 
     def _popup(self, anchor, rows: list[tuple[str, Optional[object]]]) -> None:
@@ -1304,7 +1307,7 @@ class BlackChpokIDE(tk.Tk):
                 label = command.label
                 if command.shortcut:
                     label = f"{label}  ({command.shortcut})"
-                rows.append((label, command.run if command.is_enabled() else None))
+                rows.append((label, (lambda k=command.key: self.run_command(k)) if command.is_enabled() else None))
         self._popup(anchor or self.header_bar.more_btn, rows)
 
     def _show_project_menu(self, anchor=None) -> None:
@@ -4075,6 +4078,30 @@ class BlackChpokIDE(tk.Tk):
     def new_chat(self) -> None:
         self.new_chat_session()
 
+    def clear_current_chat(self) -> None:
+        """Clear the selected conversation persistently, never other chats."""
+        chat = self.chat_store.active()
+        if chat is None:
+            self.set_status("Немає активного чату.")
+            return
+        if self._agent_working() or self.agent.busy or self.autonomous_engine.active:
+            self.set_status("Спершу зупини агента та автономний режим.")
+            return
+        if not messagebox.askyesno("Очистити чат",
+                                   "Видалити історію та контекст лише цього чату? Черга завдань залишиться.",
+                                   parent=self):
+            return
+        if not self.chat_store.clear_messages(chat.id):
+            self.set_status("Не вдалося очистити чат.")
+            return
+        self.chat_store.set_status(chat.id, "idle")
+        self.chat.show_history([])
+        self._load_chat_context(chat.id)
+        self._refresh_context()
+        self.chat_list.refresh()
+        self._sync_chat_title()
+        self.set_status("Історію та контекст поточного чату очищено.")
+
     # ── чати ───────────────────────────────────────────────────────────────
     def has_project(self) -> bool:
         """Чи вибрано робочу теку проєкту.
@@ -4951,6 +4978,20 @@ class BlackChpokIDE(tk.Tk):
         self.autonomous_panel.refresh()
         self.set_status(f"Автономний режим: обрано {target}")
 
+    def start_night_shift(self) -> None:
+        """Start the existing autonomous engine with a four-hour time limit."""
+        if self.autonomous_engine.active:
+            self.set_status("Автономний режим уже працює — спершу зупини його.")
+            return
+        if not messagebox.askyesno("Нічна зміна",
+                                   "Дозволити агенту покращувати поточний проєкт до 4 годин? "
+                                   "Зупинити режим можна будь-коли.", parent=self):
+            return
+        self.start_autonomous()
+        if self.autonomous_engine.active:
+            self._night_shift_deadline = time.monotonic() + 4 * 60 * 60
+            self.set_status("Нічна зміна запущена — автоматична зупинка через 4 години.")
+
     def start_autonomous(self) -> None:
         """Увімкнути безперервний режим покращення проєкту.
 
@@ -4983,6 +5024,7 @@ class BlackChpokIDE(tk.Tk):
             getattr(self.chat_store, "active_id", "") or "")
         self.project = project
         self._autonomous_stop_pending = False
+        self._night_shift_deadline = None
         self.autonomous_engine.seed(limit=autonomous.SEED_PER_CYCLE)
         self.show_side("autonomous")
         self.show_chat(True)
@@ -5008,6 +5050,7 @@ class BlackChpokIDE(tk.Tk):
         if not self.autonomous_engine.active:
             self.set_status("Автономний режим і так вимкнено.")
             return
+        self._night_shift_deadline = None
         message = self.autonomous_engine.request_stop()
         self._autonomous_stop_pending = True
         self.autonomous_panel.refresh()
@@ -5094,7 +5137,15 @@ class BlackChpokIDE(tk.Tk):
             engine = self.autonomous_engine
             if engine.state == autonomous.STATE_OFF:
                 self._autonomous_after = None
+                self._night_shift_deadline = None
                 return
+            deadline = getattr(self, "_night_shift_deadline", None)
+            if deadline is not None and time.monotonic() >= deadline:
+                self._night_shift_deadline = None
+                self.stop_autonomous()
+                if not engine.active:
+                    self._autonomous_after = None
+                    return
             busy = self._agent_working()
             # Рахуємо лише задачі СВОГО чату: чужі не мають вважатись
             # роботою цього сеансу, інакше режим чекав би на них даремно.
@@ -5185,6 +5236,9 @@ class BlackChpokIDE(tk.Tk):
         """Fail closed unless the chat, window, runner and registry agree."""
         from .workspace_binding import workspace_matches
 
+        if getattr(self, "_model_restart_busy", False):
+            self.set_status("Модель перезапускається — повтори запит після завершення.")
+            return False
         chat = self.chat_store.active()
         bound = str(getattr(chat, "workspace", "") or "").strip()
         if chat is None:
@@ -5221,7 +5275,8 @@ class BlackChpokIDE(tk.Tk):
             keeper = self.model_keeper
             busy = self._agent_working()
             autonomous_on = self.autonomous_engine.active
-            if getattr(self, "_idle_unload_busy", False):
+            if (getattr(self, "_idle_unload_busy", False)
+                    or getattr(self, "_model_restart_busy", False)):
                 # Попереднє вивантаження ще триває — не плодимо паралельних.
                 pass
             elif keeper.should_unload(busy=busy, autonomous=autonomous_on):
@@ -5325,6 +5380,46 @@ class BlackChpokIDE(tk.Tk):
             LOG.info("Модель піднято назад після простою")
             return True
         return False
+
+    def restart_model_server(self) -> None:
+        """Restart the actual IDE-owned model, without touching external servers."""
+        if (self._agent_working() or self.agent.busy or self.autonomous_engine.active
+                or getattr(self, "_model_restart_busy", False)
+                or getattr(self, "_idle_unload_busy", False)
+                or getattr(self, "_setup_busy", False)):
+            self.set_status("Зупини агента або дочекайся завершення операції з моделлю.")
+            return
+        keeper = self.model_keeper
+        if not keeper.loaded:
+            self.set_status("Немає запущеного рушія під керуванням IDE. "
+                            "Завантаж локальну модель через Хаб моделей.")
+            self.open_model_hub()
+            return
+        self._model_restart_busy = True
+        self.set_status("Перезапуск локальної моделі…")
+
+        def finish(ok: bool, detail: str = "") -> None:
+            self._model_restart_busy = False
+            self._invalidate_model_state(reason="перезапуск моделі")
+            self.server_state.refresh(background=True)
+            self.set_status("Модель перезапущено." if ok else
+                            f"Не вдалося перезапустити модель: {detail}")
+
+        def work() -> None:
+            try:
+                keeper.touch()
+                if not keeper.unload() or keeper.loaded:
+                    self._ui_call(finish, False, "рушій не зупинився")
+                    return
+                if not keeper.reload() or not keeper.loaded:
+                    self._ui_call(finish, False, "модель не завантажилась")
+                    return
+                self._ui_call(finish, True)
+            except Exception as exc:
+                LOG.exception("Перезапуск локальної моделі не вдався")
+                self._ui_call(finish, False, str(exc))
+
+        threading.Thread(target=work, daemon=True, name="model-restart").start()
 
     def unload_model_now(self) -> None:
         """Кнопка меню: негайно звільнити відеокарту."""
