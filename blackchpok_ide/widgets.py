@@ -767,7 +767,10 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
     selection = [-1]
     bindings = []
     key_bindings = []
-    key_tag = str(win) + "_menu_keys"
+    # Tcl interprets tags starting with "." as widget paths, not class
+    # binding names. Use a unique non-path tag instead.
+    key_tag = f"BlackChpokMenuKeys_{id(win)}"
+    key_owner = top._root()
     focus_job = None
     def _forget(event):
         global _ACTIVE_CONTEXT_MENU
@@ -793,8 +796,8 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
                 pass
         for sequence, binding in key_bindings:
             try:
-                top.unbind_class(key_tag, sequence)
-                top.deletecommand(binding)
+                key_owner.unbind_class(key_tag, sequence)
+                key_owner.deletecommand(binding)
             except tk.TclError:
                 pass
         key_bindings.clear()
@@ -901,7 +904,7 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
                                ("<Up>", lambda e: move(-1)),
                                ("<Down>", lambda e: move(1)),
                                ("<Return>", choose)):
-        binding = top.bind_class(key_tag, sequence, callback)
+        binding = key_owner.bind_class(key_tag, sequence, callback)
         if binding:
             key_bindings.append((sequence, binding))
         win.bind(sequence, callback)
