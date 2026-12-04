@@ -922,22 +922,25 @@ class WalletCabinetDialog(tk.Toplevel):
         nb = ttk.Notebook(self)
         self.nb = nb
         nb.pack(fill="both", expand=True, padx=16, pady=(2, 12))
-        overview = tk.Frame(nb, bg=theme.BG)
-        nb.add(overview, text="   Огляд мережі   ")
+        overview_page = crypto_ui.ScrollablePage(nb)
+        overview = overview_page.inner
+        nb.add(overview_page, text="   Огляд мережі   ")
         for _idx in range(1, 6):
             self.bind(f"<Control-Key-{_idx}>", lambda _e, i=_idx - 1: nb.select(i) if i < nb.index("end") else None)
-        t_wal = tk.Frame(nb, bg=theme.BG)
+        wallet_page = crypto_ui.ScrollablePage(nb)
+        t_wal = wallet_page.inner
         t_exp = tk.Frame(nb, bg=theme.BG)
-        t_gpu = tk.Frame(nb, bg=theme.BG)
-        nb.add(t_wal, text="   " + _t("Wallet & Key") + "   ")
-        nb.add(t_exp, text="   \U0001f50d " + _t("Explorer") + "   ")
-        nb.add(t_gpu, text="   " + _t("GPU Swarm Network") + "   ")
+        gpu_page = crypto_ui.ScrollablePage(nb)
+        t_gpu = gpu_page.inner
+        nb.add(wallet_page, text="   " + _t("Wallet & Key") + "   ")
+        nb.add(t_exp, text="   " + _t("Explorer") + "   ")
+        nb.add(gpu_page, text="   " + _t("GPU Swarm Network") + "   ")
 
         self._explorer_tab = t_exp
         self._build_network_overview(overview, st, (
-            ("Гаманець і ключі", t_wal),
+            ("Гаманець і ключі", wallet_page),
             ("Оглядач блоків", t_exp),
-            ("GPU-мережа", t_gpu),
+            ("GPU-мережа", gpu_page),
         ))
 
         #  Tab 1: Wallet & Real P2P Transfers (Modern 2-Column Web3 Layout)
@@ -1184,6 +1187,7 @@ class WalletCabinetDialog(tk.Toplevel):
         self.exp_search_v = tk.StringVar()
         srch_ent = tk.Entry(r_srch, textvariable=self.exp_search_v, bg=theme.BG_ALT, fg=theme.FG_BRIGHT, insertbackground=theme.ACCENT, font=("Consolas", 9), relief="flat", highlightbackground=theme.BORDER_SOFT, highlightthickness=1)
         srch_ent.pack(side="left", fill="x", expand=True, padx=(8, 6), ipady=4)
+        widgets.attach_edit_actions(srch_ent)
         tk.Button(r_srch, text="\u2715", command=lambda: (self.exp_search_v.set(""), self._refresh_live_views(force=True)), bg=theme.BG_INPUT, fg=theme.FG_DIM, relief="flat", padx=8, pady=2, cursor="hand2").pack(side="left")
         self.exp_autoscroll_v = tk.BooleanVar(value=True)
         tk.Checkbutton(r_srch, text="\u0410\u0432\u0442\u043e\u043f\u0440\u043e\u043a\u0440\u0443\u0442\u043a\u0430", variable=self.exp_autoscroll_v, bg=theme.BG_CARD, fg=theme.ACCENT, selectcolor=theme.BG_ALT, activebackground=theme.BG_CARD, activeforeground=theme.ACCENT, font=("Segoe UI", 8, "bold")).pack(side="left", padx=(8, 4))
@@ -1193,14 +1197,14 @@ class WalletCabinetDialog(tk.Toplevel):
             if not sel:
                 return
             vals = self.exp_tree.item(sel[0], "values")
-            blob = " ".join(str(x) for x in vals)
-            import re as _re
-            m = _re.search(r"chpok1[0-9a-zA-Z]+", blob)
-            if m:
+            tags = self.exp_tree.item(sel[0], "tags")
+            sender, recipient = crypto_ui.ledger_addresses(vals, tags)
+            address = next((v for v in (sender, recipient) if v.startswith("chpok1")), "")
+            if address:
                 self.clipboard_clear()
-                self.clipboard_append(m.group(0))
+                self.clipboard_append(address)
                 if hasattr(self, "exp_summary_lbl"):
-                    self.exp_summary_lbl.configure(text=f"\U0001f4cb \u0410\u0434\u0440\u0435\u0441\u0443 \u0441\u043a\u043e\u043f\u0456\u0439\u043e\u0432\u0430\u043d\u043e: {m.group(0)}")
+                    self.exp_summary_lbl.configure(text=f"\U0001f4cb \u0410\u0434\u0440\u0435\u0441\u0443 \u0441\u043a\u043e\u043f\u0456\u0439\u043e\u0432\u0430\u043d\u043e: {address}")
 
         tk.Button(r_srch, text="\U0001f4cb \u0410\u0434\u0440\u0435\u0441\u0443", command=_copy_exp_addr, bg=theme.BG_INPUT, fg=theme.ACCENT, relief="flat", font=("Segoe UI", 8, "bold"), padx=8, pady=3, cursor="hand2").pack(side="left", padx=(4, 0))
         self._exp_search_job = None
@@ -1298,7 +1302,7 @@ class WalletCabinetDialog(tk.Toplevel):
         insp_hdr.pack(fill="x", padx=12, pady=(10, 4))
         self.insp_title_lbl = tk.Label(insp_hdr, text="\U0001f50e \u041a\u0430\u0440\u0442\u043a\u0430 \u0431\u043b\u043e\u043a\u0443", bg=theme.BG_ALT, fg=theme.FG_BRIGHT, font=("Segoe UI", 10, "bold"))
         self.insp_title_lbl.pack(side="left")
-        self.insp_badge_lbl = tk.Label(insp_hdr, text="Ed25519 VERIFIED", bg=theme.DIFF_ADD_BG, fg=theme.SUCCESS, font=("Segoe UI", 7, "bold"), padx=6, pady=2)
+        self.insp_badge_lbl = tk.Label(insp_hdr, text="Оберіть блок", bg=theme.BG_INPUT, fg=theme.FG_DIM, font=("Segoe UI", 7, "bold"), padx=6, pady=2)
         self.insp_badge_lbl.pack(side="right")
 
         self.insp_meta_lbl = tk.Label(insp_card, text="\u041e\u0431\u0435\u0440\u0456\u0442\u044c \u0440\u044f\u0434\u043e\u043a \u0443 \u0442\u0430\u0431\u043b\u0438\u0446\u0456 \u0437\u043b\u0456\u0432\u0430", bg=theme.BG_ALT, fg=theme.FG_DIM, font=("Segoe UI", 8), anchor="w", justify="left")
@@ -1345,9 +1349,11 @@ class WalletCabinetDialog(tk.Toplevel):
             if not vals or len(vals) < 7:
                 return
             self.insp_title_lbl.configure(text=f"\U0001f50e \u0411\u043b\u043e\u043a #{vals[0]}")
+            self.insp_badge_lbl.configure(text="Дані блоку", bg=theme.BG_INPUT, fg=theme.FG_DIM)
             self.insp_meta_lbl.configure(text=f"{vals[1]}  \u00b7  {vals[2]}  \u00b7  {vals[5]} $CHPOK")
-            self._insp_sender_v.set(str(vals[3]))
-            self._insp_recip_v.set(str(vals[4]))
+            sender, recipient = crypto_ui.ledger_addresses(vals, tags)
+            self._insp_sender_v.set(sender or "-")
+            self._insp_recip_v.set(recipient or "-")
             self._insp_hash_v.set(str(vals[6]))
             rsn_t = str(tags[2]) if isinstance(tags, (list, tuple)) and len(tags) >= 3 else "-"
             self._insp_reason_v.set(rsn_t or "-")
@@ -1578,8 +1584,9 @@ class WalletCabinetDialog(tk.Toplevel):
 
         #  Tab 3 (ONLY FOR OWNER): Full Economics & Minting 
         if st["is_owner"]:
-            tab_owner = tk.Frame(nb, bg=theme.BG)
-            nb.add(tab_owner, text="  \u265a \u041a\u0435\u0440\u0443\u0432\u0430\u043d\u043d\u044f \u0432\u043b\u0430\u0441\u043d\u0438\u043a\u0430  ")
+            owner_page = crypto_ui.ScrollablePage(nb)
+            tab_owner = owner_page.inner
+            nb.add(owner_page, text="  \u265a \u041a\u0435\u0440\u0443\u0432\u0430\u043d\u043d\u044f \u0432\u043b\u0430\u0441\u043d\u0438\u043a\u0430  ")
 
             kpi_row = tk.Frame(tab_owner, bg=theme.BG)
             kpi_row.pack(fill="x", padx=14, pady=(12, 8))
@@ -1938,6 +1945,12 @@ class GlobalOnChainChatDialog(tk.Toplevel):
 
     def _on_close(self) -> None:
         self._alive = False
+        job = getattr(self, "_chat_poll_job", None)
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
         self.destroy()
 
     def _build_ui(self) -> None:
@@ -1951,8 +1964,8 @@ class GlobalOnChainChatDialog(tk.Toplevel):
 
         self.fee_banner = tk.Label(
             self,
-            text="✓ Тариф: 0.00000340 $CHPOK (x1 базовий)",
-            bg=theme.DIFF_ADD_BG, fg=theme.SUCCESS, font=("Segoe UI", 9, "bold"), padx=14, pady=6, anchor="w",
+            text="Перевірка актуального тарифу…",
+            bg=theme.BG_INPUT, fg=theme.FG_DIM, font=("Segoe UI", 9, "bold"), padx=14, pady=6, anchor="w",
         )
         self.fee_banner.pack(side="top", fill="x", padx=14, pady=(8, 6))
 
@@ -1962,7 +1975,8 @@ class GlobalOnChainChatDialog(tk.Toplevel):
         tk.Label(tools_row, text="🔍 Пошук:", bg=theme.BG, fg=theme.FG_DIM, font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 5))
         self.search_v = tk.StringVar()
         srch_e = tk.Entry(tools_row, textvariable=self.search_v, width=24, bg=theme.BG_CARD, fg=theme.FG_BRIGHT, insertbackground=theme.ACCENT, font=("Segoe UI", 9), relief="flat", highlightbackground=theme.BORDER_SOFT, highlightthickness=1)
-        srch_e.pack(side="left", ipady=2)
+        srch_e.pack(side="left", fill="x", expand=True, ipady=4)
+        widgets.attach_edit_actions(srch_e)
         tk.Button(tools_row, text="✕", command=lambda: (self.search_v.set(""), self._refresh(force=True)), bg=theme.BG_INPUT, fg=theme.FG_DIM, relief="flat", padx=6, pady=1, cursor="hand2").pack(side="left", padx=(3, 8))
         self.search_v.trace_add("write", lambda *_a: self._refresh(force=True))
 
@@ -1988,6 +2002,7 @@ class GlobalOnChainChatDialog(tk.Toplevel):
         )
         ent.pack(side="left", fill="x", expand=True, padx=(0, 8), ipady=7)
         ent.focus_set()
+        widgets.attach_edit_actions(ent)
 
         def _send(_ev=None) -> None:
             txt = self.in_v.get().strip()
@@ -2022,6 +2037,7 @@ class GlobalOnChainChatDialog(tk.Toplevel):
         ysb.configure(command=self.feed_txt.yview)
         ysb.pack(side="right", fill="y")
         self.feed_txt.pack(side="left", fill="both", expand=True)
+        widgets.attach_edit_actions(self.feed_txt, readonly=True)
 
         self.feed_txt.tag_configure("ts", foreground=theme.FG_FAINT, font=theme.font(9),
                                     spacing1=8)
@@ -2094,7 +2110,8 @@ class GlobalOnChainChatDialog(tk.Toplevel):
     def _tick_chat(self) -> None:
         if not self._alive:
             return
+        self._chat_poll_job = None
         self._refresh(force=False)
         if self._alive:
-            self.after(1500, self._tick_chat)
+            self._chat_poll_job = self.after(1500, self._tick_chat)
 
