@@ -1372,20 +1372,57 @@ class BlackChpokChain:
                 raise PermissionError("Encrypted snapshot is stale or differs from active wallet.")
             return "ENCRYPTED_STARTUP_VERIFIED"
 
+    def _read_wallet_data(self) -> dict[str, Any]:
+        """Central wallet storage reader; malformed or missing keys are errors."""
+        with _KEY_SYNC_LOCK:
+            _, data = _validated_sync_data(self.wallet_path, False)
+            return data
+
+    def _update_wallet_data(self, changes: dict[str, Any], *,
+                            create: bool = False) -> dict[str, Any]:
+        """Update only named fields; preserve identity and unrelated metadata.
+
+        Storage is still the legacy backend. This boundary is intentionally
+        separate from the encrypted snapshot and native credential stores.
+        """
+        with _KEY_SYNC_LOCK:
+            if self.wallet_path.exists():
+                if create:
+                    raise PermissionError("Wallet already exists; creation refused.")
+                old = self._read_wallet_data()
+                merged = dict(old)
+                merged.update(changes)
+                if any(merged.get(k) != old.get(k) for k in ("address", "secret")):
+                    raise PermissionError("Wallet identity replacement refused.")
+                for key in ("totp_confirmed", "totp_secret_enc", "auth_salt",
+                            "auth_verifier", "key_id", "secret_hex",
+                            "onchain_2fa_commitment"):
+                    if old.get(key) and not merged.get(key):
+                        raise PermissionError("Wallet protection removal refused.")
+                if merged.get("totp_secret_enc"):
+                    merged.pop("totp_secret", None)
+            elif create:
+                merged = dict(changes)
+            else:
+                raise PermissionError("Existing wallet missing; update refused.")
+            raw = json.dumps(merged, ensure_ascii=False).encode("utf-8")
+            _validate_key_bytes(raw, False)
+            atomic_safe_write_wallet_json(self.wallet_path, merged)
+            return self._read_wallet_data()
+
     def _load_wallet(self) -> tuple[str, str, str, bool, str]:
         # A corrupt, unreadable or locked wallet is not a first launch.
         # Never replace an existing identity with newly generated credentials.
         if self.wallet_path.exists():
             try:
-                _, d = _validated_sync_data(self.wallet_path, False)
+                d = self._read_wallet_data()
                 ts = str(d.get("totp_secret") or "").strip()
                 has_enc = bool(str(d.get("totp_secret_enc") or "").strip())
                 if not ts and not has_enc:
                     if d.get("totp_confirmed"):
                         raise ValueError("Confirmed authenticator secret missing.")
                     ts = generate_totp_secret()
-                    d["totp_secret"] = ts
-                    atomic_safe_write_wallet_json(self.wallet_path, d)
+                    self._update_wallet_data({"totp_secret": ts})
                 return str(d["address"]), str(d["secret"]), ts, bool(d.get("passkey_enabled", False)), str(d.get("google_email") or "")
             except Exception:
                 raise PermissionError("Existing wallet could not be verified. Restore the original wallet; no replacement was generated.") from None
@@ -1414,7 +1451,7 @@ class BlackChpokChain:
 
     def has_pin_password(self) -> bool:
         try:
-            d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
+            d = self._read_wallet_data()
             return bool(d.get("auth_verifier") and d.get("auth_salt"))
         except Exception:
             return False
@@ -1428,18 +1465,17 @@ class BlackChpokChain:
             raise ValueError("PIN must be 4 to 8 digits.")
         salt = secrets.token_hex(16)
         dk = hashlib.pbkdf2_hmac("sha256", f"{pw}:{pn}".encode("utf-8"), salt.encode("ascii"), 200_000).hex()
-        d = json.loads(self.wallet_path.read_text(encoding="utf-8")) if self.wallet_path.is_file() else {}
-        d["auth_salt"] = salt
-        d["auth_verifier"] = dk
-        atomic_safe_write_wallet_json(self.wallet_path, d)
+        self._update_wallet_data({"auth_salt": salt, "auth_verifier": dk})
 
     def verify_pin_password(self, password: str, pin: str) -> bool:
         self._check_lockout()
-        d = json.loads(self.wallet_path.read_text(encoding="utf-8")) if self.wallet_path.is_file() else {}
+        d = self._read_wallet_data()
         salt = str(d.get("auth_salt") or "")
         expected = str(d.get("auth_verifier") or "")
-        if not salt or not expected:
+        if not salt and not expected:
             return True
+        if not salt or not expected:
+            raise PermissionError("Incomplete wallet authentication settings.")
         dk = hashlib.pbkdf2_hmac("sha256", f"{str(password).strip()}:{str(pin).strip()}".encode("utf-8"), salt.encode("ascii"), 200_000).hex()
         if not hmac.compare_digest(dk, expected):
             self._record_failed_attempt()
@@ -1452,20 +1488,18 @@ class BlackChpokChain:
         return self.wallet_path
 
     def ensure_user_identity_key(self) -> str:
-        uk = self.user_key_path()
-        if uk.is_file():
-            try:
-                d = json.loads(uk.read_text(encoding="utf-8"))
-                if d.get("key_id") and d.get("secret_hex"):
-                    return str(d["key_id"])
-            except Exception:
-                pass
-        sec = secrets.token_hex(32)
-        kid = f"key_{hashlib.sha256(sec.encode()).hexdigest()[:24]}"
-        _merged_uk = json.loads(uk.read_text(encoding="utf-8")) if uk.is_file() else {}
-        _merged_uk.update({"key_id": kid, "secret_hex": sec, "wallet": self.address, "created_at": _merged_uk.get("created_at", time.time())})
-        atomic_safe_write_wallet_json(uk, _merged_uk)
-        return kid
+        with _KEY_SYNC_LOCK:
+            d = self._read_wallet_data()
+            if d.get("key_id") and d.get("secret_hex"):
+                return str(d["key_id"])
+            if d.get("key_id") or d.get("secret_hex"):
+                raise PermissionError("Incomplete user identity; recovery required.")
+            sec = secrets.token_hex(32)
+            kid = f"key_{hashlib.sha256(sec.encode()).hexdigest()[:24]}"
+            self._update_wallet_data({"key_id": kid, "secret_hex": sec,
+                                      "wallet": self.address,
+                                      "created_at": d.get("created_at", time.time())})
+            return kid
 
     def has_physical_key(self) -> bool:
         return self.user_key_path().is_file() or self.owner_key_path.is_file()
@@ -1484,7 +1518,7 @@ class BlackChpokChain:
     def get_gpu_allocation_pct(self) -> int:
         try:
             if self.wallet_path.is_file():
-                d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
+                d = self._read_wallet_data()
                 val = int(d.get("gpu_allocation_pct", 100))
                 return max(10, min(100, val))
         except Exception:
@@ -1493,18 +1527,13 @@ class BlackChpokChain:
 
     def set_gpu_allocation_pct(self, pct: int) -> int:
         clean_pct = max(10, min(100, int(pct)))
-        try:
-            d = json.loads(self.wallet_path.read_text(encoding="utf-8")) if self.wallet_path.is_file() else {}
-            d["gpu_allocation_pct"] = clean_pct
-            atomic_safe_write_wallet_json(self.wallet_path, d)
-        except Exception:
-            pass
+        self._update_wallet_data({"gpu_allocation_pct": clean_pct})
         return clean_pct
 
     def get_2fa_settings(self) -> dict[str, Any]:
         try:
             if self.wallet_path.is_file():
-                d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
+                d = self._read_wallet_data()
                 ts = str(d.get("totp_secret") or "").strip()
                 if ts:
                     self.totp_secret = ts
@@ -1519,16 +1548,12 @@ class BlackChpokChain:
     def save_2fa_settings(self, *, auto_lock_minutes: int, chat_require_2fa: bool) -> dict[str, Any]:
         mins = int(auto_lock_minutes) if int(auto_lock_minutes) in (0, 1, 2, 3) else 2
         cfg = {"auto_lock_minutes": mins, "chat_require_2fa": bool(chat_require_2fa)}
-        try:
-            d = json.loads(self.wallet_path.read_text(encoding="utf-8")) if self.wallet_path.is_file() else {}
-            if self.totp_secret:
-                if not d.get("totp_secret_enc"):
-                    d["totp_secret"] = self.totp_secret
-            d["auto_lock_minutes"] = cfg["auto_lock_minutes"]
-            d["chat_require_2fa"] = cfg["chat_require_2fa"]
-            atomic_safe_write_wallet_json(self.wallet_path, d)
-        except Exception:
-            pass
+        with _KEY_SYNC_LOCK:
+            d = self._read_wallet_data()
+            changes = dict(cfg)
+            if self.totp_secret and not d.get("totp_secret_enc"):
+                changes["totp_secret"] = self.totp_secret
+            self._update_wallet_data(changes)
         return cfg
 
     def get_onchain_2fa_commitment(self, addr: str | None = None) -> str:
@@ -1544,7 +1569,7 @@ class BlackChpokChain:
     def is_2fa_confirmed(self) -> bool:
         try:
             if self.wallet_path.is_file():
-                d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
+                d = self._read_wallet_data()
                 if bool(d.get("totp_confirmed")) and (str(d.get("totp_secret_enc") or "").strip() or str(d.get("totp_secret") or "").strip()):
                     return True
         except Exception:
@@ -1554,7 +1579,7 @@ class BlackChpokChain:
     def has_recoverable_2fa_secret(self) -> bool:
         try:
             if self.wallet_path.is_file():
-                d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
+                d = self._read_wallet_data()
                 if not bool(d.get("totp_confirmed")):
                     return False
                 if str(d.get("totp_secret") or "").strip() or str(d.get("totp_secret_enc") or "").strip():
@@ -1565,7 +1590,7 @@ class BlackChpokChain:
 
     def unlock_2fa_with_pin(self, pin: str) -> bool:
         try:
-            d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
+            d = self._read_wallet_data()
             enc_b64 = str(d.get("totp_secret_enc") or "").strip()
             if not enc_b64:
                 return bool(self.totp_secret)
@@ -1597,14 +1622,13 @@ class BlackChpokChain:
                 blk = ChpokBlock(idx, ts, prev.block_hash, self.address, "CHPOK_2FA_BIND", 0.0, 0.0, 0.0, fp, 0, sig, bh)
                 self.blocks.append(blk)
                 self._save_chain(self.blocks)
-        d = json.loads(self.wallet_path.read_text(encoding="utf-8")) if self.wallet_path.is_file() else {}
+        changes = {"totp_confirmed": True}
         if vault_pin:
-            d["totp_secret_enc"] = encrypt_cloud_vault({"totp_secret": self.totp_secret}, vault_pin)
-            d["totp_secret"] = ""
+            changes["totp_secret_enc"] = encrypt_cloud_vault({"totp_secret": self.totp_secret}, vault_pin)
+            changes["totp_secret"] = ""
         else:
-            d["totp_secret"] = self.totp_secret
-        d["totp_confirmed"] = True
-        atomic_safe_write_wallet_json(self.wallet_path, d)
+            changes["totp_secret"] = self.totp_secret
+        self._update_wallet_data(changes)
         return True
     def _sec_state_path(self) -> Path:
         return self.wallet_path.with_name("security_guard.json")
@@ -1638,16 +1662,21 @@ class BlackChpokChain:
             sp.write_text(json.dumps({"fails": 0, "locked_until": 0}), encoding="utf-8")
 
     def _save_wallet_fields(self, addr: str, secret: str, totp: str, passkey: bool, email: str) -> None:
-        atomic_safe_write_wallet_json(self.wallet_path, {"address": addr, "secret": secret, "totp_secret": totp, "passkey_enabled": passkey, "google_email": email})
+        self._update_wallet_data({"address": addr, "secret": secret, "totp_secret": totp,
+                                  "passkey_enabled": passkey, "google_email": email},
+                                 create=not self.wallet_path.exists())
         if getattr(self, "_uses_desktop_vault", False):
             smart_sync_existing_gdrive_keys(self.wallet_path.parent, allow_wallet_pull=False)
 
     def update_security(self, *, passkey_enabled: bool | None = None, google_email: str | None = None) -> None:
+        changes = {}
         if passkey_enabled is not None:
-            self.passkey_enabled = bool(passkey_enabled)
+            changes["passkey_enabled"] = bool(passkey_enabled)
         if google_email is not None:
-            self.google_email = str(google_email).strip()
-        self._save_wallet_fields(self.address, self._secret, self.totp_secret, self.passkey_enabled, self.google_email)
+            changes["google_email"] = str(google_email).strip()
+        data = self._update_wallet_data(changes)
+        self.passkey_enabled = bool(data.get("passkey_enabled", False))
+        self.google_email = str(data.get("google_email") or "")
 
     def export_encrypted_vault(self, passphrase: str) -> str:
         owner_blob = json.loads(self.owner_key_path.read_text(encoding="utf-8")) if (self.is_owner() and self.owner_key_path.is_file()) else None

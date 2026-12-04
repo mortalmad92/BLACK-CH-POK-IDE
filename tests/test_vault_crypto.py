@@ -135,3 +135,66 @@ class CredentialSafetyTests(unittest.TestCase):
         fresh = chain._load_wallet()
         self.assertNotEqual(fresh[1], secret)
         chain._save_wallet_fields.assert_called_once()
+
+
+class WalletStorageBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.chain = mesh.BlackChpokChain.__new__(mesh.BlackChpokChain)
+        self.chain.wallet_path = Path(tmp.name) / "chpok_wallet.key"
+        self.chain._uses_desktop_vault = False
+        secret = "a" * 64
+        _, pub = mesh.generate_ed25519_keypair(secret)
+        self.data = {"secret": secret, "address": mesh.address_from_pubkey(pub),
+                     "totp_secret_enc": "synthetic-encrypted", "totp_confirmed": True,
+                     "auth_salt": "fixture-salt", "auth_verifier": "fixture-verifier",
+                     "key_id": "fixture-id", "secret_hex": "fixture-key",
+                     "gpu_allocation_pct": 75, "unknown_future_field": {"value": 42}}
+        self.chain.address = self.data["address"]
+        self.chain._secret = secret
+        self.chain.totp_secret = ""
+        self.chain.wallet_path.write_text(json.dumps(self.data), encoding="utf-8")
+
+    def test_security_update_preserves_all_other_wallet_metadata(self):
+        self.chain.update_security(google_email="fixture@example.invalid")
+        updated = self.chain._read_wallet_data()
+        self.assertEqual(updated, dict(self.data, google_email="fixture@example.invalid"))
+
+    def test_gpu_and_2fa_preferences_preserve_unrelated_fields(self):
+        self.assertEqual(self.chain.set_gpu_allocation_pct(55), 55)
+        self.chain.save_2fa_settings(auto_lock_minutes=2, chat_require_2fa=True)
+        self.assertEqual(self.chain._read_wallet_data(),
+                         dict(self.data, gpu_allocation_pct=55, auto_lock_minutes=2,
+                              chat_require_2fa=True))
+
+    def test_identity_replacement_and_protection_removal_are_refused(self):
+        before = self.chain.wallet_path.read_bytes()
+        for changes in ({"secret": "b" * 64}, {"address": "different"},
+                        {"totp_confirmed": False}, {"auth_verifier": ""}):
+            with self.assertRaises(PermissionError):
+                self.chain._update_wallet_data(changes)
+        self.assertEqual(self.chain.wallet_path.read_bytes(), before)
+
+    def test_missing_or_invalid_wallet_is_not_overwritten_by_preferences(self):
+        self.chain.wallet_path.unlink()
+        with self.assertRaises(PermissionError):
+            self.chain.set_gpu_allocation_pct(60)
+        self.assertFalse(self.chain.wallet_path.exists())
+        self.chain.wallet_path.write_bytes(b"invalid")
+        with self.assertRaises(ValueError):
+            self.chain.set_gpu_allocation_pct(60)
+        self.assertEqual(self.chain.wallet_path.read_bytes(), b"invalid")
+
+    def test_existing_wallet_cannot_be_recreated(self):
+        before = self.chain.wallet_path.read_bytes()
+        with self.assertRaises(PermissionError):
+            self.chain._update_wallet_data(self.data, create=True)
+        self.assertEqual(self.chain.wallet_path.read_bytes(), before)
+
+    def test_incomplete_password_verifier_does_not_authorize(self):
+        data = dict(self.data)
+        del data["auth_verifier"]
+        self.chain.wallet_path.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaises(PermissionError):
+            self.chain.verify_pin_password("fixture", "1234")

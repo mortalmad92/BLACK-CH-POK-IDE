@@ -108,7 +108,7 @@ def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str
     _has_any_secret = bool(getattr(chain, "totp_secret", ""))
     try:
         if chain.wallet_path.is_file():
-            _wd0 = json.loads(chain.wallet_path.read_text(encoding="utf-8"))
+            _wd0 = chain._read_wallet_data()
             if str(_wd0.get("totp_secret") or "").strip() or str(_wd0.get("totp_secret_enc") or "").strip():
                 _has_any_secret = True
     except Exception:
@@ -117,7 +117,7 @@ def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str
         return "REBIND_NEEDED"
     try:
         if chain.wallet_path.is_file():
-            _wd = json.loads(chain.wallet_path.read_text(encoding="utf-8"))
+            _wd = chain._read_wallet_data()
             if not getattr(chain, "totp_secret", "") and str(_wd.get("totp_secret") or "").strip():
                 chain.totp_secret = str(_wd.get("totp_secret")).strip()
             need_pin = bool(str(_wd.get("totp_secret_enc") or "").strip()) and not bool(getattr(chain, "totp_secret", ""))
