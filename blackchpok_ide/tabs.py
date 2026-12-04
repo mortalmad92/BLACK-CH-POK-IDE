@@ -240,9 +240,10 @@ class EditorTabs(tk.Frame):
         self.workspace_cards = {}
 
         def _hub_card(key, r, c, icon, title, description, key_hint, action):
-            card = tk.Frame(grid_f, bg=theme.BG_CARD, highlightbackground=theme.BORDER,
-                            highlightcolor=theme.ACCENT, highlightthickness=1,
+            card = tk.Frame(grid_f, bg=theme.BG_EDITOR, highlightthickness=0,
                             cursor="hand2", takefocus=bool(action))
+            card.surface = widgets.RoundedSurface(card, fill=theme.BG_CARD,
+                                                  border=theme.BORDER, radius=14)
             self.workspace_cards[key] = card
             card.grid(row=r, column=c, sticky="nsew", padx=(0, 10), pady=(0, 10))
             mark = widgets.HoverLabel(card, text="", icon=icon, icon_size=24,
@@ -270,9 +271,9 @@ class EditorTabs(tk.Frame):
 
             def paint(active):
                 color = theme.BG_HOVER if active else theme.BG_CARD
-                card.configure(bg=color, highlightbackground=theme.ACCENT if active else theme.BORDER)
+                card.surface.set_surface(color, theme.ACCENT if active else theme.BORDER)
                 for child in card.winfo_children():
-                    if child is not shortcut:
+                    if child is not shortcut and child is not card.surface:
                         child.configure(bg=color)
 
             def enter(_event=None):
