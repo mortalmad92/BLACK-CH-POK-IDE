@@ -150,9 +150,8 @@ class _MessageCard(tk.Frame):
         # document on the conversation surface, rather than nested boxes.
         _card_bg = theme.BG_ELEVATED if self.is_user else theme.BG_CARD
         _stripe_col = theme.CHAT_USER if self.is_user else accent
-        super().__init__(master, bg=_card_bg, bd=0,
-                         highlightthickness=1 if role else 0,
-                         highlightbackground=theme.BORDER)
+        super().__init__(master, bg=master.cget("bg") if role else _card_bg, bd=0,
+                         highlightthickness=0, highlightbackground=theme.BORDER)
         self.fonts = fonts
         self.role = role
         self._bg = _card_bg
@@ -161,12 +160,14 @@ class _MessageCard(tk.Frame):
 
         if role in (ROLE_USER, ROLE_AGENT):
             stripe = tk.Frame(self, bg=_stripe_col, width=3, bd=0, highlightthickness=0)
-            stripe.pack(side="left", fill="y")
+            stripe.pack(side="left", fill="y", padx=(6, 0), pady=12)
 
+        self.surface = widgets.RoundedSurface(self, fill=_card_bg, border=theme.BORDER,
+                                               radius=14) if role else None
         body = tk.Frame(self, bg=_card_bg, bd=0, highlightthickness=0)
         body.pack(side="left", fill="both", expand=True,
                   padx=(theme.SPACE_LG, theme.SPACE_LG),
-                  pady=(theme.SPACE_MD, theme.SPACE_MD))
+                  pady=(theme.SPACE_LG, theme.SPACE_LG))
 
         head = tk.Frame(body, bg=bg)
         head.pack(fill="x", pady=(0, theme.SPACE_MD))
@@ -1042,7 +1043,8 @@ class ChatPanel(tk.Frame):
         self._composer_grip.bind("<Leave>", lambda _e: self._composer_grip.configure(bg=theme.BORDER_SOFT))
         widgets.Tip(self._composer_grip, "\u041f\u043e\u0442\u044f\u0433\u043d\u0456\u0442\u044c \u0432\u0433\u043e\u0440\u0443 \u0430\u0431\u043e \u0432\u043d\u0438\u0437, \u0449\u043e\u0431 \u0437\u043c\u0456\u043d\u0438\u0442\u0438 \u0432\u0438\u0441\u043e\u0442\u0443 \u043f\u043e\u043b\u044f \u0432\u0432\u043e\u0434\u0443")
 
-        composer = widgets.Card(self.bottom_box, bg=theme.BG_INPUT, border=theme.BORDER_SOFT)
+        composer = widgets.Card(self.bottom_box, bg=theme.BG_INPUT,
+                                border=theme.BORDER_SOFT, radius=14)
         composer.grid(row=5, column=0, sticky="nsew", padx=theme.SPACE_SM, pady=(0, 0))
         self.composer_card = composer
         box = composer.inner
@@ -5224,7 +5226,7 @@ class ChatPanel(tk.Frame):
         self._last_wrap = 0
         for card in list(self._cards):
             try:
-                body_bg = str(card.cget("bg"))
+                body_bg = theme.BG_ELEVATED if card.is_user else theme.BG_CARD
             except tk.TclError:
                 continue
             text = getattr(card, "text_widget", None)
@@ -5235,7 +5237,12 @@ class ChatPanel(tk.Frame):
             except tk.TclError:
                 continue
             renderer = getattr(card, "renderer", None)
-            card.configure(bg=body_bg)
+            card._bg = body_bg
+            if card.surface is not None:
+                card.configure(bg=card.master.cget("bg"))
+                card.surface.set_surface(body_bg, theme.BORDER)
+            else:
+                card.configure(bg=body_bg)
             try:
                 if renderer is not None:
                     renderer.palette = self._palette(body_bg)
