@@ -5,7 +5,9 @@ import hmac
 import json
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from blackchpok_ide import swarm_mesh as mesh
 from blackchpok_ide.wallet_dialog import WalletCabinetDialog
@@ -71,3 +73,65 @@ class VaultCryptoTests(unittest.TestCase):
         diagnostic.configure.assert_called_once_with(text="")
         diagnostic.pack_forget.assert_called_once_with()
         chain.owner_access_status.assert_not_called()
+
+
+class CredentialSafetyTests(unittest.TestCase):
+    def test_windows_hello_accepts_only_successful_verified_result(self):
+        with patch.object(mesh.platform, "system", return_value="Windows"):
+            for status, code, expected in (
+                ("Verified", 0, True), ("Verified", 1, False),
+                ("NotVerified", 0, False), ("DeviceNotPresent", 0, False),
+                ("NotConfiguredForUser", 0, False), ("DisabledByPolicy", 0, False),
+                ("Canceled", 0, False), ("", 0, False),
+            ):
+                with self.subTest(status=status, code=code):
+                    result = SimpleNamespace(stdout=status, returncode=code)
+                    with patch.object(mesh.subprocess, "run", return_value=result):
+                        self.assertIs(mesh.verify_windows_hello_passkey()[0], expected)
+
+    def test_windows_hello_fails_closed_when_unavailable(self):
+        with patch.object(mesh.platform, "system", return_value="Windows"), \
+                patch.object(mesh.subprocess, "run", side_effect=OSError):
+            self.assertFalse(mesh.verify_windows_hello_passkey()[0])
+        with patch.object(mesh.platform, "system", return_value="Linux"):
+            self.assertFalse(mesh.verify_windows_hello_passkey()[0])
+
+    def _chain_fixture(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        chain = mesh.BlackChpokChain.__new__(mesh.BlackChpokChain)
+        chain.wallet_path = Path(temp.name) / "chpok_wallet.key"
+        chain.chain_path = Path(temp.name) / "chpok_ledger.json"
+        chain._save_wallet_fields = Mock()
+        return chain
+
+    def test_corrupt_wallet_is_not_replaced(self):
+        chain = self._chain_fixture()
+        raw = b"invalid wallet fixture"
+        chain.wallet_path.write_bytes(raw)
+        with self.assertRaises(PermissionError):
+            chain._load_wallet()
+        self.assertEqual(chain.wallet_path.read_bytes(), raw)
+        chain._save_wallet_fields.assert_not_called()
+
+    def test_missing_wallet_with_existing_ledger_is_not_recreated(self):
+        chain = self._chain_fixture()
+        chain.chain_path.write_text("[]", encoding="utf-8")
+        with self.assertRaises(PermissionError):
+            chain._load_wallet()
+        self.assertFalse(chain.wallet_path.exists())
+        chain._save_wallet_fields.assert_not_called()
+
+    def test_existing_wallet_and_first_launch_keep_distinct_paths(self):
+        chain = self._chain_fixture()
+        secret = "a" * 64
+        _, pub = mesh.generate_ed25519_keypair(secret)
+        data = {"secret": secret, "address": mesh.address_from_pubkey(pub),
+                "totp_secret": "fixture"}
+        chain.wallet_path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(chain._load_wallet()[:2], (data["address"], secret))
+        chain._save_wallet_fields.assert_not_called()
+        chain.wallet_path.unlink()
+        fresh = chain._load_wallet()
+        self.assertNotEqual(fresh[1], secret)
+        chain._save_wallet_fields.assert_called_once()

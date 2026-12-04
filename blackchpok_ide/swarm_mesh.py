@@ -364,7 +364,7 @@ def verify_totp_code(secret_b32: str, code: str) -> bool:
 
 def verify_windows_hello_passkey(prompt: str = "Confirm Passkey / Windows Hello") -> tuple[bool, str]:
     if platform.system() != "Windows":
-        return True, "OS session verified"
+        return False, "Windows Hello is unavailable on this platform."
     try:
         ps = (
             "Add-Type -AssemblyName System.Runtime.WindowsRuntime;"
@@ -377,13 +377,13 @@ def verify_windows_hello_passkey(prompt: str = "Confirm Passkey / Windows Hello"
         )
         p = subprocess.run(["pwsh", "-NoLogo", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=45)
         res = (p.stdout or "").strip()
-        if any(k in res for k in ("Verified", "DeviceNotPresent", "NotConfiguredForUser", "DisabledByPolicy")):
-            return True, f"Passkey verified ({res})"
-        if "Canceled" in res:
+        if p.returncode == 0 and res == "Verified":
+            return True, "Windows Hello verified."
+        if p.returncode == 0 and res == "Canceled":
             return False, "Passkey verification cancelled by user."
-        return True, "Local Windows session verified"
+        return False, "Windows Hello could not verify the user."
     except Exception:
-        return True, "Local Windows session verified"
+        return False, "Windows Hello verification unavailable."
 
 
 # Version 2 uses standard authenticated encryption and a memory-hard KDF.
@@ -1290,19 +1290,24 @@ class BlackChpokChain:
 
 
     def _load_wallet(self) -> tuple[str, str, str, bool, str]:
-        if self.wallet_path.is_file():
+        # A corrupt, unreadable or locked wallet is not a first launch.
+        # Never replace an existing identity with newly generated credentials.
+        if self.wallet_path.exists():
             try:
-                d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
-                if d.get("address") and d.get("secret"):
-                    _ts = str(d.get("totp_secret") or "").strip()
-                    _has_enc = bool(str(d.get("totp_secret_enc") or "").strip())
-                    if not _ts and not _has_enc:
-                        _ts = generate_totp_secret()
-                        d["totp_secret"] = _ts
-                        atomic_safe_write_wallet_json(self.wallet_path, d)
-                    return str(d["address"]), str(d["secret"]), _ts, bool(d.get("passkey_enabled", False)), str(d.get("google_email") or "")
+                _, d = _validated_sync_data(self.wallet_path, False)
+                ts = str(d.get("totp_secret") or "").strip()
+                has_enc = bool(str(d.get("totp_secret_enc") or "").strip())
+                if not ts and not has_enc:
+                    if d.get("totp_confirmed"):
+                        raise ValueError("Confirmed authenticator secret missing.")
+                    ts = generate_totp_secret()
+                    d["totp_secret"] = ts
+                    atomic_safe_write_wallet_json(self.wallet_path, d)
+                return str(d["address"]), str(d["secret"]), ts, bool(d.get("passkey_enabled", False)), str(d.get("google_email") or "")
             except Exception:
-                pass
+                raise PermissionError("Existing wallet could not be verified. Restore the original wallet; no replacement was generated.") from None
+        if self.chain_path.exists():
+            raise PermissionError("Existing ledger requires its original wallet. Reconnect the vault or restore the original key.")
         secret = secrets.token_hex(32)
         _, public_key = generate_ed25519_keypair(secret)
         addr = address_from_pubkey(public_key)
