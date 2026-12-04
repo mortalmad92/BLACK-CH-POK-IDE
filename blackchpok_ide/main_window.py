@@ -48,6 +48,7 @@ from . import (
     diff_stats,
     header_bar,
     layout_profiles,
+    workspace_geometry,
     longchat,
     mcp_client,
     mcp_panel,
@@ -1904,7 +1905,8 @@ class BlackChpokIDE(tk.Tk):
         # список файлів.
         chat_only = self._view != "workspace"
         if self._context_user_choice is None:
-            want_context = total >= 1180 and not self._focus_mode and not chat_only
+            threshold = 1900 if self._preview_shown else 1180
+            want_context = total >= threshold and not self._focus_mode and not chat_only
             if want_context != self._context_shown:
                 self._context_shown = want_context
                 self._reorder_panes(
@@ -2035,7 +2037,7 @@ class BlackChpokIDE(tk.Tk):
                 return
             panes = [str(pane) for pane in self.h_split.panes()]
             total = self.h_split.winfo_width()
-            if total <= 0:
+            if total <= 1:
                 # Вікно ще не отримало геометрії (перший кадр, приховане
                 # вікно або ``winfo_width() == 1`` до ``update_idletasks``).
                 # Раніше тут просто виходили — і саші лишались на 0, тобто
@@ -2049,7 +2051,7 @@ class BlackChpokIDE(tk.Tk):
                 except tk.TclError:
                     return
                 total = self.h_split.winfo_width()
-                if total <= 0:
+                if total <= 1:
                     self._schedule_sash_retry()
                     self._apply_v_sash()
                     return
@@ -2059,90 +2061,22 @@ class BlackChpokIDE(tk.Tk):
             # Геометрія є — лічильник повторів більше не потрібен.
             self._sash_retry = 0
 
-            # Скільки місця віддати кожній панелі праворуч від діалогу.
-            # Межі — абсолютні, а не «третина вікна»: збережене значення з
-            # попереднього запуску могло бути записане в іншій композиції
-            # (напр. коли колонка контексту займала пів екрана), і тоді
-            # воно з'їдало місце в редактора.
-            ctx_w = layout.clamp(
-                self.layout.get("context_width", self.settings.ui.context_width),
-                170, theme.CONTEXT_MAX_WIDTH)
-            prev_w = layout.clamp(
-                self.layout.get("preview_width", theme.PREVIEW_WIDTH),
-                theme.PREVIEW_MIN_WIDTH, theme.PREVIEW_MAX_WIDTH)
-
-            has_centre = any(p.endswith(str(self.centre)) for p in panes)
-
-            # ── ширина діалогу ─────────────────────────────────────────────
-            # Збережений вибір користувача або адаптивний розрахунок. Стелю
-            # задає залишок після правих колонок і мінімуму редактора.
-            fixed_right = 0
-            for p in panes:
-                if p.endswith(str(self.context_host)):
-                    fixed_right += ctx_w
-                elif p.endswith(str(self.preview_host)):
-                    fixed_right += prev_w
-            # Мінімум діалогу — АБСОЛЮТНИЙ, а не «п'ята частина вікна».
-            # Раніше тут стояло ``total * 0.20``: на екрані 3189 px це 637 px,
-            # і збережена ширина 620 «не відновлювалась» після перезапуску —
-            # межа поверталась на 637. Користувач, який сам звузив діалог,
-            # має право на свій вибір; обмежуємо лише тим, щоб панель
-            # лишалась робочою.
-            chat_min = 240
-            editor_min = 200 if has_centre else 0
-            ceiling = max(chat_min, total - fixed_right - editor_min)
-            default_w = int(getattr(self._chat_metrics, "chat_width", 0) or 0)
-            if not default_w:
-                default_w = int(total * 0.42) if has_centre else ceiling
-            saved = self.layout.get("chat_split", default_w)
-            # Адаптивна ширина тут — ТИПОВЕ значення, а не стеля: якщо
-            # користувач сам потягнув межу, його вибір важливіший.
-            chat_w = layout.clamp(saved, chat_min, ceiling)
-            if not has_centre:
-                # Редактора немає — діалог займає весь залишок.
-                chat_w = ceiling
-
-            # ── бажана ширина КОЖНОЇ панелі ────────────────────────────────
-            # Панелі діляться на два види:
-            #   * фіксовані (контекст, прев'ю) — мають свою ширину;
-            #   * гнучкі (діалог, робоча область) — ділять залишок.
-            #
-            # Накопичувати позицію «додаю ширину кожного» НЕ можна: у
-            # гнучкої панелі власної ширини немає, і саш за нею лишався б
-            # на місці попереднього — редактор стискався до нуля, а
-            # контекст забирав пів екрана (перевірено: 647 px).
-            widths: dict[int, int] = {}
-            fixed_total = 0
-            flexible: list[int] = []
-            for index, pane in enumerate(panes):
-                if pane.endswith(str(self.context_host)):
-                    widths[index] = ctx_w
-                    fixed_total += ctx_w
-                elif pane.endswith(str(self.preview_host)):
-                    widths[index] = prev_w
-                    fixed_total += prev_w
-                elif pane.endswith(str(self.conversation_host)):
-                    widths[index] = chat_w
-                    fixed_total += chat_w
-                else:
-                    flexible.append(index)      # робоча область
-
-            # Залишок ділимо між гнучкими панелями порівну.
-            if flexible:
-                rest = max(0, total - fixed_total)
-                share = rest // len(flexible)
-                for position_index, index in enumerate(flexible):
-                    # Останній забирає залишок, щоб сума була точно total.
-                    widths[index] = (rest - share * (len(flexible) - 1)
-                                     if position_index == len(flexible) - 1
-                                     else share)
-
-            # ── ставимо саші за накопиченою сумою ──────────────────────────
+            roles = self._pane_roles(panes)
+            preferred = {
+                "chat": self.layout.get("chat_split",
+                    int(getattr(self.settings.ui, "chat_width", 0) or
+                        getattr(self._chat_metrics, "chat_width", 0) or 420)),
+                "context": layout.clamp(
+                    self.layout.get("context_width", self.settings.ui.context_width),
+                    170, theme.CONTEXT_MAX_WIDTH),
+                "preview": self.layout.get("preview_width",
+                    max(theme.PREVIEW_WIDTH, int(total * 0.36))),
+            }
+            sizes = workspace_geometry.pane_widths(total, roles, preferred)
+            widths = dict(enumerate(sizes))
             position = 0
-            for index, pane in enumerate(panes[:-1]):
-                position += widths.get(index, 0)
-                # Саш не може стояти ближче ніж 60 px до краю.
-                position = layout.clamp(position, 60, max(60, total - 60))
+            for index, width in enumerate(sizes[:-1]):
+                position += width
                 self.h_split.sashpos(index, position)
             # Перевіряємо, що Tk справді застосував позицію. Поки внутрішня
             # розкладка не перерахована (``total`` щойно став >0, але Tk ще
@@ -2231,6 +2165,13 @@ class BlackChpokIDE(tk.Tk):
         except (tk.TclError, ValueError):
             pass
 
+    def _pane_roles(self, panes: list[str]) -> list[str]:
+        names = {str(self.conversation_host): "chat",
+                 str(self.centre): "editor",
+                 str(self.context_host): "context",
+                 str(self.preview_host): "preview"}
+        return [names.get(str(pane), str(pane)) for pane in panes]
+
     def _remember_layout(self) -> None:
         """Запам'ятати поточні позиції сашів."""
         try:
@@ -2262,21 +2203,18 @@ class BlackChpokIDE(tk.Tk):
                 pass
             total = self.h_split.winfo_width()
             panes = [str(pane) for pane in self.h_split.panes()]
-            if total > 0 and len(panes) >= 2:
-                self.layout.set("chat_split", self.h_split.sashpos(0))
-                last = total
-                if len(panes) >= 3 and self._context_shown:
-                    self.layout.set("context_width", max(170, total - self.h_split.sashpos(1)))
-                if self._preview_shown and len(panes) >= 2:
-                    # Прев'ю — завжди остання панель: його ширина це
-                    # відстань від останнього саша до правого краю.
-                    try:
-                        pos = self.h_split.sashpos(len(panes) - 2)
-                        width = total - pos
-                        if width > 100:
-                            self.layout.set("preview_width", width)
-                    except (tk.TclError, ValueError):
-                        pass
+            if total > 1 and len(panes) >= 2:
+                roles = self._pane_roles(panes)
+                spans = workspace_geometry.pane_spans(
+                    total, roles,
+                    [int(self.h_split.sashpos(i)) for i in range(len(panes) - 1)])
+                # Chat-only width is elastic, not the user's editor-mode width.
+                if "editor" in spans and spans.get("chat", 0) >= 240:
+                    self.layout.set("chat_split", spans["chat"])
+                if spans.get("context", 0) >= 170:
+                    self.layout.set("context_width", spans["context"])
+                if spans.get("preview", 0) >= 100:
+                    self.layout.set("preview_width", spans["preview"])
             height = self.v_split.winfo_height()
             if height > 0:
                 self.layout.set("composer_height", height - self.v_split.sashpos(0))
@@ -7619,7 +7557,8 @@ class BlackChpokIDE(tk.Tk):
         # Публічний метод: рядок або словник (з JSON налаштувань) не має
         # валити вікно з ``'str' object has no attribute 'sidebar_width'``.
         if isinstance(profile, str):
-            profile = getattr(layout_profiles, profile.upper(), None)
+            profile = (layout_profiles.get(profile) or
+                       getattr(layout_profiles, profile.upper(), None))
         if isinstance(profile, dict):
             # Неповний словник (з JSON) не має валити вікно: LayoutProfile
             # вимагає ще key/label/tip, які для застосування не потрібні.
@@ -7634,6 +7573,7 @@ class BlackChpokIDE(tk.Tk):
             ui.sidebar_width = int(profile.sidebar_width)
             self.layout.set("sidebar_width", profile.sidebar_width)
         ui.chat_width = int(profile.chat_width)
+        self.layout.set("chat_split", profile.chat_width)
         if profile.context_width:
             ui.context_width = int(profile.context_width)
             self.layout.set("context_width", profile.context_width)
@@ -7647,6 +7587,7 @@ class BlackChpokIDE(tk.Tk):
         ui.bottom_visible = bool(profile.bottom_visible)
 
         # Панелі: показати те, що в профілі, сховати решту.
+        self.set_view("chat" if profile.key == "minimal" else "workspace")
         self.show_chat(profile.chat_visible)
         self.toggle_sidebar(profile.sidebar_width > 0)
         self.toggle_context(profile.context_visible)
@@ -7660,7 +7601,10 @@ class BlackChpokIDE(tk.Tk):
                 pass
         self._apply_responsive()
         self._apply_sash_positions()
-        self._remember_layout()
+        # Sashes are applied asynchronously; reading them now would restore
+        # the previous profile's coordinates over the new preferences.
+        layout.save(self.layout)
+        self.settings.save()
         self._refresh_header()
         self.set_status(f"Профіль робочого простору: {profile.label}")
 
@@ -7673,6 +7617,7 @@ class BlackChpokIDE(tk.Tk):
         можна тягнути мишею (саш), і воно запам'ятовується.
         """
         # 1. Права колонка з сайтом.
+        self.set_view("workspace")
         self.toggle_preview(True)
         # 2. Сайт: якщо адресу не дали — беремо вже запущений локальний
         #    сервер або піднімаємо його для проєкту.
@@ -8461,7 +8406,10 @@ class BlackChpokIDE(tk.Tk):
         if self._preview_shown:
             wanted.append((self.preview_host, 0))
         try:
-            for pane in self.h_split.panes():
+            current = [str(pane) for pane in self.h_split.panes()]
+            if current == [str(widget) for widget, _ in wanted]:
+                return
+            for pane in current:
                 try:
                     self.h_split.forget(pane)
                 except tk.TclError:

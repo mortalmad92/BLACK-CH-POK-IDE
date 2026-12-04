@@ -3714,7 +3714,8 @@ class ChatPanel(tk.Frame):
             try:
                 _res_short = " ".join(str(getattr(event, "text", "") or "").split())[:150]
                 if _res_short:
-                    self._add_reasoning(f"\u2713 \u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442: {_res_short}")
+                    marker = "✓" if event.data.get("ok") is True else "✗"
+                    self._add_reasoning(f"{marker} Результат: {_res_short}")
             except Exception:
                 pass
             self._add_tool_result(event)

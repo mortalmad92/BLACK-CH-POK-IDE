@@ -239,9 +239,13 @@ def _as_bool(value: Any, default: bool) -> bool:
 def setup_logging(level: int = logging.INFO) -> Path:
     """Пише журнал у файл (у .exe stdout недоступний)."""
     log_file = app_data_dir() / "ide.log"
-    if LOG.handlers:
-        return log_file
+    # A console handler may already exist (cli_logger runs at import time).
+    # Only an actual file handler for this destination satisfies file logging.
     LOG.setLevel(level)
+    if any(isinstance(h, logging.FileHandler)
+           and Path(h.baseFilename) == log_file.absolute()
+           for h in LOG.handlers):
+        return log_file
     formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     redactor = _RedactSecrets()
     try:
@@ -257,7 +261,10 @@ def setup_logging(level: int = logging.INFO) -> Path:
         if sys.stderr is not None:
             print(f"Увага: журнал не пишеться у {log_file}: {exc}",
                   file=sys.stderr)
-    if not is_frozen() and sys.stderr is not None:
+    if (not is_frozen() and sys.stderr is not None
+            and not any(isinstance(h, logging.StreamHandler)
+                        and not isinstance(h, logging.FileHandler)
+                        for h in LOG.handlers)):
         stream = logging.StreamHandler(sys.stderr)
         stream.setFormatter(formatter)
         stream.addFilter(redactor)

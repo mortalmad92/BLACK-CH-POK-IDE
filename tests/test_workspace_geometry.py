@@ -1,0 +1,54 @@
+"""Regression tests for geometry used by the actual workspace."""
+import unittest
+
+from blackchpok_ide.workspace_geometry import pane_widths, pane_spans
+
+
+class WorkspaceGeometryTests(unittest.TestCase):
+    def test_web_layout_reserves_editor(self):
+        roles = ["chat", "editor", "context", "preview"]
+        sizes = pane_widths(2400, roles, {"chat": 1600, "context": 360, "preview": 1000})
+        self.assertEqual(sum(sizes), 2400)
+        self.assertGreaterEqual(sizes[1], 720)
+        self.assertLessEqual(sizes[0], 768)
+        self.assertGreaterEqual(sizes[3], 380)
+
+    def test_narrow_window_does_not_collapse_visible_panes(self):
+        for width in (600, 900, 1200):
+            sizes = pane_widths(width, ["chat", "editor", "context", "preview"], {})
+            self.assertEqual(sum(sizes), width)
+            self.assertTrue(all(v > 0 for v in sizes))
+
+    def test_ultrawide_preview_can_exceed_old_720_limit(self):
+        sizes = pane_widths(3000, ["chat", "editor", "preview"],
+                            {"chat": 400, "preview": 1100})
+        self.assertEqual(sizes, [400, 1500, 1100])
+
+    def test_chat_only_fills_remaining_space(self):
+        self.assertEqual(pane_widths(1000, ["chat", "context"], {"context": 200}),
+                         [800, 200])
+
+    def test_pane_widths_independent_of_order(self):
+        self.assertEqual(pane_widths(1600, ["editor", "chat"], {"chat": 400}),
+                         [1200, 400])
+
+    def test_sash_coordinates_when_browser_visible(self):
+        self.assertEqual(pane_spans(2000, ["chat", "editor", "context", "preview"],
+                                   [400, 1000, 1240]),
+                         {"chat": 400, "editor": 600, "context": 240, "preview": 760})
+
+    def test_sash_coordinates_when_chat_hidden(self):
+        self.assertEqual(pane_spans(1200, ["editor", "preview"], [700]),
+                         {"editor": 700, "preview": 500})
+
+    def test_invalid_sashes_are_not_saved(self):
+        self.assertEqual(pane_spans(1200, ["chat", "editor", "preview"], [800, 200]), {})
+        self.assertEqual(pane_spans(1200, ["chat", "editor"], []), {})
+
+    def test_single_panel(self):
+        self.assertEqual(pane_widths(900, ["editor"], {}), [900])
+        self.assertEqual(pane_widths(900, [], {}), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
