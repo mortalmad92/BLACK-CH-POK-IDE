@@ -43,6 +43,63 @@ class WorkspaceDockTests(unittest.TestCase):
         BlackChpokIDE._restore_user_panel_layout(ui)
         ui._apply_sash_positions.assert_called_once()
 
+    def test_chat_is_left_after_every_workspace_transition(self):
+        ui = self.ui
+        for name in ("conversation_host", "centre", "preview_host", "context_host"):
+            setattr(ui, name, tk.Frame(ui.h_split))
+        ui._browser_focused = False
+        ui._chat_shown = ui._preview_shown = ui._context_shown = True
+        for with_centre in (True, False, True):
+            BlackChpokIDE._reorder_panes(ui, with_centre=with_centre)
+            self.assertEqual(ui.h_split.panes()[0], str(ui.conversation_host))
+        ui._chat_shown = False
+        BlackChpokIDE._reorder_panes(ui, with_centre=True)
+        self.assertNotIn(str(ui.conversation_host), ui.h_split.panes())
+        ui._chat_shown = True
+        BlackChpokIDE._reorder_panes(ui, with_centre=True)
+        self.assertEqual(ui.h_split.panes()[0], str(ui.conversation_host))
+
+    def test_preview_presets_use_real_cdp_and_do_not_fake_success(self):
+        from blackchpok_ide.live_preview import LivePreviewPanel
+        session = Mock()
+        session.set_viewport.return_value = True
+        session.clear_viewport.return_value = True
+        view = SimpleNamespace(debug_port=9222, ensure_cdp=Mock(return_value=session))
+        ui = SimpleNamespace(inner=SimpleNamespace(view=view), _note=Mock(),
+                             _viewport_mode="desktop", _vp_btns={})
+        LivePreviewPanel.set_viewport_mode(ui, "mobile")
+        session.set_viewport.assert_called_once_with(390, 844, mobile=False)
+        self.assertEqual(ui._viewport_mode, "mobile")
+        session.set_viewport.return_value = False
+        LivePreviewPanel.set_viewport_mode(ui, "tablet")
+        self.assertEqual(ui._viewport_mode, "mobile")
+        LivePreviewPanel.set_viewport_mode(ui, "desktop")
+        session.clear_viewport.assert_called_once_with()
+        self.assertEqual(ui._viewport_mode, "desktop")
+
+    def test_mcp_restart_does_not_report_premature_success(self):
+        from blackchpok_ide.mcp_panel import McpPanel
+        ui = SimpleNamespace(on_restart=Mock(), _notify=Mock(), refresh=Mock())
+        McpPanel.restart(ui)
+        ui.on_restart.assert_called_once_with()
+        ui._notify.assert_not_called()
+        ui.on_restart = None
+        McpPanel.restart(ui)
+        ui._notify.assert_called_once()
+
+    def test_memory_project_never_falls_back_to_process_directory(self):
+        from blackchpok_ide.neuromesh_panel import NeuromeshPanel
+        ui = SimpleNamespace(_root_provider=lambda: None)
+        self.assertIsNone(NeuromeshPanel._project_root(ui))
+
+    def test_ui_audit_checks_bindings_without_invoking_actions(self):
+        from blackchpok_ide import ui_diagnostics
+        action = Mock()
+        button = tk.Button(self.root, command=action)
+        findings = ui_diagnostics.audit_action_bindings(self.root)
+        self.assertIn((True, str(button)), findings)
+        action.assert_not_called()
+
     def test_graphite_palette_is_distinct_and_readable(self):
         from blackchpok_ide import theme
         palette = theme.PALETTES["dark"]
@@ -91,7 +148,7 @@ class WorkspaceDockTests(unittest.TestCase):
         reorder()
         original = ui.h_split.panes()
         self.assertEqual(original, tuple(str(getattr(ui, name)) for name in
-                         ("centre", "preview_host", "conversation_host", "context_host")))
+                         ("conversation_host", "centre", "preview_host", "context_host")))
         ui._browser_focused = True
         reorder()
         self.assertEqual(ui.h_split.panes(), (str(ui.preview_host),))

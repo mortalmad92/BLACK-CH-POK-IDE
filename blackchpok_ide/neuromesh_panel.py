@@ -129,9 +129,11 @@ class NeuromeshPanel(tk.Frame):
             ("Зі старого RAG", self.run_migrate, "Перенести спогади з rag_memory"),
             ("Знання проєкту", self.run_seed_knowledge,
              "Записати перевірені факти про проєкт (тести, архітектура, правила)"),
+            ("Цілісність", self.run_integrity_check, "Перевірити цілісність SQLite"),
+            ("Вектори", self.run_reindex_vectors, "Побудувати відсутні вектори пам'яті"),
         )):
             chip = widgets.Chip(actions, label, command=command)
-            chip.grid(row=0, column=column, padx=(0, 4), pady=2, sticky="w")
+            chip.grid(row=column // 2, column=column % 2, padx=(0, 4), pady=2, sticky="w")
             widgets.Tip(chip, tip)
 
         self.status_line = tk.Label(self, text="", bg=theme.BG_ALT, fg=theme.FG_FAINT,
@@ -278,6 +280,7 @@ class NeuromeshPanel(tk.Frame):
         service = self.service
         query = self.query_var.get().strip()
         if service is None or not query:
+            self._message("Пам'ять недоступна." if service is None else "Введи пошуковий запит.")
             return
         self._say(f"Пошук у пам'яті: {query}")
 
@@ -293,6 +296,7 @@ class NeuromeshPanel(tk.Frame):
     def run_predict(self) -> None:
         service = self.service
         if service is None:
+            self._message("Пам'ять NEUROMESH недоступна.")
             return
         query = self.query_var.get().strip()
         self._say("Прогнозую потрібний контекст…")
@@ -316,6 +320,7 @@ class NeuromeshPanel(tk.Frame):
     def run_consolidate(self) -> None:
         service = self.service
         if service is None:
+            self._message("Пам'ять NEUROMESH недоступна.")
             return
         self._say("Консолідую пам'ять…")
 
@@ -337,6 +342,7 @@ class NeuromeshPanel(tk.Frame):
     def run_backup(self) -> None:
         service = self.service
         if service is None:
+            self._message("Пам'ять NEUROMESH недоступна.")
             return
         self._say("Створюю бекап пам'яті…")
 
@@ -355,6 +361,7 @@ class NeuromeshPanel(tk.Frame):
     def run_migrate(self) -> None:
         service = self.service
         if service is None:
+            self._message("Пам'ять NEUROMESH недоступна.")
             return
         self._say("Переношу спогади зі старого RAG…")
 
@@ -382,6 +389,11 @@ class NeuromeshPanel(tk.Frame):
         """
         service = self.service
         if service is None:
+            self._message("Пам'ять NEUROMESH недоступна.")
+            return
+        root = self._project_root()
+        if root is None:
+            self._message("Спершу відкрий робочу теку проєкту.")
             return
         self._say("Записую знання проєкту в пам'ять…")
 
@@ -389,7 +401,7 @@ class NeuromeshPanel(tk.Frame):
             try:
                 from . import knowledge_pack
 
-                report = knowledge_pack.seed(service, self._project_root())
+                report = knowledge_pack.seed(service, root)
                 text = report.describe()
                 if report.stale:
                     text += (" Перевірка не пройшла (файли змінились): "
@@ -403,37 +415,45 @@ class NeuromeshPanel(tk.Frame):
         self._schedule_pump()
 
     def _project_root(self):
-        """Тека проєкту для перевірки фактів (поточна, якщо невідомо)."""
+        """Use only an explicitly bound project, never the process cwd."""
         from pathlib import Path
 
         if self._root_provider is None:
-            return Path.cwd()
+            return None
         try:
-            return Path(self._root_provider() or Path.cwd())
-        except Exception:                            # noqa: BLE001
-            return Path.cwd()
+            raw = self._root_provider()
+            root = Path(raw) if raw else None
+            return root if root is not None and root.is_dir() else None
+        except (OSError, ValueError, TypeError):
+            return None
 
+    def _run_maintenance(self, method: str, label: str) -> None:
+        service = self.service
+        if service is None:
+            self._message("Пам'ять NEUROMESH недоступна.")
+            return
+        operation = getattr(service, method, None)
+        if not callable(operation):
+            self._message(f"{label}: операція недоступна у сервісі пам'яті.")
+            return
+        self._message(f"{label}…")
 
+        def work() -> None:
+            try:
+                result = operation()
+                prefix = "Помилка" if isinstance(result, dict) and result.get("ok") is False else "Результат"
+                self._queue.put(("message", f"{label}: {prefix}: {result}"))
+                self._queue.put(("reload", None))
+            except Exception as exc:
+                self._queue.put(("error", f"{label}: {exc}"))
+
+        threading.Thread(target=work, daemon=True, name=f"neuromesh-{method}").start()
+        self._schedule_pump()
 
     def run_integrity_check(self) -> None:
-        try:
-            svc = getattr(self, 'service', None) or getattr(self, '_service', None)
-            if svc is not None and hasattr(svc, 'integrity'):
-                res = svc.integrity()
-                self.refresh()
-                from tkinter import messagebox as _mb_nm
-                _mb_nm.showinfo('NEUROMESH 3.0', f'Integrity: {res}')
-        except Exception:
-            pass
+        self._run_maintenance("integrity", "Цілісність пам'яті")
 
     def run_reindex_vectors(self) -> None:
-        try:
-            svc = getattr(self, 'service', None) or getattr(self, '_service', None)
-            if svc is not None and hasattr(svc, 'reindex_vectors'):
-                res = svc.reindex_vectors()
-                self.refresh()
-                from tkinter import messagebox as _mb_nm
-                _mb_nm.showinfo('NEUROMESH 3.0', f'Vectors: {res}')
-        except Exception:
-            pass
+        self._run_maintenance("reindex_vectors", "Індексація векторів")
+
 __all__ = ["NeuromeshPanel", "RECENT_LIMIT"]

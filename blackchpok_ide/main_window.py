@@ -1563,6 +1563,7 @@ class BlackChpokIDE(tk.Tk):
             self.side_stack, self.theme, lambda: self.memory,
             on_open_memory=self._show_memory_item,
             on_status=self.set_status,
+            root_provider=lambda: self.settings.workspace if self.has_project() else None,
         )
         self._side_widgets = {
             "chats": self.chat_list,
@@ -1904,8 +1905,8 @@ class BlackChpokIDE(tk.Tk):
             except AttributeError:
                 pass
 
-        self.h_split.add(centre, weight=1)
         self.h_split.add(self.conversation_host, weight=0)
+        self.h_split.add(centre, weight=1)
         self.h_split.add(self.context_host, weight=0)
         self._context_shown = True
         # Прев'ю ховаємо за замовчуванням: воно з'являється кнопкою
@@ -3672,22 +3673,34 @@ class BlackChpokIDE(tk.Tk):
 
     def reload_mcp(self) -> None:
         if self._mcp_busy:
+            self.set_status("Операція MCP вже виконується.")
             return
+        if not self.has_project():
+            self.set_status("Спершу відкрий проєкт для перезапуску MCP.")
+            return
+        root = Path(self.settings.workspace)
         self._mcp_busy = True
+        self.set_status("Перезапускаю MCP-сервери…")
+
+        def failed(detail: str) -> None:
+            self._mcp_busy = False
+            self.mcp_panel.refresh()
+            self.set_status(f"Помилка перезапуску MCP: {detail}")
 
         def work() -> None:
             try:
-                self.mcp_manager.stop_all()
-            finally:
-                root = Path(self.settings.workspace)
                 configs = mcp_client.McpManager.load_configs(mcp_panel.workspace_config_paths(root))
                 configs = [c for c in configs if c.name not in set(self.settings.mcp.servers)]
+                self.mcp_manager.stop_all()
                 try:
                     self.mcp_watcher.remember(configs)
                 except Exception:  # noqa: BLE001
                     LOG.debug("Конфіги MCP не оновлено", exc_info=True)
                 statuses = self.mcp_manager.start_all(configs) if configs else {}
                 self._ui_call(self._after_mcp, statuses)
+            except Exception as exc:
+                LOG.exception("MCP restart failed")
+                self._ui_call(failed, str(exc))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -8359,7 +8372,7 @@ class BlackChpokIDE(tk.Tk):
         if show is None:
             show = not visible
         if bool(show) == visible:
-            self._sync_rail_state()
+            self._sync_rail_state(self._active_side if visible else "")
             return
         if show:
             self._sidebar_collapsed = False
@@ -8532,14 +8545,14 @@ class BlackChpokIDE(tk.Tk):
         if self._browser_focused and self._preview_shown:
             wanted.append((self.preview_host, 1))
         else:
-            # The editor is the central work surface, with browser beside it
-            # and the agent on the right. Existing widgets are not recreated.
+            # Keep the active conversation on the left, including after
+            # profile switches and returning from browser focus.
+            if self._chat_shown:
+                wanted.append((self.conversation_host, 0 if with_centre else 1))
             if with_centre:
                 wanted.append((self.centre, 1))
             if self._preview_shown:
                 wanted.append((self.preview_host, 0 if with_centre else 1))
-            if self._chat_shown:
-                wanted.append((self.conversation_host, 0 if with_centre else 1))
             if self._context_shown:
                 wanted.append((self.context_host, 0))
         try:

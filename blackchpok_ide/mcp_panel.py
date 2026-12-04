@@ -108,10 +108,11 @@ class McpPanel(tk.Frame):
             self.on_status(text)
 
     def restart(self) -> None:
-        if self.on_restart:
-            self.on_restart()
-        self.refresh()
-        self._notify("MCP-сервери перезапущено.")
+        if not self.on_restart:
+            self._notify("Перезапуск MCP недоступний.")
+            return
+        # The controller reports the actual result asynchronously.
+        self.on_restart()
 
     def load_from_workspace(self) -> None:
         root = self.root_provider() if self.root_provider else None
@@ -141,8 +142,12 @@ class McpPanel(tk.Frame):
         # ``after()`` поза головним циклом Tk небезпечно (а в Release-збірці
         # це падає з «main thread is not in main loop»).
         def work() -> None:
-            statuses = self.manager.start_all(configs)
-            self._ui_queue.put(statuses)
+            try:
+                statuses = self.manager.start_all(configs)
+            except Exception as exc:
+                self._ui_queue.put(exc)
+            else:
+                self._ui_queue.put(statuses)
 
         self._notify(f"Запускаю MCP-сервери: {len(configs)}…")
         threading.Thread(target=work, daemon=True).start()
@@ -190,7 +195,11 @@ class McpPanel(tk.Frame):
         except queue.Empty:
             got = None
         if got is not None:
-            self._after_start(got)
+            if isinstance(got, Exception):
+                self._notify(f"Помилка запуску MCP: {got}")
+                self.refresh()
+            else:
+                self._after_start(got)
             return
         self._schedule_drain()
 
