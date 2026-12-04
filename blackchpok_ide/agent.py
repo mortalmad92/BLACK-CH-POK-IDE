@@ -4648,6 +4648,26 @@ class AgentRunner:
             "що вже відомо."
         ))
 
+    def _preview_event(self, observation: tool_orchestrator.Observation) -> dict[str, Any]:
+        """Publish an exact changed path and a conservative auto-run decision."""
+        path = str(observation.details.get("changed_path") or "")
+        if not path or not observation.ok:
+            return {}
+        semantic = getattr(self, "semantic_decision", None)
+        restrictions = semantic.restrictions if semantic is not None else frozenset()
+        intent = getattr(self, "intent", None)
+        if intent is not None:
+            restrictions |= semantic_router.legacy_restrictions(intent.constraints)
+        allowed = (
+            self.tools_enabled and not self._cancel.is_set()
+            and getattr(self.agent_settings, "auto_open_site", True)
+            and permissions.normalise_mode(self.permission_mode) == permissions.FULL
+            and not getattr(self.agent_settings, "confirm_commands", True)
+            and not getattr(self.registry, "confirm_commands", True)
+            and not self.state.private and not restrictions
+        )
+        return {"changed_path": path, "auto_preview_allowed": bool(allowed)}
+
     def _note_observation(self, observation: "tool_orchestrator.Observation") -> None:
         """Запам'ятати спостереження для фінальної відповіді й traces."""
         if self._observations is None:
@@ -4881,7 +4901,8 @@ class AgentRunner:
             body = observation.output if observation.ok else observation.error
             head = body if len(body) <= 1200 else body[:1200] + "\n…"
             self._emit("tool_result", head, name=name, ok=observation.ok,
-                       call_id=call_id, user_text=observation.for_user)
+                       call_id=call_id, user_text=observation.for_user,
+                       **self._preview_event(observation))
             if observation.ok and observation.output.strip():
                 produced.append(observation.output.strip())
         if not produced:
@@ -6861,6 +6882,7 @@ class AgentRunner:
                     ok=observation.ok,
                     call_id=call_id,
                     user_text=observation.for_user,
+                    **self._preview_event(observation),
                 )
                 if observation.rejected:
                     self._emit("status", observation.for_user)
