@@ -1401,6 +1401,33 @@ class BlackChpokChain:
                 raise PermissionError("Encrypted snapshot is stale or differs from active wallet.")
             return "ENCRYPTED_STARTUP_VERIFIED"
 
+    def open_encrypted_storage_preview(self, *, consent: bool = False):
+        """Open a verified storage session without switching active chain writes.
+
+        The preview must match the current wallet exactly. It is intentionally
+        not installed into the running node: ledger writers, owner separation
+        and legacy synchronization still need a coordinated activation path.
+        """
+        if consent is not True or getattr(self, "_isolated", False) or self.is_owner():
+            raise PermissionError("Explicit member-wallet storage preview required.")
+        from .encrypted_wallet_storage import EncryptedWalletStorage
+        vault = find_desktop_gdrive_vault()
+        if vault is None:
+            raise PermissionError("Configured synchronized vault unavailable.")
+        with self._lock, _KEY_SYNC_LOCK:
+            current = self._read_wallet_data()
+            if current.get("address") != self.address or current.get("secret") != self._secret:
+                raise PermissionError("Running wallet identity changed.")
+            storage = EncryptedWalletStorage(self.address, self.wallet_path.parent, vault,
+                                             consent=True)
+            try:
+                if storage.read() != current:
+                    raise PermissionError("Encrypted snapshot differs from active wallet.")
+                return storage
+            except Exception:
+                storage.close()
+                raise
+
     def _read_wallet_data(self) -> dict[str, Any]:
         """Central wallet storage reader; malformed or missing keys are errors."""
         with _KEY_SYNC_LOCK:

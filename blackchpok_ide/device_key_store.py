@@ -233,11 +233,19 @@ def _pinned_wallet_material(backend, address: str, local_dir: Path, cloud_dir: P
 
 
 def _open_pinned_wallet(checkpoint, local: Path, cloud: Path, encrypted: bytes,
-                        address: str, recovery_passphrase: str) -> dict:
-    _, blobs, keys = vault._verified_revision(local, cloud, checkpoint[0],
+                        address: str, recovery_passphrase: str, *,
+                        wallet_only: bool = False, require_pair: bool = False) -> dict:
+    manifest, blobs, keys = vault._verified_revision(local, cloud, checkpoint[0],
                                               recovery_passphrase, checkpoint[1])
     if not hmac.compare_digest(blobs[vault._NAMES["wallet"]], encrypted):
         raise PermissionError("Encrypted wallet changed during verification.")
+    if wallet_only and "owner" in keys:
+        raise PermissionError("Owner snapshots require a separate owner unlock flow.")
+    if require_pair:
+        for filename, blob in (*blobs.items(), (vault._MANIFEST, manifest)):
+            for directory in (local, cloud):
+                if not hmac.compare_digest(vault._read(directory / filename), blob):
+                    raise PermissionError("Encrypted wallet copies differ.")
     data = json.loads(keys["wallet"].decode("utf-8-sig"))
     if data.get("address") != address:
         raise PermissionError("Pinned wallet identity mismatch.")
@@ -259,14 +267,17 @@ def enroll_pinned_wallet(address: str, recovery_passphrase: str,
         backend = _native_backend()
         checkpoint, local, cloud, encrypted = _pinned_wallet_material(
             backend, address, local_dir, cloud_dir)
-        _open_pinned_wallet(checkpoint, local, cloud, encrypted, address, recovery_passphrase)
+        _open_pinned_wallet(checkpoint, local, cloud, encrypted, address,
+                            recovery_passphrase, wallet_only=True)
         if _parse_checkpoint(_call(backend, "get_password", _checkpoint_account(address))) != checkpoint:
             raise PermissionError("Trusted checkpoint changed during enrollment.")
         remember_unlock(encrypted, "wallet", recovery_passphrase, consent=True)
 
 
 def open_pinned_wallet_data(address: str, local_dir: Path, cloud_dir: Path, *,
-                            recovery_passphrase: str | None = None) -> dict:
+                            recovery_passphrase: str | None = None,
+                            expected_checkpoint: tuple[str, str] | None = None,
+                            wallet_only: bool = False, require_pair: bool = False) -> dict:
     """Read authenticated wallet data into memory, without any filesystem writes.
 
     An explicit passphrase works without device enrollment. Otherwise the
@@ -277,12 +288,15 @@ def open_pinned_wallet_data(address: str, local_dir: Path, cloud_dir: Path, *,
         backend = _native_backend()
         checkpoint, local, cloud, encrypted = _pinned_wallet_material(
             backend, address, local_dir, cloud_dir)
+        if expected_checkpoint is not None and checkpoint != expected_checkpoint:
+            raise PermissionError("Trusted checkpoint changed; reopen wallet.")
         password = recovery_passphrase
         if password is None:
             password = _call(backend, "get_password", _account(encrypted, "wallet"))
         if not isinstance(password, str) or not password:
             raise PermissionError("Device not enrolled; recovery passphrase required.")
-        result = _open_pinned_wallet(checkpoint, local, cloud, encrypted, address, password)
+        result = _open_pinned_wallet(checkpoint, local, cloud, encrypted, address, password,
+                                     wallet_only=wallet_only, require_pair=require_pair)
         if _parse_checkpoint(_call(backend, "get_password", _checkpoint_account(address))) != checkpoint:
             raise PermissionError("Trusted checkpoint changed during unlock.")
         return result
@@ -296,7 +310,8 @@ _SAFE_WALLET_PREFERENCES = {"gpu_allocation_pct", "auto_lock_minutes", "chat_req
 def commit_pinned_wallet_preferences(address: str, changes: dict,
                                      local_dir: Path, cloud_dir: Path, *,
                                      expected_checkpoint: tuple[str, str],
-                                     recovery_passphrase: str | None = None
+                                     recovery_passphrase: str | None = None,
+                                     wallet_only: bool = False
                                      ) -> tuple[str, str]:
     """Persist a new encrypted wallet revision, then advance its native checkpoint.
 
@@ -332,6 +347,8 @@ def commit_pinned_wallet_preferences(address: str, changes: dict,
         _, blobs, keys = vault._verified_revision(local, cloud, current[0], password, current[1])
         if not hmac.compare_digest(blobs[vault._NAMES["wallet"]], encrypted):
             raise PermissionError("Encrypted wallet changed during verification.")
+        if wallet_only and "owner" in keys:
+            raise PermissionError("Owner snapshots require a separate owner unlock flow.")
         old = json.loads(keys["wallet"].decode("utf-8-sig"))
         if old.get("address") != address:
             raise PermissionError("Pinned wallet identity mismatch.")

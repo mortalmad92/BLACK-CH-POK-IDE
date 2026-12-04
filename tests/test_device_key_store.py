@@ -350,6 +350,79 @@ class RecoveryCheckpointTests(unittest.TestCase):
         self.assertEqual(device.load_checkpoint(self.address), checkpoint)
 
 
+    def _enrolled_storage(self):
+        from blackchpok_ide.encrypted_wallet_storage import EncryptedWalletStorage
+        checkpoint = self.pin(self.revision(), consent=True)
+        device.enroll_pinned_wallet(self.address, self.password, self.local, self.cloud, consent=True)
+        return EncryptedWalletStorage(self.address, self.local, self.cloud, consent=True), checkpoint
+
+    def test_encrypted_storage_session_reads_and_writes_without_plaintext(self):
+        storage, old = self._enrolled_storage()
+        self.assertEqual(storage.read(), json.loads(self.raw))
+        data = storage.update_preferences({"gpu_allocation_pct": 65})
+        self.assertEqual(data, dict(json.loads(self.raw), gpu_allocation_pct=65))
+        self.assertNotEqual(device.load_checkpoint(self.address), old)
+        self.assertFalse((self.local / "chpok_wallet.key").exists())
+        self.assertFalse((self.cloud / "chpok_wallet.key").exists())
+        storage.close()
+        with self.assertRaises(PermissionError):
+            storage.read()
+
+    def test_encrypted_storage_refuses_stale_session(self):
+        storage, old = self._enrolled_storage()
+        device.commit_pinned_wallet_preferences(self.address, {"gpu_allocation_pct": 65},
+                    self.local, self.cloud, expected_checkpoint=old)
+        with self.assertRaises(PermissionError):
+            storage.update_preferences({"gpu_allocation_pct": 70})
+        with self.assertRaises(PermissionError):
+            storage.read()
+
+    def test_encrypted_storage_requires_both_copies(self):
+        storage, checkpoint = self._enrolled_storage()
+        path = self.cloud / "encrypted_key_revisions" / checkpoint[0] / "chpok_wallet.key.enc"
+        path.unlink()
+        with self.assertRaises((ValueError, FileNotFoundError, PermissionError)):
+            storage.read()
+        self.assertFalse(path.exists())
+        with self.assertRaises(PermissionError):
+            storage.read()
+
+    def test_encrypted_storage_refuses_unenrolled_and_unconsented_open(self):
+        from blackchpok_ide.encrypted_wallet_storage import EncryptedWalletStorage
+        self.pin(self.revision(), consent=True)
+        for consent in (False, True):
+            with self.assertRaises(PermissionError):
+                EncryptedWalletStorage(self.address, self.local, self.cloud, consent=consent)
+
+    def test_encrypted_storage_closes_after_failed_commit(self):
+        storage, old = self._enrolled_storage()
+        with patch.object(device, "commit_pinned_wallet_preferences", side_effect=OSError("fixture")):
+            with self.assertRaises(OSError):
+                storage.update_preferences({"gpu_allocation_pct": 65})
+        with self.assertRaises(PermissionError):
+            storage.read()
+        self.assertEqual(device.load_checkpoint(self.address), old)
+
+    def test_owner_snapshot_cannot_enroll_as_member_storage(self):
+        import hashlib
+        credential = "synthetic-owner-storage-fixture"
+        legacy = hashlib.sha256(("CHPOK_OWNER_PUB:" + credential).encode()).hexdigest()
+        _, public = mesh.generate_ed25519_keypair(credential)
+        treasury = "chpok1owner" + legacy[:32]
+        owner = json.dumps({"private_key": credential, "public_key": legacy,
+                            "treasury_address": treasury}).encode()
+        with patch.multiple(mesh, OWNER_PUBLIC_KEY=legacy, OWNER_PUBLIC_KEY_HEX=public,
+                            OWNER_TREASURY_ADDRESS=treasury):
+            revision = vault.create_encrypted_revision(self.raw, self.password,
+                        self.local, self.cloud, owner_raw=owner)
+            self.pin(revision, consent=True)
+            self.backend.set_password.reset_mock()
+            with self.assertRaises(PermissionError):
+                device.enroll_pinned_wallet(self.address, self.password,
+                                            self.local, self.cloud, consent=True)
+            self.backend.set_password.assert_not_called()
+
+
 class WalletProcessLockTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
