@@ -50,7 +50,7 @@ READ_TOOLS = frozenset({
     "list_skills", "read_skill",
     # Діагностика лише читає й компілює в тимчасову теку — стан проєкту
     # вона не змінює, тому дозволена навіть у режимі «лише читання».
-    "self_diagnose",
+    "self_diagnose", "find_tools", "load_tools", "run_tool", "request_context",
 })
 
 #: Інструменти, які змінюють файли САМОЇ IDE (не проєкту).
@@ -65,7 +65,7 @@ SELF_REPAIR_TOOLS = frozenset({"self_repair"})
 #: відкотити його локально неможливо. Тому він заборонений у режимі «лише
 #: читання» і ЗАВЖДИ вимагає підтвердження, навіть коли загальний вмикач
 #: «питати дозвіл на команди» вимкнено: ціна помилки тут інша.
-PUBLISH_TOOLS = frozenset({"git_publish"})
+PUBLISH_TOOLS = frozenset({"git_publish", "publish_social"})
 
 #: Інструменти, які пишуть на диск.
 #:
@@ -74,7 +74,7 @@ PUBLISH_TOOLS = frozenset({"git_publish"})
 #: {"path": "../escape.txt"})`` повертав «дозволено»), а перевірка шляху
 #: всередині робочої теки для нього не виконувалась зовсім.
 WRITE_TOOLS = frozenset({
-    "write_file", "edit_file", "append_file",
+    "write_file", "edit_file", "append_file", "delete_file",
 })
 
 #: Інструменти, які виконують команди (найризикованіші).
@@ -208,8 +208,10 @@ def check_tool(
         # (перевірено: allowed=True). Тепер жодна з форм не обходить правило.
         mutating = (intent in MCP_MUTATING or name in MCP_MUTATING
                     or _mcp_looks_mutating(name))
-        if mutating and active == READ_ONLY:
-            return Decision(False, "Режим «лише читання»: ця дія змінює стан.")
+        if active == READ_ONLY:
+            return Decision(False, "Режим «лише читання»: можливості MCP не підтверджено.")
+        if mutating and active == WORKSPACE:
+            return Decision(False, "Зміна зовнішнього стану потребує повного доступу.")
         return Decision(True)
 
     if name in READ_TOOLS:
@@ -294,7 +296,7 @@ def allowed_tools(mode: str, tools: Iterable[str]) -> list[str]:
         return items
     if active == WORKSPACE:
         return [name for name in items if name not in MCP_MUTATING]
-    return [name for name in items if name in READ_TOOLS or name.startswith("mcp__")]
+    return [name for name in items if name in READ_TOOLS]
 
 
 def describe(mode: str) -> str:
