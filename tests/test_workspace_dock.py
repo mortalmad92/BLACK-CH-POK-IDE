@@ -192,6 +192,56 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertIn((True, str(button)), findings)
         action.assert_not_called()
 
+    def test_header_groups_reflow_without_overlap_or_duplicate_controls(self):
+        from blackchpok_ide.header_bar import HeaderBar
+        from blackchpok_ide import ui_diagnostics
+        self.root.deiconify()
+        host = tk.Frame(self.root, height=52)
+        host.pack(fill="x")
+        host.grid_propagate(False)
+        host.pack_propagate(False)
+        widths = (640, 100, 320, 600)
+        groups = tuple(tk.Frame(host, width=w, height=42) for w in widths)
+        for i, group in enumerate(groups):
+            group.grid(row=0, column=i)
+        divider = tk.Frame(host)
+        divider.grid(row=0, column=4)
+        host._header_groups = groups
+        host._header_divider = divider
+        host._header_layout_signature = None
+        for width in (1020, 1280, 1920, 3440, 1020):
+            self.root.geometry(f"{width}x640")
+            self.root.update()
+            HeaderBar._layout_header(host, host.winfo_width())
+            self.root.update()
+            self.assertEqual(tuple(host._header_groups), groups)
+            self.assertTrue(all(group.winfo_ismapped() for group in groups))
+            findings = ui_diagnostics.audit_header_geometry(host)
+            self.assertEqual(len(findings), 10)
+            self.assertTrue(all(ok for ok, _ in findings), findings)
+        # A deliberately overlapping pair must be reported, not ignored.
+        groups[1].place(x=groups[0].winfo_x(), y=groups[0].winfo_y())
+        self.root.update()
+        self.assertTrue(any(not ok and "non-overlap" in detail
+                            for ok, detail in ui_diagnostics.audit_header_geometry(host)))
+
+    def test_ui_audit_distinguishes_static_icons_and_missing_callbacks(self):
+        from blackchpok_ide import widgets, ui_diagnostics
+        static = widgets.HoverLabel(self.root, "Decoration")
+        broken = widgets.HoverLabel(self.root, "Broken", takefocus=True)
+        action = Mock()
+        active = widgets.HoverLabel(self.root, "Action", command=action)
+        active.configure(state="disabled")
+        for control in (static, broken, active):
+            control.pack()
+        self.root.deiconify()
+        self.root.update()
+        findings = dict((path, ok) for ok, path in ui_diagnostics.audit_action_bindings(self.root))
+        self.assertNotIn(str(static), findings)
+        self.assertFalse(findings[str(broken)])
+        self.assertTrue(findings[str(active)])
+        action.assert_not_called()
+
     def test_layout_preserves_semantic_selection_and_geometry(self):
         from blackchpok_ide import layout
         from tempfile import TemporaryDirectory
