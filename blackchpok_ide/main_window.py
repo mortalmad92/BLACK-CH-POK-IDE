@@ -1380,7 +1380,10 @@ class BlackChpokIDE(tk.Tk):
         # Only the chat-list view owns this action. Other views use AI Agent.
         self.new_session_btn.bind("<Enter>", lambda _e: self.new_session_btn.configure(bg=theme.BTN_HOVER))
         self.new_session_btn.bind("<Leave>", lambda _e: self.new_session_btn.configure(bg=theme.BTN_BG))
-        self.new_session_btn.bind("<Button-1>", lambda _e: self.new_chat_session())
+        self.new_session_btn.configure(takefocus=True)
+        self.new_session_btn.bind("<ButtonRelease-1>", lambda _e: self.after_idle(self.new_chat_session))
+        self.new_session_btn.bind("<Return>", lambda _e: self.after_idle(self.new_chat_session))
+        self.new_session_btn.bind("<space>", lambda _e: self.after_idle(self.new_chat_session))
         widgets.Tip(self.new_session_btn, "Створити нового агента (Ctrl+Alt+N)")
 
         # ── меню розділів ПРИБРАНО: ліворуч лишились самі чати.
@@ -1621,8 +1624,17 @@ class BlackChpokIDE(tk.Tk):
         self.chat_column = self.conversation_host
         agent_header = tk.Frame(self.conversation_host, bg=theme.BG_ALT)
         agent_header.grid(row=0, column=0, sticky="ew")
-        tk.Label(agent_header, text="AI AGENT", bg=theme.BG_ALT, fg=theme.ACCENT,
-                 font=theme.font(10, "bold")).pack(side="left", padx=12, pady=8)
+        agent_identity = tk.Frame(agent_header, bg=theme.BG_ALT)
+        agent_identity.pack(side="left", fill="x", expand=True, padx=12, pady=8)
+        tk.Label(agent_identity, text="AI агент", bg=theme.BG_ALT, fg=theme.FG_BRIGHT,
+                 font=theme.font(12, "bold"), anchor="w").pack(fill="x")
+        self.agent_chat_title = tk.Label(agent_identity, text="Новий чат", bg=theme.BG_ALT,
+                                         fg=theme.FG_DIM, font=theme.font(9), anchor="w")
+        self.agent_chat_title.pack(fill="x", pady=(2, 0))
+        self.agent_header_state = tk.Label(agent_header, text="Очікує", bg=theme.BG_CARD,
+                                          fg=theme.FG_DIM, font=theme.font(9, "bold"),
+                                          padx=10, pady=5)
+        self.agent_header_state.pack(side="right", padx=(0, 8))
         self.agent_new_chat_btn = widgets.IconButton(agent_header, "＋", self.new_chat_session,
                            tooltip="Новий чат")
         self.agent_new_chat_btn.pack(side="right", padx=4)
@@ -4788,6 +4800,8 @@ class BlackChpokIDE(tk.Tk):
         title = (chat.title if chat else "") or "Новий чат"
         try:
             self.chat.set_title(title)
+            if hasattr(self, "agent_chat_title"):
+                self.agent_chat_title.configure(text=title[:70])
         except (tk.TclError, AttributeError):
             pass
 
@@ -6709,6 +6723,9 @@ class BlackChpokIDE(tk.Tk):
         try:
             self.agent_label.configure(text=f"агент: {state}",
                                        fg=colours.get(state, theme.FG_FAINT))
+            if hasattr(self, "agent_header_state"):
+                self.agent_header_state.configure(text=state.capitalize(),
+                                                  fg=colours.get(state, theme.FG_DIM))
         except tk.TclError:
             pass
 

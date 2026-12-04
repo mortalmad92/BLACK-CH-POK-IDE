@@ -75,14 +75,18 @@ class Palette(tk.Toplevel):
         body = tk.Frame(wrapper, bg=theme.BG_INPUT)
         body.pack(fill="both", expand=True)
 
-        self.title_label = tk.Label(body, text=title, bg=theme.BG_INPUT, fg=theme.FG_DIM,
-                                    font=self.fonts.ui_small, anchor="w")
-        self.title_label.pack(fill="x", padx=12, pady=(8, 0))
+        self.title_label = tk.Label(body, text=title, bg=theme.BG_INPUT, fg=theme.FG_BRIGHT,
+                                    font=theme.font(12, "bold"), anchor="w")
+        self.title_label.pack(fill="x", padx=16, pady=(14, 4))
+        tk.Label(body, text=placeholder, bg=theme.BG_INPUT, fg=theme.FG_DIM,
+                 font=theme.font(9), anchor="w").pack(fill="x", padx=16)
 
         self.entry = tk.Entry(body, bg=theme.BG_INPUT, fg=theme.FG_BRIGHT,
                               insertbackground=theme.FG_BRIGHT, relief="flat",
                               font=self.fonts.ui, width=60)
-        self.entry.pack(fill="x", padx=12, pady=(4, 8), ipady=4)
+        self.entry.configure(bg=theme.BG_EDITOR, highlightthickness=1,
+                             highlightbackground=theme.BORDER, highlightcolor=theme.ACCENT)
+        self.entry.pack(fill="x", padx=16, pady=(5, 12), ipady=7)
         self.entry.insert(0, "")
         self.entry.bind("<KeyRelease>", self._on_key)
         self.entry.bind("<Return>", lambda _e: self._choose())
@@ -93,17 +97,28 @@ class Palette(tk.Toplevel):
         ttk.Separator(body).pack(fill="x", pady=(0, 4))
 
         self.listbox = tk.Listbox(
-            body, bg=theme.BG_INPUT, fg=theme.FG, selectbackground=theme.ACCENT_SOFT,
+            body, bg=theme.BG_CARD, fg=theme.FG, selectbackground=theme.ACCENT_SOFT,
             selectforeground=theme.FG_BRIGHT, relief="flat", highlightthickness=0,
-            font=self.fonts.ui, height=12, activestyle="none",
+            font=self.fonts.ui, height=12, activestyle="none", exportselection=False,
         )
-        self.listbox.pack(fill="both", expand=True, padx=4, pady=(0, 4))
+        results = tk.Frame(body, bg=theme.BG_INPUT)
+        results.pack(fill="both", expand=True, padx=16, pady=(0, 4))
+        # The list was created with body as master; pack into its child host.
+        self.listbox.pack(in_=results, side="left", fill="both", expand=True)
+        scrollbar = ttk.Scrollbar(results, orient="vertical", command=self.listbox.yview)
+        scrollbar.pack(side="right", fill="y")
+        self.listbox.configure(yscrollcommand=scrollbar.set)
         self.listbox.bind("<Double-1>", lambda _e: self._choose())
         self.listbox.bind("<Return>", lambda _e: self._choose())
         footer = tk.Frame(body, bg=theme.BG_INPUT)
         footer.pack(side="bottom", fill="x", padx=12, pady=(4, 10))
+        self.result_count = tk.Label(footer, text="", bg=theme.BG_INPUT, fg=theme.FG_DIM,
+                                     font=theme.font(9))
+        self.result_count.pack(side="left")
         ttk.Button(footer, text="Закрити", command=self.destroy).pack(side="right")
-        ttk.Button(footer, text="Виконати", command=self._choose).pack(side="right", padx=6)
+        self.choose_btn = ttk.Button(footer, text="Виконати", command=self._choose,
+                                     style="Accent.TButton")
+        self.choose_btn.pack(side="right", padx=6)
         self._render()
 
     def _center(self) -> None:
@@ -124,6 +139,8 @@ class Palette(tk.Toplevel):
         for label, hint, _action in self.filtered[:200]:
             text = f"{label}" + (f"    {hint}" if hint else "")
             self.listbox.insert("end", text)
+        self.result_count.configure(text=f"Знайдено: {len(self.filtered)}")
+        self.choose_btn.state(["!disabled"] if self.filtered else ["disabled"])
         if self.filtered:
             self.listbox.selection_set(0)
             self.listbox.activate(0)

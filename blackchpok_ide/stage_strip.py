@@ -28,6 +28,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+from tkinter import ttk
 from typing import Callable, Optional, Sequence
 
 from . import task_plan, theme
@@ -45,7 +46,8 @@ class StageStrip(tk.Frame):
     VISIBLE = 6
 
     def __init__(self, master: tk.Misc, fonts: theme.Theme) -> None:
-        super().__init__(master, bg=theme.BG_ALT, bd=0, highlightthickness=0)
+        super().__init__(master, bg=theme.BG_CARD, bd=0, highlightthickness=1,
+                         highlightbackground=theme.BORDER_SOFT)
         self.fonts = fonts
         self.columnconfigure(0, weight=1)
         self._stages: list[task_plan.Stage] = []
@@ -61,20 +63,22 @@ class StageStrip(tk.Frame):
 
     # ── побудова ───────────────────────────────────────────────────────────
     def _build(self) -> None:
-        head = tk.Frame(self, bg=theme.BG_ALT)
-        head.grid(row=0, column=0, sticky="ew")
+        head = tk.Frame(self, bg=theme.BG_CARD)
+        head.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 3))
         head.columnconfigure(1, weight=1)
 
-        self.title = tk.Label(head, text="", bg=theme.BG_ALT, fg=theme.FG_DIM,
-                              font=theme.font(9, "bold"), anchor="w")
+        self.title = tk.Label(head, text="", bg=theme.BG_CARD, fg=theme.FG_DIM,
+                              font=theme.font(10, "bold"), anchor="w")
         self.title.grid(row=0, column=0, sticky="w")
 
-        self.goal_label = tk.Label(head, text="", bg=theme.BG_ALT, fg=theme.FG_FAINT,
+        self.goal_label = tk.Label(head, text="", bg=theme.BG_CARD, fg=theme.FG_FAINT,
                                    font=theme.font(8), anchor="e")
         self.goal_label.grid(row=0, column=1, sticky="e", padx=(8, 0))
 
-        self.list_host = tk.Frame(self, bg=theme.BG_ALT)
-        self.list_host.grid(row=1, column=0, sticky="ew", pady=(2, 0))
+        self.progress = ttk.Progressbar(self, mode="determinate", maximum=100)
+        self.progress.grid(row=1, column=0, sticky="ew", padx=10, pady=(3, 5))
+        self.list_host = tk.Frame(self, bg=theme.BG_CARD)
+        self.list_host.grid(row=2, column=0, sticky="ew", padx=10, pady=(2, 8))
         self.grid_remove()
 
     # ── дані ───────────────────────────────────────────────────────────────
@@ -190,60 +194,70 @@ class StageStrip(tk.Frame):
         self._paint_title()
 
         hidden = max(0, len(self._stages) - self.VISIBLE)
-        for stage in self._stages[: self.VISIBLE]:
+        # Keep the running stage visible even when it is beyond row six.
+        current = next((i for i, stage in enumerate(self._stages) if stage.running), 0)
+        start = min(max(0, current - self.VISIBLE + 2), hidden)
+        for stage in self._stages[start:start + self.VISIBLE]:
             self._rows.append(self._row(stage))
         if hidden:
-            more = tk.Label(self.list_host, text=f"і ще {hidden}",
-                            bg=theme.BG_ALT, fg=theme.FG_FAINT,
+            more = tk.Label(self.list_host, text=f"Ще етапів: {hidden} · відкрити план" if self.on_open else f"Ще етапів: {hidden}",
+                            bg=theme.BG_CARD, fg=theme.FG_FAINT,
                             font=theme.font(8), anchor="w")
             more.pack(fill="x", padx=(18, 0), pady=(1, 0))
+            if self.on_open:
+                more.configure(cursor="hand2", takefocus=True)
+                more.bind("<ButtonRelease-1>", lambda _e: self.on_open())
+                more.bind("<Return>", lambda _e: self.on_open())
             self._rows.append(more)
 
     def _paint_title(self) -> None:
         total = len(self._stages)
         done = sum(1 for stage in self._stages if stage.state == task_plan.STAGE_DONE)
-        running = self.running_index()
-        if running >= 0:
-            head = f"Етап {running + 1} з {total}"
+        running = next((i for i, stage in enumerate(self._stages, 1) if stage.running), 0)
+        if running:
+            head = f"Поточне завдання · {running}/{total}"
         elif total and done == total:
             head = f"Готово · усі {total} етапів"
         else:
             head = f"Етапи · {done} з {total}"
         try:
             self.title.configure(text=head)
-            self.goal_label.configure(text=self._goal[:70])
+            percent = round(100 * done / total) if total else 0
+            self.goal_label.configure(text=f"Виконано {done}/{total} · {percent}%")
+            self.progress.configure(value=percent)
         except tk.TclError:
             pass
 
     def _row(self, stage: task_plan.Stage) -> tk.Widget:
-        row = tk.Frame(self.list_host, bg=theme.BG_ALT, cursor="hand2")
-        row.pack(fill="x", pady=0)
+        row = tk.Frame(self.list_host, bg=theme.BG_CARD, cursor="hand2")
+        row.pack(fill="x", pady=2)
         row.columnconfigure(1, weight=1)
 
         colour = self._colour_for(stage.state)
-        mark = tk.Label(row, text=stage.mark, bg=theme.BG_ALT, fg=colour,
+        mark = tk.Label(row, text=stage.mark, bg=theme.BG_CARD, fg=colour,
                         font=theme.font(10), width=2, anchor="w")
         mark.grid(row=0, column=0, sticky="w", padx=(0, 2))
         self._marks[stage.index] = mark
 
         text = " ".join((stage.text or "").split())
         shown = text if len(text) <= 90 else text[:89] + "…"
-        label = tk.Label(row, text=shown, bg=theme.BG_ALT,
+        label = tk.Label(row, text=shown, bg=theme.BG_CARD,
                          fg=theme.FG if stage.running else (
                              theme.FG_FAINT if stage.settled else theme.FG_DIM),
-                         font=theme.font(9), anchor="w", justify="left")
+                         font=theme.font(10), anchor="w", justify="left")
         label.grid(row=0, column=1, sticky="ew")
+        row.bind("<Configure>", lambda e: label.configure(wraplength=max(80, e.width - 34)), add="+")
 
         # Підпис інструментів: лише в поточного етапу — інакше шум.
         tools = stage.tools_text()
         if stage.running and tools:
-            hint = tk.Label(row, text=tools, bg=theme.BG_ALT, fg=theme.FG_FAINT,
+            hint = tk.Label(row, text=tools, bg=theme.BG_CARD, fg=theme.FG_FAINT,
                             font=theme.font(7), anchor="w", justify="left")
             hint.grid(row=1, column=1, sticky="ew")
 
         if self.on_open is not None:
             for widget in (row, mark, label):
-                widget.bind("<Button-1>", lambda _e: self.on_open())
+                widget.bind("<ButtonRelease-1>", lambda _e: self.on_open())
         return row
 
     # ── спінер ─────────────────────────────────────────────────────────────

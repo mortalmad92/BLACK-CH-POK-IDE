@@ -272,6 +272,53 @@ class WorkspaceDockTests(unittest.TestCase):
         BlackChpokIDE.quick_open(ui)
         ui.open_file_dialog.assert_called_once_with()
 
+    def test_chat_groups_use_actual_dates_and_pins(self):
+        from datetime import datetime, timedelta
+        from blackchpok_ide.chat_list_panel import chat_group
+        now = datetime(2026, 12, 4, 12)
+        for delta, pinned, expected in (
+            (0, False, "Сьогодні"), (1, False, "Вчора"),
+            (5, False, "Раніше"), (5, True, "Закріплені"),
+        ):
+            chat = SimpleNamespace(pinned=pinned, updated_at=(now - timedelta(days=delta)).timestamp())
+            self.assertEqual(chat_group(chat, now.date()), expected)
+
+    def test_chat_close_declined_does_not_archive(self):
+        from blackchpok_ide.chat_list_panel import ChatListPanel
+        ui = SimpleNamespace(on_close_chat=Mock(return_value=False),
+                             store=Mock(), refresh=Mock())
+        chat = SimpleNamespace(id="test", archived=False)
+        ChatListPanel._close_chat(ui, chat)
+        ui.store.archive.assert_not_called()
+
+    def test_task_progress_uses_completed_stages_and_keeps_current_visible(self):
+        from blackchpok_ide import task_plan, theme
+        from blackchpok_ide.stage_strip import StageStrip
+        strip = StageStrip(self.root, theme.Theme(self.root))
+        strip.grid()
+        stages = [task_plan.Stage(text=f"Stage {i}", index=i,
+                                 state=task_plan.STAGE_DONE if i < 7 else
+                                 task_plan.STAGE_RUNNING if i == 7 else task_plan.STAGE_PENDING)
+                  for i in range(1, 11)]
+        strip.set_stages(stages)
+        self.assertEqual(float(strip.progress["value"]), 60)
+        self.assertIn("7/10", strip.title.cget("text"))
+        self.assertIn(7, strip._marks)
+        strip.update_stage(7, task_plan.STAGE_DONE)
+        self.assertEqual(float(strip.progress["value"]), 70)
+        strip.destroy()
+
+    def test_message_action_replaces_old_callback(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.chat_panel import _MessageCard, ROLE_AGENT
+        card = _MessageCard(self.root, theme.Theme(self.root), ROLE_AGENT)
+        first, second = Mock(), Mock()
+        action = card.add_action("Action", first)
+        self.assertIs(action, card.add_action("Action", second))
+        action.invoke()
+        first.assert_not_called()
+        second.assert_called_once_with()
+
     def test_graphite_palette_is_distinct_and_readable(self):
         from blackchpok_ide import theme
         palette = theme.PALETTES["dark"]

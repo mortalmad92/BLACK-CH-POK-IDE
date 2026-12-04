@@ -120,7 +120,7 @@ class _MessageCard(tk.Frame):
     """
 
     #: Відступ під карткою (px): розділяє повідомлення, не роблячи дірок.
-    GAP = 6
+    GAP = 10
 
     #: Розмір іконок дій (pt). Було 8 — на 4K-екрані цілитись мишею важко.
     ACTION_FONT_SIZE = 12
@@ -147,10 +147,10 @@ class _MessageCard(tk.Frame):
         self.is_user = role == ROLE_USER
         # User requests are distinct cards; agent replies read as a clean
         # document on the conversation surface, rather than nested boxes.
-        _card_bg = theme.BG_ELEVATED if self.is_user else theme.BG
-        _stripe_col = theme.CHAT_USER if self.is_user else theme.PURPLE
+        _card_bg = theme.BG_ELEVATED if self.is_user else theme.BG_CARD
+        _stripe_col = theme.CHAT_USER if self.is_user else theme.ACCENT
         super().__init__(master, bg=_card_bg, bd=0,
-                         highlightthickness=1 if self.is_user else 0,
+                         highlightthickness=1 if role else 0,
                          highlightbackground=theme.BORDER)
         self.fonts = fonts
         self.role = role
@@ -168,10 +168,12 @@ class _MessageCard(tk.Frame):
                   pady=(theme.SPACE_SM, theme.SPACE_SM))
 
         head = tk.Frame(body, bg=bg)
-        head.pack(fill="x", pady=(0, theme.SPACE_XS))
+        head.pack(fill="x", pady=(0, theme.SPACE_SM))
         self._head = head
-        self.role_label = tk.Label(head, text=role, bg=bg, fg=accent,
-                                   font=theme.font(8, "bold"))
+        display_role = "Ви" if self.is_user else "Агент" if role == ROLE_AGENT else role
+        self.role_label = tk.Label(head, text=display_role, bg=bg,
+                                   fg=theme.ACCENT if role == ROLE_AGENT else theme.FG_BRIGHT,
+                                   font=theme.font(10, "bold"))
         self.role_label.pack(side="left")
 
         #: Рядок дій — постійна частина підпису, праворуч. Він ЗАВЖДИ на
@@ -226,7 +228,7 @@ class _MessageCard(tk.Frame):
         for _existing in list(self.extra.winfo_children()):
             try:
                 if getattr(_existing, "_act_key", None) == _act_key:
-                    _existing.command = command
+                    _existing.set_command(command)
                     return _existing
             except Exception:
                 pass
@@ -693,18 +695,24 @@ class ChatPanel(tk.Frame):
 
         _td_head = tk.Frame(self.thoughts_dock, bg=theme.BG_CARD)
         _td_head.grid(row=1, column=0, columnspan=2, sticky="ew", padx=6, pady=(2, 0))
-        tk.Label(_td_head, text="Хід роботи", bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
-                 font=theme.font(9, "bold"), padx=6, pady=4).pack(side="left")
+        self._thoughts_title_lbl = tk.Label(
+            _td_head, text="Хід роботи агента", bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
+            font=theme.font(10, "bold"), padx=8, pady=6)
+        self._thoughts_title_lbl.pack(side="left")
 
-        self._thoughts_grip = tk.Frame(self.thoughts_dock, bg=theme.BORDER, height=3, cursor="sb_v_double_arrow")
+        self._thoughts_grip = tk.Frame(self.thoughts_dock, bg=theme.BORDER, height=5, cursor="sb_v_double_arrow")
         self._thoughts_grip.grid(row=0, column=0, columnspan=2, sticky="ew")
+        def _start_thought_resize(e):
+            self._thought_resize_y = e.y_root
+            self._thought_resize_height = int(self._thoughts_text.cget("height"))
+            self._thought_resize_pixels = int(self._thoughts_canvas.cget("height"))
+
         def _drag_thoughts(e):
-            try:
-                cur_h = int(self._thoughts_text.cget("height"))
-                new_h = max(3, min(28, cur_h - (1 if e.y > 0 else -1)))
-                self._thoughts_text.configure(height=new_h)
-            except Exception:
-                pass
+            delta = self._thought_resize_y - e.y_root
+            self._thoughts_text.configure(height=max(3, min(24, self._thought_resize_height + delta // 20)))
+            self._thoughts_canvas.configure(height=max(70, min(420, self._thought_resize_pixels + delta)))
+
+        self._thoughts_grip.bind("<ButtonPress-1>", _start_thought_resize)
         self._thoughts_grip.bind("<B1-Motion>", _drag_thoughts)
         widgets.Tip(self._thoughts_grip, "\u041f\u043e\u0442\u044f\u0433\u043d\u0456\u0442\u044c \u0432\u0433\u043e\u0440\u0443/\u0432\u043d\u0438\u0437, \u0449\u043e\u0431 \u0437\u043c\u0456\u043d\u0438\u0442\u0438 \u0432\u0438\u0441\u043e\u0442\u0443 \u0432\u0456\u043a\u043d\u0430 \u0434\u0443\u043c\u043e\u043a")
 
@@ -752,9 +760,9 @@ class ChatPanel(tk.Frame):
         self._thoughts_text.grid(row=2, column=0, sticky="nsew", padx=(4, 0), pady=(0, 4))
         self._thoughts_scroll.configure(command=self._thoughts_text.yview)
         self._thoughts_text.configure(yscrollcommand=self._thoughts_scroll.set)
-        self._thoughts_text.configure(font=theme.font(9), spacing1=2, spacing3=2, padx=10, pady=6)
+        self._thoughts_text.configure(font=theme.font(10), spacing1=3, spacing3=3, padx=12, pady=8)
         self._thoughts_text.tag_configure("stage", foreground=theme.FG_BRIGHT,
-                                          font=theme.font(9, "bold"), spacing1=6)
+                                          font=theme.font(10, "bold"), spacing1=9, spacing3=4)
         self._thoughts_text.tag_configure("step_num", foreground=theme.FG_FAINT)
         self._thoughts_text.tag_configure("step", foreground=theme.FG, lmargin2=24)
         self._thoughts_text.tag_configure("copy_btn", foreground=theme.ACCENT, font=theme.font(8, "bold"))
@@ -799,6 +807,7 @@ class ChatPanel(tk.Frame):
             _td_details.set_active(mode == "details")
             _td_text.set_active(mode == "text")
 
+        self._show_timeline = _show_timeline
         _td_btn = widgets.HoverLabel(
             _td_head, text="▸", command=lambda: _show_timeline(
                 "text" if self._timeline_mode == "collapsed" else "collapsed"),
@@ -806,15 +815,20 @@ class ChatPanel(tk.Frame):
             hover_fg=theme.FG_BRIGHT, font=theme.font(9, "bold"), padx=6, pady=0)
         _td_btn.pack(side="right")
         _td_details = widgets.HoverLabel(
-            _td_head, text="Дії", command=lambda: _show_timeline("details"),
+            _td_head, text="Інструменти", command=lambda: _show_timeline(
+                "collapsed" if self._timeline_mode == "details" else "details"),
             bg=theme.BG_CARD, fg=theme.FG_DIM, active_bg=theme.BG_ACTIVE,
             active_fg=theme.ACCENT, font=theme.font(8), padx=5, pady=2)
         _td_details.pack(side="right")
         _td_text = widgets.HoverLabel(
-            _td_head, text="Журнал", command=lambda: _show_timeline("text"),
+            _td_head, text="Журнал", command=lambda: _show_timeline(
+                "collapsed" if self._timeline_mode == "text" else "text"),
             bg=theme.BG_CARD, fg=theme.FG_DIM, active_bg=theme.BG_ACTIVE,
             active_fg=theme.ACCENT, font=theme.font(8), padx=5, pady=2)
         _td_text.pack(side="right")
+        self._thoughts_title_lbl.configure(cursor="hand2")
+        self._thoughts_title_lbl.bind("<ButtonRelease-1>", lambda _e: _show_timeline(
+            "text" if self._timeline_mode == "collapsed" else "collapsed"))
 
         # Заголовок сесії будує оболонка (він на всю ширину робочої області),
         # але стан («●», назва чату, спінер) живе тут. Ці два підписи —
@@ -929,14 +943,17 @@ class ChatPanel(tk.Frame):
             thought_head, text="▸", bg=theme.BG_CARD, fg=theme.FG_FAINT,
             font=theme.font(8), cursor="hand2")
         self._thought_arrow.pack(side="left")
-        tk.Label(thought_head, text="ДУМКИ АГЕНТА", bg=theme.BG_CARD,
-                 fg=theme.FG_FAINT, font=theme.font(8, "bold"),
-                 anchor="w").pack(side="left", padx=(4, 0))
+        thought_title = tk.Label(thought_head, text="Міркування агента", bg=theme.BG_CARD,
+                                 fg=theme.ACCENT, font=theme.font(10, "bold"),
+                                 anchor="w", cursor="hand2")
+        thought_title.pack(side="left", padx=(4, 0), pady=(3, 3))
         # Рядок поточного стану («працює…», «аналізую запит»).
         self._thought_label = tk.Label(
             self.thought_box, text="", bg=theme.BG_CARD, fg=theme.FG_DIM,
-            font=theme.font(8), anchor="w", justify="left", wraplength=900)
-        self._thought_label.pack(fill="x", padx=(8, 8))
+            font=theme.font(10), anchor="w", justify="left", wraplength=900)
+        self._thought_label.pack(fill="x", padx=12, pady=(3, 8))
+        self.thought_box.bind("<Configure>", lambda e: self._thought_label.configure(
+            wraplength=max(100, e.width - 28)), add="+")
         # Тіло: повний текст думок у власній прокрутці, згорнуте типово.
         self._thought_body = tk.Frame(self.thought_box, bg=theme.BG_EDITOR)
         self._thought_text = tk.Text(
@@ -953,8 +970,11 @@ class ChatPanel(tk.Frame):
         self._thought_scroll.pack(side="right", fill="y")
         self._thought_text.pack(side="left", fill="both", expand=True)
         self._thought_open = False
-        for widget in (thought_head, self._thought_arrow):
-            widget.bind("<Button-1>", lambda _e: self._thought_toggle())
+        for widget in (thought_head, self._thought_arrow, thought_title, self._thought_label):
+            widget.bind("<ButtonRelease-1>", lambda _e: self._thought_toggle())
+        self._thought_arrow.configure(takefocus=True)
+        self._thought_arrow.bind("<Return>", lambda _e: self._thought_toggle())
+        self._thought_arrow.bind("<space>", lambda _e: self._thought_toggle())
 
         # 2b. Сам композер: одна компактна картка, без «стіни» на весь екран.
         self._composer_grip = tk.Frame(self.bottom_box, bg=theme.BORDER_SOFT, height=4, cursor="sb_v_double_arrow")
