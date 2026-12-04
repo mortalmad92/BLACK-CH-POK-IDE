@@ -65,17 +65,16 @@ class Requirement:
 class Tool:
     """Зовнішня програма (не пакет Python)."""
 
-    #: Ім'я виконуваного файлу для ``shutil.which``.
     exe: str
-    #: Людська назва.
     label: str
-    #: Що без неї не працює.
     purpose: str
-    #: Ідентифікатор пакета winget.
     winget_id: str = ""
-    #: Сторінка завантаження (відкривається у вбудованому браузері).
+    brew_pkg: str = ""
+    brew_cask: bool = False
+    linux_pkg: str = ""
+    snap_pkg: str = ""
+    posix_alt_exe: str = ""
     download_url: str = ""
-    #: Без неї IDE все одно працює.
     optional: bool = True
 
 
@@ -140,16 +139,26 @@ REQUIREMENTS: tuple[Requirement, ...] = (
 TOOLS: tuple[Tool, ...] = (
     Tool("pwsh", "PowerShell 7.7.0", "сучасний термінал UTF-8 та запуск скриптів IDE",
          winget_id="Microsoft.PowerShell",
+         brew_pkg="powershell", brew_cask=True,
+         linux_pkg="powershell", snap_pkg="powershell",
          download_url="https://github.com"),
-    Tool("GoogleDriveFS.exe", "Google Drive", "синхронізація проєктів і ключів між ПК",
+    Tool("GoogleDriveFS.exe",
+         "Google Drive" if sys.platform != "linux" else "Google Drive (rclone)",
+         "синхронізація проєктів і ключів між ПК",
          winget_id="Google.GoogleDrive",
-         download_url="https://google.com"),
+         brew_pkg="google-drive", brew_cask=True,
+         linux_pkg="rclone", posix_alt_exe="rclone",
+         download_url="https://google.com"
+         if sys.platform != "linux" else "https://rclone.org"),
     Tool("git", "Git", "історія комітів і точний diff",
-         winget_id="Git.Git", download_url="https://git-scm.com/download/win"),
+         winget_id="Git.Git", brew_pkg="git", linux_pkg="git",
+         download_url="https://git-scm.com"),
     Tool("node", "Node.js", "запуск Node.js-проєктів у живому прев'ю",
-         winget_id="OpenJS.NodeJS.LTS", download_url="https://nodejs.org/uk/download"),
+         winget_id="OpenJS.NodeJS.LTS", brew_pkg="node", linux_pkg="nodejs",
+         download_url="https://nodejs.org"),
     Tool("npm", "npm", "менеджер пакетів для Node.js-проєктів",
-         winget_id="", download_url="https://nodejs.org/uk/download"),
+         winget_id="", linux_pkg="npm",
+         download_url="https://nodejs.org"),
 )
 
 #: Мінімальна версія Python, з якою працює проєкт.
@@ -181,11 +190,13 @@ def module_available(module: str) -> bool:
         return False
 
 
-def tool_available(exe: str) -> bool:
+def tool_available(exe: str, *, posix_alt: str = "") -> bool:
     if shutil.which(exe):
         return True
+    if posix_alt and sys.platform != "win32" and shutil.which(posix_alt):
+        return True
+    low = (exe or "").lower()
     if sys.platform == "win32":
-        low = (exe or "").lower()
         if low in ("pwsh", "pwsh.exe"):
             for base in (os.environ.get("ProgramFiles", r"C:\Program Files"),
                          os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")):
@@ -200,7 +211,29 @@ def tool_available(exe: str) -> bool:
                 dfs = Path(base) / "Google" / "Drive File Stream"
                 if dfs.exists() and any(dfs.rglob("GoogleDriveFS.exe")):
                     return True
+    elif sys.platform == "darwin":
+        if low in ("pwsh", "pwsh.exe") and any(Path(x).exists() for x in ("/opt/homebrew/bin/pwsh", "/usr/local/bin/pwsh")):
+            return True
+        if low in ("googledrivefs.exe", "googledrive") and (
+            Path("/Applications/Google Drive.app").exists() or (Path.home() / "Applications" / "Google Drive.app").exists()
+        ):
+            return True
+    else:
+        if low in ("pwsh", "pwsh.exe") and any(Path(x).exists() for x in ("/usr/bin/pwsh", "/usr/local/bin/pwsh", "/snap/bin/pwsh")):
+            return True
+        if low in ("googledrivefs.exe", "googledrive") and shutil.which("rclone"):
+            return True
     return False
+
+
+def _posix_pkg_manager() -> str:
+    if sys.platform == "darwin":
+        return "brew" if shutil.which("brew") else ""
+    if sys.platform.startswith("linux"):
+        for mgr in ("apt-get", "dnf", "pacman", "zypper", "brew", "snap"):
+            if shutil.which(mgr):
+                return mgr
+    return ""
 
 
 def pip_available() -> bool:
@@ -247,21 +280,34 @@ def check_requirements(
 
 
 def check_tools(*, tools: Iterable[Tool] = TOOLS) -> list[ItemState]:
-    """Перевірити зовнішні програми."""
+    """Перевірити зовнішні програми (Windows / macOS / Linux)."""
     can_winget = winget_available()
+    posix_mgr = _posix_pkg_manager() if sys.platform != "win32" else ""
     rows: list[ItemState] = []
     for tool in tools:
-        present = tool_available(tool.exe)
+        present = tool_available(tool.exe, posix_alt=tool.posix_alt_exe)
+        kind, target = "", ""
+        if not present:
+            if sys.platform == "win32" and can_winget and tool.winget_id:
+                kind, target = "winget", tool.winget_id
+            elif sys.platform == "darwin" and posix_mgr == "brew" and tool.brew_pkg:
+                kind, target = ("brew_cask" if tool.brew_cask else "brew"), tool.brew_pkg
+            elif sys.platform.startswith("linux"):
+                if tool.snap_pkg and shutil.which("snap"):
+                    kind, target = "snap", tool.snap_pkg
+                elif posix_mgr == "brew" and tool.brew_pkg:
+                    kind, target = "brew", tool.brew_pkg
+                elif posix_mgr in ("apt-get", "dnf", "pacman", "zypper") and tool.linux_pkg:
+                    kind, target = f"linux:{posix_mgr}", tool.linux_pkg
         rows.append(ItemState(
             key=tool.exe,
             label=tool.label,
             purpose=tool.purpose,
-            state=STATE_OK if present else (
-                STATE_OPTIONAL if tool.optional else STATE_MISSING),
-            detail="" if present else "не знайдено в PATH",
+            state=STATE_OK if present else (STATE_OPTIONAL if tool.optional else STATE_MISSING),
+            detail="" if present else "не встановлено",
             required=not tool.optional,
-            install_kind="winget" if (not present and can_winget and tool.winget_id) else "",
-            install_target=tool.winget_id,
+            install_kind=kind,
+            install_target=target,
             download_url=tool.download_url,
         ))
     return rows
@@ -339,22 +385,25 @@ def install_package(
     *,
     on_status: Optional[Callable[[str], None]] = None,
 ) -> StepResult:
-    """Поставити пакет Python через ``pip install``."""
+    """Поставити пакет Python через ``pip install`` (з урахуванням PEP 668 на Linux/macOS)."""
     clean = (package or "").strip()
     if not clean:
         return StepResult(clean, False, "Порожнє ім'я пакета.")
     if not pip_available():
         return StepResult(
             clean, False,
-            "pip недоступний у цьому середовищі — встанови пакет вручну "
+            "pip недоступний у цьому середовищі  встанови пакет вручну "
             "або запусти IDE з коду з .venv.")
-    _status(on_status, f"Встановлюю {clean}…")
+    _status(on_status, f"Встановлюю {clean}")
     code, output = _run(
         [sys.executable, "-m", "pip", "install", "--upgrade", clean],
         timeout=PIP_TIMEOUT)
+    if code != 0 and "externally-managed-environment" in (output or "").lower():
+        code, output = _run(
+            [sys.executable, "-m", "pip", "install", "--upgrade",
+             "--break-system-packages", clean],
+            timeout=PIP_TIMEOUT)
     if code == 0:
-        # Перевіряємо саме імпорт: pip міг «успішно» нічого не зробити,
-        # якщо пакет уже стоїть у непридатному стані.
         return StepResult(clean, True, f"{clean}: встановлено.", output)
     tail = output[-400:] if output else "без виводу"
     return StepResult(clean, False, f"{clean}: не вдалось поставити. {tail}", output)
@@ -388,6 +437,48 @@ def install_tool_with_winget(
     return StepResult(clean, False, f"{name}: winget не впорався. {tail}", output)
 
 
+def install_tool_posix(
+    kind: str,
+    target: str,
+    *,
+    label: str = "",
+    on_status: Optional[Callable[[str], None]] = None,
+) -> StepResult:
+    """Поставити програму на macOS або Linux через brew / snap / системний менеджер."""
+    name = label or target
+    if not target:
+        return StepResult(target, False, "Не вказано пакет для встановлення.")
+    if kind == "brew":
+        cmd = ["brew", "install", target]
+    elif kind == "brew_cask":
+        cmd = ["brew", "install", "--cask", target]
+    elif kind == "snap":
+        prefix = ["pkexec"] if shutil.which("pkexec") else ["sudo", "-n"]
+        cmd = prefix + ["snap", "install", target, "--classic"]
+    elif kind.startswith("linux:"):
+        mgr = kind.split(":", 1)[1]
+        prefix = ["pkexec"] if shutil.which("pkexec") else ["sudo", "-n"]
+        if mgr == "apt-get":
+            cmd = prefix + ["apt-get", "install", "-y", target]
+        elif mgr == "dnf":
+            cmd = prefix + ["dnf", "install", "-y", target]
+        elif mgr == "pacman":
+            cmd = prefix + ["pacman", "-S", "--noconfirm", target]
+        elif mgr == "zypper":
+            cmd = prefix + ["zypper", "--non-interactive", "install", target]
+        else:
+            return StepResult(target, False, f"Невідомий менеджер пакетів: {mgr}")
+    else:
+        return StepResult(target, False, f"Непідтримуваний спосіб: {kind}")
+
+    _status(on_status, f"Встановлюю {name} ({cmd[0]})")
+    code, output = _run(cmd, timeout=WINGET_TIMEOUT)
+    if code == 0:
+        return StepResult(target, True, f"{name}: встановлено.", output)
+    tail = output[-400:] if output else "потрібні права адміністратора або ручна установка"
+    return StepResult(target, False, f"{name}: не вдалось поставити автоматично. {tail}", output)
+
+
 def _status(callback: Optional[Callable[[str], None]], text: str) -> None:
     if callback is None:
         return
@@ -402,19 +493,13 @@ def install_item(
     *,
     on_status: Optional[Callable[[str], None]] = None,
 ) -> StepResult:
-    """Поставити один елемент найкращим доступним способом.
-
-    Порядок: ``pip`` → ``winget`` → сторінка завантаження у вбудованому
-    браузері. Останній крок не «тиха установка», але він завжди працює й
-    не лишає користувача з порожнім екраном.
-    """
+    """Поставити один елемент найкращим доступним способом (Windows / macOS / Linux)."""
     if item.ok:
         return StepResult(item.key, True, f"{item.label}: уже є.")
     if item.install_kind == "pip":
         result = install_package(item.install_target or item.key, on_status=on_status)
         if result.ok:
             return result
-        # pip не зміг — лишається сторінка, якщо вона є.
         if item.download_url and _open_page(item.download_url, on_status):
             result.opened_page = True
             result.message += " Відкрив сторінку завантаження."
@@ -428,10 +513,19 @@ def install_item(
             result.opened_page = True
             result.message += " Відкрив сторінку завантаження у вбудованому браузері."
         return result
+    if item.install_kind in ("brew", "brew_cask", "snap") or item.install_kind.startswith("linux:"):
+        result = install_tool_posix(item.install_kind, item.install_target,
+                                    label=item.label, on_status=on_status)
+        if result.ok:
+            return result
+        if item.download_url and _open_page(item.download_url, on_status):
+            result.opened_page = True
+            result.message += " Відкрив сторінку завантаження у вбудованому браузері."
+        return result
     if item.download_url and _open_page(item.download_url, on_status):
         return StepResult(item.key, False,
                           f"{item.label}: відкрито сторінку завантаження. "
-                          f"Встанови програму й натисни «Перевірити».",
+                          f"Встанови програму й натисни Перевірити.",
                           opened_page=True)
     return StepResult(item.key, False, f"{item.label}: немає способу встановити автоматично.")
 
@@ -477,17 +571,19 @@ def install_missing(
 
 
 def reload_path() -> None:
-    """Оновити ``PATH`` із реєстру Windows після встановлення програм.
-
-    ``winget`` дописує шляхи в системний PATH, але поточний процес бачить
-    стару копію — без цього щойно встановлений git «не знаходиться», і
-    користувач бачить «не встановлено» одразу після установки.
-    """
+    """Оновити ``PATH`` після встановлення програм (Windows / macOS / Linux)."""
     if os.name != "nt":
+        extra = ["/opt/homebrew/bin", "/usr/local/bin", "/snap/bin",
+                 str(Path.home() / ".local" / "bin")]
+        cur = os.environ.get("PATH", "").split(os.pathsep)
+        for d in extra:
+            if d not in cur and Path(d).exists():
+                cur.append(d)
+        os.environ["PATH"] = os.pathsep.join(p for p in cur if p)
         return
     try:
         import winreg
-    except ImportError:  # pragma: no cover - не Windows
+    except ImportError:
         return
     parts: list[str] = [os.environ.get("PATH", "")]
     for root, subkey in (
