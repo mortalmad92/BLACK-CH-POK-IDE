@@ -9882,8 +9882,16 @@ class BlackChpokIDE(tk.Tk):
             focused = self.focus_get()
         except (tk.TclError, KeyError):
             focused = None
-        if focused is not None and widgets.is_popover_widget(focused):
-            return
+        if focused is not None:
+            if widgets.is_popover_widget(focused):
+                return
+            # A popup can momentarily activate, then return focus to its
+            # owner. This is an internal focus transition, not deactivation.
+            try:
+                if focused.winfo_toplevel() is self:
+                    return
+            except tk.TclError:
+                pass
         self._close_popovers()
 
     def open_settings(self) -> None:
