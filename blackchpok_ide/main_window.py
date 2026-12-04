@@ -8268,7 +8268,8 @@ class BlackChpokIDE(tk.Tk):
             for path in files
         ]
         items.append(("Відкрити файл з диска…", "Діалог вибору файлу", self.open_file_dialog))
-        Palette(self, self.theme, "Швидке відкриття файлу", items)
+        Palette(self, self.theme, "Швидке відкриття файлу", items,
+                placeholder="Назва або шлях файлу…", action_label="Відкрити")
 
     def command_palette(self) -> None:
         """Палітра команд (Ctrl+Shift+P): усі команди з реєстру.
