@@ -7,6 +7,7 @@ No OS-specific credential store or network service is required.
 from __future__ import annotations
 
 import base64
+import hashlib
 import hmac
 import json
 import os
@@ -214,14 +215,122 @@ def create_encrypted_revision(wallet_raw: bytes, recovery_passphrase: str,
     stage_encrypted_pair(wallet_raw, "wallet", recovery_passphrase, local, cloud)
     if owner_raw is not None:
         stage_encrypted_pair(owner_raw, "owner", recovery_passphrase, local, cloud)
+    roles = ("wallet", "owner") if owner_raw is not None else ("wallet",)
+    digests = {kind: hashlib.sha256(_read(local / _NAMES[kind])).hexdigest()
+               for kind in roles}
+    manifest = mesh.encrypt_cloud_vault(
+        {"format": "blackchpok-revision-v1", "revision": revision, "keys": digests},
+        recovery_passphrase).encode("ascii")
+    # Publish the authenticated completion record only after all keys exist.
+    for directory in (local, cloud):
+        _publish(directory / _MANIFEST, manifest)
+    _verified_revision(local, cloud, revision, recovery_passphrase)
     return revision
 
 
+_MANIFEST = "revision.manifest.enc"
+
+
+def _matching_copy(local: Path, cloud: Path, filename: str) -> bytes:
+    copies = [_read(p / filename) for p in (local, cloud)
+              if (p / filename).exists() or (p / filename).is_symlink()]
+    if not copies:
+        raise FileNotFoundError("Required revision file unavailable.")
+    if any(not hmac.compare_digest(copies[0], item) for item in copies[1:]):
+        raise ValueError("Encrypted revision copies conflict.")
+    return copies[0]
+
+
+def _verified_revision(local: Path, cloud: Path, revision: str, passphrase: str,
+                       expected_manifest_sha256: str | None = None
+                       ) -> tuple[bytes, dict[str, bytes], dict[str, bytes]]:
+    manifest = _matching_copy(local, cloud, _MANIFEST)
+    digest = hashlib.sha256(manifest).hexdigest()
+    if expected_manifest_sha256 is not None:
+        if (not re.fullmatch(r"[0-9a-f]{64}", expected_manifest_sha256)
+                or not hmac.compare_digest(digest, expected_manifest_sha256)):
+            raise ValueError("Revision does not match trusted recovery checkpoint.")
+    try:
+        encoded = manifest.decode("ascii")
+        envelope = json.loads(base64.b64decode(encoded, validate=True))
+        if envelope.get("v") != 2:
+            raise ValueError("Unsupported manifest encryption.")
+        data = mesh.decrypt_cloud_vault(encoded, passphrase)
+        if (set(data) != {"format", "revision", "keys"}
+                or data["format"] != "blackchpok-revision-v1"
+                or data["revision"] != revision
+                or not isinstance(data["keys"], dict)
+                or set(data["keys"]) not in ({"wallet"}, {"wallet", "owner"})):
+            raise ValueError("Invalid manifest.")
+    except Exception:
+        raise ValueError("Revision manifest authentication failed.") from None
+    encrypted, plaintext = {}, {}
+    for kind, filename in _NAMES.items():
+        if kind not in data["keys"]:
+            if any((p / filename).exists() or (p / filename).is_symlink()
+                   for p in (local, cloud)):
+                raise ValueError("Unexpected key in encrypted revision.")
+            continue
+        key = _matching_copy(local, cloud, filename)
+        claimed = data["keys"][kind]
+        if (not isinstance(claimed, str) or not re.fullmatch(r"[0-9a-f]{64}", claimed)
+                or not hmac.compare_digest(hashlib.sha256(key).hexdigest(), claimed)):
+            raise ValueError("Encrypted key does not match revision manifest.")
+        encrypted[filename] = key
+        plaintext[kind] = open_key(key, kind, passphrase)
+    return manifest, encrypted, plaintext
+
+
+def verify_revision_checkpoint(revision: str, recovery_passphrase: str,
+                               local_dir: Path, cloud_dir: Path) -> str:
+    """Return a verified public ciphertext digest for independent safe storage.
+
+    This is not a trusted freshness proof until retained outside the vault.
+    """
+    local, cloud = _revision_dirs(local_dir, cloud_dir, revision)
+    manifest, _, _ = _verified_revision(local, cloud, revision, recovery_passphrase)
+    return hashlib.sha256(manifest).hexdigest()
+
+
 def recover_encrypted_revision(revision: str, kind: str, recovery_passphrase: str,
-                               local_dir: Path, cloud_dir: Path) -> bytes:
-    """Recover a specifically selected revision, never an inferred latest one."""
+                               local_dir: Path, cloud_dir: Path, *,
+                               expected_manifest_sha256: str | None = None,
+                               allow_legacy: bool = False) -> bytes:
+    """Recover an explicit authenticated revision, optionally pinned externally.
+
+    Legacy snapshots lacking a manifest require explicit opt-in and cannot
+    satisfy a trusted checkpoint. No automatic rollback or latest selection.
+    """
     local, cloud = _revision_dirs(local_dir, cloud_dir, revision)
     _role(kind)
+    if any((p / _MANIFEST).exists() or (p / _MANIFEST).is_symlink()
+           for p in (local, cloud)):
+        manifest, encrypted, plaintext = _verified_revision(
+            local, cloud, revision, recovery_passphrase, expected_manifest_sha256)
+        if kind not in plaintext:
+            raise FileNotFoundError("Requested role not present in revision.")
+        # Validate every declared key before restoring any missing file.
+        for dest in (local, cloud):
+            dest.parent.mkdir(mode=0o700, exist_ok=True)
+            dest.mkdir(mode=0o700, exist_ok=True)
+        for filename, blob in (*encrypted.items(), (_MANIFEST, manifest)):
+            for dest in (local, cloud):
+                path = dest / filename
+                if not path.exists():
+                    _publish(path, blob)
+                if not hmac.compare_digest(_read(path), blob):
+                    raise ValueError("Restored revision verification failed.")
+        _verified_revision(local, cloud, revision, recovery_passphrase,
+                           expected_manifest_sha256)
+        return plaintext[kind]
+    if not allow_legacy or expected_manifest_sha256 is not None:
+        raise ValueError("Authenticated revision manifest missing; recovery refused.")
+    return _recover_legacy_revision(local, cloud, kind, recovery_passphrase)
+
+
+def _recover_legacy_revision(local: Path, cloud: Path, kind: str,
+                             recovery_passphrase: str) -> bytes:
+    """Compatibility path only; old snapshots have no revision binding."""
     if not any((p / _NAMES[kind]).is_file() for p in (local, cloud)):
         raise FileNotFoundError("Requested revision key unavailable.")
     # Authenticate an existing copy before creating any missing directory.

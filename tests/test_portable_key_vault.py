@@ -252,3 +252,81 @@ class PortableKeyVaultTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 chain._load_wallet()
         chain._save_wallet_fields.assert_not_called()
+
+
+    def test_manifest_binds_revision_and_ciphertext(self):
+        first = vault.create_encrypted_revision(self.raw, self.password, self.local, self.cloud)
+        second = vault.create_encrypted_revision(self.raw, self.password, self.local, self.cloud)
+        for root in (self.local, self.cloud):
+            base = root / "encrypted_key_revisions"
+            (base / second / "chpok_wallet.key.enc").write_bytes(
+                (base / first / "chpok_wallet.key.enc").read_bytes())
+        with self.assertRaises(ValueError):
+            vault.recover_encrypted_revision(second, "wallet", self.password, self.local, self.cloud)
+
+    def test_manifest_substitution_between_revision_ids_rejected(self):
+        first = vault.create_encrypted_revision(self.raw, self.password, self.local, self.cloud)
+        second = vault.create_encrypted_revision(self.raw, self.password, self.local, self.cloud)
+        for root in (self.local, self.cloud):
+            base = root / "encrypted_key_revisions"
+            for name in ("chpok_wallet.key.enc", "revision.manifest.enc"):
+                (base / second / name).write_bytes((base / first / name).read_bytes())
+        with self.assertRaises(ValueError):
+            vault.recover_encrypted_revision(second, "wallet", self.password, self.local, self.cloud)
+
+    def test_independent_checkpoint_rejects_old_revision(self):
+        first = vault.create_encrypted_revision(self.raw, self.password, self.local, self.cloud)
+        second = vault.create_encrypted_revision(self.raw, self.password, self.local, self.cloud)
+        checkpoint = vault.verify_revision_checkpoint(second, self.password, self.local, self.cloud)
+        self.assertEqual(len(checkpoint), 64)
+        with self.assertRaises(ValueError):
+            vault.recover_encrypted_revision(first, "wallet", self.password, self.local, self.cloud,
+                                             expected_manifest_sha256=checkpoint)
+        self.assertEqual(vault.recover_encrypted_revision(second, "wallet", self.password,
+                         self.local, self.cloud, expected_manifest_sha256=checkpoint), self.raw)
+
+    def test_missing_manifest_requires_explicit_legacy_opt_in(self):
+        revision = vault.create_encrypted_revision(self.raw, self.password, self.local, self.cloud)
+        checkpoint = vault.verify_revision_checkpoint(revision, self.password, self.local, self.cloud)
+        for root in (self.local, self.cloud):
+            (root / "encrypted_key_revisions" / revision / "revision.manifest.enc").unlink()
+        with self.assertRaises(ValueError):
+            vault.recover_encrypted_revision(revision, "wallet", self.password, self.local, self.cloud)
+        with self.assertRaises(ValueError):
+            vault.recover_encrypted_revision(revision, "wallet", self.password, self.local, self.cloud,
+                                             allow_legacy=True, expected_manifest_sha256=checkpoint)
+        self.assertEqual(vault.recover_encrypted_revision(revision, "wallet", self.password,
+                         self.local, self.cloud, allow_legacy=True), self.raw)
+
+    def test_missing_manifest_copy_restored_only_after_authentication(self):
+        revision = vault.create_encrypted_revision(self.raw, self.password, self.local, self.cloud)
+        local = self.local / "encrypted_key_revisions" / revision / "revision.manifest.enc"
+        cloud = self.cloud / "encrypted_key_revisions" / revision / "revision.manifest.enc"
+        local.unlink()
+        with self.assertRaises(ValueError):
+            vault.recover_encrypted_revision(revision, "wallet", "wrong", self.local, self.cloud)
+        self.assertFalse(local.exists())
+        self.assertEqual(vault.recover_encrypted_revision(revision, "wallet", self.password,
+                         self.local, self.cloud), self.raw)
+        self.assertEqual(local.read_bytes(), cloud.read_bytes())
+
+    def test_incomplete_owner_revision_does_not_restore_wallet(self):
+        credential = "synthetic-owner-portable-fixture"
+        legacy = hashlib.sha256(("CHPOK_OWNER_PUB:" + credential).encode()).hexdigest()
+        _, public = mesh.generate_ed25519_keypair(credential)
+        treasury = "chpok1owner" + legacy[:32]
+        raw = json.dumps({"private_key": credential, "public_key": legacy,
+                          "treasury_address": treasury}).encode()
+        with patch.multiple(mesh, OWNER_PUBLIC_KEY=legacy, OWNER_PUBLIC_KEY_HEX=public,
+                            OWNER_TREASURY_ADDRESS=treasury):
+            revision = vault.create_encrypted_revision(self.raw, self.password,
+                        self.local, self.cloud, owner_raw=raw)
+            local = self.local / "encrypted_key_revisions" / revision
+            cloud = self.cloud / "encrypted_key_revisions" / revision
+            for root in (local, cloud):
+                (root / "owner_master.key.enc").unlink()
+            (local / "chpok_wallet.key.enc").unlink()
+            with self.assertRaises(FileNotFoundError):
+                vault.recover_encrypted_revision(revision, "wallet", self.password,
+                                                 self.local, self.cloud)
+            self.assertFalse((local / "chpok_wallet.key.enc").exists())
