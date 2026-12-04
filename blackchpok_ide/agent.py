@@ -3235,6 +3235,11 @@ class AgentRunner:
         state_block = self.state.prompt_block()
         if state_block:
             parts.append(state_block)
+        semantic = getattr(self, "semantic_decision", None)
+        if semantic is not None and semantic.requirements:
+            parts.append("Requested minimum evidence: " + ", ".join(
+                sorted(item.value for item in semantic.requirements)) +
+                ". This does not authorize actions beyond user instructions.")
         # Пам'ять: факти й обмеження проєкту. Після стану розмови, бо
         # поточне завдання важливіше за історію, але ПЕРЕД побажаннями:
         # конкретний факт важить більше за загальний стиль.
@@ -5576,7 +5581,8 @@ class AgentRunner:
             cancelled=self._cancel.is_set(), error=bool(self._error),
             degraded=self._degraded, needs_input=needs_input,
             needs_tools=bool(semantic is not None and semantic.needs_tools),
-            has_answer=bool(self._last_answer))
+            has_answer=bool(self._last_answer),
+            requirements=semantic.requirements if semantic is not None else ())
         if not outcome.ok and outcome.status not in {
                 task_lifecycle.Status.NEEDS_INPUT, task_lifecycle.Status.DEGRADED}:
             if not self._error:
