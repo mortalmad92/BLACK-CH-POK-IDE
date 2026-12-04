@@ -231,6 +231,48 @@ class WorkspaceDockTests(unittest.TestCase):
             on_agent.assert_called_once_with(header._buttons["agent"])
             on_model.assert_called_once_with(header._buttons["model"])
 
+    def test_reference_workspace_toolbar_spans_sidebar_and_editor(self):
+        """The toolbar stays independent of the resizable work panes."""
+        self.root.geometry("1920x800")
+        outer = tk.Frame(self.root)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(1, weight=1)
+        outer.rowconfigure(2, weight=1)
+        ui = SimpleNamespace(outer=outer)
+        for name in ("show_side", "show_bottom", "open_settings",
+                     "toggle_sidebar", "toggle_theme", "font_smaller",
+                     "font_bigger", "cycle_ui_scale", "apply_profile",
+                     "toggle_browser_focus", "open_model_hub", "toggle_terminal",
+                     "open_project_search", "confirm_reset_layout",
+                     "toggle_dock_maximized", "toggle_bottom", "toggle_context",
+                     "toggle_chat", "toggle_preview"):
+            setattr(ui, name, Mock())
+        BlackChpokIDE._build_activity_rail(ui, outer)
+        split = ttk.PanedWindow(outer, orient="horizontal")
+        split.grid(row=2, column=1, sticky="nsew")
+        sidebar, editor = tk.Frame(split, width=250), tk.Frame(split)
+        split.add(sidebar, weight=0)
+        split.add(editor, weight=1)
+        BlackChpokIDE._build_workspace_bar(ui)
+        self.root.deiconify()
+        self.root.update()
+        surface = ui.workspace_bar.master
+        self.assertIs(surface.master, outer)
+        self.assertEqual(int(surface.grid_info()["columnspan"]), 2)
+        self.assertEqual(int(surface.grid_info()["row"]), 1)
+        self.assertEqual(int(ui.activity_rail.grid_info()["row"]), 2)
+        self.assertTrue(ui.nav_head.winfo_viewable())
+        for button in ui._workspace_buttons.values():
+            self.assertTrue(button.winfo_viewable())
+        ui._workspace_buttons["models"].invoke()
+        ui._activity_buttons["tasks"].invoke()
+        ui.open_model_hub.assert_called_once_with()
+        ui.show_bottom.assert_called_once_with("tasks")
+        split.forget(sidebar)
+        self.root.update()
+        self.assertTrue(ui.nav_head.winfo_viewable())
+        self.assertEqual(surface.winfo_width(), outer.winfo_width())
+
     def test_dark_ttk_surfaces_use_palette_instead_of_light_bevels(self):
         from blackchpok_ide import theme
         fonts = theme.Theme(self.root)
