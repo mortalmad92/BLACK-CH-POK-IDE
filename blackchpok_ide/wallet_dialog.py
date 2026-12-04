@@ -294,7 +294,6 @@ class WalletCabinetDialog(tk.Toplevel):
             pass
         self._build()
         self.after(150, self._poll_gdrive_live)
-        self.after(150, self._poll_gdrive_live)
         try:
             self.transient(master)
             self.deiconify()
@@ -584,6 +583,8 @@ class WalletCabinetDialog(tk.Toplevel):
 
     def focus_explorer_address(self, addr: str) -> None:
         try:
+            if hasattr(self, "nb") and hasattr(self, "_explorer_tab"):
+                self.nb.select(self._explorer_tab)
             if hasattr(self, "exp_scope_v"):
                 self.exp_scope_v.set("all")
             if hasattr(self, "exp_search_v"):
@@ -596,6 +597,7 @@ class WalletCabinetDialog(tk.Toplevel):
         try:
             st = self.node.status_dict()
             p_net = st["params"]
+            self._update_network_overview(st)
             if hasattr(self, "bal_lbl"):
                 self.bal_lbl.configure(text=self._render_balance_text(st["balance_chpok"]))
             if hasattr(self, "rate_badge"):
@@ -840,6 +842,58 @@ class WalletCabinetDialog(tk.Toplevel):
         except Exception:
             pass
 
+    @staticmethod
+    def _overview_metrics(st: dict) -> dict:
+        """Only public status fields; never display keys, PINs or TOTP secrets."""
+        return {
+            "blocks": str(st.get("chain_height", "—")),
+            "valid": "Перевірено" if st.get("chain_valid") is True else (
+                "Не пройдено" if st.get("chain_valid") is False else "Невідомо"),
+            "supply": format_chpok_amount(st["total_supply"]) if "total_supply" in st else "—",
+            "worker": "Активний" if st.get("running") else (
+                "Призупинено" if st.get("paused_for_user") else "Неактивний"),
+            "gpu": str(st.get("gpu") or "Не визначено"),
+            "role": "Власник" if st.get("is_owner") else "Учасник",
+        }
+
+    def _build_network_overview(self, host, st, links) -> None:
+        tk.Label(host, text="BlackChpok Chain", bg=theme.BG, fg=theme.FG_BRIGHT,
+                 font=theme.font(16, "bold")).pack(anchor="w", padx=18, pady=(18, 2))
+        tk.Label(host, text="Локальний стан мережі · показники з поточного вузла",
+                 bg=theme.BG, fg=theme.FG_DIM, font=theme.font(10)).pack(anchor="w", padx=18)
+        cards = tk.Frame(host, bg=theme.BG)
+        cards.pack(fill="x", padx=14, pady=16)
+        self._network_values = {}
+        for i, (key, title) in enumerate((
+            ("blocks", "Блоків"), ("valid", "Валідність ланцюга"),
+            ("supply", "Пропозиція CHPOK"), ("worker", "GPU-вузол"),
+            ("gpu", "Відеокарта"), ("role", "Роль облікового запису"),
+        )):
+            col = i % 3
+            cards.columnconfigure(col, weight=1, uniform="network")
+            tile = tk.Frame(cards, bg=theme.BG_ELEVATED, highlightthickness=1,
+                            highlightbackground=theme.BORDER)
+            tile.grid(row=i // 3, column=col, sticky="nsew", padx=4, pady=4)
+            tk.Label(tile, text=title, bg=theme.BG_ELEVATED, fg=theme.FG_DIM,
+                     font=theme.font(9)).pack(anchor="w", padx=12, pady=(10, 2))
+            value = tk.Label(tile, bg=theme.BG_ELEVATED, fg=theme.FG_BRIGHT,
+                             font=theme.font(12, "bold"), wraplength=220, justify="left")
+            value.pack(anchor="w", padx=12, pady=(0, 12))
+            self._network_values[key] = value
+        nav = tk.Frame(host, bg=theme.BG)
+        nav.pack(fill="x", padx=18, pady=(0, 10))
+        for label, tab in links:
+            ttk.Button(nav, text=label, command=lambda page=tab: self.nb.select(page)).pack(
+                side="left", padx=(0, 8))
+        self._update_network_overview(st)
+
+    def _update_network_overview(self, st: dict) -> None:
+        values = getattr(self, "_network_values", {})
+        if not values:
+            return
+        for key, value in self._overview_metrics(st).items():
+            values[key].configure(text=value)
+
     def _build(self) -> None:
         st = self.node.status_dict()
         chain_dir = self.node.chain.wallet_path.parent
@@ -865,8 +919,11 @@ class WalletCabinetDialog(tk.Toplevel):
         self.bal_lbl.bind("<Button-1>", self._toggle_balance_precision)
 
         nb = ttk.Notebook(self)
+        self.nb = nb
         nb.pack(fill="both", expand=True, padx=16, pady=(2, 12))
-        for _idx in range(1, 5):
+        overview = tk.Frame(nb, bg=theme.BG)
+        nb.add(overview, text="   Огляд мережі   ")
+        for _idx in range(1, 6):
             self.bind(f"<Control-Key-{_idx}>", lambda _e, i=_idx - 1: nb.select(i) if i < nb.index("end") else None)
         t_wal = tk.Frame(nb, bg=theme.BG)
         t_exp = tk.Frame(nb, bg=theme.BG)
@@ -874,6 +931,13 @@ class WalletCabinetDialog(tk.Toplevel):
         nb.add(t_wal, text="   " + _t("Wallet & Key") + "   ")
         nb.add(t_exp, text="   \U0001f50d " + _t("Explorer") + "   ")
         nb.add(t_gpu, text="   " + _t("GPU Swarm Network") + "   ")
+
+        self._explorer_tab = t_exp
+        self._build_network_overview(overview, st, (
+            ("Гаманець і ключі", t_wal),
+            ("Оглядач блоків", t_exp),
+            ("GPU-мережа", t_gpu),
+        ))
 
         #  Tab 1: Wallet & Real P2P Transfers (Modern 2-Column Web3 Layout)
         t_wal.configure(bg="#0b1120")

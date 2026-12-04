@@ -50,6 +50,17 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertEqual(ui.main_area.grid_rowconfigure(1)["weight"], 1)
         self.assertEqual(ui.bottom_tabs.tabs(), (str(self.page),))
 
+    def test_network_overview_does_not_expose_private_status_fields(self):
+        from blackchpok_ide.wallet_dialog import WalletCabinetDialog
+        metrics = WalletCabinetDialog._overview_metrics({
+            "chain_height": 12, "chain_valid": False, "is_owner": False,
+            "totp_secret": "private-test-secret", "totp_uri": "private-test-uri",
+        })
+        self.assertEqual(metrics["blocks"], "12")
+        self.assertEqual(metrics["valid"], "Не пройдено")
+        self.assertEqual(metrics["role"], "Учасник")
+        self.assertNotIn("private-test", str(metrics))
+
     def test_browser_focus_preserves_all_original_widgets(self):
         ui = self.ui
         for name in ("conversation_host", "centre", "preview_host", "context_host"):
