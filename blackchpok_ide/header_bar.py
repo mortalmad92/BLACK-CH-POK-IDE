@@ -160,25 +160,43 @@ class HeaderBar(tk.Frame):
         brand_title.pack(side="left", padx=(6, 10))
         tk.Label(brand_title, text="BLACKCHPOK", bg=theme.BG_ALT, fg=theme.FG_BRIGHT, font=(UI_FONT, 12, "bold")).pack(side="left")
         tk.Label(brand_title, text=" IDE", bg=theme.BG_ALT, fg=theme.ACCENT, font=(UI_FONT, 10, "bold")).pack(side="left")
-        for ck, ct in (("cat_file", i18n.tr("cat_file")), ("cat_edit", i18n.tr("cat_edit")), ("cat_view", i18n.tr("cat_view")), ("cat_mode", i18n.tr("cat_mode"))):
-            cb = widgets.HoverLabel(brand, text=ct, command=lambda k=ck: self._menu(k), bg=theme.BG_ALT, fg=theme.FG, hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT, font=(UI_FONT, 9), width=8, padx=4, pady=4)
-            cb.pack(side="left", padx=1); self._buttons[ck] = cb
+        menu_group = tk.Frame(self, bg=theme.BG_ALT)
+        for ck in ("cat_file", "cat_edit", "cat_view", "cat_mode"):
+            cb = widgets.HoverLabel(menu_group, text=i18n.tr(ck),
+                command=lambda k=ck: self._menu(k), bg=theme.BG_ALT,
+                fg=theme.FG, hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
+                font=theme.font(10, "bold"), padx=9, pady=8)
+            cb.pack(side="left", padx=1)
+            self._buttons[ck] = cb
 
         self.agent_btn = widgets.HoverLabel(
-            brand, text="\u25c8 \u0410\u0433\u0435\u043d\u0442 \u25be", command=lambda: self._menu("agent"),
+            menu_group, text=i18n.tr("agent"), command=lambda: self._menu("agent"),
             bg=theme.BG_ALT, fg=theme.FG, hover_bg=theme.BG_HOVER,
-            hover_fg=theme.FG_BRIGHT, font=(UI_FONT, 9), width=9, padx=4, pady=4)
+            hover_fg=theme.FG_BRIGHT, font=theme.font(10, "bold"), padx=9, pady=8)
         self.agent_btn.pack(side="left", padx=(2, 1))
         widgets.Tip(self.agent_btn, "\u0406\u043d\u0441\u0442\u0440\u0443\u043c\u0435\u043d\u0442\u0438 \u0430\u0433\u0435\u043d\u0442\u0430")
         self._buttons["agent"] = self.agent_btn
+        for ck in ("cat_tools",):
+            cb = widgets.HoverLabel(menu_group, text=i18n.tr(ck),
+                command=lambda k=ck: self._menu(k), bg=theme.BG_ALT,
+                fg=theme.FG, hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
+                font=theme.font(10, "bold"), padx=9, pady=8)
+            cb.pack(side="left", padx=1)
+            self._buttons[ck] = cb
 
         self.model_btn = widgets.HoverLabel(
-            brand, text="\u229f \u043c\u043e\u0434\u0435\u043b\u044c \u25be", command=lambda: self._menu("model"),
+            menu_group, text=i18n.tr("model"), command=lambda: self._menu("model"),
             bg=theme.BG_ALT, fg=theme.FG, hover_bg=theme.BG_HOVER,
-            hover_fg=theme.FG_BRIGHT, font=(UI_FONT, 9), width=9, padx=4, pady=4)
+            hover_fg=theme.FG_BRIGHT, font=theme.font(10, "bold"), padx=9, pady=8)
         self.model_btn.pack(side="left", padx=(1, 4))
         self._model_tip = widgets.Tip(self.model_btn, "Вибір локальної чи хмарної моделі")
         self._buttons["model"] = self.model_btn
+        help_btn = widgets.HoverLabel(menu_group, text=i18n.tr("cat_help"),
+            command=lambda: self._menu("cat_help"), bg=theme.BG_ALT,
+            fg=theme.FG, hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
+            font=theme.font(10, "bold"), padx=9, pady=8)
+        help_btn.pack(side="left", padx=1)
+        self._buttons["cat_help"] = help_btn
 
         divider = tk.Frame(self, bg=theme.BORDER, width=1, height=HEADER_HEIGHT - 18)
         divider.grid(row=0, column=0, sticky="e", padx=(0, 0))
@@ -291,14 +309,14 @@ class HeaderBar(tk.Frame):
             bg=theme.BG_CARD, fg=theme.ACCENT, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, SMALL_SIZE, "bold"), padx=8, pady=3)
         self.quick_gemini_btn.configure(bg="#161B22", padx=6, pady=2)
-        self.quick_gemini_btn.pack(side="left", padx=(0, 4))
+        # Model selection is already accessible from the Model menu and composer.
         widgets.Tip(self.quick_gemini_btn, "Open model selection")
         self.quick_web_btn = widgets.HoverLabel(
             git, text="\U0001f50e Web Tools", command=lambda: self._command("agent.web_tools"),
             bg=theme.BG_CARD, fg=theme.FG, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, SMALL_SIZE, "bold"), padx=8, pady=3)
         self.quick_web_btn.configure(bg="#161B22", padx=6, pady=2)
-        self.quick_web_btn.pack(side="left", padx=(0, 4))
+        # Web Tools is available from the dedicated Tools menu.
         widgets.Tip(self.quick_web_btn, "Open web search and agent tools")
         self.quick_hub_btn = widgets.HoverLabel(
             git, text="\U0001f4e6 Hub", command=lambda: self._command("view.model_hub"),
@@ -326,7 +344,7 @@ class HeaderBar(tk.Frame):
         _spacer = tk.Frame(self, bg=theme.BG_ALT)
         _spacer.grid(row=0, column=5, sticky="ew")
         right.grid(row=0, column=6, sticky="e", padx=(6, 10))
-        self._header_groups = brand, run, git, right
+        self._header_groups = brand, menu_group, run, git, right
         self._header_divider = divider
 
         def _open_live_network_monitor():
@@ -758,7 +776,7 @@ class HeaderBar(tk.Frame):
             _flg = i18n.get_flag_icon(_nl)
             self.lang_btn.configure(text=f" {_nl.upper()}", image=_flg)
             self.lang_btn._flag_img = _flg
-            for _k in ("cat_file", "cat_edit", "cat_view", "cat_mode", "agent", "model"):
+            for _k in ("cat_file", "cat_edit", "cat_view", "cat_mode", "cat_tools", "cat_help", "agent", "model"):
                 if _k in self._buttons:
                     try:
                         self._buttons[_k].configure(text=i18n.tr(_k))
@@ -907,7 +925,7 @@ class HeaderBar(tk.Frame):
     def set_agent(self, label: str, *, busy: bool = False) -> None:
         self._agent = label
         try:
-            self.agent_btn.configure(text=f"◈ {label} ▾",
+            self.agent_btn.configure(text=i18n.tr("agent"),
                                      fg=theme.ACCENT if busy else theme.FG)
         except tk.TclError:
             pass
@@ -917,8 +935,7 @@ class HeaderBar(tk.Frame):
         colour = theme.FG_DIM if online else theme.WARN
         try:
             suffix = "локальна" if local else "хмара"
-            display = label if len(label) <= 24 else label[:23] + "…"
-            self.model_btn.configure(text=f"{display} ▾", fg=colour)
+            self.model_btn.configure(text=i18n.tr("model"), fg=colour)
             description = f"{label}\n{suffix} · Вибір моделі"
             self._model_tip._raw_tip_text = description
             self._model_tip.text = i18n.translate_text(description)
