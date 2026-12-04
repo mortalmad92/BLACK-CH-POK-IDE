@@ -2181,9 +2181,8 @@ def _detect_google_drive_roots() -> list[Path]:
     return roots
 
 
-def _validated_sync_data(path: Path, owner: bool) -> tuple[bytes, dict[str, Any]]:
-    """Validate exactly the bytes to be copied; never report secret values."""
-    raw = path.read_bytes()
+def _validate_key_bytes(raw: bytes, owner: bool) -> dict[str, Any]:
+    """Validate canonical key contents independently of the storage backend."""
     data = json.loads(raw.decode("utf-8-sig"))
     if not isinstance(data, dict):
         raise ValueError("KEY_FORMAT_INVALID")
@@ -2198,7 +2197,13 @@ def _validated_sync_data(path: Path, owner: bool) -> tuple[bytes, dict[str, Any]
         _, public = generate_ed25519_keypair(secret)
         if address not in (legacy, address_from_pubkey(public)):
             raise ValueError("WALLET_IDENTITY_INVALID")
-    return raw, data
+    return data
+
+
+def _validated_sync_data(path: Path, owner: bool) -> tuple[bytes, dict[str, Any]]:
+    """Validate exactly the bytes to be copied; never report secret values."""
+    raw = path.read_bytes()
+    return raw, _validate_key_bytes(raw, owner)
 
 
 def _write_missing_key(path: Path, raw: bytes) -> None:

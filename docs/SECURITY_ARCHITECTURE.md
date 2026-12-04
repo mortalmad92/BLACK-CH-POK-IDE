@@ -17,7 +17,7 @@ Windows, Linux and macOS must use a single portable security core. A user must b
 | Ledger hashing | SHA-256 | Implemented |
 | Additional authentication | Optional TOTP / Google Authenticator; preserve on-chain binding | Existing functionality; further security audit required |
 | Platform key protection | Windows DPAPI/Hello or TPM; Linux Secret Service/KWallet or TPM; macOS Keychain/Touch ID or Secure Enclave where supported | Planned adapters, capability-dependent |
-| Physical private-key files | Authenticated encryption, portable recovery, safe migration | Planned |
+| Physical private-key files | Authenticated encryption, portable recovery, safe migration | Portable staging codec implemented; active wallet integration and migration pending |
 | Post-quantum signatures | Evaluate hybrid Ed25519 + ML-DSA (candidate ML-DSA-87) | Planned, protocol-versioned |
 | Post-quantum session establishment | Evaluate ML-KEM (candidate ML-KEM-1024) in an authenticated hybrid protocol | Planned |
 | CI | Windows, Linux and macOS test matrix | Required future verification |
@@ -58,7 +58,7 @@ BLACKCHPOK IDE — мультиплатформене середовище дл�
 | Хешування реєстру | SHA-256 | Реалізовано |
 | Додаткова авторизація | Необов'язковий Google Authenticator / TOTP зі збереженням прив'язки до блокчейну | Наявний функціонал; потрібен подальший аудит |
 | Системний захист | Windows: DPAPI/Hello або TPM; Linux: Secret Service/KWallet або TPM; macOS: Keychain/Touch ID або Secure Enclave за підтримки обладнання та API | Заплановані адаптери |
-| Фізичні приватні ключі | Автентифіковане шифрування та безпечне відновлення | Заплановано |
+| Фізичні приватні ключі | Автентифіковане шифрування та безпечне відновлення | Реалізовано переносимий формат і підготовку копій; інтеграція з активним гаманцем та міграція попереду |
 | Постквантові підписи | Оцінити гібрид Ed25519 + ML-DSA (кандидат ML-DSA-87) | Заплановано |
 | Постквантовий P2P | Оцінити ML-KEM (кандидат ML-KEM-1024) в автентифікованому гібридному протоколі | Заплановано |
 | CI | Матриця Windows, Linux, macOS | Обов'язкова майбутня перевірка |
@@ -83,3 +83,9 @@ BLACKCHPOK IDE — мультиплатформене середовище дл�
 - CI перевіряє три цільові ОС; пропуски тестів явно позначені.
 - Справжні ключі та реєстр користувача не використовуються як тестові дані.
 - Зміни протоколу мають документовані правила сумісності та активації.
+
+### Portable encrypted key staging / Підготовка зашифрованих ключів
+
+`blackchpok_ide/portable_key_vault.py` implements authenticated, role-bound encrypted envelopes using the existing AES-256-GCM / Argon2id v2 codec. It preserves the exact input bytes, validates canonical wallet/owner identity, and stages identical `.key.enc` copies in two explicitly selected directories. Existing conflicting or partial files are never overwritten. A missing second copy can be resumed from the first. A recovery passphrase of at least 16 characters is required; length alone does not guarantee entropy. This is a library foundation, not an active wallet migration: no startup changes, no automatic plaintext deletion, no OS keychain integration, and no production keys used in tests. Directory locations must be trusted; a mounted folder is not proof of remote upload durability. Interrupted partial ciphertext requires explicit recovery. Test on all target platforms before enabling migration.
+
+Модуль зберігає точні байти ключа й поля 2FA, перевіряє роль та ідентичність, створює однакові зашифровані копії без перезапису наявних файлів. Автоматична міграція, системне сховище облікових даних і видалення старих копій ще не активовані.
