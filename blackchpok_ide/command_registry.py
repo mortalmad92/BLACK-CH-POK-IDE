@@ -198,7 +198,7 @@ def register_all(window) -> None:
         group="run", level=commands.PRIMARY, icon="⏹",
         enabled=window.has_project))
     register(commands.Command(
-        "run.terminal", "Термінал", "Вигляд", window.toggle_bottom, "Ctrl+`",
+        "run.terminal", "Термінал", "Вигляд", window.toggle_terminal, "Ctrl+`",
         group="run", level=commands.PRIMARY, icon="⌨"))
     register(commands.Command(
         "run.browser", "Live Browser", "Сайт", window.open_live_browser, "",

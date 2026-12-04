@@ -747,7 +747,7 @@ class BlackChpokIDE(tk.Tk):
         view_menu.add_command(label="Панель агента", accelerator="Ctrl+Alt+B", command=self.toggle_chat)
         view_menu.add_command(label="Колонка контексту", command=self.toggle_context)
         view_menu.add_command(label="Live Preview", accelerator="Ctrl+Alt+V", command=self.toggle_preview)
-        view_menu.add_command(label="Термінал", accelerator="Ctrl+`", command=self.toggle_bottom)
+        view_menu.add_command(label="Термінал", accelerator="Ctrl+`", command=self.toggle_terminal)
         view_menu.add_command(label="Сайт у браузері", accelerator="Ctrl+Alt+P",
                               command=self.open_site)
         view_menu.add_separator()
@@ -1061,7 +1061,7 @@ class BlackChpokIDE(tk.Tk):
             "view.settings": self.open_settings,
             "ui.test_dropdowns": lambda: self.header_bar.run_dropdown_self_test(),
             "view.model_hub": self.open_model_hub,
-            "view.terminal": lambda: self.show_bottom("terminal"),
+            "view.terminal": self.toggle_terminal,
             "view.sidebar": self.toggle_sidebar,
             "run.start": self.start_site,
             "run.stop": self.stop_plan,
@@ -2365,7 +2365,7 @@ class BlackChpokIDE(tk.Tk):
             "<Control-b>": lambda e: self.toggle_sidebar(),
             "<Control-Alt-b>": lambda e: self.toggle_chat(),
             "<Control-Alt-v>": lambda e: self.toggle_preview(),
-            "<Control-grave>": lambda e: self.toggle_bottom(),
+            "<Control-grave>": lambda e: self.toggle_terminal(),
             "<Control-comma>": lambda e: self.open_settings(),
             "<Control-equal>": lambda e: self.zoom(1),
             "<Control-minus>": lambda e: self.zoom(-1),
@@ -8631,7 +8631,8 @@ class BlackChpokIDE(tk.Tk):
         if current is self.model_hub:
             self.model_hub.start()
         elif current is self.task_center:
-            if getattr(self, "_active_side", "") == "queue" and self._sidebar_visible():
+            if (self._bottom_shown and getattr(self, "_active_side", "") == "queue"
+                    and self._sidebar_visible()):
                 self.show_side("explorer")
             self.task_center.refresh()
         elif current is self.project_search:
@@ -8721,6 +8722,13 @@ class BlackChpokIDE(tk.Tk):
         self._user_dragging = False
         self._remember_layout()
         self.set_status(f"Висота панелі: {self._bottom_height} px")
+
+    def toggle_terminal(self) -> None:
+        """The terminal shortcut selects Terminal; the dock toggle preserves tabs."""
+        if self._bottom_shown and self.bottom_tabs.select() == str(self.terminal):
+            self._place_bottom(False)
+        else:
+            self.show_bottom("terminal")
 
     def toggle_bottom(self, show: bool | None = None) -> None:
         """Показати/сховати нижню панель (``None`` — перемкнути стан)."""

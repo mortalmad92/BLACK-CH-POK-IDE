@@ -109,11 +109,30 @@ class WorkspaceDockTests(unittest.TestCase):
         ui.model_hub = object()
         ui.project_search = object()
         ui._active_side = "queue"
+        ui._bottom_shown = True
         ui._sidebar_visible = Mock(return_value=True)
         ui.show_side = Mock()
         BlackChpokIDE._activate_bottom_tab(ui)
         ui.show_side.assert_called_once_with("explorer")
         ui.task_center.refresh.assert_called_once()
+        ui.show_side.reset_mock()
+        ui._bottom_shown = False
+        BlackChpokIDE._activate_bottom_tab(ui)
+        ui.show_side.assert_not_called()
+
+    def test_terminal_shortcut_targets_terminal_not_last_dock_tab(self):
+        ui = self.ui
+        ui.terminal = self.page
+        other = tk.Frame(ui.bottom_tabs)
+        ui.bottom_tabs.add(other, text="Tasks")
+        ui.bottom_tabs.select(other)
+        ui._bottom_shown = True
+        ui.show_bottom = Mock()
+        BlackChpokIDE.toggle_terminal(ui)
+        ui.show_bottom.assert_called_once_with("terminal")
+        ui.bottom_tabs.select(ui.terminal)
+        BlackChpokIDE.toggle_terminal(ui)
+        self.assertFalse(ui._bottom_shown)
 
     def test_toggle_bottom_preserves_selected_tab(self):
         ui = self.ui
