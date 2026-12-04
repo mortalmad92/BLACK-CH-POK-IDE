@@ -115,5 +115,17 @@ class SemanticRouterTests(unittest.TestCase):
             {Restriction.NO_COMMANDS, Restriction.NO_NETWORK})
 
 
+    def test_optional_evidence_requirements(self):
+        from blackchpok_ide.task_lifecycle import Requirement
+
+        decision = parse_decision(payload(requirements=["file_change", "command_success"]))
+        self.assertEqual(decision.requirements,
+                         {Requirement.FILE_CHANGE, Requirement.COMMAND_SUCCESS})
+        with self.assertRaises(ValueError):
+            parse_decision(payload(requirements=["pretend_success"]))
+        with self.assertRaises(ValueError):
+            parse_decision(payload(requirements="file_change"))
+
+
 if __name__ == "__main__":
     unittest.main()
