@@ -1,22 +1,12 @@
 \# BlackChpok IDE 3.1.0
 
-
-
 \*\*English\*\* | \[Українська](#part-2--українська)
-
-
 
 \---
 
-
-
 \# Part 1 — English
 
-
-
 \## Table of Contents
-
-
 
 \- \[Overview](#overview)
 
@@ -62,27 +52,15 @@
 
 \- \[License](#license)
 
-
-
 \---
-
-
 
 \## Overview
 
-
-
 \*\*BlackChpok IDE 3.1.0\*\* is an autonomous, AI-first integrated development environment and a decentralized compute node, built as a desktop application on top of a Python runtime with a native C/CUDA inference core. It is not a chat wrapper around a cloud API — it is a full development environment where an autonomous agent plans, edits, executes, verifies, and iterates on real software projects, while simultaneously participating in a peer-to-peer compute and value network.
-
-
 
 The project is organized as \*\*185 Python modules\*\* spanning a complete IDE surface: a native local LLM and vision runtime, an infinite-context memory architecture, an autonomous agent with 63+ registered tools, a multi-provider model hub, task queueing and planning, browser and desktop automation, a guarded terminal, a self-learning subsystem, and the BlackChpok Chain (`$CHPOK`) P2P network.
 
-
-
 BlackChpok IDE is designed around three principles:
-
-
 
 1\. \*\*Autonomy\*\* — the agent executes multi-step work continuously until an explicit `\[DONE]` signal, without requiring the user to re-prompt at every step.
 
@@ -90,15 +68,9 @@ BlackChpok IDE is designed around three principles:
 
 3\. \*\*Decentralization\*\* — the same binary that acts as an IDE also acts as a compute node on the BlackChpok Chain, contributing inference capacity through Proof-of-Inference and discovering peers through a Mainline DHT.
 
-
-
 \---
 
-
-
 \## Core Positioning
-
-
 
 | Dimension | Description |
 
@@ -122,27 +94,15 @@ BlackChpok IDE is designed around three principles:
 
 | \*\*Interface\*\* | Bilingual UI (English / Ukrainian), HiDPI-aware, command palette driven |
 
-
-
 \---
-
-
 
 \## Architecture \& Feature Breakdown
 
-
-
 \### 1. Embedded Native C/CUDA llama.cpp Engine \& Multimodal Vision
-
-
 
 BlackChpok IDE embeds `llama.cpp` as a native in-process engine rather than shelling out to an external server. Model weights in `.gguf` format are loaded directly into the IDE process and executed on NVIDIA CUDA, over RPC, or on CPU depending on available hardware.
 
-
-
 Key implementation points (modules: `blackchpok\_ide/native/`, `vision.py`, `model\_caps.py`):
-
-
 
 \- \*\*Direct in-process `.gguf` inference\*\* — no separate inference server process, no HTTP hop between the UI and the model.
 
@@ -156,19 +116,11 @@ Key implementation points (modules: `blackchpok\_ide/native/`, `vision.py`, `mod
 
 \- \*\*`model\_caps.py`\*\* — a capability registry that describes what each loaded model supports (vision, context size, tool-calling behavior), allowing the agent and UI to adapt automatically.
 
-
-
 \### 2. 65.5K Infinite Context Engine — NEUROMESH + Local RAG + Chat Digest
-
-
 
 The Infinite Context Engine (modules: `agent.py`, `longchat.py`, `memory\_bridge.py`, `rag\_engine.py`) provides a \*\*65,536-token working context window\*\* that behaves as if it were unbounded.
 
-
-
 How it works:
-
-
 
 \- \*\*62% threshold offloading\*\* — when the working context reaches approximately 62% of its capacity, older conversation turns and verbose tool outputs are automatically offloaded out of the active window.
 
@@ -180,15 +132,9 @@ How it works:
 
 \- \*\*Uninterrupted multi-step execution\*\* — the agent continues working across context boundaries until it emits the explicit `\[DONE]` marker, meaning context compaction never silently terminates a task.
 
-
-
 \### 3. Autonomous AI Agent, AST Indexing \& 63+ Developer Tools
 
-
-
 The agent core (modules: `agent.py`, `agent\_tools.py`, `skills.py`, `extensions.py`, `ast\_index.py`, `live\_edit.py`, `hmr.py`) is the operational heart of the IDE.
-
-
 
 \- \*\*Surgical diff editing\*\* — the agent modifies files through precise diffs rather than wholesale rewrites, minimizing collateral changes.
 
@@ -204,15 +150,9 @@ The agent core (modules: `agent.py`, `agent\_tools.py`, `skills.py`, `extensions
 
 \- \*\*63+ registered tools\*\* — the full tool surface covers file operations, code search, execution, browser control, desktop control, Git, RAG queries, memory operations, and more.
 
-
-
 \### 4. Multi-Provider Hub — Local GGUF \& Cloud APIs
 
-
-
 The Multi-Provider Hub (modules: `header\_bar.py`, `model\_hub.py`, `providers.py`) unifies local and cloud inference behind a single model-selection surface.
-
-
 
 \- \*\*Instant header model switcher\*\* — a 1-click switcher in the IDE header bar moves between any added local GGUF model and any configured cloud API.
 
@@ -222,15 +162,9 @@ The Multi-Provider Hub (modules: `header\_bar.py`, `model\_hub.py`, `providers.p
 
 \- \*\*Unified capability model\*\* — `model\_caps.py` normalizes capabilities across providers so the agent behaves consistently regardless of which backend is active.
 
-
-
 \### 5. Task Queue, Autonomous Planner \& P2P Map-Reduce Subagents
 
-
-
 Long-horizon work is managed by the queue and planning subsystem (modules: `queue\_engine.py`, `autonomous.py`, `planner.py`, `cloud\_agents.py`).
-
-
 
 \- \*\*Multi-step plans\*\* — the planner decomposes a goal into an ordered sequence of steps with dependencies.
 
@@ -238,15 +172,9 @@ Long-horizon work is managed by the queue and planning subsystem (modules: `queu
 
 \- \*\*Parallel P2P subagent Map-Reduce\*\* — independent sub-tasks are dispatched as parallel subagents across the P2P network in a map-reduce pattern: work is mapped out to peers, results are reduced back into the main plan.
 
-
-
 \### 6. Live Browser \& CDP Automation
 
-
-
 The browser subsystem (modules: `browser\_panel.py`, `live\_preview.py`, `cdp.py`, `dom\_bridge.py`, `web\_ai.py`) gives the agent a real, inspectable browser.
-
-
 
 \- \*\*Embedded browser preview\*\* — a live preview panel inside the IDE.
 
@@ -260,15 +188,9 @@ The browser subsystem (modules: `browser\_panel.py`, `live\_preview.py`, `cdp.py
 
 \- \*\*Automated clicks and typing\*\* — real user-level interaction with pages, enabling end-to-end verification of web UI work.
 
-
-
 \### 7. Desktop Vision \& OS Control
 
-
-
 Desktop automation (modules: `screenshot.py`, `imaging.py`, `app\_control.py`) lets the agent see and operate the operating system.
-
-
 
 \- \*\*Full-screen and region capture\*\* — screenshots of the whole display or a selected region.
 
@@ -280,15 +202,9 @@ Desktop automation (modules: `screenshot.py`, `imaging.py`, `app\_control.py`) l
 
 \- \*\*Window, mouse, and keyboard control\*\* — focusing windows, moving and clicking the mouse, and sending keyboard input at the OS level.
 
-
-
 \### 8. Cross-Platform Terminal, Launchers \& Command Guard
 
-
-
 The terminal subsystem (modules: `terminal.py`, `shell\_session.py`, `command\_guard.py`, `git\_repo.py`, `changes\_panel.py`) is powerful but guarded.
-
-
 
 \- \*\*Safety-filtered shell sessions\*\* — every command passes through `command\_guard.py`, which filters dangerous operations before execution.
 
@@ -302,15 +218,9 @@ The terminal subsystem (modules: `terminal.py`, `shell\_session.py`, `command\_g
 
 \- \*\*Git integration\*\* — branch switching and commits are supported directly from the IDE.
 
-
-
 \### 9. Cross-Platform First-Run Auto-Setup Wizard
 
-
-
 The setup subsystem (module: `env\_setup`) makes first launch painless on every platform.
-
-
 
 \- \*\*Cross-platform\*\* — Windows, macOS, and Linux are all supported by the same wizard.
 
@@ -320,15 +230,9 @@ The setup subsystem (module: `env\_setup`) makes first launch painless on every 
 
 \- \*\*First-run detection\*\* — the wizard runs only when needed and records its state so subsequent launches are fast.
 
-
-
 \### 10. Local RAG, Voice Commands \& Self-Learning
 
-
-
 The intelligence-support subsystem (modules: `rag.py`, `voice.py`, `selflearning.py`, `self\_diagnostics.py`, `in\_app\_audit.py`) keeps the IDE improving over time.
-
-
 
 \- \*\*Offline vector search\*\* — Local RAG indexes workspace code, PDFs, and DOCX files for offline semantic retrieval.
 
@@ -342,19 +246,11 @@ The intelligence-support subsystem (modules: `rag.py`, `voice.py`, `selflearning
 
 \- \*\*In-app audit\*\* — `in\_app\_audit.py` provides an audit trail of agent actions inside the application.
 
-
-
 \### 11. BlackChpok Chain ($CHPOK) \& Zero-IP P2P Network
-
-
 
 The chain subsystem (modules: `swarm\_mesh.py`, `swarm\_p2p.py`, `dht\_discovery.py`, `wallet\_dialog.py`) turns the IDE into a node on the BlackChpok network.
 
-
-
 \*\*Identity \& security:\*\*
-
-
 
 \- \*\*Ed25519 cryptography\*\* — node and wallet identities are Ed25519 keypairs with `chpok1...` addresses.
 
@@ -364,11 +260,7 @@ The chain subsystem (modules: `swarm\_mesh.py`, `swarm\_p2p.py`, `dht\_discovery
 
 \- \*\*AES-GCM vault\*\* — encrypted local storage for secrets.
 
-
-
 \*\*Consensus \& mining:\*\*
-
-
 
 \- \*\*Proof-of-Inference GPU mining\*\* — mining work is tied to real inference computation, requiring \*\*at least 6 GB of VRAM\*\*.
 
@@ -386,29 +278,17 @@ The chain subsystem (modules: `swarm\_mesh.py`, `swarm\_p2p.py`, `dht\_discovery
 
 \- \*\*`ParallelAccountScheduler`\*\* — schedules account operations in parallel for throughput.
 
-
-
 \*\*Networking:\*\*
-
-
 
 \- \*\*Zero-IP P2P\*\* — peers interact without exposing IP addresses directly.
 
 \- \*\*Mainline DHT peer discovery\*\* — peer discovery uses the Mainline BitTorrent DHT, so the network bootstraps from existing DHT infrastructure.
 
-
-
 \---
-
-
 
 \## Complete Feature Inventory
 
-
-
 The full inventory below maps each capability area to its implementing modules, as shipped in version 3.1.0.
-
-
 
 | # | Capability | Modules | Summary |
 
@@ -436,15 +316,9 @@ The full inventory below maps each capability area to its implementing modules, 
 
 | 11 | BlackChpok Chain (`$CHPOK`) \& Zero-IP P2P | `swarm\_mesh.py`, `swarm\_p2p.py`, `dht\_discovery.py`, `wallet\_dialog.py` | Ed25519 (`chpok1...`), TOTP 2FA, Windows Hello/Passkey, AES-GCM vault, Proof-of-Inference GPU mining (≥ 6 GB VRAM), 21,000,000 `$CHPOK` hard cap with halving, `ChronoHashClock`, `BlockhashReplayGuard`, `ForkLockoutConsensus`, `ShredRelayTree`, `ParallelAccountScheduler`, Mainline DHT discovery |
 
-
-
 \---
 
-
-
 \## System Requirements
-
-
 
 | Component | Minimum | Recommended |
 
@@ -466,23 +340,13 @@ The full inventory below maps each capability area to its implementing modules, 
 
 | \*\*Network\*\* | Required for cloud providers and P2P | Broadband |
 
-
-
 > \*\*Note:\*\* Local inference can run on CPU with no GPU at all. A GPU is only required if you intend to participate in Proof-of-Inference mining, which enforces a `>= 6 GB VRAM` rule.
-
-
 
 \---
 
-
-
 \## Installation
 
-
-
 \### Prerequisites
-
-
 
 1\. Install \*\*Python 3.11+\*\* and ensure `python` is on your `PATH`.
 
@@ -490,33 +354,22 @@ The full inventory below maps each capability area to its implementing modules, 
 
 3\. (Optional) Install an NVIDIA CUDA driver if you want GPU-accelerated inference.
 
-
-
 \### Windows
-
-
 
 ```bat
 
+```bash
 git clone https://github.com/mortalmad92/BlackChpokIDE.git
-
 cd BlackChpokIDE
-
 python -m venv .venv
-
 .venv\\Scripts\\activate
-
 pip install -r requirements.txt
-
 run\_ide.bat
+```
 
 ```
 
-
-
 Alternatively, launch through PowerShell:
-
-
 
 ```powershell
 
@@ -524,37 +377,24 @@ Alternatively, launch through PowerShell:
 
 ```
 
-
-
 \### Linux / macOS
-
-
 
 ```bash
 
+```bash
 git clone https://github.com/mortalmad92/BlackChpokIDE.git
-
 cd BlackChpokIDE
-
 python3 -m venv .venv
-
 source .venv/bin/activate
-
 pip install -r requirements.txt
-
 ./run\_ide.sh
+```
 
 ```
 
-
-
 \### First Run
 
-
-
 On first launch, the \*\*Cross-Platform First-Run Auto-Setup Wizard\*\* runs automatically. It will:
-
-
 
 \- detect missing Python dependencies and install them,
 
@@ -562,23 +402,13 @@ On first launch, the \*\*Cross-Platform First-Run Auto-Setup Wizard\*\* runs aut
 
 \- record its state so subsequent launches skip the wizard.
 
-
-
 \### Adding Models
-
-
 
 Place `.gguf` model files in the models directory and add them through the header model switcher. If a multimodal projector (`mmproj`) file is present alongside the model, vision support is loaded automatically.
 
-
-
 \---
 
-
-
 \## Quick Start
-
-
 
 ```bash
 
@@ -587,8 +417,6 @@ Place `.gguf` model files in the models directory and add them through the heade
 git clone https://github.com/mortalmad92/BlackChpokIDE.git
 
 cd BlackChpokIDE
-
-
 
 \# 2. Create and activate a virtual environment
 
@@ -602,13 +430,9 @@ python -m venv .venv
 
 source .venv/bin/activate
 
-
-
 \# 3. Install dependencies
 
 pip install -r requirements.txt
-
-
 
 \# 4. Run the IDE
 
@@ -616,11 +440,7 @@ python main.py
 
 ```
 
-
-
 On Windows you may instead use the bundled launchers:
-
-
 
 ```bat
 
@@ -628,11 +448,7 @@ run\_ide.bat
 
 ```
 
-
-
 or
-
-
 
 ```powershell
 
@@ -640,19 +456,11 @@ or
 
 ```
 
-
-
 \---
-
-
 
 \## Self-Test
 
-
-
 BlackChpok IDE ships with a built-in self-test that validates the installation:
-
-
 
 ```bash
 
@@ -660,25 +468,28 @@ python main.py --selftest
 
 ```
 
-
-
 The self-test exercises the core subsystems — native engine loading, memory and RAG initialization, tool registration, and configuration integrity — and reports pass/fail per subsystem so you can confirm the environment is healthy before starting real work.
-
-
 
 \---
 
-
-
 \## Repository Structure
-
-
 
 ```
 
+```text
 BlackChpokIDE/
 
-├── .github/                  # CI workflows and GitHub configuration
+├── .github/
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ # CI workflows and GitHub configuration
+```
 
 ├── assets/                   # Icons, screenshots, and static assets
 
@@ -814,19 +625,11 @@ BlackChpokIDE/
 
 ```
 
-
-
 \---
-
-
 
 \## Contributing
 
-
-
 Contributions are welcome. Please read `CONTRIBUTING.md` before opening a pull request. In general:
-
-
 
 1\. Fork the repository and create a feature branch.
 
@@ -838,35 +641,19 @@ Contributions are welcome. Please read `CONTRIBUTING.md` before opening a pull r
 
 5\. Update documentation when behavior changes.
 
-
-
 For security-sensitive areas (the chain, wallet, command guard, and native engine), please open an issue to discuss the change before submitting a pull request.
 
-
-
 \---
-
-
 
 \## License
 
-
-
 See the repository's license file for the terms governing use, modification, and distribution of BlackChpok IDE. If no license file is present in your checkout, contact the maintainer at `mortalmad92` before redistributing.
-
-
 
 \---
 
-
-
 \# Part 2 — Українська
 
-
-
 \## Зміст
-
-
 
 \- \[Огляд](#огляд)
 
@@ -912,27 +699,15 @@ See the repository's license file for the terms governing use, modification, and
 
 \- \[Ліцензія](#ліцензія)
 
-
-
 \---
-
-
 
 \## Огляд
 
-
-
 \*\*BlackChpok IDE 3.1.0\*\* — це автономне середовище розробки, орієнтоване на штучний інтелект, та децентралізований обчислювальний вузол, побудований як настільний застосунок на основі Python-рантайму з нативним C/CUDA ядром інференсу. Це не чат-обгортка навколо хмарного API — це повноцінне середовище розробки, у якому автономний агент планує, редагує, виконує, перевіряє та ітерує реальні програмні проєкти, одночасно беручи участь у одноранговій обчислювальній та ціннісній мережі.
-
-
 
 Проєкт організований як \*\*185 Python-модулів\*\*, що охоплюють повну поверхню IDE: нативний локальний рантайм LLM та зору, архітектуру нескінченного контексту, автономного агента з 63+ зареєстрованими інструментами, хаб мульти-провайдерів моделей, чергу завдань та планування, автоматизацію браузера й робочого столу, захищений термінал, підсистему самонавчання та P2P-мережу BlackChpok Chain (`$CHPOK`).
 
-
-
 BlackChpok IDE побудований навколо трьох принципів:
-
-
 
 1\. \*\*Автономність\*\* — агент виконує багатокрокову роботу безперервно до явного сигналу `\[DONE]`, не вимагаючи від користувача повторних підказок на кожному кроці.
 
@@ -940,15 +715,9 @@ BlackChpok IDE побудований навколо трьох принципі
 
 3\. \*\*Децентралізація\*\* — той самий застосунок, що виступає IDE, також є обчислювальним вузлом BlackChpok Chain, надаючи потужність інференсу через Proof-of-Inference та знаходячи пірів через Mainline DHT.
 
-
-
 \---
 
-
-
 \## Ключове позиціонування
-
-
 
 | Вимір | Опис |
 
@@ -972,27 +741,15 @@ BlackChpok IDE побудований навколо трьох принципі
 
 | \*\*Інтерфейс\*\* | Двомовний UI (англійська / українська), підтримка HiDPI, керування через палітру команд |
 
-
-
 \---
-
-
 
 \## Архітектура та детальний опис функцій
 
-
-
 \### 1. Вбудований нативний рушій C/CUDA llama.cpp та мультимодальний зір
-
-
 
 BlackChpok IDE вбудовує `llama.cpp` як нативний внутрішньопроцесний рушій, а не як зовнішній сервер. Ваги моделей у форматі `.gguf` завантажуються безпосередньо в процес IDE та виконуються на NVIDIA CUDA, через RPC або на CPU залежно від доступного обладнання.
 
-
-
 Ключові моменти реалізації (модулі: `blackchpok\_ide/native/`, `vision.py`, `model\_caps.py`):
-
-
 
 \- \*\*Прямий внутрішньопроцесний інференс `.gguf`\*\* — без окремого процесу сервера інференсу та без HTTP-переходу між UI та моделлю.
 
@@ -1006,19 +763,11 @@ BlackChpok IDE вбудовує `llama.cpp` як нативний внутріш
 
 \- \*\*`model\_caps.py`\*\* — реєстр можливостей, що описує підтримку кожною завантаженою моделлю (зір, розмір контексту, поведінка виклику інструментів), дозволяючи агенту та UI адаптуватися автоматично.
 
-
-
 \### 2. Рушій нескінченного контексту 65.5K — NEUROMESH + Local RAG + Chat Digest
-
-
 
 Рушій нескінченного контексту (модулі: `agent.py`, `longchat.py`, `memory\_bridge.py`, `rag\_engine.py`) забезпечує \*\*робоче вікно контексту на 65 536 токенів\*\*, що поводиться так, ніби воно необмежене.
 
-
-
 Як це працює:
-
-
 
 \- \*\*Вивантаження за порогом 62%\*\* — коли робочий контекст сягає приблизно 62% ємності, старіші ходи розмови та об'ємні виводи інструментів автоматично вивантажуються з активного вікна.
 
@@ -1030,15 +779,9 @@ BlackChpok IDE вбудовує `llama.cpp` як нативний внутріш
 
 \- \*\*Безперервне багатокрокове виконання\*\* — агент продовжує роботу через межі контексту до явного маркера `\[DONE]`, тобто ущільнення контексту ніколи не завершує завдання мовчки.
 
-
-
 \### 3. Автономний AI-агент, AST-індексація та 63+ інструментів розробника
 
-
-
 Ядро агента (модулі: `agent.py`, `agent\_tools.py`, `skills.py`, `extensions.py`, `ast\_index.py`, `live\_edit.py`, `hmr.py`) є операційним серцем IDE.
-
-
 
 \- \*\*Хірургічне редагування через діфи\*\* — агент змінює файли через точні діфи, а не повним переписуванням, мінімізуючи побічні зміни.
 
@@ -1054,15 +797,9 @@ BlackChpok IDE вбудовує `llama.cpp` як нативний внутріш
 
 \- \*\*63+ зареєстрованих інструментів\*\* — повна поверхня інструментів охоплює файлові операції, пошук коду, виконання, керування браузером, керування робочим столом, Git, RAG-запити, операції з пам'яттю та багато іншого.
 
-
-
 \### 4. Хаб мульти-провайдерів — локальні GGUF та хмарні API
 
-
-
 Хаб мульти-провайдерів (модулі: `header\_bar.py`, `model\_hub.py`, `providers.py`) об'єднує локальний і хмарний інференс за єдиною поверхнею вибору моделі.
-
-
 
 \- \*\*Миттєвий перемикач моделей у заголовку\*\* — перемикач в один клік у заголовній панелі IDE переміщує між будь-якою доданою локальною GGUF-моделлю та будь-яким налаштованим хмарним API.
 
@@ -1072,15 +809,9 @@ BlackChpok IDE вбудовує `llama.cpp` як нативний внутріш
 
 \- \*\*Уніфікована модель можливостей\*\* — `model\_caps.py` нормалізує можливості між провайдерами, щоб агент поводився послідовно незалежно від активного бекенду.
 
-
-
 \### 5. Черга завдань, автономний планувальник та P2P Map-Reduce субагенти
 
-
-
 Довготривала робота керується підсистемою черги та планування (модулі: `queue\_engine.py`, `autonomous.py`, `planner.py`, `cloud\_agents.py`).
-
-
 
 \- \*\*Багатокрокові плани\*\* — планувальник декомпозує ціль у впорядковану послідовність кроків із залежностями.
 
@@ -1088,15 +819,9 @@ BlackChpok IDE вбудовує `llama.cpp` як нативний внутріш
 
 \- \*\*Паралельні P2P субагенти Map-Reduce\*\* — незалежні підзавдання розподіляються як паралельні субагенти по P2P-мережі за схемою map-reduce: робота розподіляється на пірів (map), результати зводяться назад у головний план (reduce).
 
-
-
 \### 6. Живий браузер та автоматизація через CDP
 
-
-
 Підсистема браузера (модулі: `browser\_panel.py`, `live\_preview.py`, `cdp.py`, `dom\_bridge.py`, `web\_ai.py`) дає агенту реальний, інспектований браузер.
-
-
 
 \- \*\*Вбудована панель попереднього перегляду\*\* — жива панель перегляду всередині IDE.
 
@@ -1110,15 +835,9 @@ BlackChpok IDE вбудовує `llama.cpp` як нативний внутріш
 
 \- \*\*Автоматичні кліки та введення\*\* — реальна взаємодія зі сторінками на рівні користувача, що дозволяє наскрізну перевірку роботи веб-UI.
 
-
-
 \### 7. Зір робочого столу та керування ОС
 
-
-
 Автоматизація робочого столу (модулі: `screenshot.py`, `imaging.py`, `app\_control.py`) дозволяє агенту бачити та керувати операційною системою.
-
-
 
 \- \*\*Захоплення всього екрана та області\*\* — скриншоти всього дисплея або вибраної області.
 
@@ -1130,15 +849,9 @@ BlackChpok IDE вбудовує `llama.cpp` як нативний внутріш
 
 \- \*\*Керування вікнами, мишею та клавіатурою\*\* — фокусування вікон, рух і клік мишею, надсилання введення з клавіатури на рівні ОС.
 
-
-
 \### 8. Кросплатформний термінал, лаунчери та захист команд
 
-
-
 Підсистема термінала (модулі: `terminal.py`, `shell\_session.py`, `command\_guard.py`, `git\_repo.py`, `changes\_panel.py`) є потужною, але захищеною.
-
-
 
 \- \*\*Фільтровані сесії оболонки\*\* — кожна команда проходить через `command\_guard.py`, який фільтрує небезпечні операції перед виконанням.
 
@@ -1152,15 +865,9 @@ BlackChpok IDE вбудовує `llama.cpp` як нативний внутріш
 
 \- \*\*Інтеграція Git\*\* — перемикання гілок та коміти підтримуються безпосередньо з IDE.
 
-
-
 \### 9. Кросплатформний майстер автоматичного налаштування при першому запуску
 
-
-
 Підсистема налаштування (модуль: `env\_setup`) робить перший запуск безболісним на кожній платформі.
-
-
 
 \- \*\*Кросплатформність\*\* — Windows, macOS та Linux підтримуються одним і тим самим майстром.
 
@@ -1170,15 +877,9 @@ BlackChpok IDE вбудовує `llama.cpp` як нативний внутріш
 
 \- \*\*Виявлення першого запуску\*\* — майстер запускається лише за потреби та фіксує свій стан, тож наступні запуски швидкі.
 
-
-
 \### 10. Local RAG, голосові команди та самонавчання
 
-
-
 Підсистема підтримки інтелекту (модулі: `rag.py`, `voice.py`, `selflearning.py`, `self\_diagnostics.py`, `in\_app\_audit.py`) дозволяє IDE вдосконалюватися з часом.
-
-
 
 \- \*\*Офлайн-векторний пошук\*\* — Local RAG індексує код робочого простору, PDF та DOCX для офлайн-семантичного пошуку.
 
@@ -1192,19 +893,11 @@ BlackChpok IDE вбудовує `llama.cpp` як нативний внутріш
 
 \- \*\*Внутрішній аудит\*\* — `in\_app\_audit.py` забезпечує аудиторський слід дій агента всередині застосунку.
 
-
-
 \### 11. BlackChpok Chain ($CHPOK) та Zero-IP P2P мережа
-
-
 
 Підсистема ланцюжка (модулі: `swarm\_mesh.py`, `swarm\_p2p.py`, `dht\_discovery.py`, `wallet\_dialog.py`) перетворює IDE на вузол мережі BlackChpok.
 
-
-
 \*\*Ідентичність та безпека:\*\*
-
-
 
 \- \*\*Криптографія Ed25519\*\* — ідентичності вузлів і гаманців є парами ключів Ed25519 з адресами `chpok1...`.
 
@@ -1214,11 +907,7 @@ BlackChpok IDE вбудовує `llama.cpp` як нативний внутріш
 
 \- \*\*AES-GCM сховище\*\* — зашифроване локальне зберігання секретів.
 
-
-
 \*\*Консенсус та майнінг:\*\*
-
-
 
 \- \*\*Proof-of-Inference GPU-майнінг\*\* — майнінгова робота прив'язана до реальних обчислень інференсу та вимагає \*\*щонайменше 6 ГБ VRAM\*\*.
 
@@ -1236,29 +925,17 @@ BlackChpok IDE вбудовує `llama.cpp` як нативний внутріш
 
 \- \*\*`ParallelAccountScheduler`\*\* — планує операції акаунтів паралельно для пропускної здатності.
 
-
-
 \*\*Мережа:\*\*
-
-
 
 \- \*\*Zero-IP P2P\*\* — піри взаємодіють без прямого розкриття IP-адрес.
 
 \- \*\*Виявлення пірів через Mainline DHT\*\* — виявлення пірів використовує Mainline BitTorrent DHT, тож мережа завантажується з існуючої інфраструктури DHT.
 
-
-
 \---
-
-
 
 \## Повний перелік функцій
 
-
-
 Повний перелік нижче зіставляє кожну область можливостей із її реалізуючими модулями, як це постачається у версії 3.1.0.
-
-
 
 | # | Можливість | Модулі | Стислий опис |
 
@@ -1286,15 +963,9 @@ BlackChpok IDE вбудовує `llama.cpp` як нативний внутріш
 
 | 11 | BlackChpok Chain (`$CHPOK`) та Zero-IP P2P | `swarm\_mesh.py`, `swarm\_p2p.py`, `dht\_discovery.py`, `wallet\_dialog.py` | Ed25519 (`chpok1...`), TOTP 2FA, Windows Hello/Passkey, AES-GCM сховище, Proof-of-Inference GPU-майнінг (≥ 6 ГБ VRAM), жорсткий ліміт 21 000 000 `$CHPOK` з халвінгом, `ChronoHashClock`, `BlockhashReplayGuard`, `ForkLockoutConsensus`, `ShredRelayTree`, `ParallelAccountScheduler`, виявлення через Mainline DHT |
 
-
-
 \---
 
-
-
 \## Системні вимоги
-
-
 
 | Компонент | Мінімум | Рекомендовано |
 
@@ -1316,23 +987,13 @@ BlackChpok IDE вбудовує `llama.cpp` як нативний внутріш
 
 | \*\*Мережа\*\* | Потрібна для хмарних провайдерів та P2P | Широкосмуговий доступ |
 
-
-
 > \*\*Примітка:\*\* Локальний інференс може працювати на CPU без GPU взагалі. GPU потрібен лише якщо ви маєте намір брати участь у Proof-of-Inference майнінгу, який застосовує правило `>= 6 ГБ VRAM`.
-
-
 
 \---
 
-
-
 \## Встановлення
 
-
-
 \### Попередні вимоги
-
-
 
 1\. Встановіть \*\*Python 3.11+\*\* і переконайтеся, що `python` є у вашому `PATH`.
 
@@ -1340,33 +1001,22 @@ BlackChpok IDE вбудовує `llama.cpp` як нативний внутріш
 
 3\. (Опціонально) Встановіть драйвер NVIDIA CUDA, якщо хочете прискорений інференс на GPU.
 
-
-
 \### Windows
-
-
 
 ```bat
 
+```bash
 git clone https://github.com/mortalmad92/BlackChpokIDE.git
-
 cd BlackChpokIDE
-
 python -m venv .venv
-
 .venv\\Scripts\\activate
-
 pip install -r requirements.txt
-
 run\_ide.bat
+```
 
 ```
 
-
-
 Або запустіть через PowerShell:
-
-
 
 ```powershell
 
@@ -1374,37 +1024,24 @@ run\_ide.bat
 
 ```
 
-
-
 \### Linux / macOS
-
-
 
 ```bash
 
+```bash
 git clone https://github.com/mortalmad92/BlackChpokIDE.git
-
 cd BlackChpokIDE
-
 python3 -m venv .venv
-
 source .venv/bin/activate
-
 pip install -r requirements.txt
-
 ./run\_ide.sh
+```
 
 ```
 
-
-
 \### Перший запуск
 
-
-
 При першому запуску автоматично спрацьовує \*\*кросплатформний майстер автоматичного налаштування при першому запуску\*\*. Він:
-
-
 
 \- виявить відсутні Python-залежності та встановить їх,
 
@@ -1412,23 +1049,13 @@ pip install -r requirements.txt
 
 \- зафіксує свій стан, щоб наступні запуски пропускали майстер.
 
-
-
 \### Додавання моделей
-
-
 
 Розмістіть файли моделей `.gguf` у каталозі моделей і додайте їх через перемикач моделей у заголовку. Якщо поруч із моделлю присутній файл мультимодального проєктора (`mmproj`), підтримка зору завантажується автоматично.
 
-
-
 \---
 
-
-
 \## Швидкий старт
-
-
 
 ```bash
 
@@ -1437,8 +1064,6 @@ pip install -r requirements.txt
 git clone https://github.com/mortalmad92/BlackChpokIDE.git
 
 cd BlackChpokIDE
-
-
 
 \# 2. Створити та активувати віртуальне середовище
 
@@ -1452,13 +1077,9 @@ python -m venv .venv
 
 source .venv/bin/activate
 
-
-
 \# 3. Встановити залежності
 
 pip install -r requirements.txt
-
-
 
 \# 4. Запустити IDE
 
@@ -1466,11 +1087,7 @@ python main.py
 
 ```
 
-
-
 На Windows ви можете натомість скористатися вбудованими лаунчерами:
-
-
 
 ```bat
 
@@ -1478,11 +1095,7 @@ run\_ide.bat
 
 ```
 
-
-
 або
-
-
 
 ```powershell
 
@@ -1490,19 +1103,11 @@ run\_ide.bat
 
 ```
 
-
-
 \---
-
-
 
 \## Самотестування
 
-
-
 BlackChpok IDE постачається з вбудованим самотестом, що валідує встановлення:
-
-
 
 ```bash
 
@@ -1510,25 +1115,28 @@ python main.py --selftest
 
 ```
 
-
-
 Самотест задіює ключові підсистеми — завантаження нативного рушія, ініціалізацію пам'яті та RAG, реєстрацію інструментів та цілісність конфігурації — і звітує про успіх/невдачу для кожної підсистеми, щоб ви могли підтвердити здоров'я середовища перед початком реальної роботи.
-
-
 
 \---
 
-
-
 \## Структура репозиторію
-
-
 
 ```
 
+```text
 BlackChpokIDE/
 
-├── .github/                  # CI-воркфлоу та конфігурація GitHub
+├── .github/
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ # CI-воркфлоу та конфігурація GitHub
+```
 
 ├── assets/                   # Іконки, скриншоти та статичні ресурси
 
@@ -1664,19 +1272,11 @@ BlackChpokIDE/
 
 ```
 
-
-
 \---
-
-
 
 \## Участь у розробці
 
-
-
 Внески вітаються. Будь ласка, прочитайте `CONTRIBUTING.md` перед відкриттям pull request. Загалом:
-
-
 
 1\. Форкніть репозиторій і створіть гілку функції.
 
@@ -1688,19 +1288,10 @@ BlackChpokIDE/
 
 5\. Оновлюйте документацію при зміні поведінки.
 
-
-
 Для чутливих до безпеки областей (ланцюжок, гаманець, захист команд і нативний рушій) будь ласка, відкрийте issue для обговорення зміни перед поданням pull request.
-
-
 
 \---
 
-
-
 \## Ліцензія
 
-
-
 Дивіться файл ліцензії репозиторію щодо умов використання, модифікації та розповсюдження BlackChpok IDE. Якщо у вашій копії файл ліцензії відсутній, зв'яжіться з мейнтейнером `mortalmad92` перед розповсюдженням.
-
