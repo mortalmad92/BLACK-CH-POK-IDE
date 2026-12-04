@@ -774,34 +774,76 @@ def verify_dual_keys_and_hashes(chain_dir: Path) -> tuple[bool, str]:
 
 
 def discover_existing_key_files(chain_dir: Path) -> None:
-    """Automatically locates user/owner keys in standard PC folders without creating duplicates."""
-    search_dirs = [
-        chain_dir,
-        Path.home() / "Desktop",
-        Path.home() / "Downloads",
-        Path.home() / "Documents",
-        Path.home() / "Google Drive",
-        Path.home() / "OneDrive",
-    ]
-    for target_name in ("owner_master.key", "chpok_wallet.key"):
-        dst = chain_dir / target_name
-        if dst.is_file():
-            continue
-        for d in search_dirs:
-            cand = d / target_name
-            if cand.is_file() and cand != dst:
+    """Restore only validated, unambiguous legacy candidates without overwriting."""
+    search_dirs = [Path.home() / name for name in
+                   ("Desktop", "Downloads", "Documents", "Google Drive", "OneDrive")]
+    with _KEY_SYNC_LOCK:
+        for name in ("owner_master.key", "chpok_wallet.key"):
+            owner = name == "owner_master.key"
+            dst = chain_dir / name
+            if dst.exists() or dst.is_symlink():
+                continue
+            valid = []
+            found = False
+            for directory in search_dirs:
+                candidate = directory / name
+                if not candidate.exists() and not candidate.is_symlink():
+                    continue
+                found = True
                 try:
-                    try:
-                        _src_json = json.loads(cand.read_text(encoding="utf-8"))
-                        if isinstance(_src_json, dict) and dst.name == "chpok_wallet.key":
-                            atomic_safe_write_wallet_json(dst, _src_json)
-                        else:
-                            dst.write_text(cand.read_text(encoding="utf-8"), encoding="utf-8")
-                    except Exception:
-                        dst.write_text(cand.read_text(encoding="utf-8"), encoding="utf-8")
-                    break
+                    raw, _ = _validated_sync_data(candidate, owner)
+                    valid.append(raw)
                 except Exception:
-                    pass
+                    continue
+            if not valid or any(raw != valid[0] for raw in valid[1:]):
+                if found and not owner:
+                    raise PermissionError("Wallet discovery requires explicit recovery; no key was created.")
+                continue
+            _write_missing_key(dst, valid[0])
+            if _validated_sync_data(dst, owner)[0] != valid[0]:
+                raise PermissionError("Discovered key copy could not be verified.")
+
+
+def migrate_legacy_wallet_files(chain_dir: Path) -> None:
+    """Non-destructive migration of the old wallet and optional identity metadata.
+
+    Preserve all source files even on success. Unknown or conflicting split
+    identity formats require explicit recovery rather than a replacement.
+    """
+    wallet = chain_dir / "chpok_wallet.key"
+    legacy = chain_dir / "chpok_wallet.json"
+    identity = chain_dir / "user_identity.key"
+    with _KEY_SYNC_LOCK:
+        if wallet.exists() or wallet.is_symlink():
+            return
+        if not legacy.exists() and not legacy.is_symlink():
+            if identity.exists() or identity.is_symlink():
+                raise PermissionError("Legacy identity requires its original wallet.")
+            return
+        try:
+            raw, data = _validated_sync_data(legacy, False)
+            if identity.exists() or identity.is_symlink():
+                if identity.is_symlink():
+                    raise ValueError("Legacy identity path invalid.")
+                split = json.loads(identity.read_text(encoding="utf-8-sig"))
+                if (not isinstance(split, dict) or split.get("wallet") != data["address"]
+                        or not isinstance(split.get("secret_hex"), str)
+                        or not isinstance(split.get("key_id"), str)
+                        or not split["secret_hex"] or not split["key_id"]):
+                    raise ValueError("Legacy identity mismatch.")
+                for field in ("wallet", "secret_hex", "key_id", "created_at"):
+                    if field not in split:
+                        continue
+                    if field in data and data[field] != split[field]:
+                        raise ValueError("Conflicting legacy identity metadata.")
+                    data[field] = split[field]
+                raw = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+                _validate_key_bytes(raw, False)
+            _write_missing_key(wallet, raw)
+            if _validated_sync_data(wallet, False)[0] != raw:
+                raise ValueError("Legacy copy verification failed.")
+        except Exception:
+            raise PermissionError("Legacy wallet migration requires recovery; original files retained.") from None
 
 
 @dataclass
@@ -1025,20 +1067,7 @@ class BlackChpokChain:
             self.owner_key_path = base / "_isolated_no_owner.key"
         self.wallet_path = base / "chpok_wallet.key"
         self.owner_key_path = base / ("_isolated_no_owner.key" if isolated else "owner_master.key")
-        # Migrate legacy split files (chpok_wallet.json + user_identity.key) into single chpok_wallet.key
-        legacy_w = base / "chpok_wallet.json"
-        legacy_u = base / "user_identity.key"
-        if not self.wallet_path.is_file() and legacy_w.is_file():
-            try:
-                self.wallet_path.write_text(legacy_w.read_text(encoding="utf-8"), encoding="utf-8")
-            except Exception:
-                pass
-        for lf in (legacy_w, legacy_u):
-            if lf.is_file():
-                try:
-                    lf.unlink()
-                except Exception:
-                    pass
+        migrate_legacy_wallet_files(base)
         self.chain_path = base / "chpok_ledger.json"
         self.params_path = base / "network_params.json"
         self.cloud_mirror_path = base / "google_drive_vault.enc"
@@ -1686,17 +1715,47 @@ class BlackChpokChain:
 
     def restore_encrypted_vault(self, blob_b64: str, passphrase: str, totp_code: str = "") -> str:
         data = decrypt_cloud_vault(blob_b64.strip(), passphrase)
-        saved_totp = str(data.get("totp_secret") or "")
-        if saved_totp and totp_code and not verify_totp_code(saved_totp, totp_code):
-            raise ValueError("Invalid Google Authenticator 6-digit code.")
-        self.address, self._secret = str(data["address"]), str(data["secret"])
-        self.totp_secret = saved_totp or generate_totp_secret()
-        self.passkey_enabled = bool(data.get("passkey_enabled", False))
-        self.google_email = str(data.get("google_email") or "")
-        if isinstance(data.get("owner_master"), dict):
-            self.owner_key_path.write_text(json.dumps(data["owner_master"], indent=2), encoding="utf-8")
-        self._save_wallet_fields(self.address, self._secret, self.totp_secret, self.passkey_enabled, self.google_email)
-        return self.address
+        if not isinstance(data, dict):
+            raise ValueError("Invalid legacy backup.")
+        with _KEY_SYNC_LOCK:
+            current = self._read_wallet_data()
+            if any(data.get(k) != current.get(k) for k in ("address", "secret")) or (
+                    current.get("address") != self.address or current.get("secret") != self._secret):
+                raise PermissionError("Backup identity does not match active wallet.")
+            commitment = self.get_onchain_2fa_commitment()
+            saved_totp = str(data.get("totp_secret") or "")
+            if current.get("totp_confirmed") or commitment or saved_totp:
+                active_totp = str(self.totp_secret or "")
+                if not active_totp or not re.fullmatch(r"[0-9]{6}", totp_code or ""):
+                    raise PermissionError("Fresh authenticator verification required.")
+                if not verify_totp_code(active_totp, totp_code):
+                    raise PermissionError("Invalid authenticator verification.")
+                if saved_totp and not hmac.compare_digest(saved_totp, active_totp):
+                    raise PermissionError("Backup authenticator differs from active wallet.")
+                if commitment and not hmac.compare_digest(
+                        commitment, hashlib.sha256(f"CHPOK_2FA_COMMIT:{active_totp}".encode()).hexdigest()):
+                    raise PermissionError("Authenticator does not match ledger commitment.")
+            # Legacy exports omit security metadata. They cannot replace a
+            # running wallet or roll back its settings. Only a missing owner
+            # key may be restored, after canonical verification.
+            owner = data.get("owner_master")
+            if owner is not None:
+                if getattr(self, "_isolated", False) or getattr(self, "_force_non_owner", False):
+                    raise PermissionError("Owner recovery unavailable in this node.")
+                _verified_owner_private_key(owner)
+                mail = str(current.get("google_email") or "").strip().lower()
+                if mail and not hmac.compare_digest(
+                        hashlib.sha256(mail.encode()).hexdigest(), OWNER_EMAIL_HASH):
+                    raise PermissionError("Owner account mismatch.")
+                if self.owner_key_path.exists() or self.owner_key_path.is_symlink():
+                    _, existing = _validated_sync_data(self.owner_key_path, True)
+                    if existing != owner:
+                        raise PermissionError("Existing owner key conflicts with backup.")
+                else:
+                    raw = json.dumps(owner, ensure_ascii=False, indent=2).encode("utf-8")
+                    _write_missing_key(self.owner_key_path, raw)
+                    _validated_sync_data(self.owner_key_path, True)
+            return self.address
 
     @staticmethod
     def _compute_hash(b_idx: int, ts: float, prev: str, snd: str, rcp: str, amt: float, fee: float, burn: float, fp: str, tok: int, sig: str) -> str:
@@ -2321,18 +2380,24 @@ def _validate_key_bytes(raw: bytes, owner: bool) -> dict[str, Any]:
 
 def _validated_sync_data(path: Path, owner: bool) -> tuple[bytes, dict[str, Any]]:
     """Validate exactly the bytes to be copied; never report secret values."""
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("KEY_PATH_INVALID")
     raw = path.read_bytes()
     return raw, _validate_key_bytes(raw, owner)
 
 
 def _write_missing_key(path: Path, raw: bytes) -> None:
-    with path.open("xb") as out:
-        try:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                 getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as out:
             out.write(raw)
-        except OSError:
-            out.close()
-            path.unlink(missing_ok=True)
-            raise
+            out.flush()
+            os.fsync(out.fileno())
+    except OSError:
+        # Keep any partial file for explicit recovery rather than deleting
+        # an unexpected replacement created by another process.
+        raise
 
 
 def _wallet_protection_preserved(source: dict, target: dict) -> bool:

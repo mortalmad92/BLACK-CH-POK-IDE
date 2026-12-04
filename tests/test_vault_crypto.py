@@ -198,3 +198,98 @@ class WalletStorageBoundaryTests(unittest.TestCase):
         self.chain.wallet_path.write_text(json.dumps(data), encoding="utf-8")
         with self.assertRaises(PermissionError):
             self.chain.verify_pin_password("fixture", "1234")
+
+
+class LegacyRecoverySafetyTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.wallet = self.base / "chpok_wallet.key"
+        self.legacy = self.base / "chpok_wallet.json"
+        self.identity = self.base / "user_identity.key"
+        secret = "a" * 64
+        _, pub = mesh.generate_ed25519_keypair(secret)
+        self.data = {"secret": secret, "address": mesh.address_from_pubkey(pub)}
+        self.raw = json.dumps(self.data).encode()
+        self.password = "synthetic recovery passphrase"
+
+    def test_legacy_migration_preserves_original_files(self):
+        self.legacy.write_bytes(self.raw)
+        split = {"wallet": self.data["address"], "key_id": "fixture-id", "secret_hex": "fixture-key"}
+        original = json.dumps(split).encode()
+        self.identity.write_bytes(original)
+        mesh.migrate_legacy_wallet_files(self.base)
+        self.assertEqual(json.loads(self.wallet.read_bytes()), dict(self.data, **split))
+        self.assertEqual(self.legacy.read_bytes(), self.raw)
+        self.assertEqual(self.identity.read_bytes(), original)
+
+    def test_invalid_legacy_and_conflicting_split_do_not_create_wallet(self):
+        self.legacy.write_bytes(b"invalid")
+        with self.assertRaises(PermissionError):
+            mesh.migrate_legacy_wallet_files(self.base)
+        self.assertFalse(self.wallet.exists())
+        self.assertEqual(self.legacy.read_bytes(), b"invalid")
+        self.legacy.write_bytes(self.raw)
+        self.identity.write_text(json.dumps({"wallet": "another", "key_id": "id",
+                                            "secret_hex": "secret"}))
+        with self.assertRaises(PermissionError):
+            mesh.migrate_legacy_wallet_files(self.base)
+        self.assertFalse(self.wallet.exists())
+        self.assertEqual(self.legacy.read_bytes(), self.raw)
+
+    def test_discovery_refuses_invalid_or_conflicting_wallets(self):
+        for name in ("Desktop", "Downloads"):
+            (self.base / name).mkdir()
+        dest = self.base / "chain"
+        dest.mkdir()
+        a = self.base / "Desktop" / "chpok_wallet.key"
+        b = self.base / "Downloads" / "chpok_wallet.key"
+        a.write_bytes(b"invalid")
+        with patch.object(mesh.Path, "home", return_value=self.base):
+            with self.assertRaises(PermissionError):
+                mesh.discover_existing_key_files(dest)
+            self.assertFalse((dest / self.wallet.name).exists())
+            a.write_bytes(self.raw)
+            b.write_text(json.dumps(dict(self.data, gpu_allocation_pct=50)))
+            with self.assertRaises(PermissionError):
+                mesh.discover_existing_key_files(dest)
+            b.unlink()
+            mesh.discover_existing_key_files(dest)
+        self.assertEqual((dest / self.wallet.name).read_bytes(), self.raw)
+
+    def test_legacy_restore_cannot_replace_wallet_or_skip_2fa(self):
+        chain = mesh.BlackChpokChain.__new__(mesh.BlackChpokChain)
+        chain.wallet_path = self.wallet
+        chain.owner_key_path = self.base / "owner_master.key"
+        chain.address, chain._secret = self.data["address"], self.data["secret"]
+        chain.totp_secret = mesh.generate_totp_secret()
+        chain.get_onchain_2fa_commitment = Mock(return_value="")
+        current = dict(self.data, totp_confirmed=True, totp_secret_enc="fixture", gpu_allocation_pct=55)
+        raw = json.dumps(current).encode()
+        self.wallet.write_bytes(raw)
+        backup = mesh.encrypt_cloud_vault(dict(self.data, totp_secret=chain.totp_secret), self.password)
+        with self.assertRaises(PermissionError):
+            chain.restore_encrypted_vault(backup, self.password)
+        code = mesh.compute_totp_code(chain.totp_secret)
+        self.assertEqual(chain.restore_encrypted_vault(backup, self.password, code), chain.address)
+        self.assertEqual(self.wallet.read_bytes(), raw)
+        wrong = mesh.encrypt_cloud_vault(dict(self.data, secret="b"*64), self.password)
+        with self.assertRaises(PermissionError):
+            chain.restore_encrypted_vault(wrong, self.password, code)
+        self.assertEqual(chain._secret, self.data["secret"])
+        self.assertEqual(self.wallet.read_bytes(), raw)
+
+    def test_legacy_restore_rejects_unverified_owner(self):
+        chain = mesh.BlackChpokChain.__new__(mesh.BlackChpokChain)
+        chain.wallet_path = self.wallet
+        chain.owner_key_path = self.base / "owner_master.key"
+        chain.address, chain._secret = self.data["address"], self.data["secret"]
+        chain.totp_secret = ""
+        chain.get_onchain_2fa_commitment = Mock(return_value="")
+        self.wallet.write_bytes(self.raw)
+        backup = mesh.encrypt_cloud_vault(dict(self.data, owner_master={"private_key": "fake"}), self.password)
+        with self.assertRaises(PermissionError):
+            chain.restore_encrypted_vault(backup, self.password)
+        self.assertFalse(chain.owner_key_path.exists())
+        self.assertEqual(self.wallet.read_bytes(), self.raw)
