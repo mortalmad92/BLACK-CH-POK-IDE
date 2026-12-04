@@ -997,7 +997,7 @@ class BlackChpokIDE(tk.Tk):
             on_palette=self.command_palette,
             on_project_menu=lambda anchor: self._show_project_menu(anchor),
             on_model_menu=lambda anchor: self.show_model_selector(anchor=anchor),
-            on_agent_menu=lambda anchor: self._header_menu("cat_mode", anchor),
+            on_agent_menu=lambda anchor: self._header_menu("cat_agent", anchor),
             on_git_menu=lambda anchor: self._show_git_menu(anchor),
             on_more_menu=lambda anchor: self._show_more_menu(anchor),
             # Клік по великому статусу моделі відкриває самодіагностику:
@@ -1198,6 +1198,9 @@ class BlackChpokIDE(tk.Tk):
         return None
 
     def _header_menu(self, which: str, anchor=None) -> None:
+        if which in ("cat_agent", "cat_tools", "cat_help"):
+            self._popup(anchor, self._reference_menu_items(which))
+            return
         if which in ("cat_file", "cat_edit", "cat_view", "cat_mode", "cat_git"):
             if which == "cat_file":
                 self._popup(anchor, self._menu_items_for("file"))
@@ -1234,6 +1237,27 @@ class BlackChpokIDE(tk.Tk):
             self._show_git_menu(anchor)
         elif which == "more":
             self._show_more_menu(anchor)
+
+    def _reference_menu_items(self, menu: str) -> list[tuple[str, Optional[object]]]:
+        """Use registered commands for the visible agent, tools and help menus."""
+        if menu == "cat_tools":
+            rows = [
+                ("Інструменти агента", lambda: self.show_side("tools")),
+                ("MCP-сервери", lambda: self.show_side("mcp")),
+                ("Скіли", lambda: self.show_side("skills")),
+                ("База знань (RAG)", lambda: self.show_side("rag")),
+                ("NEUROMESH MEMORY", lambda: self.show_side("neuromesh")),
+                ("Веб-інструменти", lambda: self.run_command("agent.web_tools")),
+            ]
+            return rows
+        categories = {"Агент", "Чат", "Завдання"} if menu == "cat_agent" else {"Довідка"}
+        rows = []
+        for command in commands.all_commands():
+            if command.category in categories:
+                label = command.label + (f"  ({command.shortcut})" if command.shortcut else "")
+                rows.append((label, (lambda k=command.key: self.run_command(k))
+                             if command.is_enabled() else None))
+        return rows
 
     def _menu_items_for(self, group: str) -> list[tuple[str, Optional[object]]]:
         if group == "edit":
