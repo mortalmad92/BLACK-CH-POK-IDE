@@ -40,10 +40,14 @@ class HoverLabel(tk.Label):
         padx: int = 8,
         pady: int = 3,
         anchor: str = "w",
+        icon: str = "",
+        icon_size: int | None = None,
         **kwargs,
     ) -> None:
         if font is None:
             font = theme.font(9)
+        self._semantic_icon = bool(icon)
+        self._icon_size = icon_size
         super().__init__(master, text=text, bg=bg, fg=fg, font=font, padx=padx, pady=pady,
                          anchor=anchor, bd=0, highlightthickness=0, cursor="hand2", **kwargs)
         # Кольори кешуються як РОЛІ палітри (ключі теми), а не лише значення:
@@ -67,22 +71,24 @@ class HoverLabel(tk.Label):
         self.bind("<Leave>", self._on_leave)
         self.bind("<Button-1>", self._on_press)
         self.bind("<ButtonRelease-1>", self._on_release)
-        self._vec_name, self._vec_rest = icons.resolve_glyph(text)
+        self._vec_name, self._vec_rest = (icon, text) if icon else icons.resolve_glyph(text)
         if self._vec_name:
-            self._apply_vec_icon(fg)
+            self._apply_vec_icon(fg, initial=True)
 
-    def _apply_vec_icon(self, color: str) -> None:
+    def _apply_vec_icon(self, color: str, *, initial: bool = False) -> None:
         if not getattr(self, "_vec_name", None):
             return
         try:
             in_hdr = "headerbar" in str(self).lower()
-            sz = (24 if self._vec_rest else 34) if in_hdr else (15 if self._vec_rest else 18)
-            img = icons.get_icon(self._vec_name, color=color, size=sz)
+            sz = self._icon_size or (16 if self._vec_rest else 22 if in_hdr else 18)
+            img = icons.get_icon(self._vec_name, color=color, size=sz, palette=False)
             self._vec_img_ref = img
-            if self._vec_rest:
-                super().configure(image=img, text=" " + self._vec_rest, compound="left", width=0, height=0)
+            self._vec_locked = True
+            if initial:
+                super().configure(image=img, text=self._vec_rest, compound="left" if self._vec_rest else "center", width=0, height=0)
             else:
-                super().configure(image=img, text="", compound="center", width=0, height=0)
+                # Hover must not restore an obsolete model/project label.
+                super().configure(image=img)
         except Exception:
             pass
 
@@ -156,7 +162,7 @@ class IconButton(tk.Label):
     def __init__(self, master, glyph: str, command: Optional[Callable[[], None]] = None,
                  bg: str = theme.BG_ALT, fg: str = theme.FG,
                  hover_bg: str = theme.BG_HOVER, hover_fg: str = theme.FG_BRIGHT,
-                 font=None, tooltip: str = "", size: int = 22, icon: str = "", **kwargs):
+                 font=None, tooltip: str = "", size: int = 18, icon: str = "", **kwargs):
         self._cmd = command
         self._base_bg = bg
         self._hover_bg = hover_bg
@@ -170,7 +176,7 @@ class IconButton(tk.Label):
             if ch in icons.GLYPH_MAP:
                 gname, rest = icons.GLYPH_MAP[ch], str(glyph).strip()[1:].strip()
         if gname:
-            self._vec_img = icons.get_icon(gname, color=fg, size=size, palette=not icon)
+            self._vec_img = icons.get_icon(gname, color=fg, size=size, palette=False)
             self._vec_img_ref = self._vec_img
             self._vec_locked = True
             super().__init__(

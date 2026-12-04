@@ -28,11 +28,11 @@ if __package__ in (None, ""):                        # pragma: no cover
     _root = _Path(__file__).resolve().parent.parent
     if str(_root) not in _sys.path:
         _sys.path.insert(0, str(_root))
-    from blackchpok_ide import theme, widgets
+    from blackchpok_ide import theme, widgets, icons
     from blackchpok_ide import workspace as ws
     from blackchpok_ide.editor import CodeEditor
 else:
-    from . import theme, widgets, workspace as ws
+    from . import theme, widgets, icons, workspace as ws
     from .editor import CodeEditor
 
 MODIFIED_DOT = "●"
@@ -235,8 +235,9 @@ class EditorTabs(tk.Frame):
             card = tk.Frame(grid_f, bg=theme.BG_CARD, highlightbackground=theme.BORDER,
                             highlightthickness=1, cursor="hand2", takefocus=True)
             card.grid(row=r, column=c, sticky="nsew", padx=(0, 8), pady=(0, 8))
-            tk.Label(card, text=icon, bg=theme.BG_CARD, fg=theme.ACCENT,
-                     font=theme.font(16)).pack(anchor="w", padx=12, pady=(10, 4))
+            mark = widgets.HoverLabel(card, text="", icon=icon, icon_size=24,
+                                      bg=theme.BG_CARD, fg=theme.ACCENT, padx=0, pady=0)
+            mark.pack(anchor="w", padx=12, pady=(10, 4))
             tk.Label(card, text=title, bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
                      font=theme.font(10, "bold"), wraplength=180, justify="left").pack(
                          anchor="w", padx=12)
@@ -251,11 +252,11 @@ class EditorTabs(tk.Frame):
                 widget.bind("<Button-1>", invoke)
             card.bind("<Return>", invoke)
 
-        _hub_card(0, 0, "＋", "Новий файл", "Створи файл у редакторі.", "Ctrl+N", "<Control-n>")
-        _hub_card(0, 1, "▤", "Відкрити файл", "Знайди файл у проєкті.", "Ctrl+P", "<Control-p>")
-        _hub_card(1, 0, "⌘", "Палітра команд", "Усі дії IDE в одному пошуку.",
+        _hub_card(0, 0, "file_plus", "Новий файл", "Створи файл у редакторі.", "Ctrl+N", "<Control-n>")
+        _hub_card(0, 1, "folder_open", "Відкрити файл", "Знайди файл у проєкті.", "Ctrl+P", "<Control-p>")
+        _hub_card(1, 0, "command", "Палітра команд", "Усі дії IDE в одному пошуку.",
                   "Ctrl+Shift+P", "<Control-Shift-P>")
-        _hub_card(1, 1, "◫", "Бічна панель", "Перемкни навігацію та файли.", "Ctrl+B", "<Control-b>")
+        _hub_card(1, 1, "sidebar", "Бічна панель", "Перемкни навігацію та файли.", "Ctrl+B", "<Control-b>")
         # Retain the existing informational chain summary, without a second
         # unrelated blue card in the centre of the editor.
         tk.Label(self.empty_hint,

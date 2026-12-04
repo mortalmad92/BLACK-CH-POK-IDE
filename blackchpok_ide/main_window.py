@@ -919,23 +919,23 @@ class BlackChpokIDE(tk.Tk):
         self.activity_rail = rail
         self._activity_buttons = {}
         actions = (
-            ("chats", "◎", "Чати й агенти", lambda: self.show_side("chats")),
-            ("explorer", "▤", "Файли", lambda: self.show_side("explorer")),
-            ("queue", "≡", "Черга завдань", lambda: self.show_side("queue")),
-            ("tasks", "▣", "Центр виконання завдань", lambda: self.show_bottom("tasks")),
-            ("changes", "±", "Зміни Git", lambda: self.show_side("changes")),
-            ("search", "⌕", "Пошук проєкту", lambda: self.show_bottom("search")),
-            ("browser", "🌐", "Вбудований браузер", self.open_live_browser),
-            ("models", "◫", "Хаб моделей", self.open_model_hub),
-            ("neuromesh", "∞", "NEUROMESH", lambda: self.show_side("neuromesh")),
-            ("tools", "⚒", "Інструменти", lambda: self.show_side("tools")),
-            ("mcp", "⇄", "MCP", lambda: self.show_side("mcp")),
-            ("runtime", "◈", "Локальний рушій", lambda: self.show_side("runtime")),
-            ("crypto", "◇", "Кабінет криптомережі", self.open_wallet_cabinet),
+            ("chats", "chat", "Чати й агенти", lambda: self.show_side("chats")),
+            ("explorer", "files", "Файли", lambda: self.show_side("explorer")),
+            ("queue", "list", "Черга завдань", lambda: self.show_side("queue")),
+            ("tasks", "tasks", "Центр виконання завдань", lambda: self.show_bottom("tasks")),
+            ("changes", "git", "Зміни Git", lambda: self.show_side("changes")),
+            ("search", "search", "Пошук проєкту", lambda: self.show_bottom("search")),
+            ("browser", "globe", "Вбудований браузер", self.open_live_browser),
+            ("models", "models", "Хаб моделей", self.open_model_hub),
+            ("neuromesh", "infinity", "NEUROMESH", lambda: self.show_side("neuromesh")),
+            ("tools", "wrench", "Інструменти", lambda: self.show_side("tools")),
+            ("mcp", "mcp", "MCP", lambda: self.show_side("mcp")),
+            ("runtime", "cpu", "Локальний рушій", lambda: self.show_side("runtime")),
+            ("crypto", "network", "Кабінет криптомережі", self.open_wallet_cabinet),
         )
         for key, icon, tip, action in actions:
             button = widgets.HoverLabel(
-                rail, text=icon, command=action, bg=theme.RAIL_BG,
+                rail, text="", icon=icon, icon_size=22, command=action, bg=theme.RAIL_BG,
                 fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
                 hover_fg=theme.FG_BRIGHT, active_bg=theme.ACCENT_SOFT,
                 active_fg=theme.ACCENT, font=theme.font(15),
@@ -945,7 +945,7 @@ class BlackChpokIDE(tk.Tk):
             widgets.Tip(button, tip)
             self._activity_buttons[key] = button
         settings_button = widgets.HoverLabel(
-            rail, text="⚙", command=self.open_settings, bg=theme.RAIL_BG,
+            rail, text="", icon="settings", icon_size=22, command=self.open_settings, bg=theme.RAIL_BG,
             fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=theme.font(13), pady=7)
         settings_button.pack(side="bottom", fill="x", padx=3, pady=4)
@@ -969,7 +969,10 @@ class BlackChpokIDE(tk.Tk):
             ("crypto", "Crypto", self.open_wallet_cabinet, "Кабінет мережі"),
         ):
             btn = widgets.HoverLabel(
-                bar, text=label, command=action, bg=theme.BG_ALT,
+                bar, text=label, icon={"code": "code", "ai-agent": "agent", "web": "desktop",
+                                       "browser": "globe", "debug": "bug", "minimal": "chat",
+                                       "models": "models", "crypto": "network"}[key],
+                icon_size=16, command=action, bg=theme.BG_ALT,
                 fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
                 hover_fg=theme.FG_BRIGHT, active_bg=theme.ACCENT_SOFT,
                 active_fg=theme.ACCENT, font=theme.font(9, "bold"),
@@ -979,14 +982,14 @@ class BlackChpokIDE(tk.Tk):
             widgets.Tip(btn, tip)
             self._workspace_buttons[key] = btn
         for label, action, tip in (
-            ("↺", self.reset_layout, "Скинути компонування"),
-            ("⤢", self.toggle_dock_maximized, "Розгорнути / відновити нижню панель"),
-            ("▣", self.toggle_bottom, "Нижня панель"),
-            ("◫", self.toggle_context, "Інспектор контексту"),
-            ("◎", self.toggle_chat, "Показати / сховати AI Agent (Ctrl+Alt+B)"),
-            ("◧", self.toggle_preview, "Показати / сховати Live Preview"),
+            ("refresh", self.reset_layout, "Скинути компонування"),
+            ("maximize", self.toggle_dock_maximized, "Розгорнути / відновити нижню панель"),
+            ("panel_bottom", self.toggle_bottom, "Нижня панель"),
+            ("panel_right", self.toggle_context, "Інспектор контексту"),
+            ("chat", self.toggle_chat, "Показати / сховати AI Agent (Ctrl+Alt+B)"),
+            ("split", self.toggle_preview, "Показати / сховати Live Preview"),
         ):
-            btn = widgets.IconButton(bar, label, action, bg=theme.BG_ALT,
+            btn = widgets.IconButton(bar, "", action, icon=label, size=18, bg=theme.BG_ALT,
                                      fg=theme.FG_DIM, font=theme.font(10), tooltip=tip)
             btn.pack(side="right", padx=2)
 

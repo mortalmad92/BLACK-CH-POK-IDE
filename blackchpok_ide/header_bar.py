@@ -700,16 +700,16 @@ class HeaderBar(tk.Frame):
             top._chpok_global_chat_win = wallet_dialog.GlobalOnChainChatDialog(top, node=node)
 
         self.chat_btn = widgets.HoverLabel(
-            right, text="💬 Chat",
+            right, text="Chat", icon="chat", icon_size=18,
             command=_open_global_chat,
-            bg=theme.BG_ELEVATED, fg="#38bdf8", hover_bg=theme.BG_HOVER,
+            bg=theme.BG_ELEVATED, fg=theme.FG, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, TEXT_SIZE, "bold"),
             padx=theme.SPACE_MD, pady=4)
         self.chat_btn.pack(side="left", padx=(0, 6))
         widgets.Tip(self.chat_btn, "Open Standalone Global On-Chain Chat ($CHPOK)  requires Wallet login")
 
         self.wallet_btn = widgets.HoverLabel(
-            right, text="\U0001f48e Wallet",
+            right, text="Wallet", icon="wallet", icon_size=18,
             command=lambda: getattr(self.winfo_toplevel(), "open_wallet_cabinet", lambda: None)(),
             bg=theme.ACCENT_SOFT, fg=theme.ACCENT, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, TEXT_SIZE, "bold"),
@@ -717,7 +717,7 @@ class HeaderBar(tk.Frame):
         self.wallet_btn.pack(side="left", padx=(0, theme.SPACE_SM))
 
         self.palette_btn = widgets.HoverLabel(
-            right, text="⌕ Команди", command=self._on_palette,
+            right, text="Команди", icon="command", icon_size=18, command=self._on_palette,
             bg=theme.BG_CARD, fg=theme.FG, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, TEXT_SIZE),
             padx=theme.SPACE_MD, pady=4)

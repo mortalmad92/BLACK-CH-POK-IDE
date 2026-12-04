@@ -234,12 +234,12 @@ class LivePreviewPanel(tk.Frame):
         self.open_btn.pack(side="left")
         # ── сторінка як дані: інспектор, консоль, знімок, перевірка
         self.inspect_btn = widgets.IconButton(
-            actions, "◎", self.toggle_inspect, bg=theme.BG_ALT,
+            actions, "", self.toggle_inspect, icon="inspect", bg=theme.BG_ALT,
             fg=theme.FG_DIM, font=theme.font(10),
             tooltip="Інспектор елементів: натисни на елемент сайту й передай агенту")
         self.inspect_btn.pack(side="left")
         self.console_btn = widgets.IconButton(
-            actions, "⚠", self.collect_console, bg=theme.BG_ALT,
+            actions, "", self.collect_console, icon="terminal", bg=theme.BG_ALT,
             fg=theme.FG_DIM, font=theme.font(10),
             tooltip="Консоль сторінки: помилки JS, ресурсів і HTTP")
         self.console_btn.pack(side="left")

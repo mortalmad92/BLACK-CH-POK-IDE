@@ -53,7 +53,8 @@ jobs:
             "test_runner_loop.py",
             "test_workspace_geometry.py",
             "test_workspace_binding.py",
-            "test_workspace_dock.py"
+            "test_workspace_dock.py",
+            "test_outline_icons.py"
           )
           foreach ($pattern in $patterns) {
             if (-not (Test-Path (Join-Path 'tests' $pattern) -PathType Leaf)) {
