@@ -347,14 +347,61 @@ class Tip:
 # Контейнери
 # ─────────────────────────────────────────────────────────────────────────────
 
+class RoundedSurface(tk.Canvas):
+    """Draw a rounded backing underneath ordinary, fully interactive widgets.
+
+    The backing does not determine the parent's requested size. Native
+    controls keep their original parents, geometry managers and callbacks.
+    """
+
+    def __init__(self, master, *, fill, border, radius=12):
+        super().__init__(master, bg=master.cget("bg"), bd=0,
+                         highlightthickness=0, takefocus=False)
+        self._fill = fill
+        self._outline = border
+        self._radius = radius
+        self.place(x=0, y=0, relwidth=1, relheight=1)
+        # Canvas.lower() lowers canvas items, not the window itself.
+        self.tk.call("lower", self._w)
+        self.bind("<Configure>", self.redraw, add="+")
+
+    def set_surface(self, fill, border=None):
+        self._fill = fill
+        if border is not None:
+            self._outline = border
+        self.redraw()
+
+    def _paint_(self, _phase=0):
+        self.redraw()
+
+    def redraw(self, _event=None):
+        w, h = self.winfo_width(), self.winfo_height()
+        self.delete("surface")
+        if w < 4 or h < 4:
+            return
+        r = min(self._radius, (w - 2) / 2, (h - 2) / 2)
+        x0, y0, x1, y1 = 1, 1, w - 2, h - 2
+        # Quadratic corner curves with duplicated tangency points.
+        points = (x0+r,y0, x0+r,y0, x1-r,y0, x1-r,y0, x1,y0,
+                  x1,y0+r, x1,y0+r, x1,y1-r, x1,y1-r, x1,y1,
+                  x1-r,y1, x1-r,y1, x0+r,y1, x0+r,y1, x0,y1,
+                  x0,y1-r, x0,y1-r, x0,y0+r, x0,y0+r, x0,y0)
+        self.create_polygon(points, smooth=True, splinesteps=16,
+                            fill=self._fill, outline=self._outline,
+                            width=1, tags="surface")
+
+
 class Card(tk.Frame):
     """Блок із тонкою рамкою — основа карток повідомлень і панелей."""
 
     def __init__(self, master: tk.Misc, *, bg: str = theme.BG_CARD, border: str = theme.BORDER,
-                 padding: int = 0, **kwargs) -> None:
-        super().__init__(master, bg=border, bd=0, highlightthickness=0, **kwargs)
+                 padding: int = 0, radius: int = 0, **kwargs) -> None:
+        super().__init__(master, bg=master.cget("bg") if radius else border,
+                         bd=0, highlightthickness=0, **kwargs)
+        self.surface = RoundedSurface(self, fill=bg, border=border, radius=radius) if radius else None
         self.body = tk.Frame(self, bg=bg, bd=0, highlightthickness=0)
-        self.body.pack(fill="both", expand=True, padx=1, pady=1)
+        inset = max(1, radius // 2 + 1)
+        self.body.pack(fill="both", expand=True, padx=inset, pady=inset)
         if padding:
             self.inner = tk.Frame(self.body, bg=bg)
             self.inner.pack(fill="both", expand=True, padx=padding, pady=padding)
