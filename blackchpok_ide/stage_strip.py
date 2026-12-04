@@ -31,7 +31,7 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Callable, Optional, Sequence
 
-from . import task_plan, theme
+from . import task_plan, theme, widgets
 
 #: Період кадру спінера (мс).
 SPIN_MS = 110
@@ -45,11 +45,12 @@ class StageStrip(tk.Frame):
     #: Скільки етапів показуємо (решта — «і ще N»).
     VISIBLE = 6
 
-    def __init__(self, master: tk.Misc, fonts: theme.Theme) -> None:
+    def __init__(self, master: tk.Misc, fonts: theme.Theme, *, compact: bool = False) -> None:
         super().__init__(master, bg=theme.BG_CARD, bd=0, highlightthickness=1,
                          highlightbackground=theme.BORDER_SOFT)
         self.fonts = fonts
         self.columnconfigure(0, weight=1)
+        self._expanded = not compact
         self._stages: list[task_plan.Stage] = []
         self._goal = ""
         self._rows: list[tk.Widget] = []
@@ -67,19 +68,39 @@ class StageStrip(tk.Frame):
         head.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 3))
         head.columnconfigure(1, weight=1)
 
-        self.title = tk.Label(head, text="", bg=theme.BG_CARD, fg=theme.FG_DIM,
-                              font=theme.font(10, "bold"), anchor="w")
+        self.title = tk.Label(head, text="", bg=theme.BG_CARD, fg=theme.ACCENT,
+                              font=theme.font(11, "bold"), anchor="w")
         self.title.grid(row=0, column=0, sticky="w")
 
         self.goal_label = tk.Label(head, text="", bg=theme.BG_CARD, fg=theme.FG_FAINT,
                                    font=theme.font(8), anchor="e")
         self.goal_label.grid(row=0, column=1, sticky="e", padx=(8, 0))
 
+        self.detail_btn = widgets.HoverLabel(head, "План ▾", self._toggle_details,
+            bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(9), padx=8, pady=4)
+        self.detail_btn.grid(row=0, column=2, sticky="e", padx=(8, 0))
+        self.current_label = tk.Label(self, text="", bg=theme.BG_CARD, fg=theme.FG,
+            font=theme.font(10), anchor="w", justify="left")
+        self.current_label.grid(row=1, column=0, sticky="ew", padx=12, pady=(3, 5))
+        self.bind("<Configure>", lambda e: self.current_label.configure(
+            wraplength=max(80, e.width - 28)), add="+")
         self.progress = ttk.Progressbar(self, mode="determinate", maximum=100)
-        self.progress.grid(row=1, column=0, sticky="ew", padx=10, pady=(3, 5))
+        self.progress.grid(row=2, column=0, sticky="ew", padx=12, pady=(3, 10))
         self.list_host = tk.Frame(self, bg=theme.BG_CARD)
-        self.list_host.grid(row=2, column=0, sticky="ew", padx=10, pady=(2, 8))
+        self.list_host.grid(row=3, column=0, sticky="ew", padx=12, pady=(2, 8))
+        self._show_details(self._expanded)
         self.grid_remove()
+
+    def _show_details(self, expanded: bool) -> None:
+        self._expanded = bool(expanded)
+        if self._expanded:
+            self.list_host.grid()
+        else:
+            self.list_host.grid_remove()
+        self.detail_btn.configure(text="План ▾" if self._expanded else "План ▸")
+
+    def _toggle_details(self) -> None:
+        self._show_details(not self._expanded)
 
     # ── дані ───────────────────────────────────────────────────────────────
     def _coerce_stages(self, stages):
@@ -199,6 +220,14 @@ class StageStrip(tk.Frame):
             head = f"Етапи · {done} з {total}"
         try:
             self.title.configure(text=head)
+            current = next((stage for stage in self._stages if stage.running), None)
+            if current is None:
+                current = next((stage for stage in self._stages if not stage.settled), None)
+            if current is not None:
+                summary = " ".join(str(current.text or "").split())
+            else:
+                summary = self._goal or ("Усі етапи виконано" if done == total else "Перевір стан етапів")
+            self.current_label.configure(text=summary)
             percent = round(100 * done / total) if total else 0
             self.goal_label.configure(text=f"Виконано {done}/{total} · {percent}%")
             self.progress.configure(value=percent)
