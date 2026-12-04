@@ -294,7 +294,9 @@ class WorkspaceDockTests(unittest.TestCase):
     def test_task_progress_uses_completed_stages_and_keeps_current_visible(self):
         from blackchpok_ide import task_plan, theme
         from blackchpok_ide.stage_strip import StageStrip
-        strip = StageStrip(self.root, theme.Theme(self.root))
+        host = tk.Frame(self.root)
+        host.pack(fill="x")
+        strip = StageStrip(host, theme.Theme(self.root))
         strip.grid()
         stages = [task_plan.Stage(text=f"Stage {i}", index=i,
                                  state=task_plan.STAGE_DONE if i < 7 else
@@ -306,6 +308,31 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertIn(7, strip._marks)
         strip.update_stage(7, task_plan.STAGE_DONE)
         self.assertEqual(float(strip.progress["value"]), 70)
+        strip.destroy()
+
+    def test_stage_strip_tracks_next_step_and_shared_state(self):
+        from blackchpok_ide import task_plan, theme
+        from blackchpok_ide.stage_strip import StageStrip
+        host = tk.Frame(self.root)
+        host.pack(fill="x")
+        strip = StageStrip(host, theme.Theme(self.root))
+        strip.grid()
+        strip.set_stages(["First", "Second"])
+        self.assertEqual(strip.stages[0].text, "First")
+        stages = [task_plan.Stage(text=f"Stage {i}", index=i,
+                                  state=task_plan.STAGE_DONE if i < 6 else
+                                  task_plan.STAGE_RUNNING if i == 6 else task_plan.STAGE_PENDING)
+                  for i in range(1, 11)]
+        strip.set_stages(stages)
+        stages[5].state = task_plan.STAGE_DONE
+        strip.update_stage(6, task_plan.STAGE_DONE)
+        self.assertEqual(float(strip.progress["value"]), 60)
+        strip.update_stage(10, task_plan.STAGE_RUNNING)
+        self.assertIn(10, strip._marks)
+        self.assertIn("10/10", strip.title.cget("text"))
+        strip.clear()
+        self.assertFalse(strip.winfo_manager())
+        self.assertIsNone(strip._spin_job)
         strip.destroy()
 
     def test_message_action_replaces_old_callback(self):
