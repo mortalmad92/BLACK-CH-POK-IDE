@@ -335,6 +335,52 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertIsNone(strip._spin_job)
         strip.destroy()
 
+    def test_composer_reflow_keeps_every_action_available(self):
+        from blackchpok_ide.chat_panel import ChatPanel
+        host = tk.Frame(self.root)
+        host.pack()
+        ui = SimpleNamespace(_composer_tools=host, _paint_model_button=Mock())
+        names = ("attach_btn", "commands_btn", "queue_btn", "stop_btn",
+                 "voice_btn", "image_btn", "send_btn", "model_button", "mode_label")
+        callbacks = {}
+        from blackchpok_ide import widgets
+        for name in names:
+            callbacks[name] = Mock()
+            setattr(ui, name, widgets.HoverLabel(host, name, callbacks[name]))
+        for width in (800, 360, 800):
+            ChatPanel._on_composer_resize(ui, SimpleNamespace(width=width))
+            for name in names:
+                widget = getattr(ui, name)
+                self.assertEqual(widget.winfo_manager(), "grid")
+                widget.invoke()
+            self.assertEqual(int(ui.send_btn.grid_info()["row"]), int(width < 640))
+        for callback in callbacks.values():
+            self.assertEqual(callback.call_count, 3)
+
+    def test_timeline_size_is_clamped_and_restored(self):
+        from blackchpok_ide.chat_panel import ChatPanel
+        from blackchpok_ide import layout
+        from unittest.mock import patch
+        state = layout.Layout()
+        ui = SimpleNamespace(_thoughts_text=tk.Text(self.root),
+                             _thoughts_canvas=tk.Canvas(self.root),
+                             winfo_toplevel=lambda: SimpleNamespace(layout=state))
+        ui._set_timeline_size = lambda lines, pixels: ChatPanel._set_timeline_size(ui, lines, pixels)
+        ui._save_timeline_size = lambda: ChatPanel._save_timeline_size(ui)
+        ui._set_timeline_size(99, 900)
+        self.assertEqual(int(ui._thoughts_text.cget("height")), 24)
+        self.assertEqual(int(ui._thoughts_canvas.cget("height")), 420)
+        with patch("blackchpok_ide.layout.save") as save:
+            ui._save_timeline_size()
+            save.assert_called_once_with(state)
+            ui._set_timeline_size(3, 70)
+            ChatPanel._restore_timeline_size(ui)
+            self.assertEqual(int(ui._thoughts_text.cget("height")), 24)
+            self.assertEqual(int(ui._thoughts_canvas.cget("height")), 420)
+            ChatPanel._reset_timeline_size(ui)
+            self.assertEqual(state.get("thoughts_lines"), 5)
+            self.assertEqual(state.get("thoughts_height"), 130)
+
     def test_message_action_replaces_old_callback(self):
         from blackchpok_ide import theme
         from blackchpok_ide.chat_panel import _MessageCard, ROLE_AGENT
