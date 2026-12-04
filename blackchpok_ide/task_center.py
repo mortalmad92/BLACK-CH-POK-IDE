@@ -264,9 +264,12 @@ class TaskCenter(tk.Frame):
     def _selected(self) -> Optional[queue_engine.QueueTask]:
         if not self.selected_id:
             return None
-        return self.queue.get(self.selected_id)
+        return next((task for task in self._visible_tasks()
+                     if task.id == self.selected_id), None)
 
     def select(self, task_id: str) -> None:
+        if not any(task.id == task_id for task in self._visible_tasks()):
+            return
         self.selected_id = task_id
         task = self.queue.get(task_id)
         if task is not None:
@@ -395,10 +398,23 @@ class TaskCenter(tk.Frame):
         return [task for task in self.queue.tasks
                 if str(getattr(task, "chat_id", "") or "") == chat_id]
 
+    def _visible_progress(self) -> dict[str, int]:
+        tasks = self._visible_tasks()
+        return {
+            "total": len(tasks),
+            "done": sum(t.status == queue_engine.DONE for t in tasks),
+            "pending": sum(t.status == queue_engine.PENDING for t in tasks),
+            "errors": sum(t.status == queue_engine.FAILED for t in tasks),
+            "active": sum(t.active for t in tasks),
+            "paused": sum(t.status == queue_engine.PAUSED for t in tasks),
+        }
+
     # ── малювання ──────────────────────────────────────────────────────────
     def refresh(self) -> None:
         """Оновити панель зі справжнього стану черги цього чату."""
-        progress = self.queue.progress(chat_id=self._chat_id())
+        progress = self._visible_progress()
+        if self.selected_id and self._selected() is None:
+            self.selected_id = ""
         for key in ("total", "done", "pending", "errors"):
             label = self.count_labels.get(key)
             if label is not None:
@@ -433,7 +449,9 @@ class TaskCenter(tk.Frame):
         elif self.queue.paused:
             head, colour = "черга на паузі", theme.WARN
         elif progress["pending"]:
-            waiting = self.queue.waiting_on_dependencies(chat_id=self._chat_id())
+            visible_ids = {task.id for task in self._visible_tasks()}
+            waiting = [task for task in self.queue.waiting_on_dependencies(chat_id=self._chat_id())
+                       if task.id in visible_ids]
             head = (f"чекають на попередні кроки: {len(waiting)}"
                     if waiting and len(waiting) == progress["pending"]
                     else "готово до запуску")
@@ -452,7 +470,7 @@ class TaskCenter(tk.Frame):
     def _paint_progress(self) -> None:
         try:
             width = max(1, self.progress.winfo_width() - 2)
-            counts = self.queue.progress(chat_id=self._chat_id())
+            counts = self._visible_progress()
             total = counts["total"]
             done = counts["done"]
             fraction = (done / total) if total else 0.0
