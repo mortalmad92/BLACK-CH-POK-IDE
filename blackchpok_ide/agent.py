@@ -35,6 +35,7 @@ from . import permissions
 from . import planning
 from . import response_engine
 from . import planner
+from . import semantic_router
 from . import selflearning
 from . import selfrepair
 from . import skills as skills_module
@@ -1799,6 +1800,7 @@ class AgentRunner:
         #: у форматі OpenAI (її зберігає чат), а тут — наше власне уявлення
         #: про задачу, яке переживає кілька ходів.
         self.intent: Optional[intent_engine.IntentFrame] = None
+        self.semantic_decision: Optional[semantic_router.Decision] = None
         self.state = conversation.ConversationState()
         self.profile = conversation.UserProfile()
         #: Профіль поточної моделі (можливості й формат виклику).
@@ -2524,6 +2526,9 @@ class AgentRunner:
             self.session.reset()
         self._cancel.clear()
         self._touched_files = []
+        self.intent = None
+        self.semantic_decision = None
+        self._plan = []
         self._syntax_repairs = 0
         self.session.runtime_feedback = ""
         self.session.runtime_notice = ""
@@ -2567,6 +2572,7 @@ class AgentRunner:
         до моделі. Тут дозволені довгі операції: мережевий пошук «на кожен
         запит», читання пам'яті NEUROMESH, планування.
         """
+        self._prepare_understanding(text)
         has_mcp = False
         if self.mcp_manager is not None:
             try:
@@ -2652,7 +2658,6 @@ class AgentRunner:
         # Рахуємо ЦЕ ДО запиту до моделі: тоді їй одразу кажемо мету,
         # обмеження й розв'язані згадки, і вона не перепитує те, що вже
         # відомо. Правила детерміновані — працюють і без моделі.
-        self._prepare_understanding(text)
         # ── Пам'ять NEUROMESH: участь у розумінні, а не лише за викликом ──
         # Читаємо ДО запиту до моделі: релевантні факти й обмеження проєкту
         # мають бути в контексті одразу, інакше агент перепитує те, що вже
@@ -3216,6 +3221,8 @@ class AgentRunner:
         """Побудувати план кроків із кадру наміру (без моделі)."""
         self._plan = []
         try:
+            if not self._may_override_model():
+                return
             if not getattr(self.agent_settings, "auto_plan", True):
                 return
             if not planning.should_plan(self.intent, self.state):
@@ -3244,14 +3251,37 @@ class AgentRunner:
             except Exception:                       # noqa: BLE001
                 active = ""
         try:
-            self.intent = intent_engine.frame(
-                text,
-                previous_messages=self.state.recent,
-                active_path=active,
-                previous_intent=self.state.intent_type,
-            )
-        except Exception:                           # noqa: BLE001 - не ламаємо старт
-            LOG.debug("Намір не вдалося визначити", exc_info=True)
+            semantic = getattr(self, "semantic_decision", None)
+            if semantic is not None:
+                # Retain existing recognised prohibitions during migration.
+                # They may only restrict capabilities, not choose actions.
+                old = intent_engine.extract_constraints(
+                    text, previous=self.state.recent)
+                restrictions = (semantic.restrictions |
+                                semantic_router.legacy_restrictions(old))
+                kind = semantic.intent.value
+                if semantic.continuation and self.state.intent_type in intent_engine.ACTION_TYPES:
+                    if semantic.intent in {semantic_router.Intent.CONTINUE,
+                                            semantic_router.Intent.REVISE,
+                                            semantic_router.Intent.CLARIFY}:
+                        kind = self.state.intent_type
+                self.intent = intent_engine.IntentFrame(
+                    text=text, intent_type=kind,
+                    primary_goal=semantic.goal,
+                    constraints=[*old, *sorted(item.value for item in restrictions)],
+                    known_context=["Active editor file: " + active] if active else [],
+                    continuation=semantic.continuation,
+                    actionable=semantic.needs_tools,
+                )
+            else:
+                self.intent = intent_engine.frame(
+                    text,
+                    previous_messages=self.state.recent,
+                    active_path=active,
+                    previous_intent=self.state.intent_type,
+                )
+        except Exception:  # noqa: BLE001 - keep the explicit permissions gate
+            LOG.debug("Intent preparation failed", exc_info=True)
             self.intent = None
         if self.intent is not None:
             self.state.observe_user_message(text, self.intent)
@@ -3280,12 +3310,15 @@ class AgentRunner:
                 hint = ""
             if hint:
                 parts.append(hint)
-            try:
-                resolved = self.state.resolve(intent.text)
-            except Exception:                       # noqa: BLE001
-                resolved = ""
-            if resolved:
-                parts.append(resolved)
+            if self._may_override_model():
+                try:
+                    resolved = self.state.resolve(intent.text)
+                except Exception:  # noqa: BLE001
+                    resolved = ""
+                if resolved:
+                    parts.append(resolved)
+            elif intent.known_context:
+                parts.extend(intent.known_context)
         state_block = self.state.prompt_block()
         if state_block:
             parts.append(state_block)
@@ -3422,7 +3455,7 @@ class AgentRunner:
         # не має через це падати — типово повний режим.
         settings = getattr(self, "agent_settings", None)
         full_tools = bool(getattr(settings, "full_tools", True))
-        if not full_tools:
+        if not full_tools and self._may_override_model():
             available = self._select_schemas(available)
         # ── Рішення: повний набір чи лінивий реєстр ─────────────────────────
         # Порівнюємо РЕАЛЬНИЙ розмір схем із бюджетом схем. Якщо все вміщається
@@ -4061,57 +4094,20 @@ class AgentRunner:
         return schemas
 
     def _forbidden_by_user_request(self, name: str, data: dict[str, Any]) -> str:
-        """Причина заборони, якщо користувач прямо заборонив цю дію.
-
-        Перевіряються лише ЯВНІ заборони з поточного кадру наміру
-        (``не запускай``, ``не читай``, ``не змінюй``). Без цього кроку
-        підказка «не запускати команди» лишалась побажанням у промпті, а
-        модель її регулярно порушувала — і агент запускав тести після
-        прохання їх не запускати.
-
-        ── «Не видаляй наявне» ≠ «не створюй нічого» ──────────────────────
-        Тут була причина, через яку агент НЕ МІГ створити жодного файлу
-        (видно на скріншоті: «Користувач заборонив цю дію: видалення
-        наявних даних» на ``append_file`` і ``write_file``, підсумок —
-        «на диску нічого не з'явилось»).
-
-        Обмеження «не видаляти наявні дані» виникає з фраз на кшталт
-        «не видаляй», «збережи старі». Раніше воно забороняло БУДЬ-ЯКИЙ
-        запис файлу — разом зі створенням файлу, якого ще немає. Але
-        створення нового файлу наявних даних не видаляє: воно їх не
-        чіпає. Тому тепер заборона залежить від цілі запису:
-
-        * ціль не існує → це створення, отже дозволено;
-        * ціль існує → запис справді перепише наявний вміст, отже
-          заборонено (так само, як «не змінюй наявні файли»).
-        """
-        intent = self.intent
-        if intent is None:
+        """Apply typed turn restrictions without matching natural-language text."""
+        decision = getattr(self, "semantic_decision", None)
+        restrictions = decision.restrictions if decision is not None else frozenset()
+        intent = getattr(self, "intent", None)
+        if intent is not None:
+            restrictions |= semantic_router.legacy_restrictions(intent.constraints)
+        if not restrictions:
             return ""
-        constraints = [str(item or "").lower()
-                       for item in (getattr(intent, "constraints", ()) or ())]
-        if not constraints:
-            return ""
-        for text in constraints:
-            if "не запускати команди" in text or "не запускати тести" in text:
-                if name in permissions.EXEC_TOOLS or self._looks_like_test_run(data):
-                    return "запуск команд і перевірок"
-            if "не читати файли проєкту" in text and name in (
-                    "read_file", "search_text", "find_files", "list_dir",
-                    "project_tree"):
-                return "читання файлів проєкту"
-            if "не змінювати наявні файли" in text and name in (
-                    "write_file", "edit_file", "append_file", "delete_file"):
-                # Правка НАЯВНОГО файлу — саме те, що заборонено. Створення
-                # нового файлу заборони не порушує.
-                if self._target_exists(data):
-                    return "зміна наявних файлів"
-            if "не видаляти наявні дані" in text and name in (
-                    "write_file", "edit_file", "append_file", "delete_file"):
-                # ``delete_file`` завжди знищує наявне — тут без винятків.
-                if name == "delete_file" or self._target_exists(data):
-                    return "видалення наявних даних"
-        return ""
+        is_write = name in {"write_file", "edit_file", "append_file", "delete_file"}
+        return semantic_router.blocked_action(
+            restrictions, name,
+            existing=is_write and self._target_exists(data),
+            is_test=name in permissions.EXEC_TOOLS and self._looks_like_test_run(data),
+        )
 
     def _target_exists(self, data: dict[str, Any]) -> bool:
         """Чи існує файл, який збирається змінити інструмент.
@@ -4159,6 +4155,8 @@ class AgentRunner:
             return ToolResult(False, str(exc))
         if name in permissions.EXEC_TOOLS:
             data = tool_specs.rename_aliases(data, {"command": {}})
+        if name in permissions.WRITE_TOOLS or name == "delete_file":
+            data = tool_specs.rename_aliases(data, {"path": {}})
         decision = permissions.check_tool(
             name, data,
             mode=self.permission_mode,
@@ -5344,6 +5342,30 @@ class AgentRunner:
             reason=str(reason or ""),
         )
 
+    def _route_semantically(self, client: LLMClient, text: str) -> None:
+        """Use the selected model, never a separate cloud classifier."""
+        self.semantic_decision = None
+        if (self._may_override_model() or
+                not getattr(self.agent_settings, "semantic_routing", True) or
+                not self.tools_enabled or self._cancel.is_set()):
+            return
+        recent = list(self.state.recent)[-4:]
+        limit = int(getattr(self.session, "context_limit", 0) or 0)
+        # Do not truncate the user's request just to classify it.
+        estimated = AgentSession._tokens_in(text + "\n".join(recent))
+        if estimated + 1024 > min(limit or 4096, 4096):
+            self._emit("status", "Семантична маршрутизація пропущена через бюджет контексту.")
+            return
+        active = ""
+        try:
+            if self.active_path_provider is not None:
+                active = str(self.active_path_provider() or "")
+            self.semantic_decision = semantic_router.classify(client, text, recent, active)
+            self._emit("status", "Намір визначено моделлю: " + self.semantic_decision.intent.value)
+        except Exception:  # noqa: BLE001
+            LOG.debug("Semantic routing unavailable", exc_info=True)
+            self._emit("status", "Модель не повернула валідний намір; використовую сумісний контекст.")
+
     def _run(self, text: str) -> None:
         self.session.workspace = self.workspace
         self.session.add_user(text)
@@ -5368,10 +5390,6 @@ class AgentRunner:
         # чергу повідомлень вікна — користувач бачив «Not Responding»,
         # хоч модель ще навіть не отримала запит. Тепер важка збірка йде
         # тут, а інтерфейс живе.
-        try:
-            self._build_action_prompt(text)
-        except Exception:  # noqa: BLE001 - промпт не має зривати хід
-            LOG.exception("Не вдалось зібрати промпт дій")
         # ── Самовідновлення адреси сервера ────────────────────────────────
         # Реальний випадок із логу користувача: рушій піднявся на 8081 (бо
         # 8080 тримав Steam), а в налаштуваннях лишився 8080. Агент стукав у
@@ -5429,6 +5447,13 @@ class AgentRunner:
                     self._emit("status", f"Контекст: {budget.text()}")
             except Exception:  # noqa: BLE001 - бюджет не має ламати хід
                 LOG.debug("Вікно контексту не визначено", exc_info=True)
+            self._route_semantically(client, text)
+            if self._cancel.is_set():
+                return
+            try:
+                self._build_action_prompt(text)
+            except Exception:  # noqa: BLE001
+                LOG.exception("Не вдалось зібрати промпт дій")
             # ── АВТОВИЗНАЧЕННЯ БЮДЖЕТУ ПІД ЦЕЙ ЗАПИТ ──────────────────────
             # Вікно — це скільки модель МОЖЕ. Скільки ЗАПОВНЮВАТИ — інше
             # число, і воно різне на кожному ході: «привіт» хоче ~2k,
@@ -5450,7 +5475,7 @@ class AgentRunner:
             # завдання й пішов би до моделі шукати, що саме оновити.
             # Тут відповідь однозначна: відправляємо зміни (або пояснюємо,
             # чому ні) і завершуємо хід.
-            _ga = self._answers_git_offer(text)
+            _ga = self._answers_git_offer(text) if self._may_override_model() else False
             if _ga is True:
                 self._emit("status", "GitHub: відправляю зміни.")
                 outcome = self.publish_to_git()
@@ -5505,7 +5530,7 @@ class AgentRunner:
             # (:func:`intent_engine.needs_clarification`). В усіх інших
             # випадках агент діє й каже, що припустив.
             question = ""
-            if self.intent is not None and intent_engine.needs_clarification(self.intent):
+            if self._may_override_model() and self.intent is not None and intent_engine.needs_clarification(self.intent):
                 question = response_engine.clarifying_question(self.intent)
             if question:
                 self.state.ask(question, self.intent.missing_information[0]
@@ -5527,7 +5552,9 @@ class AgentRunner:
             # ``_chat_only`` — без інструментів узагалі. Правило доказів
             # до нього просто не доходило: умова була мертвою для цілого
             # класу запитів. Тепер факт перевіряється ДО розмови.
-            forced_tools = evidence_module.needs_tools_for(text)
+            semantic = self.semantic_decision
+            forced_tools = (semantic.needs_tools if semantic is not None else
+                            (self._may_override_model() and evidence_module.needs_tools_for(text)))
             # ── Немає інструментів, а факт потрібен — кажемо ЧЕСНО ────────
             # Ця гілка спрацьовує лише тоді, коли інструменти справді
             # вимкнені (користувач так налаштував або режим їх не дає).
@@ -5593,6 +5620,8 @@ class AgentRunner:
                 ok = not self._error
                 return
             if self.agent_settings.offline_fallback:
+                if self.intent is None:
+                    self._prepare_understanding(text)
                 self._emit("status", "Модель недоступна — працюю локальним роутером.")
                 self._offline(text)
                 ok = True
