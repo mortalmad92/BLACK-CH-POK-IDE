@@ -537,6 +537,49 @@ class WorkspaceDockTests(unittest.TestCase):
         first.assert_not_called()
         second.assert_called_once_with()
 
+    def test_model_selector_live_filter_and_empty_state(self):
+        from blackchpok_ide import providers, theme
+        from blackchpok_ide.model_selector import ModelSelector
+        picked = Mock()
+        settings = SimpleNamespace(llm=SimpleNamespace(model="beta"))
+        selector = ModelSelector(self.root, theme.Theme(self.root), settings,
+                                 on_pick=picked)
+        alpha = providers.ModelEntry("alpha", "ollama", "Ollama", "local", online=True)
+        beta = providers.ModelEntry("beta", "ollama", "Ollama", "local", online=True)
+        selector.set_entries([alpha, beta])
+        self.assertEqual(selector._selectable_rows()[selector._selected].entry, beta)
+        selector.search_var.set("missing")
+        self.assertFalse(selector._selectable_rows())
+        selector.search_var.set("still missing")
+        self.assertEqual(len(selector.rows_host.winfo_children()), 1)
+        selector.search_var.set("alpha")
+        self.assertEqual(len(selector._selectable_rows()), 1)
+        self.assertEqual(len(selector.rows_host.winfo_children()), 2)
+        selector.choose()
+        picked.assert_called_once_with(alpha)
+        selector.destroy()
+
+    def test_model_hub_tables_expand_and_have_scrollbars(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.model_hub_panel import ModelHubPanel
+        parent = ttk.Frame(self.root)
+        parent.pack(fill="both", expand=True)
+        ui = SimpleNamespace()
+        for name in ("download_selected", "_on_select", "show_quants", "open_page",
+                     "use_local", "verify_capabilities", "refresh_local", "delete_local",
+                     "_open_models_folder"):
+            setattr(ui, name, Mock())
+        theme.Theme(self.root)
+        results = ModelHubPanel._results_tab(ui, parent)
+        local = ModelHubPanel._local_tab(ui, parent)
+        for frame, tree in ((results, ui.results), (local, ui.local_list)):
+            self.assertEqual(int(frame.grid_rowconfigure(0)["weight"]), 1)
+            self.assertEqual(int(frame.grid_rowconfigure(1)["weight"]), 0)
+            self.assertTrue(tree.cget("xscrollcommand"))
+            self.assertTrue(tree.cget("yscrollcommand"))
+            self.assertEqual(len([w for w in frame.winfo_children()
+                                  if isinstance(w, ttk.Scrollbar)]), 2)
+
     def test_settings_navigation_preserves_forms_and_tab_identity(self):
         from blackchpok_ide.settings_dialog import SettingsDialog
         from blackchpok_ide import theme
