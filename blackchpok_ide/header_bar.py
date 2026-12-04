@@ -20,7 +20,7 @@ import threading
 import time
 
 import tkinter as tk
-from tkinter import ttk
+from tkinter import font as tkfont, ttk
 from typing import Callable, Optional
 
 from . import icons, theme, widgets
@@ -119,6 +119,13 @@ class HeaderBar(tk.Frame):
         self._buttons: dict[str, widgets.HoverLabel] = {}
         self._labels: dict[str, tk.Label] = {}
         self._hidden: set[str] = set()
+        # Use a dedicated, non-variable Windows UI face rather than the
+        # global font tuple. Explicitly disable all text decorations.
+        self._menu_font = tkfont.Font(
+            root=self, family=theme.pick_font(self, ("Segoe UI", "Tahoma", "DejaVu Sans"),
+                                               "TkDefaultFont"),
+            size=theme.font(10)[1], weight="normal", slant="roman",
+            underline=False, overstrike=False)
         self._build()
         self._neon_bar_canvas = tk.Canvas(self, height=2, bg=theme.BORDER, bd=0, highlightthickness=0)
         self._neon_bar_canvas.place(relx=0, rely=1, relwidth=1, anchor="sw")
@@ -165,14 +172,14 @@ class HeaderBar(tk.Frame):
             cb = widgets.HoverLabel(menu_group, text=i18n.tr(ck),
                 command=lambda k=ck: self._menu(k), bg=theme.BG_ALT,
                 fg=theme.FG, hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
-                font=theme.font(10, "bold"), padx=9, pady=8)
+                font=self._menu_font, underline=-1, padx=10, pady=10)
             cb.pack(side="left", padx=1)
             self._buttons[ck] = cb
 
         self.agent_btn = widgets.HoverLabel(
             menu_group, text=i18n.tr("agent"), command=lambda: self._menu("agent"),
             bg=theme.BG_ALT, fg=theme.FG, hover_bg=theme.BG_HOVER,
-            hover_fg=theme.FG_BRIGHT, font=theme.font(10, "bold"), padx=9, pady=8)
+            hover_fg=theme.FG_BRIGHT, font=self._menu_font, underline=-1, padx=10, pady=10)
         self.agent_btn.pack(side="left", padx=(2, 1))
         widgets.Tip(self.agent_btn, "\u0406\u043d\u0441\u0442\u0440\u0443\u043c\u0435\u043d\u0442\u0438 \u0430\u0433\u0435\u043d\u0442\u0430")
         self._buttons["agent"] = self.agent_btn
@@ -180,21 +187,21 @@ class HeaderBar(tk.Frame):
             cb = widgets.HoverLabel(menu_group, text=i18n.tr(ck),
                 command=lambda k=ck: self._menu(k), bg=theme.BG_ALT,
                 fg=theme.FG, hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
-                font=theme.font(10, "bold"), padx=9, pady=8)
+                font=self._menu_font, underline=-1, padx=10, pady=10)
             cb.pack(side="left", padx=1)
             self._buttons[ck] = cb
 
         self.model_btn = widgets.HoverLabel(
             menu_group, text=i18n.tr("model"), command=lambda: self._menu("model"),
             bg=theme.BG_ALT, fg=theme.FG, hover_bg=theme.BG_HOVER,
-            hover_fg=theme.FG_BRIGHT, font=theme.font(10, "bold"), padx=9, pady=8)
+            hover_fg=theme.FG_BRIGHT, font=self._menu_font, underline=-1, padx=10, pady=10)
         self.model_btn.pack(side="left", padx=(1, 4))
         self._model_tip = widgets.Tip(self.model_btn, "Вибір локальної чи хмарної моделі")
         self._buttons["model"] = self.model_btn
         help_btn = widgets.HoverLabel(menu_group, text=i18n.tr("cat_help"),
             command=lambda: self._menu("cat_help"), bg=theme.BG_ALT,
             fg=theme.FG, hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
-            font=theme.font(10, "bold"), padx=9, pady=8)
+            font=self._menu_font, underline=-1, padx=10, pady=10)
         help_btn.pack(side="left", padx=1)
         self._buttons["cat_help"] = help_btn
 
@@ -204,8 +211,8 @@ class HeaderBar(tk.Frame):
         self.project_btn = widgets.HoverLabel(
             brand, text="проєкт не вибрано ▾", command=lambda: self._menu("project"),
             bg=theme.BG_ALT, fg=theme.FG, hover_bg=theme.BG_HOVER,
-            hover_fg=theme.FG_BRIGHT, font=(UI_FONT, TEXT_SIZE),
-            padx=theme.SPACE_SM, pady=3)
+            hover_fg=theme.FG_BRIGHT, font=self._menu_font, underline=-1,
+            padx=theme.SPACE_SM, pady=6)
         self.project_btn.pack(side="left", padx=(theme.SPACE_MD, 0))
         self._project_tip = widgets.Tip(self.project_btn, "Проєкт: відкрити теку, створити нову, останні")
         self._buttons["project"] = self.project_btn
@@ -1254,6 +1261,10 @@ class HeaderBar(tk.Frame):
         self.configure(height=y + 2)
 
     def _refresh_header_layout(self) -> None:
+        # Reuse the named font when the UI scale changes.
+        size = theme.font(10)[1]
+        if self._menu_font.cget("size") != size:
+            self._menu_font.configure(size=size)
         if self.winfo_width() > 1:
             self._layout_header(self.winfo_width())
 
