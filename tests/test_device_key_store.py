@@ -118,6 +118,9 @@ class RecoveryCheckpointTests(unittest.TestCase):
         self.local.mkdir()
         self.cloud.mkdir()
         self.address = json.loads(self.raw)["address"]
+        lock_patch = patch.object(device, "_checkpoint_lock_path", return_value=self.local / "test-checkpoint.lock")
+        lock_patch.start()
+        self.addCleanup(lock_patch.stop)
 
     def revision(self, raw=None):
         return vault.create_encrypted_revision(self.raw if raw is None else raw,
@@ -326,3 +329,68 @@ class RecoveryCheckpointTests(unittest.TestCase):
         self.assertEqual(device.load_checkpoint(self.address), new)
         self.assertEqual(device.open_pinned_wallet_data(self.address, self.local, self.cloud),
                          dict(json.loads(self.raw), gpu_allocation_pct=60))
+
+
+    def test_checkpoint_operations_fail_closed_when_process_lock_unavailable(self):
+        revision = self.revision()
+        from blackchpok_ide.wallet_process_lock import WalletProcessLockError
+        with patch.object(device, "_checkpoint_lock_path", return_value=self.local / "missing" / "lock"):
+            with self.assertRaises(WalletProcessLockError):
+                self.pin(revision, consent=True)
+            with self.assertRaises(WalletProcessLockError):
+                device.load_checkpoint(self.address)
+        self.backend.set_password.assert_not_called()
+
+    def test_checkpoint_transaction_releases_lock_on_failure(self):
+        revision = self.revision()
+        with self.assertRaises(ValueError):
+            device.pin_verified_revision(self.address, revision, "wrong",
+                                          self.local, self.cloud, consent=True)
+        checkpoint = self.pin(revision, consent=True)
+        self.assertEqual(device.load_checkpoint(self.address), checkpoint)
+
+
+class WalletProcessLockTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "wallet.lock"
+
+    def test_lock_excludes_an_independent_process(self):
+        import subprocess
+        import sys
+        from blackchpok_ide.wallet_process_lock import wallet_process_lock
+        code = ("import sys; from pathlib import Path; "
+                "from blackchpok_ide.wallet_process_lock import wallet_process_lock, WalletProcessLockError\n"
+                "try:\n"
+                "    with wallet_process_lock(Path(sys.argv[1])): pass\n"
+                "except WalletProcessLockError: sys.exit(73)\n")
+        def run_child():
+            return subprocess.run([sys.executable, "-c", code, str(self.path)],
+                                  capture_output=True, timeout=15).returncode
+        with wallet_process_lock(self.path):
+            self.assertEqual(run_child(), 73)
+        self.assertEqual(run_child(), 0)
+        self.assertTrue(self.path.is_file())
+
+    def test_crashed_process_releases_native_lock(self):
+        import subprocess
+        import sys
+        from blackchpok_ide.wallet_process_lock import wallet_process_lock
+        code = ("import os, sys; from pathlib import Path; "
+                "from blackchpok_ide.wallet_process_lock import wallet_process_lock\n"
+                "with wallet_process_lock(Path(sys.argv[1])): os._exit(19)\n")
+        child = subprocess.run([sys.executable, "-c", code, str(self.path)],
+                               capture_output=True, timeout=15)
+        self.assertEqual(child.returncode, 19, child.stderr.decode(errors="replace"))
+        with wallet_process_lock(self.path):
+            self.assertTrue(self.path.is_file())
+
+    def test_lock_is_released_after_exception_without_unlinking(self):
+        from blackchpok_ide.wallet_process_lock import wallet_process_lock
+        with self.assertRaises(ValueError):
+            with wallet_process_lock(self.path):
+                raise ValueError("synthetic transaction failure")
+        self.assertTrue(self.path.is_file())
+        with wallet_process_lock(self.path):
+            self.assertTrue(self.path.is_file())

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from . import portable_key_vault as vault
 from .portable_key_vault import open_key
+from .wallet_process_lock import wallet_process_lock
 
 _SERVICE = "BlackChpokIDE.PortableKeyVault.v1"
 _BACKENDS = {
@@ -113,6 +114,13 @@ def forget_unlock(encrypted: bytes, kind: str) -> None:
             raise DeviceStoreUnavailable("Device enrollment could not be removed.")
 
 
+def _checkpoint_lock_path() -> Path:
+    # A single stable per-user local lock protects the native checkpoint
+    # namespace, independent of which mounted cloud folder is selected.
+    from .swarm_mesh import default_chain_dir
+    return default_chain_dir() / ".native_checkpoint.lock"
+
+
 def _checkpoint_account(address: str) -> str:
     if not isinstance(address, str) or not re.fullmatch(r"chpok1[0-9a-f]{38,64}", address):
         raise ValueError("Invalid wallet address.")
@@ -136,7 +144,7 @@ def _parse_checkpoint(value: str | None) -> tuple[str, str] | None:
 def load_checkpoint(address: str) -> tuple[str, str] | None:
     """Read a device's trusted revision, not a cloud-supplied latest pointer."""
     account = _checkpoint_account(address)
-    with _LOCK:
+    with _LOCK, wallet_process_lock(_checkpoint_lock_path()):
         return _parse_checkpoint(_call(_native_backend(), "get_password", account))
 
 
@@ -154,7 +162,7 @@ def pin_verified_revision(address: str, revision: str, recovery_passphrase: str,
     if consent is not True:
         raise PermissionError("Explicit checkpoint consent required.")
     account = _checkpoint_account(address)
-    with _LOCK:
+    with _LOCK, wallet_process_lock(_checkpoint_lock_path()):
         backend = _native_backend()
         current = _parse_checkpoint(_call(backend, "get_password", account))
         if current != expected_previous:
@@ -197,7 +205,7 @@ def recover_pinned_revision(address: str, kind: str, recovery_passphrase: str,
     Missing/unavailable checkpoint is an error, never a cloud fallback.
     """
     _checkpoint_account(address)
-    with _LOCK:
+    with _LOCK, wallet_process_lock(_checkpoint_lock_path()):
         backend = _native_backend()
         checkpoint = _parse_checkpoint(_call(backend, "get_password", _checkpoint_account(address)))
         if checkpoint is None:
@@ -247,7 +255,7 @@ def enroll_pinned_wallet(address: str, recovery_passphrase: str,
     """
     if consent is not True:
         raise PermissionError("Explicit device enrollment consent is required.")
-    with _LOCK:
+    with _LOCK, wallet_process_lock(_checkpoint_lock_path()):
         backend = _native_backend()
         checkpoint, local, cloud, encrypted = _pinned_wallet_material(
             backend, address, local_dir, cloud_dir)
@@ -265,7 +273,7 @@ def open_pinned_wallet_data(address: str, local_dir: Path, cloud_dir: Path, *,
     exact wallet ciphertext must have a remembered native unlock credential.
     This is a storage reader, not authorization for a transaction or cabinet.
     """
-    with _LOCK:
+    with _LOCK, wallet_process_lock(_checkpoint_lock_path()):
         backend = _native_backend()
         checkpoint, local, cloud, encrypted = _pinned_wallet_material(
             backend, address, local_dir, cloud_dir)
@@ -310,7 +318,7 @@ def commit_pinned_wallet_preferences(address: str, changes: dict,
     if "chat_require_2fa" in changes and type(changes["chat_require_2fa"]) is not bool:
         raise ValueError("Invalid chat authentication preference.")
     account = _checkpoint_account(address)
-    with _LOCK:
+    with _LOCK, wallet_process_lock(_checkpoint_lock_path()):
         backend = _native_backend()
         current, local, cloud, encrypted = _pinned_wallet_material(
             backend, address, local_dir, cloud_dir)
