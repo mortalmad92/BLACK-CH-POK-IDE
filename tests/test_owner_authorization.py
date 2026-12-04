@@ -1,0 +1,147 @@
+"""Owner authorization regression tests using disposable keys only."""
+import hashlib
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from blackchpok_ide import swarm_mesh as mesh
+from blackchpok_ide.wallet_dialog import WalletCabinetDialog
+
+
+class OwnerAuthorizationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "owner_master.key"
+        # No live wallet, network, cloud sync or production private key.
+        self.chain = mesh.BlackChpokChain.__new__(mesh.BlackChpokChain)
+        self.chain.owner_key_path = self.path
+        self.chain.google_email = ""
+        self.chain._isolated = False
+        self.chain._force_non_owner = False
+        self.chain.is_2fa_confirmed = Mock(return_value=False)
+        self.chain._save_chain = Mock()
+        self.credential = "disposable-owner-regression-fixture"
+        self.private, public = mesh.generate_ed25519_keypair(self.credential)
+        legacy = hashlib.sha256(
+            ("CHPOK_OWNER_PUB:" + self.credential).encode()).hexdigest()
+        address = "chpok1owner" + legacy[:32]
+        self.data = {"private_key": self.credential, "public_key": legacy,
+                     "treasury_address": address}
+        self.owner_email = "test-owner@example.invalid"
+        keys = patch.multiple(mesh, OWNER_PUBLIC_KEY=legacy, OWNER_PUBLIC_KEY_HEX=public,
+                              OWNER_TREASURY_ADDRESS=address,
+                              OWNER_EMAIL_HASH=hashlib.sha256(
+                                  self.owner_email.encode()).hexdigest())
+        keys.start()
+        self.addCleanup(keys.stop)
+
+    def write(self, data=None):
+        self.path.write_text(json.dumps(self.data if data is None else data),
+                             encoding="utf-8")
+
+    def assert_denied(self):
+        self.assertFalse(self.chain.is_owner())
+        with self.assertRaises(PermissionError):
+            self.chain._sign_owner_block("test")
+        with self.assertRaises(PermissionError):
+            self.chain.owner_mint_tokens(recipient="chpok1exampleaddress0000", amount=1)
+        with self.assertRaises(PermissionError):
+            self.chain.owner_update_economics(worker_pct=90, treasury_pct=7,
+                burn_pct=3, reward_per_1k=.5, min_vram=6)
+        self.chain._save_chain.assert_not_called()
+
+    def test_missing_key_even_with_correct_email_and_treasury_address(self):
+        self.chain.google_email = self.owner_email
+        self.chain.address = mesh.OWNER_TREASURY_ADDRESS
+        self.assert_denied()
+
+    def test_public_metadata_and_empty_or_wrong_private_key_are_denied(self):
+        for credential in ("", None, "another-member-key"):
+            with self.subTest(credential=credential):
+                self.write(dict(self.data, private_key=credential))
+                self.assert_denied()
+                self.assertFalse(mesh.verify_single_key_hashes(self.path, True)[0])
+
+    def test_valid_legacy_identity_without_canonical_signing_key_is_denied(self):
+        self.write()
+        _, unrelated_public = mesh.generate_ed25519_keypair("other-fixture")
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", unrelated_public):
+            self.assert_denied()
+            self.assertFalse(mesh.verify_single_key_hashes(self.path, True)[0])
+
+    def test_valid_owner_key_signs_then_revocation_blocks_every_entry_point(self):
+        self.write()
+        self.assertTrue(self.chain.is_owner())
+        self.assertTrue(mesh.verify_single_key_hashes(self.path, True)[0])
+        prefix, pub, sig = self.chain._sign_owner_block("owner-test").split(":")
+        self.assertEqual(prefix, "owner_ed25519")
+        self.assertTrue(mesh.verify_ed25519_signature(pub, "owner-test", sig))
+        self.path.unlink()
+        self.assert_denied()
+
+    def test_valid_key_cannot_bypass_account_and_isolation_restrictions(self):
+        self.write()
+        self.chain.google_email = "member@example.invalid"
+        self.assert_denied()
+        self.chain.google_email = self.owner_email
+        self.assertTrue(self.chain.is_owner())
+        self.chain._isolated = True
+        self.assert_denied()
+        self.chain._isolated = False
+        self.chain._force_non_owner = True
+        self.assert_denied()
+
+    def test_invalid_json_and_modified_owner_metadata_fail_closed(self):
+        self.path.write_text("{", encoding="utf-8")
+        self.assert_denied()
+        for field in ("public_key", "treasury_address"):
+            self.write(dict(self.data, **{field: "modified"}))
+            self.assert_denied()
+
+    def test_existing_2fa_still_blocks_owner_operations(self):
+        self.write()
+        self.chain.is_2fa_confirmed.return_value = True
+        with self.assertRaises(PermissionError):
+            self.chain.owner_mint_tokens(recipient="chpok1exampleaddress0000", amount=1)
+        with self.assertRaises(PermissionError):
+            self.chain.owner_update_economics(worker_pct=90, treasury_pct=7,
+                burn_pct=3, reward_per_1k=.5, min_vram=6)
+        self.chain._save_chain.assert_not_called()
+
+    def test_revoked_key_removes_open_owner_page_and_badge(self):
+        import tkinter as tk
+        from tkinter import ttk
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Tk display unavailable: {exc}")
+        self.addCleanup(root.destroy)
+        nb = ttk.Notebook(root)
+        member = ttk.Frame(nb)
+        owner = ttk.Frame(nb)
+        nb.add(member, text="Wallet")
+        nb.add(owner, text="Owner")
+        nb.select(owner)
+        badge = tk.Label(root, text="OWNER")
+        ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain), nb=nb,
+                             _owner_page=owner, _role_badge=badge)
+        ui._owner_access_allowed = lambda: WalletCabinetDialog._owner_access_allowed(ui)
+        ui._sync_owner_access = lambda: WalletCabinetDialog._sync_owner_access(ui)
+        self.write()
+        self.assertTrue(ui._sync_owner_access())
+        self.assertIn(str(owner), nb.tabs())
+        self.path.unlink()
+        self.assertFalse(ui._sync_owner_access())
+        self.assertEqual(nb.tabs(), (str(member),))
+        self.assertFalse(owner.winfo_exists())
+        self.assertIsNone(ui._owner_page)
+        self.assertEqual(badge.cget("text"), "MEMBER")
+        self.assertFalse(ui._sync_owner_access())
+
+
+if __name__ == "__main__":
+    unittest.main()
