@@ -728,35 +728,60 @@ def close_context_menu() -> None:
             pass
 
 def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[], None]]]],
-                 event) -> None:
+                 event, *, shortcuts=None) -> None:
+    """Shared non-grabbing context menu. None means disabled or a separator."""
+    items = list(items)
+    shortcut_labels = shortcuts or {}
     try:
         from . import i18n as _i18n_cm
-        items = [(_i18n_cm.translate_text(lbl) if isinstance(lbl, str) and lbl else lbl, cb) for lbl, cb in items]
+        items = [(_i18n_cm.translate_text(lbl) if isinstance(lbl, str) and lbl else lbl,
+                  cb, shortcut_labels.get(lbl, "")) for lbl, cb in items]
     except Exception:
-        pass
-    """BlackChpok IDE 3.0.0."""
+        items = [(lbl, cb, shortcut_labels.get(lbl, "")) for lbl, cb in items]
     global _ACTIVE_CONTEXT_MENU
     close_context_menu()
 
     top = master.winfo_toplevel()
     win = tk.Toplevel(top)
+    win.withdraw()
     win.wm_overrideredirect(True)
+    register_popover(win)
     win.configure(bg=theme.BORDER_SOFT)
     _ACTIVE_CONTEXT_MENU = win
 
     box = tk.Frame(win, bg=theme.BG_ELEVATED, padx=4, pady=4)
     box.pack(padx=1, pady=1, fill="both", expand=True)
 
-    def _close_menu(_ev=None):
+    rows = []
+    selection = [-1]
+    bindings = []
+    def _forget(event):
         global _ACTIVE_CONTEXT_MENU
-        try:
-            win.destroy()
-        except Exception:
-            pass
+        if event.widget is not win:
+            return
         if _ACTIVE_CONTEXT_MENU is win:
             _ACTIVE_CONTEXT_MENU = None
+        for sequence, binding in bindings:
+            try:
+                top.unbind(sequence, binding)
+            except tk.TclError:
+                pass
+        bindings.clear()
+    win.bind("<Destroy>", _forget, add="+")
 
-    for label, command in items:
+    def _close_menu(_ev=None):
+        try:
+            win.destroy()
+        except tk.TclError:
+            pass
+        return "break"
+
+    def _outside(_event):
+        _close_menu()
+        # The original widget must still receive its click.
+        return None
+
+    for label, command, shortcut in items:
         if command is None:
             lbl_s = str(label or "").strip()
             if lbl_s:
@@ -766,6 +791,8 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
                 tk.Frame(box, bg=theme.BORDER_SOFT, height=1).pack(fill="x", padx=6, pady=4)
             continue
         lbl_txt = str(label).lstrip()
+        if shortcut:
+            lbl_txt += "     " + shortcut
         gname, rest_txt = icons.resolve_glyph(lbl_txt)
         if not gname and lbl_txt:
             ch0 = lbl_txt[0]
@@ -789,17 +816,17 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
             )
         is_active_item = str(label).lstrip().startswith("\u2713")
         base_bg = theme.BG_ACTIVE if is_active_item else theme.BG_ELEVATED
-        base_fg = "#38BDF8" if is_active_item else theme.FG
+        base_fg = theme.ACCENT if is_active_item else theme.FG
         if is_active_item:
             row.configure(bg=base_bg, fg=base_fg, font=theme.font(10, "bold"))
         row.pack(fill="x", pady=1)
         row.bind("<Enter>", lambda _e, r=row: r.configure(bg=theme.BG_HOVER, fg=theme.FG_BRIGHT))
         row.bind("<Leave>", lambda _e, r=row, bbg=base_bg, bfg=base_fg: r.configure(bg=bbg, fg=bfg))
-        def _invoke(_e, fn=command):
+        def _invoke(_e=None, fn=command):
             _close_menu()
-            # Tk's callback error reporting must see failures, not silently
-            # treat a broken command as a successful menu click.
             fn()
+            return "break"
+        rows.append((row, _invoke, base_bg, base_fg))
         row.configure(takefocus=True)
         row.bind("<ButtonRelease-1>", _invoke)
         row.bind("<Return>", _invoke)
@@ -807,12 +834,51 @@ def context_menu(master: tk.Misc, items: Iterable[tuple[str, Optional[Callable[[
 
     win.update_idletasks()
     mw, mh = win.winfo_reqwidth(), win.winfo_reqheight()
-    sw, sh = top.winfo_screenwidth(), top.winfo_screenheight()
-    x = min(max(4, int(getattr(event, "x_root", 100))), max(4, sw - mw - 8))
-    y = min(max(4, int(getattr(event, "y_root", 60))), max(4, sh - mh - 8))
+    x, y = clamp_to_screen(win, getattr(event, "x_root", 100),
+                           getattr(event, "y_root", 60), mw, mh)
     win.wm_geometry(f"+{x}+{y}")
+    win.deiconify()
     win.lift()
+
+    def move(step):
+        if not rows:
+            return "break"
+        old = selection[0]
+        if old >= 0:
+            row, _, bg, fg = rows[old]
+            row.configure(bg=bg, fg=fg)
+        selection[0] = (old + step) % len(rows) if old >= 0 else (0 if step > 0 else len(rows)-1)
+        row, _, _, _ = rows[selection[0]]
+        row.configure(bg=theme.BG_ACTIVE, fg=theme.FG_BRIGHT)
+        return "break"
+
+    def choose(_event=None):
+        if selection[0] >= 0:
+            return rows[selection[0]][1]()
+        return "break"
+
+    # Keep the original text field focused (and its selection intact). The
+    # menu never grabs input, including inside an existing modal dialog.
+    def bind_outside():
+        if not win.winfo_exists():
+            return
+        for sequence, callback in (("<ButtonPress-1>", _outside),
+                                   ("<ButtonPress-3>", _outside),
+                                   ("<Escape>", _close_menu),
+                                   ("<Up>", lambda e: move(-1)),
+                                   ("<Down>", lambda e: move(1)),
+                                   ("<Return>", choose)):
+            binding = top.bind(sequence, callback, add="+")
+            if binding:
+                bindings.append((sequence, binding))
+    top.after_idle(bind_outside)
     win.bind("<Escape>", _close_menu)
+    win.bind("<Up>", lambda e: move(-1))
+    win.bind("<Down>", lambda e: move(1))
+    win.bind("<Return>", choose)
+    # Exposed only for deterministic interaction tests.
+    win._menu_move = move
+    win._menu_choose = choose
 
 
 def _selection(widget) -> str:
@@ -1049,9 +1115,14 @@ def attach_edit_actions(widget, *, readonly: bool = False) -> None:
                 ("Вставити", lambda: clipboard_paste(widget)),
             ]
         items.append(("Виділити все", lambda: clipboard_select_all(widget)))
-        context_menu(widget, items, event)
+        context_menu(widget, items, event, shortcuts={
+            "Вирізати": "Ctrl+X", "Копіювати": "Ctrl+C",
+            "Вставити": "Ctrl+V", "Виділити все": "Ctrl+A"})
+        return "break"
 
     widget.bind("<Button-3>", show_menu)
+    widget.bind("<Shift-F10>", lambda e: show_menu(type("MenuPoint", (), {
+        "x_root": widget.winfo_rootx() + 12, "y_root": widget.winfo_rooty() + 18})()))
 
 
 def clamp_to_screen(window: tk.Misc, x: float, y: float,
