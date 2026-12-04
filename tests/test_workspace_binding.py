@@ -13,7 +13,9 @@ class WorkspaceBindingTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        # Windows CI can expose TEMP via its 8.3 alias (RUNNER~1).
+        # Compare canonical paths, as startup_workspace deliberately resolves them.
+        self.root = Path(tmp.name).resolve()
         self.a = self.root / "Проєкт A"
         self.b = self.root / "Проєкт B"
         self.install = self.root / "IDE"
