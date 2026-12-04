@@ -55,6 +55,8 @@ class McpPanel(tk.Frame):
         #: Результати з фонових потоків → головний потік (безпечно для Tk).
         self._ui_queue: "queue.Queue[dict[str, str]]" = queue.Queue()
         self._drain_job: Optional[str] = None
+        self._expanded_servers: set[str] = set()
+        self._loading = False
         self._build()
         # Таймер опитування має зніматись разом із панеллю: інакше
         # запланований ``after`` лишається в Tcl і Tk скаржиться
@@ -75,32 +77,48 @@ class McpPanel(tk.Frame):
     # ── побудова ───────────────────────────────────────────────────────────
     def _build(self) -> None:
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(2, weight=1)
-
+        self.rowconfigure(3, weight=1)
         head = tk.Frame(self, bg=theme.BG)
-        head.grid(row=0, column=0, sticky="ew", padx=(12, 8), pady=(8, 2))
-        head.columnconfigure(1, weight=1)
+        head.grid(row=0, column=0, sticky="ew", padx=12, pady=(12, 8))
+        head.columnconfigure(0, weight=1)
+        tk.Label(head, text="MCP-сервери", bg=theme.BG, fg=theme.FG_BRIGHT,
+                 font=theme.font(12, "bold"), anchor="w").grid(row=0, column=0, sticky="ew")
+        tk.Label(head, text="Зовнішні інструменти агента", bg=theme.BG, fg=theme.FG_DIM,
+                 font=theme.font(9), anchor="w").grid(row=1, column=0, sticky="ew")
 
-        tk.Label(head, text="MCP-СЕРВЕРИ", bg=theme.BG, fg=theme.FG_FAINT,
-                 font=theme.font(8, "bold")).grid(row=0, column=0, sticky="w")
-        self.summary = tk.Label(head, text="не підключено", bg=theme.BG, fg=theme.FG_FAINT,
-                                font=theme.font(8), anchor="e")
-        self.summary.grid(row=0, column=1, sticky="e", padx=(6, 0))
+        overview = tk.Frame(self, bg=theme.BG_CARD, highlightthickness=1,
+                            highlightbackground=theme.BORDER_SOFT)
+        overview.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
+        overview.columnconfigure(0, weight=1)
+        self.summary = tk.Label(overview, text="Стан ще не перевірено", bg=theme.BG_CARD,
+                                fg=theme.FG_DIM, font=theme.font(10), anchor="w", justify="left")
+        self.summary.grid(row=0, column=0, sticky="ew", padx=10, pady=10)
+        overview.bind("<Configure>", lambda e: self.summary.configure(
+            wraplength=max(60, e.width - 22)), add="+")
 
         actions = tk.Frame(self, bg=theme.BG)
-        actions.grid(row=1, column=0, sticky="ew", padx=(8, 4), pady=(2, 4))
-        widgets.Chip(actions, "⟳ Перезапустити", self.restart, font=theme.font(8)).pack(
-            side="left", padx=(0, 4))
-        widgets.Chip(actions, "＋ З конфігурації", self.load_from_workspace,
-                     font=theme.font(8)).pack(side="left", padx=(0, 4))
-        # Діагностика наглядача: до цього ``Watcher.diagnostics()`` був
-        # недосяжний із інтерфейсу — код існував, а побачити його було ніде.
-        widgets.Chip(actions, "🩺 Діагностика", self.show_diagnostics,
-                     font=theme.font(8)).pack(side="left")
+        actions.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 8))
+        actions.columnconfigure(0, weight=1)
+        actions.columnconfigure(1, weight=1)
+        self.restart_btn = widgets.HoverLabel(actions, "Перезапустити", self.restart,
+            bg=theme.BG_CARD, font=theme.font(9), padx=6, pady=6)
+        self.restart_btn.grid(row=0, column=0, sticky="ew", padx=(0, 4), pady=(0, 4))
+        self.diagnostics_btn = widgets.HoverLabel(actions, "Діагностика", self.show_diagnostics,
+            bg=theme.BG_CARD, font=theme.font(9), padx=6, pady=6)
+        self.diagnostics_btn.grid(row=0, column=1, sticky="ew", pady=(0, 4))
+        self.load_btn = widgets.HoverLabel(actions, "Додати з конфігурації", self.load_from_workspace,
+            bg=theme.BG_ACTIVE, fg=theme.ACCENT, font=theme.font(9), padx=8, pady=7)
+        self.load_btn.grid(row=1, column=0, columnspan=2, sticky="ew")
 
         self.scroll = widgets.ScrollFrame(self, bg=theme.BG)
-        self.scroll.grid(row=2, column=0, sticky="nsew", padx=(8, 4), pady=(0, 8))
+        self.scroll.grid(row=3, column=0, sticky="nsew", padx=12, pady=(0, 8))
         self.host = self.scroll.inner
+
+    def _set_loading(self, loading: bool) -> None:
+        self._loading = loading
+        state = "disabled" if loading else "normal"
+        self.load_btn.configure(state=state, text="Підключення…" if loading else "Додати з конфігурації")
+        self.restart_btn.configure(state=state)
 
     # ── дії ────────────────────────────────────────────────────────────────
     def _notify(self, text: str) -> None:
@@ -108,6 +126,8 @@ class McpPanel(tk.Frame):
             self.on_status(text)
 
     def restart(self) -> None:
+        if getattr(self, "_loading", False):
+            return
         if not self.on_restart:
             self._notify("Перезапуск MCP недоступний.")
             return
@@ -115,6 +135,8 @@ class McpPanel(tk.Frame):
         self.on_restart()
 
     def load_from_workspace(self) -> None:
+        if self._loading:
+            return
         root = self.root_provider() if self.root_provider else None
         if not root:
             self._notify("Спочатку відкрий теку проєкту.")
@@ -149,8 +171,14 @@ class McpPanel(tk.Frame):
             else:
                 self._ui_queue.put(statuses)
 
+        self._set_loading(True)
         self._notify(f"Запускаю MCP-сервери: {len(configs)}…")
-        threading.Thread(target=work, daemon=True).start()
+        try:
+            threading.Thread(target=work, daemon=True).start()
+        except Exception as exc:
+            self._set_loading(False)
+            self._notify(f"Помилка запуску MCP: {exc}")
+            return
         self._schedule_drain()
 
     def show_diagnostics(self) -> None:
@@ -179,7 +207,8 @@ class McpPanel(tk.Frame):
 
     def _schedule_drain(self) -> None:
         """Головний потік: перевірити чергу результатів."""
-        self._drain_job = None
+        if self._drain_job is not None:
+            return
         try:
             if not self.winfo_exists():
                 return
@@ -195,6 +224,7 @@ class McpPanel(tk.Frame):
         except queue.Empty:
             got = None
         if got is not None:
+            self._set_loading(False)
             if isinstance(got, Exception):
                 self._notify(f"Помилка запуску MCP: {got}")
                 self.refresh()
@@ -226,8 +256,8 @@ class McpPanel(tk.Frame):
         catalog = self.manager.tool_catalog()
         running = sum(1 for value in status.values() if value == "працює")
         self.summary.configure(
-            text=f"працює {running} з {len(status)} · інструментів {len(catalog)}"
-            if status else "не підключено"
+            text=f"Активні сервери: {running} / {len(status)}\nІнструменти: {len(catalog)}"
+            if status else "Сервери не підключені"
         )
 
         if not status:
@@ -238,32 +268,60 @@ class McpPanel(tk.Frame):
                      anchor="w").pack(fill="x", padx=6, pady=10)
             return
 
+        self._expanded_servers.intersection_update(status)
         for name, state in status.items():
             self._server_card(name, state)
 
     def _server_card(self, name: str, state: str) -> None:
         ok = state == "працює"
         card = tk.Frame(self.host, bg=theme.BG_CARD, bd=0, highlightthickness=1,
-                        highlightbackground=theme.BORDER)
-        card.pack(fill="x", padx=2, pady=(0, 4))
-        card.columnconfigure(1, weight=1)
-
-        dot = tk.Label(card, text="●", bg=theme.BG_CARD, fg=theme.SUCCESS if ok else theme.ERROR,
-                       font=theme.font(9))
-        dot.grid(row=0, column=0, padx=(8, 6), pady=(6, 0), sticky="n")
-
-        tk.Label(card, text=name, bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
-                 font=theme.font(9, "bold"), anchor="w").grid(
-            row=0, column=1, sticky="ew", pady=(6, 0))
-
-        tk.Label(card, text=state, bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(8),
-                 anchor="w", justify="left", wraplength=420).grid(
-            row=1, column=1, sticky="ew", pady=(0, 6), padx=(0, 6))
+                        highlightbackground=theme.BORDER_SOFT)
+        card.pack(fill="x", padx=1, pady=(0, 6))
+        card.columnconfigure(0, weight=1)
+        title = tk.Label(card, text=name, bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
+                         font=theme.font(11, "bold"), anchor="w", justify="left")
+        title.grid(row=0, column=0, sticky="ew", padx=10, pady=(9, 3))
+        color = theme.SUCCESS if ok else theme.FG_DIM if state == "вимкнено" else theme.ERROR
+        status_label = tk.Label(card, text=state, bg=theme.BG_CARD, fg=color,
+                               font=theme.font(9), anchor="w", justify="left")
+        status_label.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
+        labels = [title, status_label]
+        card.bind("<Configure>", lambda e: [label.configure(
+            wraplength=max(60, e.width - 22)) for label in labels], add="+")
 
         client = self.manager.get(name)
-        if client is not None and ok:
-            tools = client.tools
-            names = ", ".join(str(tool.get("name") or "?") for tool in tools[:12]) or "без інструментів"
-            tk.Label(card, text=f"інструменти: {names}", bg=theme.BG_CARD, fg=theme.FG_FAINT,
-                     font=self.fonts.mono_small, anchor="w", justify="left",
-                     wraplength=420).grid(row=2, column=1, sticky="ew", pady=(0, 6), padx=(0, 6))
+        if client is None or not ok:
+            return
+        tools = list(client.tools)
+        details = tk.Frame(card, bg=theme.BG_CARD)
+        details.grid(row=3, column=0, sticky="ew", padx=10, pady=(0, 8))
+        details.columnconfigure(0, weight=1)
+        for index, tool in enumerate(tools):
+            label = tk.Label(details, text=str(tool.get("name") or "?"),
+                             bg=theme.BG_CARD, fg=theme.FG, font=self.fonts.mono_small,
+                             anchor="w", justify="left")
+            label.grid(row=index, column=0, sticky="ew", pady=2)
+            labels.append(label)
+            description = str(tool.get("description") or "")
+            if description:
+                widgets.Tip(label, description)
+
+        def paint():
+            opened = name in self._expanded_servers
+            toggle.configure(text=f"{'▾' if opened else '▸'} Інструменти ({len(tools)})")
+            if opened:
+                details.grid()
+            else:
+                details.grid_remove()
+        def toggle_tools():
+            if name in self._expanded_servers:
+                self._expanded_servers.remove(name)
+            else:
+                self._expanded_servers.add(name)
+            paint()
+        toggle = widgets.HoverLabel(card, "", toggle_tools, bg=theme.BG_CARD,
+                                   fg=theme.ACCENT, font=theme.font(9), padx=0, pady=5)
+        toggle.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 3))
+        if not tools:
+            toggle.configure(state="disabled")
+        paint()
