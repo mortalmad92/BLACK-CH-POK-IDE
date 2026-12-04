@@ -4255,6 +4255,13 @@ class AgentRunner:
             path = str(data.get("path") or "").strip()
             if path and path not in self._touched_files:
                 self._touched_files.append(path)
+            if path:
+                details = dict(result.details or {})
+                details["changed_path"] = path
+                diagnostics = agent_runtime.workspace_diagnostics(self.workspace, [path])
+                details["validation"] = json.loads(agent_runtime.validation_feedback(diagnostics))
+                result = ToolResult(result.ok, result.output, result.code,
+                                    result.retryable, details)
         return result
 
     # ── Саморозширення: виконання інструментів ────────────────────────────
@@ -6486,6 +6493,17 @@ class AgentRunner:
                 self._error = "Інструменти вимкнено."
                 self._last_answer = self._error
                 self._emit("assistant", self._error, step=step, final=True)
+                return
+            if result.tool_calls and not tool_protocol.valid_call_batch(result.tool_calls):
+                self.session.runtime_notice = json.dumps({
+                    "event": "invalid_call_batch",
+                    "instruction": "Return valid tool calls with unique nonempty IDs and tool names.",
+                })
+                if step < budget - 1:
+                    continue
+                self._error = "Модель не повернула коректні виклики інструментів."
+                self._last_answer = self._error
+                self._emit("assistant", self._error, final=True)
                 return
             self.session.runtime_notice = ""
             self.session.add_assistant(result.message())
