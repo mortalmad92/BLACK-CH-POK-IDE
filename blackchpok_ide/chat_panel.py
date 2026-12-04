@@ -172,6 +172,22 @@ class _MessageCard(tk.Frame):
         head.pack(fill="x", pady=(0, theme.SPACE_MD))
         self._head = head
         display_role = "Ви" if self.is_user else "Агент" if role == ROLE_AGENT else role
+        if role in (ROLE_USER, ROLE_AGENT):
+            # A real vector avatar, separate from the role and message body.
+            avatar = tk.Canvas(head, width=38, height=38, bd=0,
+                               highlightthickness=0, bg=bg, takefocus=0)
+            avatar.pack(side="left", padx=(0, 10))
+            fill = theme.ACCENT_SOFT if role == ROLE_AGENT else theme.BG_ACTIVE
+            avatar.create_oval(1, 1, 37, 37, fill=fill, outline="")
+            if role == ROLE_AGENT:
+                avatar._image = icons.get_icon("agent", color=theme.ACCENT,
+                                               size=24, master=avatar)
+                avatar.create_image(19, 19, image=avatar._image)
+            else:
+                avatar.create_oval(14, 8, 24, 18, outline=theme.FG_BRIGHT, width=2)
+                avatar.create_arc(9, 19, 29, 33, start=0, extent=180,
+                                  style="arc", outline=theme.FG_BRIGHT, width=2)
+            self.avatar = avatar
         self.role_label = tk.Label(head, text=display_role, bg=bg,
                                    fg=theme.ACCENT if role == ROLE_AGENT else theme.FG_BRIGHT,
                                    font=theme.font(12, "bold"))
@@ -682,27 +698,30 @@ class ChatPanel(tk.Frame):
     # ── побудова ───────────────────────────────────────────────────────────
     def _build(self) -> None:
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(0, weight=1)
+        # Match the reference: progress and collapsible work log above the
+        # conversation; the transcript alone takes the flexible space.
+        self.rowconfigure(0, weight=0)
         self.rowconfigure(1, weight=0)
-        self.rowconfigure(2, weight=0)
+        self.rowconfigure(2, weight=1)
+        self.rowconfigure(3, weight=0)
 
         self.thoughts_dock = tk.Frame(
             self, bg=theme.BG_CARD, bd=0,
             highlightthickness=1, highlightbackground=theme.BORDER,
         )
-        self.thoughts_dock.grid(row=1, column=0, sticky="ew", padx=theme.SPACE_MD, pady=(4, 4))
+        self.thoughts_dock.grid(row=1, column=0, sticky="ew", padx=theme.SPACE_LG, pady=(4, 10))
         self.thoughts_dock.columnconfigure(0, weight=1)
         self.thoughts_dock.grid_remove()
 
         _td_head = tk.Frame(self.thoughts_dock, bg=theme.BG_CARD)
-        _td_head.grid(row=1, column=0, columnspan=2, sticky="ew", padx=6, pady=(2, 0))
+        _td_head.grid(row=0, column=0, columnspan=2, sticky="ew", padx=10, pady=(4, 2))
         self._thoughts_title_lbl = tk.Label(
-            _td_head, text="Хід роботи агента", bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
-            font=theme.font(10, "bold"), padx=8, pady=6)
+            _td_head, text="Міркування та дії агента", bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
+            font=theme.font(11, "bold"), padx=4, pady=8)
         self._thoughts_title_lbl.pack(side="left")
 
         self._thoughts_grip = tk.Frame(self.thoughts_dock, bg=theme.BORDER, height=5, cursor="sb_v_double_arrow")
-        self._thoughts_grip.grid(row=0, column=0, columnspan=2, sticky="ew")
+        self._thoughts_grip.grid(row=3, column=0, columnspan=2, sticky="ew")
         def _start_thought_resize(e):
             self._thought_resize_y = e.y_root
             self._thought_resize_height = int(self._thoughts_text.cget("height"))
@@ -711,7 +730,7 @@ class ChatPanel(tk.Frame):
         def _drag_thoughts(e):
             if self._timeline_mode == "collapsed":
                 return
-            delta = self._thought_resize_y - e.y_root
+            delta = e.y_root - self._thought_resize_y
             self._set_timeline_size(self._thought_resize_height + delta // 20,
                                     self._thought_resize_pixels + delta)
 
@@ -854,7 +873,7 @@ class ChatPanel(tk.Frame):
                                   or theme.CHAT_MAX_WIDTH),
             gutter=theme.SPACE_MD,
         )
-        self.scroll.grid(row=0, column=0, sticky="nsew")
+        self.scroll.grid(row=2, column=0, sticky="nsew")
         self.feed = self.scroll.inner
         self._feed_host_container = self.scroll
 
@@ -892,7 +911,7 @@ class ChatPanel(tk.Frame):
                               or theme.COMPOSER_MAX_WIDTH),
                 gutter=theme.SPACE_MD,
             )
-            self.composer_column.grid(row=2, column=0, sticky="ew")
+            self.composer_column.grid(row=3, column=0, sticky="ew")
             host = self.composer_column.inner
         else:
             host = parent
@@ -913,9 +932,9 @@ class ChatPanel(tk.Frame):
         # 2a3. Етапи поточної задачі — там само, над композером: людина
         # бачить поділ великого завдання й те, на чому агент зараз стоїть,
         # не йдучи з поля вводу.
-        self.stage_strip = stage_strip.StageStrip(self.bottom_box, self.fonts)
-        self.stage_strip.grid(row=2, column=0, sticky="ew", padx=theme.SPACE_SM,
-                              pady=(0, theme.SPACE_SM))
+        self.stage_strip = stage_strip.StageStrip(self, self.fonts)
+        self.stage_strip.grid(row=0, column=0, sticky="ew", padx=theme.SPACE_LG,
+                              pady=(4, 4))
         self.stage_strip.on_open = self._open_stage_details
         self.stage_strip.grid_remove()
 
@@ -1210,7 +1229,7 @@ class ChatPanel(tk.Frame):
         self.voice_btn.grid(row=0, column=7, padx=(0, 4))
         self.image_btn = widgets.IconButton(tools_row, "\U0001f5bc", self._attach_image_dialog, bg=theme.BG_CARD, fg=theme.FG, icon="image", size=22, tooltip="\u0414\u043e\u0434\u0430\u0442\u0438 \u0437\u043e\u0431\u0440\u0430\u0436\u0435\u043d\u043d\u044f")
         self.image_btn.grid(row=0, column=8, padx=(0, 6))
-        self.send_btn = widgets.IconButton(tools_row, "\u27a4", self._send_from_box, bg=theme.ACCENT, fg=theme.ON_ACCENT, hover_bg=theme.ACCENT_HOVER, icon="send", size=24, tooltip="\u041d\u0430\u0434\u0456\u0441\u043b\u0430\u0442\u0438 (Enter)")
+        self.send_btn = widgets.IconButton(tools_row, "\u27a4", self._send_from_box, bg=theme.ACCENT, fg=theme.ON_ACCENT, hover_bg=theme.ACCENT_HOVER, icon="send", size=26, tooltip="\u041d\u0430\u0434\u0456\u0441\u043b\u0430\u0442\u0438 (Enter)")
         self.send_btn.grid(row=0, column=9)
 
         # 2c. Смуга статистики контексту — тонкий рядок під композером.
@@ -1332,7 +1351,7 @@ class ChatPanel(tk.Frame):
     def _new_card(self, role: str, accent: str = theme.FG_DIM,
                   bg: str = theme.BG_CARD) -> _MessageCard:
         card = _MessageCard(self.feed, self.fonts, role, accent=accent, bg=bg)
-        card.pack(fill="x", padx=theme.SPACE_SM, pady=(2, _MessageCard.GAP))
+        card.pack(fill="x", padx=theme.SPACE_MD, pady=(2, _MessageCard.GAP))
         self._cards.append(card)
         self._trim_cards()
         card.role_name = role
