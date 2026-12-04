@@ -164,6 +164,93 @@ class OwnerAuthorizationTests(unittest.TestCase):
         self.assertTrue(WalletCabinetDialog._sync_owner_access(ui))
         ui._build_owner_page.assert_called_once_with()
 
+    def _sync_fixture(self):
+        vault = self.path.parent / "drive"
+        vault.mkdir()
+        p = patch.object(mesh, "find_desktop_gdrive_vault", return_value=vault)
+        p.start()
+        self.addCleanup(p.stop)
+        return vault
+
+    def _wallet_fixture(self):
+        secret = "a" * 64
+        _, pub = mesh.generate_ed25519_keypair(secret)
+        return {"secret": secret, "address": mesh.address_from_pubkey(pub)}
+
+    def test_both_keys_backup_and_restore_in_both_directions(self):
+        vault = self._sync_fixture()
+        wallet = self.path.parent / "chpok_wallet.key"
+        wallet.write_text(json.dumps(self._wallet_fixture()), encoding="utf-8")
+        self.write()
+        first = mesh.smart_sync_existing_gdrive_keys(self.path.parent)
+        self.assertEqual((first["wallet"], first["owner"], first["updated"]), ("SYNCED", "SYNCED", 2))
+        for local in (self.path, wallet):
+            cloud = vault / local.name
+            self.assertEqual(local.read_bytes(), cloud.read_bytes())
+            local.unlink()
+        second = mesh.smart_sync_existing_gdrive_keys(self.path.parent)
+        self.assertEqual((second["wallet"], second["owner"], second["updated"]), ("SYNCED", "SYNCED", 2))
+        self.assertTrue(self.chain.is_owner())
+
+    def test_member_wallet_sync_without_owner_key(self):
+        vault = self._sync_fixture()
+        wallet = self.path.parent / "chpok_wallet.key"
+        wallet.write_text(json.dumps(self._wallet_fixture()), encoding="utf-8")
+        result = mesh.smart_sync_existing_gdrive_keys(self.path.parent)
+        self.assertEqual(result["wallet"], "SYNCED")
+        self.assertEqual(result["owner"], "ABSENT")
+        self.assertFalse((vault / self.path.name).exists())
+        self.assertFalse(self.chain.is_owner())
+
+    def test_conflicting_owner_copies_are_not_overwritten(self):
+        vault = self._sync_fixture()
+        self.write()
+        cloud = vault / self.path.name
+        cloud.write_text(json.dumps(dict(self.data, note="different")), encoding="utf-8")
+        old = (self.path.read_bytes(), cloud.read_bytes())
+        result = mesh.smart_sync_existing_gdrive_keys(self.path.parent)
+        self.assertEqual(result["owner"], "CONFLICT")
+        self.assertEqual((self.path.read_bytes(), cloud.read_bytes()), old)
+
+    def test_wallet_sync_does_not_replace_identity_or_downgrade_2fa(self):
+        vault = self._sync_fixture()
+        local = self.path.parent / "chpok_wallet.key"
+        cloud = vault / local.name
+        plain = self._wallet_fixture()
+        protected = dict(plain, totp_confirmed=True, totp_secret_enc="fixture")
+        local.write_text(json.dumps(plain), encoding="utf-8")
+        cloud.write_text(json.dumps(protected), encoding="utf-8")
+        self.assertEqual(mesh.smart_sync_existing_gdrive_keys(self.path.parent)["wallet"], "SYNCED")
+        self.assertEqual(json.loads(local.read_text()), protected)
+        local.write_text(json.dumps(plain), encoding="utf-8")
+        self.assertEqual(mesh.smart_sync_existing_gdrive_keys(self.path.parent, allow_wallet_pull=False)["wallet"], "REOPEN_REQUIRED")
+        self.assertEqual(json.loads(cloud.read_text()), protected)
+        secret = "b" * 64
+        _, pub = mesh.generate_ed25519_keypair(secret)
+        local.write_text(json.dumps({"secret": secret, "address": mesh.address_from_pubkey(pub)}), encoding="utf-8")
+        self.assertEqual(mesh.smart_sync_existing_gdrive_keys(self.path.parent)["wallet"], "CONFLICT")
+        self.assertEqual(json.loads(cloud.read_text()), protected)
+
+    def test_cabinet_requires_drive_and_matching_wallet(self):
+        data = self._wallet_fixture()
+        self.chain.wallet_path = self.path.parent / "chpok_wallet.key"
+        self.chain.wallet_path.write_text(json.dumps(data), encoding="utf-8")
+        self.chain.address, self.chain._secret = data["address"], data["secret"]
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=None):
+            self.assertEqual(self.chain.prepare_wallet_cabinet()["wallet"], "DRIVE_OFFLINE")
+        self._sync_fixture()
+        result = self.chain.prepare_wallet_cabinet()
+        self.assertEqual(result["wallet"], "SYNCED")
+        self.chain.address = "different"
+        self.assertEqual(self.chain.prepare_wallet_cabinet()["wallet"], "RESTART_REQUIRED")
+
+    def test_owner_tab_requires_synced_owner_copies(self):
+        self.write()
+        ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain), _vault_owner_status="CONFLICT")
+        self.assertFalse(WalletCabinetDialog._owner_access_allowed(ui))
+        ui._vault_owner_status = "SYNCED"
+        self.assertTrue(WalletCabinetDialog._owner_access_allowed(ui))
+
     def test_revoked_key_removes_open_owner_page_and_badge(self):
         import tkinter as tk
         from tkinter import ttk

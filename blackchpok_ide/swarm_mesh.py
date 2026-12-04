@@ -552,44 +552,13 @@ def _wallet_2fa_security_rank(p: Path) -> int:
         return -1
 
 
+_KEY_SYNC_LOCK = threading.RLock()
+
+
 def sync_keys_with_desktop_gdrive(chain_dir: Path) -> str:
-    """Anti-dupe canonical key sync with strict 2FA anti-downgrade protection."""
-    vdir = find_desktop_gdrive_vault()
-    if vdir is None:
-        return ""
-    # Owner identity is not a mutable wallet preference. Never replace either
-    # copy just because its timestamp is newer. Restore only a missing local
-    # copy after verifying the canonical signing key on this PC.
-    restore_missing_owner_key(chain_dir, vdir)
-    for fname in ("chpok_wallet.key", "user_identity.key", "wallet.json"):
-        loc = chain_dir / fname
-        cld = vdir / fname
-        if cld.is_file():
-            if not loc.is_file():
-                shutil.copy2(cld, loc)
-            else:
-                try:
-                    if loc.read_bytes() != cld.read_bytes():
-                        if fname in ("chpok_wallet.key", "wallet.json"):
-                            r_loc = _wallet_2fa_security_rank(loc)
-                            r_cld = _wallet_2fa_security_rank(cld)
-                            if r_loc > r_cld:
-                                shutil.copy2(loc, cld)
-                            elif r_cld > r_loc:
-                                shutil.copy2(cld, loc)
-                            elif loc.stat().st_mtime > cld.stat().st_mtime + 1.0:
-                                shutil.copy2(loc, cld)
-                            elif cld.stat().st_mtime > loc.stat().st_mtime + 1.0:
-                                shutil.copy2(cld, loc)
-                        elif loc.stat().st_mtime > cld.stat().st_mtime + 1.0:
-                            shutil.copy2(loc, cld)
-                        elif cld.stat().st_mtime > loc.stat().st_mtime + 1.0:
-                            shutil.copy2(cld, loc)
-                except Exception:
-                    pass
-        elif loc.is_file():
-            shutil.copy2(loc, cld)
-    return str(vdir)
+    """Compatibility entry point for the single bidirectional reconciler."""
+    result = smart_sync_existing_gdrive_keys(chain_dir)
+    return str(result["dir"]) if result["connected"] else ""
 
 
 def is_gdrive_installed() -> bool:
@@ -973,10 +942,16 @@ class BlackChpokChain:
         base = data_dir or default_chain_dir()
         base.mkdir(parents=True, exist_ok=True)
         self._isolated = bool(isolated)
+        self._uses_desktop_vault = data_dir is None and not isolated
         if not isolated:
             if data_dir is None:
                 discover_existing_key_files(base)
-            self.gdrive_vault_dir = sync_keys_with_desktop_gdrive(base) if data_dir is None else ""
+            self.gdrive_vault_dir = ""
+            if data_dir is None:
+                sync = smart_sync_existing_gdrive_keys(base)
+                self.gdrive_vault_dir = str(sync["dir"])
+                if sync["connected"] and sync["wallet"] not in ("ABSENT", "SYNCED"):
+                    raise PermissionError("Wallet copies require safe recovery before startup.")
         else:
             self.gdrive_vault_dir = ""
             self.owner_key_path = base / "_isolated_no_owner.key"
@@ -1054,6 +1029,25 @@ class BlackChpokChain:
                 hashlib.sha256(mail.encode("utf-8")).hexdigest(), OWNER_EMAIL_HASH):
             raise PermissionError("OWNER_ACCOUNT_MISMATCH")
         return private_key
+
+    def prepare_wallet_cabinet(self) -> dict[str, Any]:
+        """Require synchronized wallet copies before granting cabinet access."""
+        if getattr(self, "_isolated", False):
+            return {"connected": False, "wallet": "ISOLATED", "owner": "ABSENT"}
+        result = smart_sync_existing_gdrive_keys(self.wallet_path.parent)
+        if result["wallet"] != "SYNCED":
+            return result
+        try:
+            _, data = _validated_sync_data(self.wallet_path, False)
+            if data["address"] != self.address or data["secret"] != self._secret:
+                result["wallet"] = "RESTART_REQUIRED"
+                return result
+            self.google_email = str(data.get("google_email") or "")
+            self.passkey_enabled = bool(data.get("passkey_enabled", False))
+            self.totp_secret = str(data.get("totp_secret") or "")
+        except Exception:
+            result["wallet"] = "INVALID_OR_UNREADABLE"
+        return result
 
     def owner_access_status(self) -> str:
         """Safe diagnostic code, without key material, email or file contents."""
@@ -1497,7 +1491,8 @@ class BlackChpokChain:
 
     def _save_wallet_fields(self, addr: str, secret: str, totp: str, passkey: bool, email: str) -> None:
         atomic_safe_write_wallet_json(self.wallet_path, {"address": addr, "secret": secret, "totp_secret": totp, "passkey_enabled": passkey, "google_email": email})
-        sync_keys_with_desktop_gdrive(self.wallet_path.parent)
+        if getattr(self, "_uses_desktop_vault", False):
+            smart_sync_existing_gdrive_keys(self.wallet_path.parent, allow_wallet_pull=False)
 
     def update_security(self, *, passkey_enabled: bool | None = None, google_email: str | None = None) -> None:
         if passkey_enabled is not None:
@@ -2009,17 +2004,8 @@ class GlobalNeuroMeshNode:
             cdir = self.chain.wallet_path.parent
             while getattr(self, "_bg_sync_running", False):
                 try:
-                    vdir = find_desktop_gdrive_vault()
-                    if vdir is not None:
-                        for fname, is_own in (("chpok_wallet.key", False), ("owner_master.key", True)):
-                            loc = cdir / fname
-                            cld = vdir / fname
-                            ok_l, _ = verify_single_key_hashes(loc, is_owner_file=is_own)
-                            ok_c, _ = verify_single_key_hashes(cld, is_owner_file=is_own)
-                            if ok_l and (not ok_c or loc.read_bytes() != cld.read_bytes()):
-                                shutil.copy2(loc, cld)
-                            elif ok_c and not ok_l:
-                                shutil.copy2(cld, loc)
+                    if getattr(self.chain, "_uses_desktop_vault", False):
+                        smart_sync_existing_gdrive_keys(cdir, allow_wallet_pull=False)
                 except Exception:
                     pass
                 time.sleep(interval_sec)
@@ -2137,58 +2123,118 @@ def _detect_google_drive_roots() -> list[Path]:
     return roots
 
 
-def smart_sync_existing_gdrive_keys(local_dir: Path) -> dict[str, Any]:
-    """Updates ONLY already-existing wallet/key files in Google Drive if SHA-256 differs. Never creates new files."""
-    import hashlib
+def _validated_sync_data(path: Path, owner: bool) -> tuple[bytes, dict[str, Any]]:
+    """Validate exactly the bytes to be copied; never report secret values."""
+    raw = path.read_bytes()
+    data = json.loads(raw.decode("utf-8-sig"))
+    if not isinstance(data, dict):
+        raise ValueError("KEY_FORMAT_INVALID")
+    if owner:
+        _verified_owner_private_key(data)
+    else:
+        secret = str(data.get("secret") or "")
+        address = str(data.get("address") or "")
+        if len(secret) < 32:
+            raise ValueError("WALLET_INVALID")
+        legacy = "chpok1" + hashlib.sha256(secret.encode("utf-8")).hexdigest()[:38]
+        _, public = generate_ed25519_keypair(secret)
+        if address not in (legacy, address_from_pubkey(public)):
+            raise ValueError("WALLET_IDENTITY_INVALID")
+    return raw, data
 
-    target_names = ("wallet.json", "chpok_wallet.key", "user_identity.key")
-    vault_folders = ("BlackChpokIDE_Vault", "BlackChpokChain", "BlackChpokIDE", "")
 
-    gd_roots = _detect_google_drive_roots()
-    if not gd_roots:
-        return {"connected": False, "checked": 0, "updated": 0, "dir": ""}
-
-    gd_dir: Path | None = None
-    for root in gd_roots:
-        for vf in vault_folders:
-            cand = (root / vf) if vf else root
-            try:
-                if cand.is_dir() and any((cand / fn).is_file() for fn in target_names):
-                    gd_dir = cand
-                    break
-            except Exception:
-                continue
-        if gd_dir is not None:
-            break
-
-    if gd_dir is None:
-        gd_dir = gd_roots[0]
-
-    checked = 0
-    updated = 0
-
-    def _sha256(fp: Path) -> str:
-        h = hashlib.sha256()
-        with fp.open("rb") as f:
-            for chunk in iter(lambda: f.read(65536), b""):
-                h.update(chunk)
-        return h.hexdigest()
-
-    for name in target_names:
-        src = Path(local_dir) / name
-        dst = gd_dir / name
-        # ?????? ???????: ????????? ?????? ???? ???? ??? ????? ?? Google Drive, ????? ?? ?????????
-        if not src.is_file() or not dst.is_file():
-            continue
-        checked += 1
+def _write_missing_key(path: Path, raw: bytes) -> None:
+    with path.open("xb") as out:
         try:
-            if _sha256(src) != _sha256(dst) and src.stat().st_mtime >= dst.stat().st_mtime:
-                dst.write_bytes(src.read_bytes())
-                updated += 1
-        except Exception:
-            pass
+            out.write(raw)
+        except OSError:
+            out.close()
+            path.unlink(missing_ok=True)
+            raise
 
-    return {"connected": True, "checked": checked, "updated": updated, "dir": str(gd_dir)}
+
+def _wallet_protection_preserved(source: dict, target: dict) -> bool:
+    if any(source.get(k) != target.get(k) for k in ("address", "secret")):
+        return False
+    for k in ("totp_confirmed", "totp_secret_enc", "onchain_2fa_commitment",
+              "auth_verifier", "auth_salt", "secret_hex", "key_id", "passkey_enabled"):
+        if target.get(k) and source.get(k) != target.get(k):
+            return False
+    if target.get("totp_secret") and source.get("totp_secret") != target.get("totp_secret"):
+        if not (source.get("totp_secret_enc") and source.get("totp_confirmed")
+                and not target.get("totp_secret_enc")):
+            return False
+    return True
+
+
+def _reconcile_key_pair(local: Path, cloud: Path, *, owner: bool,
+                        allow_wallet_pull: bool = True) -> tuple[str, bool, bool]:
+    try:
+        has_local, has_cloud = local.exists(), cloud.exists()
+        if not has_local and not has_cloud:
+            return ("ABSENT", False, False)
+        if not has_local:
+            if not owner and not allow_wallet_pull:
+                return ("REOPEN_REQUIRED", False, False)
+            raw, _ = _validated_sync_data(cloud, owner)
+            _write_missing_key(local, raw)
+            return ("SYNCED", True, True)
+        if not has_cloud:
+            raw, _ = _validated_sync_data(local, owner)
+            _write_missing_key(cloud, raw)
+            return ("SYNCED", True, False)
+        local_raw, local_data = _validated_sync_data(local, owner)
+        cloud_raw, cloud_data = _validated_sync_data(cloud, owner)
+        if hmac.compare_digest(hashlib.sha256(local_raw).digest(),
+                               hashlib.sha256(cloud_raw).digest()):
+            return ("SYNCED", False, False)
+        if owner:
+            return ("CONFLICT", False, False)
+        local_safe = _wallet_protection_preserved(local_data, cloud_data)
+        cloud_safe = _wallet_protection_preserved(cloud_data, local_data)
+        if local_safe and (not cloud_safe or local.stat().st_mtime_ns > cloud.stat().st_mtime_ns):
+            raw, target, expected = local_raw, cloud, cloud_raw
+        elif cloud_safe and (not local_safe or cloud.stat().st_mtime_ns > local.stat().st_mtime_ns):
+            if not allow_wallet_pull:
+                return ("REOPEN_REQUIRED", False, False)
+            raw, target, expected = cloud_raw, local, local_raw
+        else:
+            return ("CONFLICT", False, False)
+        tmp = target.with_name("." + target.name + "." + secrets.token_hex(8) + ".tmp")
+        try:
+            _write_missing_key(tmp, raw)
+            if target.read_bytes() != expected:
+                return ("CONFLICT", False, False)
+            os.replace(tmp, target)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return ("SYNCED", True, target == local)
+    except Exception:
+        return ("INVALID_OR_UNREADABLE", False, False)
+
+
+def smart_sync_existing_gdrive_keys(local_dir: Path, *, allow_wallet_pull: bool = True) -> dict[str, Any]:
+    """Reconcile canonical local and mounted Drive files in either direction."""
+    result = {"connected": False, "checked": 0, "updated": 0, "dir": "",
+              "wallet": "DRIVE_OFFLINE", "owner": "DRIVE_OFFLINE",
+              "wallet_local_changed": False}
+    with _KEY_SYNC_LOCK:
+        vault = find_desktop_gdrive_vault()
+        if vault is None:
+            return result
+        local_dir = Path(local_dir)
+        local_dir.mkdir(parents=True, exist_ok=True)
+        result.update(connected=True, dir=str(vault))
+        for field, name in (("wallet", "chpok_wallet.key"), ("owner", "owner_master.key")):
+            status, updated, changed = _reconcile_key_pair(
+                local_dir / name, vault / name, owner=(field == "owner"),
+                allow_wallet_pull=allow_wallet_pull)
+            result[field] = status
+            result["checked"] += int(status != "ABSENT")
+            result["updated"] += int(updated)
+            if field == "wallet":
+                result["wallet_local_changed"] = changed
+        return result
 
 
 def atomic_safe_write_wallet_json(target_path: Path, new_data: dict[str, Any]) -> None:
@@ -2242,8 +2288,10 @@ def atomic_safe_write_wallet_json(target_path: Path, new_data: dict[str, Any]) -
 
     # 5. ????????????? ??????? ????? ? Google Drive (?? ????????? ????? ??????????)
     try:
-        if "smart_sync_existing_gdrive_keys" in globals():
-            smart_sync_existing_gdrive_keys(target_path.parent)
+        if (target_path.name == "chpok_wallet.key"
+                and target_path.parent == default_chain_dir()
+                and "smart_sync_existing_gdrive_keys" in globals()):
+            smart_sync_existing_gdrive_keys(target_path.parent, allow_wallet_pull=False)
     except Exception:
         pass
 

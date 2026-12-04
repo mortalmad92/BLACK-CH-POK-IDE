@@ -251,7 +251,14 @@ def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str
 class WalletCabinetDialog(tk.Toplevel):
     def __init__(self, master: tk.Misc, node: swarm_mesh.GlobalNeuroMeshNode | None = None) -> None:
         super().__init__(master)
-        self.node = node or swarm_mesh.GlobalNeuroMeshNode()
+        self.withdraw()
+        try:
+            self.node = node or swarm_mesh.GlobalNeuroMeshNode()
+        except Exception:
+            messagebox.showwarning("BlackChpok Wallet",
+                "Не вдалося підготувати гаманець. Перевірте Google Drive і копії ключів; нічого не видаляйте.", parent=master)
+            self.destroy()
+            return
         self.title("BlackChpok 3.1.0  CHPOK Wallet & Account")
         self.configure(bg=theme.BG)
         self.minsize(960, 640)
@@ -267,13 +274,18 @@ class WalletCabinetDialog(tk.Toplevel):
             theme.apply_modern_ttk_2026(self)
         except Exception:
             pass
-        chain_dir = self.node.chain.wallet_path.parent
+        sync = self.node.chain.prepare_wallet_cabinet()
+        self._vault_owner_status = sync.get("owner", "ABSENT")
+        if not sync.get("connected") or sync.get("wallet") != "SYNCED":
+            code = sync.get("wallet", "DRIVE_OFFLINE")
+            messagebox.showwarning("BlackChpok Wallet",
+                f"Для входу потрібен підключений Google Drive Desktop та однакові дійсні копії гаманця. Статус: {code}. Ключі не видаляйте.", parent=master)
+            self._alive = False
+            self.destroy()
+            return
+        if sync.get("wallet_local_changed"):
+            master._chpok_2fa_verified_until = 0.0
         self.node.chain.ensure_user_identity_key()
-        if not getattr(self.node.chain, "_isolated", False) and not getattr(self.node.chain, "_force_non_owner", False):
-            vault = swarm_mesh.find_desktop_gdrive_vault()
-            if vault is not None:
-                swarm_mesh.restore_missing_owner_key(chain_dir, vault)
-        swarm_mesh.smart_sync_existing_gdrive_keys(chain_dir)
         cfg_2fa = self.node.chain.get_2fa_settings()
         lock_mins = int(cfg_2fa.get("auto_lock_minutes", 0))
         if self.node.chain.is_2fa_confirmed() and self.node.chain.has_recoverable_2fa_secret() and lock_mins > 0 and time.time() > float(getattr(master, "_chpok_2fa_verified_until", 0.0)):
@@ -394,7 +406,8 @@ class WalletCabinetDialog(tk.Toplevel):
 
     def _owner_access_allowed(self) -> bool:
         try:
-            return self.node.chain.is_owner() is True
+            return (getattr(self, "_vault_owner_status", "SYNCED") == "SYNCED"
+                    and self.node.chain.is_owner() is True)
         except Exception:
             return False
 
@@ -418,6 +431,8 @@ class WalletCabinetDialog(tk.Toplevel):
         diagnostic = getattr(self, "_owner_diagnostic", None)
         if diagnostic is not None:
             code = self.node.chain.owner_access_status()
+            if code == "OWNER_VERIFIED" and not allowed:
+                code = "OWNER_VAULT_" + getattr(self, "_vault_owner_status", "UNVERIFIED")
             diagnostic.configure(text=f"Owner access: {code}",
                                  fg=theme.SUCCESS if allowed else theme.FG_DIM)
         return allowed
@@ -809,8 +824,12 @@ class WalletCabinetDialog(tk.Toplevel):
             if not getattr(self, "_alive", False):
                 return
             now_s = _dt.datetime.now().strftime("%H:%M:%S")
-            res = swarm_mesh.smart_sync_existing_gdrive_keys(self.node.chain.wallet_path.parent)
-            if not res.get("connected"):
+            res = swarm_mesh.smart_sync_existing_gdrive_keys(self.node.chain.wallet_path.parent, allow_wallet_pull=False)
+            self._vault_owner_status = res.get("owner", "DRIVE_OFFLINE")
+            if res.get("connected") and (res.get("wallet") != "SYNCED"
+                    or res.get("owner") not in ("ABSENT", "SYNCED")):
+                _set_hdr(f"Google Drive: wallet={res.get('wallet')} / owner={res.get('owner')}", theme.WARN)
+            elif not res.get("connected"):
                 _set_hdr(f"\u2705 \u0423\u0441\u043f\u0456\u0445! \u0417\u0431\u0435\u0440\u0435\u0436\u0435\u043d\u043e \u043b\u043e\u043a\u0430\u043b\u044c\u043d\u043e (Google Drive \u043d\u0435 \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u043e) \u00b7 {now_s}", theme.SUCCESS)
             else:
                 chk = int(res.get("checked", 0))
@@ -836,12 +855,17 @@ class WalletCabinetDialog(tk.Toplevel):
         try:
             import datetime as _dt
             now_s = _dt.datetime.now().strftime("%H:%M:%S")
-            res = swarm_mesh.smart_sync_existing_gdrive_keys(self.node.chain.wallet_path.parent)
+            res = swarm_mesh.smart_sync_existing_gdrive_keys(self.node.chain.wallet_path.parent, allow_wallet_pull=False)
+            self._vault_owner_status = res.get("owner", "DRIVE_OFFLINE")
             if not res.get("connected"):
                 self.gd_badge.configure(
                     text="\u25cb Google Drive Offline (\u043b\u043e\u043a\u0430\u043b\u044c\u043d\u0438\u0439 \u0434\u0438\u0441\u043a \u043d\u0435 \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u043e)",
                     fg=theme.WARN,
                 )
+            elif res.get("wallet") != "SYNCED" or res.get("owner") not in ("ABSENT", "SYNCED"):
+                self.gd_badge.configure(
+                    text=f"Google Drive: wallet={res.get('wallet')} / owner={res.get('owner')}",
+                    fg=theme.WARN)
             else:
                 chk = int(res.get("checked", 0))
                 upd = int(res.get("updated", 0))
