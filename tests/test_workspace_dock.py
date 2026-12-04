@@ -537,6 +537,66 @@ class WorkspaceDockTests(unittest.TestCase):
         first.assert_not_called()
         second.assert_called_once_with()
 
+    def test_tool_catalog_filters_and_retains_separate_drafts(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.tools_panel import ToolsPanel
+        registry = Mock()
+        registry.tool_schemas.return_value = [
+            {"function": {"name": "read_file", "parameters": {
+                "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
+            {"function": {"name": "write_file", "parameters": {
+                "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+                "required": ["path", "content"]}}},
+            {"function": {"name": "memory_search", "parameters": {
+                "properties": {"query": {"type": "string"}}}}},
+        ]
+        manager = Mock()
+        manager.tool_catalog.return_value = [{"full_name": "mcp__test__scan",
+                                               "server": "test"}]
+        manager.tool_schemas.return_value = [
+            {"function": {"name": "mcp__test__scan", "parameters": {
+                "properties": {"depth": {"type": "integer"}}, "required": ["depth"]}}}]
+        panel = ToolsPanel(self.root, theme.Theme(self.root), registry, mcp_manager=manager)
+        panel.pack(fill="both", expand=True)
+        self.root.update()
+        self.assertEqual(len(panel._items), 4)
+        panel._toggle("write_file")
+        panel._write_field(panel._forms["path"], "a.txt")
+        panel._write_field(panel._forms["content"], "first\nsecond\n")
+        panel._toggle("read_file")
+        self.assertEqual(panel.selected_arguments()["path"], "")
+        panel._write_field(panel._forms["path"], "b.txt")
+        panel.query_var.set("memory")
+        self.assertEqual([i["name"] for i in panel._shown], ["memory_search"])
+        panel.query_var.set("")
+        panel._toggle("write_file")
+        self.assertEqual(panel.selected_arguments(), {"path": "a.txt", "content": "first\nsecond\n"})
+        panel.category_var.set("MCP")
+        self.assertEqual([i["name"] for i in panel._shown], ["mcp__test__scan"])
+        panel._toggle("mcp__test__scan")
+        panel._write_field(panel._forms["depth"], "3")
+        self.assertEqual(panel._parse_arguments(panel._shown[0], panel.selected_arguments()),
+                         {"depth": 3})
+        registry.call.assert_not_called()
+        manager.call.assert_not_called()
+
+    def test_tool_arguments_validate_types_and_preserve_text(self):
+        from blackchpok_ide.tools_panel import ToolsPanel, builtin_tools
+        item = builtin_tools([{"function": {"name": "test", "parameters": {
+            "properties": {"count": {"type": "integer"}, "raw": {"type": "boolean"},
+                           "items": {"type": "array"}, "config": {"type": "object"},
+                           "content": {"type": "string"}, "rate": {"type": "number"}},
+            "required": ["count"]}}}])[0]
+        values = {"count": "2", "raw": "false", "items": "[1,2]", "config": '{"a":1}',
+                  "content": "  hello\n", "rate": "0.5"}
+        expected = {"count": 2, "raw": False, "items": [1, 2], "config": {"a": 1},
+                    "content": "  hello\n", "rate": 0.5}
+        self.assertEqual(ToolsPanel._parse_arguments(item, values), expected)
+        for key, invalid in (("count", ""), ("raw", "yes"), ("items", "{}"),
+                             ("config", "[]"), ("rate", "nan")):
+            with self.assertRaises(ValueError):
+                ToolsPanel._parse_arguments(item, {**values, key: invalid})
+
     def test_model_selector_live_filter_and_empty_state(self):
         from blackchpok_ide import providers, theme
         from blackchpok_ide.model_selector import ModelSelector
