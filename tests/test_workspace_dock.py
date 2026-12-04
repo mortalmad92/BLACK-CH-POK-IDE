@@ -216,7 +216,10 @@ class WorkspaceDockTests(unittest.TestCase):
                 actual = tkfont.Font(root=self.root, font=button.cget("font"))
                 self.assertFalse(actual.actual("overstrike"), key)
                 self.assertFalse(actual.actual("underline"), key)
-                self.assertEqual(int(button.cget("underline")), -1)
+                # Tk versions may return either an empty index or -1
+                # when no individual character is underlined.
+                underline = str(button.cget("underline"))
+                self.assertIn(underline, ("", "-1"), key)
                 self.assertTrue(button.winfo_viewable(), key)
                 self.assertGreaterEqual(button.winfo_height(), actual.metrics("linespace"), key)
                 self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth(), key)
