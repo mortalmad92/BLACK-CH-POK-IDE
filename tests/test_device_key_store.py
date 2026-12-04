@@ -260,3 +260,69 @@ class RecoveryCheckpointTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             device.enroll_pinned_wallet(self.address, "wrong", self.local, self.cloud, consent=True)
         self.backend.set_password.assert_not_called()
+
+
+    def test_encrypted_preferences_commit_preserves_full_state_and_previous_revision(self):
+        first = self.revision()
+        old = self.pin(first, consent=True)
+        new = device.commit_pinned_wallet_preferences(
+            self.address, {"gpu_allocation_pct": 60, "chat_require_2fa": True},
+            self.local, self.cloud, expected_checkpoint=old, recovery_passphrase=self.password)
+        self.assertNotEqual(new, old)
+        self.assertEqual(device.load_checkpoint(self.address), new)
+        expected = dict(json.loads(self.raw), gpu_allocation_pct=60, chat_require_2fa=True)
+        self.assertEqual(device.open_pinned_wallet_data(self.address, self.local, self.cloud,
+                         recovery_passphrase=self.password), expected)
+        self.assertEqual(vault.recover_encrypted_revision(first, "wallet", self.password,
+                         self.local, self.cloud, expected_manifest_sha256=old[1]), self.raw)
+        self.assertFalse((self.local / "chpok_wallet.key").exists())
+        self.assertFalse((self.cloud / "chpok_wallet.key").exists())
+
+    def test_encrypted_preferences_reject_stale_checkpoint_and_identity_changes(self):
+        old = self.pin(self.revision(), consent=True)
+        for changes in ({"secret": "b"*64}, {"totp_confirmed": False}, {"gpu_allocation_pct": True}):
+            with self.assertRaises((PermissionError, ValueError)):
+                device.commit_pinned_wallet_preferences(self.address, changes,
+                    self.local, self.cloud, expected_checkpoint=old, recovery_passphrase=self.password)
+        with self.assertRaises(PermissionError):
+            device.commit_pinned_wallet_preferences(self.address, {"gpu_allocation_pct": 60},
+                self.local, self.cloud, expected_checkpoint=("0"*32, "0"*64),
+                recovery_passphrase=self.password)
+        self.assertEqual(device.load_checkpoint(self.address), old)
+
+    def test_encrypted_preferences_cannot_weaken_authentication(self):
+        raw = json.dumps(dict(json.loads(self.raw), auto_lock_minutes=1, chat_require_2fa=True)).encode()
+        old = self.pin(self.revision(raw), consent=True)
+        for changes in ({"auto_lock_minutes": 0}, {"auto_lock_minutes": 3},
+                        {"chat_require_2fa": False}):
+            with self.assertRaises(PermissionError):
+                device.commit_pinned_wallet_preferences(self.address, changes,
+                    self.local, self.cloud, expected_checkpoint=old, recovery_passphrase=self.password)
+        self.assertEqual(device.load_checkpoint(self.address), old)
+
+    def test_interrupted_encrypted_update_keeps_previous_checkpoint(self):
+        old = self.pin(self.revision(), consent=True)
+        with patch.object(vault, "create_encrypted_revision", side_effect=OSError("fixture interruption")):
+            with self.assertRaises(OSError):
+                device.commit_pinned_wallet_preferences(self.address, {"gpu_allocation_pct": 60},
+                    self.local, self.cloud, expected_checkpoint=old, recovery_passphrase=self.password)
+        self.assertEqual(device.load_checkpoint(self.address), old)
+        self.assertEqual(device.open_pinned_wallet_data(self.address, self.local, self.cloud,
+                         recovery_passphrase=self.password), json.loads(self.raw))
+
+    def test_native_checkpoint_write_failure_retains_previous_revision(self):
+        old = self.pin(self.revision(), consent=True)
+        self.backend.set_password.side_effect = OSError("fixture store failure")
+        with self.assertRaises(device.DeviceStoreUnavailable):
+            device.commit_pinned_wallet_preferences(self.address, {"gpu_allocation_pct": 60},
+                self.local, self.cloud, expected_checkpoint=old, recovery_passphrase=self.password)
+        self.assertEqual(device.load_checkpoint(self.address), old)
+
+    def test_remembered_wallet_update_enrolls_new_ciphertext_before_commit(self):
+        old = self.pin(self.revision(), consent=True)
+        device.enroll_pinned_wallet(self.address, self.password, self.local, self.cloud, consent=True)
+        new = device.commit_pinned_wallet_preferences(self.address, {"gpu_allocation_pct": 60},
+                    self.local, self.cloud, expected_checkpoint=old)
+        self.assertEqual(device.load_checkpoint(self.address), new)
+        self.assertEqual(device.open_pinned_wallet_data(self.address, self.local, self.cloud),
+                         dict(json.loads(self.raw), gpu_allocation_pct=60))

@@ -278,3 +278,101 @@ def open_pinned_wallet_data(address: str, local_dir: Path, cloud_dir: Path, *,
         if _parse_checkpoint(_call(backend, "get_password", _checkpoint_account(address))) != checkpoint:
             raise PermissionError("Trusted checkpoint changed during unlock.")
         return result
+
+
+# Preference changes are intentionally distinct from credential rotation.
+# PIN/password and authenticator changes need their own authenticated flow.
+_SAFE_WALLET_PREFERENCES = {"gpu_allocation_pct", "auto_lock_minutes", "chat_require_2fa"}
+
+
+def commit_pinned_wallet_preferences(address: str, changes: dict,
+                                     local_dir: Path, cloud_dir: Path, *,
+                                     expected_checkpoint: tuple[str, str],
+                                     recovery_passphrase: str | None = None
+                                     ) -> tuple[str, str]:
+    """Persist a new encrypted wallet revision, then advance its native checkpoint.
+
+    The old revision is never overwritten. Until the checkpoint is advanced,
+    interrupted writes leave it authoritative. A native write/readback error
+    is an uncertain commit; the caller must reopen from the actual checkpoint.
+    This is a storage API, not permission to change security preferences.
+    """
+    if not isinstance(changes, dict) or not set(changes) <= _SAFE_WALLET_PREFERENCES:
+        raise PermissionError("Credential or identity changes require a separate authorization flow.")
+    if ("gpu_allocation_pct" in changes and
+            (type(changes["gpu_allocation_pct"]) is not int
+             or not 10 <= changes["gpu_allocation_pct"] <= 100)):
+        raise ValueError("Invalid GPU allocation.")
+    if ("auto_lock_minutes" in changes and
+            (type(changes["auto_lock_minutes"]) is not int
+             or changes["auto_lock_minutes"] not in (0, 1, 2, 3))):
+        raise ValueError("Invalid auto-lock preference.")
+    if "chat_require_2fa" in changes and type(changes["chat_require_2fa"]) is not bool:
+        raise ValueError("Invalid chat authentication preference.")
+    account = _checkpoint_account(address)
+    with _LOCK:
+        backend = _native_backend()
+        current, local, cloud, encrypted = _pinned_wallet_material(
+            backend, address, local_dir, cloud_dir)
+        if current != expected_checkpoint:
+            raise PermissionError("Trusted checkpoint changed; reopen wallet.")
+        remembered = recovery_passphrase is None
+        password = recovery_passphrase if not remembered else _call(
+            backend, "get_password", _account(encrypted, "wallet"))
+        if not isinstance(password, str) or not password:
+            raise PermissionError("Recovery passphrase required.")
+        _, blobs, keys = vault._verified_revision(local, cloud, current[0], password, current[1])
+        if not hmac.compare_digest(blobs[vault._NAMES["wallet"]], encrypted):
+            raise PermissionError("Encrypted wallet changed during verification.")
+        old = json.loads(keys["wallet"].decode("utf-8-sig"))
+        if old.get("address") != address:
+            raise PermissionError("Pinned wallet identity mismatch.")
+        # Ordinary settings updates cannot disable an existing 2FA requirement
+        # or lengthen an existing automatic lock interval.
+        if old.get("chat_require_2fa") and changes.get("chat_require_2fa") is False:
+            raise PermissionError("Disabling authentication requires separate authorization.")
+        old_lock = old.get("auto_lock_minutes", 2)
+        new_lock = changes.get("auto_lock_minutes", old_lock)
+        if old_lock in (1, 2, 3) and (new_lock == 0 or new_lock > old_lock):
+            raise PermissionError("Weakening auto-lock requires separate authorization.")
+        updated = dict(old)
+        updated.update(changes)
+        if updated == old:
+            return current
+        if remembered and "owner" in keys:
+            raise PermissionError("Owner revision updates require explicit recovery credentials.")
+        raw = json.dumps(updated, ensure_ascii=False).encode("utf-8")
+        revision = vault.create_encrypted_revision(raw, password, local_dir, cloud_dir,
+                                                     owner_raw=keys.get("owner"))
+        new_local, new_cloud = vault._revision_dirs(local_dir, cloud_dir, revision)
+        manifest, new_blobs, new_keys = vault._verified_revision(
+            new_local, new_cloud, revision, password)
+        if new_keys["wallet"] != raw or new_keys.get("owner") != keys.get("owner"):
+            raise PermissionError("New encrypted revision did not preserve wallet state.")
+        # Require complete identical copies at both mounted destinations before
+        # committing the pointer, not just successful decryption of one copy.
+        for filename, blob in (*new_blobs.items(), (vault._MANIFEST, manifest)):
+            for directory in (new_local, new_cloud):
+                if not hmac.compare_digest(vault._read(directory / filename), blob):
+                    raise ValueError("New encrypted revision is incomplete.")
+        new = (revision, hashlib.sha256(manifest).hexdigest())
+        if remembered:
+            # Extend previously explicit device enrollment to the replacement
+            # ciphertext before publishing its checkpoint. Keep the old record
+            # so an interruption cannot lock the user out of the old revision.
+            unlock_account = _account(new_blobs[vault._NAMES["wallet"]], "wallet")
+            existing = _call(backend, "get_password", unlock_account)
+            if existing is not None:
+                raise DeviceStoreUnavailable("New revision enrollment conflicts.")
+            _call(backend, "set_password", unlock_account, password)
+            stored = _call(backend, "get_password", unlock_account)
+            if not isinstance(stored, str) or not hmac.compare_digest(
+                    stored.encode("utf-8"), password.encode("utf-8")):
+                raise DeviceStoreUnavailable("New revision enrollment could not be verified.")
+        if _parse_checkpoint(_call(backend, "get_password", account)) != current:
+            raise PermissionError("Trusted checkpoint changed during update.")
+        encoded = json.dumps({"revision": new[0], "manifest_sha256": new[1]}, sort_keys=True)
+        _call(backend, "set_password", account, encoded)
+        if _parse_checkpoint(_call(backend, "get_password", account)) != new:
+            raise DeviceStoreUnavailable("Checkpoint commit uncertain; reopen wallet.")
+        return new
