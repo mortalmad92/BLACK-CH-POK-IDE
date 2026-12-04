@@ -107,6 +107,35 @@ def _working_ceiling(value: Any) -> int:
     return 0 if number < 0 else number
 
 
+class _SettingsPage(widgets.ScrollFrame):
+    """A settings form must remain reachable even in a small dialog."""
+
+    def __init__(self, master):
+        super().__init__(master, bg=theme.BG)
+        self.hide_scrollbar_when_needed = False
+        self.horizontal = ttk.Scrollbar(self, orient="horizontal", command=self.canvas.xview)
+        self.horizontal.grid(row=1, column=0, sticky="ew")
+        self.canvas.configure(xscrollcommand=self.horizontal.set)
+
+    def _on_canvas_configure(self, event) -> None:
+        self._fit_content(event.width)
+
+    def _fit_content(self, width=None) -> None:
+        if width is None:
+            width = self.canvas.winfo_width()
+        target = max(1, int(width), self.inner.winfo_reqwidth())
+        if float(self.canvas.itemcget(self._window, "width")) != target:
+            self.canvas.itemconfigure(self._window, width=target)
+
+    def sync_scrollregion(self) -> None:
+        try:
+            self._fit_content()
+            bbox = self.canvas.bbox("all")
+            self.canvas.configure(scrollregion=bbox or (0, 0, 0, 0))
+        except tk.TclError:
+            return
+
+
 class SettingsDialog(tk.Toplevel):
     def __init__(self, master: tk.Misc, fonts: theme.Theme, settings: Settings,
                  on_saved: Optional[Callable[[], None]] = None,
@@ -159,69 +188,46 @@ class SettingsDialog(tk.Toplevel):
         self.lift()
 
     def _build(self) -> None:
-        # Footer пакується ПЕРШИМ (side="bottom"): pack резервує нижню смугу
-        # одразу, і жодна висока вкладка не виганяє кнопки «Зберегти» за
-        # край — саме це траплялось на вкладці «Соцмережі» (889 px).
-        footer = ttk.Frame(self)
-        footer.pack(side="bottom", fill="x", padx=12, pady=12)
-        ttk.Button(footer, text="Скасувати", command=self.destroy).pack(side="right", padx=(6, 0))
-        ttk.Button(footer, text="Зберегти", style="Accent.TButton", command=self._save).pack(side="right")
+        # Reserve the footer before laying out the scrollable forms.
+        footer = tk.Frame(self, bg=theme.BG_ALT)
+        footer.pack(side="bottom", fill="x", padx=16, pady=(8, 12))
+        tk.Label(footer, text="Зміни застосовуються після збереження",
+                 bg=theme.BG_ALT, fg=theme.FG_DIM, font=theme.font(9),
+                 anchor="w").pack(side="left", fill="x", expand=True)
+        ttk.Button(footer, text="Скасувати", command=self.destroy).pack(side="right")
+        ttk.Button(footer, text="Зберегти", style="Accent.TButton",
+                   command=self._save).pack(side="right", padx=(0, 8))
 
-        
-        hero_sd = tk.Frame(self, bg=theme.BG_ELEVATED, highlightthickness=1, highlightbackground=theme.BORDER)
-        hero_sd.pack(fill="x", padx=12, pady=(10, 4))
-        tk.Label(
-            hero_sd,
-            text="\u25c8 BlackChpok IDE 3.1.0  \u00b7  Control Center",
-            bg=theme.BG_ELEVATED, fg=theme.FG_BRIGHT, font=theme.font(11, "bold"),
-        ).pack(side="left", padx=12, pady=8)
-        tk.Label(
-            hero_sd,
-            text="NEUROMESH \u221e  \u00b7  BlackChpok Chain ($CHPOK)  Mainline DHT",
-            bg=theme.ACCENT_SOFT, fg=theme.ACCENT, font=theme.font(8, "bold"), padx=8, pady=3,
-        ).pack(side="left", padx=(4, 8))
+        header = tk.Frame(self, bg=theme.BG_ALT)
+        header.pack(fill="x", padx=16, pady=(14, 10))
+        heading = tk.Frame(header, bg=theme.BG_ALT)
+        heading.pack(side="left", fill="x", expand=True)
+        tk.Label(heading, text="Налаштування", bg=theme.BG_ALT,
+                 fg=theme.FG_BRIGHT, font=theme.font(16, "bold"),
+                 anchor="w").pack(fill="x")
+        tk.Label(heading, text="Моделі, інструменти та середовище розробки",
+                 bg=theme.BG_ALT, fg=theme.FG_DIM, font=theme.font(9),
+                 anchor="w").pack(fill="x", pady=(3, 0))
 
         def _sd_toggle_lang():
-            from . import i18n as _i18n_sd
-            nl = _i18n_sd.toggle_lang()
-            _sd_lang_btn.configure(text=f"Lang: {nl.upper()}")
-            try:
-                _i18n_sd.apply_to_widget_tree(self, nl)
-                if self.master is not None:
-                    _i18n_sd.apply_to_widget_tree(self.master.winfo_toplevel(), nl)
-            except Exception:
-                pass
+            from . import i18n
+            language = i18n.toggle_lang()
+            lang_btn.configure(text=f"Lang: {language.upper()}")
+            i18n.apply_to_widget_tree(self, language)
+            if self.master is not None:
+                i18n.apply_to_widget_tree(self.master.winfo_toplevel(), language)
 
-        from . import i18n as _i18n_init
-        _sd_lang_btn = widgets.HoverLabel(
-            hero_sd, text=f"Lang: {_i18n_init.get_lang().upper()}", command=_sd_toggle_lang,
-            bg=theme.BG_CARD, fg=theme.ACCENT, hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
-            font=theme.font(9, "bold"), padx=10, pady=4,
-        )
-        _sd_lang_btn.pack(side="right", padx=10, pady=6)
+        from . import i18n
+        lang_btn = widgets.HoverLabel(
+            header, text=f"Lang: {i18n.get_lang().upper()}", command=_sd_toggle_lang,
+            bg=theme.BG_CARD, fg=theme.ACCENT, hover_bg=theme.BG_HOVER,
+            hover_fg=theme.FG_BRIGHT, font=theme.font(9, "bold"), padx=10, pady=6)
+        lang_btn.pack(side="right", padx=6)
 
-        notebook = ttk.Notebook(self)
-        notebook.pack(side="top", fill="both", expand=True, padx=12, pady=(12, 0))
-        #: Вкладки доступні ззовні (``self.notebook``) — це потрібно й тестам,
-        #: і коду, який відкриває налаштування одразу на потрібній вкладці
-        #: (напр. «Хмарні агенти» з меню провайдерів). Раніше ``notebook``
-        #: був локальною змінною, і дістатись до вкладок було неможливо.
-        self.notebook = notebook
+        content = tk.Frame(self, bg=theme.BG)
+        content.pack(fill="both", expand=True, padx=16)
+        self._build_sections(content)
 
-        notebook.add(self._model_tab(notebook), text="Модель")
-        notebook.add(self._runtime_tab(notebook), text="AI Runtime")
-        notebook.add(self._editor_tab(notebook), text="Редактор")
-        notebook.add(self._agent_tab(notebook), text="Агент")
-        notebook.add(self._sections_tab(notebook), text="Розділи")
-        notebook.add(self._mcp_tab(notebook), text="MCP")
-        notebook.add(self._cloud_tab(notebook), text="Хмарні агенти")
-        notebook.add(self._social_tab(notebook), text="Соцмережі")
-        notebook.add(self._voice_tab(notebook), text="Голос")
-
-        # Висота діалогу під найвищу вкладку — у межах екрана: тоді навіть
-        # «Соцмережі» видно целиком, а на маленьких екранах footer усе одно
-        # на місці (пакується першим).
-        self.after_idle(lambda: self._fit_height(notebook, footer))
         # Підказки — ПІСЛЯ побудови вкладок: дочірні віджети вже існують.
         self.after_idle(self._attach_tips)
         # Поля введення отримують Ctrl+C/X/V/A і праве меню («Вставити»).
@@ -229,6 +235,56 @@ class SettingsDialog(tk.Toplevel):
         # ні контекстного меню, ні робочого Ctrl+V (на українській розкладці
         # вбудована прив'язка Tk не спрацьовує взагалі).
         self.after_idle(self._attach_entry_actions)
+
+    def _build_sections(self, parent: tk.Misc) -> None:
+        """Single left navigation, preserving the existing Notebook API."""
+        rail = tk.Frame(parent, bg=theme.BG_CARD, width=180)
+        rail.pack(side="left", fill="y", padx=(0, 12))
+        rail.pack_propagate(False)
+        tk.Label(rail, text="Розділи", bg=theme.BG_CARD, fg=theme.FG_DIM,
+                 font=theme.font(9, "bold"), anchor="w").pack(fill="x", padx=12, pady=(12, 6))
+        style = ttk.Style(parent)
+        style.layout("SettingsNavigation.TNotebook.Tab", [])
+        notebook = ttk.Notebook(parent, style="SettingsNavigation.TNotebook")
+        notebook.pack(side="left", fill="both", expand=True)
+        self.notebook = notebook
+        self._section_buttons = {}
+        self._section_pages = {}
+        sections = (
+            ("Модель", "Провайдер та параметри моделі", self._model_tab),
+            ("AI Runtime", "Вбудований рушій, GPU та пам'ять", self._runtime_tab),
+            ("Редактор", "Вигляд і поведінка редактора", self._editor_tab),
+            ("Агент", "Поведінка й можливості агента", self._agent_tab),
+            ("Розділи", "Панелі та робоче середовище", self._sections_tab),
+            ("MCP", "Підключення серверів інструментів", self._mcp_tab),
+            ("Хмарні агенти", "Зовнішні AI-провайдери", self._cloud_tab),
+            ("Соцмережі", "Підключення акаунтів", self._social_tab),
+            ("Голос", "Голосове введення та озвучення", self._voice_tab),
+        )
+        for title, subtitle, build in sections:
+            page = _SettingsPage(notebook)
+            notebook.add(page, text=title)
+            tk.Label(page.inner, text=title, bg=theme.BG, fg=theme.FG_BRIGHT,
+                     font=theme.font(14, "bold"), anchor="w").pack(fill="x", padx=16, pady=(12, 3))
+            tk.Label(page.inner, text=subtitle, bg=theme.BG, fg=theme.FG_DIM,
+                     font=theme.font(9), anchor="w").pack(fill="x", padx=16, pady=(0, 6))
+            form = build(page.inner)
+            form.pack(fill="both", expand=True)
+            button = widgets.HoverLabel(
+                rail, title, lambda p=page: notebook.select(p),
+                bg=theme.BG_CARD, fg=theme.FG, hover_bg=theme.BG_HOVER,
+                active_bg=theme.BG_ACTIVE, active_fg=theme.ACCENT,
+                font=theme.font(10), padx=10, pady=8)
+            button.pack(fill="x", padx=6, pady=1)
+            self._section_buttons[str(page)] = button
+            self._section_pages[title] = page
+
+        def sync_selection(_event=None):
+            selected = notebook.select()
+            for path, button in self._section_buttons.items():
+                button.set_active(path == selected)
+        notebook.bind("<<NotebookTabChanged>>", sync_selection, add="+")
+        sync_selection()
 
     # ── підказки ───────────────────────────────────────────────────────────
     #: Пояснення для елементів, де самого підпису замало. Ключ — початок
@@ -593,13 +649,14 @@ class SettingsDialog(tk.Toplevel):
         знищення вікна: Tk друкує «invalid command name ..._drain_probe», а
         закриття застосунку падає з «application has been destroyed».
         """
-        job = getattr(self, "_probe_after", None)
-        self._probe_after = None
-        if job is not None:
-            try:
-                self.after_cancel(job)
-            except (tk.TclError, ValueError):
-                pass
+        for attr in ("_probe_after", "_text_pump_after"):
+            job = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if job is not None:
+                try:
+                    self.after_cancel(job)
+                except (tk.TclError, ValueError):
+                    pass
         super().destroy()
 
     def _apply_probe(self, ok: bool, detail: str, models: list[str]) -> None:
