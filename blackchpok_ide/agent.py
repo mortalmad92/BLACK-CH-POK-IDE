@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from . import agent_runtime
 from . import context_budget
 from . import context_stats
 from . import conversation
@@ -817,6 +818,9 @@ class AgentSession:
         tail_text = str(getattr(self, "context_tail_text", "") or "")
         if tail_text.strip():
             blocks.append(tail_text.strip())
+        feedback = getattr(self, "runtime_feedback", "")
+        if feedback:
+            blocks.append(feedback)
         if not blocks:
             return None
         # Після ``trim()`` хвіст міг бути обрізаний під вікно
@@ -2504,6 +2508,7 @@ class AgentRunner:
         self._cancel.clear()
         self._touched_files = []
         self._syntax_repairs = 0
+        self.session.runtime_feedback = ""
         self._smoke_done = False
         self._last_answer = ""
         self._error = ""
@@ -5454,10 +5459,7 @@ class AgentRunner:
             # і рахувати їхні 9 646 токенів означало б «привіту» давати
             # 24 000 — рівно те, від чого ця вимога й рятує.
             try:
-                self.tools_enabled = True; self.refresh_budget_for_request(with_tools=True)
-                self._plan_nudged_cnt = 0
-                self._code_in_chat_nudged = 0
-                self._syntax_heal_nudged = 0
+                self.refresh_budget_for_request(with_tools=self.tools_enabled)
             except Exception:  # noqa: BLE001 - не має ламати хід
                 LOG.debug("Бюджет під запит не перераховано", exc_info=True)
             # ── Відповідь на наше ж питання про GitHub ─────────────────────
@@ -6481,6 +6483,20 @@ class AgentRunner:
             visible = result.content.strip()
             if visible and result.tool_calls:
                 visible = llm_client.strip_tool_json(visible, schemas).strip()
+            if not result.tool_calls:
+                if agent_runtime.incomplete_reason(str(result.finish_reason or "")):
+                    self._error = "Відповідь моделі не завершена: " + result.finish_reason
+                    self._last_answer = (visible + "\n\n" if visible else "") + self._error
+                    self._emit("assistant", self._last_answer, step=step, final=True)
+                    return
+                if self._validation_retry(step, budget):
+                    if visible:
+                        self._emit("assistant", visible, step=step, final=False)
+                    continue
+                if self._error:
+                    self._last_answer = (visible + "\n\n" if visible else "") + self._error
+                    self._emit("assistant", self._last_answer, step=step, final=True)
+                    return
             # ── Текст моделі НЕ замовчуємо (21.11.2026) ────────────────────
             # Раніше тут стояло: якщо текст схожий на обіцянку дії
             # (``promises_action``), він ПРОСТО ВИКИДАВСЯ (``visible = ""``).
@@ -6544,44 +6560,6 @@ class AgentRunner:
                             _th_git.Thread(target=lambda: _gr.smart_auto_sync(_ws, token=_tok), daemon=True).start()
                     except Exception:
                         pass
-                    # BlackChpok IDE 3.1.0
-                    _raw_q = str(getattr(self, "_last_user_text", "") or "")
-                    _q_full = _raw_q.lower()
-                    _steps_planned = planner.parse_steps(_raw_q) if _raw_q else []
-                    _is_complex = planner.is_big_task(_raw_q) or len(_steps_planned) >= 2 or any(w in _q_full for w in ("\u0441\u0430\u0439\u0442", "\u0433\u0440\u0443", "\u0431\u043e\u0442\u0430", "\u0441\u0442\u043e\u0440\u0456\u043d\u043a\u0443", "\u0437\u0430\u0441\u0442\u043e\u0441\u0443\u043d\u043e\u043a", "\u043f\u0440\u043e\u0433\u0440\u0430\u043c\u0443", "\u043a\u0430\u043b\u044c\u043a\u0443\u043b\u044f\u0442\u043e\u0440", "\u0434\u043e\u0434\u0430\u0442\u043e\u043a", "\u0440\u0435\u0444\u0430\u043a\u0442\u043e\u0440", "\u0430\u0443\u0434\u0438\u0442", "\u043f\u0435\u0440\u0435\u0432\u0456\u0440", "\u043f\u043e\u043b\u0430\u0433\u043e\u0434\u044c"))
-                    _max_nudges = max(4, min(12, len(_steps_planned) + 2))
-                    _nudge_cnt = int(getattr(self, "_plan_nudged_cnt", 0))
-                    _done_marker = any(tag in visible.lower() for tag in ("[\u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043d\u043e]", "\u0443\u0441\u0456 \u0435\u0442\u0430\u043f\u0438 \u0432\u0438\u043a\u043e\u043d\u0430\u043d\u043e", "\u0432\u0441\u0456 \u043f\u0443\u043d\u043a\u0442\u0438 \u0432\u0438\u043a\u043e\u043d\u0430\u043d\u043e"))
-                    _sn = int(getattr(self, "_syntax_heal_nudged", 0))
-                    if _sn < 2 and step < budget - 1:
-                        _bad_py = []
-                        for _tf in getattr(self, "_touched_files", ()) or ():
-                            _tp = (Path(self.workspace) / _tf).resolve()
-                            if _tp.suffix.lower() == ".py" and _tp.exists():
-                                try:
-                                    ast.parse(_tp.read_text("utf-8", errors="replace"))
-                                except SyntaxError as _se:
-                                    _bad_py.append(f"{_tf} (рядок {_se.lineno}: {_se.msg})")
-                        if _bad_py:
-                            self._syntax_heal_nudged = _sn + 1
-                            self.session.messages.append({"role": "user", "content": "У зміненому файлі лишилась синтаксична помилка: " + "; ".join(_bad_py) + ". Прочитай проблемні рядки через read_file і виправ через edit_file!"})
-                            continue
-                    _has_file_write = any(getattr(o, "ok", False) and getattr(o, "name", "") in ("write_file", "edit_file", "append_file") for o in (self._observations or []))
-                    _cn = int(getattr(self, "_code_in_chat_nudged", 0))
-                    _low_user = (text or "").lower()
-                    _wants_work = self._expects_action() or any(w in _low_user for w in ("продовж", "далі", "дороби", "допиши", "закінчи", "виправ", "створи", "напиши", "додай"))
-                    if _wants_work and not _has_file_write and _cn < 2 and step < budget - 1:
-                        if "```" in visible or len(self._observations or []) == 0:
-                            self._code_in_chat_nudged = _cn + 1
-                            self.session.messages.append({"role": "user", "content": "Не пиши план або код у чат без збереження! Виклич read_file, а потім edit_file(path=..., start_line=..., end_line=..., new_string=...) зараз же."})
-                            continue
-                    if _is_complex and not _done_marker and _nudge_cnt < _max_nudges and step < budget - 1 and len(self._observations or []) > 0:
-                        self._plan_nudged_cnt = _nudge_cnt + 1
-                        self.auto_free_context()
-                        _next_hint = _steps_planned[_nudge_cnt] if _nudge_cnt < len(_steps_planned) else ""
-                        _follow_msg = f"\u041f\u0440\u043e\u0434\u043e\u0432\u0436\u0443\u0439 \u0432\u0438\u043a\u043e\u043d\u0430\u043d\u043d\u044f \u043d\u0430\u0441\u0442\u0443\u043f\u043d\u043e\u0433\u043e \u0435\u0442\u0430\u043f\u0443 \u0437\u0430\u0434\u0430\u0447\u0456 (\u0435\u0442\u0430\u043f {_nudge_cnt + 1}/{_max_nudges})" + (f": {_next_hint}" if _next_hint else "") + ". \u0412\u0438\u043a\u043e\u0440\u0438\u0441\u0442\u043e\u0432\u0443\u0439 \u0456\u043d\u0441\u0442\u0440\u0443\u043c\u0435\u043d\u0442\u0438, \u043f\u0435\u0440\u0435\u0432\u0456\u0440\u044f\u0439 \u0440\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442, \u0430 \u043a\u043e\u043b\u0438 \u0432\u0441\u0456 \u0435\u0442\u0430\u043f\u0438 \u043f\u043e\u0432\u043d\u0456\u0441\u0442\u044e \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043d\u043e \u2014 \u043d\u0430\u043f\u0438\u0448\u0438 [\u0417\u0410\u0412\u0415\u0420\u0428\u0415\u041d\u041e]."
-                        self.session.messages.append({"role": "user", "content": _follow_msg})
-                        continue
                     return
             if not result.tool_calls:
                 if not visible:
@@ -6828,9 +6806,6 @@ class AgentRunner:
                     continue
                 # Синтаксис перевіряється нижче, спільним кодом: і для ходу
                 # з інструментами, і для ходу без них.
-                if self._broken_python():
-                    self._syntax_repairs += 1
-                    continue
                 return
             # ── Виконання викликів через оркестратор ────────────────────────
             # Модель лише ПРОПОНУЄ виклик. Перевірку аргументів, реальне
@@ -6843,33 +6818,7 @@ class AgentRunner:
                 self._emit("tool_call", f"{name}({pretty})", name=name,
                            arguments=pretty, call_id=call_id)
             outcomes = self.orchestrator.run_batch(prepared) if prepared else []
-            # ── «Знайшов інтернет» замість роботи: повертаємо до завдання ──
-            # Заміряно живим прогоном у вікні: на «напиши сайт блогу й
-            # форуму з API» модель викликала ``search_web`` — тричі поспіль
-            # і з різними запитами, — а потім написала огляд фреймворків.
-            # Файлів на диску не з'явилося ЖОДНОГО. Мережа тут не потрібна:
-            # це завдання створити річ, а не дізнатись факт.
-            #
-            # Тому, якщо завдання — «створити», а модель лише шукає, кажемо
-            # їй прямо, що робити далі. Це не заборона інтернету взагалі:
-            # одне попередження на хід, і лише коли жодного файлу ще немає.
-            if (not self._touched_files
-                    and not self._build_nudged
-                    and prepared
-                    and all(name in _WEB_LOOKUP_TOOLS for name, _a, _c in prepared)
-                    and self._asks_to_build()):
-                self._build_nudged = True
-                self._emit("status",
-                           "Це завдання створити річ, а не знайти факт — "
-                           "переходжу до файлів.")
-                self.session.add_user(
-                    "Пошук в інтернеті тут не потрібен: користувач просить "
-                    "СТВОРИТИ річ, а не дізнатись факт. Не шукай більше — "
-                    "створи файли зараз: list_dir (що вже є), далі write_file "
-                    "для кожного файлу окремо (path + повний content). "
-                    "Почни з головного файлу й поступово додавай решту."
-                )
-                continue
+            # Every dispatched call must have its corresponding observation.
             for where, ((name, arguments, call_id), observation) in enumerate(
                     zip(prepared, outcomes)):
                 # Результат мусить відповідати ВИКЛИКУ за id: інакше сервер
@@ -6960,13 +6909,11 @@ class AgentRunner:
             #
             # Додатковий захист від циклу: якщо ми вже виправляли ці файли
             # двічі, а модель усе одно пише те саме — припиняємо.
-            if self._touched_files and self._syntax_repairs < 2:
-                if self._broken_python():
-                    self._syntax_repairs += 1
-                    continue
-            elif self._syntax_repairs >= 2:
-                self._emit("status", "Модель повторює зламаний код — "
-                                     "припиняю, файл лишається на диску.")
+            if self._validation_retry(step, budget):
+                continue
+            if self._error:
+                self._last_answer = self._error
+                self._emit("assistant", self._error, final=True)
                 return
             # Синтаксис цілий — перевіряємо, чи код справді ПРАЦЮЄ.
             # Це ловить логічні помилки (ділення на нуль, звернення до
@@ -7280,72 +7227,26 @@ class AgentRunner:
         return True
 
     def _broken_python(self) -> bool:
-        """Перевірити, чи немає серед записаних .py файлів зламаного синтаксису.
+        """Validate changed files without silently editing or executing them."""
+        diagnostics = agent_runtime.workspace_diagnostics(
+            self.workspace, self._touched_files)
+        self.session.runtime_feedback = (
+            agent_runtime.validation_feedback(diagnostics) if diagnostics else "")
+        if diagnostics:
+            self._emit("status", "Валідація змінених файлів виявила помилки.")
+        return bool(diagnostics)
 
-        Якщо є — додаємо моделі КОНКРЕТНЕ виправлення й повертаємо True, щоб
-        цикл зробив ще один хід.
-
-        Чому не просто «виправ помилку»: заміряно наживо — модель слухняно
-        повторювала той самий зламаний рядок 15 разів поспіль, і жодного
-        разу не змінила його. Локальній моделі потрібен ПОКАЗАНИЙ правильний
-        текст, а не прохання подумати.
-        """
-        if not self._touched_files:
+    def _validation_retry(self, step: int, budget: int) -> bool:
+        """Bound recovery by actual validation results and remaining steps."""
+        if not self._broken_python():
+            self._syntax_repairs = 0
             return False
-        broken: list[tuple[str, str, str]] = []
-        for rel in list(self._touched_files)[-3:]:
-            if not rel.lower().endswith((".py", ".pyw")):
-                continue
-            path = self.workspace / rel
-            try:
-                body = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            try:
-                compile(body, str(path), "exec", dont_inherit=True)
-                continue
-            except SyntaxError as exc:
-                # Помилку тримаємо в змінній: Python видаляє ім'я ``exc``
-                # після блоку ``except``, і звернення до нього нижче падало з
-                # ``UnboundLocalError: cannot access local variable 'exc'``
-                # (це й ламало весь цикл агента в ide.log).
-                issue = (f"{(exc.msg or 'синтаксична помилка')} "
-                         f"(рядок {exc.lineno or '?'})")
-            except (ValueError, TypeError):
-                continue
-            # ── Спершу пробуємо виправити МЕХАНІЧНО ────────────────────────
-            # Апостроф усередині лапок — детермінована помилка з
-            # детермінованим виправленням. Немає сенсу просити модель
-            # «подумати»: заміряно, вона повторювала той самий рядок 15
-            # разів і не змінювала його. Виправляємо самі й кажемо моделі,
-            # що саме змінено.
-            fixed_body = _fix_apostrophes(body)
-            if fixed_body != body:
-                try:
-                    compile(fixed_body, str(path), "exec", dont_inherit=True)
-                except SyntaxError:
-                    fixed_body = body      # не допомогло — лишаємо як було
-            if fixed_body != body:
-                try:
-                    self.registry.write_file(rel, fixed_body)
-                except Exception:  # noqa: BLE001 - не ламаємо цикл
-                    LOG.debug("Не вдалось виправити лапки у %s", rel,
-                              exc_info=True)
-                else:
-                    self._emit("status",
-                               f"Виправив лапки у {rel} автоматично.")
-                    continue                   # файл уже коректний
-            broken.append((rel, issue, ""))
-        if not broken:
-            return False
-        names = ", ".join(name for name, _issue, _hint in broken)
-        detail = "; ".join(
-            f"{name}: {issue}{hint}" for name, issue, hint in broken)
-        self._emit("status", f"Синтаксис зламано у {names} — виправляю.")
-        self.session.add_user(
-            "У цих файлах синтаксична помилка: " + detail
-        )
-        return True
+        if self._syntax_repairs < 2 and step < budget - 1:
+            self._syntax_repairs += 1
+            return True
+        self._error = "У змінених файлах залишились помилки валідації."
+        self._emit("status", self._error)
+        return False
 
     def _empty_answer_reason(self) -> str:
         """Пояснити порожню відповідь ТАК, щоб було зрозуміло, що робити.
