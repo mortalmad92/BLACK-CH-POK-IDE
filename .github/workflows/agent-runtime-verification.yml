@@ -41,7 +41,8 @@ jobs:
             "test_structured_orchestrator.py",
             "test_task_lifecycle.py",
             "test_file_evidence.py",
-            "test_context_policy.py"
+            "test_context_policy.py",
+            "test_runner_dispatch.py"
           )
           foreach ($pattern in $patterns) {
             python -m unittest discover -s tests -p $pattern -v
