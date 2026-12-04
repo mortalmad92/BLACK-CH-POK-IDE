@@ -8602,18 +8602,21 @@ class BlackChpokIDE(tk.Tk):
         """
         if which != "hub":
             self._set_dock_maximized(False)
-        if not self._bottom_shown:
-            self._place_bottom(True)
+        # Select the requested page before revealing the dock. Otherwise a
+        # remembered Tasks page can unnecessarily displace the compact queue
+        # when the user explicitly opens Terminal or Search.
         if which == "search":
             self.bottom_tabs.select(self.project_search)
         elif which == "hub":
             self.bottom_tabs.select(self.model_hub)
-        elif which == "site":
-            self.toggle_preview(True)
         elif which in ("tasks", "queue", "task_center"):
             self.bottom_tabs.select(self.task_center)
-        else:
+        elif which != "site":
             self.bottom_tabs.select(self.terminal)
+        if not self._bottom_shown:
+            self._place_bottom(True)
+        if which == "site":
+            self.toggle_preview(True)
         self._activate_bottom_tab()
 
     def _on_bottom_tab(self, _event=None) -> None:
@@ -8649,6 +8652,13 @@ class BlackChpokIDE(tk.Tk):
                 self.bottom_tabs.grid(row=3, column=0, sticky="nsew")
                 self.bottom_tabs.configure(height=max(120, self._bottom_height))
                 self._bottom_shown = True
+                # Direct geometry restores (focus mode, maximize, startup)
+                # do not necessarily activate the selected notebook page.
+                # Enforce the same queue exclusivity on every reveal.
+                if (getattr(self, "_active_side", "") == "queue"
+                        and self.bottom_tabs.select() == str(self.task_center)
+                        and self._sidebar_visible()):
+                    self.show_side("explorer")
             else:
                 self._set_dock_maximized(False)
                 self.bottom_sash.grid_remove()

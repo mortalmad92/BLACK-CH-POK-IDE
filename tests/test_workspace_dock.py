@@ -120,6 +120,35 @@ class WorkspaceDockTests(unittest.TestCase):
         BlackChpokIDE._activate_bottom_tab(ui)
         ui.show_side.assert_not_called()
 
+    def test_direct_dock_restore_replaces_visible_compact_queue(self):
+        ui = self.ui
+        ui.task_center = tk.Frame(ui.bottom_tabs)
+        ui.bottom_tabs.add(ui.task_center, text="Tasks")
+        ui.bottom_tabs.select(ui.task_center)
+        ui._active_side = "queue"
+        ui._sidebar_visible = Mock(return_value=True)
+        ui.show_side = Mock()
+        ui._place_bottom(True)
+        self.assertTrue(ui._bottom_shown)
+        ui.show_side.assert_called_once_with("explorer")
+
+    def test_open_terminal_from_hidden_tasks_keeps_compact_queue(self):
+        ui = self.ui
+        ui.terminal = self.page
+        ui.task_center = tk.Frame(ui.bottom_tabs)
+        ui.bottom_tabs.add(ui.task_center, text="Tasks")
+        ui.bottom_tabs.select(ui.task_center)
+        ui._active_side = "queue"
+        ui._sidebar_visible = Mock(return_value=True)
+        ui.show_side = Mock()
+        ui.model_hub = object()
+        ui.project_search = object()
+        ui._activate_bottom_tab = lambda: BlackChpokIDE._activate_bottom_tab(ui)
+        BlackChpokIDE.show_bottom(ui, "terminal")
+        self.assertTrue(ui._bottom_shown)
+        self.assertEqual(ui.bottom_tabs.select(), str(ui.terminal))
+        ui.show_side.assert_not_called()
+
     def test_terminal_shortcut_targets_terminal_not_last_dock_tab(self):
         ui = self.ui
         ui.terminal = self.page
