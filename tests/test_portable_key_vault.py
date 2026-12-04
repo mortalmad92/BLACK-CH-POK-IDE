@@ -195,3 +195,60 @@ class PortableKeyVaultTests(unittest.TestCase):
                 chain.prepare_encrypted_key_backup(self.password, consent=True)
         self.assertFalse((self.local / "chpok_wallet.key.enc").exists())
         self.assertFalse((self.cloud / "chpok_wallet.key.enc").exists())
+
+
+    def test_new_revision_preserves_old_snapshot_after_wallet_update(self):
+        chain = self._live_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            first = chain.prepare_encrypted_key_backup(self.password, consent=True,
+                         totp_code=mesh.compute_totp_code(chain.totp_secret), new_revision=True)
+            changed = json.loads(self.raw)
+            changed["gpu_allocation_pct"] = 60
+            raw2 = json.dumps(changed).encode()
+            chain.wallet_path.write_bytes(raw2)
+            (self.cloud / "chpok_wallet.key").write_bytes(raw2)
+            second = chain.prepare_encrypted_key_backup(self.password, consent=True,
+                         totp_code=mesh.compute_totp_code(chain.totp_secret), new_revision=True)
+        self.assertNotEqual(first["revision"], second["revision"])
+        self.assertEqual(vault.recover_encrypted_revision(first["revision"], "wallet",
+                         self.password, self.local, self.cloud), self.raw)
+        self.assertEqual(vault.recover_encrypted_revision(second["revision"], "wallet",
+                         self.password, self.local, self.cloud), raw2)
+
+    def test_revision_recovery_recreates_missing_directory_only_after_authentication(self):
+        import shutil
+        revision = vault.create_encrypted_revision(self.raw, self.password, self.local, self.cloud)
+        local = self.local / "encrypted_key_revisions" / revision
+        cloud = self.cloud / "encrypted_key_revisions" / revision
+        shutil.rmtree(local)
+        with self.assertRaises(ValueError):
+            vault.recover_encrypted_revision(revision, "wallet", "wrong", self.local, self.cloud)
+        self.assertFalse(local.exists())
+        self.assertEqual(vault.recover_encrypted_revision(revision, "wallet", self.password,
+                         self.local, self.cloud), self.raw)
+        self.assertEqual((local / "chpok_wallet.key.enc").read_bytes(),
+                         (cloud / "chpok_wallet.key.enc").read_bytes())
+
+    def test_revision_path_traversal_rejected(self):
+        with self.assertRaises(ValueError):
+            vault.recover_encrypted_revision("../outside", "wallet", self.password,
+                                             self.local, self.cloud)
+
+    def test_encrypted_artifact_blocks_fresh_wallet_creation(self):
+        from unittest.mock import Mock
+        chain = mesh.BlackChpokChain.__new__(mesh.BlackChpokChain)
+        chain.wallet_path = self.local / "chpok_wallet.key"
+        chain.chain_path = self.local / "chpok_ledger.json"
+        chain._uses_desktop_vault = True
+        chain._save_wallet_fields = Mock()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            for directory in (self.local, self.cloud):
+                artifact = directory / "chpok_wallet.key.enc"
+                artifact.write_bytes(b"synthetic recovery evidence")
+                with self.assertRaises(PermissionError):
+                    chain._load_wallet()
+                artifact.unlink()
+            (self.cloud / "encrypted_key_revisions").mkdir()
+            with self.assertRaises(PermissionError):
+                chain._load_wallet()
+        chain._save_wallet_fields.assert_not_called()

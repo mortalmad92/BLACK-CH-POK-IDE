@@ -10,6 +10,8 @@ import base64
 import hmac
 import json
 import os
+import re
+import secrets
 from pathlib import Path
 
 from . import swarm_mesh as mesh
@@ -157,4 +159,80 @@ def recover_encrypted_pair(kind: str, recovery_passphrase: str,
         raise ValueError("Encrypted copies conflict; manual recovery required.")
     raw = open_key(encrypted, kind, recovery_passphrase)
     stage_encrypted_pair(raw, kind, recovery_passphrase, local_dir, cloud_dir)
+    return raw
+
+
+_REVISION_ROOT = "encrypted_key_revisions"
+
+
+def has_encrypted_wallet_artifacts(directory: Path) -> bool:
+    """Conservatively detect recovery evidence without reading key contents."""
+    directory = Path(directory)
+    for name in (_NAMES["wallet"], _REVISION_ROOT):
+        path = directory / name
+        if path.exists() or path.is_symlink():
+            return True
+    return False
+
+
+def _revision_dirs(local_dir: Path, cloud_dir: Path, revision: str, *,
+                   create: bool = False) -> tuple[Path, Path]:
+    if not re.fullmatch(r"[0-9a-f]{32}", revision):
+        raise ValueError("Invalid backup revision identifier.")
+    local_dir, cloud_dir = Path(local_dir), Path(cloud_dir)
+    if not local_dir.is_dir() or not cloud_dir.is_dir():
+        raise ValueError("Vault directory unavailable.")
+    if local_dir.resolve() == cloud_dir.resolve():
+        raise ValueError("Independent vault directories required.")
+    result = []
+    for directory in (local_dir, cloud_dir):
+        root = directory / _REVISION_ROOT
+        dest = root / revision
+        if root.is_symlink() or dest.is_symlink():
+            raise ValueError("Symbolic-link revision paths are unsupported.")
+        result.append(dest)
+    if create:
+        # Reserve new revision directories exclusively. A partial operation
+        # does not remove previous snapshots or overwrite an existing revision.
+        for dest in result:
+            dest.parent.mkdir(mode=0o700, exist_ok=True)
+            dest.mkdir(mode=0o700, exist_ok=False)
+    return result[0], result[1]
+
+
+def create_encrypted_revision(wallet_raw: bytes, recovery_passphrase: str,
+                              local_dir: Path, cloud_dir: Path, *,
+                              owner_raw: bytes | None = None) -> str:
+    """Create a new immutable snapshot; never overwrite an older backup."""
+    _validate(wallet_raw, "wallet")
+    if owner_raw is not None:
+        _validate(owner_raw, "owner")
+    if not isinstance(recovery_passphrase, str) or len(recovery_passphrase) < 16:
+        raise ValueError("Use a strong recovery passphrase of at least 16 characters.")
+    revision = secrets.token_hex(16)
+    local, cloud = _revision_dirs(local_dir, cloud_dir, revision, create=True)
+    stage_encrypted_pair(wallet_raw, "wallet", recovery_passphrase, local, cloud)
+    if owner_raw is not None:
+        stage_encrypted_pair(owner_raw, "owner", recovery_passphrase, local, cloud)
+    return revision
+
+
+def recover_encrypted_revision(revision: str, kind: str, recovery_passphrase: str,
+                               local_dir: Path, cloud_dir: Path) -> bytes:
+    """Recover a specifically selected revision, never an inferred latest one."""
+    local, cloud = _revision_dirs(local_dir, cloud_dir, revision)
+    _role(kind)
+    if not any((p / _NAMES[kind]).is_file() for p in (local, cloud)):
+        raise FileNotFoundError("Requested revision key unavailable.")
+    # Authenticate an existing copy before creating any missing directory.
+    existing = [(p, _read(p / _NAMES[kind])) for p in (local, cloud)
+                if (p / _NAMES[kind]).exists() or (p / _NAMES[kind]).is_symlink()]
+    encrypted = existing[0][1]
+    if any(not hmac.compare_digest(encrypted, other) for _, other in existing):
+        raise ValueError("Encrypted copies conflict.")
+    raw = open_key(encrypted, kind, recovery_passphrase)
+    for dest in (local, cloud):
+        dest.parent.mkdir(mode=0o700, exist_ok=True)
+        dest.mkdir(mode=0o700, exist_ok=True)
+    stage_encrypted_pair(raw, kind, recovery_passphrase, local, cloud)
     return raw

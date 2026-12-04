@@ -117,7 +117,7 @@ class BackupDialogTests(unittest.TestCase):
     def test_member_backup_calls_core_once_without_owner_prompt(self):
         self.invoke()
         self.chain.prepare_encrypted_key_backup.assert_called_once_with(
-            self.password, consent=True, include_owner=False, totp_code="123456")
+            self.password, consent=True, include_owner=False, totp_code="123456", new_revision=True)
         self.messagebox.askyesno.assert_called_once()
         self.messagebox.showinfo.assert_called_once()
 
@@ -141,7 +141,7 @@ class BackupDialogTests(unittest.TestCase):
         self.invoke()
         self.assertEqual(self.messagebox.askyesno.call_count, 2)
         self.chain.prepare_encrypted_key_backup.assert_called_once_with(
-            self.password, consent=True, include_owner=True, totp_code="123456")
+            self.password, consent=True, include_owner=True, totp_code="123456", new_revision=True)
 
     def test_error_does_not_display_provider_exception(self):
         self.chain.prepare_encrypted_key_backup.side_effect = RuntimeError("synthetic-sensitive-error")

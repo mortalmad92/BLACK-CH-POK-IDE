@@ -473,7 +473,8 @@ class WalletCabinetDialog(tk.Toplevel):
             return
         try:
             result = chain.prepare_encrypted_key_backup(
-                password, consent=True, include_owner=bool(include_owner), totp_code=code)
+                password, consent=True, include_owner=bool(include_owner), totp_code=code,
+                new_revision=True)
         except Exception:
             # Do not display exception contents: a provider may include sensitive values.
             messagebox.showwarning(title,
@@ -486,6 +487,7 @@ class WalletCabinetDialog(tk.Toplevel):
         if result.get("wallet") == "SYNCED" and (not include_owner or result.get("owner") == "SYNCED"):
             messagebox.showinfo(title,
                 "Зашифровані копії перевірено в обох папках. "
+                f"Версія: {result.get('revision', '-')}. "
                 "Перевірте завершення синхронізації у хмарному клієнті. "
                 "Активні ключі не змінено; це резервний знімок, а не активне шифрування.",
                 parent=self)
@@ -1225,7 +1227,7 @@ class WalletCabinetDialog(tk.Toplevel):
         tk.Label(backup_card, text="AES-256-GCM · Argon2id\nРезервний знімок; активні ключі ще не зашифровані.",
                  bg=theme.BG_ALT, fg=theme.FG_DIM, justify="left", wraplength=320,
                  font=theme.font(8)).pack(anchor="w", padx=10, pady=(0, 5))
-        tk.Button(backup_card, text="Створити / перевірити копії",
+        tk.Button(backup_card, text="Створити нову версію копій",
                   command=self._prepare_encrypted_backup, bg=theme.BTN_BG,
                   fg=theme.BTN_FG, relief="flat", font=theme.font(9, "bold"),
                   padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=10, pady=(0, 10))

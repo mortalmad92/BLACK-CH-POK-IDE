@@ -1119,11 +1119,11 @@ class BlackChpokChain:
 
     def prepare_encrypted_key_backup(self, recovery_passphrase: str, *,
                                      consent: bool = False, include_owner: bool = False,
-                                     totp_code: str = "") -> dict[str, str]:
+                                     totp_code: str = "", new_revision: bool = False) -> dict[str, str]:
         """Opt-in staging only. No automatic login or plaintext deletion."""
         if consent is not True or getattr(self, "_isolated", False):
             raise PermissionError("Explicit live wallet backup consent is required.")
-        from .portable_key_vault import stage_encrypted_pair
+        from .portable_key_vault import create_encrypted_revision, stage_encrypted_pair
         vault = find_desktop_gdrive_vault()
         if vault is None:
             raise PermissionError("Configured synchronized vault is unavailable.")
@@ -1147,6 +1147,13 @@ class BlackChpokChain:
                 cloud_owner, _ = _validated_sync_data(vault / self.owner_key_path.name, True)
                 if not hmac.compare_digest(owner_raw, cloud_owner):
                     raise PermissionError("Owner copies require reconciliation before backup.")
+            if new_revision:
+                revision = create_encrypted_revision(wallet_raw, recovery_passphrase,
+                    local_dir, vault, owner_raw=owner_raw)
+                result = {"wallet": "SYNCED", "revision": revision}
+                if owner_raw is not None:
+                    result["owner"] = "SYNCED"
+                return result
             result = {"wallet": stage_encrypted_pair(wallet_raw, "wallet",
                         recovery_passphrase, local_dir, vault)}
             if owner_raw is not None:
@@ -1360,6 +1367,13 @@ class BlackChpokChain:
                 raise PermissionError("Existing wallet could not be verified. Restore the original wallet; no replacement was generated.") from None
         if self.chain_path.exists():
             raise PermissionError("Existing ledger requires its original wallet. Reconnect the vault or restore the original key.")
+        from .portable_key_vault import has_encrypted_wallet_artifacts
+        if has_encrypted_wallet_artifacts(self.wallet_path.parent):
+            raise PermissionError("Encrypted wallet recovery required; no replacement was generated.")
+        if getattr(self, "_uses_desktop_vault", False):
+            vault = find_desktop_gdrive_vault()
+            if vault is not None and has_encrypted_wallet_artifacts(vault):
+                raise PermissionError("Encrypted wallet recovery required; no replacement was generated.")
         secret = secrets.token_hex(32)
         _, public_key = generate_ed25519_keypair(secret)
         addr = address_from_pubkey(public_key)
