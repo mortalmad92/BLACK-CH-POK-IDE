@@ -708,12 +708,16 @@ class ChatPanel(tk.Frame):
             self._thought_resize_pixels = int(self._thoughts_canvas.cget("height"))
 
         def _drag_thoughts(e):
+            if self._timeline_mode == "collapsed":
+                return
             delta = self._thought_resize_y - e.y_root
-            self._thoughts_text.configure(height=max(3, min(24, self._thought_resize_height + delta // 20)))
-            self._thoughts_canvas.configure(height=max(70, min(420, self._thought_resize_pixels + delta)))
+            self._set_timeline_size(self._thought_resize_height + delta // 20,
+                                    self._thought_resize_pixels + delta)
 
         self._thoughts_grip.bind("<ButtonPress-1>", _start_thought_resize)
         self._thoughts_grip.bind("<B1-Motion>", _drag_thoughts)
+        self._thoughts_grip.bind("<ButtonRelease-1>", lambda _e: self._save_timeline_size())
+        self._thoughts_grip.bind("<Double-Button-1>", lambda _e: self._reset_timeline_size())
         widgets.Tip(self._thoughts_grip, "\u041f\u043e\u0442\u044f\u0433\u043d\u0456\u0442\u044c \u0432\u0433\u043e\u0440\u0443/\u0432\u043d\u0438\u0437, \u0449\u043e\u0431 \u0437\u043c\u0456\u043d\u0438\u0442\u0438 \u0432\u0438\u0441\u043e\u0442\u0443 \u0432\u0456\u043a\u043d\u0430 \u0434\u0443\u043c\u043e\u043a")
 
         self._thoughts_canvas = tk.Canvas(
@@ -761,6 +765,7 @@ class ChatPanel(tk.Frame):
         self._thoughts_scroll.configure(command=self._thoughts_text.yview)
         self._thoughts_text.configure(yscrollcommand=self._thoughts_scroll.set)
         self._thoughts_text.configure(font=theme.font(10), spacing1=3, spacing3=3, padx=12, pady=8)
+        self._restore_timeline_size()
         self._thoughts_text.tag_configure("stage", foreground=theme.FG_BRIGHT,
                                           font=theme.font(10, "bold"), spacing1=9, spacing3=4)
         self._thoughts_text.tag_configure("step_num", foreground=theme.FG_FAINT)
@@ -1104,11 +1109,14 @@ class ChatPanel(tk.Frame):
 
         prompt_chips_bar = tk.Frame(self.composer_host, bg=theme.BG_ALT)
         prompt_chips_bar.grid(row=0, column=0, sticky="ew", padx=12, pady=(4, 2))
+        self._prompt_chips_bar = prompt_chips_bar
+        self._prompt_chips = []
         def _use_chip(txt_p: str):
             try:
-                self.input_box.delete("1.0", "end")
-                self.input_box.insert("1.0", txt_p)
+                draft = self.input_box.get("1.0", "end-1c")
+                self.input_box.insert("end-1c", ("\n\n" if draft.strip() else "") + txt_p)
                 self.input_box.focus_set()
+                self.input_box.see("end")
             except Exception:
                 pass
         for chip_lbl, chip_prompt in (
@@ -1122,6 +1130,7 @@ class ChatPanel(tk.Frame):
                 hover_fg=theme.FG_BRIGHT, font=theme.font(8), padx=8, pady=3
             )
             ch_btn.pack(side="left", padx=(0, 6))
+            self._prompt_chips.append(ch_btn)
         self.input_box = tk.Text(
             box, height=2, width=30, wrap="word", bd=0, highlightthickness=0,
             background=theme.BG_INPUT, foreground=theme.FG, insertbackground=theme.FG_BRIGHT,
@@ -1189,28 +1198,31 @@ class ChatPanel(tk.Frame):
         tools_row = tk.Frame(box, bg=theme.BG_INPUT)
         tools_row.grid(row=2, column=0, sticky="ew", padx=(theme.SPACE_MD, theme.SPACE_MD),
                        pady=(0, theme.SPACE_MD))
-        tools_row.columnconfigure(3, weight=1)
+        self._composer_tools = tools_row
+        tools_row.columnconfigure(2, weight=1)
 
         # Кнопка прикріплення: картинка й файл — РІЗНІ дії, тому й кнопки
         # різні. «＋» відкриває будь-який файл, «🖼» — одразу діалог
         # зображень. Раніше картинку можна було додати лише через «＋» і
         # вгадування типу за розширенням: користувач не бачив, що агент
         # узагалі вміє дивитись зображення.
-        widgets.IconButton(tools_row, "\uff0b", self._attach_file, bg=theme.BG_CARD, fg=theme.FG,
-                           icon="paperclip", size=22, tooltip="\u0414\u043e\u0434\u0430\u0442\u0438 \u0444\u0430\u0439\u043b").grid(
-            row=0, column=0, padx=(0, 4))
+        self.attach_btn = widgets.IconButton(tools_row, "＋", self._attach_file, bg=theme.BG_CARD,
+                            fg=theme.FG, icon="paperclip", size=18, tooltip="Додати файл")
+        self.attach_btn.grid(row=0, column=0, padx=(0, 4))
         self.commands_btn = widgets.IconButton(tools_row, "/", self.toggle_command_menu,
                                                 bg=theme.BG_CARD, fg=theme.FG, icon="command", size=22)
         self.commands_btn.grid(row=0, column=1, padx=(0, 6))
         widgets.Tip(self.commands_btn, "\u041a\u043e\u043c\u0430\u043d\u0434\u0438 (/)")
         self.permission_label = None
-        self.model_button = tk.Label(tools_row, text="", bg=theme.BG_CARD, fg=theme.FG, font=theme.font(8), padx=10, pady=5, cursor="hand2")
+        self.model_button = widgets.HoverLabel(
+            tools_row, "Модель ▾", self.toggle_model_menu, bg=theme.BG_CARD,
+            fg=theme.FG, font=theme.font(9), padx=8, pady=5)
         self.model_button.grid(row=0, column=3, sticky="e", padx=(0, 8))
-        self.model_button.bind("<Button-1>", lambda _e: self.toggle_model_menu())
         widgets.Tip(self.model_button, "\u041c\u043e\u0434\u0435\u043b\u044c \u0456 \u0437\u0443\u0441\u0438\u043b\u043b\u044f")
-        self.mode_label = tk.Label(tools_row, text="\u0427\u0435\u0440\u0433\u0430: 0", bg=theme.BG_INPUT, fg=theme.FG_FAINT, font=theme.font(8), cursor="hand2")
+        self.mode_label = widgets.HoverLabel(
+            tools_row, "Черга: 0", self._show_hot_queue_popup,
+            bg=theme.BG_INPUT, fg=theme.FG_FAINT, font=theme.font(8), padx=5)
         self.mode_label.grid(row=0, column=4, sticky="e", padx=(0, 8))
-        self.mode_label.bind("<Button-1>", lambda _e: self._show_hot_queue_popup())
         self.after(500, self._refresh_queue_badge)
         self.queue_btn = widgets.IconButton(tools_row, "\u2630", self._queue_current, bg=theme.BG_CARD, fg=theme.FG, icon="list", size=22, tooltip="\u0414\u043e\u0434\u0430\u0442\u0438 \u0432 \u0447\u0435\u0440\u0433\u0443 \u0437\u0430\u0432\u0434\u0430\u043d\u044c")
         self.queue_btn.grid(row=0, column=5, padx=(0, 4))
@@ -1255,37 +1267,58 @@ class ChatPanel(tk.Frame):
         self.bottom_box.bind("<Configure>", self._on_composer_resize, add="+")
 
     def _on_composer_resize(self, event=None) -> None:
-        """Адаптивний рядок інструментів композера.
-
-        У вузькій колонці підписи «режим доступу» й «модель» не вміщаються й
-        наїжджають на кнопки. Показуємо їх лише тоді, коли є місце, а
-        головне — поле вводу й кнопки — лишається завжди.
-        """
-        width = 0
-        if event is not None and getattr(event, "width", 0):
-            width = int(event.width)
-        else:
-            try:
-                width = self.bottom_box.winfo_width()
-            except tk.TclError:
-                return
+        """Reflow the existing actions; no feature disappears in a narrow pane."""
+        width = getattr(event, "width", 0) or self.bottom_box.winfo_width()
         if width <= 1:
             return
-        compact = width < 560
+        compact = width < 640
         if compact == getattr(self, "_composer_compact", None):
             return
         self._composer_compact = compact
-        for widget in (getattr(self, "permission_label", None),
-                       getattr(self, "model_button", None)):
-            if widget is None:
-                continue
-            try:
-                if compact:
-                    widget.grid_remove()
-                else:
-                    widget.grid()
-            except tk.TclError:
-                continue
+        controls = (self.attach_btn, self.commands_btn, self.queue_btn,
+                    self.stop_btn, self.voice_btn, self.image_btn, self.send_btn)
+        for widget in (*controls, self.model_button, self.mode_label):
+            widget.grid_forget()
+        for column in range(10):
+            self._composer_tools.columnconfigure(column, weight=0)
+        if compact:
+            self._composer_tools.columnconfigure(2, weight=1)
+            self.model_button.grid(row=0, column=0, columnspan=5, sticky="w", pady=(0, 5))
+            self.mode_label.grid(row=0, column=5, columnspan=2, sticky="e", pady=(0, 5))
+            for column, widget in enumerate(controls):
+                widget.grid(row=1, column=column, sticky="e" if column >= 2 else "w",
+                            padx=(0, 2))
+        else:
+            self._composer_tools.columnconfigure(2, weight=1)
+            self.model_button.grid(row=0, column=3, sticky="e", padx=(0, 8))
+            self.mode_label.grid(row=0, column=4, sticky="e", padx=(0, 8))
+            for column, widget in zip((0, 1, 5, 6, 7, 8, 9), controls):
+                widget.grid(row=0, column=column, padx=(0, 4))
+        self._paint_model_button()
+
+    def _set_timeline_size(self, lines: int, pixels: int) -> None:
+        self._thoughts_text.configure(height=max(3, min(24, int(lines))))
+        self._thoughts_canvas.configure(height=max(70, min(420, int(pixels))))
+
+    def _restore_timeline_size(self) -> None:
+        state = getattr(self.winfo_toplevel(), "layout", None)
+        if state is not None:
+            self._set_timeline_size(state.get("thoughts_lines", 5),
+                                    state.get("thoughts_height", 130))
+
+    def _save_timeline_size(self) -> None:
+        state = getattr(self.winfo_toplevel(), "layout", None)
+        if state is None:
+            return
+        from . import layout
+        state.set("thoughts_lines", self._thoughts_text.cget("height"))
+        state.set("thoughts_height", self._thoughts_canvas.cget("height"))
+        layout.save(state)
+
+    def _reset_timeline_size(self) -> str:
+        self._set_timeline_size(5, 130)
+        self._save_timeline_size()
+        return "break"
 
     # ── стрічка ────────────────────────────────────────────────────────────
     def _welcome(self) -> None:
@@ -2421,12 +2454,14 @@ class ChatPanel(tk.Frame):
     def _paint_model_button(self) -> None:
         """Напис кнопки: «модель · зусилля» (компактно, як у заголовку)."""
         model = self.chat_model or "модель"
-        limit = 22
+        compact = getattr(self, "_composer_compact", False)
+        limit = 16 if compact else 22
         short = model if len(model) <= limit else model[: limit - 1] + "…"
         level = effort.get(self.chat_effort)
-        text = f"⊟ {short}"
-        if not level.is_default:
+        text = short
+        if not level.is_default and not compact:
             text += f" · {level.label.lower()}"
+        text += " ▾"
         try:
             self.model_button.configure(text=text)
         except (tk.TclError, AttributeError):
