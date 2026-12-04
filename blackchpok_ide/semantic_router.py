@@ -143,34 +143,62 @@ def classify(client: Any, text: str, recent: Sequence[str] = (),
     return parse_decision(result.content)
 
 
+# Capability identifiers are stable tool API names, never natural-language
+# intent triggers. Unclassified tools are opaque under explicit restrictions.
+_READ_FILES = frozenset({
+    "read_file", "search_text", "find_files", "list_dir", "project_tree",
+    "project_search", "review_code", "db_schema", "python_check", "rag_search",
+    "git_status", "git_diff", "git_remote_info", "self_diagnose", "index_project",
+})
+_WRITE_FILES = frozenset({
+    "write_file", "edit_file", "append_file", "delete_file", "create_file", "apply_patch",
+    "self_repair", "create_skill", "create_tool", "index_project", "hub_download_model",
+})
+_COMMANDS = frozenset({"run_command", "terminal_run", "app_start", "app_stop",
+                       "app_restart", "run_tests", "install_package"})
+_NETWORK = frozenset({
+    "search_web", "fetch_url", "web_open", "web_api", "ask_free_ai", "internet_status",
+    "hub_search_models", "hub_download_model", "publish_social", "git_publish",
+    "learn_from_web", "web_click", "web_type", "web_responsive", "web_audit",
+})
+_PUBLISH = frozenset({"git_publish", "publish_social"})
+_OPAQUE = frozenset({
+    "run_command", "terminal_run", "app_start", "app_restart", "app_stop",
+    "app_click", "app_type", "app_key", "web_click", "web_type", "web_api",
+    "self_repair", "create_tool", "delegate_to_swarm_subagents",
+    "learn_from_web", "install_package",
+})
+_CONTROL = frozenset({"find_tools", "load_tools", "run_tool", "request_context"})
+_KNOWN = (_READ_FILES | _WRITE_FILES | _COMMANDS | _NETWORK | _PUBLISH | _CONTROL |
+          frozenset({"list_skills", "read_skill", "list_custom_tools", "app_status",
+                     "app_windows", "app_logs", "memory_search", "memory_task_history",
+                     "web_url", "web_console", "web_inspect"}))
+
+
 def blocked_action(restrictions: frozenset[Restriction], name: str, *,
                    existing: bool = False, is_test: bool = False) -> str:
-    """Apply stable capability identifiers, never search natural-language prose."""
-    read = {"read_file", "search_text", "find_files", "list_dir", "project_tree",
-            "project_search", "review_code", "db_schema", "python_check"}
-    write = {"write_file", "edit_file", "append_file", "delete_file"}
-    execute = {"run_command", "terminal_run", "app_start", "app_restart"}
-    network = {"search_web", "fetch_url", "web_open", "web_api", "ask_free_ai",
-               "hub_search_models", "hub_download_model", "publish_social", "git_publish"}
-    publish = {"git_publish", "publish_social"}
+    """Enforce explicit restrictions; unknown capabilities cannot grant access.
+
+    Registry controls themselves are allowed; run_tool must re-enter the same
+    permission and restriction checks using the resolved target. No opaque
+    shell or external execution is assumed safe based on its textual name.
+    """
+    if not restrictions:
+        return ""
     rules = (
-        (Restriction.NO_COMMANDS, name in execute or is_test),
-        (Restriction.NO_TESTS, is_test),
-        (Restriction.NO_READ_FILES, name in read),
-        (Restriction.NO_WRITE_FILES, name in write),
-        (Restriction.NO_MODIFY_EXISTING, name in write and existing),
+        (Restriction.NO_COMMANDS, name in _COMMANDS or is_test),
+        (Restriction.NO_TESTS, is_test or name == "run_tests"),
+        (Restriction.NO_READ_FILES, name in _READ_FILES),
+        (Restriction.NO_WRITE_FILES, name in _WRITE_FILES),
+        (Restriction.NO_MODIFY_EXISTING, name in _WRITE_FILES and existing),
         (Restriction.NO_DELETE_EXISTING, name == "delete_file" or
-         (name in {"write_file", "edit_file"} and existing)),
-        (Restriction.NO_NETWORK, name in network),
-        (Restriction.NO_PUBLISH, name in publish),
+         (name in {"write_file", "edit_file", "apply_patch"} and existing)),
+        (Restriction.NO_NETWORK, name in _NETWORK),
+        (Restriction.NO_PUBLISH, name in _PUBLISH),
     )
     for restriction, applies in rules:
         if applies and restriction in restrictions:
             return restriction.value
-    # Arbitrary shell/extension/MCP actions cannot be proven to respect a
-    # file/network/publish restriction solely from their names.
-    if restrictions and (name in execute or name.startswith(("mcp__", "router:", "custom:"))
-                         or name in {"self_repair", "delegate_to_swarm_subagents"}):
-        if restrictions - {Restriction.NO_TESTS}:
-            return "restricted_capability_unknown"
+    if name in _OPAQUE or name not in _KNOWN:
+        return "restricted_capability_unknown"
     return ""
