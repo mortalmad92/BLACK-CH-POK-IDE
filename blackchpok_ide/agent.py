@@ -4012,13 +4012,20 @@ class AgentRunner:
             })
         return schemas
 
-    def _forbidden_by_user_request(self, name: str, data: dict[str, Any]) -> str:
-        """Apply typed turn restrictions without matching natural-language text."""
-        decision = getattr(self, "semantic_decision", None)
-        restrictions = decision.restrictions if decision is not None else frozenset()
+    def _active_restrictions(self) -> frozenset[semantic_router.Restriction]:
+        semantic = getattr(self, "semantic_decision", None)
+        restrictions = semantic.restrictions if semantic is not None else frozenset()
         intent = getattr(self, "intent", None)
         if intent is not None:
             restrictions |= semantic_router.legacy_restrictions(intent.constraints)
+        state = getattr(self, "state", None)
+        if state is not None:
+            restrictions |= semantic_router.legacy_restrictions(state.constraints)
+        return restrictions
+
+    def _forbidden_by_user_request(self, name: str, data: dict[str, Any]) -> str:
+        """Apply typed turn restrictions without matching natural-language text."""
+        restrictions = self._active_restrictions()
         if not restrictions:
             return ""
         is_write = name in {"write_file", "edit_file", "append_file", "delete_file"}
@@ -4072,6 +4079,11 @@ class AgentRunner:
             data = _arguments_dict(arguments)
         except ValueError as exc:
             return ToolResult(False, str(exc), tool_protocol.Code.INVALID_ARGUMENTS.value)
+        if not self.tools_enabled:
+            return ToolResult(False, "Інструменти вимкнено.",
+                              tool_protocol.Code.PERMISSION_DENIED.value)
+        if self._cancel.is_set():
+            return ToolResult(False, "Скасовано.", tool_protocol.Code.CANCELLED.value)
         if name in permissions.EXEC_TOOLS:
             data = tool_specs.rename_aliases(data, {"command": {}})
         if name in permissions.WRITE_TOOLS or name == "delete_file":
@@ -4096,11 +4108,19 @@ class AgentRunner:
             return ToolResult(False, f"Користувач заборонив цю дію: {blocked}",
                               tool_protocol.Code.PERMISSION_DENIED.value)
         registry_confirms = name in permissions.EXEC_TOOLS and self.registry.confirm_commands
-        if decision.needs_confirmation and not registry_confirms and self.registry.command_guard is not None:
-            command = str(data.get("command") or "")
-            if command and not self.registry.command_guard(command):
-                return ToolResult(False, "Користувач відхилив виконання команди.",
+        if decision.needs_confirmation:
+            guard = self.registry.command_guard
+            # A model-provided confirm flag is not a human approval.
+            if not callable(guard):
+                return ToolResult(False, "Підтвердження користувача недоступне.",
                                   tool_protocol.Code.PERMISSION_DENIED.value)
+            if not registry_confirms:
+                description = str(data.get("command") or "") or (
+                    name + ": " + str(data.get("path") or data.get("network") or
+                                       data.get("message") or "")[:300])
+                if not guard(description):
+                    return ToolResult(False, "Користувач відхилив виконання дії.",
+                                      tool_protocol.Code.PERMISSION_DENIED.value)
         if name == "publish_social":
             return self._publish_social(data)
         if name == "list_skills":
@@ -4581,11 +4601,7 @@ class AgentRunner:
         path = str(observation.details.get("changed_path") or "")
         if not path or not observation.ok:
             return {}
-        semantic = getattr(self, "semantic_decision", None)
-        restrictions = semantic.restrictions if semantic is not None else frozenset()
-        intent = getattr(self, "intent", None)
-        if intent is not None:
-            restrictions |= semantic_router.legacy_restrictions(intent.constraints)
+        restrictions = self._active_restrictions()
         allowed = (
             self.tools_enabled and not self._cancel.is_set()
             and getattr(self.agent_settings, "auto_open_site", True)
@@ -6816,7 +6832,8 @@ class AgentRunner:
                 # ── Зір агента: знімок одразу йде в контекст моделі ────────
                 if observation.ok:
                     self._attach_capture(
-                        name, ToolResult(True, observation.output))
+                        str(observation.details.get("effective_tool") or name),
+                        ToolResult(True, observation.output))
                 body = observation.output if observation.ok else observation.error
                 head = body if len(body) <= 1200 else body[:1200] + "\n…"
                 self._emit(
@@ -6826,6 +6843,7 @@ class AgentRunner:
                     ok=observation.ok,
                     call_id=call_id,
                     user_text=observation.for_user,
+                    effective_tool=observation.details.get("effective_tool", name),
                     **self._preview_event(observation),
                 )
                 if observation.rejected:
