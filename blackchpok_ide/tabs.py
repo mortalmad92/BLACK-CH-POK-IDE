@@ -61,7 +61,9 @@ class _TabLabel(tk.Frame):
         self.modified = False
 
         self.inner = tk.Frame(self, bg=theme.BG_ALT)
-        self.inner.pack(padx=(11, 4), pady=4)
+        self.inner.pack(padx=(11, 6), pady=6)
+        self.active_line = tk.Frame(self, bg=theme.BG_ALT, height=2)
+        self.active_line.pack(side="bottom", fill="x")
 
         self.title_label = tk.Label(self.inner, text=title, bg=theme.BG_ALT, fg=theme.FG_DIM,
                                     font=theme.font(9), bd=0, cursor="hand2")
@@ -88,6 +90,7 @@ class _TabLabel(tk.Frame):
         for widget in (self, self.inner, self.title_label, self.close_label):
             widget.configure(bg=colour)
         self.title_label.configure(fg=theme.FG_BRIGHT if active else theme.FG_DIM)
+        self.active_line.configure(bg=theme.ACCENT if active else theme.BG_ALT)
 
     def set_title(self, title: str, modified: bool) -> None:
         self.modified = modified

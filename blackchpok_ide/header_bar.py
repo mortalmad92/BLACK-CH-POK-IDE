@@ -102,7 +102,7 @@ class HeaderBar(tk.Frame):
         self._labels: dict[str, tk.Label] = {}
         self._hidden: set[str] = set()
         self._build()
-        self._neon_bar_canvas = tk.Canvas(self, height=2, bg=theme.BG_ALT, bd=0, highlightthickness=0)
+        self._neon_bar_canvas = tk.Canvas(self, height=2, bg=theme.BORDER, bd=0, highlightthickness=0)
         self._neon_bar_canvas.place(relx=0, rely=1, relwidth=1, anchor="sw")
         self._neon_bar_pos = 0
         self.bind("<Configure>", self._on_resize, add="+")
@@ -139,8 +139,8 @@ class HeaderBar(tk.Frame):
         self.logo = logo; self._brand_vec_img = icons.get_icon("brand", color=theme.ACCENT, size=42); logo.configure(image=self._brand_vec_img, text=""); logo.pack(side="left")
         brand_title = tk.Frame(brand, bg=theme.BG_ALT)
         brand_title.pack(side="left", padx=(6, 10))
-        tk.Label(brand_title, text="BlackChpok", bg=theme.BG_ALT, fg=theme.FG_BRIGHT, font=(UI_FONT, 14, "bold")).pack(side="left")
-        tk.Label(brand_title, text="AI", bg=theme.BG_ALT, fg="#38BDF8", font=(UI_FONT, 14, "bold")).pack(side="left")
+        tk.Label(brand_title, text="BLACKCHPOK", bg=theme.BG_ALT, fg=theme.FG_BRIGHT, font=(UI_FONT, 12, "bold")).pack(side="left")
+        tk.Label(brand_title, text=" IDE", bg=theme.BG_ALT, fg=theme.ACCENT, font=(UI_FONT, 10, "bold")).pack(side="left")
         for ck, ct in (("cat_file", i18n.tr("cat_file")), ("cat_edit", i18n.tr("cat_edit")), ("cat_view", i18n.tr("cat_view")), ("cat_mode", i18n.tr("cat_mode"))):
             cb = widgets.HoverLabel(brand, text=ct, command=lambda k=ck: self._menu(k), bg=theme.BG_ALT, fg=theme.FG, hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT, font=(UI_FONT, 9), width=8, padx=4, pady=4)
             cb.pack(side="left", padx=1); self._buttons[ck] = cb

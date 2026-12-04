@@ -913,19 +913,19 @@ class BlackChpokIDE(tk.Tk):
 
     def _build_activity_rail(self, parent) -> None:
         """Always-visible navigation; existing panels remain the only instances."""
-        rail = tk.Frame(parent, bg=theme.BG_ALT, width=46, bd=0)
+        rail = tk.Frame(parent, bg=theme.RAIL_BG, width=56, bd=0)
         rail.grid(row=1, column=0, sticky="ns")
         rail.pack_propagate(False)
         self.activity_rail = rail
         self._activity_buttons = {}
         actions = (
-            ("chats", "◍", "Чати й агенти", lambda: self.show_side("chats")),
+            ("chats", "◎", "Чати й агенти", lambda: self.show_side("chats")),
             ("explorer", "▤", "Файли", lambda: self.show_side("explorer")),
             ("queue", "≡", "Черга завдань", lambda: self.show_side("queue")),
             ("changes", "±", "Зміни Git", lambda: self.show_side("changes")),
             ("search", "⌕", "Пошук проєкту", lambda: self.show_bottom("search")),
-            ("browser", "◎", "Вбудований браузер", self.open_live_browser),
-            ("models", "▣", "Хаб моделей", self.open_model_hub),
+            ("browser", "🌐", "Вбудований браузер", self.open_live_browser),
+            ("models", "◫", "Хаб моделей", self.open_model_hub),
             ("neuromesh", "∞", "NEUROMESH", lambda: self.show_side("neuromesh")),
             ("tools", "⚒", "Інструменти", lambda: self.show_side("tools")),
             ("mcp", "⇄", "MCP", lambda: self.show_side("mcp")),
@@ -934,24 +934,27 @@ class BlackChpokIDE(tk.Tk):
         )
         for key, icon, tip, action in actions:
             button = widgets.HoverLabel(
-                rail, text=icon, command=action, bg=theme.BG_ALT,
+                rail, text=icon, command=action, bg=theme.RAIL_BG,
                 fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
-                hover_fg=theme.FG_BRIGHT, active_bg=theme.BG_ACTIVE,
-                active_fg=theme.ACCENT, font=theme.font(13),
-                padx=6, pady=7, anchor="center")
-            button.pack(fill="x", padx=3, pady=1)
+                hover_fg=theme.FG_BRIGHT, active_bg=theme.ACCENT_SOFT,
+                active_fg=theme.ACCENT, font=theme.font(15),
+                padx=6, pady=7, anchor="center", takefocus=True)
+            button.bind("<Return>", lambda _e, callback=action: callback())
+            button.pack(fill="x", padx=5, pady=2)
             widgets.Tip(button, tip)
             self._activity_buttons[key] = button
         settings_button = widgets.HoverLabel(
-            rail, text="⚙", command=self.open_settings, bg=theme.BG_ALT,
+            rail, text="⚙", command=self.open_settings, bg=theme.RAIL_BG,
             fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=theme.font(13), pady=7)
         settings_button.pack(side="bottom", fill="x", padx=3, pady=4)
         widgets.Tip(settings_button, "Налаштування")
 
     def _build_workspace_bar(self) -> None:
-        bar = tk.Frame(self.main_area, bg=theme.BG_ALT, bd=0)
-        bar.grid(row=0, column=0, sticky="ew")
+        surface = tk.Frame(self.main_area, bg=theme.BORDER, bd=0)
+        surface.grid(row=0, column=0, sticky="ew")
+        bar = tk.Frame(surface, bg=theme.BG_ALT, bd=0)
+        bar.pack(fill="x", pady=(0, 1), ipady=3)
         self.workspace_bar = bar
         self._workspace_buttons = {}
         for key, label, action, tip in (
@@ -967,10 +970,11 @@ class BlackChpokIDE(tk.Tk):
             btn = widgets.HoverLabel(
                 bar, text=label, command=action, bg=theme.BG_ALT,
                 fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
-                hover_fg=theme.FG_BRIGHT, active_bg=theme.BG_ACTIVE,
+                hover_fg=theme.FG_BRIGHT, active_bg=theme.ACCENT_SOFT,
                 active_fg=theme.ACCENT, font=theme.font(9, "bold"),
-                padx=8, pady=5)
-            btn.pack(side="left", padx=(2, 0))
+                padx=10, pady=7, takefocus=True)
+            btn.bind("<Return>", lambda _e, callback=action: callback())
+            btn.pack(side="left", padx=(4, 0))
             widgets.Tip(btn, tip)
             self._workspace_buttons[key] = btn
         for label, action, tip in (
@@ -1630,12 +1634,20 @@ class BlackChpokIDE(tk.Tk):
         self.conversation_host = tk.Frame(self.h_split, bg=theme.BG, bd=0,
                                           highlightthickness=0)
         self.conversation_host.columnconfigure(0, weight=1)
-        self.conversation_host.rowconfigure(0, weight=1)
+        self.conversation_host.rowconfigure(1, weight=1)
         self.chat_column = self.conversation_host
+        agent_header = tk.Frame(self.conversation_host, bg=theme.BG_ALT)
+        agent_header.grid(row=0, column=0, sticky="ew")
+        tk.Label(agent_header, text="AI AGENT", bg=theme.BG_ALT, fg=theme.ACCENT,
+                 font=theme.font(10, "bold")).pack(side="left", padx=12, pady=8)
+        widgets.IconButton(agent_header, "＋", self.new_chat_session,
+                           tooltip="Новий чат").pack(side="right", padx=4)
+        widgets.IconButton(agent_header, "≡", lambda: self.show_bottom("tasks"),
+                           tooltip="Черга завдань").pack(side="right", padx=2)
 
         # Вертикальний поділ: стрічка діалогу зверху, композер знизу.
         self.v_split = ttk.PanedWindow(self.conversation_host, orient="vertical")
-        self.v_split.grid(row=0, column=0, sticky="nsew")
+        self.v_split.grid(row=1, column=0, sticky="nsew")
 
         # Композер живе у власній відцентрованій колонці — тієї самої ширини,
         # що й стрічка діалогу, тож поле вводу не розтягується на весь екран.
@@ -1886,8 +1898,8 @@ class BlackChpokIDE(tk.Tk):
             except AttributeError:
                 pass
 
-        self.h_split.add(self.conversation_host, weight=1)
         self.h_split.add(centre, weight=1)
+        self.h_split.add(self.conversation_host, weight=0)
         self.h_split.add(self.context_host, weight=0)
         self._context_shown = True
         # Прев'ю ховаємо за замовчуванням: воно з'являється кнопкою
@@ -2485,8 +2497,11 @@ class BlackChpokIDE(tk.Tk):
         # Початковий вид: діалог або робоча область (як зберіг користувач).
         self._view = ""
         self.set_view(getattr(self.settings.ui, "view", "chat"))
+        self._highlight_workspace("code" if self._view == "workspace" else "minimal")
+        if self._view == "workspace" and self.has_project():
+            self.show_side("explorer")
 
-        self._sync_rail_state()
+        self._sync_rail_state(getattr(self, "_active_side", ""))
         # Кнопка «☰» у шапці має відповідати реальному стану панелі одразу
         # після старту: якщо панель згорнута, розгорнути її треба мишею.
         self._sync_reveal_button()
@@ -3341,11 +3356,11 @@ class BlackChpokIDE(tk.Tk):
         """BlackChpok IDE 3.1.0."""
         try:
             is_light = (theme.current_mode() == "light")
-            chip_bg = "#E2E8F0" if is_light else "#161B22"
-            chip_fg = "#1E293B" if is_light else "#CBD5E1"
-            btn_bg = "#DBEAFE" if is_light else "#1E293B"
-            btn_fg = "#0F172A" if is_light else "#F8FAFC"
-            btn_brd = "#3B82F6" if is_light else "#38BDF8"
+            chip_bg = theme.BG_INPUT
+            chip_fg = theme.FG
+            btn_bg = theme.BTN_BG
+            btn_fg = theme.BTN_FG
+            btn_brd = theme.BORDER_SOFT
 
             # BlackChpok IDE 3.1.0
             hb = getattr(self, "header_bar", None)
@@ -3376,9 +3391,9 @@ class BlackChpokIDE(tk.Tk):
                     cp._thoughts_title_lbl.configure(bg=theme.BG_CARD, fg=theme.FG_BRIGHT)
                 if hasattr(cp, "_thoughts_text") and cp._thoughts_text.winfo_exists():
                     cp._thoughts_text.configure(bg=theme.BG_CARD, fg=theme.FG_DIM)
-                    cp._thoughts_text.tag_configure("stage", foreground="#1D4ED8" if is_light else "#93C5FD")
-                    cp._thoughts_text.tag_configure("step", foreground="#1E293B" if is_light else "#CBD5E1")
-                    cp._thoughts_text.tag_configure("thought_url", foreground="#0284C7" if is_light else "#38BDF8")
+                    cp._thoughts_text.tag_configure("stage", foreground=theme.ACCENT)
+                    cp._thoughts_text.tag_configure("step", foreground=theme.FG)
+                    cp._thoughts_text.tag_configure("thought_url", foreground=theme.ACCENT)
                 if hasattr(cp, "bottom_box") and cp.bottom_box.winfo_exists():
                     cp.bottom_box.configure(bg=theme.BG_CARD, highlightbackground=theme.BORDER)
                 if hasattr(cp, "input_box") and cp.input_box.winfo_exists():
@@ -3387,7 +3402,7 @@ class BlackChpokIDE(tk.Tk):
             # BlackChpok IDE 3.1.0
             style = ttk.Style()
             style.configure("TPanedwindow", background=theme.BORDER)
-            style.configure("Sash", background=theme.BORDER_LIGHT)
+            style.configure("Sash", background=theme.BORDER_SOFT)
             self.update_idletasks()
         except Exception:
             pass
@@ -4054,7 +4069,7 @@ class BlackChpokIDE(tk.Tk):
         """One source of truth: role-based layout, not stale sash indexes."""
         style = ttk.Style()
         style.configure("TPanedwindow", background=theme.BORDER)
-        style.configure("Sash", sashthickness=6, gripcount=6, background=theme.BORDER_LIGHT)
+        style.configure("Sash", sashthickness=5, gripcount=0, background=theme.BORDER_SOFT)
         self._apply_sash_positions()
 
     def new_chat(self) -> None:
@@ -7895,6 +7910,8 @@ class BlackChpokIDE(tk.Tk):
         # рядку з ``'str' object has no attribute 'resolve'``.
         path = Path(path)
         if self.tabs.open_file(path, line=line):
+            if self._browser_focused or self._dock_maximized or self._view != "workspace":
+                self.set_view("workspace")
             # Файл відкрито — стартовий екран більше не потрібен.
             self._hide_welcome()
             self.file_tree.reveal(path)
@@ -8353,12 +8370,14 @@ class BlackChpokIDE(tk.Tk):
         if self._browser_focused and self._preview_shown:
             wanted.append((self.preview_host, 1))
         else:
-            if self._chat_shown:
-                wanted.append((self.conversation_host, 1))
+            # The editor is the central work surface, with browser beside it
+            # and the agent on the right. Existing widgets are not recreated.
             if with_centre:
                 wanted.append((self.centre, 1))
             if self._preview_shown:
-                wanted.append((self.preview_host, 0))
+                wanted.append((self.preview_host, 0 if with_centre else 1))
+            if self._chat_shown:
+                wanted.append((self.conversation_host, 0 if with_centre else 1))
             if self._context_shown:
                 wanted.append((self.context_host, 0))
         try:

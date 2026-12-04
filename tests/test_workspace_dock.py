@@ -37,6 +37,26 @@ class WorkspaceDockTests(unittest.TestCase):
         self.ui._set_dock_maximized = lambda enabled: BlackChpokIDE._set_dock_maximized(self.ui, enabled)
         self.page = page
 
+    def test_startup_layout_callback_uses_real_theme_roles(self):
+        ui = self.ui
+        ui._apply_sash_positions = Mock()
+        BlackChpokIDE._restore_user_panel_layout(ui)
+        ui._apply_sash_positions.assert_called_once()
+
+    def test_graphite_palette_is_distinct_and_readable(self):
+        from blackchpok_ide import theme
+        palette = theme.PALETTES["dark"]
+        self.assertEqual(palette["BG_EDITOR"], "#191B1F")
+        def luminance(color):
+            values = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            linear = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
+                      for v in values]
+            return sum(v * w for v, w in zip(linear, (.2126, .7152, .0722)))
+        for fg, bg in (("FG", "BG"), ("FG_DIM", "BG_ALT"), ("FG_FAINT", "BG_ALT"),
+                       ("BTN_FG", "BTN_BG"), ("ACCENT", "ACCENT_SOFT")):
+            light, dark = sorted((luminance(palette[fg]), luminance(palette[bg])), reverse=True)
+            self.assertGreaterEqual((light + .05) / (dark + .05), 4.5, (fg, bg))
+
     def test_shared_dock_and_maximize_restore_keep_same_page(self):
         ui = self.ui
         ui._place_bottom(True)
@@ -70,7 +90,8 @@ class WorkspaceDockTests(unittest.TestCase):
         reorder = lambda: BlackChpokIDE._reorder_panes(ui, with_centre=True)
         reorder()
         original = ui.h_split.panes()
-        self.assertEqual(len(original), 4)
+        self.assertEqual(original, tuple(str(getattr(ui, name)) for name in
+                         ("centre", "preview_host", "conversation_host", "context_host")))
         ui._browser_focused = True
         reorder()
         self.assertEqual(ui.h_split.panes(), (str(ui.preview_host),))

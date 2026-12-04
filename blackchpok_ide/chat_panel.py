@@ -145,10 +145,13 @@ class _MessageCard(tk.Frame):
     def __init__(self, master: tk.Misc, fonts: theme.Theme, role: str, *, accent: str = theme.FG_DIM,
                  bg: str = theme.BG_CARD) -> None:
         self.is_user = role == ROLE_USER
-        _card_bg = theme.BG_ELEVATED if self.is_user else theme.BG_CARD
+        # User requests are distinct cards; agent replies read as a clean
+        # document on the conversation surface, rather than nested boxes.
+        _card_bg = theme.BG_ELEVATED if self.is_user else theme.BG
         _stripe_col = theme.CHAT_USER if self.is_user else theme.PURPLE
-        super().__init__(master, bg=_card_bg, bd=0, highlightthickness=1,
-                         highlightbackground=theme.BORDER_SOFT)
+        super().__init__(master, bg=_card_bg, bd=0,
+                         highlightthickness=1 if self.is_user else 0,
+                         highlightbackground=theme.BORDER)
         self.fonts = fonts
         self.role = role
         self._bg = _card_bg
