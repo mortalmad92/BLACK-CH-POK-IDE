@@ -289,6 +289,38 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertTrue(ui.layout.is_visible("preview"))
         save.assert_called_once_with(ui.layout)
 
+    def test_rounded_card_keeps_native_controls_above_surface(self):
+        from blackchpok_ide import theme, widgets
+        theme.Theme(self.root)
+        self.root.deiconify()
+        self.root.geometry("800x600")
+        host = tk.Frame(self.root, bg=theme.BG)
+        host.pack(fill="both", expand=True)
+        card = widgets.Card(host, bg=theme.BG_INPUT, radius=14)
+        card.pack(fill="x", padx=20, pady=20)
+        field = tk.Entry(card.inner)
+        field.pack(fill="x", padx=8, pady=8)
+        action = Mock()
+        button = widgets.HoverLabel(card.inner, "Run", action)
+        button.pack()
+        self.root.update()
+        self.assertEqual(card.surface.winfo_width(), card.winfo_width())
+        self.assertEqual(card.surface.winfo_height(), card.winfo_height())
+        shape, = card.surface.find_withtag("surface")
+        self.assertEqual(card.surface.type(shape), "polygon")
+        self.assertTrue(card.surface.tk.getboolean(card.surface.itemcget(shape, "smooth")))
+        self.assertIs(self.root.winfo_containing(field.winfo_rootx() + 5,
+                                                field.winfo_rooty() + 5), field)
+        field.insert(0, "draft")
+        card.surface.set_surface(theme.BG_INPUT, theme.ACCENT)
+        self.root.update()
+        self.assertEqual(field.get(), "draft")
+        shape, = card.surface.find_withtag("surface")
+        self.assertEqual(card.surface.itemcget(shape, "outline"), theme.ACCENT)
+        button.invoke()
+        action.assert_called_once_with()
+        card.destroy()
+
     def test_workspace_dashboard_and_message_cards_use_readable_spacing(self):
         from blackchpok_ide import theme
         from blackchpok_ide.tabs import EditorTabs
@@ -304,6 +336,7 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertEqual(len(tabs.workspace_cards), 4)
         for card in tabs.workspace_cards.values():
             self.assertTrue(card.winfo_viewable())
+            self.assertTrue(card.surface.find_withtag("surface"))
             self.assertGreaterEqual(card.winfo_height(), card.winfo_reqheight())
             self.assertLessEqual(card.winfo_rootx() + card.winfo_width(),
                                  tabs.content.winfo_rootx() + tabs.content.winfo_width())
