@@ -47,7 +47,7 @@ from . import tool_router
 from . import tool_specs
 from . import trace_store
 from . import autonomy
-from . import context_flow
+from . import context_flow, context_policy
 from . import web_learning
 from .agent_tools import TOOL_SCHEMAS, ToolError, ToolRegistry, ToolResult
 from .config import (
@@ -5667,10 +5667,15 @@ class AgentRunner:
         після), і між цими моментами відповідь не змінюється.
         """
         text = self._current_user_text()
-        cached = getattr(self, "_context_plan_cache", None)
-        if cached is not None and cached[0] == text:
-            return cached[1]
         mode = str(getattr(self.agent_settings, "context_mode", "auto") or "auto")
+        semantic = getattr(self, "semantic_decision", None)
+        outcome = self.lifecycle.outcome
+        unfinished = outcome is not None and not outcome.ok
+        steps = self.lifecycle.model_steps
+        cache_key = (text, mode, semantic, steps, bool(self._touched_files), unfinished)
+        cached = getattr(self, "_context_plan_cache", None)
+        if cached is not None and cached[0] == cache_key:
+            return cached[1]
         # Прохання моделі має найвищий пріоритет: вона знає краще.
         asked = getattr(self, "_asked_context", None)
         if asked is not None and getattr(asked, "text", "") == text:
@@ -5678,23 +5683,40 @@ class AgentRunner:
                 asked.depth, query=asked.query, mode=mode)
             LOG.info("Контекст за проханням моделі: %s",
                      context_flow.describe_request(asked.depth))
+        elif not self._may_override_model():
+            chosen = context_flow.mode_for(mode)
+            level = context_policy.retention(
+                mode=chosen.key, intent=semantic.intent.value if semantic else "",
+                continuation=bool(semantic and semantic.continuation),
+                steps_used=steps, has_files=bool(self._touched_files),
+                unfinished=unfinished, semantic_known=semantic is not None).value
+            depth = context_flow.Depth(level, context_flow.DEPTH_KEEP[level],
+                                       context_flow.DIGEST_EXTRA[level],
+                                       "structured task state")
+            query = semantic.goal if semantic and semantic.goal else text
+            plan = context_flow.Plan(mode=chosen.key, depth=depth,
+                                     queries=[query[:240]] if query else [])
         else:
             plan = context_flow.choose(
                 text, mode=mode,
                 intent_type=str(getattr(getattr(self, "intent", None),
                                         "intent_type", "") or ""),
-                steps_used=int(getattr(self, "_steps_used", 0) or 0),
+                steps_used=steps,
                 has_files=bool(self._touched_files),
             )
         # Режим людини звужує/розширює те, що вирішила модель.
         human = context_flow.mode_for(mode)
-        if human.key == "fresh" and plan.depth.keep > context_flow.DEPTH_KEEP[
-                context_flow.DEPTH_SHALLOW]:
-            plan.depth.keep = context_flow.DEPTH_KEEP[context_flow.DEPTH_SHALLOW]
+        if human.key == "fresh":
+            maximum = context_flow.DEPTH_KEEP[context_flow.DEPTH_SHALLOW]
+            if plan.depth.keep <= 0 or plan.depth.keep > maximum:
+                plan.depth.keep = maximum
+                plan.depth.level = context_flow.DEPTH_SHALLOW
+                plan.depth.digest_extra = min(plan.depth.digest_extra,
+                                              context_flow.DIGEST_EXTRA[context_flow.DEPTH_SHALLOW])
         elif human.key == "full":
             plan.depth.keep = 0
             plan.depth.level = context_flow.DEPTH_DEEP
-        self._context_plan_cache = (text, plan)
+        self._context_plan_cache = (cache_key, plan)
         return plan
 
     def _on_context_request(self, depth: Any, query: str) -> None:
@@ -5891,13 +5913,8 @@ class AgentRunner:
                                (item.error or "").splitlines() if line.strip()), "")
                 if reason:
                     failed.append(f"{item.name}: {reason[:160]}")
-        goal = self.state.goal or str(
-            getattr(self.intent, "primary_goal", "") or "")
-        if not goal:
-            for message in self.session.messages:
-                if message.get("role") == "user":
-                    goal = str(message.get("content") or "")
-                    break
+        goal = (str(getattr(self.intent, "primary_goal", "") or "")
+                or self.state.goal or self._current_user_text())
         task = " ".join(goal.split())[:120]
         if changed:
             bridge.remember_fact(
