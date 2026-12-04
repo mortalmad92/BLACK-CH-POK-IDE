@@ -250,8 +250,9 @@ class HeaderBar(tk.Frame):
         ):
             button = widgets.HoverLabel(
                 run, text=icon, command=lambda k=key: self._command(k),
-                bg=theme.BG_ALT, fg=theme.FG, hover_bg=theme.BG_HOVER,
-                hover_fg=theme.FG_BRIGHT, font=(UI_FONT, ICON_SIZE), padx=8, pady=3)
+                bg=theme.BG_ALT, fg={"run.start": theme.SUCCESS, "run.stop": theme.ERROR}.get(key, theme.FG_DIM),
+                hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
+                font=(UI_FONT, ICON_SIZE), padx=8, pady=3)
             button.pack(side="left", padx=1)
             widgets.Tip(button, tip)
             self._buttons[key] = button

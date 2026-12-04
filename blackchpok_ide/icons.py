@@ -67,6 +67,13 @@ def get_icon(name: str, color: str = "#CBD5E1", size: int = 16, *,
     from .outline_icons import render_icon
     root = tk._default_root
     base_hex = COLOR_PALETTE.get(name, color) if palette else color
+    if root is not None:
+        try:
+            rgb = root.winfo_rgb(base_hex)
+            base_hex = "#%02x%02x%02x" % tuple(value // 257 for value in rgb)
+        except (tk.TclError, TypeError):
+            from . import theme
+            base_hex = theme.FG_DIM
     # PhotoImages belong to a Tcl interpreter, not to the process.
     key = (root, name, base_hex, size)
     if key not in _CACHE:
@@ -99,6 +106,9 @@ def apply_to_tree(root, size: int = 18) -> None:
             if w.winfo_class() == "Toplevel":
                 continue
             cls = w.winfo_class()
+            refresh = getattr(w, "refresh_icon", None)
+            if callable(refresh):
+                refresh()
             if cls in ("Label", "Button") and not getattr(w, "_vec_locked", False):
                 try:
                     txt = str(w.cget("text") or "")

@@ -85,7 +85,8 @@ class HoverLabel(tk.Label):
             self._vec_img_ref = img
             self._vec_locked = True
             if initial:
-                super().configure(image=img, text=self._vec_rest, compound="left" if self._vec_rest else "center", width=0, height=0)
+                super().configure(image=img, text=(" " + self._vec_rest if self._vec_rest else ""),
+                                  compound="left" if self._vec_rest else "center", width=0, height=0)
             else:
                 # Hover must not restore an obsolete model/project label.
                 super().configure(image=img)
@@ -107,6 +108,10 @@ class HoverLabel(tk.Label):
         active_bg = theme.value_of(self._role_active_bg, self._active_bg)
         active_fg = theme.value_of(self._role_active_fg, self._active_fg)
         return bg, fg, hover_bg, hover_fg, active_bg, active_fg
+
+    def refresh_icon(self) -> None:
+        """Re-tint the existing icon without modifying its current label."""
+        self._apply_vec_icon(str(self.cget("foreground")))
 
     def set_command(self, command: Optional[Callable[[], None]]) -> None:
         self._command = command

@@ -16,7 +16,9 @@ class OutlineIconTests(unittest.TestCase):
                     self.assertEqual(image.size, (size, size))
                     self.assertEqual(image.mode, "RGBA")
                     self.assertIsNotNone(image.getbbox())
-                    self.assertEqual(image.getpixel((0, 0))[3], 0)
+                    # Lanczos can leave a few low-alpha pixels near a corner.
+                    self.assertEqual(image.getchannel("A").getextrema()[0], 0)
+                    self.assertGreater(image.getchannel("A").getextrema()[1], 100)
 
     def test_tint_changes_without_changing_alpha(self):
         a = render_icon("chat", "#83DFC7", 22)
@@ -29,6 +31,34 @@ class OutlineIconTests(unittest.TestCase):
                  "panel_right", "panel_bottom", "split", "sidebar")
         self.assertEqual(len({render_icon(n, "#FFFFFF", 24).tobytes() for n in names}),
                          len(names))
+
+
+class IconWidgetTests(unittest.TestCase):
+    def test_semantic_icon_hover_keeps_updated_text_and_callback(self):
+        import tkinter as tk
+        from unittest.mock import Mock
+        from blackchpok_ide import widgets, icons
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Tk display unavailable: {exc}")
+        self.addCleanup(root.destroy)
+        self.addCleanup(icons.clear_cache)
+        root.withdraw()
+        action = Mock()
+        button = widgets.HoverLabel(root, text="Old", icon="models", command=action,
+                                    fg="#A5AFBC", hover_fg="#FFFFFF",
+                                    active_bg="#29463F", active_fg="#83DFC7")
+        initial_image = str(button.cget("image"))
+        button.configure(text="New model")
+        button._on_enter()
+        self.assertNotEqual(initial_image, str(button.cget("image")))
+        self.assertEqual(button.cget("text"), "New model")
+        button._on_release()
+        action.assert_called_once()
+        button.set_active(True)
+        self.assertEqual(button.cget("text"), "New model")
+        self.assertEqual(button.cget("foreground"), "#83DFC7")
 
 
 if __name__ == "__main__":
