@@ -192,6 +192,54 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertIn((True, str(button)), findings)
         action.assert_not_called()
 
+    def test_header_menu_text_is_undecorated_and_fully_visible(self):
+        from tkinter import font as tkfont
+        from unittest.mock import patch
+        from blackchpok_ide import header_bar, theme
+        self.root.geometry("1920x800")
+        on_menu, on_agent, on_model = Mock(), Mock(), Mock()
+        fonts = theme.Theme(self.root)
+        with patch.object(header_bar.HeaderBar, "_refresh_internet_async"):
+            header = header_bar.HeaderBar(
+                self.root, fonts, on_command=Mock(), on_menu=on_menu,
+                on_palette=Mock(), on_project_menu=Mock(),
+                on_model_menu=on_model, on_agent_menu=on_agent,
+                on_git_menu=Mock(), on_more_menu=Mock())
+            header.pack(fill="x")
+            self.root.deiconify()
+            self.root.update()
+            header._refresh_header_layout()
+            self.root.update()
+            for key in ("cat_file", "cat_edit", "cat_view", "cat_mode",
+                        "agent", "cat_tools", "model", "cat_help", "project"):
+                button = header._buttons[key]
+                actual = tkfont.Font(root=self.root, font=button.cget("font"))
+                self.assertFalse(actual.actual("overstrike"), key)
+                self.assertFalse(actual.actual("underline"), key)
+                self.assertEqual(int(button.cget("underline")), -1)
+                self.assertTrue(button.winfo_viewable(), key)
+                self.assertGreaterEqual(button.winfo_height(), actual.metrics("linespace"), key)
+                self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth(), key)
+            header._buttons["cat_file"].invoke()
+            header._buttons["agent"].invoke()
+            header._buttons["model"].invoke()
+            self.root.update()
+            on_menu.assert_called_once_with("cat_file", header._buttons["cat_file"])
+            on_agent.assert_called_once_with(header._buttons["agent"])
+            on_model.assert_called_once_with(header._buttons["model"])
+
+    def test_dark_ttk_surfaces_use_palette_instead_of_light_bevels(self):
+        from blackchpok_ide import theme
+        fonts = theme.Theme(self.root)
+        fonts.apply()
+        theme.apply_modern_ttk_2026(self.root)
+        style = ttk.Style(self.root)
+        self.assertEqual(style.lookup("TNotebook.Tab", "lightcolor", ("selected",)), theme.BG_ACTIVE)
+        self.assertEqual(style.lookup("Treeview.Heading", "darkcolor"), theme.BG_CARD)
+        self.assertEqual(style.lookup("Treeview", "bordercolor"), theme.BORDER)
+        self.assertEqual(style.lookup("Vertical.TScrollbar", "troughcolor"), theme.BG_EDITOR)
+        self.assertEqual(style.lookup("TEntry", "bordercolor", ("focus",)), theme.ACCENT)
+
     def test_header_groups_reflow_without_overlap_or_duplicate_controls(self):
         from blackchpok_ide.header_bar import HeaderBar
         from blackchpok_ide import ui_diagnostics
