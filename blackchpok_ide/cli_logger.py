@@ -160,16 +160,19 @@ def setup_clean_terminal_logging(level: int = logging.INFO) -> None:
     use_color = _enable_win_vt() and hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
     handler = DeduplicatingStreamHandler(sys.stdout, cooldown_sec=5.0)
     handler.setFormatter(CleanCliFormatter(use_color=use_color))
+    from .config import _RedactSecrets
+    handler.addFilter(_RedactSecrets())
     for logger_name in ("", "blackchpok"):
         lg = logging.getLogger(logger_name)
         lg.setLevel(level)
         for h in list(lg.handlers):
-            lg.removeHandler(h)
+            # FileHandler also derives from StreamHandler. Never remove the
+            # rotating diagnostic log while replacing console formatting.
+            if isinstance(h, logging.StreamHandler) and not isinstance(h, logging.FileHandler):
+                lg.removeHandler(h)
         if logger_name == "blackchpok":
             lg.propagate = False
-            lg.addHandler(handler)
-        elif not lg.handlers:
-            lg.addHandler(handler)
+        lg.addHandler(handler)
 
 
 def print_startup_banner(chain_address: str = "", measured_tps: float | None = None, samples: int = 0) -> None:

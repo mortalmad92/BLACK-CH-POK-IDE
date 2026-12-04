@@ -36,6 +36,7 @@ __all__ = [
     "RedirectRisk",
     "input_hint",
     "input_trap",
+    "foreground_server",
     "redirect_hint",
     "redirect_risk",
     "redirect_targets",
@@ -98,6 +99,18 @@ class RedirectRisk:
 
     def oversized(self, limit: int = MAX_REDIRECT_BYTES) -> bool:
         return self.size_bytes > limit
+
+
+def foreground_server(command: str) -> bool:
+    """Recognize a simple foreground Python HTTP server command.
+
+    Deliberately narrow: no compound shell commands, custom launch scripts,
+    or argument rewriting. This is a lifecycle check, not intent matching.
+    """
+    return bool(re.fullmatch(
+        r"(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?"
+        r"(?:\s+-\d+(?:\.\d+)?)?\s+-m\s+http\.server(?:\s+\d+)?",
+        (command or "").strip(), re.IGNORECASE))
 
 
 def input_trap(command: str) -> bool:
