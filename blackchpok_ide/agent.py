@@ -2549,6 +2549,7 @@ class AgentRunner:
         self._cancel.clear()
         self.lifecycle = task_lifecycle.TurnLifecycle()
         self._needs_input = False
+        self._evidence_retry_used = False
         self.orchestrator = None
         self._steps_used = 0
         self._asked_context = None
@@ -4070,7 +4071,7 @@ class AgentRunner:
         try:
             data = _arguments_dict(arguments)
         except ValueError as exc:
-            return ToolResult(False, str(exc))
+            return ToolResult(False, str(exc), tool_protocol.Code.INVALID_ARGUMENTS.value)
         if name in permissions.EXEC_TOOLS:
             data = tool_specs.rename_aliases(data, {"command": {}})
         if name in permissions.WRITE_TOOLS or name == "delete_file":
@@ -4433,11 +4434,29 @@ class AgentRunner:
                 False,
                 f"Інструмента «{target}» немає в реєстрі.{hint} "
                 f"Скористайся {tool_lazy.CONTROL_FIND}.")
-        inner = data.get("arguments")
-        inner_args = dict(inner) if isinstance(inner, dict) else {}
-        # Виконуємо через ЗВИЧАЙНИЙ шлях: перевірка дозволів, валідація
-        # аргументів і журнал мають бути ті самі, що й для прямого виклику.
-        return self.call_tool(target, inner_args)
+        inner = data.get("arguments", {})
+        if not isinstance(inner, dict):
+            return ToolResult(False, "Аргументи мають бути об'єктом JSON.",
+                              tool_protocol.Code.INVALID_ARGUMENTS.value)
+        schema = router.schema_for(target)
+        if schema is None:
+            return ToolResult(False, self._unknown_tool_hint(target),
+                              tool_protocol.Code.UNKNOWN_TOOL.value)
+        spec = tool_specs.spec_for(schema)
+        inner_args = tool_specs.rename_aliases(inner, spec.parameters)
+        issues = tool_specs.arg_issues(spec, inner_args)
+        if issues:
+            return ToolResult(False, tool_specs.format_issues(issues, spec),
+                              tool_protocol.Code.INVALID_ARGUMENTS.value,
+                              details={"effective_tool": target})
+        extra = tool_specs.unknown_arguments(spec, inner_args)
+        inner_args = {key: value for key, value in inner_args.items() if key not in extra}
+        result = self.call_tool(target, inner_args)
+        details = dict(result.details or {})
+        details["effective_tool"] = target
+        if extra:
+            details["ignored_parameters"] = sorted(extra)
+        return ToolResult(result.ok, result.output, result.code, False, details)
 
     def _unknown_tool_hint(self, name: str) -> str:
         """Підказка моделі, коли інструмента з такою назвою немає."""
@@ -6469,6 +6488,10 @@ class AgentRunner:
                     self._last_answer = (visible + "\n\n" if visible else "") + self._error
                     self._emit("assistant", self._last_answer, step=step, final=True)
                     return
+                if self._retry_missing_evidence(step, budget):
+                    if visible:
+                        self._emit("assistant", visible, step=step, final=False)
+                    continue
             # ── Текст моделі НЕ замовчуємо (21.11.2026) ────────────────────
             # Раніше тут стояло: якщо текст схожий на обіцянку дії
             # (``promises_action``), він ПРОСТО ВИКИДАВСЯ (``visible = ""``).
@@ -7196,6 +7219,32 @@ class AgentRunner:
         if diagnostics:
             self._emit("status", "Валідація змінених файлів виявила помилки.")
         return bool(diagnostics)
+
+    def _retry_missing_evidence(self, step: int, budget: int) -> bool:
+        """One bounded model-led recovery for missing explicit evidence."""
+        semantic = getattr(self, "semantic_decision", None)
+        if (semantic is None or not self.tools_enabled or self._cancel.is_set()
+                or getattr(self, "_evidence_retry_used", False) or step >= budget - 1
+                or semantic.intent == semantic_router.Intent.CLARIFY):
+            return False
+        evidence = task_lifecycle.collect(self._observations or [])
+        required = set(semantic.requirements)
+        if semantic.needs_tools:
+            required.add(task_lifecycle.Requirement.TOOL_RESULT)
+        missing = task_lifecycle.missing_evidence(evidence, required)
+        if not missing or evidence.blocked:
+            return False
+        self._evidence_retry_used = True
+        self.session.runtime_notice = json.dumps({
+            "event": "missing_completion_evidence",
+            "missing": list(missing),
+            "instruction": ("If still needed and authorized, obtain the missing evidence using tools. "
+                            "If already satisfied, not applicable, or blocked, explain why. "
+                            "Do not manufacture changes or run unrelated commands."),
+        }, ensure_ascii=False)
+        self.lifecycle.advance(task_lifecycle.Phase.RECOVERING)
+        self._emit("status", "Модель перевіряє відсутні підтвердження результату.")
+        return True
 
     def _validation_retry(self, step: int, budget: int) -> bool:
         """Bound recovery by actual validation results and remaining steps."""
