@@ -75,5 +75,32 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(TurnLifecycle().finish([], returned=True).status, Status.FAILED)
 
 
+    def test_required_effects_not_satisfied_by_reading(self):
+        from blackchpok_ide.task_lifecycle import Requirement
+
+        result = TurnLifecycle().finish([obs()], returned=True, requirements={
+            Requirement.FILE_CHANGE, Requirement.COMMAND_SUCCESS})
+        self.assertEqual(result.status, Status.PARTIAL)
+        self.assertEqual(set(result.missing_requirements),
+                         {"file_change", "command_success"})
+
+    def test_required_effects_present(self):
+        from blackchpok_ide.task_lifecycle import Requirement
+
+        result = TurnLifecycle().finish([
+            obs("write_file", changed_path="main.py"),
+            obs("run_command", exit_code=0),
+        ], returned=True, requirements=set(Requirement))
+        self.assertEqual(result.status, Status.RESULT_READY)
+        self.assertEqual(result.missing_requirements, ())
+
+    def test_failed_write_with_effect_is_partial(self):
+        result = TurnLifecycle().finish([
+            obs("write_file", ok=False, changed_path="main.py"),
+        ], returned=False)
+        self.assertEqual(result.status, Status.PARTIAL)
+        self.assertEqual(result.evidence.changed_paths, ("main.py",))
+
+
 if __name__ == "__main__":
     unittest.main()
