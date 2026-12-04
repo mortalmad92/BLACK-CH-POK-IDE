@@ -402,6 +402,10 @@ class Card(tk.Frame):
         self.body = tk.Frame(self, bg=bg, bd=0, highlightthickness=0)
         inset = max(1, radius // 2 + 1)
         self.body.pack(fill="both", expand=True, padx=inset, pady=inset)
+        if self.surface is not None:
+            # Explicit sibling stacking after both children exist. The canvas
+            # is decoration only; the native controls always own input.
+            self.body.lift(self.surface)
         if padding:
             self.inner = tk.Frame(self.body, bg=bg)
             self.inner.pack(fill="both", expand=True, padx=padding, pady=padding)

@@ -385,8 +385,17 @@ class WorkspaceDockTests(unittest.TestCase):
     def test_rounded_card_keeps_native_controls_above_surface(self):
         from blackchpok_ide import theme, widgets
         theme.Theme(self.root)
+        # This is a native screen-coordinate hit test, not only a Tk layout
+        # test. Use a known visible origin and avoid the unrelated dock fixture
+        # consuming space or another desktop window covering the entry.
+        for child in self.root.pack_slaves():
+            child.pack_forget()
+        width = min(800, self.root.winfo_screenwidth() - 80)
+        height = min(600, self.root.winfo_screenheight() - 100)
+        self.root.geometry(f"{width}x{height}+30+30")
+        self.root.attributes("-topmost", True)
         self.root.deiconify()
-        self.root.geometry("800x600")
+        self.root.lift()
         host = tk.Frame(self.root, bg=theme.BG)
         host.pack(fill="both", expand=True)
         card = widgets.Card(host, bg=theme.BG_INPUT, radius=14)
@@ -396,18 +405,32 @@ class WorkspaceDockTests(unittest.TestCase):
         action = Mock()
         button = widgets.HoverLabel(card.inner, "Run", action)
         button.pack()
+        self.root.update_idletasks()
         self.root.update()
+        self.root.lift()
+        self.root.update()
+        self.assertTrue(field.winfo_viewable())
+        self.assertGreater(field.winfo_width(), 10)
+        self.assertGreater(field.winfo_height(), 10)
         self.assertEqual(card.surface.winfo_width(), card.winfo_width())
         self.assertEqual(card.surface.winfo_height(), card.winfo_height())
         shape, = card.surface.find_withtag("surface")
         self.assertEqual(card.surface.type(shape), "polygon")
         self.assertTrue(card.surface.tk.getboolean(card.surface.itemcget(shape, "smooth")))
-        self.assertIs(self.root.winfo_containing(field.winfo_rootx() + 5,
-                                                field.winfo_rooty() + 5), field)
+        def assert_native_hit():
+            x = field.winfo_rootx() + field.winfo_width() // 2
+            y = field.winfo_rooty() + field.winfo_height() // 2
+            self.assertIs(self.root.winfo_containing(x, y), field,
+                          f"Entry hit-test failed at ({x}, {y}); root={self.root.geometry()}")
+            # Tk lists siblings in stacking order from bottom to top.
+            children = card.winfo_children()
+            self.assertLess(children.index(card.surface), children.index(card.body))
+        assert_native_hit()
         field.insert(0, "draft")
         card.surface.set_surface(theme.BG_INPUT, theme.ACCENT)
         self.root.update()
         self.assertEqual(field.get(), "draft")
+        assert_native_hit()
         shape, = card.surface.find_withtag("surface")
         self.assertEqual(card.surface.itemcget(shape, "outline"), theme.ACCENT)
         button.invoke()
