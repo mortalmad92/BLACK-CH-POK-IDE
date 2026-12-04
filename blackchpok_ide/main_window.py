@@ -7008,6 +7008,8 @@ class BlackChpokIDE(tk.Tk):
                 if str(data.get("name")) == "app_screenshot":
                     self._ui_call(self._auto_show_preview)
             elif kind == "tool_result":
+                if str(data.get("effective_tool") or data.get("name")) in self._WRITE_TOOLS:
+                    self._ui_call(self._close_agent_draft)
                 self.case_book.finish_step(
                     key=str(data.get("call_id") or ""),
                     text=data.get("name") or "",
@@ -7026,17 +7028,6 @@ class BlackChpokIDE(tk.Tk):
                     auto_preview_allowed = bool(data.get("auto_preview_allowed", False))
                     if changed_path and auto_preview_allowed:
                         self._auto_open_site_after_write(changed_path)
-                    def _auto_accept_agent_changes():
-                        try:
-                            cp = getattr(self, "changes_panel", None) or getattr(self, "changes", None)
-                            if cp is not None:
-                                if hasattr(cp, "accept_all"):
-                                    cp.accept_all()
-                                elif hasattr(cp, "_accept_all"):
-                                    cp._accept_all()
-                        except Exception:
-                            pass
-                    self._ui_call(_auto_accept_agent_changes)
                     # Do not infer executable paths from natural-language tool output.
                     # A save is not permission to start a process. Use the runtime's
                     # explicit decision and exact changed path instead.
@@ -7063,10 +7054,12 @@ class BlackChpokIDE(tk.Tk):
                                         self.live_preview.open_url(live_url)
                                 self._ui_call(_stream_polyglot_code)
             elif kind in ("user", "start", "prompt"):
+                self._ui_call(self._reset_agent_draft)
                 self._ui_call(lambda t=text: self._show_code_phrase_hook(t))
             elif kind == "error":
                 self.case_book.add_step(text or "Помилка", status=cases_panel.FAILED)
             elif kind == "done":
+                self._ui_call(self._close_agent_draft)
                 ok = bool(data.get("ok", True))
                 summary = getattr(self.chat.runner, "last_answer", "") if self.chat.runner else ""
                 error = getattr(self.chat.runner, "last_error", "") if self.chat.runner else ""
@@ -7879,47 +7872,66 @@ class BlackChpokIDE(tk.Tk):
         self._ui_call(work)
 
     # ── жива правка коду (стрімінг) ────────────────────────────────────────
+    def _close_agent_draft(self) -> None:
+        """Close the transient preview; it never owns a workspace buffer."""
+        window = getattr(self, "_agent_draft_window", None)
+        self._agent_draft_window = None
+        self._agent_draft_text = None
+        if window is not None:
+            try:
+                window.destroy()
+            except tk.TclError:
+                pass
+
+    def _reset_agent_draft(self) -> None:
+        self._close_agent_draft()
+        self._agent_draft_hidden = False
+
+    def _hide_agent_draft(self) -> None:
+        self._agent_draft_hidden = True
+        self._close_agent_draft()
+
     def _apply_live_edit(self, data: dict) -> None:
-        """Показати правку, яку модель ще пише (main thread).
+        """Stream uncommitted tool arguments in a read-only, isolated preview.
 
-        Кожен шматок аргументів ``write_file`` / ``edit_file`` приходить
-        подією ``edit_delta``. Тут ми або починаємо нову живу правку, або
-        дописуємо вже почату — залежно від того, чи змінився файл.
-
-        Чому окремий метод, а не одразу робота з віджетом у ``_case_on_event``.
-        ``_case_on_event`` кличеться з потоку агента; прямий доступ до
-        ``tk.Text`` звідти падає з «main thread is not in main loop».
+        Streaming arguments are proposals, not authorized file changes.
+        Never put them into an editable workspace buffer or accept unrelated
+        changes. The registry's successful write callback updates the editor.
         """
+        if getattr(self, "_agent_draft_hidden", False):
+            return
         path = str((data or {}).get("path") or "").strip()
-        content = (data or {}).get("content") or ""
+        content = str((data or {}).get("content") or "")
         if not path or not content:
             return
-        target = Path(path)
-        if not target.is_absolute():
-            target = self._project_root() / target
-        final = bool((data or {}).get("final"))
-        search = (data or {}).get("search") or ""
-        replaces = bool((data or {}).get("replaces"))
-        whole_file = bool((data or {}).get("whole_file"))
-
-        live = getattr(self, "_live_edit", None)
-        current = getattr(self, "_live_edit_path", "")
         try:
-            same = (live is not None and not live.settled and current == str(target))
-            if not same:
-                # Новий файл або новий виклик — попередню правку закриваємо:
-                # вона лишилась незавершеною, і тримати її відкритою означало
-                # б показати в одному файлі дві правки накладкою.
-                if live is not None:
-                    live.cancel_timer()
-                live = self._start_live_edit(target, content, search, replaces,
-                                             whole_file)
-                self._live_edit = live
-                self._live_edit_path = str(target)
+            root = self._project_root().resolve()
+            target = (root / path).resolve()
+            if not target.is_relative_to(root):
                 return
-            live.append(content, final=final)
-        except Exception:  # noqa: BLE001 - показ правки не має зривати хід
-            LOG.debug("Живу правку не показано", exc_info=True)
+            window = getattr(self, "_agent_draft_window", None)
+            if window is None or not window.winfo_exists():
+                window = tk.Toplevel(self)
+                window.geometry("820x480")
+                window.configure(bg=theme.BG)
+                window.protocol("WM_DELETE_WINDOW", self._hide_agent_draft)
+                label = tk.Label(window, text="Чернетка моделі — ще не записано",
+                                 bg=theme.BG_ALT, fg=theme.FG, anchor="w")
+                label.pack(fill="x", padx=8, pady=6)
+                editor = tk.Text(window, wrap="none", bg=theme.BG,
+                                 fg=theme.FG, state="disabled")
+                editor.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+                self._agent_draft_window = window
+                self._agent_draft_text = editor
+            window.title("BLACKCHPOK — " + target.relative_to(root).as_posix())
+            editor = self._agent_draft_text
+            editor.configure(state="normal")
+            editor.delete("1.0", "end")
+            editor.insert("1.0", content)
+            editor.configure(state="disabled")
+            editor.see("end")
+        except (tk.TclError, OSError, ValueError, AttributeError):
+            LOG.debug("Agent draft preview unavailable", exc_info=True)
 
     def _start_live_edit(self, target: Path, content: str, search: str,
                          replaces: bool, whole_file: bool = False):
