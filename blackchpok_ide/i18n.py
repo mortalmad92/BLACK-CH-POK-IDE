@@ -84,6 +84,8 @@ _STRINGS: dict[str, dict[str, str]] = {
     "cat_edit": {"uk": "\u041f\u0440\u0430\u0432\u043a\u0430 \u25be", "en": "Edit \u25be"},
     "cat_view": {"uk": "\u0412\u0438\u0433\u043b\u044f\u0434 \u25be", "en": "View \u25be"},
     "cat_mode": {"uk": "\u0420\u0435\u0436\u0438\u043c \u25be", "en": "Mode \u25be"},
+    "cat_tools": {"uk": "Інструменти ▾", "en": "Tools ▾"},
+    "cat_help": {"uk": "Допомога ▾", "en": "Help ▾"},
     "agent": {"uk": "\u0410\u0433\u0435\u043d\u0442 \u25be", "en": "Agent \u25be"},
     "model": {"uk": "\u041c\u043e\u0434\u0435\u043b\u044c \u25be", "en": "Model \u25be"},
     "copy": {"uk": "\u2398 \u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438", "en": "\u2398 Copy"},
