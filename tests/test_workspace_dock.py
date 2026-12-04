@@ -1052,6 +1052,50 @@ class WorkspaceDockTests(unittest.TestCase):
         BlackChpokIDE.toggle_bottom(ui, True)
         self.assertEqual(ui.bottom_tabs.select(), str(other))
 
+    def test_task_center_progress_and_detail_scope_match_visible_rows(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import queue_engine, theme
+        from blackchpok_ide.task_center import TaskCenter
+        with TemporaryDirectory() as temp:
+            queue = queue_engine.TaskQueue(Path(temp) / "queue.json")
+            first = queue.add("Read", chat_id="one")
+            first.status = queue_engine.DONE
+            second = queue.add("Verify", chat_id="one")
+            third = queue.add("Other task", chat_id="two")
+            third.status = queue_engine.FAILED
+            shared = queue.add("Unassigned")
+            active = ["one"]
+            panel = TaskCenter(self.root, theme.Theme(self.root), queue,
+                chat_id_provider=lambda: active[0])
+            self.root.deiconify()
+            self.root.geometry("1200x800")
+            panel.pack(fill="both", expand=True)
+            self.root.update()
+            self.assertEqual(set(panel._rows), {first.id, second.id})
+            self.assertEqual(panel.count_labels["total"].cget("text"), "2")
+            self.assertEqual(panel.count_labels["done"].cget("text"), "1")
+            self.assertEqual(panel.count_labels["errors"].cget("text"), "0")
+            coords = panel.progress.coords(panel._progress_bar)
+            self.assertAlmostEqual(coords[2], (panel.progress.winfo_width()-2)/2, delta=1)
+            self.assertEqual(panel.progress.itemcget(panel._progress_bar, "fill"), theme.ACCENT)
+            panel.select(first.id)
+            self.assertIs(panel._selected(), first)
+            active[0] = "two"
+            panel.refresh()
+            self.root.update()
+            self.assertEqual(panel.selected_id, "")
+            self.assertIsNone(panel._selected())
+            self.assertEqual(set(panel._rows), {third.id})
+            self.assertEqual(panel.count_labels["errors"].cget("text"), "1")
+            active[0] = ""
+            panel.refresh()
+            self.root.update()
+            self.assertEqual(set(panel._rows), {shared.id})
+            self.assertEqual(panel.count_labels["total"].cget("text"), "1")
+            self.assertEqual(panel.count_labels["errors"].cget("text"), "0")
+            panel.destroy()
+
     def test_single_pause_resume_control_dispatches_correctly(self):
         from blackchpok_ide.task_center import TaskCenter
         ui = SimpleNamespace(queue=SimpleNamespace(paused=False, progress=Mock(return_value={"paused": 0})),
