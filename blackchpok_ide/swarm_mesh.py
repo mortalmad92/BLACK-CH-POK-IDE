@@ -1347,8 +1347,53 @@ class BlackChpokChain:
             raise PermissionError("Owner signature verification failed.")
         return f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:{signature}"
 
-    def owner_update_economics(self, *, worker_pct: float, treasury_pct: float, burn_pct: float, reward_per_1k: float, min_vram: float, chat_base_fee: float | None = None, totp_code: str = "") -> dict[str, Any]:
-        self._require_owner_key()
+    def _sign_authorized_owner_operation(self, message: str, totp_code: str,
+                                         encrypted_owner: tuple[str, str, str] | None,
+                                         ) -> str:
+        """Use one explicitly selected owner signing backend; never fall back."""
+        if encrypted_owner is None:
+            return self._sign_owner_block(message)
+        if getattr(self, "_isolated", False) or getattr(self, "_force_non_owner", False):
+            raise PermissionError("Owner operations unavailable in this node.")
+        if (not isinstance(encrypted_owner, tuple) or len(encrypted_owner) != 3
+                or not all(isinstance(value, str) and value for value in encrypted_owner)):
+            raise PermissionError("Complete encrypted owner authorization required.")
+        from .encrypted_owner_storage import EncryptedOwnerSigner
+        cloud = find_desktop_gdrive_vault()
+        if cloud is None:
+            raise PermissionError("Configured synchronized vault unavailable.")
+        with _KEY_SYNC_LOCK:
+            wallet = self._read_wallet_data()
+            if wallet.get("address") != self.address or wallet.get("secret") != self._secret:
+                raise PermissionError("Active wallet identity mismatch.")
+            mail = str(wallet.get("google_email") or "").strip().lower()
+            if mail != str(self.google_email or "").strip().lower():
+                raise PermissionError("Active wallet account mismatch.")
+            commitments = {self.get_onchain_2fa_commitment(addr)
+                           for addr in (self.address, OWNER_TREASURY_ADDRESS)} - {""}
+            if wallet.get("totp_confirmed") or wallet.get("onchain_2fa_commitment") or commitments:
+                secret = str(self.totp_secret or "")
+                if (not secret or not re.fullmatch(r"[0-9]{6}", totp_code or "")
+                        or not verify_totp_code(secret, totp_code)):
+                    raise PermissionError("Fresh owner authenticator verification required.")
+                digest = hashlib.sha256(f"CHPOK_2FA_COMMIT:{secret}".encode()).hexdigest()
+                if any(not hmac.compare_digest(c, digest) for c in commitments):
+                    raise PermissionError("Owner authenticator commitment mismatch.")
+                if wallet.get("onchain_2fa_commitment") and not hmac.compare_digest(
+                        str(wallet["onchain_2fa_commitment"]), digest):
+                    raise PermissionError("Wallet authenticator commitment mismatch.")
+                if wallet.get("totp_secret") and not hmac.compare_digest(
+                        str(wallet["totp_secret"]), secret):
+                    raise PermissionError("Wallet authenticator mismatch.")
+            revision, checkpoint, phrase = encrypted_owner
+            signer = EncryptedOwnerSigner(revision, checkpoint, self.owner_key_path.parent,
+                                          cloud, consent=True)
+            return signer.sign(message, phrase, google_email=mail)
+
+    def owner_update_economics(self, *, worker_pct: float, treasury_pct: float, burn_pct: float, reward_per_1k: float, min_vram: float, chat_base_fee: float | None = None, totp_code: str = "",
+                               encrypted_owner: tuple[str, str, str] | None = None) -> dict[str, Any]:
+        if encrypted_owner is None:
+            self._require_owner_key()
         if self.is_2fa_confirmed() and (not totp_code or not verify_totp_code(self.totp_secret, totp_code)):
             raise PermissionError("Owner On-Chain 2FA required to update network economics!")
         total = round(float(worker_pct) + float(treasury_pct) + float(burn_pct), 2)
@@ -1366,7 +1411,7 @@ class BlackChpokChain:
             gov_fp = f"GOV:w={w_clean}:t={t_clean}:b={b_clean}:r={r_clean}:v={v_clean}:cf={cur_chat_fee}"
             sender = OWNER_TREASURY_ADDRESS
             tx_msg = f"TX:{idx}:{prev.block_hash}:{sender}:CHPOK_GOVERNANCE:0.0:0.0:0.0:{gov_fp}"
-            sig = self._sign_owner_block(tx_msg)
+            sig = self._sign_authorized_owner_operation(tx_msg, totp_code, encrypted_owner)
             commit_2fa = self.get_onchain_2fa_commitment(sender)
             if commit_2fa:
                 p2fa = hashlib.sha256(f"{commit_2fa}:{prev.block_hash}:CHPOK_GOVERNANCE:0.0".encode()).hexdigest()
@@ -1382,8 +1427,10 @@ class BlackChpokChain:
             self.params["_last_gov_block"] = asdict(blk)
             return dict(self.params)
 
-    def owner_mint_tokens(self, *, recipient: str, amount: float, totp_code: str = "") -> ChpokBlock:
-        self._require_owner_key()
+    def owner_mint_tokens(self, *, recipient: str, amount: float, totp_code: str = "",
+                          encrypted_owner: tuple[str, str, str] | None = None) -> ChpokBlock:
+        if encrypted_owner is None:
+            self._require_owner_key()
         if self.is_2fa_confirmed() and (not totp_code or not verify_totp_code(self.totp_secret, totp_code)):
             raise PermissionError("Owner 2FA Google Authenticator required for minting!")
         rcp = str(recipient or OWNER_TREASURY_ADDRESS).strip()
@@ -1401,7 +1448,7 @@ class BlackChpokChain:
             prev = self.blocks[-1]
             idx, ts = prev.index + 1, time.time()
             tx_msg = f"TX:{idx}:{prev.block_hash}:OWNER_MINT:{rcp}:{amt}:0.0:0.0"
-            sig = self._sign_owner_block(tx_msg)
+            sig = self._sign_authorized_owner_operation(tx_msg, totp_code, encrypted_owner)
             commit_2fa = self.get_onchain_2fa_commitment(self.address)
             if commit_2fa:
                 p2fa = hashlib.sha256(f"{commit_2fa}:{prev.block_hash}:{rcp}:{amt}".encode("utf-8")).hexdigest()
@@ -2188,7 +2235,8 @@ class BlackChpokChain:
             self._save_chain(self.blocks)
             return blk
 
-    def transfer(self, *, recipient: str, amount: float, totp_code: str = "") -> ChpokBlock:
+    def transfer(self, *, recipient: str, amount: float, totp_code: str = "",
+                 encrypted_owner: tuple[str, str, str] | None = None) -> ChpokBlock:
         rcp = str(recipient or "").strip()
         if not rcp.startswith("chpok1"):
             raise ValueError("Recipient address must start with 'chpok1'.")
@@ -2203,18 +2251,21 @@ class BlackChpokChain:
         fee = round(amt * (float(self.params.get("treasury_fee_pct", 7.0)) / 100.0), 6)
         burn = round(amt * (float(self.params.get("burn_pct", 3.0)) / 100.0), 6)
         total_need = round(amt + fee + burn, 6)
-        if self.balance() < total_need:
+        if encrypted_owner is None and self.balance() < total_need:
             raise ValueError(f"Insufficient balance ({self.balance()} CHPOK < {total_need} CHPOK).")
         with self._lock:
             prev = self.blocks[-1]
             idx, ts = prev.index + 1, time.time()
-            snd_addr = OWNER_TREASURY_ADDRESS if (self.is_owner() and self.balance(OWNER_TREASURY_ADDRESS) >= total_need) else self.address
+            snd_addr = OWNER_TREASURY_ADDRESS if (encrypted_owner is not None or
+                (self.is_owner() and self.balance(OWNER_TREASURY_ADDRESS) >= total_need)) else self.address
             if rcp == snd_addr:
                 raise ValueError("Cannot transfer $CHPOK to your own active address.")
             if self.balance(snd_addr) + 1e-9 < total_need:
                 raise ValueError(f"Insufficient balance on {snd_addr} (need {total_need} $CHPOK).")
             _tx_msg = f"TX:{idx}:{prev.block_hash}:{snd_addr}:{rcp}:{amt}:{fee}:{burn}"
-            if snd_addr == OWNER_TREASURY_ADDRESS and self.owner_key_path.is_file():
+            if encrypted_owner is not None:
+                sig = self._sign_authorized_owner_operation(_tx_msg, totp_code, encrypted_owner)
+            elif snd_addr == OWNER_TREASURY_ADDRESS and self.owner_key_path.is_file():
                 sig = self._sign_owner_block(_tx_msg)
             else:
                 _tx_ed = sign_ed25519_message(self.private_key_hex, _tx_msg)
@@ -2225,8 +2276,16 @@ class BlackChpokChain:
                 sig = f"{sig}|2FA:{_p2fa}"
             bh = self._compute_hash(idx, ts, prev.block_hash, snd_addr, rcp, amt, fee, burn, "TX", 0, sig)
             blk = ChpokBlock(idx, ts, prev.block_hash, snd_addr, rcp, amt, fee, burn, "TX", 0, sig, bh)
-            self.blocks.append(blk)
-            self._save_chain(self.blocks)
+            if encrypted_owner is not None:
+                candidate = self.blocks + [blk]
+                ok, reason = self.validate_ledger_security(candidate)
+                if not ok:
+                    raise ValueError(reason)
+                self._save_chain(candidate)
+                self.blocks = candidate
+            else:
+                self.blocks.append(blk)
+                self._save_chain(self.blocks)
             return blk
 
 

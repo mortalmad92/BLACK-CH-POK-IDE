@@ -393,3 +393,68 @@ class EncryptedOwnerSigningTests(unittest.TestCase):
                 revision, digest, self.phrase, consent=True, totp_code=code),
                 "ENCRYPTED_OWNER_SIGNING_VERIFIED")
         chain._save_chain.assert_not_called()
+
+
+    def _operation_fixture(self):
+        chain = self.chain
+        secret = "a" * 64
+        _, public = mesh.generate_ed25519_keypair(secret)
+        chain.address = mesh.address_from_pubkey(public)
+        chain._secret = secret
+        chain.wallet_path = self.path.parent / "chpok_wallet.key"
+        chain.wallet_path.write_text(json.dumps({"address": chain.address, "secret": secret,
+                                     "google_email": self.owner_email}), encoding="utf-8")
+        chain.google_email = self.owner_email
+        chain.totp_secret = mesh.generate_totp_secret()
+        chain.params = dict(mesh.DEFAULT_NETWORK_PARAMS)
+        ts = time.time() - 1
+        sender, recipient, prev, sig = "GENESIS", mesh.OWNER_TREASURY_ADDRESS, "0"*64, "fixture-genesis"
+        bh = chain._compute_hash(0, ts, prev, sender, recipient, 1_000_000., 0., 0., "GENESIS", 0, sig)
+        chain.blocks = [mesh.ChpokBlock(0, ts, prev, sender, recipient,
+                                       1_000_000., 0., 0., "GENESIS", 0, sig, bh)]
+        revision, digest = self.create_revision()
+        return chain, (revision, digest, self.phrase)
+
+    def test_encrypted_owner_mint_and_governance_without_legacy_key(self):
+        chain, auth = self._operation_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            block = chain.owner_mint_tokens(recipient=chain.address, amount=1, encrypted_owner=auth)
+            self.assertTrue(block.signature.startswith("owner_ed25519:"))
+            chain.owner_update_economics(worker_pct=80, treasury_pct=15, burn_pct=5,
+                reward_per_1k=.5, min_vram=6, encrypted_owner=auth)
+        self.assertEqual(chain.validate_ledger_security(chain.blocks), (True, "OK"))
+        self.assertFalse(self.path.exists())
+
+    def test_encrypted_owner_bad_phrase_never_falls_back_to_legacy(self):
+        chain, auth = self._operation_fixture()
+        self.path.write_text(json.dumps(self.data), encoding="utf-8")
+        before = list(chain.blocks)
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            with self.assertRaises(ValueError):
+                chain.owner_mint_tokens(recipient=chain.address, amount=1,
+                                       encrypted_owner=(auth[0], auth[1], "wrong"))
+        self.assertEqual(chain.blocks, before)
+        chain._save_chain.assert_not_called()
+
+    def test_encrypted_owner_requires_bound_authenticator(self):
+        chain, auth = self._operation_fixture()
+        wallet = json.loads(chain.wallet_path.read_text())
+        wallet["totp_confirmed"] = True
+        wallet["totp_secret"] = chain.totp_secret
+        chain.wallet_path.write_text(json.dumps(wallet), encoding="utf-8")
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            with self.assertRaises(PermissionError):
+                chain.owner_mint_tokens(recipient=chain.address, amount=1, encrypted_owner=auth)
+            code = mesh.compute_totp_code(chain.totp_secret)
+            chain.owner_mint_tokens(recipient=chain.address, amount=1,
+                                   encrypted_owner=auth, totp_code=code)
+        self.assertEqual(len(chain.blocks), 2)
+
+    def test_encrypted_owner_transfer_signs_treasury_and_audits_ledger(self):
+        chain, auth = self._operation_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            block = chain.transfer(recipient=chain.address, amount=1, encrypted_owner=auth)
+        self.assertEqual(block.sender, mesh.OWNER_TREASURY_ADDRESS)
+        self.assertTrue(block.signature.startswith("owner_ed25519:"))
+        self.assertEqual(chain.validate_ledger_security(chain.blocks), (True, "OK"))
+        self.assertFalse(self.path.exists())
