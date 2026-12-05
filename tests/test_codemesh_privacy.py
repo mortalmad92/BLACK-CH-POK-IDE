@@ -21,7 +21,7 @@ class FakeTransport(TestnetClient):
         self.peer_key=PEER
         self.calls=[]
 
-    def exchange(self,kind,body):
+    def _exchange(self,kind,body,request,privacy):
         self.calls.append((kind,body))
         return canonical({"received":0})
 
