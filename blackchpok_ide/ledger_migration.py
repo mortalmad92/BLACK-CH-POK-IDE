@@ -416,7 +416,11 @@ def _local_identity_evidence(chain, proposal: dict) -> dict:
     Matching a derivation is not retrospective transaction authorization.
     Never remap a balance or modify the existing authenticator here.
     """
-    _, derived_public = mesh.generate_ed25519_keypair(chain._secret)
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization
+    derived_public = Ed25519PrivateKey.from_private_bytes(
+        hashlib.sha256(chain._secret.encode("utf-8")).digest()).public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
     canonical = mesh.address_from_pubkey(derived_public)
     legacy = "chpok1" + hashlib.sha256(chain._secret.encode("utf-8")).hexdigest()[:38]
     key_matches = bool(canonical and derived_public == chain.public_key_hex)
