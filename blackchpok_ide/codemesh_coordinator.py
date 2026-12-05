@@ -21,6 +21,8 @@ from .codemesh_protocol import Evidence, canonical, digest_value, integer, blob_
 from .codemesh_wire import _strict_json
 from .codemesh_transfer import MAX_BLOB
 
+from .codemesh_storage import StorageCodec
+
 MAX_INPUTS = 254
 TERMINAL = frozenset(("failed","expired","canceled","deferred","acknowledged"))
 
@@ -70,7 +72,7 @@ class MeshCoordinator:
     not a wallet reservation. Failed attempts never authorize payment.
     """
     def __init__(self, path, journal, *, inputs, peers, client_for,
-                 allowed_keys, environment, clock=time):
+                 allowed_keys, environment, clock=time, storage_key=None):
         if not isinstance(journal,PieceJournal) or journal.manifest.network!="testnet":
             raise ValueError("Only approved testnet journal supported")
         if not all(callable(x) for x in (inputs,peers,client_for,clock)):
@@ -78,6 +80,9 @@ class MeshCoordinator:
         self.path = str(path)
         self.journal = journal
         self.manifest = journal.manifest
+        self._codec = StorageCodec(manifest=self.manifest.digest,store_kind="coordinator",key=storage_key)
+        if self._codec.encrypted != journal._codec.encrypted:
+            raise ValueError("Coordinator and journal protection must match")
         self.inputs,self.peers,self.client_for,self.clock = inputs,peers,client_for,clock
         self.allowed = frozenset(digest_value(key) for key in allowed_keys)
         self.environment = digest_value(environment)
@@ -88,6 +93,7 @@ class MeshCoordinator:
         from threading import Lock
         self._tick_lock = Lock()
         with self._db() as db:
+            self._codec.bind(db)
             db.execute("CREATE TABLE IF NOT EXISTS scope (id INTEGER PRIMARY KEY, digest TEXT NOT NULL)")
             row = db.execute("SELECT digest FROM scope WHERE id=1").fetchone()
             from .codemesh_protocol import commitment
@@ -120,10 +126,24 @@ class MeshCoordinator:
         used = db.execute("SELECT COALESCE(SUM(quote),0) FROM attempts").fetchone()[0]
         return max(0,self.manifest.cap_micro-used)
 
+    def _pack(self,label,attempt,value):
+        if value is None:
+            return None
+        raw = value.encode("ascii") if type(value) is str else value
+        return self._codec.encode(label,attempt,raw)
+
+    def _unpack(self,label,attempt,value):
+        if value is None:
+            return None
+        if not self._codec.encrypted and type(value) is str:
+            value = value.encode("ascii")  # Legacy fixture only.
+        return self._codec.decode(label,attempt,value)
+
     def _set(self,attempt,phase,*,candidate=None,verify_request=None):
         with self._db() as db:
             db.execute("UPDATE attempts SET phase=?,candidate=?,verify_request=? WHERE attempt=?",
-                       (phase,candidate,verify_request,attempt))
+                       (phase,self._pack("candidate",attempt,candidate),
+                        self._pack("verify-request",attempt,verify_request),attempt))
 
     def _fail(self,lease,reason):
         self.journal.fail(lease["piece_id"],lease["attempt_id"],reason)
@@ -164,8 +184,8 @@ class MeshCoordinator:
                 return False
             db.execute("INSERT INTO attempts VALUES (?,?,?,?,?,?,NULL,NULL)",
                 (lease["attempt_id"],piece,"code_submit",
-                 canonical(asdict(request)).decode("ascii"),
-                 canonical(asdict(verifier)).decode("ascii"),quote))
+                 self._pack("coder",lease["attempt_id"],canonical(asdict(request))),
+                 self._pack("verifier",lease["attempt_id"],canonical(asdict(verifier))),quote))
         return True
 
     def _upload_submit(self,request,blobs,stop):
@@ -185,6 +205,10 @@ class MeshCoordinator:
     def _advance(self,lease,row,stop):
         attempt,piece = lease["attempt_id"],lease["piece_id"]
         phase,coder_raw,verifier_raw,candidate,verify_raw = row
+        coder_raw = self._unpack("coder",attempt,coder_raw)
+        verifier_raw = self._unpack("verifier",attempt,verifier_raw)
+        candidate = self._unpack("candidate",attempt,candidate)
+        verify_raw = self._unpack("verify-request",attempt,verify_raw)
         coder = _request(json.loads(coder_raw))
         if (coder.attempt_id!=attempt or coder.piece_id!=piece
                 or coder.peer_key!=lease["worker_key"] or coder.input_digest!=lease["input_digest"]):
@@ -330,7 +354,9 @@ class MeshCoordinator:
                                  (lease["attempt_id"],)).fetchone()
                 if row is not None:
                     phase,coder,verifier = row
-                    pending.append(verifier if phase.startswith("verify_") and verifier else coder)
+                    attempt = lease["attempt_id"]
+                    pending.append(self._unpack("verify-request",attempt,verifier)
+                        if phase.startswith("verify_") and verifier else self._unpack("coder",attempt,coder))
             db.execute("UPDATE attempts SET phase='stale',candidate=NULL,verify_request=NULL WHERE phase NOT IN ('verified','failed','stale')")
         unconfirmed = 0
         for raw in pending:
