@@ -322,11 +322,14 @@ class GeneratedRecoveryPhraseTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             target = Path(folder) / "member.txt"
             generated = phrase.encode_entropy(bytes(32))
-            phrase.save_text(target, generated)
-            self.assertEqual(target.read_bytes(), (generated + "\n").encode("utf-8"))
+            phrase.save_text(target, generated, role="MEMBER")
+            original = target.read_bytes()
+            lines = original.decode("utf-8").splitlines()
+            self.assertIn("Role: MEMBER", lines)
+            self.assertEqual(lines[-24:], [f"{i:02d}. {word}" for i, word in enumerate(generated.split(), 1)])
             with self.assertRaises(FileExistsError):
                 phrase.save_text(target, phrase.encode_entropy(bytes([255])*32))
-            self.assertEqual(target.read_bytes(), (generated + "\n").encode("utf-8"))
+            self.assertEqual(target.read_bytes(), original)
             with self.assertRaises(ValueError):
                 phrase.save_text(Path(folder) / "member.json", generated)
 
@@ -335,3 +338,56 @@ class GeneratedRecoveryPhraseTests(unittest.TestCase):
         generated = phrase.encode_entropy(bytes(32))
         encrypted = mesh.encrypt_cloud_vault({"fixture": "synthetic"}, generated)
         self.assertEqual(mesh.decrypt_cloud_vault(encrypted, generated), {"fixture": "synthetic"})
+
+
+    def test_numbered_recovery_export_preserves_all_words_and_role(self):
+        from blackchpok_ide import recovery_phrase as phrase
+        generated = phrase.encode_entropy(bytes([255])*32)
+        lines = phrase.numbered_text(generated, "OWNER").splitlines()
+        self.assertIn("Role: OWNER", lines)
+        self.assertEqual(" ".join(line.split(". ", 1)[1] for line in lines[-24:]), generated)
+        with self.assertRaises(ValueError):
+            phrase.numbered_text(generated, "unknown")
+        with self.assertRaises(ValueError):
+            phrase.numbered_text("invalid")
+
+    def test_word_confirmation_rejects_wrong_order_and_reused_button(self):
+        from blackchpok_ide import recovery_phrase as phrase
+        generated = phrase.encode_entropy(bytes(32))
+        state = phrase.WordOrderConfirmation(generated)
+        self.assertNotEqual(state.choices, tuple(generated.split()))
+        self.assertCountEqual(state.choices, generated.split())
+        wrong = state.choices.index("art")
+        self.assertFalse(state.choose(wrong))
+        self.assertEqual(state.selected, ())
+        first = state.choices.index("abandon")
+        self.assertTrue(state.choose(first))
+        self.assertFalse(state.choose(first))
+        self.assertFalse(state.choose(-1))
+        self.assertFalse(state.choose(True))
+        self.assertFalse(state.complete)
+
+    def test_word_confirmation_duplicate_words_undo_clear_and_complete(self):
+        from blackchpok_ide import recovery_phrase as phrase
+        generated = phrase.encode_entropy(bytes(32))
+        state = phrase.WordOrderConfirmation(generated)
+        first = state.choices.index("abandon")
+        self.assertTrue(state.choose(first))
+        state.undo()
+        self.assertEqual(state.selected, ())
+        self.assertTrue(state.choose(first))
+        state.clear()
+        self.assertEqual(state.selected, ())
+        for position, word in enumerate(generated.split(), 1):
+            index = next(i for i, value in enumerate(state.choices)
+                         if value == word and i not in state.selected)
+            self.assertTrue(state.choose(index))
+            self.assertEqual(state.complete, position == 24)
+        self.assertEqual(len(set(state.selected)), 24)
+        self.assertFalse(state.choose(first))
+        state.undo()
+        self.assertFalse(state.complete)
+        self.assertTrue(state.choose(state.choices.index("art")))
+        self.assertTrue(state.complete)
+        state.clear()
+        self.assertFalse(state.complete)
