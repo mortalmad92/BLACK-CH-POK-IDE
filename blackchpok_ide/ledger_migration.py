@@ -438,7 +438,23 @@ def _local_identity_evidence(chain, proposal: dict) -> dict:
             legacy_binding_matches += 1
         if b.sender not in derived_addresses:
             other_binding_count += 1
+    # This is a commitment comparison only, not a fresh TOTP login.
+    secret = str(getattr(chain, "totp_secret", "") or "")
+    if not bindings:
+        commitment_status = "NOT_BOUND"
+    elif not secret:
+        commitment_status = "LOCKED_OR_UNAVAILABLE"
+    else:
+        current = hashlib.sha256(f"CHPOK_2FA_COMMIT:{secret}".encode()).hexdigest()
+        try:
+            commitment_status = ("MATCH" if all(mesh.hmac.compare_digest(
+                mesh._parse_2fa_binding_payload(b.gpu_fingerprint)[1], current)
+                for b in bindings) else "MISMATCH")
+        except (ValueError, TypeError):
+            commitment_status = "INVALID_HISTORICAL_PAYLOAD"
     return {
+        "historical_authenticator_commitments": commitment_status,
+        "fresh_authenticator_verified": False,
         "loaded_member_public_key_matches": key_matches,
         "wallet_matches_documented_legacy_derivation": key_matches and chain.address == legacy,
         "wallet_matches_canonical_derivation": key_matches and chain.address == canonical,
