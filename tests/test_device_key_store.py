@@ -423,6 +423,74 @@ class RecoveryCheckpointTests(unittest.TestCase):
             self.backend.set_password.assert_not_called()
 
 
+    def test_initial_enrollment_pins_exact_wallet_and_opens_without_phrase(self):
+        revision = self.revision()
+        checkpoint = device.enroll_current_wallet_revision(
+            self.address, revision, self.password, self.local, self.cloud,
+            expected_wallet=json.loads(self.raw), consent=True)
+        self.assertEqual(device.load_checkpoint(self.address), checkpoint)
+        self.assertEqual(device.open_pinned_wallet_data(self.address, self.local, self.cloud,
+                         require_pair=True, wallet_only=True), json.loads(self.raw))
+        self.assertEqual(device.enroll_current_wallet_revision(
+            self.address, revision, self.password, self.local, self.cloud,
+            expected_wallet=json.loads(self.raw), consent=True), checkpoint)
+
+    def test_initial_enrollment_rejects_stale_snapshot_and_missing_copy(self):
+        revision = self.revision()
+        for expected in (dict(json.loads(self.raw), gpu_allocation_pct=60),):
+            with self.assertRaises(PermissionError):
+                device.enroll_current_wallet_revision(self.address, revision, self.password,
+                    self.local, self.cloud, expected_wallet=expected, consent=True)
+        (self.cloud / "encrypted_key_revisions" / revision / "chpok_wallet.key.enc").unlink()
+        with self.assertRaises((ValueError, PermissionError, FileNotFoundError)):
+            device.enroll_current_wallet_revision(self.address, revision, self.password,
+                self.local, self.cloud, expected_wallet=json.loads(self.raw), consent=True)
+        self.backend.set_password.assert_not_called()
+
+    def test_initial_enrollment_cannot_replace_existing_checkpoint(self):
+        old = self.pin(self.revision(), consent=True)
+        revision = self.revision()
+        with self.assertRaises(PermissionError):
+            device.enroll_current_wallet_revision(self.address, revision, self.password,
+                self.local, self.cloud, expected_wallet=json.loads(self.raw), consent=True)
+        self.assertEqual(device.load_checkpoint(self.address), old)
+
+    def test_initial_enrollment_failure_does_not_publish_checkpoint(self):
+        revision = self.revision()
+        self.backend.set_password.side_effect = OSError("fixture")
+        with self.assertRaises(device.DeviceStoreUnavailable):
+            device.enroll_current_wallet_revision(self.address, revision, self.password,
+                self.local, self.cloud, expected_wallet=json.loads(self.raw), consent=True)
+        self.assertIsNone(device.load_checkpoint(self.address))
+
+    def test_live_enrollment_requires_bound_authenticator_and_preserves_files(self):
+        import hashlib
+        import threading
+        chain = mesh.BlackChpokChain.__new__(mesh.BlackChpokChain)
+        chain.wallet_path = self.local / "chpok_wallet.key"
+        chain.address, chain._secret = self.address, json.loads(self.raw)["secret"]
+        chain._isolated = False
+        chain._lock = threading.Lock()
+        chain.totp_secret = mesh.generate_totp_secret()
+        raw = json.dumps(dict(json.loads(self.raw), totp_confirmed=True,
+                             totp_secret=chain.totp_secret)).encode()
+        chain.wallet_path.write_bytes(raw)
+        (self.cloud / chain.wallet_path.name).write_bytes(raw)
+        chain.get_onchain_2fa_commitment = Mock(return_value=hashlib.sha256(
+            f"CHPOK_2FA_COMMIT:{chain.totp_secret}".encode()).hexdigest())
+        revision = self.revision(raw)
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            with self.assertRaises(PermissionError):
+                chain.enroll_encrypted_wallet_device(revision, self.password, consent=True)
+            self.assertIsNone(device.load_checkpoint(self.address))
+            code = mesh.compute_totp_code(chain.totp_secret)
+            self.assertEqual(chain.enroll_encrypted_wallet_device(
+                revision, self.password, consent=True, totp_code=code), "DEVICE_ENROLLED")
+            self.assertEqual(chain.verify_encrypted_wallet_startup(), "ENCRYPTED_STARTUP_VERIFIED")
+        self.assertEqual(chain.wallet_path.read_bytes(), raw)
+        self.assertEqual((self.cloud / chain.wallet_path.name).read_bytes(), raw)
+
+
 class WalletProcessLockTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()

@@ -401,3 +401,60 @@ def commit_pinned_wallet_preferences(address: str, changes: dict,
         if _parse_checkpoint(_call(backend, "get_password", account)) != new:
             raise DeviceStoreUnavailable("Checkpoint commit uncertain; reopen wallet.")
         return new
+
+
+def enroll_current_wallet_revision(address: str, revision: str, recovery_passphrase: str,
+                                   local_dir: Path, cloud_dir: Path, *,
+                                   expected_wallet: dict, consent: bool = False) -> tuple[str, str]:
+    """Pin and enroll an exact, current wallet-only snapshot in a single lock.
+
+    The caller must authenticate the active wallet and obtain explicit consent.
+    Existing different checkpoints cannot be replaced by this initial enrollment.
+    A failed checkpoint publication may leave a staged native unlock record;
+    it is not an active checkpoint and must never be treated as successful login.
+    """
+    if consent is not True:
+        raise PermissionError("Explicit device enrollment consent required.")
+    account = _checkpoint_account(address)
+    with _LOCK, wallet_process_lock(_checkpoint_lock_path()):
+        backend = _native_backend()
+        current = _parse_checkpoint(_call(backend, "get_password", account))
+        local, cloud = vault._revision_dirs(local_dir, cloud_dir, revision)
+        manifest, blobs, keys = vault._verified_revision(local, cloud, revision, recovery_passphrase)
+        if set(keys) != {"wallet"}:
+            raise PermissionError("Only independent wallet revisions may be enrolled.")
+        data = json.loads(keys["wallet"].decode("utf-8-sig"))
+        if data.get("address") != address or data != expected_wallet:
+            raise PermissionError("Snapshot differs from the current wallet.")
+        for filename, blob in (*blobs.items(), (vault._MANIFEST, manifest)):
+            for directory in (local, cloud):
+                if not hmac.compare_digest(vault._read(directory / filename), blob):
+                    raise PermissionError("Both verified encrypted copies are required.")
+        new = (revision, hashlib.sha256(manifest).hexdigest())
+        if current is not None and current != new:
+            raise PermissionError("Existing trusted checkpoint requires explicit advancement.")
+        encrypted = blobs[vault._NAMES["wallet"]]
+        unlock_account = _account(encrypted, "wallet")
+        existing = _call(backend, "get_password", unlock_account)
+        if existing is None:
+            _call(backend, "set_password", unlock_account, recovery_passphrase)
+        elif not isinstance(existing, str) or not hmac.compare_digest(
+                existing.encode("utf-8"), recovery_passphrase.encode("utf-8")):
+            raise DeviceStoreUnavailable("Conflicting device enrollment.")
+        stored = _call(backend, "get_password", unlock_account)
+        if not isinstance(stored, str) or not hmac.compare_digest(
+                stored.encode("utf-8"), recovery_passphrase.encode("utf-8")):
+            raise DeviceStoreUnavailable("Device enrollment could not be verified.")
+        # Confirm the enrolled credential can open the exact authenticated
+        # revision before publishing its trusted pointer.
+        if _open_pinned_wallet(new, local, cloud, encrypted, address, stored,
+                               wallet_only=True, require_pair=True) != expected_wallet:
+            raise PermissionError("Enrollment verification failed.")
+        if _parse_checkpoint(_call(backend, "get_password", account)) != current:
+            raise PermissionError("Trusted checkpoint changed during enrollment.")
+        if current != new:
+            _call(backend, "set_password", account,
+                  json.dumps({"revision": new[0], "manifest_sha256": new[1]}, sort_keys=True))
+        if _parse_checkpoint(_call(backend, "get_password", account)) != new:
+            raise DeviceStoreUnavailable("Checkpoint publication uncertain; reopen wallet.")
+        return new

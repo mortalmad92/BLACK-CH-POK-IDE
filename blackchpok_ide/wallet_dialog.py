@@ -478,6 +478,51 @@ class WalletCabinetDialog(tk.Toplevel):
                 diagnostic.pack_forget()
         return allowed
 
+    def _enroll_encrypted_wallet_device(self) -> None:
+        """Register a current encrypted snapshot without switching live storage."""
+        title = "BlackChpok · Реєстрація пристрою"
+        chain = self.node.chain
+        if not messagebox.askyesno(title,
+                "Дозволити цьому пристрою відкривати зашифровану копію гаманця через "
+                "системне сховище облікових даних?\n\n"
+                "Фраза відновлення зберігатиметься в системному сховищі ОС. "
+                "Це не замінює 2FA і не вмикає міграцію активного гаманця.",
+                parent=self):
+            return
+        phrase = code = None
+        try:
+            revision = simpledialog.askstring(title, "Ідентифікатор актуальної версії гаманця:",
+                                               parent=self)
+            if revision is None:
+                return
+            revision = revision.strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{32}", revision):
+                messagebox.showwarning(title, "Некоректний ідентифікатор версії.", parent=self)
+                return
+            phrase = simpledialog.askstring(title, "Фраза відновлення гаманця:",
+                                             show="*", parent=self)
+            if not phrase:
+                return
+            code = ""
+            if chain.is_2fa_confirmed() or chain.get_onchain_2fa_commitment():
+                code = ask_2fa_numpad_dialog(self, chain, title,
+                                             "Підтвердьте реєстрацію через Google Authenticator.")
+                if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
+                    return
+            if chain.enroll_encrypted_wallet_device(revision, phrase, consent=True,
+                                                    totp_code=code) != "DEVICE_ENROLLED":
+                raise PermissionError("Enrollment unverified.")
+            if chain.verify_encrypted_wallet_startup() != "ENCRYPTED_STARTUP_VERIFIED":
+                raise PermissionError("Encrypted opening unverified.")
+            messagebox.showinfo(title, "Пристрій зареєстровано. Відкриття зашифрованої "
+                                "копії перевірено без повторного введення фрази. "
+                                "Активні файли гаманця залишаються без змін.", parent=self)
+        except Exception:
+            messagebox.showwarning(title, "Реєстрацію не підтверджено. Перевірте актуальність "
+                "копії, 2FA та системне сховище. Не видаляйте ключі.", parent=self)
+        finally:
+            phrase = code = None
+
     def _prepare_encrypted_backup(self) -> None:
         """Explicit backup action; passwords stay local and are never logged."""
         title = "BlackChpok · Зашифрована копія"
@@ -1359,6 +1404,11 @@ class WalletCabinetDialog(tk.Toplevel):
         tk.Button(backup_card, text="Створити нову версію копій",
                   command=self._prepare_encrypted_backup, bg=theme.BTN_BG,
                   fg=theme.BTN_FG, relief="flat", font=theme.font(9, "bold"),
+                  padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=10, pady=(0, 10))
+
+        tk.Button(backup_card, text="Зареєструвати цей пристрій",
+                  command=self._enroll_encrypted_wallet_device, bg=theme.BG_INPUT,
+                  fg=theme.FG, relief="flat", font=theme.font(9),
                   padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=10, pady=(0, 10))
 
         # Do not expose privileged controls merely because backup files exist.

@@ -1528,6 +1528,42 @@ class BlackChpokChain:
             return blk
 
 
+    def enroll_encrypted_wallet_device(self, revision: str, recovery_passphrase: str, *,
+                                       consent: bool = False, totp_code: str = "") -> str:
+        """Enroll a matching snapshot; do not activate or replace legacy storage."""
+        if consent is not True or getattr(self, "_isolated", False):
+            raise PermissionError("Explicit live wallet enrollment consent required.")
+        from .device_key_store import enroll_current_wallet_revision
+        vault = find_desktop_gdrive_vault()
+        if vault is None:
+            raise PermissionError("Configured synchronized vault unavailable.")
+        with self._lock, _KEY_SYNC_LOCK:
+            raw, current = _validated_sync_data(self.wallet_path, False)
+            cloud_raw, _ = _validated_sync_data(vault / self.wallet_path.name, False)
+            if not hmac.compare_digest(raw, cloud_raw):
+                raise PermissionError("Current wallet copies require reconciliation.")
+            if current.get("address") != self.address or current.get("secret") != self._secret:
+                raise PermissionError("Running wallet identity changed.")
+            commitment = self.get_onchain_2fa_commitment()
+            if current.get("totp_confirmed") or current.get("onchain_2fa_commitment") or commitment:
+                secret = str(getattr(self, "totp_secret", "") or "")
+                if (not secret or not re.fullmatch(r"[0-9]{6}", totp_code or "")
+                        or not verify_totp_code(secret, totp_code)):
+                    raise PermissionError("Fresh Google Authenticator verification required.")
+                digest = hashlib.sha256(f"CHPOK_2FA_COMMIT:{secret}".encode()).hexdigest()
+                for expected in (commitment, current.get("onchain_2fa_commitment")):
+                    if expected and not hmac.compare_digest(str(expected), digest):
+                        raise PermissionError("Authenticator commitment mismatch.")
+                if current.get("totp_secret") and not hmac.compare_digest(
+                        str(current["totp_secret"]), secret):
+                    raise PermissionError("Authenticator secret mismatch.")
+                if not commitment and not current.get("onchain_2fa_commitment") and not current.get("totp_secret"):
+                    raise PermissionError("No independently verifiable authenticator binding; recovery required.")
+            enroll_current_wallet_revision(
+                self.address, revision, recovery_passphrase, self.wallet_path.parent, vault,
+                expected_wallet=current, consent=True)
+            return "DEVICE_ENROLLED"
+
     def verify_encrypted_wallet_startup(self, *,
                                         recovery_passphrase: str | None = None) -> str:
         """Preflight encrypted startup without changing the running wallet.

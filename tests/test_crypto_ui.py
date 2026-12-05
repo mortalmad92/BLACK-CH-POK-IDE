@@ -251,5 +251,47 @@ class OwnerOperationDialogTests(unittest.TestCase):
                       self.chain.authorize_encrypted_owner_session.return_value)
 
 
+class WalletEnrollmentDialogTests(unittest.TestCase):
+    def setUp(self):
+        self.chain = Mock()
+        self.chain.is_2fa_confirmed.return_value = True
+        self.chain.enroll_encrypted_wallet_device.return_value = "DEVICE_ENROLLED"
+        self.chain.verify_encrypted_wallet_startup.return_value = "ENCRYPTED_STARTUP_VERIFIED"
+        self.ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain))
+        for name in ("messagebox", "simpledialog", "ask_2fa_numpad_dialog"):
+            p = patch.object(wallet_dialog, name)
+            setattr(self, name, p.start())
+            self.addCleanup(p.stop)
+        self.messagebox.askyesno.return_value = True
+        self.revision = "a"*32
+        self.phrase = "synthetic wallet recovery phrase"
+        self.simpledialog.askstring.side_effect = [self.revision, self.phrase]
+        self.ask_2fa_numpad_dialog.return_value = "123456"
+
+    def invoke(self):
+        wallet_dialog.WalletCabinetDialog._enroll_encrypted_wallet_device(self.ui)
+
+    def test_enrollment_verifies_automatic_open(self):
+        self.invoke()
+        self.chain.enroll_encrypted_wallet_device.assert_called_once_with(
+            self.revision, self.phrase, consent=True, totp_code="123456")
+        self.chain.verify_encrypted_wallet_startup.assert_called_once_with()
+        self.messagebox.showinfo.assert_called_once()
+
+    def test_enrollment_cancel_and_rebind_abort(self):
+        self.messagebox.askyesno.return_value = False
+        self.invoke()
+        self.messagebox.askyesno.return_value = True
+        self.ask_2fa_numpad_dialog.return_value = "REBIND_NEEDED"
+        self.invoke()
+        self.chain.enroll_encrypted_wallet_device.assert_not_called()
+
+    def test_enrollment_failure_never_claims_success_or_discloses_phrase(self):
+        self.chain.verify_encrypted_wallet_startup.side_effect = RuntimeError(self.phrase)
+        self.invoke()
+        self.messagebox.showinfo.assert_not_called()
+        self.assertNotIn(self.phrase, str(self.messagebox.showwarning.call_args))
+
+
 if __name__ == "__main__":
     unittest.main()
