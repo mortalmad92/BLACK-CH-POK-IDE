@@ -643,6 +643,58 @@ class RecoveryCheckpointTests(unittest.TestCase):
         self.assertEqual(legacy.wallet_path.read_bytes(), raw)
 
 
+    def test_authenticator_protection_rotation_preserves_secret_and_binding(self):
+        data, old = self._password_rotation_fixture(bound=True)
+        code = mesh.compute_totp_code(data["totp_secret"])
+        phrase = "independent synthetic authenticator phrase"
+        new = device.rotate_pinned_authenticator_protection(
+            self.address, self.local, self.cloud, expected_checkpoint=old,
+            current_password="old synthetic password", current_pin="1234",
+            current_vault_pin="", new_vault_phrase=phrase, totp_code=code, consent=True)
+        self.assertNotEqual(old, new)
+        updated = device.open_pinned_wallet_data(self.address, self.local, self.cloud)
+        self.assertNotIn("totp_secret", updated)
+        self.assertEqual(updated["totp_vault_format"], "passphrase-v1")
+        self.assertEqual(mesh.decrypt_cloud_vault(updated["totp_secret_enc"], phrase)["totp_secret"],
+                         data["totp_secret"])
+        for key in ("address", "secret", "auth_salt", "auth_verifier", "totp_confirmed"):
+            self.assertEqual(data[key], updated[key])
+
+    def test_authenticator_protection_rejects_wrong_code_and_weak_phrase(self):
+        data, old = self._password_rotation_fixture(bound=True)
+        params = dict(current_password="old synthetic password", current_pin="1234",
+                      current_vault_pin="", new_vault_phrase="independent synthetic phrase",
+                      totp_code=mesh.compute_totp_code(data["totp_secret"]), consent=True)
+        for override in ({"totp_code": ""}, {"current_pin": "0000"},
+                         {"new_vault_phrase": "1234"}, {"ledger_commitment": "0"*64}):
+            with self.assertRaises((ValueError, PermissionError)):
+                device.rotate_pinned_authenticator_protection(
+                    self.address, self.local, self.cloud, expected_checkpoint=old,
+                    **dict(params, **override))
+        self.assertEqual(device.load_checkpoint(self.address), old)
+
+    def test_authenticator_protection_rewrap_requires_previous_vault_credential(self):
+        data, old = self._password_rotation_fixture(bound=True)
+        params = dict(current_password="old synthetic password", current_pin="1234",
+                      totp_code=mesh.compute_totp_code(data["totp_secret"]), consent=True)
+        first_phrase = "independent first synthetic phrase"
+        second_phrase = "independent second synthetic phrase"
+        new = device.rotate_pinned_authenticator_protection(
+            self.address, self.local, self.cloud, expected_checkpoint=old,
+            current_vault_pin="", new_vault_phrase=first_phrase, **params)
+        with self.assertRaises(PermissionError):
+            device.rotate_pinned_authenticator_protection(
+                self.address, self.local, self.cloud, expected_checkpoint=new,
+                current_vault_pin="", new_vault_phrase=second_phrase, **params)
+        self.assertEqual(device.load_checkpoint(self.address), new)
+        device.rotate_pinned_authenticator_protection(
+            self.address, self.local, self.cloud, expected_checkpoint=new,
+            current_vault_pin=first_phrase, new_vault_phrase=second_phrase, **params)
+        updated = device.open_pinned_wallet_data(self.address, self.local, self.cloud)
+        self.assertEqual(mesh.decrypt_cloud_vault(updated["totp_secret_enc"], second_phrase)["totp_secret"],
+                         data["totp_secret"])
+
+
 class WalletProcessLockTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()

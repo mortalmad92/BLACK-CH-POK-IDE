@@ -504,3 +504,49 @@ def rotate_pinned_wallet_password(address: str, local_dir: Path, cloud_dir: Path
 
     return _commit_pinned_wallet_update(address, transform, local_dir, cloud_dir,
         expected_checkpoint=expected_checkpoint, wallet_only=True)
+
+
+def rotate_pinned_authenticator_protection(address: str, local_dir: Path, cloud_dir: Path, *,
+                                           expected_checkpoint: tuple[str, str],
+                                           current_password: str, current_pin: str,
+                                           current_vault_pin: str, new_vault_phrase: str,
+                                           totp_code: str, ledger_commitment: str = "",
+                                           consent: bool = False) -> tuple[str, str]:
+    """Re-encrypt the existing bound TOTP secret; never replace its identity.
+
+    The outer wallet recovery credential is unchanged. The new inner vault
+    uses a long independent phrase instead of a short numeric PIN.
+    """
+    if consent is not True:
+        raise PermissionError("Explicit authenticator protection consent required.")
+    if not isinstance(new_vault_phrase, str) or len(new_vault_phrase) < 16:
+        raise ValueError("Use an independent authenticator vault phrase of at least 16 characters.")
+    if new_vault_phrase in (current_password, current_pin, current_vault_pin):
+        raise ValueError("Authenticator vault phrase must be independent.")
+    from . import swarm_mesh as mesh
+
+    def transform(old):
+        if not mesh._wallet_password_matches(old, current_password, current_pin):
+            raise PermissionError("Current wallet credentials not verified.")
+        if not (old.get("totp_confirmed") or ledger_commitment or old.get("onchain_2fa_commitment")):
+            raise PermissionError("No existing authenticator binding to protect.")
+        secret = str(old.get("totp_secret") or "")
+        if old.get("totp_secret_enc"):
+            if not current_vault_pin:
+                raise PermissionError("Current authenticator vault credential required.")
+            secret = str(mesh.decrypt_cloud_vault(old["totp_secret_enc"],
+                                                   current_vault_pin).get("totp_secret") or "")
+        if not secret or not re.fullmatch(r"[0-9]{6}", totp_code or "") or not mesh.verify_totp_code(secret, totp_code):
+            raise PermissionError("Current authenticator verification required.")
+        digest = hashlib.sha256(f"CHPOK_2FA_COMMIT:{secret}".encode()).hexdigest()
+        for expected in (ledger_commitment, old.get("onchain_2fa_commitment")):
+            if expected and not hmac.compare_digest(str(expected), digest):
+                raise PermissionError("Authenticator commitment mismatch.")
+        updated = dict(old)
+        updated["totp_secret_enc"] = mesh.encrypt_cloud_vault({"totp_secret": secret}, new_vault_phrase)
+        updated["totp_vault_format"] = "passphrase-v1"
+        updated.pop("totp_secret", None)
+        return updated
+
+    return _commit_pinned_wallet_update(address, transform, local_dir, cloud_dir,
+        expected_checkpoint=expected_checkpoint, wallet_only=True)

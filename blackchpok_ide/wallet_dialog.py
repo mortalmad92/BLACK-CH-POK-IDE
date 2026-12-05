@@ -110,9 +110,20 @@ def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str
     except Exception:
         messagebox.showwarning(title, "Не вдалося перевірити сховище гаманця.", parent=parent)
         return ""
-    if state not in ("READY", "PIN_REQUIRED"):
+    if state not in ("READY", "PIN_REQUIRED", "PHRASE_REQUIRED"):
         messagebox.showwarning(title, "Секрет Google Authenticator недоступний. Потрібне відновлення.", parent=parent)
         return ""
+    if state == "PHRASE_REQUIRED":
+        phrase = simpledialog.askstring(title, "Фраза захисту Google Authenticator:",
+                                         show="*", parent=parent)
+        if not phrase:
+            return ""
+        try:
+            if not chain.unlock_2fa_with_pin(phrase):
+                messagebox.showwarning(title, "Не вдалося відкрити захист Authenticator.", parent=parent)
+                return ""
+        finally:
+            phrase = None
     need_pin = state == "PIN_REQUIRED"
 
     dlg = tk.Toplevel(parent)
@@ -487,6 +498,64 @@ class WalletCabinetDialog(tk.Toplevel):
                 diagnostic.configure(text="")
                 diagnostic.pack_forget()
         return allowed
+
+    def _change_encrypted_wallet_credentials(self, *, authenticator: bool = False) -> None:
+        title = "BlackChpok · Захист гаманця"
+        chain = self.node.chain
+        if getattr(chain, "_encrypted_wallet_mode", False) is not True:
+            return
+        values = {}
+        try:
+            if not messagebox.askyesno(title, "Змінити захист активного зашифрованого гаманця? "
+                    "Попередні резервні копії залишаться доступними зі старими даними.",
+                    parent=self):
+                return
+            data = chain._read_wallet_data()
+            fields = []
+            if data.get("auth_salt") or data.get("auth_verifier"):
+                fields.extend((("current_password", "Чинний майстер-пароль:"),
+                               ("current_pin", "Чинний PIN гаманця:")))
+            if data.get("totp_secret_enc"):
+                fields.append(("vault_pin", "Чинний PIN або фраза захисту Authenticator:"))
+            if authenticator:
+                fields.append(("new_phrase", "Нова незалежна фраза Authenticator (16+ символів):"))
+            else:
+                fields.extend((("new_password", "Новий майстер-пароль (16+ символів):"),
+                               ("new_pin", "Новий PIN гаманця (4–8 цифр):")))
+            for key, prompt in fields:
+                value = simpledialog.askstring(title, prompt, show="*", parent=self)
+                if value is None:
+                    return
+                values[key] = value
+            for key in (("new_phrase",) if authenticator else ("new_password", "new_pin")):
+                confirmation = simpledialog.askstring(title, "Повторіть нове значення:", show="*", parent=self)
+                if confirmation is None or confirmation != values[key]:
+                    messagebox.showwarning(title, "Значення не збігаються.", parent=self)
+                    return
+            code = ""
+            if authenticator or chain.is_2fa_confirmed() or chain.get_onchain_2fa_commitment():
+                code = simpledialog.askstring(title, "Чинний 6-значний код Google Authenticator:",
+                                               show="*", parent=self)
+                if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
+                    return
+            common = dict(current_password=values.get("current_password", ""),
+                          current_pin=values.get("current_pin", ""), totp_code=code,
+                          consent=True)
+            if authenticator:
+                chain.rotate_encrypted_authenticator_protection(
+                    current_vault_pin=values.get("vault_pin", ""),
+                    new_vault_phrase=values["new_phrase"], **common)
+            else:
+                chain.rotate_encrypted_wallet_password(new_password=values["new_password"],
+                    new_pin=values["new_pin"], vault_pin=values.get("vault_pin", ""), **common)
+            self.master._chpok_2fa_verified_until = 0.0
+            messagebox.showinfo(title, "Нову зашифровану версію підтверджено. "
+                                "Збережіть нові облікові дані окремо.", parent=self)
+        except Exception:
+            messagebox.showwarning(title, "Зміну не підтверджено. Перевірте облікові дані "
+                "та стан сховища. За потреби повторно відкрийте гаманець.", parent=self)
+        finally:
+            values.clear()
 
     def _enroll_encrypted_wallet_device(self) -> None:
         """Register a current encrypted snapshot without switching live storage."""
@@ -1421,6 +1490,19 @@ class WalletCabinetDialog(tk.Toplevel):
                   command=self._enroll_encrypted_wallet_device, bg=theme.BG_INPUT,
                   fg=theme.FG, relief="flat", font=theme.font(9),
                   padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=10, pady=(0, 10))
+
+        if getattr(self.node.chain, "_encrypted_wallet_mode", False) is True:
+            tk.Button(backup_card, text="Змінити пароль та PIN гаманця",
+                      command=self._change_encrypted_wallet_credentials,
+                      bg=theme.BG_INPUT, fg=theme.FG, relief="flat",
+                      font=theme.font(9), padx=10, pady=6, cursor="hand2").pack(
+                          anchor="w", padx=10, pady=(0, 6))
+            if self.node.chain.is_2fa_confirmed():
+                tk.Button(backup_card, text="Змінити фразу захисту Authenticator",
+                          command=lambda: self._change_encrypted_wallet_credentials(authenticator=True),
+                          bg=theme.BG_INPUT, fg=theme.FG, relief="flat",
+                          font=theme.font(9), padx=10, pady=6, cursor="hand2").pack(
+                              anchor="w", padx=10, pady=(0, 6))
 
         # Do not expose privileged controls merely because backup files exist.
         if (self.node.chain.wallet_path.parent / "encrypted_owner_revisions").is_dir():

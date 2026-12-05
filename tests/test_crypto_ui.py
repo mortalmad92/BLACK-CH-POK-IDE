@@ -355,5 +355,44 @@ class WalletWindowAuthorizationTests(unittest.TestCase):
         self.ask.assert_not_called()
 
 
+class EncryptedCredentialDialogTests(unittest.TestCase):
+    def setUp(self):
+        self.chain = Mock()
+        self.chain._encrypted_wallet_mode = True
+        self.chain._read_wallet_data.return_value = {"auth_salt": "fixture", "auth_verifier": "fixture",
+                                                    "totp_secret_enc": "fixture"}
+        self.chain.is_2fa_confirmed.return_value = True
+        self.ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain), master=SimpleNamespace())
+        for name in ("messagebox", "simpledialog"):
+            p = patch.object(wallet_dialog, name)
+            setattr(self, name, p.start())
+            self.addCleanup(p.stop)
+        self.messagebox.askyesno.return_value = True
+
+    def test_password_dialog_routes_to_authorized_rotation(self):
+        pw = "synthetic new master password"
+        self.simpledialog.askstring.side_effect = ["old", "1234", "vault", pw, "5678", pw, "5678", "123456"]
+        wallet_dialog.WalletCabinetDialog._change_encrypted_wallet_credentials(self.ui)
+        self.chain.rotate_encrypted_wallet_password.assert_called_once_with(
+            current_password="old", current_pin="1234", new_password=pw, new_pin="5678",
+            vault_pin="vault", totp_code="123456", consent=True)
+        self.messagebox.showinfo.assert_called_once()
+
+    def test_authenticator_dialog_routes_to_rewrap_not_rebind(self):
+        phrase = "independent synthetic new phrase"
+        self.simpledialog.askstring.side_effect = ["old", "1234", "vault", phrase, phrase, "123456"]
+        wallet_dialog.WalletCabinetDialog._change_encrypted_wallet_credentials(self.ui, authenticator=True)
+        self.chain.rotate_encrypted_authenticator_protection.assert_called_once_with(
+            current_password="old", current_pin="1234", current_vault_pin="vault",
+            new_vault_phrase=phrase, totp_code="123456", consent=True)
+        self.chain.confirm_2fa_binding.assert_not_called()
+
+    def test_credential_dialog_cancel_does_not_write(self):
+        self.simpledialog.askstring.side_effect = [None]
+        wallet_dialog.WalletCabinetDialog._change_encrypted_wallet_credentials(self.ui)
+        self.chain.rotate_encrypted_wallet_password.assert_not_called()
+        self.messagebox.showinfo.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

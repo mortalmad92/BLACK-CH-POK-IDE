@@ -80,6 +80,19 @@ class EncryptedWalletStorage:
                 self._closed = True
                 raise
 
+    def rotate_authenticator_protection(self, **credentials) -> None:
+        with self._lock:
+            self._require_open()
+            try:
+                self.read()
+                self._checkpoint = device.rotate_pinned_authenticator_protection(
+                    self.address, self.local_dir, self.cloud_dir,
+                    expected_checkpoint=self._checkpoint, **credentials)
+                self.read()
+            except Exception:
+                self._closed = True
+                raise
+
     def close(self) -> None:
         with self._lock:
             self._closed = True

@@ -1836,6 +1836,28 @@ class BlackChpokChain:
                 consent=True)
             self._reset_failed_attempts()
 
+    def rotate_encrypted_authenticator_protection(self, *, current_password: str,
+                                                   current_pin: str, current_vault_pin: str,
+                                                   new_vault_phrase: str, totp_code: str,
+                                                   consent: bool = False) -> None:
+        if consent is not True or not getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("Explicit encrypted authenticator protection required.")
+        with self._lock, _KEY_SYNC_LOCK:
+            self._check_lockout()
+            data = self._read_wallet_data()
+            if data.get("address") != self.address or data.get("secret") != self._secret:
+                raise PermissionError("Wallet identity mismatch.")
+            if not _wallet_password_matches(data, current_password, current_pin):
+                self._record_failed_attempt()
+                raise PermissionError("Current wallet credentials not verified.")
+            self._encrypted_wallet_storage.rotate_authenticator_protection(
+                current_password=current_password, current_pin=current_pin,
+                current_vault_pin=current_vault_pin, new_vault_phrase=new_vault_phrase,
+                totp_code=totp_code, ledger_commitment=self.get_onchain_2fa_commitment(),
+                consent=True)
+            self.totp_secret = ""
+            self._reset_failed_attempts()
+
     def verify_pin_password(self, password: str, pin: str) -> bool:
         self._check_lockout()
         d = self._read_wallet_data()
@@ -1873,7 +1895,9 @@ class BlackChpokChain:
         """Read the selected wallet backend, not the presence of a legacy file."""
         data = self._read_wallet_data()
         if data.get("totp_secret_enc"):
-            return "READY" if self.totp_secret else "PIN_REQUIRED"
+            if self.totp_secret:
+                return "READY"
+            return "PHRASE_REQUIRED" if data.get("totp_vault_format") == "passphrase-v1" else "PIN_REQUIRED"
         secret = str(data.get("totp_secret") or "").strip()
         if not secret:
             return "UNAVAILABLE"
