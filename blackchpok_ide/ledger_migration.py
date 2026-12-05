@@ -138,7 +138,7 @@ def _legacy_governance_shape(block: mesh.ChpokBlock) -> bool:
         return False
 
 
-def review_historical_state(raw: bytes) -> dict:
+def _reconstruct_historical_state(raw: bytes, *, include_accounts: bool = False) -> dict:
     """Reconstruct untrusted accounting; never grant authority or import state."""
     manifest, strict = prepare_archive(raw)
     rows = json.loads(raw)
@@ -224,7 +224,7 @@ def review_historical_state(raw: bytes) -> dict:
     else:
         # Complete arithmetic, not a determination of historical legitimacy.
         conserved = sum(balances.values()) == minted - burned
-        return {"accounting_status": "RECONSTRUCTED_UNTRUSTED" if conserved else "BLOCKED",
+        result = {"accounting_status": "RECONSTRUCTED_UNTRUSTED" if conserved else "BLOCKED",
                 "minted_micro_chpok": minted, "burned_micro_chpok": burned,
                 "circulating_micro_chpok": sum(balances.values()),
                 "treasury_micro_chpok": balances.get(mesh.OWNER_TREASURY_ADDRESS, 0),
@@ -233,12 +233,72 @@ def review_historical_state(raw: bytes) -> dict:
                 "governance_event_count": governance, "binding_count": len(bindings),
                 "issues": issues, "issues_truncated": issue_count > len(issues),
                 "strict_audit_status": strict["status"], "state_authorized": False}
+        if include_accounts and conserved:
+            result["accounts"] = dict(sorted((address, value) for address, value in balances.items() if value))
+        return result
     return {"accounting_status": "BLOCKED", "issues": issues,
             "issues_truncated": issue_count > len(issues), "strict_audit_status": strict["status"],
             "state_authorized": False}
 
 
-def review_file(path: Path, *, state_review: bool = False) -> dict:
+
+def review_historical_state(raw: bytes) -> dict:
+    """Public diagnostic never includes account identifiers."""
+    return _reconstruct_historical_state(raw)
+
+
+STATE_DOMAIN = "BLACKCHPOK:LEGACY-STATE-PROPOSAL:v1"
+STATE_PURPOSE = "REVIEW_ONLY_NOT_CONSENSUS_ACTIVATION"
+
+
+def prepare_state_proposal(raw: bytes) -> dict:
+    """Bind an untrusted monetary snapshot to an exact archive for local review.
+
+    No address remapping, legacy governance, or legacy authenticator commitment
+    is implicitly accepted. This is NOT a network checkpoint.
+    """
+    archive, strict = prepare_archive(raw)
+    state = _reconstruct_historical_state(raw, include_accounts=True)
+    if (state["accounting_status"] != "RECONSTRUCTED_UNTRUSTED"
+            or state["issues_truncated"]):
+        raise ValueError("STATE_PROPOSAL_UNAVAILABLE")
+    accounts = state.pop("accounts")
+    return {
+        "domain": STATE_DOMAIN,
+        "purpose": STATE_PURPOSE,
+        "archive": archive,
+        "accounts_micro_chpok": accounts,
+        "minted_micro_chpok": state["minted_micro_chpok"],
+        "burned_micro_chpok": state["burned_micro_chpok"],
+        "strict_audit_code": strict["code"],
+        "historical_issues": state["issues"],
+        "historical_signatures_authenticated": strict["status"] == "PASS",
+        "address_policy": "PRESERVE_NO_AUTOMATIC_REMAP",
+        "governance_policy": "REAUTHORIZE_SEPARATELY",
+        "authenticator_policy": "PRESERVE_ACCESS_REQUIRE_SEPARATE_PROOF",
+        "activation_authorized": False,
+    }
+
+
+def state_proposal_message(proposal: dict) -> str:
+    return STATE_DOMAIN + ":" + json.dumps(proposal, sort_keys=True, separators=(",", ":"),
+                                           ensure_ascii=True, allow_nan=False)
+
+
+def verify_state_proposal_attestation(raw: bytes, proposal: dict, signature: str) -> bool:
+    """Authenticate review of this exact proposal; never authorize migration."""
+    try:
+        expected = prepare_state_proposal(raw)
+        if type(proposal) is not dict or state_proposal_message(proposal) != state_proposal_message(expected):
+            return False
+        if not isinstance(signature, str) or not re.fullmatch(r"[0-9a-f]{128}", signature):
+            return False
+        return bool(mesh.verify_governance_command(state_proposal_message(expected), signature))
+    except (ValueError, TypeError, OverflowError, AttributeError, RecursionError):
+        return False
+
+
+def review_file(path: Path, *, state_review: bool = False, proposal_review: bool = False) -> dict:
     """Return only redacted review status; do not expose archive fingerprints."""
     result = {"format": "blackchpok-archive-review-v1", "status": "BLOCKED",
               "activation_authorized": False, "attestation_created": False}
@@ -249,13 +309,24 @@ def review_file(path: Path, *, state_review: bool = False) -> dict:
         with path.open("rb") as stream:
             raw = stream.read(audit.MAX_LEDGER_BYTES + 1)
         manifest, report = prepare_archive(raw)
-        state = review_historical_state(raw) if state_review else None
+        state = review_historical_state(raw) if state_review or proposal_review else None
+        proposal = prepare_state_proposal(raw) if proposal_review else None
     except OSError:
         return {**result, "code": "ARCHIVE_UNAVAILABLE"}
     except ValueError as exc:
         return {**result, "code": str(exc)}
     if state is not None:
         result["state_review"] = state
+    if proposal is not None:
+        result["proposal_review"] = {
+            "status": "PROPOSAL_PREPARED_UNSIGNED",
+            "account_count": len(proposal["accounts_micro_chpok"]),
+            "address_policy": proposal["address_policy"],
+            "governance_policy": proposal["governance_policy"],
+            "authenticator_policy": proposal["authenticator_policy"],
+            "historical_signatures_authenticated": proposal["historical_signatures_authenticated"],
+            "activation_authorized": False,
+        }
     return {**result, "status": "REVIEW_REQUIRED", "code": "ARCHIVE_PREPARED",
             "block_count": manifest["block_count"], "strict_audit_code": report["code"],
             "strict_audit_status": report["status"],
@@ -266,8 +337,9 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ledger", type=Path, required=True)
     parser.add_argument("--state-review", action="store_true", help="Reconstruct untrusted historical accounting")
+    parser.add_argument("--proposal-review", action="store_true", help="Prepare an unsigned state proposal without exposing addresses")
     args = parser.parse_args(argv)
-    result = review_file(args.ledger, state_review=args.state_review)
+    result = review_file(args.ledger, state_review=args.state_review, proposal_review=args.proposal_review)
     print(json.dumps(result, indent=2, sort_keys=True))
     # No preparation is an activation approval.
     return 0 if (result["status"] == "REVIEW_REQUIRED" and
