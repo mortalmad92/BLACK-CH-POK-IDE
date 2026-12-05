@@ -540,5 +540,105 @@ class LedgerAuditTests(unittest.TestCase):
             pin.assert_not_called()
 
 
+    def test_bundle_preserves_exact_bytes_and_rejects_tampering(self):
+        from blackchpok_ide import ledger_review_bundle as bundle
+        chain = self._review_chain([self.genesis])
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            digest, _ = migration.prepare_live_review(chain)
+            receipt = migration.sign_live_review(chain, digest, consent=True,
+                encrypted_owner=("revision", "checkpoint", "phrase"))
+            raw = self.path.read_bytes()
+            data = bundle.encode_bundle(raw, receipt)
+            self.assertEqual(bundle.decode_bundle(data), (raw, receipt))
+            doc = json.loads(data)
+            for altered in (dict(doc, activation_authorized=True),
+                            dict(doc, receipt=dict(receipt, signature="a"*128)),
+                            dict(doc, ledger_base64="!!!!"),
+                            dict(doc, format="unknown")):
+                with self.assertRaises(ValueError):
+                    bundle.decode_bundle(json.dumps(altered).encode())
+            with self.assertRaises(ValueError):
+                bundle.decode_bundle(data.replace(b'"activation_authorized":false',
+                    b'"activation_authorized":false,"activation_authorized":false', 1))
+            with self.assertRaises(PermissionError):
+                bundle.encode_bundle(raw+b" ", receipt)
+
+    def test_export_pinned_bundle_is_no_overwrite_and_offline_verifiable(self):
+        from blackchpok_ide import ledger_review_bundle as bundle, device_key_store as device
+        chain = self._review_chain([self.genesis])
+        raw = self.path.read_bytes()
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            digest, _ = migration.prepare_live_review(chain)
+            receipt = migration.sign_live_review(chain, digest, consent=True,
+                encrypted_owner=("revision", "checkpoint", "phrase"))
+            with patch.object(device, "require_review_receipt", return_value=receipt) as pinned:
+                with self.assertRaises(PermissionError):
+                    bundle.export_pinned_review(chain, self.path.parent)
+                pinned.assert_not_called()
+                target = bundle.export_pinned_review(chain, self.path.parent, consent=True)
+                original = target.read_bytes()
+                with self.assertRaises(FileExistsError):
+                    bundle.export_pinned_review(chain, self.path.parent, consent=True)
+                self.assertEqual(target.read_bytes(), original)
+                self.assertEqual(bundle.decode_bundle(original), (raw, receipt))
+                result = bundle.inspect_bundle(target)
+                self.assertEqual(result["status"], "VERIFIED_REVIEW_ONLY")
+                self.assertFalse(result["activation_authorized"])
+                self.assertNotIn(self.public, json.dumps(result))
+                self.assertEqual(self.path.read_bytes(), raw)
+                self.assertFalse(list(self.path.parent.glob(".chpok-review-*")))
+        chain._save_chain.assert_not_called()
+
+    def test_export_failure_leaves_no_published_bundle(self):
+        from blackchpok_ide import ledger_review_bundle as bundle
+        with patch.object(bundle.os, "link", side_effect=OSError("synthetic failure")):
+            with self.assertRaises(OSError):
+                bundle._publish_new_bundle(self.path.parent, b"fixture")
+        self.assertFalse((self.path.parent / bundle.FILENAME).exists())
+        self.assertFalse(list(self.path.parent.glob(".chpok-review-*")))
+
+    def test_bundle_inspection_rejects_wrong_file_and_oversized_input(self):
+        from blackchpok_ide import ledger_review_bundle as bundle
+        self.write([self.genesis])
+        self.assertEqual(bundle.inspect_bundle(self.path)["status"], "BLOCKED")
+        with patch.object(bundle, "MAX_BUNDLE_BYTES", 3):
+            with self.assertRaisesRegex(ValueError, "BUNDLE_SIZE_INVALID"):
+                bundle.decode_bundle(b"1234")
+
+    def test_identity_evidence_recognizes_old_address_derivation(self):
+        from blackchpok_ide import device_key_store as device
+        import hashlib
+        secret = "synthetic legacy wallet"
+        private, public = mesh.generate_ed25519_keypair(secret)
+        legacy = "chpok1" + hashlib.sha256(secret.encode()).hexdigest()[:38]
+        canonical = mesh.address_from_pubkey(public)
+        mint = self.block(1, self.genesis.block_hash, "OWNER_MINT", legacy,
+                          "fixture", "a"*64, amount=1.)
+        payload = "2FA_COMMIT:" + "b"*64
+        message = mesh._2fa_binding_signature_message(2, mint.block_hash, legacy, payload)
+        sig = f"ed25519:{public}:{mesh.sign_ed25519_message(private, message)}"
+        binding = self.block(2, mint.block_hash, legacy, "CHPOK_2FA_BIND", payload, sig)
+        chain = self._review_chain([self.genesis, mint, binding])
+        chain.address = canonical
+        chain._secret = secret
+        chain.public_key_hex = public
+        chain._read_wallet_data.return_value = {"address": canonical, "secret": secret}
+        with patch.object(device, "load_review_receipt", return_value=None):
+            result = migration.live_migration_readiness(chain)
+        evidence = result["local_identity_evidence"]
+        self.assertTrue(evidence["loaded_member_public_key_matches"])
+        self.assertTrue(evidence["wallet_matches_canonical_derivation"])
+        self.assertEqual(evidence["funded_addresses_outside_documented_derivations"], 0)
+        self.assertEqual(evidence["legacy_bindings_matching_current_member_key"], 1)
+        self.assertFalse(evidence["address_remap_authorized"])
+        for value in (legacy, canonical, secret, public):
+            self.assertNotIn(value, json.dumps(result))
+        chain.public_key_hex = self.public
+        with patch.object(device, "load_review_receipt", return_value=None):
+            evidence = migration.live_migration_readiness(chain)["local_identity_evidence"]
+        self.assertFalse(evidence["loaded_member_public_key_matches"])
+        self.assertIsNone(evidence["funded_addresses_outside_documented_derivations"])
+
+
 if __name__ == "__main__":
     unittest.main()
