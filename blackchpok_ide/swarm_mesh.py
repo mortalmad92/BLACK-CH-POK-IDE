@@ -2875,6 +2875,10 @@ class BlackChpokChain:
         return round(base_rate / (2 ** min(halvings, 20)), 8)
 
     def mint_inference_block(self, gpu_fingerprint: str, tokens_computed: int) -> ChpokBlock:
+        # Local issuance gate only: historical ledger validation and the wire
+        # consensus rules are unchanged. No live issuance until audited PoQ.
+        if getattr(self, "_isolated", False) is not True:
+            raise PermissionError("Legacy inference minting requires an isolated fixture ledger")
         self.check_mining_rate_limit(int(tokens_computed))
         _tok_meta = self.compute_longterm_poi_rate()
         rate = float(_tok_meta["effective_rate"])
@@ -3062,7 +3066,9 @@ class GlobalNeuroMeshNode:
 
 
     def reward_local_gpu_work(self, tokens_computed: int, elapsed_sec: float = 0.0, model_name: str = "") -> ChpokBlock | None:
-        """Protocol-level minting (COINBASE_POI): network mints new CHPOK for GPU work without touching Owner wallet."""
+        """Legacy inference reward, restricted to isolated fixture ledgers."""
+        if getattr(self.chain, "_isolated", False) is not True:
+            return None
         if not self.verification.eligible or tokens_computed <= 0:
             return None
         if float(elapsed_sec or 0.0) > 0.05:
