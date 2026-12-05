@@ -27,6 +27,8 @@ from .agent import AgentEvent, AgentRunner
 from .agent_tools import ToolRegistry
 from .config import Settings
 from . import i18n, icons
+from .chat_activity_view import project_activity
+from .chat_activity_ribbon import ActivityRibbon
 
 LOG = logging.getLogger("blackchpok.chat")
 
@@ -791,6 +793,11 @@ class ChatPanel(tk.Frame):
 
         # The new tabs are projections of received events, not model claims.
         self._activity = work_log.ActivityLedger()
+        self._activity_ribbon = ActivityRibbon(self.thoughts_dock)
+        self._activity_ribbon.grid(row=1,column=0,columnspan=2,sticky="ew",padx=10,pady=(2,4))
+        self._activity_ribbon.grid_remove()
+        self._activity_visual_dirty = False
+        self._activity_visual_last = 0.0
         self._activity_text = tk.Text(self.thoughts_dock, height=int(self._thoughts_text.cget("height")),
             bg=theme.BG_CARD, fg=theme.FG, font=theme.font(10), wrap="word",
             bd=0, highlightthickness=0, padx=12, pady=8, state="disabled",
@@ -2228,8 +2235,12 @@ class ChatPanel(tk.Frame):
         # План належить стрічці: новий чат не має починатись із етапів
         # попереднього завдання.
         self._agent_plan_stages = []
+        if hasattr(self, "stage_strip"):
+            self.stage_strip.clear()
         if hasattr(self, "_activity"):
             self._activity.clear()
+            self._activity_ribbon.show_view(project_activity(self._activity.rows))
+            self._activity_visual_dirty = False
             self._show_timeline("collapsed")
             self.thoughts_dock.grid_remove()
             self._render_activity()
@@ -3770,6 +3781,7 @@ class ChatPanel(tk.Frame):
             except queue.Empty:
                 pass
         self._flush_stream()
+        self._flush_activity_visual()
         try:
             if self._timer_alive():
                 self._events_after = self.after(90, self._poll_events)
@@ -4786,8 +4798,23 @@ class ChatPanel(tk.Frame):
             except Exception:
                 pass
 
+    def _flush_activity_visual(self) -> None:
+        if not self._activity_visual_dirty:
+            return
+        now=time.monotonic()
+        if now-self._activity_visual_last<0.125:
+            return
+        self._activity_visual_last=now
+        self._activity_visual_dirty=False
+        try:
+            self._activity_ribbon.show_view(project_activity(self._activity.rows))
+        except (ValueError,tk.TclError):
+            # A presentation error cannot break the agent event loop.
+            LOG.debug("Activity visual projection unavailable",exc_info=True)
+
     def _record_activity(self, event: AgentEvent) -> None:
         self._activity.record(event)
+        self._activity_visual_dirty=True
         self.thoughts_dock.grid()
         if self._timeline_mode in ("files", "commands", "results"):
             self._render_activity()
