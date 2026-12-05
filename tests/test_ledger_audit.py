@@ -1163,20 +1163,20 @@ class LedgerAuditTests(unittest.TestCase):
         self.write([self.genesis])
         raw = self.path.read_bytes()
         with server.ReviewHTTPServer(("127.0.0.1", 0),
-                server.review_handler(self.path.parent, control.ControlSession(key))) as http:
-            thread = threading.Thread(target=http.serve_forever, daemon=True)
+                server.review_handler(self.path.parent, control.ControlSession(key))) as http_server:
+            thread = threading.Thread(target=http_server.serve_forever, daemon=True)
             thread.start()
             try:
                 with patch.object(control, "load_session", return_value=key):
-                    health = control.secure_status(http.server_port)
+                    health = control.secure_status(http_server.server_port)
                 self.assertTrue(health["authenticated"])
                 self.assertEqual(health["audit"]["status"], "PASS")
                 self.assertFalse(health["wallet_operations_authorized"])
                 with patch.object(control, "load_session", return_value=b"x"*32):
-                    self.assertEqual(control.secure_status(http.server_port)["status"], "UNAVAILABLE")
+                    self.assertEqual(control.secure_status(http_server.server_port)["status"], "UNAVAILABLE")
                 request = control.make_request(key)
                 for expected in (200, 403):
-                    conn = http.client.HTTPConnection("127.0.0.1", http.server_port, timeout=5)
+                    conn = http.client.HTTPConnection("127.0.0.1", http_server.server_port, timeout=5)
                     try:
                         conn.request("POST", control.PATH, body=json.dumps(request),
                                      headers={"Content-Type": "application/json"})
@@ -1186,7 +1186,7 @@ class LedgerAuditTests(unittest.TestCase):
                     finally:
                         conn.close()
             finally:
-                http.shutdown()
+                http_server.shutdown()
                 thread.join(5)
         self.assertEqual(self.path.read_bytes(), raw)
 
