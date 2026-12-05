@@ -86,7 +86,7 @@ class MediaDisclosure:
         self._closed=True
         self.revocations.revoke(self.request.digest,self.grant.expires)
 
-    def authorize_chunk(self,*,recipient,digest,offset,body):
+    def authorize(self,*,recipient):
         if (self._closed or recipient!=self.grant.recipient
                 or int(self.clock())>=self.grant.expires):
             raise PermissionError("Media consent expired or withdrawn")
@@ -97,6 +97,10 @@ class MediaDisclosure:
             raise PermissionError("Consent state unavailable") from exc
         if denied:
             raise PermissionError("Media consent withdrawn")
+        return self.grant
+
+    def authorize_chunk(self,*,recipient,digest,offset,body):
+        self.authorize(recipient=recipient)
         for blob in self.grant.blobs:
             if blob.digest==digest and blob.verify_chunk(offset,body):
                 return True
