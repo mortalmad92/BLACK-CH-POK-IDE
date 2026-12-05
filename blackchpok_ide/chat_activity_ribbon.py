@@ -82,6 +82,9 @@ class ActivityRibbon(tk.Frame):
         if signature==self._signature:
             return
         self._signature=signature
+        self.configure(bg=theme.BG_CARD)
+        self.summary.configure(bg=theme.BG_CARD,fg=theme.FG_BRIGHT)
+        self.latest.configure(bg=theme.BG_CARD,fg=theme.FG_DIM)
         self._summary.set(i18n.tr("activity.summary",total=view.retained,
             success=view.succeeded,failed=view.failed,pending=view.pending))
         last=view.marks[-1]
