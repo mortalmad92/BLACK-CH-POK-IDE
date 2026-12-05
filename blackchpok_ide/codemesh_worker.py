@@ -1,0 +1,145 @@
+"""Trusted worker-side role adapter for the controlled CodeMesh testnet.
+
+Only approved immutable request/blob grants are accepted. No arbitrary
+shell, local IDE credentials or network supplied Python callables. The coder
+callback and verifier registry must be provided by the actual trusted runtime.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict
+from hashlib import sha256
+
+from .codemesh_execution import RemoteRequest
+from .codemesh_protocol import Manifest, canonical, digest_value, blob_digest
+from .codemesh_transfer import TransferStore, MAX_CHUNK
+from .codemesh_verification import VerificationPlan, verify_piece
+from .codemesh_wire import _strict_json, public_key_hex
+
+
+class WorkerRoleAdapter:
+    def __init__(self, *, manifest, store, identity, granted_requests,
+                 plans, registry, coder=None, clock=None):
+        if type(manifest) is not Manifest or manifest.network!="testnet":
+            raise ValueError("Testnet manifest required")
+        if not isinstance(store,TransferStore) or store.manifest!=manifest.digest:
+            raise ValueError("Transfer scope differs from manifest")
+        key = public_key_hex(identity)
+        if store.recipient!=key:
+            raise ValueError("Worker identity mismatch")
+        if len(granted_requests)>4096 or len(plans)>2048 or len(registry)>128:
+            raise ValueError("Adapter policy exceeds limits")
+        self.manifest,self.store,self.identity = manifest,store,identity
+        self.key = key
+        self.grants = frozenset(digest_value(x) for x in granted_requests)
+        self.plans = dict(plans)
+        self.registry = dict(registry)
+        self.coder = coder
+        if clock is None:
+            from time import time
+            clock = time
+        self.clock = clock
+
+    def admit(self,request):
+        if type(request) is not RemoteRequest:
+            return False
+        if (request.digest not in self.grants
+                or request.manifest_digest!=self.manifest.digest
+                or request.peer_key!=self.key
+                or not int(self.clock())<request.deadline<=self.manifest.deadline
+                or request.charge_cap_micro>self.manifest.cap_micro):
+            return False
+        spec = next((p for p in self.manifest.pieces if p.piece_id==request.piece_id),None)
+        if spec is None:
+            return False
+        if request.role=="coder":
+            if not callable(self.coder):
+                return False
+        elif request.role=="verifier":
+            plan = self.plans.get(request.piece_id)
+            if (type(plan) is not VerificationPlan or plan.environment!=request.environment
+                    or plan.digest!=spec.spec_digest):
+                return False
+        else:
+            return False
+        return self.store.complete_size(request.blob_digests,
+                    authorized=request.blob_digests)==request.input_bytes
+
+    def _read(self,request,stop):
+        result = {}
+        total = 0
+        for digest in request.blob_digests:
+            chunks,offset = [],0
+            while True:
+                if stop():
+                    return None
+                chunk,chunk_hash = self.store.read_chunk(digest,offset,
+                                             authorized=request.blob_digests)
+                if sha256(chunk).hexdigest()!=chunk_hash:
+                    raise ValueError("Stored chunk corrupted")
+                chunks.append(chunk)
+                total += len(chunk)
+                if total>request.input_bytes:
+                    raise ValueError("Actual input exceeds approved bound")
+                offset += len(chunk)
+                # The store exposes a complete size for each immutable blob.
+                size = self.store.complete_size((digest,),authorized=request.blob_digests)
+                if size is None or offset>size:
+                    raise ValueError("Stored blob changed")
+                if offset==size:
+                    break
+                if len(chunk)!=MAX_CHUNK:
+                    raise ValueError("Invalid chunk boundary")
+            body = b"".join(chunks)
+            if sha256(body).hexdigest()!=digest:
+                raise ValueError("Stored blob digest mismatch")
+            result[digest] = body
+        if total!=request.input_bytes:
+            raise ValueError("Input byte count mismatch")
+        return result
+
+    def execute(self,request,stop):
+        """Called by BackgroundExecutor only after local admission."""
+        if not self.admit(request):
+            raise PermissionError("Request not locally authorized")
+        blobs = self._read(request,stop)
+        if blobs is None or stop():
+            return b""
+        if request.role=="coder":
+            # Trusted callback owns model isolation, token limit, cancellation
+            # acknowledgement and scoped context interpretation.
+            return self.coder(request,blobs,stop)
+        # Coordinator uses the final reference for the canonical verifier
+        # metadata. It is bound to the exact approved request digest.
+        raw = blobs[request.blob_digests[-1]]
+        data = _strict_json(raw)
+        keys = {"manifest","piece","attempt","inputs","worker","artifact","context"}
+        if type(data) is not dict or set(data)!=keys or canonical(data)!=raw:
+            raise ValueError("Invalid verifier metadata")
+        if (data["manifest"]!=request.manifest_digest or data["piece"]!=request.piece_id
+                or data["attempt"]!=request.attempt_id or data["inputs"]!=request.input_digest
+                or data["worker"]==self.key or type(data["context"]) is not list
+                or len(data["context"])>254):
+            raise PermissionError("Verifier metadata scope mismatch")
+        digest_value(data["worker"])
+        digest_value(data["artifact"])
+        expected = set(data["context"]) | {data["artifact"],request.blob_digests[-1]}
+        if expected!=set(blobs):
+            raise ValueError("Unexpected verification inputs")
+        body = blobs[data["artifact"]]
+        if blob_digest(body)!=data["artifact"]:
+            raise ValueError("Candidate mismatch")
+        plan = self.plans[request.piece_id]
+        context = {digest:blobs[digest] for digest in data["context"]}
+        # The trusted gate registry receives the approved context as a
+        # read-only mapping, not mutable host files or remote commands.
+        from types import MappingProxyType
+        bound = {}
+        for implementation,check in self.registry.items():
+            if callable(check):
+                def gate(subject,stopping,check=check):
+                    return check(subject,MappingProxyType(context),stopping)
+                bound[implementation] = gate
+        evidence = verify_piece(self.manifest,plan,attempt=request.attempt_id,
+            inputs=request.input_digest,body=body,worker_key=data["worker"],
+            signer=self.identity,registry=bound,stop=stop,clock=self.clock)
+        return b"" if evidence is None else canonical(asdict(evidence))
