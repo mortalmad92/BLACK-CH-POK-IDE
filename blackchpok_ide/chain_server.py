@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import threading
+from .chain_client import HEALTH_PROTOCOL, read_chain_health
 import signal
 
 from . import chain_process, ledger_audit, swarm_mesh
@@ -34,7 +35,8 @@ def review_handler(directory: Path):
             if self.path not in ("/health", "/swarm/status"):
                 self._reply(404, {"error": "not found"})
                 return
-            self._reply(200, {"mode": "HISTORICAL_REVIEW_ONLY",
+            self._reply(200, {"protocol": HEALTH_PROTOCOL,
+                              "mode": "HISTORICAL_REVIEW_ONLY",
                               "activation_authorized": False,
                               "audit": ledger_audit.audit_file(directory / "chpok_ledger.json")})
 
@@ -66,11 +68,15 @@ def _review_server(directory: Path, port: int) -> int:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("audit", "review", "serve"), nargs="?", default="audit")
+    parser.add_argument("mode", choices=("audit", "review", "serve", "status"), nargs="?", default="audit")
     parser.add_argument("--port", type=int, default=39930)
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("Port must be between 1 and 65535.")
+    if args.mode == "status":
+        report = read_chain_health(args.port)
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0 if report["status"] == "RUNNING" else 2
     directory = swarm_mesh.default_chain_dir()
     if args.mode == "audit":
         report = ledger_audit.audit_file(directory / "chpok_ledger.json")
