@@ -11,6 +11,7 @@ CAP = 21_000_000 * MICRO
 MINUTES_PER_YEAR = 365 * 24 * 60
 YEARS = 20
 TERM_MINUTES = YEARS * MINUTES_PER_YEAR
+MAX_LIGHT_PER_NODE_MINUTE = 1_000  # 0.001 CHPOK; prevents early-network windfalls
 
 
 def _integer(value: int, low: int, high: int) -> int:
@@ -45,7 +46,7 @@ def equal_light_reward(historical_minted: int, minute: int, verified_count: int)
     """
     _integer(verified_count, 0, 1_000_000_000)
     budget = minute_budget(historical_minted, minute)["light"]
-    return budget // verified_count if verified_count else 0
+    return min(MAX_LIGHT_PER_NODE_MINUTE, budget // verified_count) if verified_count else 0
 
 
 def forecast(historical_minted: int, verified_count: int) -> dict:
@@ -57,5 +58,7 @@ def forecast(historical_minted: int, verified_count: int) -> dict:
             "minutes_per_year": MINUTES_PER_YEAR,
             "assumed_verified_light_nodes": verified_count,
             "mean_annual_light_budget_micro": p["light"] // YEARS,
-            "approx_daily_per_light_node_micro": p["light"] // (YEARS * 365 * verified_count) if verified_count else 0,
+            "max_light_per_node_minute_micro": MAX_LIGHT_PER_NODE_MINUTE,
+            "approx_daily_per_light_node_micro": min(MAX_LIGHT_PER_NODE_MINUTE * 1440,
+                p["light"] // (YEARS * 365 * verified_count)) if verified_count else 0,
             "activation_authorized": False}
