@@ -104,8 +104,14 @@ class DockerSandbox:
 
     def preflight(self):
         """Local capability probe; does not pull images or start containers."""
-        if self._control("info","--format","{{.OSType}}").stdout.strip()!=b"linux":
-            raise RuntimeError("Linux container engine unavailable")
+        # Refuse engines that report missing controller support rather
+        # than trusting CLI flags that the engine might silently ignore.
+        info=self._control("info","--format",
+            "{{.OSType}} {{.MemoryLimit}} {{.SwapLimit}} {{.CpuCfsQuota}} {{.PidsLimit}} {{json .SecurityOptions}}").stdout.strip()
+        fields=info.split(b" ",5)
+        if (len(fields)!=6 or fields[:5]!=[b"linux",b"true",b"true",b"true",b"true"]
+                or b"name=seccomp" not in fields[5]):
+            raise RuntimeError("Required Linux resource controllers or seccomp unavailable")
         # Reject images that would implicitly create persistent volumes.
         raw=self._control("image","inspect","--format",
                           "{{.Id}} {{json .Config.Volumes}}",self.profile.image).stdout.strip()
