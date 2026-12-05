@@ -1094,5 +1094,113 @@ class LedgerAuditTests(unittest.TestCase):
             self.assertEqual(json.loads(out.getvalue())["status"], "RUNNING")
 
 
+    def test_control_authentication_rejects_replay_and_tampering(self):
+        from blackchpok_ide import chain_control as control, chain_client
+        key = b"k"*32
+        session = control.ControlSession(key)
+        provider = Mock(return_value={"protocol": chain_client.HEALTH_PROTOCOL,
+            "mode": "HISTORICAL_REVIEW_ONLY", "activation_authorized": False,
+            "audit": {"status": "PASS", "code": "OK", "block_count": 1,
+                      "first_block": None}})
+        request = control.make_request(key)
+        with self.assertRaises(PermissionError):
+            session.respond(control.make_request(b"x"*32), provider)
+        provider.assert_not_called()
+        response = session.respond(request, provider)
+        result = control.verify_response(key, request, response)
+        self.assertTrue(result["authenticated"])
+        self.assertFalse(result["wallet_operations_authorized"])
+        with self.assertRaises(PermissionError):
+            session.respond(request, provider)
+        provider.assert_called_once()
+        with self.assertRaises(PermissionError):
+            control.verify_response(key, control.make_request(key), response)
+        with self.assertRaises(PermissionError):
+            control.verify_response(key, request, dict(response, mac="0"*64))
+        with self.assertRaises(PermissionError):
+            control.verify_response(key, request, dict(response,
+                body=dict(response["body"], wallet_operations_authorized=True)))
+
+    def test_control_rejects_expired_requests_and_clock_discontinuities(self):
+        from blackchpok_ide import chain_control as control
+        key = b"k"*32
+        with patch.object(control.time, "time", return_value=1000), patch.object(
+                control.time, "monotonic", return_value=100):
+            session = control.ControlSession(key)
+            old = control.make_request(key)
+        provider = Mock()
+        with patch.object(control.time, "time", return_value=1031), patch.object(
+                control.time, "monotonic", return_value=131):
+            with self.assertRaisesRegex(PermissionError, "Expired"):
+                session.respond(old, provider)
+        with patch.object(control.time, "time", return_value=1000), patch.object(
+                control.time, "monotonic", return_value=150):
+            with self.assertRaisesRegex(PermissionError, "clock changed"):
+                session.respond(control.make_request(key), provider)
+        provider.assert_not_called()
+
+    def test_control_replay_capacity_never_evicts_unexpired_nonce(self):
+        from blackchpok_ide import chain_control as control, chain_client
+        key = b"k"*32
+        provider = Mock(return_value={"protocol": chain_client.HEALTH_PROTOCOL,
+            "mode": "HISTORICAL_REVIEW_ONLY", "activation_authorized": False,
+            "audit": {"status": "PASS", "code": "OK", "block_count": 1,
+                      "first_block": None}})
+        with patch.object(control, "MAX_NONCES", 1):
+            session = control.ControlSession(key)
+            first = control.make_request(key)
+            session.respond(first, provider)
+            with self.assertRaises(PermissionError):
+                session.respond(control.make_request(key), provider)
+            with self.assertRaises(PermissionError):
+                session.respond(first, provider)
+        provider.assert_called_once()
+
+    def test_control_http_authenticates_status_without_opening_wallet(self):
+        from blackchpok_ide import chain_server as server, chain_control as control
+        import http.client
+        key = b"k"*32
+        self.write([self.genesis])
+        raw = self.path.read_bytes()
+        with server.ReviewHTTPServer(("127.0.0.1", 0),
+                server.review_handler(self.path.parent, control.ControlSession(key))) as http:
+            thread = threading.Thread(target=http.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with patch.object(control, "load_session", return_value=key):
+                    health = control.secure_status(http.server_port)
+                self.assertTrue(health["authenticated"])
+                self.assertEqual(health["audit"]["status"], "PASS")
+                self.assertFalse(health["wallet_operations_authorized"])
+                with patch.object(control, "load_session", return_value=b"x"*32):
+                    self.assertEqual(control.secure_status(http.server_port)["status"], "UNAVAILABLE")
+                request = control.make_request(key)
+                for expected in (200, 403):
+                    conn = http.client.HTTPConnection("127.0.0.1", http.server_port, timeout=5)
+                    try:
+                        conn.request("POST", control.PATH, body=json.dumps(request),
+                                     headers={"Content-Type": "application/json"})
+                        response = conn.getresponse()
+                        self.assertEqual(response.status, expected)
+                        response.read()
+                    finally:
+                        conn.close()
+            finally:
+                http.shutdown()
+                thread.join(5)
+        self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_control_client_never_falls_back_when_native_store_is_missing(self):
+        from blackchpok_ide import chain_control as control
+        with patch.object(control, "load_session", side_effect=RuntimeError("native store unavailable")), patch.object(
+                control.http.client, "HTTPConnection") as connect:
+            report = control.secure_status()
+            self.assertEqual(report["status"], "UNAVAILABLE")
+            self.assertFalse(report["authenticated"])
+            connect.assert_not_called()
+        with self.assertRaises(ValueError):
+            control.decode(b'{"body": {}, "body": {}}')
+
+
 if __name__ == "__main__":
     unittest.main()
