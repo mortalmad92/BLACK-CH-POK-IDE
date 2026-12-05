@@ -9,14 +9,13 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import asdict
-import json
 import sqlite3
 from time import time
 
 from .codemesh_protocol import canonical, commitment, digest_value, integer
 from .compute_market import CAP_MICRO
 from .codemesh_payment_contract import (
-    SuccessTerms, Share, AcceptanceClaims, valid_signature, control_message,
+    SuccessTerms, AcceptanceClaims, valid_signature, control_message,
 )
 from .codemesh_journal import PieceJournal
 
@@ -53,7 +52,7 @@ class SyntheticEscrow:
                 id TEXT PRIMARY KEY, manifest TEXT NOT NULL UNIQUE, buyer TEXT NOT NULL,
                 terms BLOB NOT NULL, cap INTEGER NOT NULL, deadline INTEGER NOT NULL,
                 state TEXT NOT NULL, paid INTEGER NOT NULL DEFAULT 0,
-                binding TEXT, receipt TEXT)""")
+                binding TEXT, receipt TEXT, consents BLOB NOT NULL, claims BLOB)""")
             row=db.execute("SELECT config,supply FROM simulation_meta WHERE id=1").fetchone()
             if row is None:
                 db.execute("INSERT INTO simulation_meta VALUES (1,?,?,0)",(config,sum(balances.values())))
@@ -99,7 +98,7 @@ class SyntheticEscrow:
         return terms
 
     def _row(self,db,terms):
-        row=db.execute("SELECT terms,state,paid,binding,receipt FROM simulation_reservations WHERE id=?",
+        row=db.execute("SELECT terms,state,paid,binding,receipt,claims FROM simulation_reservations WHERE id=?",
                        (terms.digest,)).fetchone()
         if row is not None and row[0]!=canonical(asdict(terms)):
             raise ValueError("Stored terms mismatch")
@@ -108,7 +107,7 @@ class SyntheticEscrow:
     def _report(self,terms,row):
         if row is None:
             return None
-        _,state,paid,binding,receipt=row
+        _,state,paid,binding,receipt,_=row
         held=terms.cap_micro if state in ("reserved","disputed") else 0
         return {"reservation":terms.digest,"state":state,"synthetic_paid_micro":paid,
                 "synthetic_held_micro":held,
@@ -136,8 +135,8 @@ class SyntheticEscrow:
             if result.rowcount!=1:
                 raise ValueError("Insufficient synthetic available balance")
             db.execute("""INSERT INTO simulation_reservations
-                (id,manifest,buyer,terms,cap,deadline,state) VALUES (?,?,?,?,?,?,'reserved')""",
-                (terms.digest,terms.manifest,terms.buyer,canonical(asdict(terms)),terms.cap_micro,terms.deadline))
+                (id,manifest,buyer,terms,cap,deadline,state,consents) VALUES (?,?,?,?,?,?,'reserved',?)""",
+                (terms.digest,terms.manifest,terms.buyer,canonical(asdict(terms)),terms.cap_micro,terms.deadline,canonical(signatures)))
             self._invariant(db)
             return self._report(terms,self._row(db,terms))
 
@@ -158,7 +157,7 @@ class SyntheticEscrow:
             if row is None:
                 raise ValueError("No reservation")
             if row[1]=="settled":
-                if row[3]!=claims.binding:
+                if row[3]!=claims.binding or row[5]!=canonical(asdict(claims)):
                     raise ValueError("Different binding after settlement")
                 # This is a read-only idempotent result, not another authorization.
                 return self._report(terms,row)
@@ -179,8 +178,8 @@ class SyntheticEscrow:
                        (terms.cap_micro-terms.amount,terms.buyer))
             receipt=commitment("synthetic-settlement-receipt-v1",
                                [self.scope,terms.digest,binding.digest,terms.amount])
-            db.execute("""UPDATE simulation_reservations SET state='settled',paid=?,binding=?,receipt=?
-                WHERE id=? AND state='reserved'""",(terms.amount,binding.digest,receipt,terms.digest))
+            db.execute("""UPDATE simulation_reservations SET state='settled',paid=?,binding=?,receipt=?,claims=?
+                WHERE id=? AND state='reserved'""",(terms.amount,binding.digest,receipt,canonical(asdict(claims)),terms.digest))
             self._invariant(db)
             return self._report(terms,self._row(db,terms))
 
@@ -230,6 +229,16 @@ class SyntheticEscrow:
             if row[1] in ("reserved","disputed") and now>=terms.deadline:
                 return self._release(db,terms)
             return self._report(terms,row)
+
+    def status(self,terms):
+        self._terms(terms)
+        with self._db() as db:
+            now=self._now(db)
+            row=self._row(db,terms)
+            report=self._report(terms,row)
+            if report is not None:
+                report["synthetic_dispatch_eligible"]=(row[1]=="reserved" and now<terms.deadline)
+            return report
 
     def balances(self):
         """Read synthetic fixture balances, not a wallet API."""
