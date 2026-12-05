@@ -207,10 +207,52 @@ def offer_owner_checkpoint_export(parent, revision: str, digest: str) -> None:
                                    parent=parent)
 
 
+def ask_history_recovery_phrase(parent, title: str) -> str | None:
+    """Explicit import of a separate history phrase; manual legacy input remains available."""
+    from .owner_checkpoint_card import load_recovery_phrase
+    class HistoryDialog(simpledialog.Dialog):
+        def body(self, master):
+            self.phrase = tk.StringVar(master=self)
+            tk.Label(master, text="Фраза відновлення архіву HISTORY",
+                     font=("Segoe UI", 12, "bold")).pack(anchor="w", pady=5)
+            tk.Button(master, text="Відкрити TXT з 24 словами HISTORY",
+                      command=self.import_file, padx=10, pady=5).pack(anchor="w", pady=5)
+            entry = tk.Entry(master, textvariable=self.phrase, show="*", width=60)
+            entry.pack(fill="x", pady=5)
+            self.status = tk.Label(master, text="", wraplength=420)
+            self.status.pack(anchor="w")
+            return entry
+
+        def import_file(self):
+            filename = filedialog.askopenfilename(parent=self, title=title, filetypes=[("TXT", "*.txt")])
+            if filename:
+                try:
+                    self.phrase.set(load_recovery_phrase(Path(filename), "HISTORY"))
+                    self.status.configure(text="24 слова HISTORY завантажено.")
+                except (OSError, ValueError):
+                    self.status.configure(text="Неправильний файл HISTORY.")
+
+        def validate(self):
+            if not 16 <= len(self.phrase.get()) <= 1024:
+                self.status.configure(text="Потрібна чинна фраза архіву.")
+                return False
+            return True
+
+        def apply(self):
+            self.result = self.phrase.get()
+
+        def destroy(self):
+            if hasattr(self, "phrase"):
+                self.phrase.set("")
+            super().destroy()
+
+    return HistoryDialog(parent, title=title).result
+
+
 def ask_generated_recovery_phrase(parent: tk.Misc, role: str) -> str | None:
     """Display a one-time local backup phrase and verify full transcription."""
     from . import recovery_phrase
-    if role not in ("MEMBER", "OWNER"):
+    if role not in ("MEMBER", "OWNER", "HISTORY"):
         raise ValueError("Unknown recovery role.")
     title = f"BlackChpok · Фраза відновлення {role}"
     phrase = recovery_phrase.generate()
@@ -944,6 +986,101 @@ class WalletCabinetDialog(tk.Toplevel):
             messagebox.showwarning(title, "Перевірку готовності не завершено. "
                 "Історію та ключі не змінено.", parent=self)
 
+
+    def _history_backup_action(self, action: str) -> None:
+        """Review-only backup operations; no wallet or ledger activation."""
+        from . import history_backup as history, migration_checkpoint as checkpoint
+        from . import ledger_migration as migration, device_key_store as device
+        title = "BlackChpok · Зашифрований архів історії"
+        phrase = None
+        chain = self.node.chain
+        try:
+            if not self._require_owner_access():
+                return
+            if action not in ("create", "verify", "repair", "select"):
+                raise ValueError("Unknown history operation.")
+            local = chain.chain_path.parent
+            cloud = swarm_mesh.find_desktop_gdrive_vault()
+            if cloud is None:
+                raise PermissionError("Cloud vault unavailable.")
+            address = chain.address
+            raw = migration._live_archive(chain)
+            receipt = device.require_review_receipt(address, raw)
+            selected = checkpoint.load(address)
+            backup_id = None
+            if action in ("create", "select") and selected is not None:
+                messagebox.showinfo(title, "Архів уже закріплений. Скористайтеся перевіркою або відновленням копій.", parent=self)
+                return
+            if action in ("verify", "repair") and selected is None:
+                messagebox.showinfo(title, "Спочатку створіть або виберіть зашифрований архів.", parent=self)
+                return
+            if action == "create":
+                if not messagebox.askyesno(title, "Створити зашифровану копію підписаної історії "
+                        "локально та у Google Drive і закріпити її у системному сховищі? "
+                        "Ключі та активна історія не змінюються.", parent=self):
+                    return
+                phrase = ask_generated_recovery_phrase(self, "HISTORY")
+            else:
+                if action == "select":
+                    filename = filedialog.askopenfilename(parent=self, title="Виберіть наявну зашифровану копію",
+                        filetypes=[("Encrypted history", "*.chpok-history.enc")])
+                    if not filename:
+                        return
+                    match = re.fullmatch(r"([0-9a-f]{64})\\.chpok-history\\.enc", Path(filename).name)
+                    if match is None:
+                        raise ValueError("Invalid archive filename.")
+                    backup_id = match[1]
+                    if not messagebox.askyesno(title, "Перевірити вибраний архів в обох сховищах "
+                            "і закріпити саме його? Активний блокчейн не змінюється.", parent=self):
+                        return
+                elif action == "repair" and not messagebox.askyesno(title,
+                        "Відновити лише відсутню копію закріпленого архіву? "
+                        "Конфліктні файли не перезаписуються.", parent=self):
+                    return
+                phrase = ask_history_recovery_phrase(self, title)
+            if not phrase or not self._require_owner_access():
+                return
+            # Recheck the live receipt after modal dialogs. Do not select stale history.
+            if (chain.address != address or migration._live_archive(chain) != raw
+                    or device.require_review_receipt(address, raw) != receipt
+                    or checkpoint.load(address) != selected):
+                raise PermissionError("Review inputs changed.")
+            if action == "create":
+                backup_id = history.export_live_backup(chain, phrase, local, cloud, consent=True)
+                try:
+                    selected = checkpoint.pin_backup(address, backup_id, phrase, local, cloud, consent=True)
+                except Exception:
+                    self._show_copyable_sim_dialog(title,
+                        json.dumps({"status": "BACKUP_CREATED_NOT_CONFIRMED_SELECTED",
+                                    "backup_id": backup_id, "activation_authorized": False}, indent=2),
+                        is_error=True)
+                    return
+            elif action == "select":
+                # Validate exact live archive before pinning an existing copy.
+                restored, _ = history.recover_backup(backup_id, phrase, local, cloud,
+                                                     expected_receipt=receipt)
+                if restored != raw:
+                    raise PermissionError("Selected backup differs from live review.")
+                selected = checkpoint.pin_backup(address, backup_id, phrase, local, cloud, consent=True)
+            restored, _, pinned = checkpoint.recover_pinned(address, phrase, local, cloud,
+                                                          repair=action == "repair")
+            if restored != raw or migration._live_archive(chain) != raw or pinned != selected:
+                raise PermissionError("Recovery review changed.")
+            # A successful read from one surviving copy is not a two-copy verification.
+            copies = history._paths(local, cloud, pinned["backup_id"])
+            valid = sum(path.is_file() and history._id(history._read(path)) == pinned["backup_id"]
+                        for path in copies)
+            self._show_copyable_sim_dialog(title,
+                json.dumps({"status": "BACKUP_VERIFIED" if valid == 2 else "BACKUP_COPY_MISSING",
+                            "backup_id": pinned["backup_id"], "verified_copies": valid,
+                            "native_checkpoint_verified": True, "activation_authorized": False},
+                           indent=2), is_error=valid != 2)
+        except Exception:
+            messagebox.showwarning(title, "Операцію з архівом не підтверджено. "
+                "Перевірте Google Drive, фразу та підписану квитанцію. "
+                "Не видаляйте наявні копії.", parent=self)
+        finally:
+            phrase = None
 
     def _export_signed_history(self) -> None:
         from .ledger_review_bundle import export_pinned_review
@@ -2670,6 +2807,19 @@ class WalletCabinetDialog(tk.Toplevel):
                   command=self._show_migration_readiness, bg=theme.BG_INPUT,
                   fg=theme.FG, relief="flat", font=theme.font(9),
                   padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=14, pady=(5, 0))
+
+        encrypted_history = tk.Frame(tab_owner, bg=theme.BG)
+        encrypted_history.pack(fill="x", padx=14, pady=(8, 0))
+        tk.Label(encrypted_history, text="Захищений архів історії · HISTORY",
+                 bg=theme.BG, fg=theme.FG, font=theme.font(10, "bold")).pack(anchor="w")
+        for label, action in (
+                ("Створити зашифрований архів", "create"),
+                ("Вибрати вже створений архів", "select"),
+                ("Перевірити зашифрований архів", "verify"),
+                ("Відновити відсутню копію архіву", "repair")):
+            tk.Button(encrypted_history, text=label, bg=theme.BG_INPUT, fg=theme.FG,
+                      relief="flat", padx=10, pady=5, cursor="hand2",
+                      command=lambda mode=action: self._history_backup_action(mode)).pack(anchor="w", pady=2)
 
         history_actions = tk.Frame(tab_owner, bg=theme.BG)
         history_actions.pack(fill="x", padx=14, pady=(5, 0))
