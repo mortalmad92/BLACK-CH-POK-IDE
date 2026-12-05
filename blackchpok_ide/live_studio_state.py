@@ -1,0 +1,103 @@
+"""Small read-only UI projection. No prompts, hashes, paths, logs or network.
+
+Local queue reads are bounded and use the existing UI-owned task list.
+Mixed rows are immutable, sanitized observations from the background session.
+Neither view grants acceptance, disclosure or spending authority.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from . import queue_engine as q
+
+MAX_SCAN = 2048
+MAX_ROWS = 128
+LOCAL_STATES = {
+    q.PENDING:"waiting", q.ANALYZING:"analyzing", q.RUNNING:"running",
+    q.VERIFYING:"checking", q.DONE:"done", q.FAILED:"failed",
+    q.PAUSED:"paused", q.CANCELLED:"canceled",
+}
+MIXED_STATES = {"missing":"waiting","leased":"assigned","verified":"verified",
+                "rejected":"failed","canceled":"canceled"}
+KINDS = frozenset(("code","vision","ocr","image_generate","image_edit",
+                   "visual_qa","assemble","preview","final_verify"))
+
+
+@dataclass(frozen=True)
+class StudioNode:
+    number: int
+    kind: str
+    state: str
+    attempts: int
+    dependencies: tuple[int,...]
+
+
+@dataclass(frozen=True)
+class StudioSnapshot:
+    source: str
+    total: int | None
+    done: int
+    active: int
+    failed: int
+    nodes: tuple[StudioNode,...]
+    state: str
+    truncated: bool = False
+    quote_micro: int | None = None
+    remaining_micro: int | None = None
+
+
+def local_snapshot(queue, chat_id):
+    # No implicit cross-chat aggregation, even if no active chat exists.
+    if not chat_id:
+        return StudioSnapshot("local",0,0,0,0,(),"no_chat")
+    tasks=queue.tasks
+    if len(tasks)>MAX_SCAN:
+        return StudioSnapshot("local",None,0,0,0,(),"limit")
+    mine=[t for t in tasks if t.chat_id==chat_id]
+    numbers={t.id:i+1 for i,t in enumerate(mine)}
+    rows=[]
+    done=active=failed=0
+    for i,t in enumerate(mine):
+        state=LOCAL_STATES.get(t.status,"unknown")
+        done+=state=="done"
+        active+=state in ("running","analyzing","checking")
+        failed+=state=="failed"
+        if i<MAX_ROWS:
+            # Do not display task text, IDs or private filenames.
+            deps=tuple(sorted({numbers[d] for d in t.depends_on[:32] if d in numbers}))
+            attempts=t.attempts if type(t.attempts) is int and 0<=t.attempts<=100000 else 0
+            rows.append(StudioNode(i+1,"local_task",state,attempts,deps))
+    return StudioSnapshot("local",len(mine),done,active,failed,tuple(rows),
+                          "paused" if queue.paused else "observed",len(mine)>MAX_ROWS)
+
+
+def mixed_snapshot(report):
+    """Validate the bounded numeric projection; never trust a raw remote payload."""
+    if type(report) is not dict:
+        raise ValueError("Expected session snapshot")
+    raw=report.get("studio_nodes")
+    if raw is None:
+        return StudioSnapshot("mixed",None,0,0,0,(),"unavailable")
+    if type(raw) is not tuple or not 1<=len(raw)<=MAX_ROWS:
+        raise ValueError("Invalid bounded projection")
+    rows=[]
+    for index,row in enumerate(raw,1):
+        if type(row) is not tuple or len(row)!=5:
+            raise ValueError("Invalid studio node")
+        number,kind,state,attempts,deps=row
+        if (type(number) is not int or number!=index or kind not in KINDS
+                or state not in MIXED_STATES or type(attempts) is not int
+                or not 0<=attempts<=8 or type(deps) is not tuple or len(deps)>32
+                or any(type(d) is not int or not 1<=d<number for d in deps)):
+            raise ValueError("Invalid studio node scope")
+        rows.append(StudioNode(number,kind,MIXED_STATES[state],attempts,deps))
+    state=report.get("state","observed")
+    if state not in ("idle","planned","advanced","waiting","verified","network_wait",
+                     "terminal","blocked","paused","canceled","stopped","error",
+                     "mixed_claims_complete","busy","rejected","observed"):
+        state="observed"
+    def amount(key):
+        v=report.get(key)
+        return v if type(v) is int and 0<=v<=21_000_000_000_000 else None
+    return StudioSnapshot("mixed",len(rows),sum(n.state=="verified" for n in rows),
+        sum(n.state=="assigned" for n in rows),sum(n.state=="failed" for n in rows),
+        tuple(rows),state,False,amount("quote_committed_micro"),amount("quote_remaining_micro"))
