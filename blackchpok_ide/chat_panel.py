@@ -2239,7 +2239,8 @@ class ChatPanel(tk.Frame):
             self.stage_strip.clear()
         if hasattr(self, "_activity"):
             self._activity.clear()
-            self._activity_ribbon.show_view(project_activity(self._activity.rows))
+            if hasattr(self, "_activity_ribbon"):
+                self._activity_ribbon.show_view(project_activity(self._activity.rows))
             self._activity_visual_dirty = False
             self._show_timeline("collapsed")
             self.thoughts_dock.grid_remove()
@@ -4799,7 +4800,7 @@ class ChatPanel(tk.Frame):
                 pass
 
     def _flush_activity_visual(self) -> None:
-        if not self._activity_visual_dirty:
+        if not getattr(self, "_activity_visual_dirty", False):
             return
         now=time.monotonic()
         if now-self._activity_visual_last<0.125:
