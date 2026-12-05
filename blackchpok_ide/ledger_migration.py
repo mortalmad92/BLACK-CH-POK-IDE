@@ -353,7 +353,9 @@ def sign_live_review(chain, expected_digest: str, *, consent: bool = False,
         wallet = chain._read_wallet_data()
         if wallet.get("address") != chain.address or wallet.get("secret") != chain._secret:
             raise PermissionError("Active wallet identity mismatch.")
-        if chain.verify_pin_password(current_password, current_pin) is not True:
+        chain._check_lockout()
+        if not mesh._wallet_password_matches(wallet, current_password, current_pin):
+            chain._record_failed_attempt()
             raise PermissionError("Wallet authentication required.")
         # Historical binding may be under an old address. Never skip TOTP
         # merely because the current wallet address has no binding.
