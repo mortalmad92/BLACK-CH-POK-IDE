@@ -157,6 +157,6 @@ def dispatch_preview(charges, *, manifest, available_micro, effort="medium"):
         raise ValueError("Invalid dispatch policy")
     report = preview_total(charges, available_micro=available_micro,
                            user_limit_micro=manifest.cap_micro)
-    report.update(parallel_limit=EFFORT_LIMITS[effort],
+    report.update(parallel_limit=min(manifest.parallel_limit, EFFORT_LIMITS[effort]),
                   dispatch_authorized=False, activation_authorized=False)
     return report
