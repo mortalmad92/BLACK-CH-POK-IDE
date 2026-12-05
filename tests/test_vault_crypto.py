@@ -391,3 +391,42 @@ class GeneratedRecoveryPhraseTests(unittest.TestCase):
         self.assertTrue(state.complete)
         state.clear()
         self.assertFalse(state.complete)
+
+
+class OwnerCheckpointCardTests(unittest.TestCase):
+    def test_card_roundtrip_is_nonsecret_and_never_overwrites(self):
+        from blackchpok_ide import owner_checkpoint_card as card
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "checkpoint.txt"
+            pair = ("a"*32, "b"*64)
+            card.save_card(path, *pair)
+            self.assertEqual(card.load_card(path), pair)
+            self.assertEqual(path.read_text(), card.format_card(*pair))
+            with self.assertRaises(FileExistsError):
+                card.save_card(path, "c"*32, "d"*64)
+            self.assertEqual(card.load_card(path), pair)
+
+    def test_malformed_and_oversized_checkpoint_files_fail_closed(self):
+        from blackchpok_ide import owner_checkpoint_card as card
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "checkpoint.txt"
+            for data in ("invalid", card.format_card("a"*32, "b"*64) + "SHA256: extra",
+                         "x"*8193, card.format_card("a"*32, "b"*64).replace("b"*64, "bad")):
+                path.write_text(data, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    card.load_card(path)
+
+    def test_numbered_owner_import_checks_role_order_and_checksum(self):
+        from blackchpok_ide import owner_checkpoint_card as card, recovery_phrase as phrase
+        generated = phrase.encode_entropy(bytes(32))
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "owner.txt"
+            phrase.save_text(path, generated, role="OWNER")
+            self.assertEqual(card.load_owner_phrase(path), generated)
+            original = path.read_text()
+            for bad in (original.replace("Role: OWNER", "Role: MEMBER"),
+                        original.replace("02. abandon", "01. abandon"),
+                        original.replace("24. art", "24. abandon")):
+                path.write_text(bad, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    card.load_owner_phrase(path)
