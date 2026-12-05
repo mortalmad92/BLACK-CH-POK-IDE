@@ -61,6 +61,25 @@ class EncryptedWalletStorage:
                 self._closed = True
                 raise
 
+    def rotate_password(self, *, current_password: str, current_pin: str,
+                        new_password: str, new_pin: str, totp_code: str = "",
+                        vault_pin: str = "", ledger_commitment: str = "",
+                        consent: bool = False) -> None:
+        with self._lock:
+            self._require_open()
+            try:
+                self.read()
+                self._checkpoint = device.rotate_pinned_wallet_password(
+                    self.address, self.local_dir, self.cloud_dir,
+                    expected_checkpoint=self._checkpoint, current_password=current_password,
+                    current_pin=current_pin, new_password=new_password, new_pin=new_pin,
+                    totp_code=totp_code, vault_pin=vault_pin,
+                    ledger_commitment=ledger_commitment, consent=consent)
+                self.read()
+            except Exception:
+                self._closed = True
+                raise
+
     def close(self) -> None:
         with self._lock:
             self._closed = True

@@ -332,6 +332,14 @@ def commit_pinned_wallet_preferences(address: str, changes: dict,
         raise ValueError("Invalid auto-lock preference.")
     if "chat_require_2fa" in changes and type(changes["chat_require_2fa"]) is not bool:
         raise ValueError("Invalid chat authentication preference.")
+    return _commit_pinned_wallet_update(address, lambda old: dict(old, **changes),
+        local_dir, cloud_dir, expected_checkpoint=expected_checkpoint,
+        recovery_passphrase=recovery_passphrase, wallet_only=wallet_only, preferences=changes)
+
+
+def _commit_pinned_wallet_update(address, transform, local_dir, cloud_dir, *,
+                                 expected_checkpoint, recovery_passphrase=None,
+                                 wallet_only=True, preferences=None):
     account = _checkpoint_account(address)
     with _LOCK, wallet_process_lock(_checkpoint_lock_path()):
         backend = _native_backend()
@@ -352,16 +360,17 @@ def commit_pinned_wallet_preferences(address: str, changes: dict,
         old = json.loads(keys["wallet"].decode("utf-8-sig"))
         if old.get("address") != address:
             raise PermissionError("Pinned wallet identity mismatch.")
-        # Ordinary settings updates cannot disable an existing 2FA requirement
-        # or lengthen an existing automatic lock interval.
-        if old.get("chat_require_2fa") and changes.get("chat_require_2fa") is False:
-            raise PermissionError("Disabling authentication requires separate authorization.")
-        old_lock = old.get("auto_lock_minutes", 2)
-        new_lock = changes.get("auto_lock_minutes", old_lock)
-        if old_lock in (1, 2, 3) and (new_lock == 0 or new_lock > old_lock):
-            raise PermissionError("Weakening auto-lock requires separate authorization.")
-        updated = dict(old)
-        updated.update(changes)
+        # Ordinary settings updates cannot weaken existing authentication.
+        if preferences is not None:
+            if old.get("chat_require_2fa") and preferences.get("chat_require_2fa") is False:
+                raise PermissionError("Disabling authentication requires separate authorization.")
+            old_lock = old.get("auto_lock_minutes", 2)
+            new_lock = preferences.get("auto_lock_minutes", old_lock)
+            if old_lock in (1, 2, 3) and (new_lock == 0 or new_lock > old_lock):
+                raise PermissionError("Weakening auto-lock requires separate authorization.")
+        updated = transform(old)
+        if any(updated.get(k) != old.get(k) for k in ("address", "secret")):
+            raise PermissionError("Wallet identity replacement refused.")
         if updated == old:
             return current
         if remembered and "owner" in keys:
@@ -458,3 +467,40 @@ def enroll_current_wallet_revision(address: str, revision: str, recovery_passphr
         if _parse_checkpoint(_call(backend, "get_password", account)) != new:
             raise DeviceStoreUnavailable("Checkpoint publication uncertain; reopen wallet.")
         return new
+
+
+def rotate_pinned_wallet_password(address: str, local_dir: Path, cloud_dir: Path, *,
+                                  expected_checkpoint: tuple[str, str],
+                                  current_password: str, current_pin: str,
+                                  new_password: str, new_pin: str,
+                                  totp_code: str = "", vault_pin: str = "",
+                                  ledger_commitment: str = "", consent: bool = False) -> tuple[str, str]:
+    """Authenticate the current encrypted revision before replacing its verifier.
+
+    This rotates the application password/PIN, not the recovery phrase or
+    authenticator vault PIN. Existing authenticator data is never modified.
+    """
+    if consent is not True:
+        raise PermissionError("Explicit password rotation consent required.")
+    from . import swarm_mesh as mesh
+
+    def transform(old):
+        if not mesh._wallet_password_matches(old, current_password, current_pin):
+            raise PermissionError("Current wallet credentials not verified.")
+        if old.get("totp_confirmed") or old.get("onchain_2fa_commitment") or ledger_commitment:
+            secret = str(old.get("totp_secret") or "")
+            if old.get("totp_secret_enc"):
+                if not vault_pin:
+                    raise PermissionError("Authenticator vault PIN required.")
+                secret = str(mesh.decrypt_cloud_vault(old["totp_secret_enc"], vault_pin).get("totp_secret") or "")
+            if not secret or not re.fullmatch(r"[0-9]{6}", totp_code or "") or not mesh.verify_totp_code(secret, totp_code):
+                raise PermissionError("Current authenticator verification required.")
+            digest = hashlib.sha256(f"CHPOK_2FA_COMMIT:{secret}".encode()).hexdigest()
+            for expected in (ledger_commitment, old.get("onchain_2fa_commitment")):
+                if expected and not hmac.compare_digest(str(expected), digest):
+                    raise PermissionError("Authenticator commitment mismatch.")
+        fields = mesh._new_wallet_password_fields(new_password, new_pin)
+        return dict(old, **fields)
+
+    return _commit_pinned_wallet_update(address, transform, local_dir, cloud_dir,
+        expected_checkpoint=expected_checkpoint, wallet_only=True)

@@ -1047,6 +1047,41 @@ DEFAULT_NETWORK_PARAMS = {
 }
 
 
+def _wallet_password_matches(data: dict, password: str, pin: str) -> bool:
+    salt = str(data.get("auth_salt") or "")
+    expected = str(data.get("auth_verifier") or "")
+    scheme = data.get("auth_kdf")
+    if not salt and not expected and scheme is None:
+        return True
+    if not salt or not expected:
+        raise PermissionError("Incomplete wallet authentication settings.")
+    pw, pn = str(password).strip(), str(pin).strip()
+    if scheme == "argon2id-v1":
+        from argon2.low_level import hash_secret_raw, Type
+        if not re.fullmatch(r"[0-9a-f]{32}", salt) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+            raise PermissionError("Invalid wallet verifier metadata.")
+        dk = hash_secret_raw(json.dumps([pw, pn], ensure_ascii=False).encode(),
+                             bytes.fromhex(salt), time_cost=3, memory_cost=65536,
+                             parallelism=4, hash_len=32, type=Type.ID, version=19).hex()
+    elif scheme is None:
+        dk = hashlib.pbkdf2_hmac("sha256", f"{pw}:{pn}".encode(), salt.encode("ascii"), 200_000).hex()
+    else:
+        raise PermissionError("Unsupported wallet verifier format.")
+    return hmac.compare_digest(dk, expected)
+
+
+def _new_wallet_password_fields(password: str, pin: str) -> dict:
+    from argon2.low_level import hash_secret_raw, Type
+    pw, pn = str(password or "").strip(), str(pin or "").strip()
+    if len(pw) < 16 or not re.fullmatch(r"[0-9]{4,8}", pn):
+        raise ValueError("Use a strong password of at least 16 characters and a 4–8 digit PIN.")
+    salt = secrets.token_bytes(16)
+    dk = hash_secret_raw(json.dumps([pw, pn], ensure_ascii=False).encode(),
+                         salt, time_cost=3, memory_cost=65536, parallelism=4,
+                         hash_len=32, type=Type.ID, version=19)
+    return {"auth_salt": salt.hex(), "auth_verifier": dk.hex(), "auth_kdf": "argon2id-v1"}
+
+
 class BlackChpokChain:
     def __init__(self, data_dir: Path | None = None, *, isolated: bool = False,
                  encrypted_wallet_address: str | None = None) -> None:
@@ -1780,17 +1815,31 @@ class BlackChpokChain:
         dk = hashlib.pbkdf2_hmac("sha256", f"{pw}:{pn}".encode("utf-8"), salt.encode("ascii"), 200_000).hex()
         self._update_wallet_data({"auth_salt": salt, "auth_verifier": dk})
 
+    def rotate_encrypted_wallet_password(self, *, current_password: str, current_pin: str,
+                                         new_password: str, new_pin: str,
+                                         totp_code: str = "", vault_pin: str = "",
+                                         consent: bool = False) -> None:
+        if consent is not True or not getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("Explicit encrypted wallet rotation required.")
+        with self._lock, _KEY_SYNC_LOCK:
+            self._check_lockout()
+            data = self._read_wallet_data()
+            if data.get("address") != self.address or data.get("secret") != self._secret:
+                raise PermissionError("Wallet identity mismatch.")
+            if not _wallet_password_matches(data, current_password, current_pin):
+                self._record_failed_attempt()
+                raise PermissionError("Current wallet credentials not verified.")
+            self._encrypted_wallet_storage.rotate_password(
+                current_password=current_password, current_pin=current_pin,
+                new_password=new_password, new_pin=new_pin, totp_code=totp_code,
+                vault_pin=vault_pin, ledger_commitment=self.get_onchain_2fa_commitment(),
+                consent=True)
+            self._reset_failed_attempts()
+
     def verify_pin_password(self, password: str, pin: str) -> bool:
         self._check_lockout()
         d = self._read_wallet_data()
-        salt = str(d.get("auth_salt") or "")
-        expected = str(d.get("auth_verifier") or "")
-        if not salt and not expected:
-            return True
-        if not salt or not expected:
-            raise PermissionError("Incomplete wallet authentication settings.")
-        dk = hashlib.pbkdf2_hmac("sha256", f"{str(password).strip()}:{str(pin).strip()}".encode("utf-8"), salt.encode("ascii"), 200_000).hex()
-        if not hmac.compare_digest(dk, expected):
+        if not _wallet_password_matches(d, password, pin):
             self._record_failed_attempt()
             raise ValueError("Wrong Master Password or PIN code.")
         self._reset_failed_attempts()

@@ -569,6 +569,80 @@ class RecoveryCheckpointTests(unittest.TestCase):
         self.assertFalse(legacy.wallet_path.exists())
 
 
+    def _password_rotation_fixture(self, bound=False):
+        import hashlib
+        data = json.loads(self.raw)
+        salt = "fixture-salt"
+        old_password, old_pin = "old synthetic password", "1234"
+        data.update(auth_salt=salt, auth_verifier=hashlib.pbkdf2_hmac(
+            "sha256", f"{old_password}:{old_pin}".encode(), salt.encode(), 200_000).hex())
+        if bound:
+            data.update(totp_confirmed=True, totp_secret=mesh.generate_totp_secret())
+        raw = json.dumps(data).encode()
+        revision = self.revision(raw)
+        checkpoint = device.enroll_current_wallet_revision(self.address, revision, self.password,
+            self.local, self.cloud, expected_wallet=data, consent=True)
+        return data, checkpoint
+
+    def _rotate_password(self, checkpoint, **overrides):
+        params = dict(current_password="old synthetic password", current_pin="1234",
+                      new_password="new synthetic password", new_pin="5678", consent=True)
+        params.update(overrides)
+        return device.rotate_pinned_wallet_password(self.address, self.local, self.cloud,
+            expected_checkpoint=checkpoint, **params)
+
+    def test_password_rotation_upgrades_verifier_without_changing_identity(self):
+        data, old = self._password_rotation_fixture()
+        new = self._rotate_password(old)
+        self.assertNotEqual(new, old)
+        result = device.open_pinned_wallet_data(self.address, self.local, self.cloud)
+        self.assertEqual(result["auth_kdf"], "argon2id-v1")
+        self.assertTrue(mesh._wallet_password_matches(result, "new synthetic password", "5678"))
+        self.assertFalse(mesh._wallet_password_matches(result, "old synthetic password", "1234"))
+        for field in ("address", "secret"):
+            self.assertEqual(result[field], data[field])
+        self.assertFalse((self.local / "chpok_wallet.key").exists())
+
+    def test_password_rotation_rejects_wrong_credentials_and_stale_checkpoint(self):
+        _, old = self._password_rotation_fixture()
+        for checkpoint, overrides in ((old, {"current_pin": "0000"}),
+                                      (old, {"consent": False}),
+                                      (("0"*32, "0"*64), {})):
+            with self.assertRaises(PermissionError):
+                self._rotate_password(checkpoint, **overrides)
+        self.assertEqual(device.load_checkpoint(self.address), old)
+
+    def test_password_rotation_requires_bound_2fa_and_preserves_it(self):
+        data, old = self._password_rotation_fixture(bound=True)
+        with self.assertRaises(PermissionError):
+            self._rotate_password(old)
+        code = mesh.compute_totp_code(data["totp_secret"])
+        with self.assertRaises(PermissionError):
+            self._rotate_password(old, totp_code=code, ledger_commitment="0"*64)
+        self._rotate_password(old, totp_code=code)
+        result = device.open_pinned_wallet_data(self.address, self.local, self.cloud)
+        self.assertEqual(result["totp_secret"], data["totp_secret"])
+        self.assertTrue(result["totp_confirmed"])
+
+    def test_password_rotation_failed_staging_leaves_previous_checkpoint(self):
+        _, old = self._password_rotation_fixture()
+        with patch.object(vault, "create_encrypted_revision", side_effect=OSError("fixture")):
+            with self.assertRaises(OSError):
+                self._rotate_password(old)
+        self.assertEqual(device.load_checkpoint(self.address), old)
+
+    def test_chain_password_rotation_uses_encrypted_storage_only(self):
+        legacy, raw = self._encrypted_startup_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            chain = mesh.BlackChpokChain(data_dir=self.local, encrypted_wallet_address=self.address)
+            chain.rotate_encrypted_wallet_password(current_password="", current_pin="",
+                new_password="new synthetic password", new_pin="5678", consent=True)
+            self.assertTrue(chain.verify_pin_password("new synthetic password", "5678"))
+            with self.assertRaises(ValueError):
+                chain.verify_pin_password("wrong", "5678")
+        self.assertEqual(legacy.wallet_path.read_bytes(), raw)
+
+
 class WalletProcessLockTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
