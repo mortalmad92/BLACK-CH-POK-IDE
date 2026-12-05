@@ -1,0 +1,124 @@
+"""Standalone challenge/response transport prototype for BlackChpok Light Node.
+
+Proof of possession and point-in-time reachability only. This is not DHT,
+block validation, a relay, an encrypted transport, or proof of a full minute.
+No wallet secrets, rewards, model runtime, Tk or IDE modules are involved.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+import re
+import secrets
+import socket
+import socketserver
+import stat
+import time
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+
+DOMAIN = b"BLACKCHPOK:LIGHT:REACHABILITY:TEST:v1\x00"
+REQUEST = b"BCL1"
+RESPONSE = b"BCR1"
+TIMEOUT = 3.0
+
+
+def _read_exact(sock, count):
+    end = time.monotonic() + TIMEOUT
+    data = bytearray()
+    while len(data) < count:
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Message deadline expired.")
+        sock.settimeout(remaining)
+        part = sock.recv(count - len(data))
+        if not part:
+            raise OSError("Incomplete message.")
+        data.extend(part)
+    return bytes(data)
+
+
+def public_hex(key):
+    return key.public_key().public_bytes(serialization.Encoding.Raw,
+                                         serialization.PublicFormat.Raw).hex()
+
+
+def init_key(path: Path) -> str:
+    """Generate a distinct service-only identity, never overwrite a key."""
+    path = Path(path)
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError("Symbolic-link identity path refused.")
+    key = Ed25519PrivateKey.generate()
+    seed = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
+                             serialization.NoEncryption())
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags, 0o600), "wb") as stream:
+        stream.write(seed)
+        stream.flush()
+        os.fsync(stream.fileno())
+    return public_hex(key)
+
+
+def load_key(path: Path):
+    path = Path(path)
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+        raise OSError("Existing service identity required.")
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size != 32:
+            raise ValueError("Invalid identity file.")
+        if os.name == "posix" and info.st_mode & 0o077:
+            raise PermissionError("Identity file must be private (0600).")
+        seed = stream.read(33)
+    if len(seed) != 32:
+        raise ValueError("Invalid identity file.")
+    return Ed25519PrivateKey.from_private_bytes(seed)
+
+
+def verify_response(nonce: bytes, response: bytes, expected_public: str) -> None:
+    if (type(nonce) is not bytes or len(nonce) != 32 or type(response) is not bytes
+            or len(response) != 100 or not response.startswith(RESPONSE)
+            or not isinstance(expected_public, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_public)):
+        raise ValueError("Invalid challenge, response or pinned identity.")
+    expected = bytes.fromhex(expected_public)
+    if not secrets.compare_digest(response[4:36], expected):
+        raise PermissionError("Peer identity mismatch.")
+    Ed25519PublicKey.from_public_bytes(expected).verify(response[36:], DOMAIN + nonce)
+
+
+def make_server(host: str, port: int, key):
+    public = bytes.fromhex(public_hex(key))
+
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            try:
+                request = _read_exact(self.request, 36)
+                if request[:4] != REQUEST:
+                    return
+                self.request.settimeout(TIMEOUT)
+                self.request.sendall(RESPONSE + public + key.sign(DOMAIN + request[4:]))
+            except OSError:
+                return
+
+    # A bounded, sequential prototype; no unbounded thread per remote request.
+    # It deliberately offers no proxy, arbitrary forwarding or external URL API.
+    class Server(socketserver.TCPServer):
+        request_queue_size = 8
+
+    return Server((host, port), Handler)
+
+
+def probe(host: str, port: int, expected_public: str) -> dict:
+    nonce = secrets.token_bytes(32)
+    start = time.monotonic()
+    with socket.create_connection((host, port), timeout=TIMEOUT) as sock:
+        sock.sendall(REQUEST + nonce)
+        response = _read_exact(sock, 100)
+        verify_response(nonce, response, expected_public)
+    return {"status": "REACHABILITY_VERIFIED", "peer_public": expected_public,
+            "round_trip_ms": round((time.monotonic() - start) * 1000, 2),
+            "observation_sha256": hashlib.sha256(nonce + response).hexdigest(),
+            "reward_eligible": False, "activation_authorized": False}
