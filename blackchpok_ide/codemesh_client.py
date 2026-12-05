@@ -15,14 +15,19 @@ from .codemesh_protocol import canonical, digest_value, integer
 from .codemesh_transfer import MAX_BLOB, MAX_CHUNK
 from .codemesh_transport import TestnetClient
 from .codemesh_wire import _strict_json, MAX_BODY
+from .codemesh_privacy import DisclosurePolicy
 
 
 class ThinClient:
-    def __init__(self, transport, *, authorized_jobs, authorized_blobs):
+    def __init__(self, transport, *, authorized_jobs, authorized_blobs, privacy=None):
         if not isinstance(transport, TestnetClient):
             raise ValueError("Expected configured testnet transport")
         if len(authorized_jobs)>4096 or len(authorized_blobs)>2048:
             raise ValueError("Scope budget exceeded")
+        if privacy is not None and (type(privacy) is not DisclosurePolicy
+                or privacy.manifest != transport.manifest):
+            raise ValueError("Disclosure policy scope mismatch")
+        self.privacy = privacy
         self.transport = transport
         self.jobs = frozenset(digest_value(v) for v in authorized_jobs)
         self.blobs = frozenset(digest_value(v) for v in authorized_blobs)
@@ -39,10 +44,16 @@ class ThinClient:
             raise PermissionError("Unapproved job")
         return digest
 
+    def _disclosure(self, request):
+        if self.privacy is None:
+            raise PermissionError("No explicit local disclosure policy")
+        return self.privacy.authorize(request,recipient=self.transport.peer_key)
+
     def submit(self, request):
         if type(request) is not RemoteRequest:
             raise ValueError("Expected approved remote request")
         self._job(request.digest)
+        self._disclosure(request)
         if (request.manifest_digest != self.transport.manifest
                 or request.peer_key != self.transport.peer_key
                 or not set(request.blob_digests).issubset(self.blobs)):
@@ -68,7 +79,7 @@ class ThinClient:
             integer(data.get("size"),1,MAX_BODY)
         return data
 
-    def upload(self, digest, size, stream, *, should_stop=lambda:False):
+    def upload(self, digest, size, stream, *, request=None, should_stop=lambda:False):
         """Upload a seekable approved immutable stream in 128 KiB chunks.
 
         The receiver verifies the whole hash. The caller is responsible for
@@ -77,6 +88,10 @@ class ThinClient:
         if digest_value(digest) not in self.blobs:
             raise PermissionError("Unapproved blob")
         integer(size,1,MAX_BLOB)
+        self._disclosure(request)
+        self._job(request.digest)
+        grant = self.privacy.authorize_blob(request,recipient=self.transport.peer_key,
+                                            digest=digest,size=size)
         if should_stop():
             return False
         reply = self._control("blob", {"op":"begin","digest":digest,"size":size})
@@ -91,6 +106,9 @@ class ThinClient:
             chunk = stream.read(count)
             if type(chunk) is not bytes or len(chunk)!=count:
                 raise ValueError("Local snapshot changed or incomplete")
+            self._disclosure(request)
+            if not grant.verify_chunk(offset,chunk):
+                raise PermissionError("Chunk differs from locally approved disclosure")
             response = self._control("blob", {"op":"put","digest":digest,
                 "offset":offset,"data":base64.b64encode(chunk).decode("ascii"),
                 "chunk_digest":sha256(chunk).hexdigest()})
