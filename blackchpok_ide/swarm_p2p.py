@@ -332,6 +332,11 @@ class SwarmP2PEngine:
                     return
 
                 if self.path == "/swarm/infer":
+                    # This unscoped legacy endpoint is not CodeMesh. Keep
+                    # only isolated synthetic fixtures; no live PoQ bypass.
+                    if not engine_ref.legacy_fixture_inference_available():
+                        self._send_json(503, {"error": "Legacy inference blocked pending scoped PoQ integration"})
+                        return
                     st = engine_ref.node.status_dict()
                     if not st.get("eligible") or st.get("paused") or engine_ref.infer_callback is None:
                         self._send_json(503, {"error": "Worker busy or unavailable"})
@@ -671,16 +676,28 @@ class SwarmP2PEngine:
         return ranked
 
 
+    def legacy_fixture_inference_available(self) -> bool:
+        """Legacy HTTP inference is restricted to isolated local fixtures."""
+        return (self._isolated_node is True and not self.relay_only
+                and getattr(self.node.chain,"_isolated",False) is True)
+
     def run_parallel_subagents(
         self,
         subtasks: list[dict[str, Any]],
         *,
         preferred_model: str = "",
         max_workers: int = 4,
+        allow_local: bool = True,
     ) -> list[dict[str, Any]]:
         if not subtasks:
             return []
-        peers = self.rank_best_peers(preferred_model=preferred_model)
+        if not self.legacy_fixture_inference_available():
+            self._last_remote_error = "Legacy inference blocked pending scoped PoQ integration"
+            return [{"index":i,"role":str(task.get("role") or "subagent"),
+                     "node":"none","ping_ms":0.0,"text":"","tokens":0,"state":"blocked"}
+                    for i,task in enumerate(subtasks)]
+        peers = [p for p in self.rank_best_peers(preferred_model=preferred_model)
+                 if self._allow_peer_subnet(p["url"])]
 
         def _exec_one(idx: int, task: dict[str, Any]) -> dict[str, Any]:
             role = str(task.get("role") or "subagent").strip()
@@ -717,7 +734,7 @@ class SwarmP2PEngine:
                             pass
                     self._last_remote_error = f"{peer.get('url')}: {peer_exc} {body_err}".strip()
 
-            if self.infer_callback is not None:
+            if allow_local and self.infer_callback is not None:
                 local_out = self.infer_callback(sandboxed_prompt, max_tok)
                 return {"index": idx, "role": role, "node": "local-gpu", "ping_ms": 0.0, "text": local_out, "tokens": max(16, len(local_out.split()) * 2)}
             return {"index": idx, "role": role, "node": "none", "ping_ms": 0.0, "text": "", "tokens": 0}
@@ -752,7 +769,7 @@ class SwarmP2PEngine:
         return self.run_parallel_subagents(subtasks, max_workers=max_workers)
 
     def dispatch_remote_inference(self, prompt: str, max_tokens: int = 256) -> str | None:
-        res = self.run_parallel_subagents([{"role": "assistant", "prompt": prompt, "max_tokens": max_tokens}], max_workers=1)
+        res = self.run_parallel_subagents([{"role": "assistant", "prompt": prompt, "max_tokens": max_tokens}], max_workers=1, allow_local=False)
         item = next(iter(res), None) if isinstance(res, list) else (res if isinstance(res, dict) else None)
         if item and item.get("node") != "local-gpu" and item.get("text"):
             return str(item["text"])
