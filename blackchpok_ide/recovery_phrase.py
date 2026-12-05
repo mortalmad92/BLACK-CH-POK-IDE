@@ -162,8 +162,75 @@ def matches(phrase: str, confirmation: str) -> bool:
         phrase.encode("utf-8"), " ".join(confirmation.split()).encode("utf-8"))
 
 
-def save_text(path: Path, phrase: str) -> None:
-    """Explicit plaintext export, exclusive creation, no overwrite."""
+def _words(phrase: str) -> tuple[str, ...]:
+    words = tuple(phrase.split())
+    if len(words) != 24 or any(word not in WORDS for word in words):
+        raise ValueError("Expected 24 English recovery words.")
+    return words
+
+
+def numbered_text(phrase: str, role: str | None = None) -> str:
+    """Human-readable export; numbering is not part of the encryption password."""
+    words = _words(phrase)
+    if role not in (None, "MEMBER", "OWNER"):
+        raise ValueError("Unknown recovery role.")
+    header = "BlackChpok Recovery Phrase\n"
+    if role is not None:
+        header += f"Role: {role}\n"
+    header += ("Words: 24\n"
+               "PRIVATE: backup encryption phrase, not a wallet seed.\n"
+               "Keep offline. Never share or upload.\n\n")
+    return header + "".join(f"{i:02d}. {word}\n" for i, word in enumerate(words, 1))
+
+
+class WordOrderConfirmation:
+    """Local confirmation state, with distinct button IDs for repeated words."""
+
+    def __init__(self, phrase: str):
+        self._expected = _words(phrase)
+        self._selected: list[int] = []
+        self._choices = list(self._expected)
+        secrets.SystemRandom().shuffle(self._choices)
+        if tuple(self._choices) == self._expected:
+            # Avoid displaying the original sequence, including repeated words.
+            for i, word in enumerate(self._choices):
+                if word != self._choices[0]:
+                    self._choices[0], self._choices[i] = self._choices[i], self._choices[0]
+                    break
+
+    @property
+    def choices(self) -> tuple[str, ...]:
+        return tuple(self._choices)
+
+    @property
+    def selected(self) -> tuple[int, ...]:
+        return tuple(self._selected)
+
+    @property
+    def complete(self) -> bool:
+        return (len(self._selected) == len(self._expected)
+                and tuple(self._choices[i] for i in self._selected) == self._expected)
+
+    def choose(self, index: int) -> bool:
+        if (type(index) is not int or not 0 <= index < len(self._choices)
+                or index in self._selected or len(self._selected) >= len(self._expected)):
+            return False
+        if self._choices[index] != self._expected[len(self._selected)]:
+            return False
+        self._selected.append(index)
+        return True
+
+    def undo(self) -> None:
+        if self._selected:
+            self._selected.pop()
+
+    def clear(self) -> None:
+        self._selected.clear()
+
+
+def save_text(path: Path, phrase: str, *, role: str | None = None) -> None:
+    """Explicit numbered plaintext export, exclusive creation, no overwrite."""
+    data = numbered_text(phrase, role).encode("utf-8")
     path = Path(path)
     if path.suffix.lower() != ".txt":
         raise ValueError("A .txt destination is required.")
@@ -172,6 +239,6 @@ def save_text(path: Path, phrase: str) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags, 0o600)
     with os.fdopen(fd, "wb") as stream:
-        stream.write((phrase + "\n").encode("utf-8"))
+        stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
