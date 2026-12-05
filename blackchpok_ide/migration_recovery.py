@@ -23,9 +23,9 @@ from . import member_rotation as rotation
 from . import portable_key_vault as vault
 from . import swarm_mesh as mesh
 
-MODES = ("status", "readiness", "backup", "select-backup", "verify", "repair",
+MODES = ("status", "readiness", "backup", "select-backup", "repair-unselected", "verify", "repair",
          "select-rotation", "verify-rotation", "repair-rotation", "extract")
-MUTATING = {"backup", "select-backup", "repair", "select-rotation", "repair-rotation", "extract"}
+MUTATING = {"backup", "select-backup", "repair-unselected", "repair", "select-rotation", "repair-rotation", "extract"}
 
 
 def _read_wallet(local: Path) -> dict:
@@ -118,7 +118,7 @@ def main(argv=None) -> int:
         parser.error("Readiness uses only the current disk wallet.")
     if args.mode in MUTATING and not args.consent:
         parser.error("Explicit --consent is required for this recovery-only operation.")
-    if args.mode == "select-backup" and not args.backup_id:
+    if args.mode in ("select-backup", "repair-unselected") and not args.backup_id:
         parser.error("--backup-id is required.")
     if args.mode == "select-rotation" and not args.revision:
         parser.error("--revision is required.")
@@ -156,6 +156,19 @@ def main(argv=None) -> int:
             elif args.mode == "select-backup":
                 checkpoint.pin_backup(address, args.backup_id, phrase, local, cloud, consent=True)
                 result = {"status": "BACKUP_SELECTED"}
+            elif args.mode == "repair-unselected":
+                # A crash during two-copy creation may leave only one copy.
+                # Recover exactly the manually selected signed archive first;
+                # do not change the native selection automatically.
+                receipt = device.load_review_receipt(address)
+                if receipt is None:
+                    raise PermissionError("Historical receipt missing.")
+                pin = checkpoint.load(address)
+                if pin is not None and pin["backup_id"] != args.backup_id:
+                    raise PermissionError("A different backup is already selected.")
+                history.recover_backup(args.backup_id, phrase, local, cloud,
+                                       expected_receipt=receipt, repair=True)
+                result = {"status": "BACKUP_COPIES_VERIFIED", "selection_changed": False}
             elif args.mode in ("verify", "repair"):
                 raw, _, _ = checkpoint.recover_pinned(address, phrase, local, cloud,
                                                         repair=args.mode == "repair")
