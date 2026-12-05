@@ -141,7 +141,7 @@ class MeshCoordinator:
         if coder is None:
             return False
         # Reserve headroom for a candidate and a small verifier metadata blob.
-        maximum = size+self.journal.specs[piece].max_bytes+2048
+        maximum = size+self.journal.specs[piece].max_bytes+32768
         if maximum>MAX_BLOB:
             return False
         verifier = select_peer(observations,role="verifier",environment=self.environment,
@@ -221,6 +221,8 @@ class MeshCoordinator:
                 "attempt":attempt,"inputs":lease["input_digest"],
                 "worker":coder.peer_key,"artifact":artifact,
                 "context":list(coder.blob_digests)})
+            if sha256(metadata).hexdigest() in base or metadata==candidate:
+                raise ValueError("Ambiguous verifier metadata reference")
             blobs,size = approved_bundle(original+(candidate,metadata))
             request = RemoteRequest(self.manifest.digest,piece,attempt,
                 lease["input_digest"],"verifier",verifier["key"],verifier["environment"],
@@ -280,9 +282,12 @@ class MeshCoordinator:
                 rows = db.execute("SELECT attempt FROM attempts WHERE phase NOT IN ('verified','failed','stale')").fetchall()
                 db.executemany("UPDATE attempts SET phase='stale',candidate=NULL,verify_request=NULL WHERE attempt=?",
                                [(key,) for (key,) in rows if key not in live])
-            ready = self.journal.ready(limit=1)
-            if ready and self._start(ready[0]):
-                return "planned"
+            ready = self.journal.ready(limit=16)
+            if ready:
+                piece = ready[self._cursor%len(ready)]
+                self._cursor += 1
+                if self._start(piece):
+                    return "planned"
             if not leases:
                 return "waiting"
             lease = leases[self._cursor%len(leases)]
@@ -295,11 +300,11 @@ class MeshCoordinator:
                 return "requeued"
             try:
                 self._advance(lease,row,stop)
-            except (ConnectionError,TimeoutError,OSError):
-                return "network_wait"  # Exact request resumes until lease expiry.
             except (ValueError,TypeError,KeyError,PermissionError):
                 self._fail(lease,"invalid_result")
                 return "rejected"
+            except (ConnectionError,TimeoutError,OSError):
+                return "network_wait"  # Exact request resumes until lease expiry.
             return "advanced"
         finally:
             self._tick_lock.release()
