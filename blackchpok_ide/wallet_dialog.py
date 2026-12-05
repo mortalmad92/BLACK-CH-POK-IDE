@@ -1104,11 +1104,12 @@ class WalletCabinetDialog(tk.Toplevel):
                     t_dir = Path(tmp)
                     w_node = swarm_mesh.GlobalNeuroMeshNode(
                         chain=swarm_mesh.BlackChpokChain(data_dir=t_dir / "w_chain", isolated=True))
-                    _w_priv, _w_pub = swarm_mesh.generate_ed25519_keypair(f"sim_worker_{time.time_ns()}")
-                    w_node.chain.private_key_hex = _w_priv
-                    w_node.chain.public_key_hex = _w_pub
-                    w_node.chain.address = swarm_mesh.address_from_pubkey(_w_pub)
-                    w_node.chain.params = dict(self.node.chain.params)
+                    w_node.chain.private_key_hex = swarm_mesh.TEST_SIMULATION_WORKER_PRIVKEY
+                    w_node.chain.public_key_hex = swarm_mesh.TEST_SIMULATION_WORKER_PUBKEY
+                    w_node.chain.address = swarm_mesh.TEST_SIMULATION_WORKER_ADDRESS
+                    # The isolated genesis has default governance; don't copy
+                    # unauthenticated live parameters into the simulation.
+                    w_node.chain.params = dict(swarm_mesh.DEFAULT_NETWORK_PARAMS)
                     alloc_now = self.node.chain.get_gpu_allocation_pct() if hasattr(self.node.chain, "get_gpu_allocation_pct") else 100
                     w_node.chain.set_gpu_allocation_pct(alloc_now)
 
@@ -1116,7 +1117,7 @@ class WalletCabinetDialog(tk.Toplevel):
                     w_node.chain.blocks = [w_node.chain.blocks[0]]
                     c_node = swarm_mesh.GlobalNeuroMeshNode(
                         chain=swarm_mesh.BlackChpokChain(data_dir=t_dir / "c_chain", isolated=True))
-                    c_node.chain.params = dict(self.node.chain.params)
+                    c_node.chain.params = dict(swarm_mesh.DEFAULT_NETWORK_PARAMS)
                     c_node.chain.blocks = [w_node.chain.blocks[0]]
                     # ?????????????? ???????? ?????????? ? ????????? ??????? ?????? (?? ???????? ??? ???? ?? mainnet)
                     c_node.chain.public_key_hex = swarm_mesh.TEST_SIMULATION_CLIENT_PUBKEY
