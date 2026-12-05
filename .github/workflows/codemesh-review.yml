@@ -1,0 +1,45 @@
+name: CodeMesh review baseline
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - integration/design-and-blockchain
+    paths:
+      - 'blackchpok_ide/**'
+      - 'tests/**'
+      - 'requirements.txt'
+      - '.github/workflows/codemesh-review.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codemesh-review-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  focused-review:
+    if: github.ref == 'refs/heads/integration/design-and-blockchain'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BLACKCHPOK_HOME: ${{ runner.temp }}/blackchpok-review
+      BLACKCHPOK_NO_SAVE: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Compile application and tests
+        run: python -m compileall -q blackchpok_ide tests
+      - name: Focused synthetic CodeMesh regressions
+        run: python -m unittest discover -s tests -p 'test_codemesh*.py' -v
+      - name: Chat activity projection
+        if: success() || failure()
+        run: python -m unittest discover -s tests -p 'test_chat_activity_view.py' -v
