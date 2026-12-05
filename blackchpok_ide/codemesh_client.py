@@ -1,0 +1,121 @@
+"""Thin consumer client for the scoped testnet service.
+
+Use from an IDE background thread, not a UI callback. Only networking, small
+buffers, hashing and control messages; no local model, build or test runner.
+No automatic fallback or payment authorization.
+"""
+from __future__ import annotations
+
+import base64
+from dataclasses import asdict
+from hashlib import sha256
+
+from .codemesh_execution import RemoteRequest
+from .codemesh_protocol import canonical, digest_value, integer
+from .codemesh_transfer import MAX_BLOB, MAX_CHUNK
+from .codemesh_transport import TestnetClient
+from .codemesh_wire import _strict_json, MAX_BODY
+
+
+class ThinClient:
+    def __init__(self, transport, *, authorized_jobs, authorized_blobs):
+        if not isinstance(transport, TestnetClient):
+            raise ValueError("Expected configured testnet transport")
+        if len(authorized_jobs)>4096 or len(authorized_blobs)>2048:
+            raise ValueError("Scope budget exceeded")
+        self.transport = transport
+        self.jobs = frozenset(digest_value(v) for v in authorized_jobs)
+        self.blobs = frozenset(digest_value(v) for v in authorized_blobs)
+
+    def _control(self, kind, payload):
+        raw = self.transport.exchange(kind, canonical(payload))
+        data = _strict_json(raw)
+        if type(data) is not dict or canonical(data)!=raw:
+            raise ValueError("Invalid signed control reply")
+        return data
+
+    def _job(self, digest):
+        if digest_value(digest) not in self.jobs:
+            raise PermissionError("Unapproved job")
+        return digest
+
+    def submit(self, request):
+        if type(request) is not RemoteRequest:
+            raise ValueError("Expected approved remote request")
+        self._job(request.digest)
+        if (request.manifest_digest != self.transport.manifest
+                or request.peer_key != self.transport.peer_key
+                or not set(request.blob_digests).issubset(self.blobs)):
+            raise PermissionError("Request outside approved scope")
+        return self._job_status(request.digest,
+            self._control("job", asdict(request)))
+
+    def status(self, job):
+        return self._job_status(self._job(job),
+                                self._control("status", {"job":job}))
+
+    def cancel(self, job):
+        return self._job_status(self._job(job),
+                                self._control("cancel", {"job":job}))
+
+    def _job_status(self, job, data):
+        if (data.get("job") != job or data.get("payment_authorized") is not False
+                or data.get("state") not in ("queued","running","completed",
+                    "failed","expired","deferred","canceled","acknowledged")):
+            raise ValueError("Invalid job status")
+        if data["state"]=="completed":
+            digest_value(data.get("digest"))
+            integer(data.get("size"),1,MAX_BODY)
+        return data
+
+    def upload(self, digest, size, stream, *, should_stop=lambda:False):
+        """Upload a seekable approved immutable stream in 128 KiB chunks.
+
+        The receiver verifies the whole hash. The caller is responsible for
+        obtaining the approved digest from an immutable local snapshot.
+        """
+        if digest_value(digest) not in self.blobs:
+            raise PermissionError("Unapproved blob")
+        integer(size,1,MAX_BLOB)
+        if should_stop():
+            return False
+        reply = self._control("blob", {"op":"begin","digest":digest,"size":size})
+        offset = integer(reply.get("received"),0,size)
+        if offset != size and offset % MAX_CHUNK:
+            raise ValueError("Invalid resume offset")
+        stream.seek(offset)
+        while offset<size:
+            if should_stop():
+                return False
+            count = min(MAX_CHUNK,size-offset)
+            chunk = stream.read(count)
+            if type(chunk) is not bytes or len(chunk)!=count:
+                raise ValueError("Local snapshot changed or incomplete")
+            response = self._control("blob", {"op":"put","digest":digest,
+                "offset":offset,"data":base64.b64encode(chunk).decode("ascii"),
+                "chunk_digest":sha256(chunk).hexdigest()})
+            offset += count
+            if (response.get("received") != offset
+                    or response.get("complete") is not (offset==size)):
+                raise ValueError("Invalid transfer acknowledgement")
+        return True
+
+    def result(self, job, *, should_stop=lambda:False):
+        """Fetch and hash one bounded candidate; it is NOT accepted code."""
+        status = self.status(job)
+        if status["state"]!="completed":
+            return None
+        size = status["size"]
+        chunks = []
+        for offset in range(0,size,MAX_CHUNK):
+            if should_stop():
+                return None
+            body = self.transport.exchange("result",
+                canonical({"job":job,"offset":offset}))
+            if len(body)!=min(MAX_CHUNK,size-offset):
+                raise ValueError("Unexpected result chunk size")
+            chunks.append(body)
+        result = b"".join(chunks)
+        if sha256(result).hexdigest()!=status["digest"]:
+            raise ValueError("Candidate result hash mismatch")
+        return result
