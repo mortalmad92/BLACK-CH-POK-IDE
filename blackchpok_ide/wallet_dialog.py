@@ -192,7 +192,7 @@ def ask_generated_recovery_phrase(parent: tk.Misc, role: str) -> str | None:
 
 
 def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str) -> str:
-    """Secure dark modal with on-screen numeric keypad (anti-keylogger) for Vault PIN + Google Authenticator 6-digit code."""
+    """Modal for vault PIN and Authenticator code with explicit keypad field selection."""
     try:
         state = chain.authenticator_dialog_state()
     except Exception:
@@ -217,7 +217,7 @@ def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str
     dlg = tk.Toplevel(parent)
     dlg.title(title)
     dlg.configure(bg=theme.BG)
-    _dw, _dh = 370, (555 if need_pin else 490)
+    _dw, _dh = 390, (600 if need_pin else 510)
     dlg.update_idletasks()
     _dx = max(0, (dlg.winfo_screenwidth() - _dw) // 2)
     _dy = max(0, (dlg.winfo_screenheight() - _dh) // 2)
@@ -227,8 +227,8 @@ def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str
     dlg.grab_set()
 
     res_code = {"val": ""}
-    pin_v = tk.StringVar()
-    code_v = tk.StringVar()
+    pin_v = tk.StringVar(master=dlg)
+    code_v = tk.StringVar(master=dlg)
     active_var = pin_v if need_pin else code_v
 
     tk.Label(dlg, text="\U0001f6e1  " + title, bg=theme.BG_ALT, fg=theme.ACCENT, font=("Segoe UI", 11, "bold"), pady=10).pack(fill="x")
@@ -237,10 +237,17 @@ def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str
     entries_box = tk.Frame(dlg, bg=theme.BG)
     entries_box.pack(fill="x", padx=24)
 
-    def _set_focus(v_obj: tk.StringVar, e_widget: tk.Entry):
+    def _select_field(v_obj: tk.StringVar):
         nonlocal active_var
         active_var = v_obj
-        e_widget.focus_set()
+        if e_pin is not None:
+            e_pin.configure(highlightbackground=theme.ACCENT if v_obj is pin_v else theme.BORDER_SOFT)
+        e_code.configure(highlightbackground=theme.ACCENT if v_obj is code_v else theme.BORDER_SOFT)
+
+    def _focus_code(_event=None):
+        _select_field(code_v)
+        e_code.focus_set()
+        return "break"
 
     e_pin = None
     if need_pin:
@@ -252,17 +259,31 @@ def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str
     e_code = tk.Entry(entries_box, textvariable=code_v, bg=theme.BG_CARD, fg=theme.ACCENT, insertbackground=theme.ACCENT, font=("Consolas", 14, "bold"), relief="flat", highlightbackground=theme.ACCENT, highlightthickness=1, justify="center")
     e_code.pack(fill="x", pady=(2, 8), ipady=5)
 
+    # Both physical typing and keypad input share the same code length limit.
+    code_validator = (dlg.register(lambda value: re.fullmatch(r"[0-9]{0,6}", value) is not None), "%P")
+    e_code.configure(validate="key", validatecommand=code_validator)
     if e_pin is not None:
-        e_pin.bind("<FocusIn>", lambda _e: _set_focus(pin_v, e_pin))
+        e_pin.bind("<FocusIn>", lambda _e: _select_field(pin_v))
+        e_pin.bind("<Button-1>", lambda _e: _select_field(pin_v))
+        e_pin.bind("<Return>", _focus_code)
         e_pin.focus_set()
     else:
         e_code.focus_set()
-    e_code.bind("<FocusIn>", lambda _e: _set_focus(code_v, e_code))
+    e_code.bind("<FocusIn>", lambda _e: _select_field(code_v))
+    e_code.bind("<Button-1>", lambda _e: _select_field(code_v))
+    _select_field(active_var)
+    if need_pin:
+        tk.Button(entries_box, text="Далі: Google Authenticator →", command=_focus_code,
+                  bg=theme.BG_INPUT, fg=theme.FG, relief="flat", cursor="hand2",
+                  font=("Segoe UI", 9), takefocus=False).pack(anchor="e", pady=(0, 5))
+        tk.Label(entries_box, text="Введіть весь PIN, потім натисніть «Далі» або друге поле.",
+                 bg=theme.BG, fg=theme.FG_DIM, font=("Segoe UI", 8),
+                 wraplength=330, justify="left").pack(anchor="w")
 
     err_lbl = tk.Label(dlg, text="", bg=theme.BG, fg=theme.ERROR, font=("Segoe UI", 8, "bold"))
     err_lbl.pack()
 
-    # On-screen anti-keylogger numeric keypad
+    # On-screen numeric keypad (not an isolation boundary against malware).
     pad = tk.Frame(dlg, bg=theme.BG)
     pad.pack(pady=6)
     for c_i in range(3):
@@ -274,11 +295,11 @@ def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str
             active_var.set("")
         elif d_ch == "DEL":
             active_var.set(cur[:-1])
-        else:
-            if len(cur) < 8:
+        elif d_ch in "0123456789" and len(d_ch) == 1:
+            # PIN length is not known to the dialog. Never change fields or
+            # truncate legacy PINs at an arbitrary number of digits.
+            if active_var is pin_v or len(cur) < 6:
                 active_var.set(cur + d_ch)
-            if need_pin and active_var is pin_v and len(active_var.get()) >= 4 and e_code is not None:
-                _set_focus(code_v, e_code)
 
     keys_grid = [
         ("1", "2", "3"),
@@ -293,15 +314,25 @@ def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str
             tk.Button(
                 pad, text=lbl_k, width=8, height=1, command=lambda ch_v=k_txt: _press_digit(ch_v),
                 bg=bg_k, fg=theme.FG_BRIGHT, activebackground=theme.BTN_BG, activeforeground=theme.BTN_FG,
+                takefocus=False,
                 font=("Consolas", 11, "bold"), relief="flat", pady=6, cursor="hand2",
             ).grid(row=r_i, column=c_i, padx=4, pady=3)
 
     def _submit(_ev=None):
+        c_clean = code_v.get().strip()
+        if not re.fullmatch(r"[0-9]{6}", c_clean):
+            err_lbl.configure(text="Введіть усі 6 цифр Google Authenticator.")
+            _focus_code()
+            return "break"
+        if need_pin and not pin_v.get().strip():
+            err_lbl.configure(text="Введіть PIN-код сейфу.")
+            _select_field(pin_v)
+            e_pin.focus_set()
+            return "break"
         if need_pin:
             if not chain.unlock_2fa_with_pin(pin_v.get().strip()):
                 err_lbl.configure(text="\u274c \u041d\u0435\u0432\u0456\u0440\u043d\u0438\u0439 PIN-\u043a\u043e\u0434 \u0441\u0435\u0439\u0444\u0443!")
                 return
-        c_clean = code_v.get().strip()
         try:
             if chain.verify_authenticator_login(c_clean) is not True:
                 raise PermissionError("Authenticator verification failed.")
