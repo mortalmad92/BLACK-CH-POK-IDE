@@ -129,14 +129,25 @@ def _block_detail(position: int, b: mesh.ChpokBlock) -> dict:
     main, _, _ = b.signature.partition("|2FA:")
     prefix, _, rest = main.partition(":")
     key_match = "NOT_APPLICABLE"
+    member_address = "NOT_APPLICABLE"
+    key_shape = "NOT_APPLICABLE"
+    signature_shape = "NOT_APPLICABLE"
     verification = "NOT_CHECKED"
+    historical_message = "NOT_CHECKED"
     if prefix in ("ed25519", "owner_ed25519"):
         scheme = "OWNER_ED25519" if prefix == "owner_ed25519" else "MEMBER_ED25519"
         pub, sep, sig = rest.partition(":")
-        if not sep or not re.fullmatch(r"[0-9a-fA-F]{64}", pub) or not re.fullmatch(r"[0-9a-fA-F]{128}", sig):
+        valid_pub = bool(re.fullmatch(r"[0-9a-fA-F]{64}", pub))
+        valid_sig = bool(re.fullmatch(r"[0-9a-fA-F]{128}", sig))
+        key_shape = "HEX_64" if valid_pub else ("MISSING" if not pub else "OTHER")
+        signature_shape = "HEX_128" if valid_sig else (
+            "HEX_64" if re.fullmatch(r"[0-9a-fA-F]{64}", sig) else ("MISSING" if not sig else "OTHER"))
+        if prefix == "owner_ed25519":
+            key_match = ("CANONICAL" if pub == mesh.OWNER_PUBLIC_KEY_HEX else
+                         "NONCANONICAL" if valid_pub else "MALFORMED")
+        if not sep or not valid_pub or not valid_sig:
             verification = "MALFORMED"
-        elif prefix == "owner_ed25519":
-            key_match = "CANONICAL" if pub == mesh.OWNER_PUBLIC_KEY_HEX else "NONCANONICAL"
+        else:
             # Verify the signature with its stated key under the *current*
             # message format. A valid result is NOT owner authorization.
             try:
@@ -157,6 +168,18 @@ def _block_detail(position: int, b: mesh.ChpokBlock) -> dict:
                 verification = ("VALID_WITH_EMBEDDED_KEY" if
                                 mesh.verify_ed25519_signature(pub, message, sig)
                                 else "INVALID_CURRENT_MESSAGE")
+                if prefix == "ed25519":
+                    expected_address = b.recipient if kind == "PROOF_OF_INFERENCE" else b.sender
+                    member_address = ("MATCH" if mesh.address_from_pubkey(pub) == expected_address
+                                      else "MISMATCH")
+                if prefix == "owner_ed25519" and kind == "GOVERNANCE":
+                    # Historical governance signed the transaction without its
+                    # parameter payload. Diagnostic only: never authorization.
+                    legacy_message = (f"TX:{b.index}:{b.prev_hash}:{b.sender}:"
+                                      "CHPOK_GOVERNANCE:0.0:0.0:0.0")
+                    historical_message = ("VALID_WITH_EMBEDDED_KEY" if
+                        mesh.verify_ed25519_signature(pub, legacy_message, sig)
+                        else "INVALID_HISTORICAL_MESSAGE")
             except (TypeError, ValueError, OverflowError, AttributeError):
                 verification = "UNVERIFIABLE"
     elif not main:
@@ -177,7 +200,9 @@ def _block_detail(position: int, b: mesh.ChpokBlock) -> dict:
             binding = "INVALID"
     return {"position": position, "kind": kind, "signature_format": scheme,
             "owner_key": key_match, "embedded_key_verification": verification,
-            "binding": binding}
+            "binding": binding, "member_address": member_address,
+            "public_key_shape": key_shape, "signature_shape": signature_shape,
+            "historical_governance_message": historical_message}
 
 
 def _add_details(report: dict, blocks: list[mesh.ChpokBlock]) -> dict:
