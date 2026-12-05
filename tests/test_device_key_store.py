@@ -76,6 +76,30 @@ class DeviceKeyStoreTests(unittest.TestCase):
             device.remember_unlock(self.encrypted, "wallet", self.password, consent=True)
 
 
+    def test_control_session_rotates_and_does_not_touch_wallet_credentials(self):
+        from blackchpok_ide import chain_control as control
+        wallet_account = device._account(self.encrypted, "wallet")
+        self.entries[device._SERVICE, wallet_account] = self.password
+        with control.native_session(39930) as first:
+            self.assertEqual(len(first), 32)
+            self.assertEqual(control.load_session(39930), first)
+            with self.assertRaises(ValueError):
+                control.load_session(39931)
+        with self.assertRaises(ValueError):
+            control.load_session(39930)
+        with control.native_session(39930) as second:
+            self.assertNotEqual(first, second)
+        self.assertEqual(self.entries, {(device._SERVICE, wallet_account): self.password})
+
+    def test_control_cleanup_never_deletes_other_session_credential(self):
+        from blackchpok_ide import chain_control as control
+        account = control._account(39930)
+        with control.native_session(39930):
+            self.entries[device._SERVICE, account] = "b"*64
+        self.assertEqual(control.load_session(39930), bytes.fromhex("b"*64))
+        self.backend.delete_password.assert_not_called()
+
+
 class NativeBackendSelectionTests(unittest.TestCase):
     def test_native_backend_mapping_for_three_platforms(self):
         for os_name, module_name, cls_name in (
@@ -1064,6 +1088,32 @@ class WalletProcessLockTests(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "wallet.lock"
+
+
+    def test_live_chain_session_lock_excludes_an_independent_entrypoint(self):
+        import subprocess
+        import sys
+        from blackchpok_ide import chain_process
+        from blackchpok_ide.wallet_process_lock import WalletProcessLockError
+        folder = self.path.parent
+        code = ("import sys; from pathlib import Path; "
+                "from blackchpok_ide.chain_process import claim_chain_directory\n"
+                "try: claim_chain_directory(Path(sys.argv[1]))\n"
+                "except Exception: sys.exit(73)\n")
+        with patch.object(chain_process, "_HELD", {}):
+            try:
+                chain_process.claim_chain_directory(folder)
+                with self.assertRaises(PermissionError):
+                    chain_process.claim_chain_directory(folder)
+                child = subprocess.run([sys.executable, "-c", code, str(folder)],
+                                       capture_output=True, timeout=15)
+                self.assertEqual(child.returncode, 73)
+            finally:
+                chain_process._release_at_exit()
+            child = subprocess.run([sys.executable, "-c", code, str(folder)],
+                                   capture_output=True, timeout=15)
+            self.assertEqual(child.returncode, 0, child.stderr.decode(errors="replace"))
+        self.assertTrue((folder / ".chain-process.lock").is_file())
 
     def test_lock_excludes_an_independent_process(self):
         import subprocess

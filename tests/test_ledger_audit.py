@@ -831,5 +831,833 @@ class LedgerAuditTests(unittest.TestCase):
             self.assertNotIn(value, json.dumps(report))
 
 
+    def test_transition_rejects_reserved_identity_even_without_funded_balance(self):
+        from blackchpok_ide import ledger_transition as transition
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, _, legacy, canonical, member = self._transition_fixture()
+            previous = chain.blocks[-1]
+            idx = previous.index + 1
+            sender = mesh.TEST_SIMULATION_WORKER_ADDRESS
+            message = f"TX:{idx}:{previous.block_hash}:{sender}:{canonical}:0.0:0.0:0.0"
+            sig = f"ed25519:{mesh.TEST_SIMULATION_WORKER_PUBKEY}:" + mesh.sign_ed25519_message(
+                mesh.TEST_SIMULATION_WORKER_PRIVKEY, message)
+            chain.blocks.append(self.block(idx, previous.block_hash, sender, canonical, "fixture", sig))
+            self.write(chain.blocks)
+            digest, _ = migration.prepare_live_review(chain)
+            receipt = migration.sign_live_review(chain, digest, consent=True,
+                encrypted_owner=("revision", "checkpoint", "phrase"), totp_code="123456")
+            with self.assertRaisesRegex(PermissionError, "Reserved simulation identity"):
+                transition.prepare_transition(self.path.read_bytes(), receipt,
+                    member_public=member, legacy_address=legacy)
+
+    def test_unattributed_balance_provenance_identifies_reserved_worker(self):
+        from blackchpok_ide import device_key_store as device
+        secret = "synthetic independent wallet"
+        _, public = mesh.generate_ed25519_keypair(secret)
+        other = mesh.TEST_SIMULATION_WORKER_ADDRESS
+        mint = self.block(1, self.genesis.block_hash, "OWNER_MINT", other,
+                          "fixture", "a"*64, amount=1.0)
+        chain = self._review_chain([self.genesis, mint])
+        chain._secret = secret
+        chain.public_key_hex = public
+        chain.address = mesh.address_from_pubkey(public)
+        chain._read_wallet_data.return_value = {"address": chain.address, "secret": secret}
+        with patch.object(device, "load_review_receipt", return_value=None):
+            evidence = migration.live_migration_readiness(chain)["unattributed_balance_evidence"]
+        self.assertEqual(evidence["account_count"], 1)
+        self.assertTrue(evidence["accounts"][0]["events"][0]["known_test_address"])
+        self.assertFalse(evidence["remap_authorized"])
+        self.assertNotIn(other, json.dumps(evidence))
+
+
+    def test_rotation_preserves_unattributed_balances_and_requires_three_signatures(self):
+        from blackchpok_ide import member_rotation as rotation
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, legacy, canonical, member = self._transition_fixture(include_other=True)
+            raw = self.path.read_bytes()
+            new_secret = "synthetic independent replacement member"
+            new_public = rotation._public(new_secret)
+            plan = rotation.prepare_rotation(raw, receipt, old_public=member,
+                                             legacy_address=legacy, new_public=new_public)
+            other = "chpok1" + "e"*38
+            self.assertEqual(plan["unresolved_accounts_micro_chpok"], {other: 1_000_000})
+            self.assertEqual(plan["opening_accounts_micro_chpok"][other], 1_000_000)
+            self.assertEqual(plan["opening_accounts_micro_chpok"][plan["new_canonical_address"]], 1_000_392)
+            self.assertNotIn(legacy, plan["opening_accounts_micro_chpok"])
+            self.assertNotIn(canonical, plan["opening_accounts_micro_chpok"])
+            self.assertFalse(plan["activation_authorized"])
+            certificate = {"plan": plan, "signatures": {
+                "OLD_MEMBER": rotation._sign(chain._secret, rotation.message(plan, "OLD_MEMBER")),
+                "NEW_MEMBER": rotation._sign(new_secret, rotation.message(plan, "NEW_MEMBER")),
+                "OWNER": mesh.sign_ed25519_message(self.private, rotation.message(plan, "OWNER"))}}
+            self.assertTrue(rotation.verify_rotation(raw, receipt, certificate))
+            for role in rotation.ROLES:
+                changed = dict(certificate, signatures=dict(certificate["signatures"], **{role: "a"*128}))
+                self.assertFalse(rotation.verify_rotation(raw, receipt, changed))
+            self.assertFalse(rotation.verify_rotation(raw+b" ", receipt, certificate))
+            self.assertFalse(rotation.verify_rotation(raw, receipt,
+                dict(certificate, plan=dict(plan, activation_authorized=True))))
+
+    def test_rotation_encrypted_staging_and_missing_copy_recovery(self):
+        from blackchpok_ide import member_rotation as rotation, device_key_store as device
+        from blackchpok_ide import portable_key_vault as vault
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, _, _, _ = self._transition_fixture(include_other=True)
+            local, cloud = self.path.parent / "local", self.path.parent / "cloud"
+            local.mkdir()
+            cloud.mkdir()
+            chain.wallet_path = local / "chpok_wallet.key"
+            wallet = dict(chain._read_wallet_data(), totp_confirmed=True,
+                          totp_secret=chain.totp_secret, key_id="fixture")
+            chain._read_wallet_data.return_value = wallet
+            chain.wallet_path.write_text(json.dumps(wallet), encoding="utf-8")
+            original = chain.wallet_path.read_bytes()
+            raw = self.path.read_bytes()
+            phrase = "synthetic recovery phrase 123"
+            with patch.object(mesh, "find_desktop_gdrive_vault", return_value=cloud), patch.object(
+                    device, "require_review_receipt", return_value=receipt):
+                staged = rotation.stage_rotation(chain, encrypted_owner=("revision", "checkpoint", "phrase"),
+                    recovery_passphrase=phrase, totp_code="123456", consent=True)
+            self.assertTrue(rotation.verify_recovery_metadata(raw, receipt, staged))
+            self.assertFalse(rotation.verify_recovery_metadata(raw, receipt,
+                dict(staged, checkpoint="f"*64)))
+            local_stage, cloud_stage = rotation._staging_dirs(local, cloud)
+            left, right = vault._revision_dirs(local_stage, cloud_stage, staged["revision"])
+            self.assertEqual((left / rotation.REVIEW_FILE).read_bytes(), (right / rotation.REVIEW_FILE).read_bytes())
+            (right / rotation.REVIEW_FILE).unlink()
+            (right / "chpok_wallet.key.enc").unlink()
+            recovered = rotation.recover_staged_review(raw, receipt, staged["revision"],
+                recovery_passphrase=phrase, local_dir=local, cloud_dir=cloud, repair=True)
+            self.assertEqual(recovered, staged)
+            self.assertTrue((right / rotation.REVIEW_FILE).is_file())
+            self.assertTrue((right / "chpok_wallet.key.enc").is_file())
+            result = rotation.verify_staged_rotation(raw, receipt, staged,
+                recovery_passphrase=phrase, local_dir=local, cloud_dir=cloud)
+            self.assertEqual(result["status"], "STAGED_ROTATION_VERIFIED")
+            self.assertEqual(result["unresolved_account_count"], 1)
+            self.assertFalse(result["activation_authorized"])
+            self.assertEqual(chain.wallet_path.read_bytes(), original)
+            self.assertEqual(self.path.read_bytes(), raw)
+            chain._save_chain.assert_not_called()
+
+    def test_rotation_refuses_wrong_authenticator_before_creating_staging(self):
+        from blackchpok_ide import member_rotation as rotation, device_key_store as device
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, _, _, _ = self._transition_fixture()
+            local, cloud = self.path.parent / "local", self.path.parent / "cloud"
+            local.mkdir()
+            cloud.mkdir()
+            chain.wallet_path = local / "chpok_wallet.key"
+            chain.verify_authenticator_login.return_value = False
+            auth = ("revision", "checkpoint", "phrase")
+            with patch.object(mesh, "find_desktop_gdrive_vault", return_value=cloud), patch.object(
+                    device, "require_review_receipt", return_value=receipt):
+                with self.assertRaises(PermissionError):
+                    rotation.stage_rotation(chain, encrypted_owner=auth,
+                        recovery_passphrase="synthetic recovery phrase", consent=True, totp_code="123456")
+            self.assertFalse((local / rotation.STAGING).exists())
+            self.assertFalse((cloud / rotation.STAGING).exists())
+
+    def test_standalone_server_refuses_unaudited_history_before_wallet_open(self):
+        from blackchpok_ide import chain_server as server
+        self.write([self.genesis, self.block(1, self.genesis.block_hash, "OWNER_MINT",
+                                          self.address, "fixture", "a"*64, amount=1.)])
+        raw = self.path.read_bytes()
+        with patch.object(mesh, "default_chain_dir", return_value=self.path.parent), patch.object(
+                server.chain_process, "claim_chain_directory") as claim, patch.object(
+                mesh.BlackChpokChain, "__init__", side_effect=AssertionError("Wallet initialization forbidden")) as open_chain:
+            # Audit uses BlackChpokChain.__new__ directly, not wallet initialization.
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(server.main(["serve"]), 2)
+            self.assertEqual(json.loads(out.getvalue())["code"], "LEGACY_OR_MISSING_SIGNATURE")
+            claim.assert_called_once_with(self.path.parent)
+            open_chain.assert_not_called()
+        self.assertEqual(self.path.read_bytes(), raw)
+
+
+    def test_standalone_server_refuses_second_process_before_audit(self):
+        from blackchpok_ide import chain_server as server
+        with patch.object(mesh, "default_chain_dir", return_value=self.path.parent), patch.object(
+                server.chain_process, "claim_chain_directory", side_effect=PermissionError("busy")), patch.object(
+                server.ledger_audit, "audit_file") as inspect:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(server.main(["serve"]), 2)
+            self.assertEqual(json.loads(out.getvalue())["code"], "CHAIN_SESSION_UNAVAILABLE")
+            inspect.assert_not_called()
+
+    def test_standalone_server_starts_audited_relay_and_stops_cleanly(self):
+        from blackchpok_ide import chain_server as server, swarm_p2p
+        self.write([self.genesis])
+        chain = Mock()
+        chain.blocks = [self.genesis]
+        chain.validate_ledger_security.return_value = (True, "OK")
+        node, engine = Mock(), Mock()
+        engine.start.return_value = True
+        engine.port = 39930
+        stop = Mock()
+        stop.wait.return_value = True
+        with patch.object(mesh, "default_chain_dir", return_value=self.path.parent), patch.object(
+                server.chain_process, "claim_chain_directory"), patch.object(
+                server.ledger_audit, "audit_file", return_value={"status": "PASS"}), patch.object(
+                mesh, "BlackChpokChain", return_value=chain), patch.object(
+                mesh, "GlobalNeuroMeshNode", return_value=node), patch.object(
+                swarm_p2p, "SwarmP2PEngine", return_value=engine) as build, patch.object(
+                server.threading, "Event", return_value=stop), patch.object(server.signal, "signal"):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(server.main(["serve"]), 0)
+            self.assertEqual(json.loads(out.getvalue())["mode"], "LOCAL_RELAY")
+        build.assert_called_once_with(node, port=39930, relay_only=True)
+        engine.start.assert_called_once()
+        engine.stop.assert_called_once()
+
+
+    def test_historical_review_http_exposes_only_redacted_audit(self):
+        import urllib.request
+        import urllib.error
+        from http.server import ThreadingHTTPServer
+        from blackchpok_ide import chain_server as server
+        self.write([self.genesis, self.block(1, self.genesis.block_hash, "OWNER_MINT",
+                                          self.address, "fixture", "a"*64, amount=1.)])
+        raw = self.path.read_bytes()
+        with ThreadingHTTPServer(("127.0.0.1", 0), server.review_handler(self.path.parent)) as http:
+            thread = threading.Thread(target=http.serve_forever, daemon=True)
+            thread.start()
+            try:
+                root = f"http://127.0.0.1:{http.server_port}"
+                with urllib.request.urlopen(root+"/health", timeout=5) as response:
+                    payload = json.load(response)
+                self.assertEqual(payload["mode"], "HISTORICAL_REVIEW_ONLY")
+                from blackchpok_ide.chain_client import read_chain_health
+                health = read_chain_health(http.server_port)
+                self.assertEqual(health["status"], "RUNNING")
+                self.assertEqual(health["audit"]["code"], "LEGACY_OR_MISSING_SIGNATURE")
+                self.assertFalse(health["authenticated"])
+                self.assertFalse(payload["activation_authorized"])
+                self.assertEqual(payload["audit"]["code"], "LEGACY_OR_MISSING_SIGNATURE")
+                self.assertNotIn(self.address, json.dumps(payload))
+                for path, method, code in (("/swarm/chain", "GET", 404),
+                                           ("/swarm/tx", "POST", 403)):
+                    request = urllib.request.Request(root+path, method=method,
+                        data=b"{}" if method == "POST" else None)
+                    with self.assertRaises(urllib.error.HTTPError) as err:
+                        urllib.request.urlopen(request, timeout=5)
+                    self.assertEqual(err.exception.code, code)
+            finally:
+                http.shutdown()
+                thread.join(5)
+        self.assertEqual(self.path.read_bytes(), raw)
+
+
+    def test_chain_health_client_redacts_and_validates_protocol(self):
+        from blackchpok_ide import chain_client as client
+        payload = {"protocol": client.HEALTH_PROTOCOL, "mode": "HISTORICAL_REVIEW_ONLY",
+                   "activation_authorized": False, "secret": "fixture sensitive",
+                   "audit": {"status": "BLOCKED", "code": "LEGACY_OR_MISSING_SIGNATURE",
+                             "block_count": 2, "first_block": 1, "private_key": "fixture sensitive"}}
+        report = client.validate_health(payload)
+        self.assertEqual(report["status"], "RUNNING")
+        self.assertFalse(report["authenticated"])
+        self.assertNotIn("fixture sensitive", json.dumps(report))
+        for invalid in (dict(payload, protocol="unknown"), dict(payload, activation_authorized=True),
+                        dict(payload, mode="UNKNOWN"), dict(payload, audit=dict(payload["audit"], first_block=2)),
+                        dict(payload, audit=dict(payload["audit"], code="unknown data")),
+                        dict(payload, audit=dict(payload["audit"], status="PASS"))):
+            with self.assertRaises(ValueError):
+                client.validate_health(invalid)
+
+    def test_chain_health_client_refuses_redirect_and_oversized_response(self):
+        from blackchpok_ide import chain_client as client
+        for status, size in ((302, "12"), (200, str(client.MAX_RESPONSE+1)), (200, None)):
+            with self.subTest(status=status, size=size):
+                response = Mock()
+                response.status = status
+                response.getheader.side_effect = lambda k, default=None: (
+                    "application/json" if k == "Content-Type" else size)
+                with patch.object(client.http.client, "HTTPConnection") as connect:
+                    connection = connect.return_value
+                    connection.getresponse.return_value = response
+                    report = client.read_chain_health(39930)
+                    self.assertEqual(report["status"], "UNAVAILABLE")
+                    connect.assert_called_once_with("127.0.0.1", 39930, timeout=1.0)
+                    connection.request.assert_called_once()
+                    response.read.assert_not_called()
+                    connection.close.assert_called_once()
+
+    def test_chain_status_command_does_not_open_live_wallet(self):
+        from blackchpok_ide import chain_server as server
+        with patch.object(server, "read_chain_health", return_value={"status": "RUNNING"}) as read, patch.object(
+                mesh, "default_chain_dir") as directory:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(server.main(["status", "--port", "39931"]), 0)
+            read.assert_called_once_with(39931)
+            directory.assert_not_called()
+            self.assertEqual(json.loads(out.getvalue())["status"], "RUNNING")
+
+
+    def test_control_authentication_rejects_replay_and_tampering(self):
+        from blackchpok_ide import chain_control as control, chain_client
+        key = b"k"*32
+        session = control.ControlSession(key)
+        provider = Mock(return_value={"protocol": chain_client.HEALTH_PROTOCOL,
+            "mode": "HISTORICAL_REVIEW_ONLY", "activation_authorized": False,
+            "audit": {"status": "PASS", "code": "OK", "block_count": 1,
+                      "first_block": None}})
+        request = control.make_request(key)
+        with self.assertRaises(PermissionError):
+            session.respond(control.make_request(b"x"*32), provider)
+        provider.assert_not_called()
+        response = session.respond(request, provider)
+        result = control.verify_response(key, request, response)
+        self.assertTrue(result["authenticated"])
+        self.assertFalse(result["wallet_operations_authorized"])
+        with self.assertRaises(PermissionError):
+            session.respond(request, provider)
+        provider.assert_called_once()
+        with self.assertRaises(PermissionError):
+            control.verify_response(key, control.make_request(key), response)
+        with self.assertRaises(PermissionError):
+            control.verify_response(key, request, dict(response, mac="0"*64))
+        with self.assertRaises(PermissionError):
+            control.verify_response(key, request, dict(response,
+                body=dict(response["body"], wallet_operations_authorized=True)))
+
+    def test_control_rejects_expired_requests_and_clock_discontinuities(self):
+        from blackchpok_ide import chain_control as control
+        key = b"k"*32
+        with patch.object(control.time, "time", return_value=1000), patch.object(
+                control.time, "monotonic", return_value=100):
+            session = control.ControlSession(key)
+            old = control.make_request(key)
+        provider = Mock()
+        with patch.object(control.time, "time", return_value=1031), patch.object(
+                control.time, "monotonic", return_value=131):
+            with self.assertRaisesRegex(PermissionError, "Expired"):
+                session.respond(old, provider)
+        with patch.object(control.time, "time", return_value=1000), patch.object(
+                control.time, "monotonic", return_value=150):
+            with self.assertRaisesRegex(PermissionError, "clock changed"):
+                session.respond(control.make_request(key), provider)
+        provider.assert_not_called()
+
+    def test_control_replay_capacity_never_evicts_unexpired_nonce(self):
+        from blackchpok_ide import chain_control as control, chain_client
+        key = b"k"*32
+        provider = Mock(return_value={"protocol": chain_client.HEALTH_PROTOCOL,
+            "mode": "HISTORICAL_REVIEW_ONLY", "activation_authorized": False,
+            "audit": {"status": "PASS", "code": "OK", "block_count": 1,
+                      "first_block": None}})
+        with patch.object(control, "MAX_NONCES", 1):
+            session = control.ControlSession(key)
+            first = control.make_request(key)
+            session.respond(first, provider)
+            with self.assertRaises(PermissionError):
+                session.respond(control.make_request(key), provider)
+            with self.assertRaises(PermissionError):
+                session.respond(first, provider)
+        provider.assert_called_once()
+
+    def test_control_http_authenticates_status_without_opening_wallet(self):
+        from blackchpok_ide import chain_server as server, chain_control as control
+        import http.client
+        key = b"k"*32
+        self.write([self.genesis])
+        raw = self.path.read_bytes()
+        with server.ReviewHTTPServer(("127.0.0.1", 0),
+                server.review_handler(self.path.parent, control.ControlSession(key))) as http_server:
+            thread = threading.Thread(target=http_server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with patch.object(control, "load_session", return_value=key):
+                    health = control.secure_status(http_server.server_port)
+                self.assertTrue(health["authenticated"])
+                self.assertEqual(health["audit"]["status"], "PASS")
+                self.assertFalse(health["wallet_operations_authorized"])
+                with patch.object(control, "load_session", return_value=b"x"*32):
+                    self.assertEqual(control.secure_status(http_server.server_port)["status"], "UNAVAILABLE")
+                request = control.make_request(key)
+                for expected in (200, 403):
+                    conn = http.client.HTTPConnection("127.0.0.1", http_server.server_port, timeout=5)
+                    try:
+                        conn.request("POST", control.PATH, body=json.dumps(request),
+                                     headers={"Content-Type": "application/json"})
+                        response = conn.getresponse()
+                        self.assertEqual(response.status, expected)
+                        response.read()
+                    finally:
+                        conn.close()
+            finally:
+                http_server.shutdown()
+                thread.join(5)
+        self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_control_client_never_falls_back_when_native_store_is_missing(self):
+        from blackchpok_ide import chain_control as control
+        with patch.object(control, "load_session", side_effect=RuntimeError("native store unavailable")), patch.object(
+                control.http.client, "HTTPConnection") as connect:
+            report = control.secure_status()
+            self.assertEqual(report["status"], "UNAVAILABLE")
+            self.assertFalse(report["authenticated"])
+            connect.assert_not_called()
+        with self.assertRaises(ValueError):
+            control.decode(b'{"body": {}, "body": {}}')
+
+
+    def test_local_control_rejects_ambiguous_http_framing_before_authentication(self):
+        from email.message import Message
+        from io import BytesIO
+        from types import SimpleNamespace
+        from blackchpok_ide import chain_http
+        control, provider = Mock(), Mock()
+        for fields in (
+            [("Content-Type", "application/json"), ("Content-Length", "2"), ("Content-Length", "2")],
+            [("Content-Type", "application/json"), ("Content-Length", "2"), ("Transfer-Encoding", "chunked")],
+            [("Content-Type", "application/json"), ("Content-Type", "application/json"), ("Content-Length", "2")],
+            [("Content-Type", "application/json"), ("Content-Length", "999999")],
+            [("Content-Type", "application/json"), ("Content-Length", "3")],
+        ):
+            headers = Message()
+            for name, value in fields:
+                headers[name] = value
+            handler = SimpleNamespace(headers=headers, rfile=BytesIO(b"{}"))
+            with self.assertRaises(ValueError):
+                chain_http.control_response(handler, control, provider)
+        control.respond.assert_not_called()
+        provider.assert_not_called()
+
+    def test_standalone_transport_rejects_non_loopback_binding(self):
+        from blackchpok_ide import chain_http, chain_server
+        with self.assertRaises(ValueError):
+            chain_http.LocalChainHTTPServer(("0.0.0.0", 0),
+                                            chain_server.review_handler(self.path.parent))
+
+
+    def test_duplicate_json_fields_are_refused_by_disk_and_offline_audit(self):
+        from blackchpok_ide import ledger_disk
+        self.write([self.genesis])
+        raw = self.path.read_bytes()
+        duplicate = raw.replace(b'"index":', b'"index": 0, "index":', 1)
+        self.assertNotEqual(raw, duplicate)
+        self.path.write_bytes(duplicate)
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            ledger_disk.decode_rows(duplicate)
+        self.assertEqual(audit.audit_file(self.path)["code"], "LEDGER_FORMAT_INVALID")
+        self.assertEqual(self.path.read_bytes(), duplicate)
+
+
+    def test_encrypted_history_backup_authenticates_exact_signed_archive(self):
+        from blackchpok_ide import history_backup as backup
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            _, receipt, _, _, _ = self._transition_fixture()
+            raw = self.path.read_bytes()
+            phrase = "synthetic history recovery phrase"
+            encrypted = backup.seal(raw, receipt, phrase)
+            self.assertEqual(backup.open_backup(encrypted, phrase), (raw, receipt))
+            self.assertNotIn(raw, encrypted)
+            self.assertNotEqual(backup.seal(raw, receipt, phrase), encrypted)
+            for blob, password in ((encrypted, "wrong synthetic phrase"),
+                                   (encrypted[:-1] + bytes([encrypted[-1] ^ 1]), phrase),
+                                   (b"wrong" + encrypted, phrase)):
+                with self.assertRaises(ValueError):
+                    backup.open_backup(blob, password)
+            with self.assertRaises(PermissionError):
+                backup.seal(raw+b" ", receipt, phrase)
+
+    def test_history_backup_repairs_only_missing_copy_and_never_live_history(self):
+        from blackchpok_ide import history_backup as backup
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            _, receipt, _, _, _ = self._transition_fixture()
+            raw = self.path.read_bytes()
+            local, cloud, out = (self.path.parent / p for p in ("local", "cloud", "review"))
+            for p in (local, cloud, out):
+                p.mkdir()
+            phrase = "synthetic history recovery phrase"
+            with self.assertRaises(PermissionError):
+                backup.create_backup(raw, receipt, phrase, local, cloud)
+            backup_id = backup.create_backup(raw, receipt, phrase, local, cloud, consent=True)
+            left, right = backup._paths(local, cloud, backup_id)
+            original = left.read_bytes()
+            self.assertEqual(original, right.read_bytes())
+            right.unlink()
+            self.assertEqual(backup.recover_backup(backup_id, phrase, local, cloud,
+                expected_receipt=receipt), (raw, receipt))
+            self.assertFalse(right.exists())
+            with self.assertRaises(PermissionError):
+                backup.recover_backup(backup_id, phrase, local, cloud,
+                    expected_receipt=dict(receipt, signature="0"*128), repair=True)
+            self.assertFalse(right.exists())
+            backup.recover_backup(backup_id, phrase, local, cloud, expected_receipt=receipt, repair=True)
+            self.assertEqual(right.read_bytes(), original)
+            right.write_bytes(b"conflicting ciphertext")
+            with self.assertRaises(PermissionError):
+                backup.recover_backup(backup_id, phrase, local, cloud, expected_receipt=receipt, repair=True)
+            self.assertEqual(right.read_bytes(), b"conflicting ciphertext")
+            self.assertEqual(left.read_bytes(), original)
+            right.unlink()
+            target = backup.extract_for_review(backup_id, phrase, local, cloud, out,
+                expected_receipt=receipt, consent=True)
+            self.assertEqual(target.name, "historical-review-only.json")
+            self.assertEqual(target.read_bytes(), raw)
+            with self.assertRaises(FileExistsError):
+                backup.extract_for_review(backup_id, phrase, local, cloud, out,
+                    expected_receipt=receipt, consent=True)
+            self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_live_backup_export_requires_pinned_receipt_and_keeps_wallet_unchanged(self):
+        from blackchpok_ide import history_backup as backup, device_key_store as device
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, _, _, _ = self._transition_fixture()
+            raw = self.path.read_bytes()
+            local, cloud = (self.path.parent / p for p in ("local", "cloud"))
+            local.mkdir()
+            cloud.mkdir()
+            phrase = "synthetic history recovery phrase"
+            with patch.object(device, "require_review_receipt", return_value=receipt) as require:
+                result = backup.export_live_backup(chain, phrase, local, cloud, consent=True)
+            self.assertEqual(require.call_count, 2)
+            self.assertEqual(backup.recover_backup(result, phrase, local, cloud,
+                expected_receipt=receipt), (raw, receipt))
+            self.assertEqual(self.path.read_bytes(), raw)
+            chain._save_chain.assert_not_called()
+
+    def test_native_migration_checkpoint_pins_exact_backup_and_rotation(self):
+        from blackchpok_ide import history_backup as backup, migration_checkpoint as checkpoint
+        from blackchpok_ide import member_rotation as rotation, device_key_store as device
+        from blackchpok_ide import portable_key_vault as vault
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, _, _, _ = self._transition_fixture(include_other=True)
+            local, cloud = (self.path.parent / p for p in ("local", "cloud"))
+            local.mkdir()
+            cloud.mkdir()
+            chain.wallet_path = local / "chpok_wallet.key"
+            raw = self.path.read_bytes()
+            hp, rp = "synthetic history recovery phrase", "synthetic member recovery phrase"
+            entries = {(device._SERVICE, device._review_receipt_account(chain.address)): json.dumps(receipt)}
+            backend = Mock()
+            backend.get_password.side_effect = lambda service, account: entries.get((service, account))
+            backend.set_password.side_effect = lambda service, account, value: entries.__setitem__((service, account), value)
+            with patch.object(device, "_native_backend", return_value=backend), patch.object(
+                    device, "_checkpoint_lock_path", return_value=self.path.parent/"native.lock"), patch.object(
+                    mesh, "find_desktop_gdrive_vault", return_value=cloud):
+                backup_id = backup.export_live_backup(chain, hp, local, cloud, consent=True)
+                left, right = backup._paths(local, cloud, backup_id)
+                ciphertext = right.read_bytes()
+                right.unlink()
+                with self.assertRaises(OSError):
+                    checkpoint.pin_backup(chain.address, backup_id, hp, local, cloud, consent=True)
+                right.write_bytes(ciphertext)
+                pin = checkpoint.pin_backup(chain.address, backup_id, hp, local, cloud, consent=True)
+                self.assertIsNone(pin["rotation"])
+                self.assertFalse(pin["activation_authorized"])
+                staged = rotation.stage_rotation(chain, encrypted_owner=("revision", "checkpoint", "phrase"),
+                    recovery_passphrase=rp, totp_code="123456", consent=True)
+                roots = rotation._staging_dirs(local, cloud)
+                _, cloud_revision = vault._revision_dirs(*roots, staged["revision"])
+                metadata = cloud_revision / rotation.REVIEW_FILE
+                original = metadata.read_bytes()
+                metadata.unlink()
+                with self.assertRaises(PermissionError):
+                    checkpoint.pin_rotation(chain.address, history_passphrase=hp, rotation_passphrase=rp,
+                        revision=staged["revision"], local=local, cloud=cloud, consent=True)
+                self.assertIsNone(checkpoint.load(chain.address)["rotation"])
+                metadata.write_bytes(original)
+                pin = checkpoint.pin_rotation(chain.address, history_passphrase=hp, rotation_passphrase=rp,
+                    revision=staged["revision"], local=local, cloud=cloud, consent=True)
+                self.assertEqual(pin["rotation"]["revision"], staged["revision"])
+                self.assertFalse(pin["activation_authorized"])
+                from blackchpok_ide import opening_state
+                opening = opening_state.review_pinned(chain, hp, rp, local, cloud)
+                self.assertTrue(opening["native_checkpoint_verified"])
+                self.assertEqual(opening["history_copies_verified"], 2)
+                self.assertEqual(opening["rotation_copies_verified"], 2)
+                self.assertTrue(opening["balance_conserved"])
+                self.assertFalse(opening["activation_authorized"])
+                metadata.unlink()
+                with self.assertRaises(PermissionError):
+                    opening_state.review_pinned(chain, hp, rp, local, cloud)
+                self.assertFalse(metadata.exists())
+                report = checkpoint.verify_pinned_rotation(chain.address, history_passphrase=hp,
+                    rotation_passphrase=rp, local=local, cloud=cloud)
+                self.assertTrue(report["native_checkpoint_verified"])
+                self.assertEqual(report["unresolved_account_count"], 1)
+                self.assertFalse(metadata.exists())
+                checkpoint.verify_pinned_rotation(chain.address, history_passphrase=hp,
+                    rotation_passphrase=rp, local=local, cloud=cloud, repair=True)
+                self.assertEqual(metadata.read_bytes(), original)
+                import shutil
+                shutil.rmtree(cloud / rotation.STAGING)
+                report = checkpoint.verify_pinned_rotation(chain.address, history_passphrase=hp,
+                    rotation_passphrase=rp, local=local, cloud=cloud)
+                self.assertTrue(report["native_checkpoint_verified"])
+                self.assertFalse((cloud / rotation.STAGING).exists())
+                checkpoint.verify_pinned_rotation(chain.address, history_passphrase=hp,
+                    rotation_passphrase=rp, local=local, cloud=cloud, repair=True)
+                self.assertEqual(metadata.read_bytes(), original)
+                right.unlink()
+                restored, _, actual = checkpoint.recover_pinned(chain.address, hp, local, cloud, repair=True)
+                self.assertEqual(restored, raw)
+                self.assertEqual(actual, pin)
+                self.assertEqual(right.read_bytes(), ciphertext)
+                other = backup.create_backup(raw, receipt, hp, local, cloud, consent=True)
+                with self.assertRaises(PermissionError):
+                    checkpoint.pin_backup(chain.address, other, hp, local, cloud, consent=True)
+                self.assertEqual(checkpoint.load(chain.address), pin)
+            self.assertEqual(self.path.read_bytes(), raw)
+            chain._save_chain.assert_not_called()
+
+
+    def test_migration_recovery_status_does_not_start_wallet_or_prompt(self):
+        from blackchpok_ide import migration_recovery as cli, device_key_store as device
+        from blackchpok_ide import migration_checkpoint as checkpoint
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, _, _, _ = self._transition_fixture()
+            raw = self.path.read_bytes()
+            with patch.object(mesh, "default_chain_dir", return_value=self.path.parent), patch.object(
+                    device, "load_review_receipt", return_value=receipt), patch.object(
+                    checkpoint, "load", return_value=None), patch.object(
+                    cli.getpass, "getpass") as prompt, patch.object(
+                    mesh.BlackChpokChain, "__init__", side_effect=AssertionError("Wallet init forbidden")) as open_wallet:
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(cli.main(["status", "--wallet", chain.address]), 0)
+                result = json.loads(output.getvalue())
+                self.assertEqual(result["receipt_status"], "MATCH")
+                self.assertFalse(result["backup_selected"])
+                self.assertFalse(result["activation_authorized"])
+                self.assertNotIn(chain.address, output.getvalue())
+                prompt.assert_not_called()
+                open_wallet.assert_not_called()
+            self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_migration_recovery_requires_explicit_consent_before_access(self):
+        from blackchpok_ide import migration_recovery as cli
+        with patch.object(mesh, "default_chain_dir") as directory, patch.object(
+                cli.getpass, "getpass") as prompt, contextlib.redirect_stderr(io.StringIO()):
+            for mode in sorted(cli.MUTATING):
+                with self.subTest(mode=mode), self.assertRaises(SystemExit) as error:
+                    cli.main([mode])
+                self.assertEqual(error.exception.code, 2)
+            directory.assert_not_called()
+            prompt.assert_not_called()
+
+    def test_native_checkpoint_rejects_ambiguous_or_activation_metadata(self):
+        from blackchpok_ide import migration_checkpoint as checkpoint, device_key_store as device
+        doc = {"format": checkpoint.FORMAT, "archive_sha256": "a"*64,
+               "receipt_sha256": "b"*64, "backup_id": "c"*64,
+               "rotation": None, "activation_authorized": False}
+        self.assertEqual(checkpoint._parse(json.dumps(doc)), doc)
+        for invalid in (json.dumps(dict(doc, activation_authorized=True)),
+                        json.dumps(dict(doc, rotation={"revision": "d"*32})),
+                        json.dumps(doc).replace('"rotation":', '"rotation": null, "rotation":')):
+            with self.assertRaises(device.DeviceStoreUnavailable):
+                checkpoint._parse(invalid)
+
+
+    def test_offline_readiness_reports_unknown_funds_without_initializing_node(self):
+        from blackchpok_ide import migration_recovery as cli, device_key_store as device
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, _, _, _ = self._transition_fixture(include_other=True)
+            raw = self.path.read_bytes()
+            wallet = dict(chain._read_wallet_data(), totp_secret=chain.totp_secret)
+            wallet_path = self.path.parent / "chpok_wallet.key"
+            wallet_path.write_text(json.dumps(wallet), encoding="utf-8")
+            original = wallet_path.read_bytes()
+            with patch.object(device, "load_startup_policy", return_value=None), patch.object(
+                    device, "load_review_receipt", return_value=receipt), patch.object(
+                    mesh.BlackChpokChain, "__init__", side_effect=AssertionError("Live node forbidden")) as init:
+                report = cli.readiness(self.path.parent)
+                init.assert_not_called()
+            self.assertEqual(report["receipt_status"], "MATCH")
+            self.assertEqual(report["identity_source"], "DISK_WALLET_DERIVATION_NOT_RUNNING_NODE")
+            self.assertEqual(report["unattributed_balance_evidence"]["account_count"], 1)
+            self.assertFalse(report["activation_authorized"])
+            self.assertFalse(report["local_identity_evidence"]["fresh_authenticator_verified"])
+            encoded = json.dumps(report)
+            for secret in (chain._secret, chain.address, chain.totp_secret, "chpok1"+"e"*38):
+                self.assertNotIn(secret, encoded)
+            self.assertEqual(wallet_path.read_bytes(), original)
+            self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_recovery_prompt_refuses_visible_input_fallback(self):
+        import warnings
+        from blackchpok_ide import migration_recovery as cli
+        def unsafe_prompt(_):
+            warnings.warn("Synthetic no-echo failure", cli.getpass.GetPassWarning)
+            self.fail("Visible recovery input must not be read")
+        with patch.object(cli.getpass, "getpass", side_effect=unsafe_prompt):
+            with self.assertRaises(cli.getpass.GetPassWarning):
+                cli._prompt("Synthetic prompt: ")
+
+
+    def test_history_backup_refuses_aliased_copies(self):
+        import os
+        from blackchpok_ide import history_backup as backup
+        local, cloud = (self.path.parent / p for p in ("local", "cloud"))
+        local.mkdir()
+        cloud.mkdir()
+        left, right = backup._paths(local, cloud, "a"*64, create=True)
+        left.write_bytes(b"synthetic")
+        os.link(left, right)
+        with self.assertRaisesRegex(ValueError, "same file"):
+            backup._paths(local, cloud, "a"*64)
+
+    def test_repair_unselected_refuses_to_change_existing_native_selection(self):
+        from blackchpok_ide import migration_recovery as cli, device_key_store as device
+        from blackchpok_ide import migration_checkpoint as checkpoint, history_backup as history
+        with patch.object(mesh, "default_chain_dir", return_value=self.path.parent), patch.object(
+                mesh, "find_desktop_gdrive_vault", return_value=self.path.parent/"cloud"), patch.object(
+                cli, "_prompt", return_value="synthetic recovery phrase"), patch.object(
+                device, "load_review_receipt", return_value={"fixture": True}), patch.object(
+                checkpoint, "load", return_value={"backup_id": "a"*64}), patch.object(
+                history, "recover_backup") as repair, contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(["repair-unselected", "--wallet", self.address,
+                "--backup-id", "b"*64, "--consent"]), 2)
+            repair.assert_not_called()
+            self.assertFalse(json.loads(out.getvalue())["activation_authorized"])
+
+
+    def _opening_fixture(self, *, include_other=True):
+        from blackchpok_ide import member_rotation as rotation
+        chain, receipt, legacy, _, member = self._transition_fixture(include_other=include_other)
+        raw = self.path.read_bytes()
+        new_secret = "synthetic opening state independent member"
+        plan = rotation.prepare_rotation(raw, receipt, old_public=member, legacy_address=legacy,
+                                         new_public=rotation._public(new_secret))
+        certificate = {"plan": plan, "signatures": {
+            "OLD_MEMBER": rotation._sign(chain._secret, rotation.message(plan, "OLD_MEMBER")),
+            "NEW_MEMBER": rotation._sign(new_secret, rotation.message(plan, "NEW_MEMBER")),
+            "OWNER": mesh.sign_ed25519_message(self.private, rotation.message(plan, "OWNER"))}}
+        staged = {"certificate": certificate, "revision": "a"*32, "checkpoint": "b"*64,
+                  "activation_authorized": False}
+        staged["recovery_signature"] = rotation._sign(new_secret, rotation.recovery_message(staged))
+        return raw, receipt, staged
+
+    def test_opening_rehearsal_conserves_supply_and_separates_unknown_funds(self):
+        from blackchpok_ide import opening_state
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            raw, receipt, staged = self._opening_fixture()
+            candidate = opening_state.prepare(raw, receipt, staged)
+            plan = staged["certificate"]["plan"]
+            self.assertEqual(candidate["quarantined_accounts_micro_chpok"], {"chpok1" + "e"*38: 1_000_000})
+            self.assertEqual(candidate["attributed_accounts_micro_chpok"][plan["new_canonical_address"]], 1_000_392)
+            self.assertNotIn("chpok1" + "e"*38, candidate["attributed_accounts_micro_chpok"])
+            self.assertEqual(set(candidate["retired_member_addresses"]),
+                             {plan["legacy_address"], plan["old_canonical_address"]})
+            report = opening_state.summarize(candidate)
+            self.assertTrue(report["balance_conserved"])
+            self.assertEqual(report["quarantined_micro_chpok"], 1_000_000)
+            self.assertTrue(report["authenticator_commitment_retained"])
+            self.assertFalse(report["activation_authorized"])
+            self.assertFalse(report["consensus_transition_implemented"])
+            self.assertTrue(opening_state.verify(raw, receipt, staged, candidate))
+            self.assertEqual(candidate, opening_state.prepare(raw, receipt, staged))
+            self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_opening_rehearsal_rejects_modified_candidate_and_signatures(self):
+        from blackchpok_ide import opening_state
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            raw, receipt, staged = self._opening_fixture()
+            candidate = opening_state.prepare(raw, receipt, staged)
+            for changed in (dict(candidate, activation_authorized=True),
+                            dict(candidate, quarantined_accounts_micro_chpok={}),
+                            dict(candidate, minted_micro_chpok=candidate["minted_micro_chpok"]+1),
+                            dict(candidate, governance_policy="IMPORT_LEGACY"),
+                            dict(candidate, authenticator_commitment=None)):
+                self.assertFalse(opening_state.verify(raw, receipt, staged, changed))
+            self.assertFalse(opening_state.verify(raw+b" ", receipt, staged, candidate))
+            with self.assertRaises(PermissionError):
+                opening_state.prepare(raw, receipt, dict(staged, checkpoint="c"*64))
+
+    def test_opening_rehearsal_without_unresolved_funds_still_never_authorizes_activation(self):
+        from blackchpok_ide import opening_state
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            raw, receipt, staged = self._opening_fixture(include_other=False)
+            candidate = opening_state.prepare(raw, receipt, staged)
+            report = opening_state.summarize(candidate)
+            self.assertEqual(report["unresolved_account_count"], 0)
+            self.assertEqual(report["quarantined_micro_chpok"], 0)
+            self.assertFalse(report["activation_authorized"])
+            self.assertTrue(report["balance_conserved"])
+
+
+    def _rehearsal_transfer(self, raw, receipt, staged, *, sender=None, recipient=None,
+                            secret="synthetic opening state independent member",
+                            amount=392, sequence=1, previous=None, treasury=False):
+        from blackchpok_ide import consensus_rehearsal as consensus, opening_state
+        from blackchpok_ide import member_rotation as rotation, ledger_transition as transition
+        candidate = opening_state.prepare(raw, receipt, staged)
+        root = transition._hash(candidate)
+        public = self.public if treasury else rotation._public(secret)
+        event = {"domain": consensus.DOMAIN, "opening_sha256": root,
+                 "sequence": sequence, "previous_sha256": previous or root,
+                 "sender": sender or (mesh.OWNER_TREASURY_ADDRESS if treasury else mesh.address_from_pubkey(public)),
+                 "recipient": recipient or mesh.address_from_pubkey(rotation._public("synthetic destination member")),
+                 "public_key": public, "amount_micro_chpok": amount, "signature": ""}
+        message = consensus.signing_message(event)
+        event["signature"] = (mesh.sign_ed25519_message(self.private, message) if treasury
+                              else rotation._sign(secret, message))
+        return event
+
+    def test_consensus_rehearsal_replays_signed_member_and_treasury_transfers(self):
+        from blackchpok_ide import consensus_rehearsal as consensus
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            raw, receipt, staged = self._opening_fixture()
+            event = self._rehearsal_transfer(raw, receipt, staged)
+            second = self._rehearsal_transfer(raw, receipt, staged, treasury=True, sequence=2,
+                previous=consensus.transfer_digest(event), recipient=event["sender"], amount=100)
+            result = consensus.replay(raw, receipt, staged, [event, second])
+            self.assertEqual(result, consensus.replay(raw, receipt, staged, [event, second]))
+            self.assertEqual(result["sequence"], 2)
+            self.assertEqual(result["available_accounts_micro_chpok"][event["sender"]], 1_000_100)
+            self.assertEqual(result["available_accounts_micro_chpok"][event["recipient"]], 392)
+            self.assertEqual(result["quarantined_accounts_micro_chpok"], {"chpok1"+"e"*38: 1_000_000})
+            self.assertEqual(sum(result["available_accounts_micro_chpok"].values())
+                             + sum(result["quarantined_accounts_micro_chpok"].values()),
+                             result["minted_micro_chpok"] - result["burned_micro_chpok"])
+            self.assertFalse(result["activation_authorized"])
+            self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_consensus_rehearsal_rejects_tampering_replay_and_cross_opening(self):
+        from blackchpok_ide import consensus_rehearsal as consensus
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            raw, receipt, staged = self._opening_fixture()
+            event = self._rehearsal_transfer(raw, receipt, staged)
+            for invalid in (dict(event, signature="f"*128), dict(event, amount_micro_chpok=393),
+                            dict(event, opening_sha256="f"*64), dict(event, previous_sha256="f"*64),
+                            dict(event, sequence=True), dict(event, domain="LEGACY")):
+                with self.assertRaises(PermissionError):
+                    consensus.replay(raw, receipt, staged, [invalid])
+            with self.assertRaises(PermissionError):
+                consensus.replay(raw, receipt, staged, [event, event])
+            with self.assertRaises(PermissionError):
+                consensus.replay(raw+b" ", receipt, staged, [event])
+
+    def test_consensus_rehearsal_rejects_blocked_accounts_and_unverified_treasury(self):
+        from blackchpok_ide import consensus_rehearsal as consensus
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            raw, receipt, staged = self._opening_fixture()
+            plan = staged["certificate"]["plan"]
+            for kwargs in ({"recipient": "chpok1"+"e"*38}, {"sender": "chpok1"+"e"*38},
+                           {"recipient": plan["legacy_address"]}, {"sender": plan["old_canonical_address"]},
+                           {"sender": mesh.OWNER_TREASURY_ADDRESS},
+                           {"recipient": plan["new_canonical_address"]}):
+                event = self._rehearsal_transfer(raw, receipt, staged, **kwargs)
+                with self.assertRaises(PermissionError):
+                    consensus.replay(raw, receipt, staged, [event])
+
+    def test_consensus_rehearsal_rejects_noninteger_and_excessive_amounts(self):
+        from blackchpok_ide import consensus_rehearsal as consensus
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            raw, receipt, staged = self._opening_fixture()
+            for amount in (True, 0, -1, 1.5, 1_000_393):
+                event = self._rehearsal_transfer(raw, receipt, staged, amount=amount)
+                with self.assertRaises((ValueError, PermissionError)):
+                    consensus.replay(raw, receipt, staged, [event])
+            with self.assertRaises(ValueError):
+                consensus.replay(raw, receipt, staged, [None]*(consensus.MAX_TRANSFERS+1))
+            result = consensus.replay(raw, receipt, staged, [])
+            self.assertEqual(result["sequence"], 0)
+            self.assertEqual(result["opening_sha256"], result["last_transfer_sha256"])
+            self.assertFalse(result["consensus_transition_implemented"])
+
+
 if __name__ == "__main__":
     unittest.main()

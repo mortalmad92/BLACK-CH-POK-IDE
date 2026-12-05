@@ -1050,8 +1050,42 @@ class ChpokBlock:
 
 
 TEST_SIMULATION_CLIENT_SEED = hashlib.sha256(b"BLACKCHPOK_OFFICIAL_P2P_SIMULATION_CLIENT_V1").hexdigest()
-TEST_SIMULATION_CLIENT_PUBKEY, TEST_SIMULATION_CLIENT_PRIVKEY = generate_ed25519_keypair(TEST_SIMULATION_CLIENT_SEED)
+TEST_SIMULATION_CLIENT_PRIVKEY, TEST_SIMULATION_CLIENT_PUBKEY = generate_ed25519_keypair(TEST_SIMULATION_CLIENT_SEED)
 TEST_SIMULATION_CLIENT_ADDRESS = address_from_pubkey(TEST_SIMULATION_CLIENT_PUBKEY)
+# The earlier implementation accidentally hashed the private seed as a public
+# key. Keep that old reserved address forbidden as well as the legacy wallet
+# derivation; correcting the fixture must not reopen either historical alias.
+TEST_SIMULATION_CLIENT_MISLABELED_ADDRESS = address_from_pubkey(TEST_SIMULATION_CLIENT_PRIVKEY)
+TEST_SIMULATION_CLIENT_LEGACY_ADDRESS = "chpok1" + hashlib.sha256(
+    TEST_SIMULATION_CLIENT_SEED.encode("utf-8")).hexdigest()[:38]
+TEST_SIMULATION_CLIENT_ADDRESSES = frozenset({
+    TEST_SIMULATION_CLIENT_ADDRESS, TEST_SIMULATION_CLIENT_MISLABELED_ADDRESS,
+    TEST_SIMULATION_CLIENT_LEGACY_ADDRESS,
+})
+
+# The loopback GPU worker also needs an explicitly reserved identity; a
+# randomly derived test address cannot be recognized by live validators.
+TEST_SIMULATION_WORKER_SEED = hashlib.sha256(b"BLACKCHPOK_OFFICIAL_P2P_SIMULATION_WORKER_V1").hexdigest()
+TEST_SIMULATION_WORKER_PRIVKEY, TEST_SIMULATION_WORKER_PUBKEY = generate_ed25519_keypair(TEST_SIMULATION_WORKER_SEED)
+TEST_SIMULATION_WORKER_ADDRESS = address_from_pubkey(TEST_SIMULATION_WORKER_PUBKEY)
+TEST_SIMULATION_ADDRESSES = TEST_SIMULATION_CLIENT_ADDRESSES | frozenset({
+    TEST_SIMULATION_WORKER_ADDRESS,
+    address_from_pubkey(TEST_SIMULATION_WORKER_PRIVKEY),
+    "chpok1" + hashlib.sha256(TEST_SIMULATION_WORKER_SEED.encode("utf-8")).hexdigest()[:38],
+})
+TEST_SIMULATION_PUBLIC_KEYS = frozenset({
+    TEST_SIMULATION_CLIENT_PUBKEY.lower(), TEST_SIMULATION_WORKER_PUBKEY.lower(),
+})
+
+
+def is_simulation_client_block(block: ChpokBlock) -> bool:
+    """Recognize the reserved deterministic test identity and its aliases."""
+    if block.sender in TEST_SIMULATION_ADDRESSES or block.recipient in TEST_SIMULATION_ADDRESSES:
+        return True
+    parts = block.signature.partition("|2FA:")[0].split(":", 2)
+    return (len(parts) == 3 and parts[0] == "ed25519"
+            and parts[1].lower() in TEST_SIMULATION_PUBLIC_KEYS)
+
 
 DEFAULT_NETWORK_PARAMS = {
     "worker_share_pct": 90.0, "treasury_fee_pct": 7.0, "burn_pct": 3.0,
@@ -1159,6 +1193,10 @@ class BlackChpokChain:
         self.chain_path = base / "chpok_ledger.json"
         self.params_path = base / "network_params.json"
         self.cloud_mirror_path = base / "google_drive_vault.enc"
+        # An existing wallet with a missing ledger is a recovery case, not
+        # first launch. Never silently mint a replacement genesis.
+        if (self.wallet_path.exists() or self.wallet_path.is_symlink()) and not self.chain_path.is_file():
+            raise PermissionError("Existing wallet requires its original ledger; recovery required.")
         self._lock = threading.Lock()
         self.params = self._load_params()
         self.address, self._secret, self.totp_secret, self.passkey_enabled, self.google_email = self._load_wallet()
@@ -2432,14 +2470,22 @@ class BlackChpokChain:
         return hashlib.sha256(f"{b_idx}|{ts:.6f}|{prev}|{snd}|{rcp}|{amt:.6f}|{fee:.6f}|{burn:.6f}|{fp}|{tok}|{sig}".encode()).hexdigest()
 
     def _load_or_init_chain(self) -> list[ChpokBlock]:
-        if self.chain_path.is_file():
+        from . import ledger_disk
+        if self.chain_path.exists() or self.chain_path.is_symlink():
             try:
-                loaded = [ChpokBlock(**b) for b in json.loads(self.chain_path.read_text(encoding="utf-8"))]
+                raw = ledger_disk.read_bytes(self.chain_path)
+                loaded = [ChpokBlock(**b) for b in ledger_disk.decode_rows(raw)]
                 if loaded and self.verify_chain(loaded):
+                    current = ledger_disk.digest(raw)
+                    if hasattr(self, "_ledger_disk_digest") and self._ledger_disk_digest != current:
+                        raise PermissionError("Ledger changed on disk; restart and reconcile.")
+                    self._ledger_disk_digest = current
                     return loaded
-            except Exception as exc:
+            except (OSError, ValueError, TypeError, OverflowError, RecursionError) as exc:
                 raise ValueError("Could not load the existing CHPOK ledger.") from exc
             raise ValueError("The existing CHPOK ledger failed hash verification.")
+        if hasattr(self, "_ledger_disk_digest") or hasattr(self, "blocks"):
+            raise PermissionError("Existing ledger missing; recovery required.")
         ts = time.time()
         sig = hmac.new(self._secret.encode(), b"GENESIS", hashlib.sha256).hexdigest()
         h = self._compute_hash(0, ts, "0" * 64, "GENESIS", OWNER_TREASURY_ADDRESS, 1000000.0, 0.0, 0.0, "GENESIS", 0, sig)
@@ -2448,31 +2494,34 @@ class BlackChpokChain:
         return genesis
 
     def _save_chain(self, blocks: list[ChpokBlock]) -> None:
+        if getattr(self, "_ledger_recovery_required", False):
+            raise PermissionError("Ledger publication requires restart and reconciliation.")
         if getattr(self, "_startup_selection_required", False):
             self._require_configured_ledger(blocks)
         elif not getattr(self, "_isolated", False):
             from .device_key_store import legacy_startup_blocked
             if legacy_startup_blocked(self.chain_path.parent):
                 raise PermissionError("Encrypted startup selected; restart before writing ledger.")
-        document = json.dumps([asdict(b) for b in blocks], indent=2, allow_nan=False)
-        temporary_path = None
+        from . import ledger_disk
+        document = json.dumps([asdict(b) for b in blocks], indent=2, allow_nan=False).encode("utf-8")
+        expected = getattr(self, "_ledger_disk_digest", None)
+        if expected is None and hasattr(self, "blocks"):
+            raise PermissionError("Ledger publication requires a loaded disk checkpoint.")
+        self._ledger_disk_digest = ledger_disk.publish(self.chain_path, document, expected)
+        # The atomic replace already succeeded. Publish the committed list
+        # in memory before touching secondary caches, so a later cache error
+        # cannot make the caller retry against the pre-commit history.
+        if hasattr(self, "blocks"):
+            self.blocks = list(blocks)
         try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=self.chain_path.parent, delete=False,
-            ) as temporary:
-                temporary_path = Path(temporary.name)
-                temporary.write(document)
-                temporary.flush()
-                os.fsync(temporary.fileno())
-            temporary_path.replace(self.chain_path)
-        finally:
-            if temporary_path is not None:
-                temporary_path.unlink(missing_ok=True)
-        if blocks:
-            last_b = blocks[-1]
-            self.replay_guard.register_blockhash(getattr(last_b, "block_hash", ""))
-            self.fork_consensus.record_vote(int(getattr(last_b, "index", 0)), getattr(last_b, "block_hash", ""))
-        self.sync_params_from_chain(blocks)
+            if blocks:
+                last_b = blocks[-1]
+                self.replay_guard.register_blockhash(getattr(last_b, "block_hash", ""))
+                self.fork_consensus.record_vote(int(getattr(last_b, "index", 0)), getattr(last_b, "block_hash", ""))
+            self.sync_params_from_chain(blocks)
+        except Exception as exc:
+            self._ledger_recovery_required = True
+            raise RuntimeError("Ledger saved; secondary state update failed. Restart and reconcile before retrying.") from exc
 
     def verify_chain(self, blocks: list[ChpokBlock] | None = None) -> bool:
         chain = blocks if blocks is not None else self.blocks
@@ -2689,7 +2738,7 @@ class BlackChpokChain:
                 if not raw_sig_2fa or not hmac.compare_digest(raw_sig_2fa, exp_p2fa):
                     return False, f"Consensus 2FA proof missing or forged at #{b.index}"
             if not getattr(self, "_isolated", False):
-                if b.sender == TEST_SIMULATION_CLIENT_ADDRESS or b.recipient == TEST_SIMULATION_CLIENT_ADDRESS:
+                if is_simulation_client_block(b):
                     return False, f"Anti-dupe violation: TEST_SIMULATION_CLIENT_ADDRESS is forbidden on live mainnet ledger at #{b.index}"
             if b.recipient == "CHPOK_GOVERNANCE":
                 try:
@@ -2767,6 +2816,12 @@ class BlackChpokChain:
                 # Snapshot the supplied list; block values are independently
                 # reconstructed by the network reader.
                 proposed = list(candidate)
+                # A longer valid remote chain is not authorization to discard
+                # an unaudited local history. Preserve it for explicit migration.
+                if not getattr(self, "_isolated", False):
+                    local_ok, _ = self.validate_ledger_security(self.blocks)
+                    if not local_ok:
+                        return False
                 ok, _ = self.validate_ledger_security(proposed)
                 if not ok:
                     return False
@@ -2851,8 +2906,12 @@ class BlackChpokChain:
                 sig = f"ed25519:{self.public_key_hex}:{_poi_ed}"
             bh = self._compute_hash(idx, ts, prev.block_hash, "COINBASE_POI", self.address, net, fee, burn, gpu_fingerprint, int(tokens_computed), sig)
             blk = ChpokBlock(idx, ts, prev.block_hash, "COINBASE_POI", self.address, net, fee, burn, gpu_fingerprint, int(tokens_computed), sig, bh)
-            self.blocks.append(blk)
-            self._save_chain(self.blocks)
+            candidate = self.blocks + [blk]
+            ok, reason = self.validate_ledger_security(candidate)
+            if not ok:
+                raise PermissionError("PoI ledger security audit failed: " + reason)
+            self._save_chain(candidate)
+            self.blocks = candidate
             return blk
 
     def transfer(self, *, recipient: str, amount: float, totp_code: str = "",
@@ -2896,16 +2955,12 @@ class BlackChpokChain:
                 sig = f"{sig}|2FA:{_p2fa}"
             bh = self._compute_hash(idx, ts, prev.block_hash, snd_addr, rcp, amt, fee, burn, "TX", 0, sig)
             blk = ChpokBlock(idx, ts, prev.block_hash, snd_addr, rcp, amt, fee, burn, "TX", 0, sig, bh)
-            if encrypted_owner is not None:
-                candidate = self.blocks + [blk]
-                ok, reason = self.validate_ledger_security(candidate)
-                if not ok:
-                    raise ValueError(reason)
-                self._save_chain(candidate)
-                self.blocks = candidate
-            else:
-                self.blocks.append(blk)
-                self._save_chain(self.blocks)
+            candidate = self.blocks + [blk]
+            ok, reason = self.validate_ledger_security(candidate)
+            if not ok:
+                raise ValueError(reason)
+            self._save_chain(candidate)
+            self.blocks = candidate
             return blk
 
 
@@ -2947,8 +3002,12 @@ class BlackChpokChain:
                 sig = f"ed25519:{self.public_key_hex}:{_tx_ed}"
             bh = self._compute_hash(idx, ts, prev.block_hash, snd_addr, "CHPOK_GLOBAL_CHAT", 0.0, treasury_cut, burn, fp, 0, sig)
             blk = ChpokBlock(idx, ts, prev.block_hash, snd_addr, "CHPOK_GLOBAL_CHAT", 0.0, treasury_cut, burn, fp, 0, sig, bh)
-            self.blocks.append(blk)
-            self._save_chain(self.blocks)
+            candidate = self.blocks + [blk]
+            ok, reason = self.validate_ledger_security(candidate)
+            if not ok:
+                raise PermissionError("On-chain chat ledger audit failed: " + reason)
+            self._save_chain(candidate)
+            self.blocks = candidate
             return blk
 
 

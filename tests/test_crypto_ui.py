@@ -102,14 +102,14 @@ class BackupDialogTests(unittest.TestCase):
         self.chain.prepare_encrypted_key_backup.return_value = {"wallet": "SYNCED"}
         self.ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain),
                                   _owner_access_allowed=lambda: False)
-        for name in ("messagebox", "simpledialog", "ask_2fa_numpad_dialog"):
+        for name in ("messagebox", "simpledialog", "ask_2fa_numpad_dialog", "ask_generated_recovery_phrase"):
             p = patch.object(wallet_dialog, name)
             setattr(self, name, p.start())
             self.addCleanup(p.stop)
         self.messagebox.askyesno.return_value = True
         self.ask_2fa_numpad_dialog.return_value = "123456"
         self.password = "synthetic recovery phrase 42"
-        self.simpledialog.askstring.side_effect = [self.password, self.password]
+        self.ask_generated_recovery_phrase.return_value = self.password
 
     def invoke(self):
         wallet_dialog.WalletCabinetDialog._prepare_encrypted_backup(self.ui)
@@ -119,6 +119,7 @@ class BackupDialogTests(unittest.TestCase):
         self.chain.prepare_encrypted_key_backup.assert_called_once_with(
             self.password, consent=True, include_owner=False, totp_code="123456", new_revision=True)
         self.messagebox.askyesno.assert_called_once()
+        self.ask_generated_recovery_phrase.assert_called_once_with(self.ui, "MEMBER")
         self.messagebox.showinfo.assert_called_once()
 
     def test_cancel_and_missing_2fa_do_not_stage(self):
@@ -130,8 +131,8 @@ class BackupDialogTests(unittest.TestCase):
         self.chain.prepare_encrypted_key_backup.assert_not_called()
         self.simpledialog.askstring.assert_not_called()
 
-    def test_mismatched_passphrase_does_not_stage(self):
-        self.simpledialog.askstring.side_effect = [self.password, "different phrase"]
+    def test_cancelled_phrase_confirmation_does_not_stage(self):
+        self.ask_generated_recovery_phrase.return_value = None
         self.invoke()
         self.chain.prepare_encrypted_key_backup.assert_not_called()
 
@@ -139,7 +140,7 @@ class BackupDialogTests(unittest.TestCase):
         self.ui._owner_access_allowed = lambda: True
         self.chain.prepare_encrypted_key_backup.return_value = {"wallet": "SYNCED", "owner": "SYNCED"}
         owner = "independent synthetic owner phrase"
-        self.simpledialog.askstring.side_effect = [self.password, self.password, owner, owner]
+        self.ask_generated_recovery_phrase.side_effect = [self.password, owner]
         self.invoke()
         self.assertEqual(self.messagebox.askyesno.call_count, 2)
         self.chain.prepare_encrypted_key_backup.assert_called_once_with(
@@ -148,7 +149,7 @@ class BackupDialogTests(unittest.TestCase):
 
     def test_owner_cannot_reuse_wallet_phrase(self):
         self.ui._owner_access_allowed = lambda: True
-        self.simpledialog.askstring.side_effect = [self.password, self.password, self.password]
+        self.ask_generated_recovery_phrase.side_effect = [self.password, self.password]
         self.invoke()
         self.chain.prepare_encrypted_key_backup.assert_not_called()
 
@@ -157,6 +158,28 @@ class BackupDialogTests(unittest.TestCase):
         self.invoke()
         self.messagebox.showinfo.assert_not_called()
         self.assertNotIn("synthetic-sensitive-error", str(self.messagebox.showwarning.call_args))
+
+    def test_owner_cancellation_never_creates_partial_backup(self):
+        self.ui._owner_access_allowed = lambda: True
+        self.ask_generated_recovery_phrase.side_effect = [self.password, None]
+        self.invoke()
+        self.chain.prepare_encrypted_key_backup.assert_not_called()
+        self.ask_2fa_numpad_dialog.assert_not_called()
+
+    def test_fresh_2fa_is_requested_after_both_phrases(self):
+        self.ui._owner_access_allowed = lambda: True
+        events = []
+        def phrase(parent, role):
+            events.append(role)
+            return self.password if role == "MEMBER" else "independent synthetic owner phrase"
+        def totp(*args):
+            events.append("2FA")
+            return "123456"
+        self.ask_generated_recovery_phrase.side_effect = phrase
+        self.ask_2fa_numpad_dialog.side_effect = totp
+        self.invoke()
+        self.assertEqual(events, ["MEMBER", "OWNER", "2FA"])
+        self.chain.prepare_encrypted_key_backup.assert_called_once()
 
 
 class HistoricalReviewDialogTests(unittest.TestCase):
@@ -172,12 +195,11 @@ class HistoricalReviewDialogTests(unittest.TestCase):
         receipt = {"activation_authorized": False}
         for save in (False, True):
             with patch.object(wallet_dialog, "messagebox") as messages, patch.object(
-                    wallet_dialog, "simpledialog") as prompts, patch.object(
+                    wallet_dialog, "ask_owner_credentials", return_value=("b"*32, "c"*64, "synthetic phrase")), patch.object(
                     migration, "prepare_live_review", return_value=("a"*64, {})), patch.object(
                     migration, "sign_live_review", return_value=receipt), patch.object(
                     migration, "persist_live_review") as persist:
                 messages.askyesno.side_effect = [True, save]
-                prompts.askstring.side_effect = ["b"*32, "c"*64, "synthetic phrase"]
                 wallet_dialog.WalletCabinetDialog._sign_historical_state_review(ui)
                 if save:
                     persist.assert_called_once_with(chain, receipt, consent=True)
@@ -256,7 +278,7 @@ class OwnerOperationDialogTests(unittest.TestCase):
         self.chain.get_onchain_2fa_commitment.return_value = ""
         self.ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain),
                                   _require_owner_access=Mock(return_value=True))
-        for name in ("messagebox", "simpledialog", "ask_2fa_numpad_dialog"):
+        for name in ("messagebox", "simpledialog", "ask_2fa_numpad_dialog", "ask_owner_credentials"):
             p = patch.object(wallet_dialog, name)
             setattr(self, name, p.start())
             self.addCleanup(p.stop)
@@ -265,7 +287,7 @@ class OwnerOperationDialogTests(unittest.TestCase):
         self.revision = "a" * 32
         self.digest = "b" * 64
         self.phrase = "synthetic independent owner phrase"
-        self.simpledialog.askstring.side_effect = [self.revision, self.digest, self.phrase]
+        self.ask_owner_credentials.return_value = (self.revision, self.digest, self.phrase)
 
     def invoke(self, operation="mint", **params):
         return wallet_dialog.WalletCabinetDialog._execute_owner_action(
@@ -276,7 +298,7 @@ class OwnerOperationDialogTests(unittest.TestCase):
                 ("mint", self.chain.owner_mint_tokens, {"recipient": "fixture", "amount": 1}),
                 ("governance", self.chain.owner_update_economics, {"worker_pct": 90}),
                 ("transfer", self.chain.transfer, {"recipient": "fixture", "amount": 2})):
-            self.simpledialog.askstring.side_effect = [self.revision, self.digest, self.phrase]
+            self.ask_owner_credentials.return_value = (self.revision, self.digest, self.phrase)
             self.assertIs(self.invoke(operation, **params), method.return_value)
             method.assert_called_once_with(**params, totp_code="123456",
                 encrypted_owner=(self.revision, self.digest, self.phrase))
@@ -285,22 +307,22 @@ class OwnerOperationDialogTests(unittest.TestCase):
         self.messagebox.askyesnocancel.return_value = False
         self.invoke(amount=1)
         self.chain.owner_mint_tokens.assert_called_once_with(amount=1, totp_code="123456")
-        self.simpledialog.askstring.assert_not_called()
+        self.ask_owner_credentials.assert_not_called()
 
     def test_cancelled_owner_operation_never_invokes_core(self):
         self.messagebox.askyesnocancel.return_value = None
         self.assertIsNone(self.invoke())
         self.messagebox.askyesnocancel.return_value = True
-        self.simpledialog.askstring.side_effect = [self.revision, self.digest, None]
+        self.ask_owner_credentials.return_value = None
         self.assertIsNone(self.invoke())
         self.chain.owner_mint_tokens.assert_not_called()
 
     def test_owner_rebind_and_invalid_checkpoint_do_not_execute(self):
         self.ask_2fa_numpad_dialog.return_value = "REBIND_NEEDED"
         self.assertIsNone(self.invoke())
-        self.simpledialog.askstring.assert_not_called()
+        self.ask_owner_credentials.assert_not_called()
         self.ask_2fa_numpad_dialog.return_value = "123456"
-        self.simpledialog.askstring.side_effect = [self.revision, "invalid"]
+        self.ask_owner_credentials.return_value = None
         self.assertIsNone(self.invoke())
         self.chain.owner_mint_tokens.assert_not_called()
 
@@ -318,7 +340,7 @@ class OwnerOperationDialogTests(unittest.TestCase):
 
     def test_encrypted_session_forces_encrypted_operation_without_legacy_choice(self):
         self.ui._encrypted_owner_session = (self.revision, self.digest, "proof")
-        self.simpledialog.askstring.side_effect = [self.phrase]
+        self.ask_owner_credentials.return_value = (self.revision, self.digest, self.phrase)
         self.invoke(amount=1)
         self.messagebox.askyesnocancel.assert_not_called()
         self.chain.owner_mint_tokens.assert_called_once_with(amount=1, totp_code="123456",
@@ -332,7 +354,7 @@ class OwnerOperationDialogTests(unittest.TestCase):
         self.chain.is_owner.assert_not_called()
 
     def test_explicit_encrypted_owner_login_requests_proof(self):
-        self.simpledialog.askstring.side_effect = [self.revision, self.digest, self.phrase]
+        self.ask_owner_credentials.return_value = (self.revision, self.digest, self.phrase)
         self.ui._sync_owner_access = Mock()
         wallet_dialog.WalletCabinetDialog._unlock_encrypted_owner(self.ui)
         self.chain.authorize_encrypted_owner_session.assert_called_once_with(
@@ -536,7 +558,7 @@ class MemberActivationDialogTests(unittest.TestCase):
         self.chain.prepare_encrypted_startup.return_value = "ENCRYPTED_STARTUP_SELECTED_RESTART_REQUIRED"
         self.ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain, stop=Mock()),
                                   master=SimpleNamespace(swarm_p2p=Mock()), _on_close=Mock())
-        for name in ("messagebox", "simpledialog", "ask_2fa_numpad_dialog"):
+        for name in ("messagebox", "simpledialog", "ask_2fa_numpad_dialog", "ask_owner_credentials"):
             p = patch.object(wallet_dialog, name)
             setattr(self, name, p.start())
             self.addCleanup(p.stop)
@@ -580,7 +602,8 @@ class OwnerActivationDialogTests(MemberActivationDialogTests):
         self.chain.is_owner.return_value = True
         self.ui._require_owner_access = Mock(return_value=True)
         revision, digest, phrase = "a"*32, "b"*64, "synthetic independent owner phrase"
-        self.simpledialog.askstring.side_effect = [revision, digest, phrase, "old password", "1234"]
+        self.ask_owner_credentials.return_value = (revision, digest, phrase)
+        self.simpledialog.askstring.side_effect = ["old password", "1234"]
         wallet_dialog.WalletCabinetDialog._activate_owner_encrypted_startup(self.ui)
         self.chain.prepare_encrypted_startup.assert_called_once_with(
             consent=True, current_password="old password", current_pin="1234", totp_code="123456",
@@ -592,7 +615,8 @@ class OwnerActivationDialogTests(MemberActivationDialogTests):
         self.chain._owner_migration_evidence.return_value = True
         self.chain.is_owner.return_value = True
         self.ui._require_owner_access = Mock(side_effect=[True, False])
-        self.simpledialog.askstring.side_effect = ["a"*32, "b"*64, "synthetic phrase", "old password", "1234"]
+        self.ask_owner_credentials.return_value = ("a"*32, "b"*64, "synthetic phrase")
+        self.simpledialog.askstring.side_effect = ["old password", "1234"]
         wallet_dialog.WalletCabinetDialog._activate_owner_encrypted_startup(self.ui)
         self.chain.prepare_encrypted_startup.assert_not_called()
         self.ui.node.stop.assert_not_called()
@@ -607,6 +631,512 @@ class OwnerActivationDialogTests(MemberActivationDialogTests):
             "synthetic independent phrase", consent=True)
         self.assertIsNone(self.ui._encrypted_owner_session)
         self.ui._on_close.assert_called_once()
+
+
+class IndependentChainStatusTests(unittest.TestCase):
+    def test_wallet_button_does_not_open_second_chain_when_server_owns_it(self):
+        from blackchpok_ide import main_window, chain_client
+        ui = SimpleNamespace(swarm_node=None, _chain_session_unavailable=True)
+        health = {"status": "RUNNING", "mode": "LOCAL_RELAY", "authenticated": False,
+                  "audit": {"status": "PASS", "code": "OK", "block_count": 5}}
+        with patch.object(chain_client, "read_chain_health", return_value=health), patch.object(
+                main_window, "messagebox") as messages, patch.object(
+                wallet_dialog, "WalletCabinetDialog") as dialog:
+            main_window.BlackChpokIDE.open_wallet_cabinet(ui)
+            messages.showinfo.assert_called_once()
+            dialog.assert_not_called()
+
+    def test_wallet_button_reports_unavailable_server_without_creating_wallet(self):
+        from blackchpok_ide import main_window, chain_client
+        ui = SimpleNamespace(swarm_node=None, _chain_session_unavailable=True)
+        with patch.object(chain_client, "read_chain_health", return_value={"status": "UNAVAILABLE"}), patch.object(
+                main_window, "messagebox") as messages, patch.object(
+                wallet_dialog, "WalletCabinetDialog") as dialog:
+            main_window.BlackChpokIDE.open_wallet_cabinet(ui)
+            messages.showwarning.assert_called_once()
+            dialog.assert_not_called()
+
+
+class AuthenticatorKeypadTests(unittest.TestCase):
+    def _exercise(self, scenario, *, need_pin=True):
+        # Run the actual dialog callbacks without a graphical display or wallet.
+        from contextlib import ExitStack
+        chain = Mock()
+        chain.authenticator_dialog_state.return_value = "PIN_REQUIRED" if need_pin else "READY"
+        chain.unlock_2fa_with_pin.return_value = True
+        chain.verify_authenticator_login.return_value = True
+        fake = Mock()
+        window = fake.Toplevel.return_value
+        window.winfo_screenwidth.return_value = 1920
+        window.winfo_screenheight.return_value = 1080
+        window.register.side_effect = lambda callback: callback
+        variables, entries, buttons = [], [], {}
+
+        def variable(**_kwargs):
+            value = [""]
+            var = Mock()
+            var.get.side_effect = lambda: value[0]
+            var.set.side_effect = lambda new: value.__setitem__(0, new)
+            variables.append(var)
+            return var
+
+        def entry(*_args, **_kwargs):
+            widget = Mock()
+            entries.append(widget)
+            return widget
+
+        def button(*_args, **kwargs):
+            buttons[kwargs["text"]] = kwargs["command"]
+            return Mock()
+
+        fake.StringVar.side_effect = variable
+        fake.Entry.side_effect = entry
+        fake.Button.side_effect = button
+        def interact():
+            scenario(chain, variables, entries, buttons)
+        window.wait_window.side_effect = interact
+        with patch.object(wallet_dialog, "tk", fake):
+            result = wallet_dialog.ask_2fa_numpad_dialog(None, chain, "Test", "Test")
+        return result, chain
+
+    def test_eight_digit_pin_stays_selected_until_explicit_next(self):
+        def scenario(chain, variables, entries, buttons):
+            pin, code = variables
+            for digit in "12345678":
+                buttons[digit]()
+            self.assertEqual(pin.get(), "12345678")
+            self.assertEqual(code.get(), "")
+            chain.unlock_2fa_with_pin.assert_not_called()
+            buttons["Далі: Google Authenticator →"]()
+            for digit in "0123459":
+                buttons[digit]()
+            self.assertEqual(pin.get(), "12345678")
+            self.assertEqual(code.get(), "012345")
+            # Select PIN again, edit only that field.
+            callback = next(call.args[1] for call in entries[0].bind.call_args_list
+                            if call.args[0] == "<Button-1>")
+            callback(None)
+            buttons["⌫"]()
+            buttons["8"]()
+            self.assertEqual(pin.get(), "12345678")
+            self.assertEqual(code.get(), "012345")
+            next(action for label, action in buttons.items() if "Enter" in label)()
+        result, chain = self._exercise(scenario)
+        self.assertEqual(result, "012345")
+        chain.unlock_2fa_with_pin.assert_called_once_with("12345678")
+        chain.verify_authenticator_login.assert_called_once_with("012345")
+
+    def test_short_or_long_pin_never_auto_advances_and_incomplete_code_never_authenticates(self):
+        def scenario(chain, variables, entries, buttons):
+            pin, code = variables
+            for digit in "1234":
+                buttons[digit]()
+            self.assertEqual(pin.get(), "1234")
+            self.assertEqual(code.get(), "")
+            for digit in "567890":
+                buttons[digit]()
+            self.assertEqual(pin.get(), "1234567890")
+            self.assertEqual(code.get(), "")
+            buttons["Далі: Google Authenticator →"]()
+            buttons["1"]()
+            next(action for label, action in buttons.items() if "Enter" in label)()
+            chain.unlock_2fa_with_pin.assert_not_called()
+            chain.verify_authenticator_login.assert_not_called()
+        result, chain = self._exercise(scenario)
+        self.assertEqual(result, "")
+
+    def test_code_only_keypad_and_physical_input_validation(self):
+        def scenario(chain, variables, entries, buttons):
+            _, code = variables
+            validator = next(call.kwargs["validatecommand"][0]
+                             for call in entries[0].configure.call_args_list
+                             if "validatecommand" in call.kwargs)
+            self.assertTrue(validator("012345"))
+            self.assertFalse(validator("0123456"))
+            self.assertFalse(validator("abc"))
+            for digit in "1234567":
+                buttons[digit]()
+            self.assertEqual(code.get(), "123456")
+            buttons["⌫"]()
+            self.assertEqual(code.get(), "12345")
+            buttons["Очист."]()
+            self.assertEqual(code.get(), "")
+            for digit in "654321":
+                buttons[digit]()
+            next(action for label, action in buttons.items() if "Enter" in label)()
+        result, chain = self._exercise(scenario, need_pin=False)
+        self.assertEqual(result, "654321")
+        chain.unlock_2fa_with_pin.assert_not_called()
+        chain.verify_authenticator_login.assert_called_once_with("654321")
+
+
+class RecoveryOrderDialogTests(unittest.TestCase):
+    def test_word_buttons_require_complete_order_before_accepting(self):
+        from blackchpok_ide import recovery_phrase
+        from types import SimpleNamespace
+        generated = recovery_phrase.encode_entropy(bytes(32))
+        buttons = []
+        labels = []
+        fake = Mock()
+
+        def widget(*args, **kwargs):
+            result = Mock()
+            result.options = dict(kwargs)
+            result.configure.side_effect = lambda **opts: result.options.update(opts)
+            return result
+
+        def button(*args, **kwargs):
+            result = widget(*args, **kwargs)
+            buttons.append(result)
+            return result
+
+        def label(*args, **kwargs):
+            result = widget(*args, **kwargs)
+            labels.append(result)
+            return result
+
+        fake.Button.side_effect = button
+        fake.Label.side_effect = label
+
+        class Dialog:
+            def __init__(self, parent, title):
+                self.result = None
+                self.body(Mock())
+                self.buttonbox()
+                self_test.assertFalse(self.validate())
+                self_test.assertEqual(self.confirm_button.options["state"], "disabled")
+                wrong = next(b for b in self.word_buttons if b.options["text"] == "art")
+                wrong.options["command"]()
+                self_test.assertIn("позиції 1", self.status.options["text"])
+                self_test.assertEqual(self.progress.options["text"], "Підтверджено: 0 / 24")
+                first = next(b for b in self.word_buttons if b.options["text"] == "abandon")
+                first.options["command"]()
+                self_test.assertEqual(first.options["state"], "disabled")
+                self.undo_button.options["command"]()
+                self_test.assertEqual(first.options["state"], "normal")
+                first.options["command"]()
+                self.clear_button.options["command"]()
+                self_test.assertEqual(self.progress.options["text"], "Підтверджено: 0 / 24")
+                for word in generated.split():
+                    next(b for b in self.word_buttons if b.options["text"] == word
+                         and b.options["state"] == "normal").options["command"]()
+                self_test.assertEqual(self.progress.options["text"], "Підтверджено: 24 / 24")
+                self_test.assertEqual(self.confirm_button.options["state"], "normal")
+                self.confirm_button.options["command"]()
+
+            def bind(self, *args):
+                pass
+
+            def ok(self):
+                if self.validate():
+                    self.apply()
+
+            def cancel(self, *_args):
+                self.result = None
+
+        self_test = self
+        with patch.object(wallet_dialog, "tk", fake), patch.object(
+                wallet_dialog.simpledialog, "Dialog", Dialog):
+            self.assertTrue(wallet_dialog.confirm_recovery_word_order(None, generated, "OWNER"))
+
+    def test_generated_phrase_uses_order_dialog_instead_of_text_input(self):
+        from blackchpok_ide import recovery_phrase
+        generated = recovery_phrase.encode_entropy(bytes(32))
+        for accepted in (True, False):
+            with self.subTest(accepted=accepted), patch.object(
+                    recovery_phrase, "generate", return_value=generated), patch.object(
+                    wallet_dialog.simpledialog, "Dialog", type("AcceptedDialog", (), {
+                        "__init__": lambda self, *args, **kwargs: setattr(self, "result", True)
+                    })), patch.object(wallet_dialog, "confirm_recovery_word_order",
+                        return_value=accepted) as confirm, patch.object(
+                    wallet_dialog.simpledialog, "askstring") as text_input:
+                result = wallet_dialog.ask_generated_recovery_phrase(None, "MEMBER")
+                self.assertEqual(result, generated if accepted else None)
+                confirm.assert_called_once_with(None, generated, "MEMBER")
+                text_input.assert_not_called()
+
+
+class OwnerCredentialFileDialogTests(unittest.TestCase):
+    def test_export_remembers_verified_pair_and_saves_without_secret(self):
+        from pathlib import Path
+        from blackchpok_ide import owner_checkpoint_card as card
+        ui = SimpleNamespace()
+        pair = ("a"*32, "b"*64)
+        with patch.object(wallet_dialog, "messagebox") as messages, patch.object(
+                wallet_dialog, "filedialog") as files, patch.object(card, "save_card") as save:
+            messages.askyesno.return_value = True
+            files.asksaveasfilename.return_value = "fixture.txt"
+            wallet_dialog.offer_owner_checkpoint_export(ui, *pair)
+            self.assertEqual(ui._last_owner_backup_checkpoint, pair)
+            save.assert_called_once_with(Path("fixture.txt"), *pair)
+
+    def test_fixed_owner_session_cannot_be_replaced_in_form(self):
+        pair = ("a"*32, "b"*64)
+        ui = SimpleNamespace(_last_owner_backup_checkpoint=("c"*32, "d"*64))
+        fake = Mock()
+        def variable(**kwargs):
+            value = [kwargs.get("value", "")]
+            var = Mock()
+            var.get.side_effect = lambda: value[0]
+            var.set.side_effect = lambda v: value.__setitem__(0, v)
+            return var
+        fake.StringVar.side_effect = variable
+        test = self
+        class Dialog:
+            def __init__(self, parent, title):
+                self.body(Mock())
+                test.assertEqual((self.revision.get(), self.digest.get()), pair)
+                self.phrase.set("synthetic phrase")
+                test.assertTrue(self.validate())
+                self.digest.set("e"*64)
+                test.assertFalse(self.validate())
+                self.digest.set(pair[1])
+                self.apply()
+        with patch.object(wallet_dialog, "tk", fake), patch.object(
+                wallet_dialog.simpledialog, "Dialog", Dialog):
+            self.assertEqual(wallet_dialog.ask_owner_credentials(ui, "fixture", fixed=pair),
+                             (*pair, "synthetic phrase"))
+
+
+class EncryptedHistoryCabinetTests(unittest.TestCase):
+    def setUp(self):
+        from contextlib import ExitStack
+        from pathlib import Path
+        from blackchpok_ide import history_backup, migration_checkpoint, ledger_migration, device_key_store
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.chain = Mock(address="fixture", chain_path=Path("fixture-local/chpok_ledger.json"))
+        self.ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain),
+                                  _require_owner_access=Mock(return_value=True),
+                                  _show_copyable_sim_dialog=Mock())
+        self.raw, self.receipt = b"fixture", {"signature": "fixture"}
+        self.backup_id = "a"*64
+        self.pin = {"backup_id": self.backup_id}
+        def mock(obj, name, **kwargs):
+            return self.stack.enter_context(patch.object(obj, name, **kwargs))
+        self.messages = mock(wallet_dialog, "messagebox")
+        self.messages.askyesno.return_value = True
+        self.files = mock(wallet_dialog, "filedialog")
+        self.generate = mock(wallet_dialog, "ask_generated_recovery_phrase", return_value="fixture history phrase")
+        self.prompt = mock(wallet_dialog, "ask_history_recovery_phrase", return_value="fixture history phrase")
+        mock(wallet_dialog.swarm_mesh, "find_desktop_gdrive_vault", return_value=Path("fixture-cloud"))
+        self.live = mock(ledger_migration, "_live_archive", return_value=self.raw)
+        mock(device_key_store, "require_review_receipt", return_value=self.receipt)
+        self.load = mock(migration_checkpoint, "load", return_value=None)
+        self.export = mock(history_backup, "export_live_backup", return_value=self.backup_id)
+        self.select = mock(migration_checkpoint, "pin_backup", return_value=self.pin)
+        self.recover = mock(migration_checkpoint, "recover_pinned", return_value=(self.raw, self.receipt, self.pin))
+        self.restore = mock(history_backup, "recover_backup", return_value=(self.raw, self.receipt))
+        self.copies = [Mock(), Mock()]
+        for path in self.copies:
+            path.is_file.return_value = True
+        mock(history_backup, "_paths", return_value=self.copies)
+        mock(history_backup, "_read", return_value=b"fixture ciphertext")
+        mock(history_backup, "_id", return_value=self.backup_id)
+
+    def invoke(self, action):
+        wallet_dialog.WalletCabinetDialog._history_backup_action(self.ui, action)
+
+    def test_create_requires_consent_and_current_owner_then_verifies_two_copies(self):
+        self.invoke("create")
+        self.generate.assert_called_once_with(self.ui, "HISTORY")
+        self.export.assert_called_once()
+        self.select.assert_called_once()
+        self.recover.assert_called_once()
+        self.assertIn('"verified_copies": 2', self.ui._show_copyable_sim_dialog.call_args.args[1])
+        self.chain._save_chain.assert_not_called()
+
+    def test_cancel_and_owner_revocation_prevent_creation(self):
+        self.messages.askyesno.return_value = False
+        self.invoke("create")
+        self.generate.assert_not_called()
+        self.messages.askyesno.return_value = True
+        self.ui._require_owner_access.side_effect = [True, False]
+        self.invoke("create")
+        self.export.assert_not_called()
+        self.select.assert_not_called()
+
+    def test_existing_selection_never_creates_a_replacement(self):
+        self.load.return_value = self.pin
+        self.invoke("create")
+        self.invoke("select")
+        self.generate.assert_not_called()
+        self.files.askopenfilename.assert_not_called()
+        self.export.assert_not_called()
+
+    def test_missing_copy_is_reported_and_repair_requires_explicit_consent(self):
+        self.load.return_value = self.pin
+        self.copies[1].is_file.return_value = False
+        self.invoke("verify")
+        self.assertIn("BACKUP_COPY_MISSING", self.ui._show_copyable_sim_dialog.call_args.args[1])
+        self.assertFalse(self.recover.call_args.kwargs["repair"])
+        self.messages.askyesno.return_value = False
+        self.recover.reset_mock()
+        self.invoke("repair")
+        self.recover.assert_not_called()
+        self.messages.askyesno.return_value = True
+        self.invoke("repair")
+        self.assertTrue(self.recover.call_args.kwargs["repair"])
+
+    def test_existing_archive_selection_requires_exact_live_bytes(self):
+        self.files.askopenfilename.return_value = self.backup_id + ".chpok-history.enc"
+        self.restore.return_value = (b"wrong", self.receipt)
+        self.invoke("select")
+        self.select.assert_not_called()
+        self.restore.return_value = (self.raw, self.receipt)
+        self.invoke("select")
+        self.select.assert_called_once()
+        self.export.assert_not_called()
+
+    def test_created_archive_id_is_reported_if_native_pin_fails(self):
+        self.select.side_effect = RuntimeError("fixture")
+        self.invoke("create")
+        report = self.ui._show_copyable_sim_dialog.call_args.args[1]
+        self.assertIn("BACKUP_CREATED_NOT_CONFIRMED_SELECTED", report)
+        self.assertIn(self.backup_id, report)
+        self.recover.assert_not_called()
+
+
+class MemberRotationCabinetTests(unittest.TestCase):
+    def setUp(self):
+        from pathlib import Path
+        from contextlib import ExitStack
+        from blackchpok_ide import member_rotation as rotation, migration_checkpoint as checkpoint
+        from blackchpok_ide import ledger_migration as migration, history_backup as history
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.chain = Mock(address="fixture", wallet_path=Path("local/chpok_wallet.key"), blocks=[])
+        self.chain._read_wallet_data.return_value = {}
+        self.chain.is_2fa_confirmed.return_value = True
+        self.ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain),
+            _require_owner_access=Mock(return_value=True), _show_copyable_sim_dialog=Mock())
+        self.revision = "a"*32
+        self.raw = b"fixture"
+        self.receipt = {"signature": "fixture"}
+        self.initial = {"backup_id": "b"*64, "rotation": None}
+        self.final = dict(self.initial, rotation={"revision": self.revision})
+        def mock(obj, name, **kwargs):
+            return self.stack.enter_context(patch.object(obj, name, **kwargs))
+        self.messages = mock(wallet_dialog, "messagebox")
+        self.messages.askyesno.return_value = True
+        self.phrase = mock(wallet_dialog, "ask_history_recovery_phrase", return_value="history fixture phrase")
+        self.generate = mock(wallet_dialog, "ask_generated_recovery_phrase", return_value="new member fixture phrase")
+        self.owner = mock(wallet_dialog, "ask_owner_credentials", return_value=("c"*32, "d"*64, "owner fixture phrase"))
+        self.totp = mock(wallet_dialog, "ask_2fa_numpad_dialog", return_value="123456")
+        mock(wallet_dialog.swarm_mesh, "find_desktop_gdrive_vault", return_value=Path("cloud"))
+        self.load = mock(checkpoint, "load", return_value=self.initial)
+        self.recover = mock(checkpoint, "recover_pinned", return_value=(self.raw, self.receipt, self.initial))
+        self.live = mock(migration, "_live_archive", return_value=self.raw)
+        mock(history, "_paths", return_value=[Path("local-copy"), Path("cloud-copy")])
+        mock(history, "_read", return_value=b"ciphertext")
+        mock(history, "_id", return_value=self.initial["backup_id"])
+        self.stage = mock(rotation, "stage_rotation", return_value={"revision": self.revision})
+        def select(*args, **kwargs):
+            self.load.return_value = self.final
+            return self.final
+        self.select = mock(checkpoint, "pin_rotation", side_effect=select)
+        self.verify = mock(checkpoint, "verify_pinned_rotation", return_value={
+            "status": "STAGED_ROTATION_VERIFIED", "native_checkpoint_verified": True})
+        self.staged = mock(rotation, "recover_staged_review", return_value={"revision": self.revision})
+        self.both = mock(rotation, "verify_staged_rotation")
+
+    def invoke(self, mode="create"):
+        wallet_dialog.WalletCabinetDialog._member_rotation_action(self.ui, mode)
+
+    def test_create_stages_and_pins_with_fresh_2fa_then_verifies_both(self):
+        self.invoke()
+        self.generate.assert_called_once_with(self.ui, "NEW_MEMBER")
+        self.stage.assert_called_once_with(self.chain, encrypted_owner=self.owner.return_value,
+            recovery_passphrase=self.generate.return_value, current_password="", current_pin="",
+            totp_code="123456", consent=True)
+        self.select.assert_called_once()
+        self.assertTrue(self.both.call_args.kwargs["require_both"])
+        self.assertIn('"verified_copies": 2', self.ui._show_copyable_sim_dialog.call_args.args[1])
+        self.chain._save_chain.assert_not_called()
+
+    def test_no_archive_no_staging(self):
+        self.load.return_value = None
+        self.invoke()
+        self.phrase.assert_not_called()
+        self.stage.assert_not_called()
+
+    def test_existing_rotation_never_replaced(self):
+        self.load.return_value = self.final
+        self.invoke()
+        self.invoke("select")
+        self.generate.assert_not_called()
+        self.stage.assert_not_called()
+        self.select.assert_not_called()
+
+    def test_cancel_or_revoked_access_never_stages(self):
+        self.totp.return_value = None
+        self.invoke()
+        self.totp.return_value = "123456"
+        self.ui._require_owner_access.side_effect = [True, False]
+        self.invoke()
+        self.stage.assert_not_called()
+        self.select.assert_not_called()
+
+    def test_pin_failure_retains_revision_for_explicit_selection(self):
+        self.select.side_effect = PermissionError("fixture")
+        self.invoke()
+        self.verify.assert_not_called()
+        self.assertIn(self.revision, self.ui._show_copyable_sim_dialog.call_args.args[1])
+        self.assertIn("ROTATION_NOT_CONFIRMED_SELECTED", self.ui._show_copyable_sim_dialog.call_args.args[1])
+
+    def test_verify_requires_both_copies_and_no_signing(self):
+        self.load.return_value = self.final
+        self.recover.return_value = (self.raw, self.receipt, self.final)
+        self.phrase.side_effect = ["history fixture phrase", "new fixture phrase"]
+        self.both.side_effect = PermissionError("missing copy")
+        self.invoke("verify")
+        self.stage.assert_not_called()
+        self.select.assert_not_called()
+        self.ui._show_copyable_sim_dialog.assert_not_called()
+        self.messages.showwarning.assert_called_once()
+
+
+class OpeningStateCabinetTests(unittest.TestCase):
+    def test_rehearsal_requires_selected_rotation_and_imports_two_distinct_phrases(self):
+        from pathlib import Path
+        from blackchpok_ide import opening_state, migration_checkpoint
+        chain = Mock(address="fixture", wallet_path=Path("local/chpok_wallet.key"))
+        ui = SimpleNamespace(node=SimpleNamespace(chain=chain),
+            _require_owner_access=Mock(return_value=True), _show_copyable_sim_dialog=Mock())
+        with patch.object(wallet_dialog, "messagebox"), patch.object(
+                migration_checkpoint, "load", return_value=None) as selected, patch.object(
+                wallet_dialog.swarm_mesh, "find_desktop_gdrive_vault", return_value=Path("cloud")), patch.object(
+                wallet_dialog, "ask_history_recovery_phrase", side_effect=["history phrase", "new member phrase"]) as phrase, patch.object(
+                opening_state, "review_pinned", return_value={"activation_authorized": False}) as review:
+            wallet_dialog.WalletCabinetDialog._rehearse_opening_state(ui)
+            phrase.assert_not_called()
+            review.assert_not_called()
+            selected.return_value = {"rotation": {"revision": "fixture"}}
+            wallet_dialog.WalletCabinetDialog._rehearse_opening_state(ui)
+            self.assertEqual(phrase.call_args.kwargs, {"role": "NEW_MEMBER"})
+            review.assert_called_once_with(chain, "history phrase", "new member phrase", Path("local"), Path("cloud"))
+            self.assertIn('"activation_authorized": false', ui._show_copyable_sim_dialog.call_args.args[1])
+            chain._save_chain.assert_not_called()
+
+    def test_rehearsal_aborts_on_revoked_access_or_changed_selection(self):
+        from pathlib import Path
+        from blackchpok_ide import opening_state, migration_checkpoint
+        chain = Mock(address="fixture", wallet_path=Path("local/chpok_wallet.key"))
+        ui = SimpleNamespace(node=SimpleNamespace(chain=chain),
+            _require_owner_access=Mock(side_effect=[True, False]), _show_copyable_sim_dialog=Mock())
+        with patch.object(wallet_dialog, "messagebox"), patch.object(
+                migration_checkpoint, "load", return_value={"rotation": {"revision": "fixture"}}) as selected, patch.object(
+                wallet_dialog.swarm_mesh, "find_desktop_gdrive_vault", return_value=Path("cloud")), patch.object(
+                wallet_dialog, "ask_history_recovery_phrase", side_effect=["history phrase", "new member phrase"]*2), patch.object(
+                opening_state, "review_pinned") as review:
+            wallet_dialog.WalletCabinetDialog._rehearse_opening_state(ui)
+            review.assert_not_called()
+            ui._require_owner_access.side_effect = None
+            ui._require_owner_access.return_value = True
+            selected.side_effect = [{"rotation": {"revision": "fixture"}}, {"rotation": {"revision": "changed"}}]
+            wallet_dialog.WalletCabinetDialog._rehearse_opening_state(ui)
+            review.assert_not_called()
+            ui._show_copyable_sim_dialog.assert_not_called()
 
 
 if __name__ == "__main__":

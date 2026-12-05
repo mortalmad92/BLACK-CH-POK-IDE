@@ -6,6 +6,10 @@
 
 [English](README.md) · [Українська](README_UA.md)
 
+**[Master roadmap, implementation estimates and release gates (UA)](docs/MASTER_ROADMAP.md)** · [Light Node prototype](light_node/README.md)
+
+One repository, independently installable clients, shared chain protocol. The production consensus, global relay and reward settlement are not yet ready.
+
 BLACKCHPOK IDE is an AI-powered development environment built around an autonomous coding agent, local-first model support, project-aware context, and a practical set of tools for software development.
 
 It is designed to help an AI agent work with real codebases rather than only generate isolated snippets. The agent can inspect a workspace, retrieve relevant project context, plan multi-step work, use development tools, make code changes, and review the results. The developer remains in control of the workspace, model configuration, and permission level.

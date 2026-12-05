@@ -334,7 +334,6 @@ class BlackChpokIDE(tk.Tk):
         # мишкою, і наступний запуск відкриється так само.
         self.minsize(1020, 640)
         self._apply_start_geometry()
-        self._apply_icon()
 
         self.theme = theme.Theme(self, settings.ui.font_family, settings.ui.font_size,
                                  scale=getattr(settings.ui, "ui_scale", 1.0))
@@ -342,6 +341,8 @@ class BlackChpokIDE(tk.Tk):
         # тож жодного «світлого спалаху» при старті.
         theme.set_mode(getattr(settings.ui, "theme", theme.DEFAULT_MODE))
         self.theme.apply()
+        self._apply_icon()
+        self.bind("<Map>", self._apply_native_caption, add="+")
         # Чіткий рендер: без цього після оголошення DPI-обізнаності пункти
         # рахуються за старим припущенням 96 DPI і текст лишається дрібним.
         try:
@@ -533,8 +534,12 @@ class BlackChpokIDE(tk.Tk):
         self._build_layout()
         self._build_menu()
         self._build_status()
+        self._chain_session_claimed = False
         try:
             from . import swarm_mesh as _sm_init
+            from .chain_process import claim_chain_directory
+            claim_chain_directory(_sm_init.default_chain_dir())
+            self._chain_session_claimed = True
             self.swarm_node = _sm_init.GlobalNeuroMeshNode(max_gpu_share_pct=30)
             self.swarm_node.start()
             from . import swarm_p2p as _sp2p
@@ -547,6 +552,7 @@ class BlackChpokIDE(tk.Tk):
             self.swarm_p2p.start()
         except Exception:
             self.swarm_node = None
+            self._chain_session_unavailable = not self._chain_session_claimed
 
         try:
             from . import i18n as _i18n_reg
@@ -655,15 +661,17 @@ class BlackChpokIDE(tk.Tk):
             self.geometry("1560x940")
         widgets.remember_window(self, "main", default_zoomed=True)
 
-    def _apply_icon(self) -> None:
-        from .config import resource_dir
+    def _apply_native_caption(self, event=None) -> None:
+        if event is None or event.widget is self:
+            widgets.apply_native_caption(self)
 
-        icon = resource_dir() / "assets" / "icon.ico"
-        if icon.exists():
-            try:
-                self.iconbitmap(str(icon))
-            except tk.TclError:
-                pass
+    def _apply_icon(self) -> None:
+        try:
+            self._window_icon = icons.get_icon(
+                "brand", color=theme.ACCENT, size=32, palette=False, master=self)
+            self.iconphoto(True, self._window_icon)
+        except tk.TclError:
+            pass
 
     # ── меню ───────────────────────────────────────────────────────────────
     def _build_menu(self) -> None:
@@ -1657,18 +1665,18 @@ class BlackChpokIDE(tk.Tk):
         self.conversation_host.rowconfigure(1, weight=1)
         self.chat_column = self.conversation_host
         agent_header = tk.Frame(self.conversation_host, bg=theme.BG)
-        agent_header.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 4))
+        agent_header.grid(row=0, column=0, sticky="ew", padx=14, pady=(6, 4))
         identity_icon = tk.Label(agent_header, bg=theme.BG, bd=0)
-        identity_icon._image = icons.get_icon("agent", color=theme.ACCENT, size=36,
+        identity_icon._image = icons.get_icon("agent", color=theme.ACCENT, size=30,
                                               master=identity_icon)
         identity_icon.configure(image=identity_icon._image)
-        identity_icon.pack(side="left", padx=(0, 12), pady=10)
+        identity_icon.pack(side="left", padx=(0, 10), pady=5)
         agent_identity = tk.Frame(agent_header, bg=theme.BG)
-        agent_identity.pack(side="left", fill="x", expand=True, pady=8)
+        agent_identity.pack(side="left", fill="x", expand=True, pady=4)
         tk.Label(agent_identity, text="AI АГЕНТ", bg=theme.BG, fg=theme.FG_BRIGHT,
-                 font=theme.font(16, "bold"), anchor="w").pack(fill="x")
+                 font=theme.font(13, "bold"), anchor="w").pack(fill="x")
         self.agent_chat_title = tk.Label(agent_identity, text="Локальний агент розробки", bg=theme.BG,
-                                         fg=theme.FG_DIM, font=theme.font(10), anchor="w")
+                                         fg=theme.FG_DIM, font=theme.font(9), anchor="w")
         self.agent_chat_title.pack(fill="x", pady=(2, 0))
         self.agent_header_state = tk.Label(agent_header, text="Очікує", bg=theme.ACCENT_SOFT,
                                           fg=theme.FG_DIM, font=theme.font(10, "bold"),
@@ -1919,6 +1927,23 @@ class BlackChpokIDE(tk.Tk):
 
     def open_wallet_cabinet(self) -> None:
         from . import wallet_dialog
+        if getattr(self, "swarm_node", None) is None and getattr(self, "_chain_session_unavailable", False) is True:
+            from .chain_client import read_chain_health
+            health = read_chain_health()
+            if health["status"] == "RUNNING":
+                audit = health["audit"]
+                messagebox.showinfo("BlackChpok Chain",
+                    "Окремий локальний сервер відповідає.\n"
+                    f"Режим: {health['mode']}\n"
+                    f"Аудит: {audit['status']} ({audit['code']})\n"
+                    f"Кількість блоків: {audit['block_count']}\n\n"
+                    "Це непідтверджена діагностична інформація. "
+                    "Керування гаманцем через сервер ще недоступне. "
+                    "Щоб відкрити локальний гаманець, зупиніть сервер і перезапустіть IDE.", parent=self)
+            else:
+                messagebox.showwarning("BlackChpok Chain",
+                    "Локальний вузол недоступний. Якщо запущено окремий сервер, зупиніть його й перезапустіть IDE.", parent=self)
+            return
         wallet_dialog.WalletCabinetDialog(self, getattr(self, "swarm_node", None))
 
     def _build_status(self) -> None:
@@ -2177,8 +2202,7 @@ class BlackChpokIDE(tk.Tk):
             roles = self._pane_roles(panes)
             preferred = {
                 "chat": self.layout.get("chat_split",
-                    int(getattr(self.settings.ui, "chat_width", 0) or
-                        getattr(self._chat_metrics, "chat_width", 0) or 420)),
+                    int(getattr(self.settings.ui, "chat_width", 0) or total * 0.44)),
                 "context": layout.clamp(
                     self.layout.get("context_width", self.settings.ui.context_width),
                     170, theme.CONTEXT_MAX_WIDTH),
@@ -2258,7 +2282,7 @@ class BlackChpokIDE(tk.Tk):
                 # відновлювалась — межа «сповзала» на 508 замість 480.
                 # Тепер обмеження абсолютне, а не пропорційне: вибір
                 # користувача переживає перезапуск.
-                low = theme.COMPOSER_HEIGHT
+                low = self.chat.minimum_composer_height()
                 high = max(low, height - 200)
                 row = layout.clamp(row, low, high)
                 target = max(0, height - row)
@@ -2599,12 +2623,6 @@ class BlackChpokIDE(tk.Tk):
                 self.open_chat(active.id)
             else:
                 self.after(120, self.show_welcome)
-            try:
-                from . import i18n as _i18n_mw
-                _i18n_mw.apply_to_widget_tree(self.root)
-                self.root.after(600, lambda: _i18n_mw.apply_to_widget_tree(self.root))
-            except Exception:
-                pass
 
     def _project_root(self) -> Optional[Path]:
         """Тека проєкту для панелей — або ``None``, поки її не вибрано.
@@ -3423,6 +3441,8 @@ class BlackChpokIDE(tk.Tk):
             hb = getattr(self, "header_bar", None)
             if hb is not None:
                 hb.configure(bg=theme.BG_ALT)
+                hb.refresh_brand_icon()
+                hb._paint_chain_badge()
                 if hasattr(hb, "_neon_bar_canvas"):
                     hb._neon_bar_canvas.configure(bg=theme.BG_ALT)
                 for wname in ("pipeline_scheme_lbl", "net_status", "quick_gemini_btn", "quick_web_btn"):
@@ -3473,6 +3493,8 @@ class BlackChpokIDE(tk.Tk):
         власні кольори й самі не оновлюються.
         """
         theme.switch_mode(mode, root=self, theme_obj=self.theme)
+        self._apply_native_caption()
+        self._apply_icon()
         self.settings.ui.theme = theme.current_mode()
         self.settings.save()
         try:
@@ -5631,7 +5653,6 @@ class BlackChpokIDE(tk.Tk):
                 self._sync_chat_queue()
                 self._show_project_gate(
                     reason="Чатів немає. Вибери проєкт і створи новий чат.")
-        self.chat_list.refresh()
         self.nav_refresh_history()
         self.set_status(note)
         return True
@@ -8299,7 +8320,8 @@ class BlackChpokIDE(tk.Tk):
         ]
         items.append(("Відкрити файл з диска…", "Діалог вибору файлу", self.open_file_dialog))
         Palette(self, self.theme, "Швидке відкриття файлу", items,
-                placeholder="Назва або шлях файлу…", action_label="Відкрити")
+                placeholder="Назва або шлях файлу…", action_label="Відкрити",
+                window_key="quick_open", compact=True)
 
     def command_palette(self) -> None:
         """Палітра команд (Ctrl+Shift+P): усі команди з реєстру.
@@ -8314,7 +8336,7 @@ class BlackChpokIDE(tk.Tk):
             self.set_status("Реєстр команд порожній — це помилка ініціалізації.")
             return
         Palette(self, self.theme, "Командна палітра", items,
-                placeholder="Команда або категорія…")
+                placeholder="Команда або категорія…", window_key="command_palette")
 
     def _command_items(self) -> list[tuple[str, str, callable]]:
         """Сумісність: старі виклики отримують той самий список, що й палітра."""
@@ -8374,8 +8396,6 @@ class BlackChpokIDE(tk.Tk):
             self.mcp_panel.refresh()
         elif key == "rag":
             self.rag_panel.refresh_status()
-        elif key == "tools":
-            self.tools_panel.refresh()
         elif key == "changes":
             self.changes_panel.refresh()
         self._sync_rail_state(key)

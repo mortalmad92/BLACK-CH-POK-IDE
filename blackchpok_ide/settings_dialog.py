@@ -198,8 +198,12 @@ class SettingsDialog(tk.Toplevel):
         ttk.Button(footer, text="Зберегти", style="Accent.TButton",
                    command=self._save).pack(side="right", padx=(0, 8))
 
-        header = tk.Frame(self, bg=theme.BG_ALT)
-        header.pack(fill="x", padx=16, pady=(14, 10))
+        header_card = widgets.Card(self, bg=theme.BG_ALT, border=theme.BORDER,
+                                   radius=12, padding=12)
+        header_card.pack(fill="x", padx=16, pady=(14, 10))
+        header = header_card.inner
+        widgets.HoverLabel(header, text="", icon="settings", icon_size=24,
+                           bg=theme.BG_ALT, fg=theme.ACCENT).pack(side="left", padx=(0, 10))
         heading = tk.Frame(header, bg=theme.BG_ALT)
         heading.pack(side="left", fill="x", expand=True)
         tk.Label(heading, text="Налаштування", bg=theme.BG_ALT,
@@ -209,20 +213,15 @@ class SettingsDialog(tk.Toplevel):
                  bg=theme.BG_ALT, fg=theme.FG_DIM, font=theme.font(9),
                  anchor="w").pack(fill="x", pady=(3, 0))
 
-        def _sd_toggle_lang():
-            from . import i18n
-            language = i18n.toggle_lang()
-            lang_btn.configure(text=f"Lang: {language.upper()}")
-            i18n.apply_to_widget_tree(self, language)
-            if self.master is not None:
-                i18n.apply_to_widget_tree(self.master.winfo_toplevel(), language)
-
         from . import i18n
         lang_btn = widgets.HoverLabel(
-            header, text=f"Lang: {i18n.get_lang().upper()}", command=_sd_toggle_lang,
+            header, text=f"{i18n.tr('Мова')}: {i18n.get_lang().upper()}",
+            command=i18n.toggle_lang,
             bg=theme.BG_CARD, fg=theme.ACCENT, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=theme.font(9, "bold"), padx=10, pady=6)
         lang_btn.pack(side="right", padx=6)
+        self.bind(i18n.LANGUAGE_CHANGED, lambda _e: lang_btn.configure(
+            text=f"{i18n.tr('Мова')}: {i18n.get_lang().upper()}"), add="+")
 
         content = tk.Frame(self, bg=theme.BG)
         content.pack(fill="both", expand=True, padx=16)

@@ -1,11 +1,12 @@
 """Zero-Server Decentralized Peer Discovery via BitTorrent Mainline DHT (Kademlia UDP, BEP-5).
-Stores peer IP:Port strictly in ephemeral DHT node RAM (15-min TTL) under private BlackChpok Chain info_hash.
-No IP addresses are ever written to GitHub or any central server.
+Public DHT endpoints are untrusted discovery hints, not authenticated peers.
+The network info hash is public; remote routers may retain announced endpoints.
 """
 
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import os
 import socket
 import struct
@@ -39,8 +40,8 @@ def bencode(val: Any) -> bytes:
     raise TypeError(f"Unsupported bencode type: {type(val)}")
 
 
-def bdecode(data: bytes, idx: int = 0) -> tuple[Any, int]:
-    if idx >= len(data):
+def bdecode(data: bytes, idx: int = 0, depth: int = 0) -> tuple[Any, int]:
+    if depth > 24 or idx >= len(data):
         raise ValueError("Unexpected end of bencode data")
     ch = data[idx : idx + 1]
     if ch == b"i":
@@ -50,15 +51,17 @@ def bdecode(data: bytes, idx: int = 0) -> tuple[Any, int]:
         res = []
         idx += 1
         while data[idx : idx + 1] != b"e":
-            item, idx = bdecode(data, idx)
+            item, idx = bdecode(data, idx, depth + 1)
             res.append(item)
         return res, idx + 1
     if ch == b"d":
         res_d: dict[bytes, Any] = {}
         idx += 1
         while data[idx : idx + 1] != b"e":
-            k, idx = bdecode(data, idx)
-            v, idx = bdecode(data, idx)
+            k, idx = bdecode(data, idx, depth + 1)
+            v, idx = bdecode(data, idx, depth + 1)
+            if not isinstance(k, bytes) or k in res_d:
+                raise ValueError("Invalid or duplicate dictionary key")
             res_d[k] = v
         return res_d, idx + 1
     if ch.isdigit():
@@ -77,7 +80,7 @@ def parse_compact_nodes(compact: bytes) -> list[tuple[str, int]]:
     for off in range(0, len(compact) - 25, 26):
         ip = socket.inet_ntoa(compact[off + 20 : off + 24])
         port = struct.unpack("!H", compact[off + 24 : off + 26])[0]
-        if port > 0:
+        if port > 0 and ipaddress.ip_address(ip).is_global:
             nodes.append((ip, port))
     return nodes
 
@@ -85,10 +88,10 @@ def parse_compact_nodes(compact: bytes) -> list[tuple[str, int]]:
 def parse_compact_peers(values: list[bytes]) -> list[str]:
     peers: list[str] = []
     for entry in values:
-        if len(entry) == 6:
+        if isinstance(entry, bytes) and len(entry) == 6:
             ip = socket.inet_ntoa(entry[:4])
             port = struct.unpack("!H", entry[4:6])[0]
-            if port > 0 and not ip.startswith(("0.", "127.")):
+            if port > 0 and ipaddress.ip_address(ip).is_global:
                 peers.append(f"http://{ip}:{port}")
     return peers
 
@@ -101,83 +104,79 @@ class MainlineDhtClient:
         self.info_hash = info_hash
         self.node_id = os.urandom(20)
 
-    def discover_and_announce(self, timeout: float = 2.5, max_hops: int = 2) -> dict[str, Any]:
-        """Queries global Mainline DHT routers for BlackChpok peers and announces our service port."""
-        discovered_peers: set[str] = set()
-        contacted_nodes: set[tuple[str, int]] = set()
-        frontier: list[tuple[str, int]] = []
-
-        for host, rport in DHT_BOOTSTRAP_ROUTERS:
+    def discover_and_announce(self, timeout: float = 2.5, max_hops: int = 2,
+                              *, announce: bool = True) -> dict[str, Any]:
+        """Bounded IPv4 discovery. Returned endpoints are untrusted candidates."""
+        if not 1 <= self.service_port <= 65535 or len(self.info_hash) != 20:
+            raise ValueError("Invalid DHT parameters")
+        if not 0.1 <= timeout <= 10 or not 1 <= max_hops <= 8:
+            raise ValueError("Invalid DHT scan bounds")
+        peers = set()
+        contacted = set()
+        responded = set()
+        frontier = []
+        for host, port in DHT_BOOTSTRAP_ROUTERS:
             try:
                 ip = socket.gethostbyname(host)
-                frontier.append((ip, rport))
-            except Exception:
+                if ipaddress.ip_address(ip).is_global:
+                    frontier.append((ip, port))
+            except OSError:
                 continue
-
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.settimeout(0.45)
-        responded_dht_nodes = 0
-
-        try:
-            for _hop in range(max_hops):
-                batch = [ep for ep in frontier if ep not in contacted_nodes][:16]
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            for _ in range(max_hops):
+                batch = list(dict.fromkeys(ep for ep in frontier if ep not in contacted))[:16]
                 if not batch:
                     break
-                next_frontier: list[tuple[str, int]] = []
-                for ip, port in batch:
-                    contacted_nodes.add((ip, port))
-                    tid = os.urandom(2)
-                    query = bencode({
-                        "t": tid,
-                        "y": b"q",
-                        "q": b"get_peers",
-                        "a": {"id": self.node_id, "info_hash": self.info_hash},
-                    })
+                frontier = []
+                pending = {}
+                for ep in batch:
+                    contacted.add(ep)
+                    tid = os.urandom(8)
+                    query = bencode({"t": tid, "y": b"q", "q": b"get_peers",
+                        "a": {"id": self.node_id, "info_hash": self.info_hash}})
                     try:
-                        sock.sendto(query, (ip, port))
-                    except Exception:
+                        sock.sendto(query, ep)
+                        pending[(ep, tid)] = True
+                    except OSError:
                         continue
-
-                deadline = time.time() + min(timeout, 1.4)
-                while time.time() < deadline:
+                deadline = time.monotonic() + timeout
+                packets = 0
+                while pending and packets < 128:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    sock.settimeout(remaining)
                     try:
                         pkt, addr = sock.recvfrom(4096)
-                        msg, _ = bdecode(pkt)
-                        if not isinstance(msg, dict) or msg.get(b"y") != b"r":
-                            continue
-                        responded_dht_nodes += 1
-                        r_dict = msg.get(b"r") or {}
-                        if b"values" in r_dict and isinstance(r_dict[b"values"], list):
-                            for purl in parse_compact_peers(r_dict[b"values"]):
-                                discovered_peers.add(purl)
-                        if b"nodes" in r_dict and isinstance(r_dict[b"nodes"], bytes):
-                            for n_ep in parse_compact_nodes(r_dict[b"nodes"]):
-                                if n_ep not in contacted_nodes:
-                                    next_frontier.append(n_ep)
-                        tok = r_dict.get(b"token")
-                        if isinstance(tok, bytes) and tok:
-                            ann = bencode({
-                                "t": os.urandom(2),
-                                "y": b"q",
-                                "q": b"announce_peer",
-                                "a": {
-                                    "id": self.node_id,
-                                    "implied_port": 0,
-                                    "info_hash": self.info_hash,
-                                    "port": self.service_port,
-                                    "token": tok,
-                                },
-                            })
-                            sock.sendto(ann, addr)
                     except socket.timeout:
                         break
-                    except Exception:
+                    except OSError:
+                        break
+                    packets += 1
+                    try:
+                        msg, end = bdecode(pkt)
+                        if (end != len(pkt) or not isinstance(msg, dict) or msg.get(b"y") != b"r"
+                                or not isinstance(msg.get(b"t"), bytes)
+                                or (addr, msg[b"t"]) not in pending):
+                            continue
+                        result = msg.get(b"r")
+                        if not isinstance(result, dict) or not isinstance(result.get(b"id"), bytes) or len(result[b"id"]) != 20:
+                            continue
+                        del pending[(addr, msg[b"t"])]
+                        responded.add(addr)
+                        values = result.get(b"values")
+                        if isinstance(values, list):
+                            peers.update(parse_compact_peers(values[:128]))
+                        nodes = result.get(b"nodes")
+                        if isinstance(nodes, bytes) and len(nodes) % 26 == 0:
+                            frontier.extend(ep for ep in parse_compact_nodes(nodes) if ep not in contacted)
+                        token = result.get(b"token")
+                        if announce and isinstance(token, bytes) and 0 < len(token) <= 256:
+                            sock.sendto(bencode({"t": os.urandom(8), "y": b"q",
+                                "q": b"announce_peer", "a": {"id": self.node_id,
+                                "implied_port": 0, "info_hash": self.info_hash,
+                                "port": self.service_port, "token": token}}), addr)
+                    except (ValueError, TypeError, OSError, RecursionError):
                         continue
-                frontier = next_frontier
-        finally:
-            sock.close()
-
-        return {
-            "dht_nodes_responded": responded_dht_nodes,
-            "peers": sorted(discovered_peers),
-        }
+        return {"nodes_queried": len(contacted), "dht_nodes_responded": len(responded),
+                "peers": sorted(peers)[:512], "reachability_verified": False}

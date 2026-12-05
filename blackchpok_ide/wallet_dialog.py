@@ -103,8 +103,337 @@ def _t(en_text: str) -> str:
 
 
 
+def ask_owner_credentials(parent, title: str, *, fixed=None):
+    """One form for a trusted checkpoint and an independent recovery phrase."""
+    from . import owner_checkpoint_card as card
+    remembered = fixed or getattr(parent, "_last_owner_backup_checkpoint", None)
+
+    class CredentialsDialog(simpledialog.Dialog):
+        def body(self, master):
+            master.configure(bg=theme.BG)
+            self.revision = tk.StringVar(master=self, value=remembered[0] if remembered else "")
+            self.digest = tk.StringVar(master=self, value=remembered[1] if remembered else "")
+            self.phrase = tk.StringVar(master=self)
+            tk.Label(master, text="Захищена версія OWNER", bg=theme.BG, fg=theme.FG,
+                     font=("Segoe UI", 14, "bold")).pack(anchor="w", pady=5)
+            tk.Label(master, text="Використовуйте контрольний TXT із незалежної копії. "
+                     "Не вибираємо довільну останню версію з Google Drive.",
+                     bg=theme.BG, fg=theme.FG_DIM, wraplength=550,
+                     justify="left").pack(anchor="w", pady=5)
+            if fixed is None:
+                tk.Button(master, text="Відкрити контрольний TXT", command=self.import_card,
+                          padx=10, pady=5).pack(anchor="w", pady=5)
+            for label, var in (("Версія OWNER", self.revision), ("SHA-256 контрольна сума", self.digest),
+                               ("Фраза відновлення OWNER", self.phrase)):
+                tk.Label(master, text=label, bg=theme.BG, fg=theme.FG).pack(anchor="w")
+                secret = var is self.phrase
+                entry = tk.Entry(master, textvariable=var, width=68, show="*" if secret else "",
+                                 font=("Consolas", 10))
+                entry.pack(fill="x", pady=(2, 8))
+                if fixed is not None and not secret:
+                    entry.configure(state="readonly")
+                if secret:
+                    self.phrase_entry = entry
+            tk.Button(master, text="Відкрити TXT з 24 словами OWNER", command=self.import_phrase,
+                      padx=10, pady=5).pack(anchor="w")
+            self.status = tk.Label(master, text="", bg=theme.BG, fg=theme.ERROR,
+                                   wraplength=550, justify="left")
+            self.status.pack(anchor="w", pady=5)
+            return self.phrase_entry
+
+        def import_card(self):
+            filename = filedialog.askopenfilename(parent=self, title="Контрольний TXT OWNER",
+                                                filetypes=[("TXT", "*.txt")])
+            if filename:
+                try:
+                    revision, digest = card.load_card(Path(filename))
+                    self.revision.set(revision)
+                    self.digest.set(digest)
+                    self.status.configure(text="Контрольні дані завантажено.", fg=theme.ACCENT)
+                except (OSError, ValueError):
+                    self.status.configure(text="Неправильний контрольний файл OWNER.", fg=theme.ERROR)
+
+        def import_phrase(self):
+            filename = filedialog.askopenfilename(parent=self, title="Фраза відновлення OWNER",
+                                                filetypes=[("TXT", "*.txt")])
+            if filename:
+                try:
+                    self.phrase.set(card.load_owner_phrase(Path(filename)))
+                    self.status.configure(text="24 слова OWNER завантажено.", fg=theme.ACCENT)
+                except (OSError, ValueError):
+                    self.status.configure(text="Не вдалося прочитати пронумеровані 24 слова OWNER.",
+                                          fg=theme.ERROR)
+
+        def validate(self):
+            try:
+                pair = card.validate_pair(self.revision.get(), self.digest.get())
+                if fixed is not None and pair != tuple(fixed):
+                    raise ValueError("Fixed checkpoint changed.")
+                if not self.phrase.get():
+                    raise ValueError("Recovery phrase required.")
+                return True
+            except (TypeError, ValueError):
+                self.status.configure(text="Перевірте версію, контрольну суму та фразу.", fg=theme.ERROR)
+                return False
+
+        def apply(self):
+            self.result = (*card.validate_pair(self.revision.get(), self.digest.get()), self.phrase.get())
+
+        def destroy(self):
+            if hasattr(self, "phrase"):
+                self.phrase.set("")
+            super().destroy()
+
+    return CredentialsDialog(parent, title=title).result
+
+
+def offer_owner_checkpoint_export(parent, revision: str, digest: str) -> None:
+    from . import owner_checkpoint_card as card
+    title = "BlackChpok · Контрольний файл OWNER"
+    pair = card.validate_pair(revision, digest)
+    parent._last_owner_backup_checkpoint = pair
+    if not messagebox.askyesno(title, "Зберегти контрольний TXT OWNER? "
+            "Файл не містить фрази або приватного ключа. Зберігайте окремо від Google Drive.",
+            parent=parent):
+        return
+    filename = filedialog.asksaveasfilename(parent=parent, title=title, defaultextension=".txt",
+        filetypes=[("TXT", "*.txt")], initialfile=f"BlackChpok-OWNER-{revision}-checkpoint.txt",
+        initialdir=str(Path.home()))
+    if filename:
+        try:
+            card.save_card(Path(filename), *pair)
+        except (OSError, ValueError):
+            messagebox.showwarning(title, "Файл не збережено. Наявні файли не перезаписуються.",
+                                   parent=parent)
+
+
+def ask_history_recovery_phrase(parent, title: str, *, role: str = "HISTORY") -> str | None:
+    """Explicit import of a separate history phrase; manual legacy input remains available."""
+    from .owner_checkpoint_card import load_recovery_phrase
+    class HistoryDialog(simpledialog.Dialog):
+        def body(self, master):
+            self.phrase = tk.StringVar(master=self)
+            tk.Label(master, text=f"Фраза відновлення · {role}",
+                     font=("Segoe UI", 12, "bold")).pack(anchor="w", pady=5)
+            tk.Button(master, text=f"Відкрити TXT з 24 словами {role}",
+                      command=self.import_file, padx=10, pady=5).pack(anchor="w", pady=5)
+            entry = tk.Entry(master, textvariable=self.phrase, show="*", width=60)
+            entry.pack(fill="x", pady=5)
+            self.status = tk.Label(master, text="", wraplength=420)
+            self.status.pack(anchor="w")
+            return entry
+
+        def import_file(self):
+            filename = filedialog.askopenfilename(parent=self, title=title, filetypes=[("TXT", "*.txt")])
+            if filename:
+                try:
+                    self.phrase.set(load_recovery_phrase(Path(filename), role))
+                    self.status.configure(text=f"24 слова {role} завантажено.")
+                except (OSError, ValueError):
+                    self.status.configure(text=f"Неправильний файл {role}.")
+
+        def validate(self):
+            if not 16 <= len(self.phrase.get()) <= 1024:
+                self.status.configure(text="Потрібна чинна фраза відновлення.")
+                return False
+            return True
+
+        def apply(self):
+            self.result = self.phrase.get()
+
+        def destroy(self):
+            if hasattr(self, "phrase"):
+                self.phrase.set("")
+            super().destroy()
+
+    return HistoryDialog(parent, title=title).result
+
+
+def ask_generated_recovery_phrase(parent: tk.Misc, role: str) -> str | None:
+    """Display a one-time local backup phrase and verify full transcription."""
+    from . import recovery_phrase
+    if role not in ("MEMBER", "OWNER", "HISTORY", "NEW_MEMBER"):
+        raise ValueError("Unknown recovery role.")
+    title = f"BlackChpok · Фраза відновлення {role}"
+    phrase = recovery_phrase.generate()
+
+    class PhraseDialog(simpledialog.Dialog):
+        def body(self, master):
+            self.saved = tk.BooleanVar(master=self, value=False)
+            tk.Label(master, text=f"24 слова · {role}", font=("Segoe UI", 14, "bold"),
+                     pady=8).pack(anchor="w")
+            tk.Label(master, text="Запишіть усі слова в правильному порядку. "
+                     "Це фраза шифрування резервної копії, а не новий ключ гаманця. "
+                     "Не показуйте її нікому.", wraplength=480, justify="left").pack(anchor="w", pady=(0, 10))
+            words = tk.Frame(master)
+            words.pack(fill="x", pady=4)
+            for index, word in enumerate(phrase.split()):
+                tk.Label(words, text=f"{index+1:02d}. {word}", font=("Consolas", 11),
+                         anchor="w", width=16, padx=3, pady=4).grid(
+                             row=index // 3, column=index % 3, sticky="w")
+            actions = tk.Frame(master)
+            actions.pack(fill="x", pady=10)
+            tk.Button(actions, text="Копіювати", command=self.copy_phrase,
+                      padx=12, pady=5).pack(side="left")
+            tk.Button(actions, text="Зберегти у TXT", command=self.save_phrase,
+                      padx=12, pady=5).pack(side="left", padx=8)
+            self.status = tk.Label(master, text="", wraplength=480, justify="left")
+            self.status.pack(anchor="w")
+            tk.Checkbutton(master, text="Я зберіг(ла) всі 24 слова у безпечному місці",
+                           variable=self.saved).pack(anchor="w", pady=8)
+            return None
+
+        def copy_phrase(self):
+            if not messagebox.askyesno(title,
+                    "Буфер обміну може бути доступний іншим програмам та історії Windows. "
+                    "Скопіювати фразу?", parent=self):
+                return
+            try:
+                self.clipboard_clear()
+                self.clipboard_append(phrase)
+                self.status.configure(text="Скопійовано. Очистіть буфер обміну та його історію після використання.")
+            except tk.TclError:
+                self.status.configure(text="Не вдалося скопіювати фразу.")
+
+        def save_phrase(self):
+            if not messagebox.askyesno(title,
+                    "TXT міститиме незашифровану фразу. Зберігайте лише на приватному носії, "
+                    "не в Google Drive, OneDrive або спільній папці. Продовжити?", parent=self):
+                return
+            filename = filedialog.asksaveasfilename(parent=self, title="Зберегти фразу відновлення",
+                defaultextension=".txt", filetypes=[("Текстовий файл", "*.txt")],
+                initialfile=f"BlackChpok-{role}-recovery.txt", initialdir=str(Path.home()))
+            if not filename:
+                return
+            try:
+                recovery_phrase.save_text(Path(filename), phrase, role=role)
+            except (OSError, ValueError):
+                self.status.configure(text="Не вдалося зберегти. Виберіть новий файл; наявні файли не перезаписуються.")
+                return
+            self.status.configure(text="TXT збережено. Захистіть файл від стороннього доступу.")
+
+        def validate(self):
+            if not self.saved.get():
+                self.status.configure(text="Підтвердьте, що зберегли усі слова.")
+                return False
+            return True
+
+        def apply(self):
+            self.result = True
+
+    if PhraseDialog(parent, title=title).result is not True:
+        return None
+    return phrase if confirm_recovery_word_order(parent, phrase, role) else None
+
+
+def confirm_recovery_word_order(parent: tk.Misc, phrase: str, role: str) -> bool:
+    """Confirm the original order with shuffled word buttons; no text entry."""
+    from .recovery_phrase import WordOrderConfirmation
+    state = WordOrderConfirmation(phrase)
+
+    class ConfirmDialog(simpledialog.Dialog):
+        def body(self, master):
+            master.configure(bg=theme.BG)
+            self.slots = []
+            self.word_buttons = []
+            tk.Label(master, text=f"Підтвердження 24 слів · {role}",
+                     bg=theme.BG, fg=theme.FG, font=("Segoe UI", 14, "bold"),
+                     pady=6).pack(anchor="w")
+            tk.Label(master, text="Вибирайте слова за номерами зі збереженої копії. "
+                     "Почніть з №1 і завершіть №24.",
+                     bg=theme.BG, fg=theme.FG_DIM, wraplength=510,
+                     justify="left").pack(anchor="w", pady=(0, 8))
+            slots = tk.Frame(master, bg=theme.BG)
+            slots.pack(fill="x")
+            for i in range(24):
+                label = tk.Label(slots, text="", width=15, anchor="w",
+                                 font=("Consolas", 10), padx=5, pady=3)
+                label.grid(row=i // 4, column=i % 4, padx=2, pady=2, sticky="ew")
+                self.slots.append(label)
+            self.progress = tk.Label(master, bg=theme.BG, fg=theme.ACCENT,
+                                     font=("Segoe UI", 10, "bold"))
+            self.progress.pack(anchor="w", pady=(8, 3))
+            choices = tk.Frame(master, bg=theme.BG)
+            choices.pack(fill="x")
+            for i, word in enumerate(state.choices):
+                button = tk.Button(choices, text=word, width=12, pady=4,
+                    font=("Segoe UI", 10), bg=theme.BG_INPUT, fg=theme.FG,
+                    activebackground=theme.BTN_BG, activeforeground=theme.BTN_FG,
+                    relief="flat", cursor="hand2",
+                    command=lambda index=i: self.choose(index))
+                button.grid(row=i // 4, column=i % 4, padx=3, pady=3, sticky="ew")
+                self.word_buttons.append(button)
+            self.status = tk.Label(master, text="", bg=theme.BG, fg=theme.ERROR,
+                                   wraplength=510, justify="left")
+            self.status.pack(anchor="w", pady=(5, 0))
+            actions = tk.Frame(master, bg=theme.BG)
+            actions.pack(fill="x", pady=5)
+            self.undo_button = tk.Button(actions, text="← Видалити останнє",
+                command=self.undo, bg=theme.BG_INPUT, fg=theme.FG, relief="flat", padx=6)
+            self.undo_button.pack(side="left")
+            self.clear_button = tk.Button(actions, text="Очистити все",
+                command=self.clear, bg=theme.BG_INPUT, fg=theme.FG, relief="flat", padx=6)
+            self.clear_button.pack(side="left", padx=6)
+            self.refresh()
+            return None
+
+        def buttonbox(self):
+            bar = tk.Frame(self, bg=theme.BG)
+            bar.pack(fill="x", padx=10, pady=(0, 10))
+            self.confirm_button = tk.Button(bar, text="Підтвердити", command=self.ok,
+                bg=theme.BTN_BG, fg=theme.BTN_FG, relief="flat", padx=14, pady=6)
+            self.confirm_button.pack(side="right")
+            tk.Button(bar, text="Скасувати", command=self.cancel, padx=12, pady=6,
+                bg=theme.BG_INPUT, fg=theme.FG, relief="flat").pack(side="right", padx=6)
+            self.bind("<Escape>", self.cancel)
+            self.refresh()
+
+        def refresh(self):
+            selected = state.selected
+            for i, label in enumerate(self.slots):
+                text = state.choices[selected[i]] if i < len(selected) else "—"
+                label.configure(text=f"{i+1:02d}. {text}",
+                    bg=theme.BG_INPUT if i != len(selected) else theme.BTN_BG,
+                    fg=theme.FG if i != len(selected) else theme.BTN_FG)
+            for i, button in enumerate(self.word_buttons):
+                button.configure(state="disabled" if i in selected else "normal")
+            self.progress.configure(text=f"Підтверджено: {len(selected)} / 24")
+            edit_state = "normal" if selected else "disabled"
+            self.undo_button.configure(state=edit_state)
+            self.clear_button.configure(state=edit_state)
+            if hasattr(self, "confirm_button"):
+                self.confirm_button.configure(state="normal" if state.complete else "disabled")
+
+        def choose(self, index):
+            if state.choose(index):
+                self.status.configure(text=("Усі 24 слова підтверджено." if state.complete else ""),
+                                      fg=theme.ACCENT)
+                self.refresh()
+            else:
+                self.status.configure(text=f"Неправильне слово для позиції {len(state.selected)+1}. "
+                                           "Перевірте збережений список.", fg=theme.ERROR)
+
+        def undo(self):
+            state.undo()
+            self.status.configure(text="")
+            self.refresh()
+
+        def clear(self):
+            state.clear()
+            self.status.configure(text="")
+            self.refresh()
+
+        def validate(self):
+            return state.complete
+
+        def apply(self):
+            self.result = state.complete
+
+    return ConfirmDialog(parent, title=f"BlackChpok · Перевірка {role}").result is True
+
+
 def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str) -> str:
-    """Secure dark modal with on-screen numeric keypad (anti-keylogger) for Vault PIN + Google Authenticator 6-digit code."""
+    """Modal for vault PIN and Authenticator code with explicit keypad field selection."""
     try:
         state = chain.authenticator_dialog_state()
     except Exception:
@@ -129,7 +458,7 @@ def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str
     dlg = tk.Toplevel(parent)
     dlg.title(title)
     dlg.configure(bg=theme.BG)
-    _dw, _dh = 370, (555 if need_pin else 490)
+    _dw, _dh = 390, (600 if need_pin else 510)
     dlg.update_idletasks()
     _dx = max(0, (dlg.winfo_screenwidth() - _dw) // 2)
     _dy = max(0, (dlg.winfo_screenheight() - _dh) // 2)
@@ -139,8 +468,8 @@ def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str
     dlg.grab_set()
 
     res_code = {"val": ""}
-    pin_v = tk.StringVar()
-    code_v = tk.StringVar()
+    pin_v = tk.StringVar(master=dlg)
+    code_v = tk.StringVar(master=dlg)
     active_var = pin_v if need_pin else code_v
 
     tk.Label(dlg, text="\U0001f6e1  " + title, bg=theme.BG_ALT, fg=theme.ACCENT, font=("Segoe UI", 11, "bold"), pady=10).pack(fill="x")
@@ -149,10 +478,17 @@ def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str
     entries_box = tk.Frame(dlg, bg=theme.BG)
     entries_box.pack(fill="x", padx=24)
 
-    def _set_focus(v_obj: tk.StringVar, e_widget: tk.Entry):
+    def _select_field(v_obj: tk.StringVar):
         nonlocal active_var
         active_var = v_obj
-        e_widget.focus_set()
+        if e_pin is not None:
+            e_pin.configure(highlightbackground=theme.ACCENT if v_obj is pin_v else theme.BORDER_SOFT)
+        e_code.configure(highlightbackground=theme.ACCENT if v_obj is code_v else theme.BORDER_SOFT)
+
+    def _focus_code(_event=None):
+        _select_field(code_v)
+        e_code.focus_set()
+        return "break"
 
     e_pin = None
     if need_pin:
@@ -164,17 +500,31 @@ def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str
     e_code = tk.Entry(entries_box, textvariable=code_v, bg=theme.BG_CARD, fg=theme.ACCENT, insertbackground=theme.ACCENT, font=("Consolas", 14, "bold"), relief="flat", highlightbackground=theme.ACCENT, highlightthickness=1, justify="center")
     e_code.pack(fill="x", pady=(2, 8), ipady=5)
 
+    # Both physical typing and keypad input share the same code length limit.
+    code_validator = (dlg.register(lambda value: re.fullmatch(r"[0-9]{0,6}", value) is not None), "%P")
+    e_code.configure(validate="key", validatecommand=code_validator)
     if e_pin is not None:
-        e_pin.bind("<FocusIn>", lambda _e: _set_focus(pin_v, e_pin))
+        e_pin.bind("<FocusIn>", lambda _e: _select_field(pin_v))
+        e_pin.bind("<Button-1>", lambda _e: _select_field(pin_v))
+        e_pin.bind("<Return>", _focus_code)
         e_pin.focus_set()
     else:
         e_code.focus_set()
-    e_code.bind("<FocusIn>", lambda _e: _set_focus(code_v, e_code))
+    e_code.bind("<FocusIn>", lambda _e: _select_field(code_v))
+    e_code.bind("<Button-1>", lambda _e: _select_field(code_v))
+    _select_field(active_var)
+    if need_pin:
+        tk.Button(entries_box, text="Далі: Google Authenticator →", command=_focus_code,
+                  bg=theme.BG_INPUT, fg=theme.FG, relief="flat", cursor="hand2",
+                  font=("Segoe UI", 9), takefocus=False).pack(anchor="e", pady=(0, 5))
+        tk.Label(entries_box, text="Введіть весь PIN, потім натисніть «Далі» або друге поле.",
+                 bg=theme.BG, fg=theme.FG_DIM, font=("Segoe UI", 8),
+                 wraplength=330, justify="left").pack(anchor="w")
 
     err_lbl = tk.Label(dlg, text="", bg=theme.BG, fg=theme.ERROR, font=("Segoe UI", 8, "bold"))
     err_lbl.pack()
 
-    # On-screen anti-keylogger numeric keypad
+    # On-screen numeric keypad (not an isolation boundary against malware).
     pad = tk.Frame(dlg, bg=theme.BG)
     pad.pack(pady=6)
     for c_i in range(3):
@@ -186,11 +536,11 @@ def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str
             active_var.set("")
         elif d_ch == "DEL":
             active_var.set(cur[:-1])
-        else:
-            if len(cur) < 8:
+        elif d_ch in "0123456789" and len(d_ch) == 1:
+            # PIN length is not known to the dialog. Never change fields or
+            # truncate legacy PINs at an arbitrary number of digits.
+            if active_var is pin_v or len(cur) < 6:
                 active_var.set(cur + d_ch)
-            if need_pin and active_var is pin_v and len(active_var.get()) >= 4 and e_code is not None:
-                _set_focus(code_v, e_code)
 
     keys_grid = [
         ("1", "2", "3"),
@@ -205,15 +555,25 @@ def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str
             tk.Button(
                 pad, text=lbl_k, width=8, height=1, command=lambda ch_v=k_txt: _press_digit(ch_v),
                 bg=bg_k, fg=theme.FG_BRIGHT, activebackground=theme.BTN_BG, activeforeground=theme.BTN_FG,
+                takefocus=False,
                 font=("Consolas", 11, "bold"), relief="flat", pady=6, cursor="hand2",
             ).grid(row=r_i, column=c_i, padx=4, pady=3)
 
     def _submit(_ev=None):
+        c_clean = code_v.get().strip()
+        if not re.fullmatch(r"[0-9]{6}", c_clean):
+            err_lbl.configure(text="Введіть усі 6 цифр Google Authenticator.")
+            _focus_code()
+            return "break"
+        if need_pin and not pin_v.get().strip():
+            err_lbl.configure(text="Введіть PIN-код сейфу.")
+            _select_field(pin_v)
+            e_pin.focus_set()
+            return "break"
         if need_pin:
             if not chain.unlock_2fa_with_pin(pin_v.get().strip()):
                 err_lbl.configure(text="\u274c \u041d\u0435\u0432\u0456\u0440\u043d\u0438\u0439 PIN-\u043a\u043e\u0434 \u0441\u0435\u0439\u0444\u0443!")
                 return
-        c_clean = code_v.get().strip()
         try:
             if chain.verify_authenticator_login(c_clean) is not True:
                 raise PermissionError("Authenticator verification failed.")
@@ -329,8 +689,12 @@ class WalletCabinetDialog(tk.Toplevel):
     def __init__(self, master: tk.Misc, node: swarm_mesh.GlobalNeuroMeshNode | None = None) -> None:
         super().__init__(master)
         self.withdraw()
+        if node is None and getattr(master, "_chain_session_unavailable", False) is True:
+            messagebox.showwarning("BlackChpok Chain", "Локальний вузол недоступний; інший процес може володіти реєстром.", parent=master)
+            self.destroy()
+            return
         try:
-            self.node = node or swarm_mesh.GlobalNeuroMeshNode()
+            self.node = node or getattr(master, "swarm_node", None) or swarm_mesh.GlobalNeuroMeshNode()
         except Exception:
             if not offer_configured_wallet_repair(master):
                 messagebox.showwarning("BlackChpok Wallet",
@@ -485,24 +849,15 @@ class WalletCabinetDialog(tk.Toplevel):
         chain = self.node.chain
         phrase = code = None
         try:
+            fixed = None
             if getattr(chain, "_startup_selection_required", False) is True:
-                pinned = chain.configured_owner_checkpoint()
-                if pinned is None:
+                fixed = chain.configured_owner_checkpoint()
+                if fixed is None:
                     return
-                revision, checkpoint = pinned
-            else:
-                revision = simpledialog.askstring(title, "Ідентифікатор версії (32 hex-символи):", parent=self)
-                if revision is None:
-                    return
-                checkpoint = simpledialog.askstring(title, "Довірена контрольна сума (64 hex-символи):", parent=self)
-                if checkpoint is None:
-                    return
-                revision, checkpoint = revision.strip().lower(), checkpoint.strip().lower()
-            if not re.fullmatch(r"[0-9a-f]{32}", revision) or not re.fullmatch(r"[0-9a-f]{64}", checkpoint):
-                raise ValueError("Invalid checkpoint format.")
-            phrase = simpledialog.askstring(title, "Незалежна фраза відновлення:", show="*", parent=self)
-            if not phrase:
+            credentials = ask_owner_credentials(self, title, fixed=fixed)
+            if credentials is None:
                 return
+            revision, checkpoint, phrase = credentials
             code = ""
             if (chain.is_2fa_confirmed() or chain.get_onchain_2fa_commitment(chain.address)
                     or chain.get_onchain_2fa_commitment(swarm_mesh.OWNER_TREASURY_ADDRESS)):
@@ -572,21 +927,10 @@ class WalletCabinetDialog(tk.Toplevel):
                     + json.dumps(summary, ensure_ascii=False, indent=2), parent=self):
                 return
             session = getattr(self, "_encrypted_owner_session", None)
-            if session is not None:
-                revision, checkpoint = session[:2]
-            else:
-                revision = simpledialog.askstring(title, "Ідентифікатор зашифрованої версії OWNER:", parent=self)
-                if revision is None:
-                    return
-                checkpoint = simpledialog.askstring(title, "Довірена контрольна сума OWNER:", parent=self)
-                if checkpoint is None:
-                    return
-            revision, checkpoint = revision.strip().lower(), checkpoint.strip().lower()
-            if not re.fullmatch(r"[0-9a-f]{32}", revision) or not re.fullmatch(r"[0-9a-f]{64}", checkpoint):
-                raise ValueError("Invalid checkpoint.")
-            phrase = simpledialog.askstring(title, "Незалежна фраза відновлення OWNER:", show="*", parent=self)
-            if not phrase:
+            credentials = ask_owner_credentials(self, title, fixed=session[:2] if session else None)
+            if credentials is None:
                 return
+            revision, checkpoint, phrase = credentials
             password = pin = code = ""
             data = chain._read_wallet_data()
             if data.get("auth_salt") or data.get("auth_verifier"):
@@ -642,6 +986,259 @@ class WalletCabinetDialog(tk.Toplevel):
             messagebox.showwarning(title, "Перевірку готовності не завершено. "
                 "Історію та ключі не змінено.", parent=self)
 
+
+    def _history_backup_action(self, action: str) -> None:
+        """Review-only backup operations; no wallet or ledger activation."""
+        from . import history_backup as history, migration_checkpoint as checkpoint
+        from . import ledger_migration as migration, device_key_store as device
+        title = "BlackChpok · Зашифрований архів історії"
+        phrase = None
+        chain = self.node.chain
+        try:
+            if not self._require_owner_access():
+                return
+            if action not in ("create", "verify", "repair", "select"):
+                raise ValueError("Unknown history operation.")
+            local = chain.chain_path.parent
+            cloud = swarm_mesh.find_desktop_gdrive_vault()
+            if cloud is None:
+                raise PermissionError("Cloud vault unavailable.")
+            address = chain.address
+            raw = migration._live_archive(chain)
+            receipt = device.require_review_receipt(address, raw)
+            selected = checkpoint.load(address)
+            backup_id = None
+            if action in ("create", "select") and selected is not None:
+                messagebox.showinfo(title, "Архів уже закріплений. Скористайтеся перевіркою або відновленням копій.", parent=self)
+                return
+            if action in ("verify", "repair") and selected is None:
+                messagebox.showinfo(title, "Спочатку створіть або виберіть зашифрований архів.", parent=self)
+                return
+            if action == "create":
+                if not messagebox.askyesno(title, "Створити зашифровану копію підписаної історії "
+                        "локально та у Google Drive і закріпити її у системному сховищі? "
+                        "Ключі та активна історія не змінюються.", parent=self):
+                    return
+                phrase = ask_generated_recovery_phrase(self, "HISTORY")
+            else:
+                if action == "select":
+                    filename = filedialog.askopenfilename(parent=self, title="Виберіть наявну зашифровану копію",
+                        filetypes=[("Encrypted history", "*.chpok-history.enc")])
+                    if not filename:
+                        return
+                    match = re.fullmatch(r"([0-9a-f]{64})\.chpok-history\.enc", Path(filename).name)
+                    if match is None:
+                        raise ValueError("Invalid archive filename.")
+                    backup_id = match[1]
+                    if not messagebox.askyesno(title, "Перевірити вибраний архів в обох сховищах "
+                            "і закріпити саме його? Активний блокчейн не змінюється.", parent=self):
+                        return
+                elif action == "repair" and not messagebox.askyesno(title,
+                        "Відновити лише відсутню копію закріпленого архіву? "
+                        "Конфліктні файли не перезаписуються.", parent=self):
+                    return
+                phrase = ask_history_recovery_phrase(self, title)
+            if not phrase or not self._require_owner_access():
+                return
+            # Recheck the live receipt after modal dialogs. Do not select stale history.
+            if (chain.address != address or migration._live_archive(chain) != raw
+                    or device.require_review_receipt(address, raw) != receipt
+                    or checkpoint.load(address) != selected):
+                raise PermissionError("Review inputs changed.")
+            if action == "create":
+                backup_id = history.export_live_backup(chain, phrase, local, cloud, consent=True)
+                try:
+                    selected = checkpoint.pin_backup(address, backup_id, phrase, local, cloud, consent=True)
+                except Exception:
+                    self._show_copyable_sim_dialog(title,
+                        json.dumps({"status": "BACKUP_CREATED_NOT_CONFIRMED_SELECTED",
+                                    "backup_id": backup_id, "activation_authorized": False}, indent=2),
+                        is_error=True)
+                    return
+            elif action == "select":
+                # Validate exact live archive before pinning an existing copy.
+                restored, _ = history.recover_backup(backup_id, phrase, local, cloud,
+                                                     expected_receipt=receipt)
+                if restored != raw:
+                    raise PermissionError("Selected backup differs from live review.")
+                selected = checkpoint.pin_backup(address, backup_id, phrase, local, cloud, consent=True)
+            restored, _, pinned = checkpoint.recover_pinned(address, phrase, local, cloud,
+                                                          repair=action == "repair")
+            if restored != raw or migration._live_archive(chain) != raw or pinned != selected:
+                raise PermissionError("Recovery review changed.")
+            # A successful read from one surviving copy is not a two-copy verification.
+            copies = history._paths(local, cloud, pinned["backup_id"])
+            valid = sum(path.is_file() and history._id(history._read(path)) == pinned["backup_id"]
+                        for path in copies)
+            self._show_copyable_sim_dialog(title,
+                json.dumps({"status": "BACKUP_VERIFIED" if valid == 2 else "BACKUP_COPY_MISSING",
+                            "backup_id": pinned["backup_id"], "verified_copies": valid,
+                            "native_checkpoint_verified": True, "activation_authorized": False},
+                           indent=2), is_error=valid != 2)
+        except Exception:
+            messagebox.showwarning(title, "Операцію з архівом не підтверджено. "
+                "Перевірте Google Drive, фразу та підписану квитанцію. "
+                "Не видаляйте наявні копії.", parent=self)
+        finally:
+            phrase = None
+
+    def _member_rotation_action(self, action: str) -> None:
+        """Prepare and verify a new independent member, never activate it."""
+        from . import member_rotation as rotation, migration_checkpoint as checkpoint
+        from . import ledger_migration as migration, history_backup as history
+        title = "BlackChpok · Новий ключ MEMBER"
+        chain = self.node.chain
+        history_phrase = new_phrase = owner = password = pin = code = None
+        try:
+            if not self._require_owner_access():
+                return
+            if action not in ("create", "select", "verify"):
+                raise ValueError("Unknown rotation action.")
+            local = chain.wallet_path.parent
+            cloud = swarm_mesh.find_desktop_gdrive_vault()
+            if cloud is None:
+                raise PermissionError("Cloud vault unavailable.")
+            address = chain.address
+            selected = checkpoint.load(address)
+            if selected is None:
+                messagebox.showinfo(title, "Спочатку створіть і закріпіть архів HISTORY.", parent=self)
+                return
+            if (action != "verify") == (selected["rotation"] is not None):
+                messagebox.showinfo(title, "Стан вибору не відповідає операції. "
+                    "Наявний ключ не замінюється. Скористайтеся перевіркою або підготовкою.", parent=self)
+                return
+            if action == "create" and not messagebox.askyesno(title,
+                    "Підготувати незалежний ключ MEMBER, підписати проєкт старим, новим і OWNER ключами? "
+                    "Це явне погодження атрибуції відомих старих адрес. Невстановлені баланси "
+                    "зберігаються без перепризначення. Активний гаманець, баланс і консенсус не змінюються.",
+                    parent=self):
+                return
+            history_phrase = ask_history_recovery_phrase(self, title)
+            if not history_phrase:
+                return
+            raw, receipt, pinned = checkpoint.recover_pinned(address, history_phrase, local, cloud)
+            if pinned != selected or migration._live_archive(chain) != raw:
+                raise PermissionError("Historical review changed.")
+            for path in history._paths(local, cloud, pinned["backup_id"]):
+                if history._id(history._read(path)) != pinned["backup_id"]:
+                    raise PermissionError("Both historical copies required.")
+            revision = None
+            if action == "create":
+                new_phrase = ask_generated_recovery_phrase(self, "NEW_MEMBER")
+                if not new_phrase:
+                    return
+                session = getattr(self, "_encrypted_owner_session", None)
+                fixed = session[:2] if session else None
+                if getattr(chain, "_startup_selection_required", False) is True:
+                    fixed = chain.configured_owner_checkpoint()
+                    if fixed is None:
+                        return
+                owner = ask_owner_credentials(self, title, fixed=fixed)
+                if owner is None:
+                    return
+                if len({history_phrase, new_phrase, owner[2]}) != 3:
+                    raise PermissionError("Independent phrases required.")
+                data = chain._read_wallet_data()
+                password = pin = code = ""
+                if data.get("auth_salt") or data.get("auth_verifier"):
+                    password = simpledialog.askstring(title, "Чинний майстер-пароль:", show="*", parent=self)
+                    if password is None:
+                        return
+                    pin = simpledialog.askstring(title, "Чинний PIN:", show="*", parent=self)
+                    if pin is None:
+                        return
+                if (chain.is_2fa_confirmed() or data.get("onchain_2fa_commitment")
+                        or any(b.recipient == "CHPOK_2FA_BIND" for b in chain.blocks)):
+                    code = ask_2fa_numpad_dialog(self, chain, title,
+                        "Підтвердьте підготовку нового ключа через Google Authenticator.")
+                    if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
+                        return
+            else:
+                if action == "select":
+                    folder = filedialog.askdirectory(parent=self, mustexist=True,
+                        title="Виберіть теку вже підготовленої версії NEW_MEMBER")
+                    if not folder:
+                        return
+                    revision = Path(folder).name
+                    if not re.fullmatch(r"[0-9a-f]{32}", revision):
+                        raise ValueError("Invalid staged revision.")
+                    if not messagebox.askyesno(title, "Закріпити саме вибрану підготовлену версію після перевірки обох копій?",
+                                              parent=self):
+                        return
+                new_phrase = ask_history_recovery_phrase(self, title, role="NEW_MEMBER")
+                if not new_phrase or new_phrase == history_phrase:
+                    return
+            if not self._require_owner_access():
+                return
+            if (chain.address != address or migration._live_archive(chain) != raw
+                    or checkpoint.load(address) != selected):
+                raise PermissionError("Review changed.")
+            if action == "create":
+                staged = rotation.stage_rotation(chain, encrypted_owner=owner,
+                    recovery_passphrase=new_phrase, current_password=password,
+                    current_pin=pin, totp_code=code, consent=True)
+                revision = staged["revision"]
+            if action != "verify":
+                try:
+                    checkpoint.pin_rotation(address, history_passphrase=history_phrase,
+                        rotation_passphrase=new_phrase, revision=revision, local=local, cloud=cloud, consent=True)
+                except Exception:
+                    self._show_copyable_sim_dialog(title, json.dumps({
+                        "status": "ROTATION_NOT_CONFIRMED_SELECTED", "revision": revision,
+                        "activation_authorized": False}, indent=2), is_error=True)
+                    return
+            report = checkpoint.verify_pinned_rotation(address, history_passphrase=history_phrase,
+                rotation_passphrase=new_phrase, local=local, cloud=cloud, repair=False)
+            current = checkpoint.load(address)
+            staged = rotation.recover_staged_review(raw, receipt, current["rotation"]["revision"],
+                recovery_passphrase=new_phrase, local_dir=local, cloud_dir=cloud)
+            rotation.verify_staged_rotation(raw, receipt, staged, recovery_passphrase=new_phrase,
+                local_dir=local, cloud_dir=cloud, require_both=True, repair=False)
+            if migration._live_archive(chain) != raw or checkpoint.load(address) != current:
+                raise PermissionError("Review changed after verification.")
+            report = dict(report, revision=current["rotation"]["revision"],
+                          verified_copies=2, activation_authorized=False)
+            self._show_copyable_sim_dialog(title, json.dumps(report, indent=2), is_error=False)
+        except Exception:
+            messagebox.showwarning(title, "Підготовку або перевірку нового ключа не підтверджено. "
+                "Перевірте архів HISTORY, OWNER, фрази, пароль та 2FA. Не видаляйте наявні ключі.",
+                parent=self)
+        finally:
+            history_phrase = new_phrase = owner = password = pin = code = None
+
+    def _rehearse_opening_state(self) -> None:
+        """Review the exact proposed opening balances without writing active state."""
+        from . import opening_state, migration_checkpoint as checkpoint
+        title = "BlackChpok · Репетиція переходу"
+        history_phrase = new_phrase = None
+        try:
+            if not self._require_owner_access():
+                return
+            chain = self.node.chain
+            selected = checkpoint.load(chain.address)
+            if selected is None or selected["rotation"] is None:
+                messagebox.showinfo(title, "Потрібні закріплені HISTORY та NEW_MEMBER.", parent=self)
+                return
+            cloud = swarm_mesh.find_desktop_gdrive_vault()
+            if cloud is None:
+                raise PermissionError("Cloud vault unavailable.")
+            history_phrase = ask_history_recovery_phrase(self, title)
+            if not history_phrase:
+                return
+            new_phrase = ask_history_recovery_phrase(self, title, role="NEW_MEMBER")
+            if not new_phrase or new_phrase == history_phrase or not self._require_owner_access():
+                return
+            if checkpoint.load(chain.address) != selected:
+                raise PermissionError("Selection changed.")
+            report = opening_state.review_pinned(chain, history_phrase, new_phrase,
+                chain.wallet_path.parent, cloud)
+            self._show_copyable_sim_dialog(title, json.dumps(report, indent=2), is_error=False)
+        except Exception:
+            messagebox.showwarning(title, "Репетицію переходу не підтверджено. "
+                "Перевірте обидві копії HISTORY та NEW_MEMBER. Активні дані не змінено.",
+                parent=self)
+        finally:
+            history_phrase = new_phrase = None
 
     def _export_signed_history(self) -> None:
         from .ledger_review_bundle import export_pinned_review
@@ -717,16 +1314,10 @@ class WalletCabinetDialog(tk.Toplevel):
             if owner:
                 if not self._require_owner_access() or not chain.is_owner():
                     raise PermissionError("Existing owner authorization required.")
-                revision = simpledialog.askstring(title, "Ідентифікатор незалежної версії OWNER:", parent=self)
-                if revision is None or not re.fullmatch(r"[0-9a-f]{32}", revision.strip().lower()):
+                credentials = ask_owner_credentials(self, title)
+                if credentials is None:
                     return
-                digest = simpledialog.askstring(title, "Довірена контрольна сума OWNER (64 hex):", parent=self)
-                if digest is None or not re.fullmatch(r"[0-9a-f]{64}", digest.strip().lower()):
-                    return
-                phrase = simpledialog.askstring(title, "Незалежна фраза відновлення OWNER:", show="*", parent=self)
-                if not phrase:
-                    return
-                options["owner_authorization"] = (revision.strip().lower(), digest.strip().lower(), phrase)
+                options["owner_authorization"] = credentials
             data = chain._read_wallet_data()
             if data.get("auth_salt") or data.get("auth_verifier"):
                 password = simpledialog.askstring(title, "Чинний майстер-пароль:", show="*", parent=self)
@@ -949,44 +1540,32 @@ class WalletCabinetDialog(tk.Toplevel):
         include_owner = (getattr(self, "_encrypted_owner_session", None) is None
                          and self._owner_access_allowed()) and messagebox.askyesno(
             title, "Також створити зашифровану копію ключа власника?", parent=self)
-        code = ""
-        if chain.is_2fa_confirmed():
-            code = ask_2fa_numpad_dialog(self, chain, title,
-                                      "Підтвердьте створення резервної копії через Google Authenticator.")
-            if not code or code == "REBIND_NEEDED":
-                return
-        password = simpledialog.askstring(title, "Фраза відновлення (щонайменше 16 символів):",
-                                          show="*", parent=self)
-        if password is None:
-            return
-        if len(password) < 16:
-            messagebox.showwarning(title, "Потрібна довга унікальна фраза відновлення.", parent=self)
-            return
-        confirmation = simpledialog.askstring(title, "Повторіть фразу відновлення:",
-                                              show="*", parent=self)
-        if confirmation is None:
-            return
-        if password != confirmation:
-            messagebox.showwarning(title, "Фрази не збігаються. Копії не створено.", parent=self)
-            return
-        owner_password = owner_confirmation = None
+        from . import recovery_phrase
+        password = owner_password = code = None
         options = {}
-        if include_owner:
-            owner_password = simpledialog.askstring(title,
-                "Окрема унікальна фраза OWNER (не менше 16 символів):",
-                show="*", parent=self)
-            if owner_password is None:
-                return
-            if len(owner_password) < 16 or owner_password == password:
-                messagebox.showwarning(title, "Фраза OWNER має бути довгою та відмінною від фрази гаманця.", parent=self)
-                return
-            owner_confirmation = simpledialog.askstring(title, "Повторіть фразу OWNER:",
-                                                         show="*", parent=self)
-            if owner_confirmation != owner_password:
-                messagebox.showwarning(title, "Фрази OWNER не збігаються. Копії не створено.", parent=self)
-                return
-            options["owner_recovery_passphrase"] = owner_password
         try:
+            password = ask_generated_recovery_phrase(self, "MEMBER")
+            if not password:
+                return
+            if include_owner:
+                owner_password = ask_generated_recovery_phrase(self, "OWNER")
+                if not owner_password:
+                    return
+                if recovery_phrase.matches(password, owner_password):
+                    messagebox.showwarning(title, "Фрази MEMBER та OWNER мають бути різними.", parent=self)
+                    return
+                options["owner_recovery_passphrase"] = owner_password
+            # Ask for the short-lived code only after the user has saved
+            # and confirmed both phrases.
+            code = ""
+            if chain.is_2fa_confirmed():
+                code = ask_2fa_numpad_dialog(self, chain, title,
+                    "Підтвердьте створення резервної копії через Google Authenticator.")
+                if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
+                    return
+            if include_owner and not self._owner_access_allowed():
+                messagebox.showwarning(title, "Доступ OWNER більше не підтверджено.", parent=self)
+                return
             result = chain.prepare_encrypted_key_backup(
                 password, consent=True, include_owner=bool(include_owner), totp_code=code,
                 new_revision=True, **options)
@@ -998,7 +1577,7 @@ class WalletCabinetDialog(tk.Toplevel):
                 parent=self)
             return
         finally:
-            password = confirmation = code = owner_password = owner_confirmation = ""
+            password = code = owner_password = None
             options.clear()
         if result.get("wallet") == "SYNCED" and (not include_owner or result.get("owner") == "SYNCED"):
             messagebox.showinfo(title,
@@ -1011,6 +1590,8 @@ class WalletCabinetDialog(tk.Toplevel):
                 "Перевірте завершення синхронізації у хмарному клієнті. "
                 "Активні ключі не змінено; це резервний знімок, а не активне шифрування.",
                 parent=self)
+            if include_owner and result.get("owner_revision") and result.get("owner_checkpoint"):
+                offer_owner_checkpoint_export(self, result["owner_revision"], result["owner_checkpoint"])
 
     def _execute_owner_action(self, operation: str, **parameters):
         """Select signing backend for one operation; cancellation never falls back."""
@@ -1043,28 +1624,10 @@ class WalletCabinetDialog(tk.Toplevel):
                 if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
                     return None
             if use_encrypted:
-                if session is not None:
-                    revision, checkpoint = session[:2]
-                else:
-                    revision = simpledialog.askstring(
-                        title, "Ідентифікатор версії OWNER (32 hex-символи):", parent=self)
-                    if revision is None:
-                        return None
-                    revision = revision.strip().lower()
-                    checkpoint = simpledialog.askstring(
-                        title, "Довірена контрольна сума OWNER (64 hex-символи, з незалежної копії):",
-                        parent=self)
-                    if checkpoint is None:
-                        return None
-                    checkpoint = checkpoint.strip().lower()
-                if not re.fullmatch(r"[0-9a-f]{32}", revision) or not re.fullmatch(r"[0-9a-f]{64}", checkpoint):
-                    messagebox.showwarning(title, "Неправильний формат версії або контрольної суми.", parent=self)
+                credentials = ask_owner_credentials(self, title, fixed=session[:2] if session else None)
+                if credentials is None:
                     return None
-                phrase = simpledialog.askstring(title, "Незалежна фраза відновлення OWNER:",
-                                                 show="*", parent=self)
-                if not phrase:
-                    return None
-                options["encrypted_owner"] = (revision, checkpoint, phrase)
+                options["encrypted_owner"] = credentials
             # Recheck authorization after modal dialogs; don't rely on a stale tab.
             if not self._require_owner_access():
                 return None
@@ -1104,11 +1667,12 @@ class WalletCabinetDialog(tk.Toplevel):
                     t_dir = Path(tmp)
                     w_node = swarm_mesh.GlobalNeuroMeshNode(
                         chain=swarm_mesh.BlackChpokChain(data_dir=t_dir / "w_chain", isolated=True))
-                    _w_priv, _w_pub = swarm_mesh.generate_ed25519_keypair(f"sim_worker_{time.time_ns()}")
-                    w_node.chain.private_key_hex = _w_priv
-                    w_node.chain.public_key_hex = _w_pub
-                    w_node.chain.address = swarm_mesh.address_from_pubkey(_w_pub)
-                    w_node.chain.params = dict(self.node.chain.params)
+                    w_node.chain.private_key_hex = swarm_mesh.TEST_SIMULATION_WORKER_PRIVKEY
+                    w_node.chain.public_key_hex = swarm_mesh.TEST_SIMULATION_WORKER_PUBKEY
+                    w_node.chain.address = swarm_mesh.TEST_SIMULATION_WORKER_ADDRESS
+                    # The isolated genesis has default governance; don't copy
+                    # unauthenticated live parameters into the simulation.
+                    w_node.chain.params = dict(swarm_mesh.DEFAULT_NETWORK_PARAMS)
                     alloc_now = self.node.chain.get_gpu_allocation_pct() if hasattr(self.node.chain, "get_gpu_allocation_pct") else 100
                     w_node.chain.set_gpu_allocation_pct(alloc_now)
 
@@ -1116,7 +1680,7 @@ class WalletCabinetDialog(tk.Toplevel):
                     w_node.chain.blocks = [w_node.chain.blocks[0]]
                     c_node = swarm_mesh.GlobalNeuroMeshNode(
                         chain=swarm_mesh.BlackChpokChain(data_dir=t_dir / "c_chain", isolated=True))
-                    c_node.chain.params = dict(self.node.chain.params)
+                    c_node.chain.params = dict(swarm_mesh.DEFAULT_NETWORK_PARAMS)
                     c_node.chain.blocks = [w_node.chain.blocks[0]]
                     # ?????????????? ???????? ?????????? ? ????????? ??????? ?????? (?? ???????? ??? ???? ?? mainnet)
                     c_node.chain.public_key_hex = swarm_mesh.TEST_SIMULATION_CLIENT_PUBKEY
@@ -2402,6 +2966,34 @@ class WalletCabinetDialog(tk.Toplevel):
                   fg=theme.FG, relief="flat", font=theme.font(9),
                   padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=14, pady=(5, 0))
 
+        encrypted_history = tk.Frame(tab_owner, bg=theme.BG)
+        encrypted_history.pack(fill="x", padx=14, pady=(8, 0))
+        tk.Label(encrypted_history, text="Захищений архів історії · HISTORY",
+                 bg=theme.BG, fg=theme.FG, font=theme.font(10, "bold")).pack(anchor="w")
+        for label, action in (
+                ("Створити зашифрований архів", "create"),
+                ("Вибрати вже створений архів", "select"),
+                ("Перевірити зашифрований архів", "verify"),
+                ("Відновити відсутню копію архіву", "repair")):
+            tk.Button(encrypted_history, text=label, bg=theme.BG_INPUT, fg=theme.FG,
+                      relief="flat", padx=10, pady=5, cursor="hand2",
+                      command=lambda mode=action: self._history_backup_action(mode)).pack(anchor="w", pady=2)
+
+        rotation_actions = tk.Frame(tab_owner, bg=theme.BG)
+        rotation_actions.pack(fill="x", padx=14, pady=(8, 0))
+        tk.Label(rotation_actions, text="Незалежний ключ · NEW_MEMBER (без активації)",
+                 bg=theme.BG, fg=theme.FG, font=theme.font(10, "bold")).pack(anchor="w")
+        for label, action in (("Підготувати новий ключ MEMBER", "create"),
+                              ("Вибрати підготовлену версію MEMBER", "select"),
+                              ("Перевірити новий ключ MEMBER", "verify")):
+            tk.Button(rotation_actions, text=label, bg=theme.BG_INPUT, fg=theme.FG,
+                      relief="flat", padx=10, pady=5, cursor="hand2",
+                      command=lambda mode=action: self._member_rotation_action(mode)).pack(anchor="w", pady=2)
+
+        tk.Button(rotation_actions, text="Репетиція перенесення балансів (без активації)",
+                  command=self._rehearse_opening_state, bg=theme.BG_INPUT, fg=theme.FG,
+                  relief="flat", padx=10, pady=6, cursor="hand2").pack(anchor="w", pady=5)
+
         history_actions = tk.Frame(tab_owner, bg=theme.BG)
         history_actions.pack(fill="x", padx=14, pady=(5, 0))
         for label, action in (("Експорт підписаного архіву", self._export_signed_history),
@@ -2733,6 +3325,10 @@ class GlobalOnChainChatDialog(tk.Toplevel):
 
     def __init__(self, master: tk.Misc, node: swarm_mesh.GlobalNeuroMeshNode | None = None) -> None:
         super().__init__(master)
+        if node is None and getattr(master, "_chain_session_unavailable", False) is True:
+            messagebox.showwarning("BlackChpok Chain", "Локальний вузол недоступний; інший процес може володіти реєстром.", parent=master)
+            self.destroy()
+            return
         self.node = node or getattr(master, "swarm_node", None) or swarm_mesh.GlobalNeuroMeshNode()
         self.title("BlackChpok Chain ($CHPOK) — Global On-Chain Chat")
         self.configure(bg=theme.BG)

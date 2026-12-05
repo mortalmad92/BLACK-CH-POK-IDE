@@ -167,7 +167,8 @@ def _reconstruct_historical_state(raw: bytes, *, include_accounts: bool = False)
             issue(i, "STATE_AMOUNT_OR_PRECISION_INVALID")
             break
         gross = amt + fee + burn
-        if b.sender in (mesh.TEST_SIMULATION_CLIENT_ADDRESS,) or b.recipient == mesh.TEST_SIMULATION_CLIENT_ADDRESS:
+        if (b.sender == mesh.TEST_SIMULATION_CLIENT_MISLABELED_ADDRESS
+                or b.recipient == mesh.TEST_SIMULATION_CLIENT_MISLABELED_ADDRESS):
             issue(i, "SIMULATION_ADDRESS")
             break
         if b.recipient in ("CHPOK_GOVERNANCE", "CHPOK_2FA_BIND", "CHPOK_GLOBAL_CHAT"):
@@ -484,14 +485,6 @@ def _unattributed_balance_evidence(chain, proposal: dict, identity: dict) -> dic
     selected = {a: {"account_number": i + 1, "balance_micro_chpok": accounts[a],
                     "events": [], "event_count": 0, "ownership_confirmed": False}
                 for i, a in enumerate(unknown[:32])}
-    # Historical simulation keypair was returned as (private, public);
-    # derive the actual test public key instead of trusting the swapped label.
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    from cryptography.hazmat.primitives import serialization
-    simulation_public = Ed25519PrivateKey.from_private_bytes(
-        hashlib.sha256(mesh.TEST_SIMULATION_CLIENT_SEED.encode("utf-8")).digest()
-    ).public_key().public_bytes(serialization.Encoding.Raw,
-                                serialization.PublicFormat.Raw).hex()
     truncated = len(unknown) > len(selected)
     for b in chain.blocks:
         affected = {a for a in (b.sender, b.recipient) if a in selected}
@@ -504,7 +497,7 @@ def _unattributed_balance_evidence(chain, proposal: dict, identity: dict) -> dic
             pub = parts[1].lower()
             signer = ("CURRENT_MEMBER" if pub == chain.public_key_hex
                       else "CANONICAL_OWNER" if pub == mesh.OWNER_PUBLIC_KEY_HEX
-                      else "KNOWN_TEST_KEY" if pub == simulation_public
+                      else "KNOWN_TEST_KEY" if pub in mesh.TEST_SIMULATION_PUBLIC_KEYS
                       else "OTHER_VERIFIED_KEY")
         for a in affected:
             item = selected[a]
@@ -521,7 +514,7 @@ def _unattributed_balance_evidence(chain, proposal: dict, identity: dict) -> dic
                 "embedded_key_verification": detail["embedded_key_verification"],
                 "signer_relation": signer,
                 "member_address": detail["member_address"],
-                "known_test_address": a == mesh.address_from_pubkey(simulation_public),
+                "known_test_address": a in mesh.TEST_SIMULATION_ADDRESSES,
             })
     return {"status": "UNATTRIBUTED_FUNDS" if unknown else "NO_UNATTRIBUTED_FUNDS",
             "accounts": list(selected.values()), "account_count": len(unknown),

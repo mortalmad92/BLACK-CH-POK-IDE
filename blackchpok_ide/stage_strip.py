@@ -67,25 +67,27 @@ class StageStrip(tk.Frame):
         head = tk.Frame(self, bg=theme.BG_CARD)
         head.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 3))
         head.columnconfigure(1, weight=1)
-
+        widgets.HoverLabel(head, text="", icon="tasks", icon_size=20,
+                           bg=theme.BG_CARD, fg=theme.ACCENT).grid(
+                               row=0, column=0, rowspan=2, padx=(0, 8))
         self.title = tk.Label(head, text="", bg=theme.BG_CARD, fg=theme.ACCENT,
-                              font=theme.font(11, "bold"), anchor="w")
-        self.title.grid(row=0, column=0, sticky="w")
+                              font=theme.font(9, "bold"), anchor="w")
+        self.title.grid(row=0, column=1, sticky="w")
 
-        self.goal_label = tk.Label(head, text="", bg=theme.BG_CARD, fg=theme.FG_FAINT,
-                                   font=theme.font(8), anchor="e")
-        self.goal_label.grid(row=0, column=1, sticky="e", padx=(8, 0))
+        self.goal_label = tk.Label(head, text="", bg=theme.BG_CARD, fg=theme.FG_DIM,
+                                   font=theme.font(8), anchor="w")
+        self.goal_label.grid(row=0, column=2, sticky="w", padx=(8, 0))
 
         self.detail_btn = widgets.HoverLabel(head, "План ▾", self._toggle_details,
-            bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(9), padx=8, pady=4)
-        self.detail_btn.grid(row=0, column=2, sticky="e", padx=(8, 0))
-        self.current_label = tk.Label(self, text="", bg=theme.BG_CARD, fg=theme.FG,
-            font=theme.font(10), anchor="w", justify="left")
-        self.current_label.grid(row=1, column=0, sticky="ew", padx=12, pady=(3, 5))
+            bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(9), padx=6, pady=3)
+        self.detail_btn.grid(row=0, column=3, rowspan=2, sticky="e", padx=(5, 0))
+        self.current_label = tk.Label(head, text="", bg=theme.BG_CARD, fg=theme.FG,
+            font=theme.font(9), anchor="w", justify="left")
+        self.current_label.grid(row=1, column=1, sticky="ew", pady=(1, 6))
         self.bind("<Configure>", lambda e: self.current_label.configure(
-            wraplength=max(80, e.width - 28)), add="+")
-        self.progress = ttk.Progressbar(self, mode="determinate", maximum=100)
-        self.progress.grid(row=2, column=0, sticky="ew", padx=12, pady=(3, 10))
+            wraplength=max(55, e.width - 224)), add="+")
+        self.progress = ttk.Progressbar(head, mode="determinate", maximum=100, length=108)
+        self.progress.grid(row=1, column=2, sticky="ew", padx=(8, 0), pady=(0, 5))
         self.list_host = tk.Frame(self, bg=theme.BG_CARD)
         self.list_host.grid(row=3, column=0, sticky="ew", padx=12, pady=(2, 8))
         self._show_details(self._expanded)

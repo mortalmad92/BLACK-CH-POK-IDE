@@ -151,5 +151,319 @@ class BindingProtocolTests(unittest.TestCase):
             self.assertTrue(self.chain.accept_external_chain(self.chain.blocks + [first]))
 
 
+    def test_simulation_identity_is_a_matching_ed25519_pair(self):
+        signature = mesh.sign_ed25519_message(mesh.TEST_SIMULATION_CLIENT_PRIVKEY,
+                                             "synthetic simulation identity")
+        self.assertTrue(mesh.verify_ed25519_signature(mesh.TEST_SIMULATION_CLIENT_PUBKEY,
+                        "synthetic simulation identity", signature))
+        self.assertEqual(mesh.TEST_SIMULATION_CLIENT_ADDRESS,
+                         mesh.address_from_pubkey(mesh.TEST_SIMULATION_CLIENT_PUBKEY))
+        self.assertEqual(len(mesh.TEST_SIMULATION_CLIENT_ADDRESSES), 3)
+        self.assertEqual(len(mesh.TEST_SIMULATION_ADDRESSES), 6)
+        worker_sig = mesh.sign_ed25519_message(mesh.TEST_SIMULATION_WORKER_PRIVKEY, "worker fixture")
+        self.assertTrue(mesh.verify_ed25519_signature(mesh.TEST_SIMULATION_WORKER_PUBKEY, "worker fixture", worker_sig))
+
+    def test_isolated_simulation_poi_is_valid_but_live_import_is_denied(self):
+        self.chain.address = mesh.TEST_SIMULATION_CLIENT_ADDRESS
+        self.chain.private_key_hex = mesh.TEST_SIMULATION_CLIENT_PRIVKEY
+        self.chain.public_key_hex = mesh.TEST_SIMULATION_CLIENT_PUBKEY
+        self.chain.mint_inference_block("synthetic-gpu", 100)
+        self.assertEqual(self.chain.validate_ledger_security(self.chain.blocks), (True, "OK"))
+        self.chain._isolated = False
+        self.assertFalse(self.chain.validate_ledger_security(self.chain.blocks)[0])
+        self.assertTrue(mesh.is_simulation_client_block(self.chain.blocks[-1]))
+
+    def test_all_reserved_simulation_aliases_are_denied_on_live_ledger(self):
+        private, public = mesh.generate_ed25519_keypair("synthetic owner for reserved-address test")
+        genesis = self.chain.blocks[0]
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", public):
+            for address in mesh.TEST_SIMULATION_ADDRESSES:
+                with self.subTest(address=address):
+                    message = f"TX:1:{genesis.block_hash}:OWNER_MINT:{address}:1.0:0.0:0.0"
+                    signature = f"owner_ed25519:{public}:{mesh.sign_ed25519_message(private, message)}"
+                    block = self.rehash(self.block(genesis), sender="OWNER_MINT",
+                        recipient=address, amount_chpok=1.0, gpu_fingerprint="fixture",
+                        signature=signature)
+                    self.chain._isolated = True
+                    self.assertEqual(self.chain.validate_ledger_security([genesis, block]), (True, "OK"))
+                    self.chain._isolated = False
+                    self.assertFalse(self.chain.validate_ledger_security([genesis, block])[0])
+                    self.assertFalse(self.chain.accept_external_block(asdict(block)))
+        self.assertEqual(self.chain.blocks, [genesis])
+
+    def test_local_poi_failed_audit_never_writes_or_appends(self):
+        before = list(self.chain.blocks)
+        raw = self.chain.chain_path.read_bytes()
+        with patch.object(self.chain, "validate_ledger_security",
+                          return_value=(False, "synthetic refusal")), patch.object(
+                              self.chain, "_save_chain") as save:
+            with self.assertRaises(PermissionError):
+                self.chain.mint_inference_block("synthetic-gpu", 100)
+            save.assert_not_called()
+        self.assertEqual(self.chain.blocks, before)
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+
+    def test_local_poi_failed_publication_does_not_append_in_memory(self):
+        before = list(self.chain.blocks)
+        raw = self.chain.chain_path.read_bytes()
+        with patch.object(self.chain, "_save_chain", side_effect=OSError("synthetic write failure")):
+            with self.assertRaises(OSError):
+                self.chain.mint_inference_block("synthetic-gpu", 100)
+        self.assertEqual(self.chain.blocks, before)
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+
+
+    def test_member_transfer_is_audited_before_writing(self):
+        self.chain.mint_inference_block("synthetic-gpu", 1000)
+        before = list(self.chain.blocks)
+        raw = self.chain.chain_path.read_bytes()
+        recipient = "chpok1" + "a"*38
+        with patch.object(self.chain, "validate_ledger_security",
+                          return_value=(False, "synthetic refusal")), patch.object(
+                              self.chain, "_save_chain") as save:
+            with self.assertRaisesRegex(ValueError, "synthetic refusal"):
+                self.chain.transfer(recipient=recipient, amount=0.001)
+            save.assert_not_called()
+        self.assertEqual(self.chain.blocks, before)
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+        self.chain.transfer(recipient=recipient, amount=0.001)
+        self.assertEqual(self.chain.validate_ledger_security(self.chain.blocks), (True, "OK"))
+
+    def test_member_transfer_write_failure_preserves_previous_state(self):
+        self.chain.mint_inference_block("synthetic-gpu", 1000)
+        before = list(self.chain.blocks)
+        raw = self.chain.chain_path.read_bytes()
+        with patch.object(self.chain, "_save_chain", side_effect=OSError("fixture failure")):
+            with self.assertRaises(OSError):
+                self.chain.transfer(recipient="chpok1"+"b"*38, amount=0.001)
+        self.assertEqual(self.chain.blocks, before)
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+
+    def test_chat_candidate_is_audited_and_failure_does_not_append(self):
+        self.chain.mint_inference_block("synthetic-gpu", 1000)
+        before = list(self.chain.blocks)
+        raw = self.chain.chain_path.read_bytes()
+        with patch.object(self.chain, "validate_ledger_security",
+                          return_value=(False, "synthetic refusal")), patch.object(
+                              self.chain, "_save_chain") as save:
+            with self.assertRaisesRegex(PermissionError, "synthetic refusal"):
+                self.chain.post_chat_message("Synthetic message")
+            save.assert_not_called()
+        with patch.object(self.chain, "_save_chain", side_effect=OSError("fixture failure")):
+            with self.assertRaises(OSError):
+                self.chain.post_chat_message("Synthetic message")
+        self.assertEqual(self.chain.blocks, before)
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+        self.chain.post_chat_message("Synthetic message")
+        self.assertEqual(self.chain.validate_ledger_security(self.chain.blocks), (True, "OK"))
+
+    def test_live_unaudited_history_cannot_be_replaced_by_longer_valid_fork(self):
+        genesis = self.chain.blocks[0]
+        invalid = self.rehash(self.block(genesis), signature="a"*64)
+        self.chain._save_chain([genesis, invalid])
+        self.chain._isolated = False
+        first = self.block(genesis)
+        later = self.block(first)
+        candidate = [genesis, first, later]
+        self.assertEqual(self.chain.validate_ledger_security(candidate), (True, "OK"))
+        raw = self.chain.chain_path.read_bytes()
+        self.assertFalse(self.chain.accept_external_chain(candidate))
+        self.assertEqual(self.chain.blocks, [genesis, invalid])
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+
+    def test_successful_live_extension_is_not_blocked_by_history_guard(self):
+        self.chain._isolated = False
+        first = self.block(self.chain.blocks[0])
+        self.assertTrue(self.chain.accept_external_chain(self.chain.blocks + [first]))
+        self.assertEqual(self.chain.blocks[-1], first)
+
+    def test_post_commit_cache_failure_retains_committed_memory_and_blocks_writes(self):
+        import json
+        with patch.object(self.chain.replay_guard, "register_blockhash",
+                          side_effect=RuntimeError("synthetic cache failure")):
+            with self.assertRaisesRegex(RuntimeError, "Ledger saved"):
+                self.chain.mint_inference_block("synthetic-gpu", 100)
+        raw = self.chain.chain_path.read_bytes()
+        self.assertEqual(json.loads(raw), [asdict(b) for b in self.chain.blocks])
+        self.assertEqual(len(self.chain.blocks), 2)
+        self.assertTrue(self.chain._ledger_recovery_required)
+        with self.assertRaisesRegex(PermissionError, "restart and reconciliation"):
+            self.chain.mint_inference_block("synthetic-gpu", 100)
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+        reopened = mesh.BlackChpokChain(data_dir=self.chain.chain_path.parent, isolated=True)
+        self.assertEqual(reopened.blocks, self.chain.blocks)
+        self.assertEqual(reopened.validate_ledger_security(reopened.blocks), (True, "OK"))
+
+
+    def test_standalone_relay_is_loopback_only_without_gpu_or_discovery(self):
+        import json
+        import urllib.request
+        import urllib.error
+        from types import SimpleNamespace
+        from blackchpok_ide import swarm_p2p
+        node = SimpleNamespace(chain=self.chain, verification=SimpleNamespace(eligible=False),
+            status_dict=lambda: {"eligible": False, "gpu": "", "vram_gb": 0,
+                                 "totp_secret": "synthetic secret", "totp_uri": "synthetic URI",
+                                 "google_email": "synthetic email"})
+        engine = swarm_p2p.SwarmP2PEngine(node, port=0, relay_only=True,
+                                         infer_callback=lambda *_: "must not run")
+        self.assertTrue(engine.disable_background_discovery)
+        self.assertIsNone(engine.infer_callback)
+        self.assertFalse(engine.add_peer("http://127.0.0.1:1"))
+        with patch.object(mesh, "verify_node_runtime_requirements", return_value=(True, [])):
+            self.assertTrue(engine.start())
+            try:
+                self.assertEqual(engine._server.server_address[0], "127.0.0.1")
+                from blackchpok_ide.chain_client import read_chain_health
+                health = read_chain_health(engine.port)
+                self.assertEqual(health["status"], "RUNNING")
+                self.assertEqual(health["mode"], "LOCAL_RELAY")
+                self.assertEqual(health["audit"]["status"], "PASS")
+                self.assertFalse(health["authenticated"])
+                self.chain._ledger_recovery_required = True
+                health = read_chain_health(engine.port)
+                self.assertEqual(health["audit"]["code"], "RECOVERY_REQUIRED")
+                self.chain._ledger_recovery_required = False
+                root = f"http://127.0.0.1:{engine.port}"
+                with urllib.request.urlopen(root + "/swarm/status", timeout=5) as response:
+                    status = json.load(response)
+                self.assertTrue(status["relay_only"])
+                for key in ("totp_secret", "totp_uri", "google_email"):
+                    self.assertNotIn(key, status)
+                with urllib.request.urlopen(root + "/swarm/chain", timeout=5) as response:
+                    self.assertEqual(json.load(response)["blocks"], [asdict(b) for b in self.chain.blocks])
+                for path, code in (("/swarm/infer", 503), ("/swarm/announce", 403)):
+                    request = urllib.request.Request(root + path, data=b"{}", method="POST",
+                                                    headers={"Content-Type": "application/json"})
+                    with self.assertRaises(urllib.error.HTTPError) as error:
+                        urllib.request.urlopen(request, timeout=5)
+                    self.assertEqual(error.exception.code, code)
+                first = self.block(self.chain.blocks[-1])
+                request = urllib.request.Request(root + "/swarm/tx",
+                    data=json.dumps({"block": asdict(first)}).encode(), method="POST",
+                    headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(request, timeout=5) as response:
+                    self.assertTrue(json.load(response)["ok"])
+                self.assertEqual(self.chain.blocks[-1], first)
+            finally:
+                engine.stop()
+
+
+    def test_authenticated_relay_session_is_bound_and_retired(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from blackchpok_ide import swarm_p2p, chain_control as control
+        key = b"k"*32
+        retired = []
+        @contextmanager
+        def native(port):
+            self.assertGreater(port, 0)
+            try:
+                yield key
+            finally:
+                retired.append(port)
+        node = SimpleNamespace(chain=self.chain, verification=SimpleNamespace(eligible=False))
+        engine = swarm_p2p.SwarmP2PEngine(node, port=0, relay_only=True,
+                                         authenticated_control=True)
+        with patch.object(control, "native_session", side_effect=native):
+            self.assertTrue(engine.start())
+            try:
+                self.assertTrue(engine.is_running())
+                with patch.object(control, "load_session", return_value=key):
+                    report = control.secure_status(engine.port)
+                self.assertTrue(report["authenticated"])
+                self.assertEqual(report["mode"], "LOCAL_RELAY")
+                self.assertFalse(report["wallet_operations_authorized"])
+                with patch.object(control, "load_session", return_value=b"x"*32):
+                    self.assertEqual(control.secure_status(engine.port)["status"], "UNAVAILABLE")
+            finally:
+                engine.stop()
+        self.assertEqual(retired, [engine.port])
+        self.assertFalse(engine.is_running())
+        self.assertIsNone(engine._control_session)
+
+    def test_authenticated_relay_native_failure_releases_listener(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from blackchpok_ide import swarm_p2p, chain_control as control
+        @contextmanager
+        def native(port):
+            raise RuntimeError("synthetic credential store failure")
+            yield
+        node = SimpleNamespace(chain=self.chain, verification=SimpleNamespace(eligible=False))
+        engine = swarm_p2p.SwarmP2PEngine(node, port=0, relay_only=True,
+                                         authenticated_control=True)
+        with patch.object(control, "native_session", side_effect=native):
+            self.assertFalse(engine.start())
+        self.assertIsNone(engine._server)
+        self.assertFalse(engine.is_running())
+        replacement = swarm_p2p.SwarmP2PEngine(node, port=engine.port, relay_only=True)
+        self.assertTrue(replacement.start())
+        replacement.stop()
+
+    def test_relay_bind_conflict_does_not_rotate_native_credentials(self):
+        from types import SimpleNamespace
+        from blackchpok_ide import swarm_p2p, chain_control as control
+        node = SimpleNamespace(chain=self.chain, verification=SimpleNamespace(eligible=False))
+        first = swarm_p2p.SwarmP2PEngine(node, port=0, relay_only=True)
+        self.assertTrue(first.start())
+        try:
+            second = swarm_p2p.SwarmP2PEngine(node, port=first.port, relay_only=True,
+                                             authenticated_control=True)
+            with patch.object(control, "native_session") as native:
+                self.assertFalse(second.start())
+                native.assert_not_called()
+        finally:
+            first.stop()
+
+
+    def test_unexpected_disk_edit_blocks_publication_without_overwriting(self):
+        before = list(self.chain.blocks)
+        edited = self.chain.chain_path.read_bytes() + b"\n"
+        self.chain.chain_path.write_bytes(edited)
+        with self.assertRaisesRegex(PermissionError, "changed on disk"):
+            self.chain.mint_inference_block("synthetic-gpu", 100)
+        self.assertEqual(self.chain.chain_path.read_bytes(), edited)
+        self.assertEqual(self.chain.blocks, before)
+        with self.assertRaises((ValueError, PermissionError)):
+            self.chain._load_or_init_chain()
+        self.assertEqual(self.chain.chain_path.read_bytes(), edited)
+
+    def test_missing_ledger_never_recreates_genesis_with_existing_wallet(self):
+        wallet = self.chain.wallet_path.read_bytes()
+        self.chain.chain_path.unlink()
+        with self.assertRaises(OSError):
+            self.chain.mint_inference_block("synthetic-gpu", 100)
+        with self.assertRaises(PermissionError):
+            self.chain._load_or_init_chain()
+        with self.assertRaisesRegex(PermissionError, "original ledger"):
+            mesh.BlackChpokChain(data_dir=self.chain.chain_path.parent, isolated=True)
+        self.assertFalse(self.chain.chain_path.exists())
+        self.assertEqual(self.chain.wallet_path.read_bytes(), wallet)
+
+    def test_ledger_publication_rechecks_disk_after_temporary_flush(self):
+        from blackchpok_ide import ledger_disk
+        raw = self.chain.chain_path.read_bytes()
+        before = list(self.chain.blocks)
+        edited = raw + b"\n"
+        real_fsync = ledger_disk.os.fsync
+        def fsync_and_edit(fd):
+            real_fsync(fd)
+            self.chain.chain_path.write_bytes(edited)
+        with patch.object(ledger_disk.os, "fsync", side_effect=fsync_and_edit):
+            with self.assertRaisesRegex(PermissionError, "changed on disk"):
+                self.chain.mint_inference_block("synthetic-gpu", 100)
+        self.assertEqual(self.chain.blocks, before)
+        self.assertEqual(self.chain.chain_path.read_bytes(), edited)
+        self.assertEqual(list(self.chain.chain_path.parent.glob(".chpok-ledger-*")), [])
+
+    def test_ledger_first_publication_does_not_replace_existing_file(self):
+        from blackchpok_ide import ledger_disk
+        raw = self.chain.chain_path.read_bytes()
+        with self.assertRaises(PermissionError):
+            ledger_disk.publish(self.chain.chain_path, raw, None)
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+
+
 if __name__ == "__main__":
     unittest.main()

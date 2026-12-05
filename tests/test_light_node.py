@@ -1,0 +1,207 @@
+"""Independent light node prototype and proposed emission budget tests."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import threading
+import socket
+import struct
+from unittest.mock import patch
+import unittest
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from light_node.blackchpok_light import economics as eco, transport
+
+
+class LightEconomicsTests(unittest.TestCase):
+    minted = 1_000_001_000_560
+
+    def test_exact_remaining_pool_partition(self):
+        pools = eco.pools(self.minted)
+        self.assertEqual(pools, {"compute": 13_999_999_299_608,
+                                 "light": 3_999_999_799_888,
+                                 "reserve": 1_999_999_899_944})
+        self.assertEqual(sum(pools.values()) + self.minted, eco.CAP)
+        self.assertEqual(eco.pools(eco.CAP), dict(compute=0, light=0, reserve=0))
+
+    def test_minute_budget_telescopes_without_rounding_inflation(self):
+        p = eco.pools(self.minted)
+        for start in (0, eco.MINUTES_PER_YEAR - 10, eco.TERM_MINUTES - 1000):
+            for role in ("compute", "light"):
+                actual = sum(eco.minute_budget(self.minted, i)[role]
+                             for i in range(start, start + 1000))
+                expected = p[role] * (start + 1000) // eco.TERM_MINUTES - p[role] * start // eco.TERM_MINUTES
+                self.assertEqual(actual, expected)
+        self.assertNotIn("reserve", eco.minute_budget(self.minted, 0))
+
+    def test_more_nodes_never_increase_light_emission(self):
+        limit = eco.minute_budget(self.minted, 0)["light"]
+        for count in (1, 10, 100, 1000, 10000, 100000):
+            share = eco.equal_light_reward(self.minted, 0, count)
+            self.assertLessEqual(share * count, limit)
+            self.assertLessEqual(share, eco.MAX_LIGHT_PER_NODE_MINUTE)
+        self.assertEqual(eco.equal_light_reward(self.minted, 0, 0), 0)
+        self.assertEqual(eco.equal_light_reward(self.minted, 0, 1), 1000)
+        self.assertEqual(eco.forecast(self.minted, 1)["approx_daily_per_light_node_micro"], 1_440_000)
+        self.assertFalse(eco.forecast(self.minted, 100)["activation_authorized"])
+
+    def test_invalid_supply_minute_and_node_count_fail_closed(self):
+        for minted in (-1, eco.CAP + 1, True, 1.5):
+            with self.assertRaises(ValueError):
+                eco.pools(minted)
+        for minute in (-1, eco.TERM_MINUTES, True):
+            with self.assertRaises(ValueError):
+                eco.minute_budget(self.minted, minute)
+        for count in (-1, True, 1.5):
+            with self.assertRaises(ValueError):
+                eco.equal_light_reward(self.minted, 0, count)
+
+
+class LightTransportTests(unittest.TestCase):
+    def test_identity_is_persistent_and_never_overwritten(self):
+        with TemporaryDirectory() as folder:
+            key_path = Path(folder) / "light.key"
+            public = transport.init_key(key_path)
+            original = key_path.read_bytes()
+            self.assertEqual(transport.public_hex(transport.load_key(key_path)), public)
+            with self.assertRaises(FileExistsError):
+                transport.init_key(key_path)
+            self.assertEqual(key_path.read_bytes(), original)
+
+    def test_wrong_nonce_or_pinned_key_cannot_verify(self):
+        key = Ed25519PrivateKey.generate()
+        public = transport.public_hex(key)
+        nonce = b"a" * 32
+        response = transport.RESPONSE + bytes.fromhex(public) + key.sign(transport.DOMAIN + nonce)
+        transport.verify_response(nonce, response, public)
+        with self.assertRaises(InvalidSignature):
+            transport.verify_response(b"b"*32, response, public)
+        with self.assertRaises(PermissionError):
+            transport.verify_response(nonce, response, transport.public_hex(Ed25519PrivateKey.generate()))
+        with self.assertRaises(ValueError):
+            transport.verify_response(nonce, response[:-1], public)
+
+    def test_real_loopback_challenge_and_pinned_identity(self):
+        key = Ed25519PrivateKey.generate()
+        with transport.make_server("127.0.0.1", 0, key) as server:
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            thread.start()
+            try:
+                report = transport.probe("127.0.0.1", server.server_address[1], transport.public_hex(key))
+                self.assertEqual(report["status"], "REACHABILITY_VERIFIED")
+                self.assertFalse(report["reward_eligible"])
+                self.assertFalse(report["activation_authorized"])
+                with self.assertRaises(PermissionError):
+                    transport.probe("127.0.0.1", server.server_address[1],
+                                    transport.public_hex(Ed25519PrivateKey.generate()))
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+            self.assertFalse(thread.is_alive())
+
+
+class LightNodeExtendedTests(unittest.TestCase):
+    def test_host_lease_blocks_duplicate_and_releases(self):
+        from light_node.blackchpok_light import singleton
+        with singleton.host_lease():
+            with self.assertRaises(PermissionError):
+                with singleton.host_lease():
+                    self.fail("duplicate lease acquired")
+        with singleton.host_lease():
+            pass
+
+    def test_encrypted_wallet_and_draft_are_independent_of_service_identity(self):
+        from light_node.blackchpok_light import wallet
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        import json
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "wallet.pem"
+            password = "synthetic private wallet fixture"
+            address = wallet.create(path, password)
+            original = path.read_bytes()
+            self.assertIn(b"ENCRYPTED PRIVATE KEY", original)
+            with self.assertRaises(ValueError):
+                wallet.unlock(path, "incorrect password fixture")
+            with self.assertRaises(FileExistsError):
+                wallet.create(path, password)
+            key = wallet.unlock(path, password)
+            self.assertEqual(wallet.address(key), address)
+            service = transport.init_key(Path(folder) / "node.key")
+            self.assertNotEqual(wallet.public_hex(key), service)
+            draft = wallet.draft(key, "chpok1" + "e"*38, 123)
+            self.assertFalse(draft["activation_authorized"])
+            self.assertFalse(draft["broadcast_allowed"])
+            signature = bytes.fromhex(draft.pop("signature"))
+            draft.pop("broadcast_allowed")
+            Ed25519PublicKey.from_public_bytes(bytes.fromhex(draft["public_key"])).verify(
+                signature, json.dumps(draft, sort_keys=True, separators=(",", ":")).encode("ascii"))
+            self.assertEqual(path.read_bytes(), original)
+            for amount in (True, 0, -1, 1.5, wallet.CAP_MICRO+1):
+                with self.assertRaises(ValueError):
+                    wallet.draft(key, "chpok1"+"e"*38, amount)
+
+    def test_bounded_link_benchmark(self):
+        key = Ed25519PrivateKey.generate()
+        with transport.make_server("127.0.0.1", 0, key) as server:
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            thread.start()
+            try:
+                report = transport.benchmark("127.0.0.1", server.server_address[1], transport.public_hex(key), 2)
+                self.assertEqual(report["status"], "LINK_MEASURED")
+                self.assertEqual(report["samples"], 2)
+                self.assertEqual(report["success_percent"], 100)
+                self.assertGreater(report["sample_download_mbps"], 0)
+                self.assertFalse(report["reward_eligible"])
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+
+    def test_dht_rejects_private_endpoints_duplicate_fields_and_deep_packets(self):
+        from light_node.blackchpok_light import dht
+        public = socket.inet_aton("8.8.8.8") + struct.pack("!H", 39931)
+        private = socket.inet_aton("192.168.1.1") + struct.pack("!H", 39931)
+        self.assertEqual(dht.parse_compact_peers([public, private, 123, b"bad"]), ["http://8.8.8.8:39931"])
+        with self.assertRaises(ValueError):
+            dht.bdecode(b"d1:ai1e1:ai2ee")
+        with self.assertRaises(ValueError):
+            dht.bdecode(b"l"*30 + b"e"*30)
+
+    def test_dht_only_counts_matching_source_and_transaction(self):
+        from light_node.blackchpok_light import dht
+        class FakeSocket:
+            def __init__(self):
+                self.responses = []
+                self.sent = []
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                pass
+            def settimeout(self, _):
+                pass
+            def sendto(self, payload, addr):
+                self.sent.append((payload, addr))
+                query, _ = dht.bdecode(payload)
+                if query[b"q"] != b"get_peers":
+                    return
+                packet = {"y": b"r", "t": query[b"t"],
+                          "r": {"id": b"a"*20, "token": b"token", "values": [
+                              socket.inet_aton("8.8.4.4")+struct.pack("!H", 39931)]}}
+                self.responses.extend([(dht.bencode(packet), ("1.1.1.1", 6881)),
+                    (dht.bencode(dict(packet, t=b"incorrect")), addr), (dht.bencode(packet), addr)])
+            def recvfrom(self, _):
+                if self.responses:
+                    return self.responses.pop(0)
+                raise socket.timeout()
+        fake = FakeSocket()
+        with patch.object(dht, "DHT_BOOTSTRAP_ROUTERS", (("fixture", 6881),)), patch.object(
+                dht.socket, "gethostbyname", return_value="8.8.8.8"), patch.object(dht.socket, "socket", return_value=fake):
+            result = dht.MainlineDhtClient().discover_and_announce(max_hops=1, announce=False)
+        self.assertEqual(result["nodes_queried"], 1)
+        self.assertEqual(result["dht_nodes_responded"], 1)
+        self.assertEqual(result["peers"], ["http://8.8.4.4:39931"])
+        self.assertFalse(result["reachability_verified"])
+        self.assertEqual(len(fake.sent), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

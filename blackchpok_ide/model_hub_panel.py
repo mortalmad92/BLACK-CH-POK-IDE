@@ -133,11 +133,8 @@ class ModelHubPanel(ttk.Frame):
 
         tk.Label(head, text="Хаб моделей", bg=theme.BG_ALT, fg=theme.FG_BRIGHT,
                  font=theme.font(14, "bold"), anchor="w").grid(row=0, column=0, sticky="w")
-        # Велика іконка поруч із назвою: користувач просив «хаб моделей має
-        # бути видно, велика іконка». Емодзі-значок масштабується шрифтом,
-        # тож додаткових ресурсів не потрібно.
-        self.hub_icon = tk.Label(head, text="🗂", bg=theme.BG_ALT, fg=theme.ACCENT,
-                                 font=theme.font(20))
+        self.hub_icon = widgets.HoverLabel(head, text="", icon="models", icon_size=26,
+                                          bg=theme.BG_ALT, fg=theme.ACCENT)
         self.hub_icon.grid(row=0, column=3, sticky="e", padx=(0, 8))
         self.hw_label = ttk.Label(head, text="Визначаю залізо…", style="Panel.TLabel")
         self.hw_label.grid(row=1, column=0, columnspan=3, sticky="w", pady=(2, 0))
@@ -147,9 +144,11 @@ class ModelHubPanel(ttk.Frame):
         search.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 6))
         search.columnconfigure(0, weight=1)
 
+        ttk.Label(search, text="Назва моделі", style="Panel.TLabel").grid(
+            row=0, column=0, sticky="w", pady=(0, 4))
         self.query = tk.StringVar()
         self.entry = ttk.Entry(search, textvariable=self.query, font=self.fonts.ui)
-        self.entry.grid(row=0, column=0, sticky="ew", ipady=4)
+        self.entry.grid(row=1, column=0, sticky="ew", ipady=4)
         self.entry.bind("<Return>", lambda _e: self.start_search())
         self.entry.bind("<KeyRelease>", self._on_typing)
         # Ctrl+V у ttk.Entry не завжди доходить (фокус переходить зі списку),
@@ -159,17 +158,18 @@ class ModelHubPanel(ttk.Frame):
 
         find_btn = ttk.Button(search, text="Знайти", style="Accent.TButton",
                               command=self.start_search)
-        find_btn.grid(row=0, column=1, padx=(6, 0))
+        find_btn.grid(row=1, column=1, padx=(6, 0))
         widgets.Tip(find_btn, "Шукати моделі в позначених джерелах (Enter у полі)")
         reset_btn = ttk.Button(search, text="Скинути", style="Icon.TButton",
                                command=self._clear)
-        reset_btn.grid(row=0, column=2, padx=(4, 0))
-        widgets.Tip(reset_btn, "Очистити поле пошуку й список результатів")        # Явна кнопка вставки: коли в буфері вже лежить назва моделі, це
+        reset_btn.grid(row=1, column=2, padx=(4, 0))
+        widgets.Tip(reset_btn, "Очистити поле пошуку й список результатів")
+        # Явна кнопка вставки: коли в буфері вже лежить назва моделі, це
         # швидше за Ctrl+V і не залежить від фокуса клавіатури.
         self.paste_btn = ttk.Button(
             search, text="📋 Вставити", style="Icon.TButton",
             command=self._paste_query)
-        self.paste_btn.grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self.paste_btn.grid(row=2, column=0, sticky="w", pady=(6, 0))
 
         def _search_uncensored_debug():
             self.query.set("abliterated GGUF")
@@ -178,7 +178,7 @@ class ModelHubPanel(ttk.Frame):
         self.uncensored_btn = ttk.Button(
             search, text="\U0001f513 \u0411\u0435\u0437 \u0446\u0435\u043d\u0437\u0443\u0440\u0438 (Debug)", style="Icon.TButton",
             command=_search_uncensored_debug)
-        self.uncensored_btn.grid(row=1, column=1, columnspan=2, sticky="e", pady=(6, 0))
+        self.uncensored_btn.grid(row=2, column=1, columnspan=2, sticky="e", pady=(6, 0))
         widgets.Tip(self.uncensored_btn, "\u0417\u043d\u0430\u0439\u0442\u0438 \u043b\u043e\u043a\u0430\u043b\u044c\u043d\u0456 GGUF-\u043c\u043e\u0434\u0435\u043b\u0456 \u0431\u0435\u0437 \u0446\u0435\u043d\u0437\u0443\u0440\u0438 (abliterated) \u0434\u043b\u044f \u0434\u0435\u0431\u0430\u0433\u0443 \u0439 \u0442\u0435\u0441\u0442\u0443\u0432\u0430\u043d\u043d\u044f")
 
         widgets.Tip(self.paste_btn,

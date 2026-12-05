@@ -293,3 +293,164 @@ class LegacyRecoverySafetyTests(unittest.TestCase):
             chain.restore_encrypted_vault(backup, self.password)
         self.assertFalse(chain.owner_key_path.exists())
         self.assertEqual(self.wallet.read_bytes(), self.raw)
+
+
+class GeneratedRecoveryPhraseTests(unittest.TestCase):
+    def test_bip39_256_bit_zero_entropy_vector(self):
+        from blackchpok_ide import recovery_phrase as phrase
+        self.assertEqual(len(phrase.WORDS), 2048)
+        self.assertEqual(len(set(phrase.WORDS)), 2048)
+        expected = " ".join(["abandon"] * 23 + ["art"])
+        self.assertEqual(phrase.encode_entropy(bytes(32)), expected)
+        with self.assertRaises(ValueError):
+            phrase.encode_entropy(bytes(16))
+
+    def test_generator_uses_fresh_256_bit_entropy_and_confirmation(self):
+        from blackchpok_ide import recovery_phrase as phrase
+        with patch.object(phrase.secrets, "token_bytes", side_effect=[bytes(32), bytes([255])*32]) as rng:
+            first, second = phrase.generate(), phrase.generate()
+        self.assertEqual([call.args for call in rng.call_args_list], [(32,), (32,)])
+        self.assertEqual(len(first.split()), 24)
+        self.assertEqual(len(second.split()), 24)
+        self.assertNotEqual(first, second)
+        self.assertTrue(phrase.matches(first, "  " + first.replace(" ", "\n") + "  "))
+        self.assertFalse(phrase.matches(first, second))
+        self.assertFalse(phrase.matches(first, None))
+
+    def test_plaintext_export_is_explicit_and_never_overwrites(self):
+        from blackchpok_ide import recovery_phrase as phrase
+        with TemporaryDirectory() as folder:
+            target = Path(folder) / "member.txt"
+            generated = phrase.encode_entropy(bytes(32))
+            phrase.save_text(target, generated, role="MEMBER")
+            original = target.read_bytes()
+            lines = original.decode("utf-8").splitlines()
+            self.assertIn("Role: MEMBER", lines)
+            self.assertEqual(lines[-24:], [f"{i:02d}. {word}" for i, word in enumerate(generated.split(), 1)])
+            with self.assertRaises(FileExistsError):
+                phrase.save_text(target, phrase.encode_entropy(bytes([255])*32))
+            self.assertEqual(target.read_bytes(), original)
+            with self.assertRaises(ValueError):
+                phrase.save_text(Path(folder) / "member.json", generated)
+
+    def test_generated_phrase_is_compatible_with_existing_encryption(self):
+        from blackchpok_ide import recovery_phrase as phrase
+        generated = phrase.encode_entropy(bytes(32))
+        encrypted = mesh.encrypt_cloud_vault({"fixture": "synthetic"}, generated)
+        self.assertEqual(mesh.decrypt_cloud_vault(encrypted, generated), {"fixture": "synthetic"})
+
+
+    def test_numbered_recovery_export_preserves_all_words_and_role(self):
+        from blackchpok_ide import recovery_phrase as phrase
+        generated = phrase.encode_entropy(bytes([255])*32)
+        lines = phrase.numbered_text(generated, "OWNER").splitlines()
+        self.assertIn("Role: OWNER", lines)
+        self.assertEqual(" ".join(line.split(". ", 1)[1] for line in lines[-24:]), generated)
+        with self.assertRaises(ValueError):
+            phrase.numbered_text(generated, "unknown")
+        with self.assertRaises(ValueError):
+            phrase.numbered_text("invalid")
+
+    def test_word_confirmation_rejects_wrong_order_and_reused_button(self):
+        from blackchpok_ide import recovery_phrase as phrase
+        generated = phrase.encode_entropy(bytes(32))
+        state = phrase.WordOrderConfirmation(generated)
+        self.assertNotEqual(state.choices, tuple(generated.split()))
+        self.assertCountEqual(state.choices, generated.split())
+        wrong = state.choices.index("art")
+        self.assertFalse(state.choose(wrong))
+        self.assertEqual(state.selected, ())
+        first = state.choices.index("abandon")
+        self.assertTrue(state.choose(first))
+        self.assertFalse(state.choose(first))
+        self.assertFalse(state.choose(-1))
+        self.assertFalse(state.choose(True))
+        self.assertFalse(state.complete)
+
+    def test_word_confirmation_duplicate_words_undo_clear_and_complete(self):
+        from blackchpok_ide import recovery_phrase as phrase
+        generated = phrase.encode_entropy(bytes(32))
+        state = phrase.WordOrderConfirmation(generated)
+        first = state.choices.index("abandon")
+        self.assertTrue(state.choose(first))
+        state.undo()
+        self.assertEqual(state.selected, ())
+        self.assertTrue(state.choose(first))
+        state.clear()
+        self.assertEqual(state.selected, ())
+        for position, word in enumerate(generated.split(), 1):
+            index = next(i for i, value in enumerate(state.choices)
+                         if value == word and i not in state.selected)
+            self.assertTrue(state.choose(index))
+            self.assertEqual(state.complete, position == 24)
+        self.assertEqual(len(set(state.selected)), 24)
+        self.assertFalse(state.choose(first))
+        state.undo()
+        self.assertFalse(state.complete)
+        self.assertTrue(state.choose(state.choices.index("art")))
+        self.assertTrue(state.complete)
+        state.clear()
+        self.assertFalse(state.complete)
+
+
+class OwnerCheckpointCardTests(unittest.TestCase):
+    def test_card_roundtrip_is_nonsecret_and_never_overwrites(self):
+        from blackchpok_ide import owner_checkpoint_card as card
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "checkpoint.txt"
+            pair = ("a"*32, "b"*64)
+            card.save_card(path, *pair)
+            self.assertEqual(card.load_card(path), pair)
+            self.assertEqual(path.read_text(), card.format_card(*pair))
+            with self.assertRaises(FileExistsError):
+                card.save_card(path, "c"*32, "d"*64)
+            self.assertEqual(card.load_card(path), pair)
+
+    def test_malformed_and_oversized_checkpoint_files_fail_closed(self):
+        from blackchpok_ide import owner_checkpoint_card as card
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "checkpoint.txt"
+            for data in ("invalid", card.format_card("a"*32, "b"*64) + "SHA256: extra",
+                         "x"*8193, card.format_card("a"*32, "b"*64).replace("b"*64, "bad")):
+                path.write_text(data, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    card.load_card(path)
+
+    def test_numbered_owner_import_checks_role_order_and_checksum(self):
+        from blackchpok_ide import owner_checkpoint_card as card, recovery_phrase as phrase
+        generated = phrase.encode_entropy(bytes(32))
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "owner.txt"
+            phrase.save_text(path, generated, role="OWNER")
+            self.assertEqual(card.load_owner_phrase(path), generated)
+            original = path.read_text()
+            for bad in (original.replace("Role: OWNER", "Role: MEMBER"),
+                        original.replace("02. abandon", "01. abandon"),
+                        original.replace("24. art", "24. abandon")):
+                path.write_text(bad, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    card.load_owner_phrase(path)
+
+
+    def test_history_recovery_file_is_independent_of_member_and_owner_roles(self):
+        from blackchpok_ide import owner_checkpoint_card as card, recovery_phrase as phrase
+        generated = phrase.encode_entropy(bytes([255])*32)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "history.txt"
+            phrase.save_text(path, generated, role="HISTORY")
+            self.assertEqual(card.load_recovery_phrase(path, "HISTORY"), generated)
+            for role in ("MEMBER", "OWNER"):
+                with self.assertRaises(ValueError):
+                    card.load_recovery_phrase(path, role)
+
+    def test_new_member_recovery_file_has_separate_role(self):
+        from blackchpok_ide import owner_checkpoint_card as card, recovery_phrase as phrase
+        generated = phrase.encode_entropy(bytes(32))
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "new-member.txt"
+            phrase.save_text(path, generated, role="NEW_MEMBER")
+            self.assertEqual(card.load_recovery_phrase(path, "NEW_MEMBER"), generated)
+            for role in ("MEMBER", "OWNER", "HISTORY"):
+                with self.assertRaises(ValueError):
+                    card.load_recovery_phrase(path, role)
+

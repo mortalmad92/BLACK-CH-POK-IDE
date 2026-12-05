@@ -73,5 +73,68 @@ class AgentRuntimeTests(unittest.TestCase):
                 self.assertFalse(incomplete_reason(reason))
 
 
+class ComputeMarketPreviewTests(unittest.TestCase):
+    def peer(self, name, **changes):
+        from blackchpok_ide.compute_market import PeerObservation
+        return PeerObservation(**dict(dict(peer_id=name, model_compatible=True,
+            context_tokens=8192, free_slots=1, rtt_ms=20, queue_ms=0,
+            transfer_ms=100, prefill_tps=500, decode_tps=50,
+            reliability_bp=9900, input_rate_micro=20000, output_rate_micro=100000), **changes))
+
+    def test_integer_quotes_and_aggregate_budget(self):
+        from blackchpok_ide import compute_market as m
+        self.assertEqual(m.quote_micro(2000, 1000, 20000, 100000), 140000)
+        self.assertEqual(m.quote_micro(1, 0, 1, 0), 1)
+        self.assertTrue(m.preview_total([140000, 140000], available_micro=300000,
+                                       user_limit_micro=280000)["within_budget"])
+        report = m.preview_total([140000, 140000], available_micro=300000, user_limit_micro=279999)
+        self.assertFalse(report["within_budget"])
+        self.assertFalse(report["spend_authorized"])
+
+    def test_fast_remote_peer_can_beat_nearby_peer_but_queue_matters(self):
+        from blackchpok_ide import compute_market as m
+        peers = [self.peer("near", rtt_ms=5, decode_tps=20),
+                 self.peer("far-fast", rtt_ms=180, decode_tps=100),
+                 self.peer("busy", decode_tps=500, queue_ms=100000)]
+        report = m.rank_candidates(peers, input_tokens=2000, max_output_tokens=1000,
+                                   budget_micro=150000, effort="high")
+        self.assertEqual([p["peer_id"] for p in report["candidates"]], ["far-fast", "near", "busy"])
+        self.assertFalse(report["spend_authorized"])
+
+    def test_exclude_incompatible_busy_expensive_or_unreliable_nodes(self):
+        from blackchpok_ide import compute_market as m
+        peers = [self.peer("ok"), self.peer("no-slot", free_slots=0),
+                 self.peer("small", context_tokens=2999),
+                 self.peer("incompatible", model_compatible=False),
+                 self.peer("unreliable", reliability_bp=5000),
+                 self.peer("expensive", output_rate_micro=200000)]
+        report = m.rank_candidates(peers, input_tokens=2000, max_output_tokens=1000,
+                                   budget_micro=150000)
+        self.assertEqual([p["peer_id"] for p in report["candidates"]], ["ok"])
+
+    def test_effort_caps_and_duplicate_candidates(self):
+        from blackchpok_ide import compute_market as m
+        peers = [self.peer(str(i)) for i in range(20)]
+        for effort, limit in m.EFFORT_LIMITS.items():
+            report = m.rank_candidates(peers, input_tokens=100, max_output_tokens=100,
+                                       budget_micro=100000, effort=effort)
+            self.assertEqual(len(report["candidates"]), limit)
+            self.assertEqual(report["parallel_limit"], limit)
+        with self.assertRaises(ValueError):
+            m.rank_candidates([peers[0], peers[0]], input_tokens=100,
+                              max_output_tokens=100, budget_micro=100000)
+
+    def test_invalid_or_excessive_quotes_fail_closed(self):
+        from blackchpok_ide import compute_market as m
+        for count in (True, -1, 1.5, m.MAX_TOKENS + 1):
+            with self.assertRaises(ValueError):
+                m.quote_micro(count, 0, 1, 0)
+        with self.assertRaises(ValueError):
+            m.rank_candidates([self.peer("bad", decode_tps=0)], input_tokens=100,
+                              max_output_tokens=100, budget_micro=100000)
+        with self.assertRaises(ValueError):
+            m.quote_micro(m.MAX_TOKENS, m.MAX_TOKENS, m.CAP_MICRO, m.CAP_MICRO)
+
+
 if __name__ == "__main__":
     unittest.main()
