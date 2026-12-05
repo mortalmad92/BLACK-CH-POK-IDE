@@ -159,6 +159,24 @@ class TransferStore:
                        (received,complete,digest))
             return received, bool(complete)
 
+    def complete_size(self, digests, *, authorized):
+        """Return total bytes only when every approved input is complete."""
+        if type(digests) is not tuple or not 1<=len(digests)<=256 or len(set(digests))!=len(digests):
+            raise ValueError("Invalid input references")
+        with self._db() as db:
+            total = 0
+            for digest in digests:
+                digest_value(digest)
+                if digest not in authorized:
+                    raise PermissionError("Blob outside approved scope")
+                row = db.execute("SELECT size,received,complete FROM artifacts WHERE digest=?", (digest,)).fetchone()
+                if row is None or row[0]!=row[1] or row[2]!=1:
+                    return None
+                total += row[0]
+                if total>MAX_BLOB:
+                    raise ValueError("Aggregate input budget exceeded")
+            return total
+
     def read_chunk(self, digest, offset, *, authorized):
         digest_value(digest)
         integer(offset, 0, MAX_BLOB)
