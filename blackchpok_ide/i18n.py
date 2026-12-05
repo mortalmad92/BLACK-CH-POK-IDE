@@ -136,6 +136,18 @@ _STRINGS: dict[str, dict[str, str]] = {
 
 # Stable message IDs for new UI components. Do not translate protocol values.
 _STRINGS.update({
+    "chat.flow.current": {"uk": "Поточний етап · {current}/{total}", "en": "Current stage · {current}/{total}"},
+    "chat.flow.complete": {"uk": "Усі {total} етапів позначено завершеними", "en": "All {total} stages marked complete"},
+    "chat.flow.count": {"uk": "Етапи · {done}/{total}", "en": "Stages · {done}/{total}"},
+    "chat.flow.progress": {"uk": "Завершено {done}/{total} · {percent}%", "en": "Completed {done}/{total} · {percent}%"},
+    "chat.flow.review": {"uk": "Перевір стан етапів", "en": "Review stage status"},
+    "chat.flow.expand": {"uk": "План ▸", "en": "Plan ▸"},
+    "chat.flow.collapse": {"uk": "План ▾", "en": "Plan ▾"},
+    "chat.flow.more": {"uk": "Ще етапів: {count}", "en": "More stages: {count}"},
+    "chat.flow.more_open": {"uk": "Ще етапів: {count} · відкрити план", "en": "More stages: {count} · open plan"},
+    "chat.flow.window": {"uk": "Етапи {first}–{last} з {total}", "en": "Stages {first}–{last} of {total}"},
+    "chat.flow.failed": {"uk": "Помилок: {count}", "en": "Failed: {count}"},
+    "chat.flow.open_studio": {"uk": "Live Studio ↗", "en": "Live Studio ↗"},
     "studio.title": {"uk": "Live Studio", "en": "Live Studio"},
     "studio.tasks": {"uk": "Центр завдань", "en": "Task Center"},
     "studio.chat": {"uk": "Поточний чат", "en": "Current chat"},
