@@ -2482,6 +2482,8 @@ class BlackChpokChain:
         return genesis
 
     def _save_chain(self, blocks: list[ChpokBlock]) -> None:
+        if getattr(self, "_ledger_recovery_required", False):
+            raise PermissionError("Ledger publication requires restart and reconciliation.")
         if getattr(self, "_startup_selection_required", False):
             self._require_configured_ledger(blocks)
         elif not getattr(self, "_isolated", False):
@@ -2502,11 +2504,20 @@ class BlackChpokChain:
         finally:
             if temporary_path is not None:
                 temporary_path.unlink(missing_ok=True)
-        if blocks:
-            last_b = blocks[-1]
-            self.replay_guard.register_blockhash(getattr(last_b, "block_hash", ""))
-            self.fork_consensus.record_vote(int(getattr(last_b, "index", 0)), getattr(last_b, "block_hash", ""))
-        self.sync_params_from_chain(blocks)
+        # The atomic replace already succeeded. Publish the committed list
+        # in memory before touching secondary caches, so a later cache error
+        # cannot make the caller retry against the pre-commit history.
+        if hasattr(self, "blocks"):
+            self.blocks = list(blocks)
+        try:
+            if blocks:
+                last_b = blocks[-1]
+                self.replay_guard.register_blockhash(getattr(last_b, "block_hash", ""))
+                self.fork_consensus.record_vote(int(getattr(last_b, "index", 0)), getattr(last_b, "block_hash", ""))
+            self.sync_params_from_chain(blocks)
+        except Exception as exc:
+            self._ledger_recovery_required = True
+            raise RuntimeError("Ledger saved; secondary state update failed. Restart and reconcile before retrying.") from exc
 
     def verify_chain(self, blocks: list[ChpokBlock] | None = None) -> bool:
         chain = blocks if blocks is not None else self.blocks
@@ -2801,6 +2812,12 @@ class BlackChpokChain:
                 # Snapshot the supplied list; block values are independently
                 # reconstructed by the network reader.
                 proposed = list(candidate)
+                # A longer valid remote chain is not authorization to discard
+                # an unaudited local history. Preserve it for explicit migration.
+                if not getattr(self, "_isolated", False):
+                    local_ok, _ = self.validate_ledger_security(self.blocks)
+                    if not local_ok:
+                        return False
                 ok, _ = self.validate_ledger_security(proposed)
                 if not ok:
                     return False
@@ -2934,16 +2951,12 @@ class BlackChpokChain:
                 sig = f"{sig}|2FA:{_p2fa}"
             bh = self._compute_hash(idx, ts, prev.block_hash, snd_addr, rcp, amt, fee, burn, "TX", 0, sig)
             blk = ChpokBlock(idx, ts, prev.block_hash, snd_addr, rcp, amt, fee, burn, "TX", 0, sig, bh)
-            if encrypted_owner is not None:
-                candidate = self.blocks + [blk]
-                ok, reason = self.validate_ledger_security(candidate)
-                if not ok:
-                    raise ValueError(reason)
-                self._save_chain(candidate)
-                self.blocks = candidate
-            else:
-                self.blocks.append(blk)
-                self._save_chain(self.blocks)
+            candidate = self.blocks + [blk]
+            ok, reason = self.validate_ledger_security(candidate)
+            if not ok:
+                raise ValueError(reason)
+            self._save_chain(candidate)
+            self.blocks = candidate
             return blk
 
 
@@ -2985,8 +2998,12 @@ class BlackChpokChain:
                 sig = f"ed25519:{self.public_key_hex}:{_tx_ed}"
             bh = self._compute_hash(idx, ts, prev.block_hash, snd_addr, "CHPOK_GLOBAL_CHAT", 0.0, treasury_cut, burn, fp, 0, sig)
             blk = ChpokBlock(idx, ts, prev.block_hash, snd_addr, "CHPOK_GLOBAL_CHAT", 0.0, treasury_cut, burn, fp, 0, sig, bh)
-            self.blocks.append(blk)
-            self._save_chain(self.blocks)
+            candidate = self.blocks + [blk]
+            ok, reason = self.validate_ledger_security(candidate)
+            if not ok:
+                raise PermissionError("On-chain chat ledger audit failed: " + reason)
+            self._save_chain(candidate)
+            self.blocks = candidate
             return blk
 
 
