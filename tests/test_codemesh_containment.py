@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import Mock
 
 from blackchpok_ide.swarm_p2p import SwarmP2PEngine
+from blackchpok_ide.swarm_mesh import BlackChpokChain, GlobalNeuroMeshNode
 
 
 class LegacyContainmentTests(unittest.TestCase):
@@ -31,6 +32,24 @@ class LegacyContainmentTests(unittest.TestCase):
         engine.infer_callback.assert_not_called()
         rows=engine.run_parallel_subagents([{"prompt":"fixture"}],allow_local=True)
         self.assertEqual(rows[0]["node"],"local-gpu")
+
+    def test_direct_live_mint_refused_before_ledger_access(self):
+        chain=object.__new__(BlackChpokChain)
+        chain._isolated=False
+        chain.check_mining_rate_limit=Mock()
+        with self.assertRaises(PermissionError):
+            chain.mint_inference_block("synthetic",1000)
+        chain.check_mining_rate_limit.assert_not_called()
+
+    def test_direct_reward_gate_preserves_isolated_adapter(self):
+        node=object.__new__(GlobalNeuroMeshNode)
+        node.chain=SimpleNamespace(_isolated=False,mint_inference_block=Mock())
+        node.verification=SimpleNamespace(eligible=True,hw_fingerprint="fixture")
+        self.assertIsNone(node.reward_local_gpu_work(1000))
+        node.chain.mint_inference_block.assert_not_called()
+        node.chain._isolated=True
+        self.assertIs(node.reward_local_gpu_work(1000),node.chain.mint_inference_block.return_value)
+        node.chain.mint_inference_block.assert_called_once_with(gpu_fingerprint="fixture",tokens_computed=1000)
 
     def test_isolation_must_remain_true(self):
         engine=self.fixture(True)
