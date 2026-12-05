@@ -621,6 +621,69 @@ def pin_audited_ledger_anchor(address: str, hashes: list[str], *,
         return new
 
 
+
+def _review_receipt_account(address: str) -> str:
+    return "historical-review:" + _checkpoint_account(address).split(":", 1)[1]
+
+
+def _parse_review_receipt(value: str | None) -> dict | None:
+    if value is None:
+        return None
+    try:
+        data = json.loads(value)
+        if (type(data) is not dict
+                or set(data) != {"format", "proposal_sha256", "signature", "activation_authorized"}
+                or data["format"] != "blackchpok-signed-state-review-v1"
+                or data["activation_authorized"] is not False
+                or not re.fullmatch(r"[0-9a-f]{64}", data["proposal_sha256"])
+                or not re.fullmatch(r"[0-9a-f]{128}", data["signature"])):
+            raise ValueError()
+        return data
+    except (ValueError, TypeError, KeyError, RecursionError):
+        raise DeviceStoreUnavailable("Invalid native historical review receipt.") from None
+
+
+def load_review_receipt(address: str) -> dict | None:
+    """Read review-only metadata. Never treated as an activation marker."""
+    with _LOCK, wallet_process_lock(_checkpoint_lock_path()):
+        return _parse_review_receipt(_call(_native_backend(), "get_password",
+                                            _review_receipt_account(address)))
+
+
+def pin_review_receipt(address: str, raw: bytes, receipt: dict, *,
+                       consent: bool = False) -> dict:
+    """Pin one exact authenticated historical review; no replacement or fallback.
+
+    This is intentionally a separate namespace from live ledger anchors and
+    startup selection. A different history requires a future explicit review
+    lifecycle, not silent overwriting. Native store is not a malware sandbox.
+    """
+    from .ledger_migration import verify_review_receipt
+    if consent is not True or not verify_review_receipt(raw, receipt):
+        raise PermissionError("Verified review receipt and explicit consent required.")
+    account = _review_receipt_account(address)
+    document = json.dumps(receipt, sort_keys=True, separators=(",", ":"))
+    validated = _parse_review_receipt(document)
+    with _LOCK, wallet_process_lock(_checkpoint_lock_path()):
+        backend = _native_backend()
+        current = _parse_review_receipt(_call(backend, "get_password", account))
+        if current is not None and current != validated:
+            raise PermissionError("A different historical review is already pinned.")
+        if current is None:
+            _call(backend, "set_password", account, document)
+        if _parse_review_receipt(_call(backend, "get_password", account)) != validated:
+            raise DeviceStoreUnavailable("Historical review publication uncertain.")
+        return validated
+
+
+def require_review_receipt(address: str, raw: bytes) -> dict:
+    from .ledger_migration import verify_review_receipt
+    receipt = load_review_receipt(address)
+    if receipt is None or not verify_review_receipt(raw, receipt):
+        raise PermissionError("Historical review missing or no longer matches archive.")
+    return receipt
+
+
 def startup_marker_present(local_dir: Path) -> bool:
     """Local activation evidence; either file is enough to fence legacy paths."""
     return any((Path(local_dir) / name).exists() or (Path(local_dir) / name).is_symlink()
