@@ -708,6 +708,45 @@ class RecoveryCheckpointTests(unittest.TestCase):
         self.assertEqual(device.pin_audited_ledger_anchor(self.address, hashes + ["e"*64],
                     expected_previous=old, consent=True), (2, "e"*64))
 
+
+    def test_review_receipt_native_pin_is_immutable_and_separate(self):
+        from blackchpok_ide import ledger_migration as migration
+        receipt = {"format": "blackchpok-signed-state-review-v1",
+                   "proposal_sha256": "a"*64, "signature": "b"*128,
+                   "activation_authorized": False}
+        with patch.object(migration, "verify_review_receipt", side_effect=lambda raw, r: raw == b"fixture"):
+            with self.assertRaises(PermissionError):
+                device.pin_review_receipt(self.address, b"fixture", receipt)
+            with self.assertRaises(PermissionError):
+                device.pin_review_receipt(self.address, b"other", receipt, consent=True)
+            self.assertEqual(device.pin_review_receipt(self.address, b"fixture", receipt, consent=True), receipt)
+            self.assertEqual(device.require_review_receipt(self.address, b"fixture"), receipt)
+            self.assertEqual(device.pin_review_receipt(self.address, b"fixture", receipt, consent=True), receipt)
+            with self.assertRaises(PermissionError):
+                device.pin_review_receipt(self.address, b"fixture",
+                    dict(receipt, proposal_sha256="c"*64), consent=True)
+            with self.assertRaises(PermissionError):
+                device.require_review_receipt(self.address, b"other")
+        self.assertEqual(device.load_review_receipt(self.address), receipt)
+        self.assertIsNone(device.load_ledger_anchor(self.address))
+        self.assertFalse(device.startup_marker_present(self.local))
+
+    def test_review_receipt_corruption_and_failed_publication_refused(self):
+        from blackchpok_ide import ledger_migration as migration
+        receipt = {"format": "blackchpok-signed-state-review-v1",
+                   "proposal_sha256": "a"*64, "signature": "b"*128,
+                   "activation_authorized": False}
+        account = (device._SERVICE, device._review_receipt_account(self.address))
+        self.entries[account] = "invalid"
+        with self.assertRaises(device.DeviceStoreUnavailable):
+            device.load_review_receipt(self.address)
+        self.entries.pop(account)
+        with patch.object(migration, "verify_review_receipt", return_value=True):
+            self.backend.set_password.side_effect = OSError("synthetic failure")
+            with self.assertRaises(device.DeviceStoreUnavailable):
+                device.pin_review_receipt(self.address, b"fixture", receipt, consent=True)
+        self.assertNotIn(account, self.entries)
+
     def test_ledger_anchor_corruption_refused(self):
         self.entries[device._SERVICE, device._ledger_anchor_account(self.address)] = "broken"
         with self.assertRaises(device.DeviceStoreUnavailable):
