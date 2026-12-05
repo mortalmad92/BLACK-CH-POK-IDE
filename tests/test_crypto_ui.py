@@ -102,14 +102,14 @@ class BackupDialogTests(unittest.TestCase):
         self.chain.prepare_encrypted_key_backup.return_value = {"wallet": "SYNCED"}
         self.ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain),
                                   _owner_access_allowed=lambda: False)
-        for name in ("messagebox", "simpledialog", "ask_2fa_numpad_dialog"):
+        for name in ("messagebox", "simpledialog", "ask_2fa_numpad_dialog", "ask_generated_recovery_phrase"):
             p = patch.object(wallet_dialog, name)
             setattr(self, name, p.start())
             self.addCleanup(p.stop)
         self.messagebox.askyesno.return_value = True
         self.ask_2fa_numpad_dialog.return_value = "123456"
         self.password = "synthetic recovery phrase 42"
-        self.simpledialog.askstring.side_effect = [self.password, self.password]
+        self.ask_generated_recovery_phrase.return_value = self.password
 
     def invoke(self):
         wallet_dialog.WalletCabinetDialog._prepare_encrypted_backup(self.ui)
@@ -119,6 +119,7 @@ class BackupDialogTests(unittest.TestCase):
         self.chain.prepare_encrypted_key_backup.assert_called_once_with(
             self.password, consent=True, include_owner=False, totp_code="123456", new_revision=True)
         self.messagebox.askyesno.assert_called_once()
+        self.ask_generated_recovery_phrase.assert_called_once_with(self.ui, "MEMBER")
         self.messagebox.showinfo.assert_called_once()
 
     def test_cancel_and_missing_2fa_do_not_stage(self):
@@ -130,8 +131,8 @@ class BackupDialogTests(unittest.TestCase):
         self.chain.prepare_encrypted_key_backup.assert_not_called()
         self.simpledialog.askstring.assert_not_called()
 
-    def test_mismatched_passphrase_does_not_stage(self):
-        self.simpledialog.askstring.side_effect = [self.password, "different phrase"]
+    def test_cancelled_phrase_confirmation_does_not_stage(self):
+        self.ask_generated_recovery_phrase.return_value = None
         self.invoke()
         self.chain.prepare_encrypted_key_backup.assert_not_called()
 
@@ -139,7 +140,7 @@ class BackupDialogTests(unittest.TestCase):
         self.ui._owner_access_allowed = lambda: True
         self.chain.prepare_encrypted_key_backup.return_value = {"wallet": "SYNCED", "owner": "SYNCED"}
         owner = "independent synthetic owner phrase"
-        self.simpledialog.askstring.side_effect = [self.password, self.password, owner, owner]
+        self.ask_generated_recovery_phrase.side_effect = [self.password, owner]
         self.invoke()
         self.assertEqual(self.messagebox.askyesno.call_count, 2)
         self.chain.prepare_encrypted_key_backup.assert_called_once_with(
@@ -148,7 +149,7 @@ class BackupDialogTests(unittest.TestCase):
 
     def test_owner_cannot_reuse_wallet_phrase(self):
         self.ui._owner_access_allowed = lambda: True
-        self.simpledialog.askstring.side_effect = [self.password, self.password, self.password]
+        self.ask_generated_recovery_phrase.side_effect = [self.password, self.password]
         self.invoke()
         self.chain.prepare_encrypted_key_backup.assert_not_called()
 
@@ -157,6 +158,28 @@ class BackupDialogTests(unittest.TestCase):
         self.invoke()
         self.messagebox.showinfo.assert_not_called()
         self.assertNotIn("synthetic-sensitive-error", str(self.messagebox.showwarning.call_args))
+
+    def test_owner_cancellation_never_creates_partial_backup(self):
+        self.ui._owner_access_allowed = lambda: True
+        self.ask_generated_recovery_phrase.side_effect = [self.password, None]
+        self.invoke()
+        self.chain.prepare_encrypted_key_backup.assert_not_called()
+        self.ask_2fa_numpad_dialog.assert_not_called()
+
+    def test_fresh_2fa_is_requested_after_both_phrases(self):
+        self.ui._owner_access_allowed = lambda: True
+        events = []
+        def phrase(parent, role):
+            events.append(role)
+            return self.password if role == "MEMBER" else "independent synthetic owner phrase"
+        def totp(*args):
+            events.append("2FA")
+            return "123456"
+        self.ask_generated_recovery_phrase.side_effect = phrase
+        self.ask_2fa_numpad_dialog.side_effect = totp
+        self.invoke()
+        self.assertEqual(events, ["MEMBER", "OWNER", "2FA"])
+        self.chain.prepare_encrypted_key_backup.assert_called_once()
 
 
 class HistoricalReviewDialogTests(unittest.TestCase):
