@@ -53,6 +53,20 @@ class GateInput:
     artifact_digest: str
     environment: str
     body: bytes
+    verifier_key: str = ""
+    worker_key: str = ""
+
+
+@dataclass(frozen=True)
+class GateVerdict:
+    """Trusted checker result with a nonrenewable freshness bound."""
+    status: str
+    expires_at: int
+
+    def __post_init__(self):
+        if self.status not in ("PASS", "FAIL", "UNKNOWN"):
+            raise ValueError("Invalid gate verdict")
+        integer(self.expires_at,1,2**63-1)
 
 
 def verify_piece(manifest, plan, *, attempt, inputs, body, worker_key,
@@ -84,7 +98,8 @@ def verify_piece(manifest, plan, *, attempt, inputs, body, worker_key,
     if now>=manifest.deadline or stop():
         return None
     subject = GateInput(manifest.digest,plan.subject,attempt,inputs,artifact,
-                        plan.environment,body)
+                        plan.environment,body,verifier,worker_key)
+    evidence_until = min(now+300,manifest.deadline)
     outcomes = []
     blocked = False
     for gate in plan.gates:
@@ -96,7 +111,14 @@ def verify_piece(manifest, plan, *, attempt, inputs, body, worker_key,
                 status = "UNKNOWN"
             else:
                 try:
-                    status = check(subject,stop)
+                    result = check(subject,stop)
+                    if type(result) is GateVerdict:
+                        checked_at = integer(int(clock()),0,2**63-1)
+                        status = result.status if checked_at<result.expires_at else "UNKNOWN"
+                        if status=="PASS":
+                            evidence_until = min(evidence_until,result.expires_at)
+                    else:
+                        status = result
                     if type(status) is not str or status not in ("PASS","FAIL","UNKNOWN"):
                         status = "UNKNOWN"
                 except BackendReleaseUncertain:
@@ -108,11 +130,11 @@ def verify_piece(manifest, plan, *, attempt, inputs, body, worker_key,
         outcomes.append((gate.name,status))
         blocked = blocked or status!="PASS"
     now = integer(int(clock()),0,2**63-1)
-    if stop() or now>=manifest.deadline:
+    if stop() or now>=evidence_until:
         return None
     evidence = Evidence(manifest.digest,plan.subject,attempt,artifact,
                         inputs,plan.environment,verifier,tuple(outcomes),
-                        min(now+300,manifest.deadline),"")
+                        evidence_until,"")
     return replace(evidence,signature=signer.sign(evidence.message()).hex())
 
 
