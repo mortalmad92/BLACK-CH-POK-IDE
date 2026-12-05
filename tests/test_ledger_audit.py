@@ -1231,5 +1231,18 @@ class LedgerAuditTests(unittest.TestCase):
                                             chain_server.review_handler(self.path.parent))
 
 
+    def test_duplicate_json_fields_are_refused_by_disk_and_offline_audit(self):
+        from blackchpok_ide import ledger_disk
+        self.write([self.genesis])
+        raw = self.path.read_bytes()
+        duplicate = raw.replace(b'"index":', b'"index": 0, "index":', 1)
+        self.assertNotEqual(raw, duplicate)
+        self.path.write_bytes(duplicate)
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            ledger_disk.decode_rows(duplicate)
+        self.assertEqual(audit.audit_file(self.path)["code"], "LEDGER_FORMAT_INVALID")
+        self.assertEqual(self.path.read_bytes(), duplicate)
+
+
 if __name__ == "__main__":
     unittest.main()
