@@ -124,21 +124,16 @@ class ToolsPanel(tk.Frame):
         # друкує «invalid command name ..._pump», а закриття застосунку
         # падає з «application has been destroyed».
         self.bind("<Destroy>", self._on_destroy, add="+")
-        # Відкладено: побудова каталогу читає схеми MCP і створює багато
-        # віджетів. У конструкторі це додає час до запуску вікна, хоч
-        # панель не видно, поки не перемкнуть розділ.
-        self._refresh_job = self.after(0, self.refresh)
+        self.bind("<Map>", self._on_map, add="+")
+
+    def _on_map(self, event) -> None:
+        if event.widget is self:
+            self.refresh()
 
     def _on_destroy(self, event=None) -> None:
         if event is not None and getattr(event, "widget", self) is not self:
             return
         self.cancel()
-        job = getattr(self, "_refresh_job", None)
-        if job is not None:
-            try:
-                self.after_cancel(job)
-            except tk.TclError:
-                pass
 
     # ── побудова ───────────────────────────────────────────────────────────
     def _build(self) -> None:
@@ -249,7 +244,6 @@ class ToolsPanel(tk.Frame):
         self.refresh()
 
     def refresh(self) -> None:
-        self._refresh_job = None
         self._remember_draft()
         self._items = self.collect()
         for child in self.host.winfo_children():
@@ -331,8 +325,18 @@ class ToolsPanel(tk.Frame):
         for widget in (source, summary):
             widget.bind("<ButtonRelease-1>", lambda _e, n=name: self._toggle(n))
             widget.configure(cursor="hand2")
-        card.bind("<Configure>", lambda e: [w.configure(wraplength=max(60, e.width - 22))
-                   for w in (title, source, summary)], add="+")
+        last_wrap = None
+
+        def fit_card(event):
+            nonlocal last_wrap
+            wrap = max(60, event.width - 22)
+            if wrap == last_wrap:
+                return
+            last_wrap = wrap
+            for widget in (title, source, summary):
+                widget.configure(wraplength=wrap)
+
+        card.bind("<Configure>", fit_card, add="+")
         if expanded:
             self._form(card, item)
 

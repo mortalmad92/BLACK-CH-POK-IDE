@@ -129,7 +129,6 @@ class HeaderBar(tk.Frame):
         self._build()
         self._neon_bar_canvas = tk.Canvas(self, height=2, bg=theme.BORDER, bd=0, highlightthickness=0)
         self._neon_bar_canvas.place(relx=0, rely=1, relwidth=1, anchor="sw")
-        self._neon_bar_pos = 0
         self.bind("<Configure>", self._on_resize, add="+")
         self.after_idle(self._refresh_header_layout)
         self.after(800, self._refresh_internet_async)
@@ -161,8 +160,9 @@ class HeaderBar(tk.Frame):
         widgets.Tip(self.reveal_btn, "Показати бічну панель (Ctrl+B)")
         self._reveal_shown = False
 
-        logo = tk.Label(brand, text="\u25c8", bg=theme.BG_ALT, fg=theme.ACCENT, font=(UI_FONT, ICON_SIZE + 1, "bold"))
-        self.logo = logo; self._brand_vec_img = icons.get_icon("brand", color=theme.ACCENT, size=42); logo.configure(image=self._brand_vec_img, text=""); logo.pack(side="left")
+        self.logo = tk.Label(brand, bg=theme.BG_ALT, bd=0)
+        self.refresh_brand_icon()
+        self.logo.pack(side="left")
         brand_title = tk.Frame(brand, bg=theme.BG_ALT)
         brand_title.pack(side="left", padx=(6, 10))
         tk.Label(brand_title, text="BLACKCHPOK", bg=theme.BG_ALT, fg=theme.FG_BRIGHT, font=(UI_FONT, 12, "bold")).pack(side="left")
@@ -172,14 +172,14 @@ class HeaderBar(tk.Frame):
             cb = widgets.HoverLabel(menu_group, text=i18n.tr(ck),
                 command=lambda k=ck: self._menu(k), bg=theme.BG_ALT,
                 fg=theme.FG, hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
-                font=self._menu_font, underline=-1, padx=10, pady=10)
+                font=self._menu_font, underline=-1, padx=5, pady=8)
             cb.pack(side="left", padx=1)
             self._buttons[ck] = cb
 
         self.agent_btn = widgets.HoverLabel(
             menu_group, text=i18n.tr("agent"), command=lambda: self._menu("agent"),
             bg=theme.BG_ALT, fg=theme.FG, hover_bg=theme.BG_HOVER,
-            hover_fg=theme.FG_BRIGHT, font=self._menu_font, underline=-1, padx=10, pady=10)
+            hover_fg=theme.FG_BRIGHT, font=self._menu_font, underline=-1, padx=5, pady=8)
         self.agent_btn.pack(side="left", padx=(2, 1))
         widgets.Tip(self.agent_btn, "\u0406\u043d\u0441\u0442\u0440\u0443\u043c\u0435\u043d\u0442\u0438 \u0430\u0433\u0435\u043d\u0442\u0430")
         self._buttons["agent"] = self.agent_btn
@@ -187,21 +187,21 @@ class HeaderBar(tk.Frame):
             cb = widgets.HoverLabel(menu_group, text=i18n.tr(ck),
                 command=lambda k=ck: self._menu(k), bg=theme.BG_ALT,
                 fg=theme.FG, hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
-                font=self._menu_font, underline=-1, padx=10, pady=10)
+                font=self._menu_font, underline=-1, padx=5, pady=8)
             cb.pack(side="left", padx=1)
             self._buttons[ck] = cb
 
         self.model_btn = widgets.HoverLabel(
             menu_group, text=i18n.tr("model"), command=lambda: self._menu("model"),
             bg=theme.BG_ALT, fg=theme.FG, hover_bg=theme.BG_HOVER,
-            hover_fg=theme.FG_BRIGHT, font=self._menu_font, underline=-1, padx=10, pady=10)
+            hover_fg=theme.FG_BRIGHT, font=self._menu_font, underline=-1, padx=5, pady=8)
         self.model_btn.pack(side="left", padx=(1, 4))
         self._model_tip = widgets.Tip(self.model_btn, "Вибір локальної чи хмарної моделі")
         self._buttons["model"] = self.model_btn
         help_btn = widgets.HoverLabel(menu_group, text=i18n.tr("cat_help"),
             command=lambda: self._menu("cat_help"), bg=theme.BG_ALT,
             fg=theme.FG, hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
-            font=self._menu_font, underline=-1, padx=10, pady=10)
+            font=self._menu_font, underline=-1, padx=5, pady=8)
         help_btn.pack(side="left", padx=1)
         self._buttons["cat_help"] = help_btn
 
@@ -308,21 +308,21 @@ class HeaderBar(tk.Frame):
             git, text="\u25cf Internet: \u2026", command=self._refresh_internet_async,
             bg=theme.BG_CARD, fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, SMALL_SIZE, "bold"), padx=8, pady=3)
-        self.net_status.configure(bg="#161B22", padx=6, pady=2)
+        self.net_status.configure(bg=theme.BG_CARD, padx=6, pady=2)
         # hidden_dup: self.net_status.pack(side="left", padx=(0, 5))
         widgets.Tip(self.net_status, "Internet ON/OFF (click to check)")
         self.quick_gemini_btn = widgets.HoverLabel(
             git, text="\u2601 Gemini", command=lambda: self._menu("model"),
             bg=theme.BG_CARD, fg=theme.ACCENT, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, SMALL_SIZE, "bold"), padx=8, pady=3)
-        self.quick_gemini_btn.configure(bg="#161B22", padx=6, pady=2)
+        self.quick_gemini_btn.configure(bg=theme.BG_CARD, padx=6, pady=2)
         # Model selection is already accessible from the Model menu and composer.
         widgets.Tip(self.quick_gemini_btn, "Open model selection")
         self.quick_web_btn = widgets.HoverLabel(
             git, text="\U0001f50e Web Tools", command=lambda: self._command("agent.web_tools"),
             bg=theme.BG_CARD, fg=theme.FG, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, SMALL_SIZE, "bold"), padx=8, pady=3)
-        self.quick_web_btn.configure(bg="#161B22", padx=6, pady=2)
+        self.quick_web_btn.configure(bg=theme.BG_CARD, padx=6, pady=2)
         # Web Tools is available from the dedicated Tools menu.
         widgets.Tip(self.quick_web_btn, "Open web search and agent tools")
         self.quick_hub_btn = widgets.HoverLabel(
@@ -348,8 +348,6 @@ class HeaderBar(tk.Frame):
         # ── праворуч: палітра команд, налаштування, «⋯»
         right = tk.Frame(self, bg=theme.BG_ALT)
         git.grid(row=0, column=4, sticky="w", padx=4)
-        _spacer = tk.Frame(self, bg=theme.BG_ALT)
-        _spacer.grid(row=0, column=5, sticky="ew")
         right.grid(row=0, column=6, sticky="e", padx=(6, 10))
         self._header_groups = brand, menu_group, run, git, right
         self._header_divider = divider
@@ -596,64 +594,36 @@ class HeaderBar(tk.Frame):
 
             _tick_mon()
 
-        self.swarm_pill = tk.Frame(
-            right,
-            bg="#0d1526",
-            highlightbackground="#1e3a5f",
-            highlightthickness=1,
-            cursor="hand2",
-        )
+        self.swarm_pill = tk.Frame(right, bg=theme.BG_CARD, highlightbackground=theme.BORDER,
+                                  highlightthickness=1, cursor="hand2", takefocus=True)
         self.swarm_pill.pack(side="left", padx=(0, 8), pady=2)
-
-        self.swarm_dot_lbl = tk.Label(
-            self.swarm_pill,
-            text="●",
-            bg="#0d1526",
-            fg="#38bdf8",
-            font=(UI_FONT, max(8, TEXT_SIZE - 1), "bold"),
-            padx=0,
-            pady=3,
-            cursor="hand2",
-        )
+        badge_font = theme.font(9, "bold")
+        self.swarm_dot_lbl = tk.Label(self.swarm_pill, text="●", bg=theme.BG_CARD,
+                                      fg=theme.FG_FAINT, font=badge_font, pady=3)
         self.swarm_dot_lbl.pack(side="left", padx=(9, 4))
-
-        self.swarm_brand_lbl = tk.Label(
-            self.swarm_pill,
-            text="BlackChpok Chain",
-            bg="#0d1526",
-            fg="#f8fafc",
-            font=(UI_FONT, max(8, TEXT_SIZE - 1), "bold"),
-            pady=3,
-            cursor="hand2",
-        )
+        self.swarm_brand_lbl = tk.Label(self.swarm_pill, text="BlackChpok Chain",
+                                        bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
+                                        font=badge_font, pady=3)
         self.swarm_brand_lbl.pack(side="left")
-
-        self.swarm_status_lbl = tk.Label(
-            self.swarm_pill,
-            text="· Syncing...",
-            bg="#0d1526",
-            fg="#7dd3fc",
-            font=(UI_FONT, max(8, TEXT_SIZE - 1), "bold"),
-            padx=0,
-            pady=3,
-            cursor="hand2",
-        )
+        self.swarm_status_lbl = tk.Label(self.swarm_pill, text="· …", bg=theme.BG_CARD,
+                                         fg=theme.FG_DIM, font=badge_font, pady=3)
         self.swarm_status_lbl.pack(side="left", padx=(5, 10))
+        self._chain_badge_state = "offline"
 
-        def _swarm_hover_on(_e=None):
-            for w_part in (self.swarm_pill, self.swarm_dot_lbl, self.swarm_brand_lbl, self.swarm_status_lbl):
-                w_part.configure(bg="#152238")
+        def activate_chain_badge(_event):
+            _open_live_network_monitor()
+            return "break"
 
-        def _swarm_hover_off(_e=None):
-            base_bg = getattr(self, "_swarm_pill_bg", "#0d1526")
-            for w_part in (self.swarm_pill, self.swarm_dot_lbl, self.swarm_brand_lbl, self.swarm_status_lbl):
-                w_part.configure(bg=base_bg)
-
-        for w_part in (self.swarm_pill, self.swarm_dot_lbl, self.swarm_brand_lbl, self.swarm_status_lbl):
-            w_part.bind("<Button-1>", lambda _e: _open_live_network_monitor())
-            w_part.bind("<Enter>", _swarm_hover_on)
-            w_part.bind("<Leave>", _swarm_hover_off)
-            widgets.Tip(w_part, "BlackChpok Chain ($CHPOK) - Live P2P Network, GPU Telemetry & Ledger Monitor")
+        self.swarm_pill.bind("<Return>", activate_chain_badge)
+        self.swarm_pill.bind("<space>", activate_chain_badge)
+        for event in ("<FocusIn>", "<FocusOut>"):
+            self.swarm_pill.bind(event, lambda _e: self._paint_chain_badge())
+        for part in (self.swarm_pill, self.swarm_dot_lbl, self.swarm_brand_lbl, self.swarm_status_lbl):
+            part.configure(cursor="hand2")
+            part.bind("<Button-1>", activate_chain_badge)
+            part.bind("<Enter>", lambda _e: self._paint_chain_badge())
+            part.bind("<Leave>", lambda _e: self._paint_chain_badge())
+            widgets.Tip(part, "Монітор мережі BlackChpok Chain")
 
         def _poll_swarm_header():
             try:
@@ -665,41 +635,17 @@ class HeaderBar(tk.Frame):
                 node = getattr(top, "swarm_node", None)
                 h_num = len(node.chain.blocks) - 1 if (node is not None and getattr(node, "chain", None)) else 0
                 v_gb = float(getattr(getattr(node, "verification", None), "vram_gb", 12.0) or 12.0)
-                from . import swarm_mesh
                 med_tps = swarm_mesh.GLOBAL_TPS_TELEMETRY.median_tps(v_gb)
                 tps_seg = f" · {med_tps:.1f} tok/s" if med_tps is not None else ""
                 if p2p is not None and getattr(p2p, "_running", False):
                     cnt = len(getattr(p2p, "peers", {}))
-                    if cnt > 0:
-                        self._swarm_pill_bg = "#0b1f1a"
-                        self.swarm_pill.configure(bg="#0b1f1a", highlightbackground="#10b981")
-                        self.swarm_dot_lbl.configure(bg="#0b1f1a", fg="#10b981")
-                        self.swarm_brand_lbl.configure(bg="#0b1f1a", fg="#ecfdf5")
-                        self.swarm_status_lbl.configure(
-                            bg="#0b1f1a",
-                            text=f"· {cnt} peers · #{h_num}{tps_seg}",
-                            fg="#34d399",
-                        )
-                    else:
-                        self._swarm_pill_bg = "#0d172a"
-                        self.swarm_pill.configure(bg="#0d172a", highlightbackground="#0284c7")
-                        self.swarm_dot_lbl.configure(bg="#0d172a", fg="#38bdf8")
-                        self.swarm_brand_lbl.configure(bg="#0d172a", fg="#f0f9ff")
-                        self.swarm_status_lbl.configure(
-                            bg="#0d172a",
-                            text=f"· 0 peers · #{h_num}{tps_seg}",
-                            fg="#38bdf8",
-                        )
+                    self._chain_badge_state = "connected" if cnt else "listening"
+                    text = f"· {cnt} peers · #{h_num}{tps_seg}"
                 else:
-                    self._swarm_pill_bg = "#111827"
-                    self.swarm_pill.configure(bg="#111827", highlightbackground="#334155")
-                    self.swarm_dot_lbl.configure(bg="#111827", fg="#64748b")
-                    self.swarm_brand_lbl.configure(bg="#111827", fg="#cbd5e1")
-                    self.swarm_status_lbl.configure(
-                        bg="#111827",
-                        text=f"· Offline · #{h_num}",
-                        fg="#94a3b8",
-                    )
+                    self._chain_badge_state = "offline"
+                    text = f"· Offline · #{h_num}"
+                self.swarm_status_lbl.configure(text=text)
+                self._paint_chain_badge()
             except Exception:
                 pass
             self._refresh_header_layout()
@@ -778,31 +724,22 @@ class HeaderBar(tk.Frame):
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, ICON_SIZE), padx=8, pady=2)
         # Settings is on the persistent activity rail.
 
-        def _switch_ui_lang():
-            _nl = i18n.toggle_lang()
-            _flg = i18n.get_flag_icon(_nl)
-            self.lang_btn.configure(text=f" {_nl.upper()}", image=_flg)
-            self.lang_btn._flag_img = _flg
-            for _k in ("cat_file", "cat_edit", "cat_view", "cat_mode", "cat_tools", "cat_help", "agent", "model"):
-                if _k in self._buttons:
-                    try:
-                        self._buttons[_k].configure(text=i18n.tr(_k))
-                    except Exception:
-                        pass
-            try:
-                i18n.apply_to_widget_tree(self.winfo_toplevel(), _nl)
-            except Exception:
-                pass
+        def sync_language(_event=None):
+            language = i18n.get_lang()
+            flag = i18n.get_flag_icon(language, master=self)
+            self.lang_btn.configure(text=f" {language.upper()}", image=flag)
+            self.lang_btn._flag_img = flag
+            self.after_idle(self._refresh_header_layout)
 
         _init_lang = i18n.get_lang()
-        _init_flag = i18n.get_flag_icon(_init_lang)
+        _init_flag = i18n.get_flag_icon(_init_lang, master=self)
         self.lang_btn = widgets.HoverLabel(
             right,
             text=f" {_init_lang.upper()}",
             image=_init_flag,
             compound="left",
-            command=_switch_ui_lang,
-            bg="#161B22",
+            command=i18n.toggle_lang,
+            bg=theme.BG_CARD,
             fg=theme.FG_BRIGHT,
             hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT,
@@ -813,7 +750,8 @@ class HeaderBar(tk.Frame):
         )
         self.lang_btn._flag_img = _init_flag
         self.lang_btn.pack(side="right", padx=(8, 4))
-        widgets.Tip(self.lang_btn, "Language / ...? (UA / EN)")
+        self.winfo_toplevel().bind(i18n.LANGUAGE_CHANGED, sync_language, add="+")
+        widgets.Tip(self.lang_btn, "Мова інтерфейсу (UK / EN)")
         self._buttons["lang"] = self.lang_btn
         self.lang_btn.configure(cursor="hand2")
 
@@ -822,7 +760,7 @@ class HeaderBar(tk.Frame):
 
         self.bug_btn = widgets.HoverLabel(
             self, text="\U0001f41e", command=self.run_dropdown_self_test,
-            bg=theme.BG_ALT, fg="#EF4444", hover_bg=theme.BG_HOVER,
+            bg=theme.BG_ALT, fg=theme.ERROR, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, ICON_SIZE), padx=6, pady=4)
         # UI self-test remains callable from the command registry, not a
         # permanent developer button overlapping the language selector.
@@ -841,6 +779,29 @@ class HeaderBar(tk.Frame):
         bottom.place(relx=0, rely=1.0, relwidth=1.0, anchor="sw")
         self.bug_btn.lift()
         self.after(250, self._bind_hover_dropdowns)
+
+    def refresh_brand_icon(self) -> None:
+        self._brand_vec_img = icons.get_icon(
+            "brand", color=theme.ACCENT, size=36, palette=False, master=self.logo)
+        self.logo.configure(image=self._brand_vec_img)
+
+    def _paint_chain_badge(self) -> None:
+        pill = self.swarm_pill
+        if not pill.winfo_exists():
+            return
+        state = self._chain_badge_state
+        x, y = pill.winfo_pointerxy()
+        hovered = (pill.winfo_ismapped()
+                   and pill.winfo_rootx() <= x < pill.winfo_rootx() + pill.winfo_width()
+                   and pill.winfo_rooty() <= y < pill.winfo_rooty() + pill.winfo_height())
+        focused = pill.focus_get() is pill
+        bg = (theme.BG_HOVER if hovered else
+              theme.ACCENT_SOFT if state == "connected" else theme.BG_CARD)
+        border = theme.ACCENT if focused or state == "connected" else theme.BORDER
+        pill.configure(bg=bg, highlightbackground=border, highlightcolor=border)
+        self.swarm_dot_lbl.configure(bg=bg, fg=theme.ACCENT if state != "offline" else theme.FG_FAINT)
+        self.swarm_brand_lbl.configure(bg=bg, fg=theme.FG_BRIGHT)
+        self.swarm_status_lbl.configure(bg=bg, fg=theme.ACCENT if state == "connected" else theme.FG_DIM)
 
     # ── дії ────────────────────────────────────────────────────────────────
     def set_reveal_visible(self, visible: bool) -> None:
@@ -1007,7 +968,7 @@ class HeaderBar(tk.Frame):
         try:
             if not self.winfo_exists():
                 return
-            palette = ["#7C6DA8", "#588B99", "#528B76", "#8E7B5B", "#8B6988", "#5E7CA6"]
+            palette = (theme.ACCENT, theme.SUCCESS, theme.FG_DIM)
             frames = ["\u280b", "\u2819", "\u2839", "\u2838", "\u283c", "\u2834", "\u2826", "\u2827", "\u2807", "\u280f"]
             i = getattr(self, "_busy_anim_idx", 0)
             self._busy_anim_idx = i + 1
@@ -1027,21 +988,12 @@ class HeaderBar(tk.Frame):
             if hasattr(self, "server_dot"):
                 self.server_dot.configure(fg=c1)
             if hasattr(self, "_neon_bar_canvas"):
-                import math
                 cv = self._neon_bar_canvas
-                w = max(240, cv.winfo_width())
+                width = cv.winfo_width()
                 cv.delete("all")
-                phase = getattr(self, "_neon_bar_pos", 0.0) + 0.18
-                self._neon_bar_pos = phase
-                steps = 32
-                sw = w / steps
-                for s in range(steps):
-                    t_val = phase + (s / steps) * 3.0 * math.pi
-                    r = int(115 + 45 * math.sin(t_val))
-                    g = int(130 + 45 * math.sin(t_val + 3.09))
-                    b = int(165 + 45 * math.sin(t_val + 4.18))
-                    hx = f"#{r:02x}{g:02x}{b:02x}"
-                    cv.create_rectangle(int(s * sw), 0, int((s + 1) * sw) + 1, 2, fill=hx, outline="")
+                span = max(20, width // 8)
+                x = (i * 18) % max(1, width + span) - span
+                cv.create_rectangle(x, 0, x + span, 2, fill=theme.ACCENT, outline="")
             self.after(120, self._tick_busy_animation)
         except Exception:
             self._busy_anim_on = False
@@ -1237,7 +1189,7 @@ class HeaderBar(tk.Frame):
         if signature == self._header_layout_signature:
             return
         self._header_layout_signature = signature
-        margin, gap = 10, 12
+        margin, gap = 10, 8
         rows = header_group_rows(width, widths, gap, margin)
         self._two_rows = len(rows) > 1
         self._header_divider.grid_remove()
@@ -1288,7 +1240,7 @@ class HeaderBar(tk.Frame):
                     "run.stop", "agent.stop"}
         hide -= keep_always
         # These commands have canonical homes in the workspace bar or palette.
-        hide.update(("run.browser", "ui.test_dropdowns"))
+        hide.update(("run.browser", "run.terminal", "ui.test_dropdowns"))
         self._hidden = set(hide)
         for key, button in self._buttons.items():
             try:

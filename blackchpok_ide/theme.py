@@ -362,7 +362,7 @@ COMPOSER_MAX_WIDTH = 0
 #: розтягувала стрічку діалогу, і Tk стискав композер аж до нуля: користувач
 #: бачив порожню смугу замість поля вводу. 210 px — це підказки, поле на
 #: два-три рядки й рядок моделі/черги.
-COMPOSER_HEIGHT = 216
+COMPOSER_HEIGHT = 160
 #: Ширина рейки навігації та бічної панелі.
 RAIL_WIDTH = 52
 #: Панель сесій має вміщати назву чату, час і дві іконки дій (⊟ ×).
@@ -566,9 +566,7 @@ class Theme:
         self.ui_h2 = tkfont.Font(family=self.ui_family, size=ui + 2, weight="bold")
         self.ui_hero = tkfont.Font(family=self.ui_family, size=ui + 10, weight="bold")
         self.chat = tkfont.Font(family=self.ui_family, size=ui)
-        # Тіло відповіді агента — на пункт більше за інтерфейс: це головний
-        # текст, який читають годинами, і він не має конкурувати з підписами.
-        self.chat_body = tkfont.Font(family=self.ui_family, size=ui + 1)
+        self.chat_body = tkfont.Font(family=self.ui_family, size=max(9, ui - 1))
         self.chat_code = tkfont.Font(family=self.mono_family, size=max(8, mono - 1))
 
     def set_family(self, family: str, size: int, *, scale: float | None = None) -> None:

@@ -117,17 +117,19 @@ class TaskCenter(tk.Frame):
                        padx=(theme.SPACE_LG, theme.SPACE_MD),
                        pady=(theme.SPACE_MD, 2))
         title_row.columnconfigure(1, weight=1)
+        widgets.HoverLabel(title_row, text="", icon="tasks", icon_size=20,
+                           bg=theme.BG_CARD, fg=theme.ACCENT).grid(row=0, column=0, padx=(0, 6))
 
         self.title_label = tk.Label(
             title_row, text="Завдання агента",
             bg=theme.BG_CARD, fg=theme.FG_BRIGHT, font=theme.font(13, "bold"),
             anchor="w")
-        self.title_label.grid(row=0, column=0, sticky="w")
+        self.title_label.grid(row=0, column=1, sticky="w")
 
         self.stage_label = tk.Label(title_row, text="", bg=theme.BG_CARD,
                                     fg=theme.FG_DIM, font=theme.font(10),
                                     anchor="e")
-        self.stage_label.grid(row=0, column=1, sticky="e", padx=(theme.SPACE_MD, 0))
+        self.stage_label.grid(row=0, column=2, sticky="e", padx=(theme.SPACE_MD, 0))
 
         counters = tk.Frame(head, bg=theme.BG_CARD)
         counters.grid(row=1, column=0, columnspan=2, sticky="ew",
@@ -148,10 +150,10 @@ class TaskCenter(tk.Frame):
 
         # Кнопка «додати крок» у шапці: чергу наповнює й людина.
         self.add_btn = widgets.HoverLabel(
-            counters, text="＋ Додати крок", command=self._add_dialog, bg=theme.BG_CARD,
+            title_row, text="＋ Додати крок", command=self._add_dialog, bg=theme.BG_CARD,
             fg=theme.ACCENT, hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
             font=theme.font(10, "bold"), padx=theme.SPACE_MD, pady=5, anchor="center")
-        self.add_btn.pack(side="right")
+        self.add_btn.grid(row=0, column=3, padx=(8, 0))
         widgets.Tip(self.add_btn, "Додати власний крок у чергу")
 
         # Смуга прогресу малюється вручну: ttk.Progressbar на темному тлі
@@ -228,9 +230,9 @@ class TaskCenter(tk.Frame):
         self.log_btn.pack(side="left", padx=(0, theme.SPACE_SM), pady=theme.SPACE_SM)
 
         self.hint_label = tk.Label(
-            foot, text="", bg=theme.BG_ALT, fg=theme.FG_FAINT,
+            self, text="", bg=theme.BG, fg=theme.FG_FAINT,
             font=theme.font(8), anchor="e")
-        self.hint_label.pack(side="right", padx=(theme.SPACE_SM, theme.SPACE_LG))
+        self.hint_label.grid(row=4, column=0, sticky="w", padx=12, pady=(0, 6))
 
     def _build_details(self) -> None:
         """Права колонка: що мало бути зроблено й що зробила модель."""

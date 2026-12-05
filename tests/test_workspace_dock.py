@@ -318,6 +318,88 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertTrue(any(not ok and "non-overlap" in detail
                             for ok, detail in ui_diagnostics.audit_header_geometry(host)))
 
+    def test_language_switch_updates_open_widgets_from_original_captions(self):
+        from unittest.mock import patch
+        from blackchpok_ide import i18n
+
+        with patch.object(i18n, "_CURRENT_LANG", "uk"), patch.object(i18n, "_persist_language"):
+            i18n.register_window(self.root)
+            label = tk.Label(self.root, text="Міркування агента")
+            dialog = tk.Toplevel(self.root)
+            dialog.title("Налаштування · BlackChpok IDE")
+            menu = tk.Menu(dialog, tearoff=False)
+            menu.add_command(label="Зберегти")
+            notebook = ttk.Notebook(dialog)
+            page = ttk.Frame(notebook)
+            notebook.add(page, text="Результати")
+            tree = ttk.Treeview(page, columns=("line",))
+            tree.heading("line", text="Рядок")
+            raw = tk.Label(dialog)
+            raw._ui_preserve_text = True
+            raw.configure(text="Чати")
+
+            i18n.set_lang("en")
+            self.assertEqual(label.cget("text"), "Agent work log")
+            self.assertEqual(dialog.title(), "Settings · BlackChpok IDE")
+            self.assertEqual(menu.entrycget(0, "label"), "Save")
+            self.assertEqual(notebook.tab(page, "text"), "Results")
+            self.assertEqual(tree.heading("line", "text"), "Line")
+            self.assertEqual(raw.cget("text"), "Чати")
+            self.assertEqual(tk.Label(dialog, text="Файли").cget("text"), "Files")
+
+            i18n.set_lang("uk")
+            self.assertEqual(label.cget("text"), "Міркування агента")
+            self.assertEqual(dialog.title(), "Налаштування · BlackChpok IDE")
+            self.assertEqual(menu.entrycget(0, "label"), "Зберегти")
+            self.assertEqual(notebook.tab(page, "text"), "Результати")
+            self.assertEqual(tree.heading("line", "text"), "Рядок")
+
+    def test_interface_language_persists_and_migrates_the_legacy_preference(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from blackchpok_ide import i18n
+
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+            profile = home / "profile"
+            legacy = home / ".blackchpok_lang"
+            legacy.write_text("en", encoding="utf-8")
+            with (patch.object(i18n, "app_data_dir", return_value=profile),
+                  patch.object(Path, "home", return_value=home),
+                  patch.dict(i18n.os.environ, {"APPDATA": str(home)}),
+                  patch.object(i18n, "_CURRENT_LANG", None),
+                  patch.object(i18n, "notify_all_windows")):
+                self.assertEqual(i18n.get_lang(), "en")
+                self.assertEqual((profile / "lang.txt").read_text(encoding="utf-8"), "en\n")
+                i18n.set_lang("uk")
+                i18n._CURRENT_LANG = None
+                self.assertEqual(i18n.get_lang(), "uk")
+                self.assertEqual(legacy.read_text(encoding="utf-8"), "en")
+
+    def test_chain_badge_uses_semantic_palette_in_each_theme(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.header_bar import HeaderBar
+
+        pill = tk.Frame(self.root)
+        badge = SimpleNamespace(
+            swarm_pill=pill, swarm_dot_lbl=tk.Label(pill),
+            swarm_brand_lbl=tk.Label(pill), swarm_status_lbl=tk.Label(pill))
+        previous = theme.current_mode()
+        try:
+            for mode in ("dark", "light"):
+                theme.set_mode(mode)
+                for state in ("listening", "connected", "offline"):
+                    badge._chain_badge_state = state
+                    HeaderBar._paint_chain_badge(badge)
+                    self.assertEqual(pill.cget("bg"), theme.ACCENT_SOFT
+                                     if state == "connected" else theme.BG_CARD)
+                    self.assertEqual(badge.swarm_dot_lbl.cget("fg"), theme.FG_FAINT
+                                     if state == "offline" else theme.ACCENT)
+                    self.assertEqual(badge.swarm_brand_lbl.cget("fg"), theme.FG_BRIGHT)
+        finally:
+            theme.set_mode(previous)
+
     def test_ui_audit_distinguishes_static_icons_and_missing_callbacks(self):
         from blackchpok_ide import widgets, ui_diagnostics
         static = widgets.HoverLabel(self.root, "Decoration")
@@ -466,10 +548,7 @@ class WorkspaceDockTests(unittest.TestCase):
             self.assertTrue(control.winfo_exists())
             control.invoke()
             action.assert_called_once_with()
-            self.assertIsInstance(card.accent_stripe, tk.Frame)
-            self.assertEqual(card.accent_stripe.winfo_reqwidth(), 3)
-            self.assertEqual(card.accent_stripe.winfo_manager(), "pack")
-            self.assertIsNot(card.accent_stripe, card.surface)
+            self.assertIs(card.avatar.master, card)
             self.assertEqual(int(control.cget("pady")), 4)
             self.assertIsInstance(card.avatar, tk.Canvas)
             self.assertGreaterEqual(len(card.avatar.find_all()), 2)
@@ -609,6 +688,21 @@ class WorkspaceDockTests(unittest.TestCase):
         editor.text.delete.assert_called_once_with("sel.first", "sel.last")
         editor.text.insert.assert_called_once_with("insert", "BC-A")
 
+    def test_long_tooltip_stays_inside_right_screen_edge(self):
+        from blackchpok_ide import widgets
+
+        label = tk.Label(self.root)
+        screen_width = self.root.winfo_screenwidth()
+        label.winfo_pointerx = lambda: screen_width - 4
+        label.winfo_pointery = lambda: 10
+        tip = widgets.Tip(label, "BlackChpok Chain network monitor " * 10)
+        tip._show()
+        self.root.update_idletasks()
+        window = tip._win
+        self.assertLessEqual(window.winfo_rootx() + window.winfo_width(), screen_width)
+        self.assertGreater(window.winfo_height(), 30)
+        tip._hide()
+
     def test_destroyed_tooltip_cancels_pending_callback(self):
         from blackchpok_ide import widgets
         button = tk.Label(self.root, text="Tip")
@@ -685,9 +779,10 @@ class WorkspaceDockTests(unittest.TestCase):
         from blackchpok_ide.chat_list_panel import _SessionRow, ChatListPanel
         self.root.deiconify()
         self.root.geometry("1000x700")
-        chat = SimpleNamespace(id="one", workspace="", title="Test chat",
+        chat = SimpleNamespace(id="one", workspace="", title="Перевірка адаптивності списку чатів",
             messages=[], pinned=False, archived=False, status="idle",
-            preview=lambda limit: "Example", age_text="now")
+            preview=lambda limit: "Довгий попередній перегляд останнього повідомлення",
+            age_text="now")
         opened, archived, closed = Mock(), Mock(), Mock()
         host = tk.Frame(self.root, bg=theme.BG_ALT)
         host.pack(fill="x")
@@ -695,6 +790,16 @@ class WorkspaceDockTests(unittest.TestCase):
             on_open=opened, on_menu=Mock(), on_archive=archived, on_close=closed)
         row.pack(fill="x")
         self.root.update()
+        self.assertEqual(row.title_label.cget("text"), chat.title)
+        host.pack_forget()
+        host.place(x=0, y=0, width=205)
+        self.root.update()
+        self.assertTrue(row.title_label.cget("text").endswith("…"))
+        self.assertTrue(row.preview_label.cget("text").endswith("…"))
+        self.assertLessEqual(row.actions_host.winfo_x() + row.actions_host.winfo_width(), 205)
+        host.place_configure(width=700)
+        self.root.update()
+        self.assertEqual(row.title_label.cget("text"), chat.title)
         ui = SimpleNamespace(_rows={"one": row})
         ChatListPanel.set_active(ui, "one")
         shape, = row.surface.find_withtag("surface")
@@ -710,6 +815,35 @@ class WorkspaceDockTests(unittest.TestCase):
         opened.assert_called_once_with()
         archived.assert_called_once_with()
         closed.assert_called_once_with()
+
+    def test_chat_search_coalesces_typing_and_cancels_on_clear(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.chat_list_panel import ChatListPanel
+
+        panel = ChatListPanel(self.root, theme.Theme(self.root))
+        panel.pack(fill="both", expand=True)
+        panel._show_search_placeholder(False)
+        panel.refresh = Mock()
+        for char in "пошук":
+            panel.search_entry.insert("end", char)
+            panel._on_search()
+        panel.refresh.assert_not_called()
+
+        settled = tk.BooleanVar(master=self.root)
+        self.root.after(180, settled.set, True)
+        self.root.wait_variable(settled)
+        self.assertEqual(panel.query, "пошук")
+        panel.refresh.assert_called_once_with()
+
+        panel.search_entry.insert("end", "!")
+        panel._on_search()
+        pending = panel._search_job
+        panel._clear_search()
+        self.assertIsNone(panel._search_job)
+        with self.assertRaises(tk.TclError):
+            self.root.tk.call("after", "info", pending)
+        self.assertEqual(panel.query, "")
+        self.assertEqual(panel.refresh.call_count, 2)
 
     def test_chat_groups_use_actual_dates_and_pins(self):
         from datetime import datetime, timedelta
@@ -946,7 +1080,10 @@ class WorkspaceDockTests(unittest.TestCase):
             {"function": {"name": "mcp__test__scan", "parameters": {
                 "properties": {"depth": {"type": "integer"}}, "required": ["depth"]}}}]
         panel = ToolsPanel(self.root, theme.Theme(self.root), registry, mcp_manager=manager)
+        self.root.update()
+        registry.tool_schemas.assert_not_called()
         panel.pack(fill="both", expand=True)
+        self.root.deiconify()
         self.root.update()
         self.assertEqual(len(panel._items), 4)
         panel._toggle("write_file")

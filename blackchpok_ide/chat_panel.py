@@ -101,27 +101,9 @@ class Transcript:
 
 
 class _MessageCard(tk.Frame):
-    """Картка одного повідомлення з підписом ролі й пласкою відповіддю.
+    """Message surface with a fixed avatar column and selectable content."""
 
-    * запит людини — плашка з акцентною смужкою ліворуч і підписом «ВИ»;
-    * відповідь агента — текст на полотні з підписом «АГЕНТ».
-
-    Підписи ролі повернено на прохання користувача: без них у довгій
-    розмові не видно, де закінчилась відповідь і почався новий запит.
-
-    Кнопки дій («копіювати», «вставити код», «повторити») стоять постійно в
-    рядку підпису праворуч — їх НЕ ховаємо й не показуємо на наведення.
-
-    ── ЧОМУ САМЕ ТАК (вимога користувача 21.11.2026) ──────────────────────
-    Раніше рядок дій лежав ПОВЕРХ картки (``place``) і з'являвся лише під
-    курсором. Через це іконки «дьоргались»: вони вискакували при найменшому
-    русі миші, а в момент появи перекривали текст відповіді. Користувач
-    просив збільшити їх і прикріпити жорстко — тому вони тепер звичайний
-    елемент рядка підпису, з власним місцем у розкладці.
-    """
-
-    #: Відступ під карткою (px): розділяє повідомлення, не роблячи дірок.
-    GAP = 14
+    GAP = 8
 
     #: Розмір іконок дій (pt). Було 8 — на 4K-екрані цілитись мишею важко.
     ACTION_FONT_SIZE = 12
@@ -158,42 +140,33 @@ class _MessageCard(tk.Frame):
         self._accent = _stripe_col
         bg = _card_bg
 
-        self.accent_stripe = None
-        if role in (ROLE_USER, ROLE_AGENT):
-            self.accent_stripe = tk.Frame(self, bg=_stripe_col, width=3, bd=0,
-                                          highlightthickness=0)
-            self.accent_stripe.pack(side="left", fill="y", padx=(6, 0), pady=12)
-
         self.surface = widgets.RoundedSurface(self, fill=_card_bg, border=theme.BORDER,
-                                               radius=14) if role else None
-        body = tk.Frame(self, bg=_card_bg, bd=0, highlightthickness=0)
-        body.pack(side="left", fill="both", expand=True,
-                  padx=(theme.SPACE_LG, theme.SPACE_LG),
-                  pady=(theme.SPACE_LG, theme.SPACE_LG))
-
-        head = tk.Frame(body, bg=bg)
-        head.pack(fill="x", pady=(0, theme.SPACE_MD))
-        self._head = head
+                                               radius=12) if role else None
         display_role = "Ви" if self.is_user else "Агент" if role == ROLE_AGENT else role
         if role in (ROLE_USER, ROLE_AGENT):
-            # A real vector avatar, separate from the role and message body.
-            avatar = tk.Canvas(head, width=38, height=38, bd=0,
+            avatar = tk.Canvas(self, width=34, height=34, bd=0,
                                highlightthickness=0, bg=bg, takefocus=0)
-            avatar.pack(side="left", padx=(0, 10))
+            avatar.pack(side="left", anchor="n", padx=(9, 0), pady=8)
             fill = theme.ACCENT_SOFT if role == ROLE_AGENT else theme.BG_ACTIVE
-            avatar.create_oval(1, 1, 37, 37, fill=fill, outline="")
+            avatar.create_oval(1, 1, 33, 33, fill=fill, outline="")
             if role == ROLE_AGENT:
                 avatar._image = icons.get_icon("agent", color=theme.ACCENT,
-                                               size=24, master=avatar)
-                avatar.create_image(19, 19, image=avatar._image)
+                                               size=21, master=avatar)
+                avatar.create_image(17, 17, image=avatar._image)
             else:
-                avatar.create_oval(14, 8, 24, 18, outline=theme.FG_BRIGHT, width=2)
-                avatar.create_arc(9, 19, 29, 33, start=0, extent=180,
+                avatar.create_oval(13, 8, 21, 16, outline=theme.FG_BRIGHT, width=2)
+                avatar.create_arc(9, 17, 25, 29, start=0, extent=180,
                                   style="arc", outline=theme.FG_BRIGHT, width=2)
             self.avatar = avatar
+
+        body = tk.Frame(self, bg=_card_bg, bd=0, highlightthickness=0)
+        body.pack(side="left", fill="both", expand=True, padx=(9, 10), pady=(6, 9))
+        head = tk.Frame(body, bg=bg)
+        head.pack(fill="x", pady=(0, 1))
+        self._head = head
         self.role_label = tk.Label(head, text=display_role, bg=bg,
                                    fg=theme.ACCENT if role == ROLE_AGENT else theme.FG_BRIGHT,
-                                   font=theme.font(12, "bold"))
+                                   font=theme.font(10, "bold"))
         self.role_label.pack(side="left")
 
         #: Рядок дій — постійна частина підпису, праворуч. Він ЗАВЖДИ на
@@ -407,7 +380,7 @@ class _QueueStrip(tk.Frame):
                     pass
                 self._signature = ()
 
-            del_lbl = tk.Label(row, text="\u2715", bg=theme.BG_ALT, fg="#EF4444",
+            del_lbl = tk.Label(row, text="\u2715", bg=theme.BG_ALT, fg=theme.ERROR,
                                font=theme.font(9, "bold"), cursor="hand2", padx=6)
             del_lbl.grid(row=0, column=3, padx=(6, 0), sticky="e")
             del_lbl.bind("<Button-1>", lambda _e, fn=_del_strip_task: (fn(), "break")[1])
@@ -723,7 +696,7 @@ class ChatPanel(tk.Frame):
             command=lambda: self._show_timeline(
                 "details" if self._timeline_mode == "collapsed" else "collapsed"),
             bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
-            font=theme.font(12, "bold"), padx=4, pady=8)
+            font=theme.font(10, "bold"), padx=4, pady=4)
         self._thoughts_title_lbl.pack(side="left")
 
         self._thoughts_grip = tk.Frame(self.thoughts_dock, bg=theme.BORDER, height=5, cursor="sb_v_double_arrow")
@@ -837,6 +810,10 @@ class ChatPanel(tk.Frame):
 
         def _show_timeline(mode):
             self._timeline_mode = mode
+            if mode != "collapsed":
+                self.thoughts_dock.grid()
+            elif not getattr(self, "_thought_stages", ()) and not self._activity.rows:
+                self.thoughts_dock.grid_remove()
             self._thoughts_text.grid_remove()
             self._thoughts_canvas.grid_remove()
             self._activity_text.grid_remove()
@@ -868,17 +845,21 @@ class ChatPanel(tk.Frame):
             bg=theme.BG_CARD, fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=theme.font(9, "bold"), padx=6, pady=0)
         _td_btn.pack(side="right")
-        timeline_tabs = tk.Frame(self.thoughts_dock, bg=theme.BG_CARD)
-        timeline_tabs.grid(row=1, column=0, columnspan=2, sticky="ew",
-                           padx=12, pady=(0, 6))
+        timeline_tabs = tk.Frame(self, bg=theme.BG)
+        timeline_tabs.grid(row=3, column=0, sticky="ew",
+                           padx=theme.SPACE_LG, pady=(2, 5))
         self._timeline_tabs = {}
-        for key, label in (("details", "Хід роботи"), ("files", "Файли"),
-                           ("commands", "Команди"), ("results", "Результати"),
-                           ("text", "Журнал")):
+        for key, label, icon in (("details", "Хід роботи", "tasks"),
+                                 ("files", "Файли", "files"),
+                                 ("commands", "Команди", "terminal"),
+                                 ("results", "Результати", "models"),
+                                 ("text", "Журнал", "list")):
             self._timeline_tabs[key] = widgets.HoverLabel(
-                timeline_tabs, text=label, command=lambda mode=key: _show_timeline(mode),
-                bg=theme.BG_CARD, fg=theme.FG_DIM, active_bg=theme.BG_ACTIVE,
-                active_fg=theme.ACCENT, font=theme.font(10, "bold"), padx=8, pady=7)
+                timeline_tabs, text=label, icon=icon, icon_size=14,
+                command=lambda mode=key: _show_timeline(
+                    "collapsed" if self._timeline_mode == mode else mode),
+                bg=theme.BG_CARD, fg=theme.FG_DIM, active_bg=theme.ACCENT_SOFT,
+                active_fg=theme.ACCENT, font=theme.font(9), padx=6, pady=5)
 
         def fit_tabs(event):
             columns = 5 if event.width >= 490 else 3 if event.width >= 290 else 2
@@ -952,7 +933,7 @@ class ChatPanel(tk.Frame):
                               or theme.COMPOSER_MAX_WIDTH),
                 gutter=theme.SPACE_MD,
             )
-            self.composer_column.grid(row=3, column=0, sticky="ew")
+            self.composer_column.grid(row=4, column=0, sticky="ew")
             host = self.composer_column.inner
         else:
             host = parent
@@ -1056,7 +1037,7 @@ class ChatPanel(tk.Frame):
                 idx = getattr(self, "_grip_sash_idx", max(0, len(vs.panes()) - 2))
                 total_h = int(vs.winfo_height())
                 dy = ev.y_root - self._grip_start_y
-                new_sash = min(max(0, total_h - theme.COMPOSER_HEIGHT),
+                new_sash = min(max(0, total_h - self.minimum_composer_height()),
                                max(160, self._grip_start_sash + dy))
                 vs.sashpos(idx, new_sash)
                 if hasattr(top, "layout"):
@@ -1073,9 +1054,9 @@ class ChatPanel(tk.Frame):
             if split is not None and len(split.panes()) >= 2:
                 self._grip_start_sash = 0
                 split.sashpos(len(split.panes()) - 2,
-                              max(0, split.winfo_height() - theme.COMPOSER_HEIGHT))
+                              max(0, split.winfo_height() - self.minimum_composer_height()))
                 if hasattr(top, "layout"):
-                    top.layout.set("composer_height", theme.COMPOSER_HEIGHT)
+                    top.layout.set("composer_height", self.minimum_composer_height())
             return "break"
 
         self._composer_grip.bind("<Double-Button-1>", _reset_composer_height)
@@ -1161,11 +1142,6 @@ class ChatPanel(tk.Frame):
             ("\U0001f50d \u041f\u0435\u0440\u0435\u0432\u0456\u0440\u0438\u0442\u0438 \u043f\u0440\u043e\u0454\u043a\u0442", "\u041f\u0440\u043e\u0430\u043d\u0430\u043b\u0456\u0437\u0443\u0439 \u0441\u0442\u0440\u0443\u043a\u0442\u0443\u0440\u0443 \u043f\u0440\u043e\u0454\u043a\u0442\u0443 \u0442\u0430 \u0437\u043d\u0430\u0439\u0434\u0438 \u043c\u043e\u0436\u043b\u0438\u0432\u0456 \u043f\u043e\u043c\u0438\u043b\u043a\u0438"),
             ("\u26a1 \u041e\u043f\u0442\u0438\u043c\u0456\u0437\u0443\u0432\u0430\u0442\u0438 \u043a\u043e\u0434", "\u041f\u043e\u043a\u0440\u0430\u0449 \u0448\u0432\u0438\u0434\u043a\u043e\u0434\u0456\u044e \u0442\u0430 \u0447\u0438\u0441\u0442\u043e\u0442\u0443 \u043a\u043e\u0434\u0443 \u0432 \u043f\u043e\u0442\u043e\u0447\u043d\u043e\u043c\u0443 \u0444\u0430\u0439\u043b\u0456"),
         )
-        self._prompt_templates_btn = widgets.HoverLabel(
-            self.bottom_box, "Шаблони запитів ▾", self._show_prompt_templates,
-            bg=theme.BG_ALT, fg=theme.FG_DIM, font=theme.font(9), padx=8, pady=4)
-        self._prompt_templates_btn.grid(row=0, column=0, sticky="w", padx=theme.SPACE_SM,
-                                        pady=(3, 3))
         self.input_box = tk.Text(
             box, height=2, width=30, wrap="word", bd=0, highlightthickness=0,
             background=theme.BG_INPUT, foreground=theme.FG, insertbackground=theme.FG_BRIGHT,
@@ -1193,7 +1169,7 @@ class ChatPanel(tk.Frame):
         self.input_box.bind("<Button-3>", self._input_menu)
         self.input_box.bind("<Shift-F10>", self._input_menu)
         self.input_box.bind("<<Modified>>", self._on_input_modified)
-        self.input_prompt = tk.Label(self.input_box, text="Напишіть повідомлення…",
+        self.input_prompt = tk.Label(self.input_box, text="Напишіть повідомлення агенту…",
                                      bg=theme.BG_INPUT, fg=theme.FG_DIM, font=self.fonts.chat,
                                      bd=0, highlightthickness=0, padx=0, pady=0,
                                      takefocus=False)
@@ -1223,18 +1199,22 @@ class ChatPanel(tk.Frame):
         #: Рядок-підказка під композером. Він НЕ перехоплює події мишею
         #: (``takefocus=0``, без cursor="hand2"), тому не заважає ставити
         #: курсор у поле введення.
+        composer_footer = tk.Frame(box, bg=theme.BG_INPUT)
+        composer_footer.grid(row=3, column=0, sticky="ew", padx=10, pady=(0, 4))
+        self._prompt_templates_btn = widgets.HoverLabel(
+            composer_footer, "Шаблони ▾", self._show_prompt_templates,
+            bg=theme.BG_INPUT, fg=theme.FG_DIM, font=theme.font(8), padx=4, pady=1)
+        self._prompt_templates_btn.pack(side="right")
         self.hint_label = tk.Label(
-            box, text="", bg=theme.BG_INPUT, fg=theme.FG_FAINT,
+            composer_footer, text="", bg=theme.BG_INPUT, fg=theme.FG_FAINT,
             font=theme.font(8), anchor="w", justify="left",
         )
-        self.hint_label.grid(row=3, column=0, sticky="ew",
-                             padx=(theme.SPACE_LG, theme.SPACE_MD),
-                             pady=(0, theme.SPACE_SM))
+        self.hint_label.pack(side="left", fill="x", expand=True)
         self._refresh_hint()
 
         tools_row = tk.Frame(box, bg=theme.BG_INPUT)
         tools_row.grid(row=2, column=0, sticky="ew", padx=(theme.SPACE_MD, theme.SPACE_MD),
-                       pady=(0, theme.SPACE_MD))
+                       pady=(0, 4))
         self._composer_tools = tools_row
         tools_row.columnconfigure(2, weight=1)
 
@@ -1264,7 +1244,7 @@ class ChatPanel(tk.Frame):
         self.bind("<Destroy>", self._cancel_queue_badge, add="+")
         self.queue_btn = widgets.IconButton(tools_row, "\u2630", self._queue_current, bg=theme.BG_CARD, fg=theme.FG, icon="list", size=22, tooltip="\u0414\u043e\u0434\u0430\u0442\u0438 \u0432 \u0447\u0435\u0440\u0433\u0443 \u0437\u0430\u0432\u0434\u0430\u043d\u044c")
         self.queue_btn.grid(row=0, column=5, padx=(0, 4))
-        self.stop_btn = widgets.IconButton(tools_row, "\u23f9", self.stop, bg=theme.BG_CARD, fg=getattr(theme, "ERR", getattr(theme, "RED", "#f85149")), icon="stop", size=22, tooltip="\u0417\u0443\u043f\u0438\u043d\u0438\u0442\u0438 \u0430\u0433\u0435\u043d\u0442\u0430")
+        self.stop_btn = widgets.IconButton(tools_row, "\u23f9", self.stop, bg=theme.BG_CARD, fg=theme.ERROR, icon="stop", size=22, tooltip="\u0417\u0443\u043f\u0438\u043d\u0438\u0442\u0438 \u0430\u0433\u0435\u043d\u0442\u0430")
         self.stop_btn.grid(row=0, column=6, padx=(0, 4))
         self.voice_settings = voice.VoiceSettings()
         self.voice_btn = voice_panel.VoiceButton(tools_row, self.fonts, settings=self.voice_settings, on_text=self._on_voice_text, on_status=self._note, bg=theme.BG_CARD)
@@ -1304,12 +1284,17 @@ class ChatPanel(tk.Frame):
         # Вузька колонка — приховуємо другорядні підписи, щоб не тіснити поле.
         self.bottom_box.bind("<Configure>", self._on_composer_resize, add="+")
 
+    def minimum_composer_height(self) -> int:
+        extra_row = 34 if getattr(self, "_composer_compact", False) else 0
+        return round((theme.COMPOSER_HEIGHT + extra_row) * max(1.0, theme.font_scale()))
+
     def _on_composer_resize(self, event=None) -> None:
         """Reflow the existing actions; no feature disappears in a narrow pane."""
         width = getattr(event, "width", 0) or self.bottom_box.winfo_width()
         if width <= 1:
             return
-        compact = width < 640
+        # One row fits the reference-sized pane; high UI scales wrap earlier.
+        compact = width < round(520 * theme.font_scale())
         if compact == getattr(self, "_composer_compact", None):
             return
         self._composer_compact = compact
@@ -1472,7 +1457,7 @@ class ChatPanel(tk.Frame):
             card.content, wrap="word", height=1, width=1, bd=0, highlightthickness=0,
             background=card._bg, foreground=tag_colour, insertbackground=theme.FG_BRIGHT,
             font=font or getattr(self.fonts, "chat_body", self.fonts.chat),
-            padx=0, pady=0, spacing1=3, spacing3=4,
+            padx=0, pady=0, spacing1=1, spacing3=2,
             state="disabled", cursor="arrow", selectbackground=theme.SELECTION,
         )
         widget.pack(fill="x")
@@ -2006,7 +1991,7 @@ class ChatPanel(tk.Frame):
         try:
             if not self.winfo_exists():
                 return
-            colors = ["#6E6096", "#4D7E8C", "#4A7D6B", "#827053", "#7E5E7B", "#536E94"]
+            colors = (theme.ACCENT, theme.SUCCESS, theme.BORDER_SOFT)
             dots = ["\u25cf\u25cb\u25cb", "\u25cb\u25cf\u25cb", "\u25cb\u25cb\u25cf", "\u25cb\u25cf\u25cb"]
             idx = getattr(self, "_neon_step", 0)
             self._neon_step = idx + 1
@@ -2085,7 +2070,7 @@ class ChatPanel(tk.Frame):
         except Exception: pass
         if getattr(self, "_input_live_after", None) is not None: return
         dots = ("\u25cf", "\u25c9", "\u25cb", "\u25c9")
-        cols = (getattr(theme, "ACCENT", "#38bdf8"), getattr(theme, "SUCCESS", "#22c55e"), getattr(theme, "ACCENT", "#38bdf8"), getattr(theme, "INFO", "#60a5fa"))
+        cols = (theme.ACCENT, theme.SUCCESS, theme.ACCENT_SOFT, theme.ACCENT_HOVER)
         def _tick() -> None:
             if not getattr(self, "_busy", False):
                 self._input_live_after = None
@@ -2246,6 +2231,7 @@ class ChatPanel(tk.Frame):
         if hasattr(self, "_activity"):
             self._activity.clear()
             self._show_timeline("collapsed")
+            self.thoughts_dock.grid_remove()
             self._render_activity()
 
     def reset(self) -> None:
@@ -4087,7 +4073,7 @@ class ChatPanel(tk.Frame):
             card.content, wrap="word", height=1, width=1, bd=0, highlightthickness=0,
             background=card._bg, foreground=theme.FG, insertbackground=theme.FG_BRIGHT,
             font=getattr(self.fonts, "chat_body", self.fonts.chat),
-            padx=0, pady=0, spacing1=3, spacing3=4,
+            padx=0, pady=0, spacing1=1, spacing3=2,
             state="normal", cursor="arrow", selectbackground=theme.SELECTION,
         )
         widget.pack(fill="x")
@@ -4584,7 +4570,8 @@ class ChatPanel(tk.Frame):
             if not tw.winfo_exists():
                 return
             stages = getattr(self, "_thought_stages", [])
-            if stages or getattr(self, "_activity", None) and self._activity.rows:
+            if (self._timeline_mode != "collapsed" or stages
+                    or getattr(self, "_activity", None) and self._activity.rows):
                 self.thoughts_dock.grid()
             else:
                 self.thoughts_dock.grid_remove()
