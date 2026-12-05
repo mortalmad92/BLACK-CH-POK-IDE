@@ -71,7 +71,7 @@
 | ID | Напрям | Оцінка | Доказ / що залишилось |
 |---|---|---:|---|
 | GPU-04 | Координатор розподілених AI-субагентів | 30% | CodeMesh coordinator (95604cf), durable coder/verifier phases, budget quote, lease recovery; live peer provisioning, runtime integration, remote assembly and E2E missing |
-| GPU-05 | Пріоритет власника GPU та ізоляція паралельних сесій | 20% | Review-only owner-first admission і bounded background executor (574814d); cooperative stop/fail-closed on uncertain release; реальні backend adapters, OS/GPU limits та заміри відсутні |
+| GPU-05 | Пріоритет власника GPU та ізоляція паралельних сесій | 25% | Owner-first admission, bounded background executor, expiring CPU capacity observations and container teardown fence (3b969b1/5e8b675/2130cea); real IDE hooks, GPU backend and latency tests missing |
 | GPU-06 | Приватний Global Context Mesh на базі NEUROMESH | 10% | Є локальний контекст та P2P-запити; немає scoped context packets, versioned project snapshots, remote patch validation та access control |
 
 - Локальний deterministic orchestrator зберігає роль координатора (головна модель локальна або віддалена залежно від режиму), формує DAG задач із залежностями, делегує лише незалежні частини (код, тести, рев'ю, діагностика). Не розподіляти один autoregressive token stream між випадковими моделями через WAN. Не обіцяти прискорення послідовних задач.
@@ -122,7 +122,7 @@
 
 | ID | Напрям | Оцінка | Доказ / що залишилось |
 |---|---|---:|---|
-| GPU-10 | Quality Verification Engine / незалежне рев'ю | 5% | Contract-bound remote verifier adapter (a0c7dac), ordered gates and UNKNOWN on missing checker; реальні independent reviewer, protected functional/security tests, sandbox і operator trust ще відсутні |
+| GPU-10 | Quality Verification Engine / незалежне рев'ю | 10% | Frozen verifier adapter and container gate protocol (38aded2), syntax-only harness (e4f7607/6e7b7a4); no independent protected functional/security oracle, operator trust or real runner tests |
 | GPU-11 | Smart Code Integration Engine / транзакційні changesets | 15% | Scoped multi-file delivery manifest and immutable text delta assembly (154ddc1), group evidence binding (856afde); no live editor apply, crash-safe workspace transaction or full-tree verification |
 | GPU-12 | Evidence-based model/provider reputation | 0% | Нова вимога; відтворювані benchmarks, історія якості та anti-collusion |
 | GPU-13 | Quality-aware repair, acceptance and settlement | 15% | Coordinator (95604cf), retry/fencing, evidence expiry and affected descendant invalidation (856afde), cancel; actual remote repair quality, disputes and settlement missing |
@@ -173,7 +173,7 @@
 
 | ID | Напрям | Оцінка | Доказ / що залишилось |
 |---|---|---:|---|
-| GPU-14 | Automatic Code Quality Engine / детерміновані gates та PoQ evidence | 15% | Signed evidence (2bb5639), frozen per-piece verification plan/adapter (a0c7dac), fail-closed gate results; actual remote sandbox, trustworthy functional/security checks, quorum and E2E відсутні |
+| GPU-14 | Automatic Code Quality Engine / детерміновані gates та PoQ evidence | 20% | Signed evidence, frozen checks, container adapter, fail-closed uncertain teardown (516fb61); syntax-only fixture is not functional/security acceptance; actual sandbox E2E, trusted oracle, quorum missing |
 | ECON-04 | Pay-only-for-accepted-work / PoQ-gated settlement | 5% | Group evidence-bound payment preview, zero on rejected evidence, always spend_authorized=false (2997e49); PoI, escrow, delivery, consensus and real settlement відсутні |
 
 #### 4.5.1. Contract-first: визначити якість до запуску
@@ -299,7 +299,7 @@
 
 | ID | Напрям | Оцінка | Доказ / що залишилось |
 |---|---|---:|---|
-| GPU-17 | Network Only Thin Client / remote verification, build and assembly fabric | 25% | Thin client, coordinator, worker role adapter (34c3e29), background session (e5db2a1), scoped remote verification; no actual model/sandbox/IDE integration or measurements |
+| GPU-17 | Network Only Thin Client / remote verification, build and assembly fabric | 30% | Thin client, coordinator/session, worker adapter, opt-in Linux-container runner (a332897) and CPU capacity monitor; live model/build/test runner integration, IDE UI, WAN and measurements missing |
 
 #### 4.8.1. Ролі та межі довіри
 
@@ -374,7 +374,7 @@
 
 | ID | Напрям | Оцінка | Доказ / залишок |
 |---|---|---:|---|
-| GPU-18 | Confidential Execution Layer / data classification, scoped consent, attested processing, encrypted artifacts | 20% | Disclosure grants, encrypted payload stores, durable optional revocation, OS credential adapter/key lifecycle (e434887), explicit encrypted store factory (0acc0dd), selected text screening/grant builder (e9c6fc8); real OS backend tests, UI integration, mandatory all-path enforcement, hardware attestation, private execution and audit missing |
+| GPU-18 | Confidential Execution Layer / data classification, scoped consent, attested processing, encrypted artifacts | 25% | Scoped disclosure, encrypted payload stores, local key lifecycle and screening; opt-in provider container isolation (a332897) distinct from confidential execution; hardware attestation, mandatory all-path enforcement, private execution and audit missing |
 
 #### 4.10.1. Classification and fail-closed routing
 
@@ -412,6 +412,14 @@
 - `codemesh_screening.py` (e9c6fc8): bounded UTF-8 text screening of only explicitly selected artifacts, conservative sensitive path filters, common private key/token/credential patterns, redacted reason codes; exact request digest/recipient/size and chunk commitments through `prepare_grant`. Derived artifacts require correct provenance supplied by trusted caller. Unknown/private/secret blocked on ordinary testnet nodes. Regex is not proof of absence of credentials; no automatic declassification, full-project scan, redaction or trust in model claims. The new grant builder is available to local consent adapters but not yet compulsory across all existing lower-level APIs; UI consent, legacy path closure and public/synthetic-only enforcement remain required.
 - `tests/test_codemesh_keys.py` (6ab602a): five deferred regression methods for key creation/open/retirement, invalid key preservation, encrypted restart, missing store, selected-artifact screening. Uses synthetic data and fake credential backend; **not run**. Real Windows/Linux/macOS keyring and permissions tests, grant builder regressions, multi-process race/crash recovery, full suite and physical performance acceptance outstanding.
 - Current testnet remains public/synthetic only. No attested workload key release, private network execution, production settlement, real payment or mainnet activation. No automatic conversion of existing databases; no changes to user wallet or credentials. Proposed implementation is a conservative portable host adapter, not a validated confidential execution system.
+
+#### 4.10.6. Provider Sandbox & Owner-first Resource Control — пакет реалізації
+
+- `codemesh_sandbox.py` (3780f8a/a332897): explicitly approved local Docker CLI/daemon, immutable image ID, fixed absolute harness entrypoint, no automatic install/start/pull; Linux-container engine only. Preflight checks reported memory/swap/CPU quota/PID controllers, seccomp, image ID and no implicit volumes. Configured read-only filesystem, no host mounts/devices/GPU, network none, nonroot UID/GID, dropped capabilities, no-new-privileges, bounded tmpfs/memory/CPU/PIDs, no Docker logs, bounded stdin/stdout, deadline and cooperative cancellation. Default CPU profile 0.5 logical core, 256 MiB RAM, 16 MiB tmpfs, 32 PIDs, 20 s execution, 64 KiB output. These are proposed testnet limits, not measured SLA or complete process-tree/daemon resource limits.
+- `codemesh_container_gate.py` (38aded2): binds a locally approved harness/profile digest to exact gate/request, validates canonical verdict and returns UNKNOWN for failed, timed-out, malformed or mismatched output. The trusted image must provide a genuinely independent protected oracle; arbitrary candidate execution inside the same trust domain cannot establish PASS. `tools/codemesh_sandbox/` syntax-only example (e4f7607/6e7b7a4) compiles complete UTF-8 Python source without executing it. Manually provision base image by immutable digest and build locally; no actual image build/run done. This harness cannot satisfy functional/security/build/integration gates or certify arbitrary patches.
+- `codemesh_verification.py` (516fb61): uncertain teardown propagates through verifier instead of being swallowed as UNKNOWN; BackgroundExecutor preserves owner-first admission fence. Runner removes its own named container and checks absence, then terminates/joins attach I/O; ambiguous creation/removal/termination blocks further jobs. Real daemon race/crash reconciliation and measured bounded preemption remain mandatory; CLI setup and cleanup may take additional seconds beyond job execution timeout.
+- `codemesh_capacity.py` (1a48dfe/2130cea): optional psutil CPU/RAM monitor, mandatory trusted local owner-busy callback, three idle samples before admission, default 25% CPU threshold, 1024 MiB available RAM, 1 s sampling interval. `provider_admission.py` (3b969b1) and `codemesh_background.py` (5e8b675) now expire stale observations during admission/cancellation checks, even if sampling stalls; resource slot remains occupied until actual backend completion. CPU profile only, no hard GPU quota; integration with real owner activity, measured capacities and OS backend still outstanding.
+- `tests/test_codemesh_sandbox.py` (ef6ff24): five deferred regression methods using mocks and synthetic data, no Docker/GPU tests run. All previous deferred suites remain pending. Need real cross-platform Linux-container capability checks (native Linux or compatible Docker Desktop on Windows/macOS), resource enforcement, hostile candidate/escape assessment, daemon cancellation and crash recovery, isolated trusted functional oracle, artifact cleanup, full integration and physical benchmark. Docker shares a kernel with its host/VM; not a TEE, does not hide plaintext from operator, and cannot guarantee zero escape risk. No private source, no public listener, no production payments, no activation. Keep current execution public/synthetic only and all existing release gates.
 
 ## 5. Light Node — вимоги
 
