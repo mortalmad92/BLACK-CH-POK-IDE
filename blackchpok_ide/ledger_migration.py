@@ -466,6 +466,68 @@ def _local_identity_evidence(chain, proposal: dict) -> dict:
     }
 
 
+
+def _unattributed_balance_evidence(chain, proposal: dict, identity: dict) -> dict:
+    """Report monetary provenance without addresses, keys, or raw signatures.
+
+    An incoming transfer or a valid signature by another key is not evidence
+    that the currently loaded wallet owns the recipient's private key.
+    """
+    if not identity["loaded_member_public_key_matches"]:
+        return {"status": "CURRENT_KEY_UNVERIFIED", "accounts": [],
+                "truncated": False, "remap_authorized": False}
+    canonical = mesh.address_from_pubkey(chain.public_key_hex)
+    legacy = "chpok1" + hashlib.sha256(chain._secret.encode("utf-8")).hexdigest()[:38]
+    known = {canonical, legacy, mesh.OWNER_TREASURY_ADDRESS}
+    accounts = proposal["accounts_micro_chpok"]
+    unknown = sorted(a for a in accounts if a not in known)
+    selected = {a: {"account_number": i + 1, "balance_micro_chpok": accounts[a],
+                    "events": [], "event_count": 0, "ownership_confirmed": False}
+                for i, a in enumerate(unknown[:32])}
+    # Historical simulation keypair was returned as (private, public);
+    # derive the actual test public key instead of trusting the swapped label.
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization
+    simulation_public = Ed25519PrivateKey.from_private_bytes(
+        hashlib.sha256(mesh.TEST_SIMULATION_CLIENT_SEED.encode("utf-8")).digest()
+    ).public_key().public_bytes(serialization.Encoding.Raw,
+                                serialization.PublicFormat.Raw).hex()
+    truncated = len(unknown) > len(selected)
+    for b in chain.blocks:
+        affected = {a for a in (b.sender, b.recipient) if a in selected}
+        if not affected:
+            continue
+        detail = audit._block_detail(b.index, b)
+        parts = b.signature.partition("|2FA:")[0].split(":", 2)
+        signer = "NOT_VERIFIED"
+        if detail["embedded_key_verification"] == "VALID_WITH_EMBEDDED_KEY" and len(parts) == 3:
+            pub = parts[1].lower()
+            signer = ("CURRENT_MEMBER" if pub == chain.public_key_hex
+                      else "CANONICAL_OWNER" if pub == mesh.OWNER_PUBLIC_KEY_HEX
+                      else "KNOWN_TEST_KEY" if pub == simulation_public
+                      else "OTHER_VERIFIED_KEY")
+        for a in affected:
+            item = selected[a]
+            item["event_count"] += 1
+            if len(item["events"]) >= 32:
+                truncated = True
+                continue
+            item["events"].append({
+                "position": b.index, "kind": detail["kind"],
+                "direction": ("SELF" if b.sender == b.recipient else
+                              "CREDIT" if b.recipient == a else "DEBIT"),
+                "amount_micro_chpok": _units(b.amount_chpok),
+                "signature_format": detail["signature_format"],
+                "embedded_key_verification": detail["embedded_key_verification"],
+                "signer_relation": signer,
+                "member_address": detail["member_address"],
+                "known_test_address": a == mesh.address_from_pubkey(simulation_public),
+            })
+    return {"status": "UNATTRIBUTED_FUNDS" if unknown else "NO_UNATTRIBUTED_FUNDS",
+            "accounts": list(selected.values()), "account_count": len(unknown),
+            "truncated": truncated, "remap_authorized": False}
+
+
 def live_migration_readiness(chain) -> dict:
     """Redacted local readiness checks. Never authorize or change live state."""
     if getattr(chain, "_isolated", False) or getattr(chain, "_force_non_owner", False):
@@ -489,6 +551,7 @@ def live_migration_readiness(chain) -> dict:
                 receipt_status = "MATCH" if verify_review_receipt(raw, receipt) else "MISMATCH"
         except device.DeviceStoreUnavailable:
             receipt_status = "STORE_UNAVAILABLE_OR_INVALID"
+        identity = _local_identity_evidence(chain, proposal)
         return {
             "status": "REVIEW_REQUIRED",
             "activation_authorized": False,
@@ -502,7 +565,15 @@ def live_migration_readiness(chain) -> dict:
             "governance_policy": proposal["governance_policy"],
             "authenticator_policy": proposal["authenticator_policy"],
             "consensus_transition_implemented": False,
-            "local_identity_evidence": _local_identity_evidence(chain, proposal),
+            "local_identity_evidence": identity,
+            "unattributed_balance_evidence": _unattributed_balance_evidence(chain, proposal, identity),
+            "member_key_security": {
+                "legacy_address_derivation_exposes_seed_prefix": (
+                    identity["wallet_matches_documented_legacy_derivation"]
+                    or identity["legacy_bindings_matching_current_member_key"] > 0),
+                "fresh_independent_member_key_recommended": True,
+                "key_rotation_authorized": False,
+            },
         }
 
 
