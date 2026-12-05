@@ -122,10 +122,10 @@
 
 | ID | Напрям | Оцінка | Доказ / що залишилось |
 |---|---|---:|---|
-| GPU-10 | Quality Verification Engine / незалежне рев'ю | 10% | Frozen verifier adapter and container gate protocol (38aded2), syntax-only harness (e4f7607/6e7b7a4); no independent protected functional/security oracle, operator trust or real runner tests |
+| GPU-10 | Quality Verification Engine / незалежне рев'ю | 15% | Frozen verifier/container adapters plus bounded independent integer-expression oracle (a11cc27); only narrow synthetic expression domain, general protected functional/security oracle and actual runner tests missing |
 | GPU-11 | Smart Code Integration Engine / транзакційні changesets | 15% | Scoped multi-file delivery manifest and immutable text delta assembly (154ddc1), group evidence binding (856afde); no live editor apply, crash-safe workspace transaction or full-tree verification |
 | GPU-12 | Evidence-based model/provider reputation | 0% | Нова вимога; відтворювані benchmarks, історія якості та anti-collusion |
-| GPU-13 | Quality-aware repair, acceptance and settlement | 15% | Coordinator (95604cf), retry/fencing, evidence expiry and affected descendant invalidation (856afde), cancel; actual remote repair quality, disputes and settlement missing |
+| GPU-13 | Quality-aware repair, acceptance and settlement | 20% | Coordinator, fenced retry and exact-input remote reverification of retained expired candidates (280332b/ae0f9b2/9aba13c); downstream changes still invalidate, repair quality, dispute/settlement and integration tests missing |
 
 #### A. Оркестрація і спільний контекст
 
@@ -173,7 +173,7 @@
 
 | ID | Напрям | Оцінка | Доказ / що залишилось |
 |---|---|---:|---|
-| GPU-14 | Automatic Code Quality Engine / детерміновані gates та PoQ evidence | 20% | Signed evidence, frozen checks, container adapter, fail-closed uncertain teardown (516fb61); syntax-only fixture is not functional/security acceptance; actual sandbox E2E, trusted oracle, quorum missing |
+| GPU-14 | Automatic Code Quality Engine / детерміновані gates та PoQ evidence | 25% | Signed evidence, frozen gates, optional signed deterministic gate cache with nonrenewable expiry (7d1e3b9/90b7476/ae6c22d), narrow functional oracle (a11cc27); real isolated general-purpose functional/security tests, independent trust/quorum and E2E missing |
 | ECON-04 | Pay-only-for-accepted-work / PoQ-gated settlement | 5% | Group evidence-bound payment preview, zero on rejected evidence, always spend_authorized=false (2997e49); PoI, escrow, delivery, consensus and real settlement відсутні |
 
 #### 4.5.1. Contract-first: визначити якість до запуску
@@ -217,7 +217,7 @@
 
 | ID | Напрям | Оцінка | Доказ / що залишилось |
 |---|---|---:|---|
-| GPU-15 | Incremental Quality Engine / scoped context, micro-patches, impact analysis, adaptive verification, bounded resources | 10% | Bounded DAG/leases, cached manifest digest, conservative dependency impact planner + evidence cache-key (b6e9acf); actual language index adapters, cache store/invalidation, adaptive resource measurements відсутні |
+| GPU-15 | Incremental Quality Engine / scoped context, micro-patches, impact analysis, adaptive verification, bounded resources | 20% | Conservative dependency planner, bounded DAG and verifier-local signed exact-input PASS cache, retained expired-piece refresh; actual language index producers, broad cache policy, adaptive budgets and benchmarks missing |
 
 #### 4.6.1. Semantic micro-tasks та компактний контекст
 
@@ -260,7 +260,7 @@
 
 | ID | Напрям | Оцінка | Доказ / що залишилось |
 |---|---|---:|---|
-| GPU-16 | CodeMesh / semantic pieces, signed manifest, content-addressed storage, incremental assembly and resume | 30% | CodeMesh foundation plus coordinator, worker adapter, invalidation and delivery manifest; testnet-only, actual provider/runtime, encrypted store and E2E missing |
+| GPU-16 | CodeMesh / semantic pieces, signed manifest, content-addressed storage, incremental assembly and resume | 35% | CodeMesh coordinator/journal/worker/assembly foundations plus exact-artifact reverification path, scoped encrypted stores and dependency invalidation; live provisioning, WAN, actual agent integration and E2E missing |
 
 #### 4.7.1. Маніфест замість .torrent
 
@@ -420,6 +420,14 @@
 - `codemesh_verification.py` (516fb61): uncertain teardown propagates through verifier instead of being swallowed as UNKNOWN; BackgroundExecutor preserves owner-first admission fence. Runner removes its own named container and checks absence, then terminates/joins attach I/O; ambiguous creation/removal/termination blocks further jobs. Real daemon race/crash reconciliation and measured bounded preemption remain mandatory; CLI setup and cleanup may take additional seconds beyond job execution timeout.
 - `codemesh_capacity.py` (1a48dfe/2130cea): optional psutil CPU/RAM monitor, mandatory trusted local owner-busy callback, three idle samples before admission, default 25% CPU threshold, 1024 MiB available RAM, 1 s sampling interval. `provider_admission.py` (3b969b1) and `codemesh_background.py` (5e8b675) now expire stale observations during admission/cancellation checks, even if sampling stalls; resource slot remains occupied until actual backend completion. CPU profile only, no hard GPU quota; integration with real owner activity, measured capacities and OS backend still outstanding.
 - `tests/test_codemesh_sandbox.py` (ef6ff24): five deferred regression methods using mocks and synthetic data, no Docker/GPU tests run. All previous deferred suites remain pending. Need real cross-platform Linux-container capability checks (native Linux or compatible Docker Desktop on Windows/macOS), resource enforcement, hostile candidate/escape assessment, daemon cancellation and crash recovery, isolated trusted functional oracle, artifact cleanup, full integration and physical benchmark. Docker shares a kernel with its host/VM; not a TEE, does not hide plaintext from operator, and cannot guarantee zero escape risk. No private source, no public listener, no production payments, no activation. Keep current execution public/synthetic only and all existing release gates.
+
+**Пакет Incremental Quality Engine — реалізація (review/testnet, тести відкладено):**
+
+- `codemesh_cache.py` (7d1e3b9): verifier-local SQLite cache, 4096 records, Ed25519-signed PASS entries, explicit hermetic checker profile bound to implementation digest, runtime, manifest, piece, artifact/input digest, exact approved context blob hashes, verifier and original worker identity. No cross-manifest/peer imports; only syntax/functional/targeted_tests eligible by explicit trusted registration. No cache of integrity/scope/security/integration/delivery/challenges; FAIL/UNKNOWN never cached as PASS. TTL 1–300 seconds (default 120), expiry cannot be renewed by cache hit. The real checker/profile/runtime correspondence and hermetic behavior are trusted host obligations, not proven by its digest. Cache retains metadata/commitments only, not source, but still requires private job directory and future metadata protection.
+- `codemesh_verification.py` (90b7476) and `codemesh_worker.py` (ae6c22d): GateVerdict carries expiry; newly signed piece evidence cannot outlive any reused gate. Worker enforces exact cache implementation/name/verifier/manifest binding. Cache miss/corruption reruns actual registered check or yields UNKNOWN; no automatic payment. Cache policy is optional; current trusted registry still must be provisioned by real runtime. No cache execution on consumer CPU.
+- `codemesh_oracle.py` (a11cc27): independent frozen input/expected integer vectors, bounded AST interpretation (no eval/exec/import/calls) of a small arithmetic expression subset, 2048 source bytes, 64 AST nodes, 128 cases, 8 variables and bounded integers. Unsupported grammar/domain yields UNKNOWN, incorrect output FAIL. A successful finite-vector check is not general correctness or a security guarantee. Not a general Python/JS/Rust project test runner; no arbitrary generated code executed.
+- `codemesh_journal.py` (280332b/9aba13c) and `codemesh_coordinator.py` (ae0f9b2): on evidence expiry, retain eligible root bytes as **unaccepted candidates**, verify historical attestation solely for provenance, require exact current inputs, original coder context/identity and a new fenced verifier-only lease. New evidence must bind exact retained bytes; no old acceptance/settlement reused. Coordinator can skip coder dispatch and reserve only verifier quote headroom for refresh. Fresh local disclosure grants still required. Current authenticated operator attribution is a trusted host input; missing author/provenance, changed inputs, exhausted attempts, unavailable verifier or insufficient quote headroom may require ordinary regeneration or block. Descendants remain invalidated if dependency evidence changes; no claim of preserving all downstream pieces or fully incremental cross-job reuse. GC removes unreferenced retained fragments; no secure deletion claim.
+- `tests/test_codemesh_incremental.py` (b4d8352): five deferred synthetic regression methods for exact cache keys, tampered cache, expiry nonextension, restricted functional oracle, retained artifact and dependency invalidation. **Not run**; actual coordinator remote reverification E2E, full-suite oracle comparison, cache replay/clock/pressure tests, independent full functional/security runners and measured CPU/RAM/network/latency/cost savings outstanding. All earlier release gates remain in force: no private network source, production activation or real payments. Progress estimates reflect code only, not verified readiness.
 
 ## 5. Light Node — вимоги
 
