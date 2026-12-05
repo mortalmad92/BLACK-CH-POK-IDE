@@ -435,6 +435,40 @@ class EncryptedOwnerSigningTests(unittest.TestCase):
         self.assertEqual(chain.chain_path.read_bytes(), raw)
         chain._save_chain.assert_not_called()
 
+
+    def test_transition_review_real_encrypted_owner_and_independent_member(self):
+        from dataclasses import asdict
+        from blackchpok_ide import ledger_migration as migration
+        from blackchpok_ide import ledger_transition as transition, device_key_store as device
+        chain, auth = self._operation_fixture()
+        _, chain.public_key_hex = mesh.generate_ed25519_keypair(chain._secret)
+        legacy = "chpok1" + hashlib.sha256(chain._secret.encode()).hexdigest()[:38]
+        previous = chain.blocks[-1].block_hash
+        ts = time.time() - 1
+        sig = "a"*64
+        bh = chain._compute_hash(1, ts, previous, "OWNER_MINT", legacy,
+                                 1., 0., 0., "OWNER_GOVERNANCE", 0, sig)
+        chain.blocks.append(mesh.ChpokBlock(1, ts, previous, "OWNER_MINT", legacy,
+                                            1., 0., 0., "OWNER_GOVERNANCE", 0, sig, bh))
+        chain.chain_path = self.path.parent / "chpok_ledger.json"
+        chain.chain_path.write_text(json.dumps([asdict(b) for b in chain.blocks]), encoding="utf-8")
+        raw = chain.chain_path.read_bytes()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            digest, _ = migration.prepare_live_review(chain)
+            receipt = migration.sign_live_review(chain, digest, consent=True, encrypted_owner=auth)
+            with patch.object(device, "require_review_receipt", return_value=receipt):
+                digest, _ = transition.prepare_live_transition_review(chain)
+                with self.assertRaises(ValueError):
+                    transition.sign_live_transition_review(chain, digest, consent=True,
+                        encrypted_owner=(auth[0], auth[1], "wrong"))
+                cert = transition.sign_live_transition_review(chain, digest, consent=True,
+                    encrypted_owner=auth)
+        self.assertTrue(transition.verify_transition_certificate(raw, receipt, cert))
+        self.assertEqual(cert["plan"]["opening_accounts_micro_chpok"][chain.address], 1_000_000)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(chain.chain_path.read_bytes(), raw)
+        chain._save_chain.assert_not_called()
+
     def test_encrypted_owner_mint_and_governance_without_legacy_key(self):
         chain, auth = self._operation_fixture()
         with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
