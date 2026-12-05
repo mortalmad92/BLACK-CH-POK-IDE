@@ -550,3 +550,162 @@ def rotate_pinned_authenticator_protection(address: str, local_dir: Path, cloud_
 
     return _commit_pinned_wallet_update(address, transform, local_dir, cloud_dir,
         expected_checkpoint=expected_checkpoint, wallet_only=True)
+
+
+# Independent ledger anchors and opt-in startup policy. Only public hashes,
+# addresses and format metadata are stored by these functions.
+_STARTUP_MARKER = ".encrypted_wallet_startup.json"
+
+
+def _ledger_anchor_account(address: str) -> str:
+    return "ledger-anchor:" + _checkpoint_account(address).split(":", 1)[1]
+
+
+def _parse_ledger_anchor(value) -> tuple[int, str] | None:
+    if value is None:
+        return None
+    try:
+        data = json.loads(value)
+        if (not isinstance(data, dict) or set(data) != {"height", "block_hash"}
+                or type(data["height"]) is not int or data["height"] < 0
+                or not re.fullmatch(r"[0-9a-f]{64}", data["block_hash"])):
+            raise ValueError()
+        return data["height"], data["block_hash"]
+    except Exception:
+        raise DeviceStoreUnavailable("Invalid native ledger anchor.") from None
+
+
+def load_ledger_anchor(address: str) -> tuple[int, str] | None:
+    with _LOCK, wallet_process_lock(_checkpoint_lock_path()):
+        return _parse_ledger_anchor(_call(_native_backend(), "get_password",
+                                           _ledger_anchor_account(address)))
+
+
+def require_ledger_anchor(address: str, hashes: list[str]) -> tuple[int, str]:
+    """Check an independently pinned prefix of an already audited ledger."""
+    anchor = load_ledger_anchor(address)
+    if anchor is None or anchor[0] >= len(hashes) or hashes[anchor[0]] != anchor[1]:
+        raise PermissionError("Ledger does not contain the native trusted anchor.")
+    return anchor
+
+
+def pin_audited_ledger_anchor(address: str, hashes: list[str], *,
+                              expected_previous: tuple[int, str] | None = None,
+                              consent: bool = False) -> tuple[int, str]:
+    """Caller must audit the ledger and authorize pinning before this call.
+
+    This stores a local trust decision, not proof of distributed consensus.
+    A previously pinned history can only be extended, never replaced.
+    """
+    if consent is not True:
+        raise PermissionError("Explicit ledger anchor consent required.")
+    if not isinstance(hashes, list) or not hashes or any(
+            not isinstance(h, str) or not re.fullmatch(r"[0-9a-f]{64}", h) for h in hashes):
+        raise ValueError("Invalid ledger hashes.")
+    account = _ledger_anchor_account(address)
+    with _LOCK, wallet_process_lock(_checkpoint_lock_path()):
+        backend = _native_backend()
+        current = _parse_ledger_anchor(_call(backend, "get_password", account))
+        if current != expected_previous:
+            raise PermissionError("Trusted ledger anchor changed or was not supplied.")
+        if current is not None and (current[0] >= len(hashes) or hashes[current[0]] != current[1]):
+            raise PermissionError("Ledger rollback or fork before trusted anchor.")
+        new = (len(hashes) - 1, hashes[-1])
+        if new == current:
+            return new
+        _call(backend, "set_password", account,
+              json.dumps({"height": new[0], "block_hash": new[1]}, sort_keys=True))
+        if _parse_ledger_anchor(_call(backend, "get_password", account)) != new:
+            raise DeviceStoreUnavailable("Ledger anchor publication uncertain.")
+        return new
+
+
+def startup_marker_present(local_dir: Path) -> bool:
+    path = Path(local_dir) / _STARTUP_MARKER
+    return path.exists() or path.is_symlink()
+
+
+def _startup_account(local_dir: Path) -> str:
+    import os
+    path = os.path.normcase(str(Path(local_dir).resolve()))
+    return "startup:" + hashlib.sha256(path.encode("utf-8")).hexdigest()
+
+
+def load_startup_selection(local_dir: Path) -> str | None:
+    """A present marker must match native selection; malformed means locked.
+
+    Absence intentionally preserves legacy startup on unenrolled installations.
+    This is not tamper-proof mode selection against deletion of the marker.
+    """
+    path = Path(local_dir) / _STARTUP_MARKER
+    if not startup_marker_present(local_dir):
+        return None
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+            raise ValueError()
+        with path.open("rb") as stream:
+            raw = stream.read(513)
+        if len(raw) > 512:
+            raise ValueError()
+        data = json.loads(raw)
+        if set(data) != {"format", "address"} or data["format"] != "encrypted-wallet-startup-v1":
+            raise ValueError()
+        address = data["address"]
+        _checkpoint_account(address)
+        with _LOCK, wallet_process_lock(_checkpoint_lock_path()):
+            if _call(_native_backend(), "get_password", _startup_account(local_dir)) != address:
+                raise PermissionError()
+        return address
+    except Exception:
+        raise PermissionError("Encrypted startup selection could not be verified.") from None
+
+
+def publish_startup_selection(address: str, local_dir: Path, *, consent: bool = False) -> None:
+    """Publish a nonsecret marker after an authenticated activation preflight."""
+    if consent is not True:
+        raise PermissionError("Explicit encrypted startup consent required.")
+    path = Path(local_dir) / _STARTUP_MARKER
+    account = _startup_account(local_dir)
+    with _LOCK, wallet_process_lock(_checkpoint_lock_path()):
+        backend = _native_backend()
+        if (_parse_checkpoint(_call(backend, "get_password", _checkpoint_account(address))) is None
+                or _parse_ledger_anchor(_call(backend, "get_password", _ledger_anchor_account(address))) is None):
+            raise PermissionError("Wallet and ledger checkpoints are required.")
+        if startup_marker_present(local_dir):
+            raise PermissionError("Startup selection already exists; explicit recovery required.")
+        old = _call(backend, "get_password", account)
+        if old is not None and old != address:
+            raise PermissionError("Existing native startup selection conflicts.")
+        if old is None:
+            _call(backend, "set_password", account, address)
+        if _call(backend, "get_password", account) != address:
+            raise DeviceStoreUnavailable("Native startup selection not verified.")
+        raw = json.dumps({"format": "encrypted-wallet-startup-v1", "address": address},
+                         sort_keys=True).encode()
+        vault._publish(path, raw)
+
+
+def repair_pinned_wallet_copies(address: str, local_dir: Path, cloud_dir: Path, *,
+                                consent: bool = False) -> tuple[str, str]:
+    """Restore only missing authenticated ciphertexts using native enrollment.
+
+    No plaintext key file is produced and existing conflicting copies are
+    never overwritten. This is explicit recovery, not automatic polling.
+    """
+    if consent is not True:
+        raise PermissionError("Explicit encrypted repair consent required.")
+    with _LOCK, wallet_process_lock(_checkpoint_lock_path()):
+        backend = _native_backend()
+        checkpoint, local, cloud, encrypted = _pinned_wallet_material(
+            backend, address, local_dir, cloud_dir)
+        phrase = _call(backend, "get_password", _account(encrypted, "wallet"))
+        if not isinstance(phrase, str) or not phrase:
+            raise PermissionError("Device enrollment unavailable.")
+        _open_pinned_wallet(checkpoint, local, cloud, encrypted, address, phrase, wallet_only=True)
+        vault.recover_encrypted_revision(checkpoint[0], "wallet", phrase, local_dir, cloud_dir,
+                                         expected_manifest_sha256=checkpoint[1])
+        _open_pinned_wallet(checkpoint, local, cloud, encrypted, address, phrase,
+                            wallet_only=True, require_pair=True)
+        if _parse_checkpoint(_call(backend, "get_password", _checkpoint_account(address))) != checkpoint:
+            raise PermissionError("Trusted checkpoint changed during repair.")
+        return checkpoint

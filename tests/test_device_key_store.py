@@ -695,6 +695,107 @@ class RecoveryCheckpointTests(unittest.TestCase):
                          data["totp_secret"])
 
 
+    def test_native_ledger_anchor_is_independent_and_monotonic(self):
+        hashes = ["a"*64, "b"*64]
+        old = device.pin_audited_ledger_anchor(self.address, hashes, consent=True)
+        self.assertEqual(device.require_ledger_anchor(self.address, hashes), old)
+        for fork in (["a"*64], ["a"*64, "c"*64, "d"*64]):
+            with self.assertRaises(PermissionError):
+                device.require_ledger_anchor(self.address, fork)
+            with self.assertRaises(PermissionError):
+                device.pin_audited_ledger_anchor(self.address, fork,
+                    expected_previous=old, consent=True)
+        self.assertEqual(device.pin_audited_ledger_anchor(self.address, hashes + ["e"*64],
+                    expected_previous=old, consent=True), (2, "e"*64))
+
+    def test_ledger_anchor_corruption_refused(self):
+        self.entries[device._SERVICE, device._ledger_anchor_account(self.address)] = "broken"
+        with self.assertRaises(device.DeviceStoreUnavailable):
+            device.load_ledger_anchor(self.address)
+
+    def _prepare_startup_fixture(self):
+        legacy, raw = self._encrypted_startup_fixture()
+        legacy._isolated = False
+        legacy.owner_key_path = self.local / "owner_master.key"
+        (self.cloud / legacy.wallet_path.name).write_bytes(raw)
+        return legacy, raw
+
+    def test_explicit_startup_selection_drives_default_constructor(self):
+        legacy, raw = self._prepare_startup_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud), patch.object(
+                mesh, "default_chain_dir", return_value=self.local):
+            self.assertEqual(legacy.prepare_encrypted_startup(consent=True),
+                             "ENCRYPTED_STARTUP_SELECTED_RESTART_REQUIRED")
+            with patch.object(mesh, "smart_sync_existing_gdrive_keys") as old_sync:
+                reopened = mesh.BlackChpokChain()
+                self.assertEqual(reopened.address, self.address)
+                self.assertTrue(reopened._encrypted_wallet_mode)
+                self.assertEqual(reopened._read_wallet_data(), json.loads(raw))
+                old_sync.assert_not_called()
+            self.assertEqual(reopened.advance_encrypted_ledger_anchor(consent=True),
+                             (0, reopened.blocks[0].block_hash))
+        self.assertEqual(legacy.wallet_path.read_bytes(), raw)
+
+    def test_startup_selection_refuses_missing_native_anchor_without_fallback(self):
+        legacy, raw = self._prepare_startup_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            legacy.prepare_encrypted_startup(consent=True)
+            self.entries.pop((device._SERVICE, device._ledger_anchor_account(self.address)))
+            with self.assertRaises(PermissionError):
+                mesh.BlackChpokChain(data_dir=self.local)
+        self.assertEqual(legacy.wallet_path.read_bytes(), raw)
+
+    def test_startup_selection_corruption_blocks_legacy_entry_points(self):
+        legacy, raw = self._prepare_startup_fixture()
+        path = self.local / device._STARTUP_MARKER
+        path.write_text("invalid", encoding="utf-8")
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            with self.assertRaises(PermissionError):
+                mesh.BlackChpokChain(data_dir=self.local)
+            self.assertEqual(mesh.smart_sync_existing_gdrive_keys(self.local)["wallet"],
+                             "ENCRYPTED_MODE_REQUIRED")
+            self.assertFalse(mesh.verify_dual_keys_and_hashes(self.local)[0])
+            with self.assertRaises(PermissionError):
+                mesh.atomic_safe_write_wallet_json(legacy.wallet_path, json.loads(raw))
+            with self.assertRaises(PermissionError):
+                mesh.discover_existing_key_files(self.local)
+        self.assertEqual(legacy.wallet_path.read_bytes(), raw)
+
+    def test_owner_activation_is_not_silent_member_demotion(self):
+        legacy, raw = self._prepare_startup_fixture()
+        (self.local / "owner_master.key").write_bytes(b"synthetic owner marker")
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            with self.assertRaises(PermissionError):
+                legacy.prepare_encrypted_startup(consent=True)
+        self.assertFalse(device.startup_marker_present(self.local))
+        self.assertEqual(legacy.wallet_path.read_bytes(), raw)
+
+    def test_repair_missing_encrypted_copy_uses_only_pinned_revision(self):
+        revision = self.revision()
+        checkpoint = device.enroll_current_wallet_revision(self.address, revision, self.password,
+            self.local, self.cloud, expected_wallet=json.loads(self.raw), consent=True)
+        local, cloud = vault._revision_dirs(self.local, self.cloud, revision)
+        original = (local / vault._NAMES["wallet"]).read_bytes()
+        (cloud / vault._NAMES["wallet"]).unlink()
+        (cloud / vault._MANIFEST).unlink()
+        self.assertEqual(device.repair_pinned_wallet_copies(self.address, self.local, self.cloud,
+                         consent=True), checkpoint)
+        self.assertEqual((cloud / vault._NAMES["wallet"]).read_bytes(), original)
+        self.assertFalse((self.local / "chpok_wallet.key").exists())
+        self.assertFalse((self.cloud / "chpok_wallet.key").exists())
+
+    def test_repair_refuses_conflicting_encrypted_copy(self):
+        revision = self.revision()
+        device.enroll_current_wallet_revision(self.address, revision, self.password,
+            self.local, self.cloud, expected_wallet=json.loads(self.raw), consent=True)
+        _, cloud = vault._revision_dirs(self.local, self.cloud, revision)
+        path = cloud / vault._NAMES["wallet"]
+        path.write_bytes(b"synthetic conflicting ciphertext")
+        with self.assertRaises(ValueError):
+            device.repair_pinned_wallet_copies(self.address, self.local, self.cloud, consent=True)
+        self.assertEqual(path.read_bytes(), b"synthetic conflicting ciphertext")
+
+
 class WalletProcessLockTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
