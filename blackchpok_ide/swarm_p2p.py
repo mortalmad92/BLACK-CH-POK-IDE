@@ -244,6 +244,10 @@ class SwarmP2PEngine:
         engine_ref = self
 
         class _SwarmHandler(BaseHTTPRequestHandler):
+            def setup(self):
+                self.request.settimeout(5)
+                super().setup()
+
             def _send_json(self, code: int, obj: Any) -> None:
                 body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
                 self.send_response(code)
@@ -253,6 +257,20 @@ class SwarmP2PEngine:
                 self.wfile.write(body)
 
             def do_GET(self) -> None:
+                if self.path == "/health" and engine_ref.relay_only:
+                    from . import ledger_audit
+                    from .chain_client import HEALTH_PROTOCOL
+                    chain = engine_ref.node.chain
+                    with chain._lock:
+                        blocks = list(chain.blocks)
+                        recovery = getattr(chain, "_ledger_recovery_required", False) is True
+                    audit = ({"status": "BLOCKED", "code": "RECOVERY_REQUIRED",
+                              "block_count": len(blocks), "first_block": None}
+                             if recovery else ledger_audit.audit_blocks(blocks))
+                    self._send_json(200, {"protocol": HEALTH_PROTOCOL,
+                                          "mode": "LOCAL_RELAY",
+                                          "activation_authorized": False, "audit": audit})
+                    return
                 if self.path == "/swarm/status":
                     st = dict(engine_ref.node.status_dict())
                     st.pop("totp_secret", None)
