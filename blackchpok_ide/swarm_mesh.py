@@ -1306,6 +1306,38 @@ class BlackChpokChain:
                 logging.getLogger(__name__).warning("Could not update the CHPOK parameter cache", exc_info=True)
         return self.params
 
+    def verify_encrypted_owner_signing(self, revision: str, checkpoint: str,
+                                       owner_passphrase: str, *,
+                                       consent: bool = False, totp_code: str = "") -> str:
+        """Explicit read-only signing preflight, never a ledger transaction."""
+        if consent is not True or getattr(self, "_isolated", False) or getattr(self, "_force_non_owner", False):
+            raise PermissionError("Owner signing preview unavailable.")
+        from .encrypted_owner_storage import EncryptedOwnerSigner
+        cloud = find_desktop_gdrive_vault()
+        if cloud is None:
+            raise PermissionError("Configured synchronized vault unavailable.")
+        # Keep existing owner/account authorization and require the existing
+        # authenticator when bound locally or in the ledger.
+        with self._lock, _KEY_SYNC_LOCK:
+            self._require_owner_key()
+            commitment = self.get_onchain_2fa_commitment()
+            if self.is_2fa_confirmed() or commitment:
+                secret = str(getattr(self, "totp_secret", "") or "")
+                if (not secret or not re.fullmatch(r"[0-9]{6}", totp_code or "")
+                        or not verify_totp_code(secret, totp_code)):
+                    raise PermissionError("Fresh owner authenticator verification required.")
+                if commitment and not hmac.compare_digest(
+                        commitment, hashlib.sha256(f"CHPOK_2FA_COMMIT:{secret}".encode()).hexdigest()):
+                    raise PermissionError("Authenticator commitment mismatch.")
+            signer = EncryptedOwnerSigner(revision, checkpoint, self.owner_key_path.parent,
+                                          cloud, consent=True)
+            challenge = "BLACKCHPOK:ENCRYPTED-OWNER-PREFLIGHT:v1:" + secrets.token_hex(32)
+            signature = signer.sign(challenge, owner_passphrase, google_email=self.google_email)
+            prefix, pub, sig = signature.split(":", 2)
+            if prefix != "owner_ed25519" or pub != OWNER_PUBLIC_KEY_HEX or not verify_governance_command(challenge, sig):
+                raise PermissionError("Encrypted owner signature verification failed.")
+            return "ENCRYPTED_OWNER_SIGNING_VERIFIED"
+
     def _sign_owner_block(self, message: str) -> str:
         # Re-read and revalidate the actual key at signing time, including
         # account restrictions. No cached UI permission can authorize a block.

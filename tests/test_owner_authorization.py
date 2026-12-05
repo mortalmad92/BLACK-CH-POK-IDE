@@ -319,3 +319,77 @@ class OwnerAuthorizationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EncryptedOwnerSigningTests(unittest.TestCase):
+    def setUp(self):
+        OwnerAuthorizationTests.setUp(self)
+        self.cloud = self.path.parent / "cloud"
+        self.cloud.mkdir()
+        self.phrase = "independent synthetic owner recovery phrase"
+        self.wallet_phrase = "independent synthetic wallet recovery phrase"
+        self.chain._lock = threading.Lock()
+        self.chain.get_onchain_2fa_commitment = Mock(return_value="")
+
+    def create_revision(self):
+        from blackchpok_ide import portable_key_vault
+        return portable_key_vault.create_owner_revision(
+            json.dumps(self.data).encode(), self.phrase, self.path.parent, self.cloud,
+            wallet_passphrase=self.wallet_phrase)
+
+    def signer(self, revision, digest):
+        from blackchpok_ide.encrypted_owner_storage import EncryptedOwnerSigner
+        return EncryptedOwnerSigner(revision, digest, self.path.parent, self.cloud, consent=True)
+
+    def test_independent_encrypted_owner_signs_without_plaintext(self):
+        revision, digest = self.create_revision()
+        signer = self.signer(revision, digest)
+        signature = signer.sign("synthetic-message", self.phrase, google_email=self.owner_email)
+        prefix, pub, sig = signature.split(":")
+        self.assertEqual(prefix, "owner_ed25519")
+        self.assertEqual(pub, mesh.OWNER_PUBLIC_KEY_HEX)
+        self.assertTrue(mesh.verify_governance_command("synthetic-message", sig))
+        self.assertFalse(self.path.exists())
+        self.assertFalse((self.cloud / self.path.name).exists())
+
+    def test_encrypted_owner_refuses_wallet_phrase_and_wrong_account(self):
+        revision, digest = self.create_revision()
+        signer = self.signer(revision, digest)
+        with self.assertRaises(ValueError):
+            signer.sign("synthetic-message", self.wallet_phrase)
+        with self.assertRaises(PermissionError):
+            signer.sign("synthetic-message", self.phrase, google_email="member@example.invalid")
+
+    def test_signing_rejects_missing_copy_and_checkpoint_mismatch_without_repair(self):
+        revision, digest = self.create_revision()
+        with self.assertRaises(ValueError):
+            self.signer(revision, "0"*64).sign("synthetic-message", self.phrase)
+        path = self.cloud / "encrypted_owner_revisions" / revision / "owner_master.key.enc"
+        path.unlink()
+        with self.assertRaises((FileNotFoundError, ValueError, PermissionError)):
+            self.signer(revision, digest).sign("synthetic-message", self.phrase)
+        self.assertFalse(path.exists())
+
+    def test_owner_signing_preview_requires_existing_role_and_bound_2fa(self):
+        revision, digest = self.create_revision()
+        chain = self.chain
+        chain.is_2fa_confirmed.return_value = True
+        chain.totp_secret = mesh.generate_totp_secret()
+        code = mesh.compute_totp_code(chain.totp_secret)
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            with self.assertRaises(PermissionError):
+                chain.verify_encrypted_owner_signing(revision, digest, self.phrase,
+                                                    consent=True, totp_code=code)
+            self.path.write_text(json.dumps(self.data), encoding="utf-8")
+            with self.assertRaises(PermissionError):
+                chain.verify_encrypted_owner_signing(revision, digest, self.phrase, consent=True)
+            chain.get_onchain_2fa_commitment.return_value = "0"*64
+            with self.assertRaises(PermissionError):
+                chain.verify_encrypted_owner_signing(revision, digest, self.phrase,
+                                                    consent=True, totp_code=code)
+            chain.get_onchain_2fa_commitment.return_value = hashlib.sha256(
+                f"CHPOK_2FA_COMMIT:{chain.totp_secret}".encode()).hexdigest()
+            self.assertEqual(chain.verify_encrypted_owner_signing(
+                revision, digest, self.phrase, consent=True, totp_code=code),
+                "ENCRYPTED_OWNER_SIGNING_VERIFIED")
+        chain._save_chain.assert_not_called()
