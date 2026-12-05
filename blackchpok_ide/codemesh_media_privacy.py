@@ -48,6 +48,8 @@ def prepare_media_grant(request, *, prompt, prompt_class, images,
     task=request.task
     if type(images) is not tuple or len(images)!=len(task.references):
         raise ValueError("Image selection differs from contract")
+    if type(prompt) is not bytes or not 1<=len(prompt)<=65536:
+        raise ValueError("Prompt exceeds media runtime limit")
     text=approved_text_disclosure(prompt,classification=prompt_class)
     if text.digest!=task.prompt_digest:
         raise PermissionError("Prompt differs from approved task")
