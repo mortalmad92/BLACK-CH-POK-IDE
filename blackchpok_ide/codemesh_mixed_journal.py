@@ -1,0 +1,235 @@
+"""Durable mixed graph control plane. Review/testnet only.
+
+Trusted local adapters must independently validate modality-specific evidence,
+enforce disclosure, and return signed result claims. This journal never
+executes a model, opens a workspace, or authorizes payment.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass
+import json
+import sqlite3
+from time import time
+from uuid import uuid4
+
+from .codemesh_mixed_plan import MixedPlan
+from .codemesh_protocol import canonical, commitment, digest_value, identifier, integer, merkle_root
+from .codemesh_payment_contract import valid_signature
+
+
+@dataclass(frozen=True)
+class MixedReceipt:
+    plan: str
+    node: str
+    attempt: str
+    inputs: str
+    artifact: str
+    evidence: str
+    reviewer: str
+    expires: int
+    signature: str=""
+
+    def __post_init__(self):
+        for value in (self.plan,self.inputs,self.artifact,self.evidence,self.reviewer):
+            digest_value(value)
+        identifier(self.node)
+        identifier(self.attempt)
+        integer(self.expires,1,2**63-1)
+
+    def message(self):
+        data=asdict(self)
+        del data["signature"]
+        return bytes.fromhex(commitment("mixed-receipt-v1",data))
+
+    @property
+    def digest(self):
+        return commitment("mixed-signed-receipt-v1",asdict(self))
+
+
+class MixedJournal:
+    """One job, one immutable trusted reviewer registry, one bounded graph.
+
+    Receipt signer is a trusted acceptance adapter, not the author. The
+    signature authenticates an assertion; it cannot prove the adapter ran
+    the required checks. The host must independently establish this trust.
+    """
+    def __init__(self,path,plan,*,reviewers,clock=time):
+        if type(plan) is not MixedPlan or type(reviewers) is not dict or set(reviewers)!=set(n.piece_id for n in plan.nodes):
+            raise ValueError("Explicit per-node acceptance registry required")
+        self.path,self.plan,self.clock=str(path),plan,clock
+        self.nodes={n.piece_id:n for n in plan.nodes}
+        self.reviewers={}
+        for node,keys in reviewers.items():
+            if type(keys) is not tuple or not 1<=len(keys)<=32:
+                raise ValueError("Invalid local reviewer registry")
+            self.reviewers[node]=frozenset(digest_value(k) for k in keys)
+        if commitment("mixed-review-policy-v1",[(k,sorted(v)) for k,v in sorted(self.reviewers.items())])!=plan.policy_digest:
+            raise ValueError("Reviewer registry differs from frozen plan")
+        self.children={k:[] for k in self.nodes}
+        for n in plan.nodes:
+            for parent in n.dependencies:
+                self.children[parent].append(n.piece_id)
+        with self._db() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS mixed_meta (id INTEGER PRIMARY KEY CHECK(id=1), plan TEXT, highwater INTEGER, canceled INTEGER)")
+            row=db.execute("SELECT plan FROM mixed_meta WHERE id=1").fetchone()
+            if row is None:
+                db.execute("INSERT INTO mixed_meta VALUES (1,?,0,0)",(plan.digest,))
+            elif row[0]!=plan.digest:
+                raise ValueError("Mixed journal plan mismatch")
+            db.execute("""CREATE TABLE IF NOT EXISTS mixed_nodes (
+                id TEXT PRIMARY KEY, state TEXT NOT NULL, attempts INTEGER NOT NULL,
+                attempt TEXT, worker TEXT, inputs TEXT, deadline INTEGER,
+                receipt BLOB, artifact TEXT, evidence TEXT, expires INTEGER)""")
+            db.executemany("INSERT OR IGNORE INTO mixed_nodes(id,state,attempts) VALUES (?,'missing',0)",
+                           [(k,) for k in self.nodes])
+            if {r[0] for r in db.execute("SELECT id FROM mixed_nodes")}!=set(self.nodes):
+                raise ValueError("Journal node set mismatch")
+
+    @contextmanager
+    def _db(self):
+        db=sqlite3.connect(self.path,timeout=2,isolation_level=None)
+        try:
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def _now(self,db):
+        now=integer(int(self.clock()),0,2**63-1)
+        last,canceled=db.execute("SELECT highwater,canceled FROM mixed_meta WHERE id=1").fetchone()
+        if now<last:
+            raise ValueError("Mixed journal clock rollback")
+        db.execute("UPDATE mixed_meta SET highwater=? WHERE id=1",(now,))
+        return now,bool(canceled)
+
+    def _invalidate(self,db,roots):
+        affected=set(roots)
+        todo=list(roots)
+        while todo:
+            for child in self.children[todo.pop()]:
+                if child not in affected:
+                    affected.add(child)
+                    todo.append(child)
+        db.executemany("""UPDATE mixed_nodes SET
+            state=CASE WHEN attempts>=? THEN 'rejected' ELSE 'missing' END,
+            attempt=NULL,worker=NULL,inputs=NULL,deadline=NULL,receipt=NULL,
+            artifact=NULL,evidence=NULL,expires=NULL WHERE id=?""",
+            [(self.plan.attempts,k) for k in affected])
+
+    def _refresh(self,db,now):
+        roots=[r[0] for r in db.execute("""SELECT id FROM mixed_nodes WHERE
+            (state='leased' AND deadline<=?) OR (state='verified' AND expires<=?)""",(now,now))]
+        if roots:
+            self._invalidate(db,roots)
+
+    def _inputs(self,db,node):
+        refs=[]
+        for dep in sorted(self.nodes[node].dependencies):
+            row=db.execute("SELECT state,artifact,evidence FROM mixed_nodes WHERE id=?",(dep,)).fetchone()
+            if row[0]!="verified":
+                return None
+            refs.append((dep,digest_value(row[1]),digest_value(row[2])))
+        return commitment("mixed-inputs-v1",[self.plan.digest,node,self.nodes[node].spec_digest,refs])
+
+    def ready(self):
+        with self._db() as db:
+            now,canceled=self._now(db)
+            self._refresh(db,now)
+            if canceled or now>=self.plan.deadline:
+                return ()
+            states=dict(db.execute("SELECT id,state FROM mixed_nodes"))
+            slots=self.plan.parallel_limit-sum(s=="leased" for s in states.values())
+            return tuple(k for k in self.plan.order if states[k]=="missing"
+                         and all(states[d]=="verified" for d in self.nodes[k].dependencies))[:max(0,slots)]
+
+    def lease(self,node,worker,*,ttl=120):
+        if node not in self.nodes:
+            raise ValueError("Unknown mixed node")
+        digest_value(worker)
+        integer(ttl,1,600)
+        if worker in self.reviewers[node]:
+            raise PermissionError("Author cannot be enrolled as own acceptance reviewer")
+        with self._db() as db:
+            now,canceled=self._now(db)
+            self._refresh(db,now)
+            if canceled or now>=self.plan.deadline:
+                return None
+            state,count=db.execute("SELECT state,attempts FROM mixed_nodes WHERE id=?",(node,)).fetchone()
+            if state!="missing" or count>=self.plan.attempts:
+                return None
+            if db.execute("SELECT COUNT(*) FROM mixed_nodes WHERE state='leased'").fetchone()[0]>=self.plan.parallel_limit:
+                return None
+            inputs=self._inputs(db,node)
+            if inputs is None:
+                return None
+            attempt=uuid4().hex
+            deadline=min(now+ttl,self.plan.deadline)
+            db.execute("""UPDATE mixed_nodes SET state='leased',attempts=attempts+1,
+                attempt=?,worker=?,inputs=?,deadline=? WHERE id=?""",
+                (attempt,worker,inputs,deadline,node))
+            return {"plan":self.plan.digest,"node":node,"attempt":attempt,"worker":worker,
+                    "inputs":inputs,"deadline":deadline,"cap_micro":self.nodes[node].cap_micro}
+
+    def active(self):
+        with self._db() as db:
+            now,canceled=self._now(db)
+            self._refresh(db,now)
+            if canceled or now>=self.plan.deadline:
+                return ()
+            return tuple({"plan":self.plan.digest,"node":k,"attempt":a,"worker":w,
+                          "inputs":i,"deadline":d,"cap_micro":self.nodes[k].cap_micro}
+                         for k,a,w,i,d in db.execute("SELECT id,attempt,worker,inputs,deadline FROM mixed_nodes WHERE state='leased' ORDER BY id"))
+
+    def accept(self,receipt):
+        if type(receipt) is not MixedReceipt or receipt.plan!=self.plan.digest or receipt.node not in self.nodes:
+            return False
+        with self._db() as db:
+            now,canceled=self._now(db)
+            self._refresh(db,now)
+            row=db.execute("SELECT state,attempt,worker,inputs,deadline FROM mixed_nodes WHERE id=?",(receipt.node,)).fetchone()
+            if (canceled or now>=self.plan.deadline or row[0]!="leased"
+                    or row[1]!=receipt.attempt or row[2]==receipt.reviewer
+                    or row[3]!=receipt.inputs or receipt.inputs!=self._inputs(db,receipt.node)
+                    or not now<receipt.expires<=self.plan.deadline
+                    or receipt.reviewer not in self.reviewers[receipt.node]
+                    or not valid_signature(receipt.reviewer,receipt.message(),receipt.signature)):
+                return False
+            db.execute("""UPDATE mixed_nodes SET state='verified',receipt=?,artifact=?,evidence=?,expires=? WHERE id=?""",
+                       (canonical(asdict(receipt)),receipt.artifact,receipt.digest,receipt.expires,receipt.node))
+            return True
+
+    def fail(self,node,attempt):
+        with self._db() as db:
+            now,canceled=self._now(db)
+            self._refresh(db,now)
+            row=db.execute("SELECT state,attempt FROM mixed_nodes WHERE id=?",(node,)).fetchone()
+            if canceled or row!=("leased",attempt):
+                return False
+            self._invalidate(db,(node,))
+            return True
+
+    def cancel(self):
+        with self._db() as db:
+            self._now(db)
+            db.execute("UPDATE mixed_meta SET canceled=1 WHERE id=1")
+            db.execute("UPDATE mixed_nodes SET state='canceled' WHERE state!='verified'")
+
+    def snapshot(self):
+        with self._db() as db:
+            now,canceled=self._now(db)
+            self._refresh(db,now)
+            rows=db.execute("SELECT id,state,artifact,evidence,expires FROM mixed_nodes").fetchall()
+            counts={}
+            for _,state,*_ in rows:
+                counts[state]=counts.get(state,0)+1
+            complete=(not canceled and now<self.plan.deadline and all(r[1]=="verified" for r in rows))
+            return {"counts":counts,"total":len(rows),"canceled":canceled,
+                    "expired":now>=self.plan.deadline,"claims_complete":complete,
+                    "root":merkle_root([(k,a,e) for k,_,a,e,_ in rows]) if complete else None,
+                    "spend_authorized":False,"activation_authorized":False}
