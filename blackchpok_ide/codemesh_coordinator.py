@@ -157,6 +157,9 @@ class MeshCoordinator:
         observations = self.peers()
         with self._db() as db:
             remaining = self._remaining(db)
+        retained = self.journal.refresh_candidate(piece)
+        if retained is not None and self._start_refresh(piece,retained,raw,blobs,size,observations,remaining):
+            return True
         coder = select_peer(observations,role="coder",environment=self.environment,
             input_bytes=size,remaining_micro=remaining,allowed_keys=self.allowed)
         if coder is None:
@@ -188,6 +191,55 @@ class MeshCoordinator:
                  self._pack("verifier",lease["attempt_id"],canonical(asdict(verifier))),quote))
         return True
 
+    def _start_refresh(self,piece,retained,original,base,size,observations,remaining):
+        """Reverify the exact old artifact without dispatching any coder."""
+        with self._db() as db:
+            row=db.execute("SELECT coder FROM attempts WHERE attempt=? AND piece=? AND phase='verified'",
+                           (retained["source_attempt"],piece)).fetchone()
+        if row is None:
+            return False
+        coder=_request(json.loads(self._unpack("coder",retained["source_attempt"],row[0])))
+        if (coder.role!="coder" or coder.manifest_digest!=self.manifest.digest
+                or coder.piece_id!=piece or coder.peer_key!=retained["worker_key"]
+                or coder.input_digest!=retained["input_digest"]
+                or coder.blob_digests!=tuple(base) or coder.input_bytes!=size):
+            return False
+        author=next((p for p in observations if p.key==coder.peer_key),None)
+        if author is None or coder.peer_key not in self.allowed:
+            return False  # No reliable current operator identity.
+        maximum=size+len(retained["body"])+32768
+        if maximum>MAX_BLOB:
+            return False
+        verifier=select_peer(observations,role="verifier",environment=self.environment,
+            input_bytes=maximum,remaining_micro=remaining,excluded_operators=(author.operator_id,),
+            allowed_keys=(self.allowed & self.journal.trusted_keys)-{coder.peer_key})
+        if verifier is None:
+            return False
+        lease=self.journal.lease(piece,coder.peer_key,ttl=600,reuse_attempt=retained["source_attempt"])
+        if lease is None:
+            return False
+        attempt=lease["attempt_id"]
+        candidate=retained["body"]
+        metadata=canonical({"manifest":self.manifest.digest,"piece":piece,
+            "attempt":attempt,"inputs":lease["input_digest"],"worker":coder.peer_key,
+            "artifact":blob_digest(candidate),"context":list(coder.blob_digests)})
+        if sha256(metadata).hexdigest() in base or metadata==candidate:
+            self.journal.fail(piece,attempt,"ambiguous_metadata")
+            return False
+        blobs,total=approved_bundle(original+(candidate,metadata))
+        request=RemoteRequest(self.manifest.digest,piece,attempt,lease["input_digest"],
+            "verifier",verifier.key,verifier.environment,tuple(blobs),total,
+            verifier.max_charge_micro,lease["expires_at"])
+        with self._db() as db:
+            if verifier.max_charge_micro>self._remaining(db):
+                self.journal.fail(piece,attempt,"budget_changed")
+                return False
+            db.execute("INSERT INTO attempts VALUES (?,?,?,?,?,?,?,?)",
+                (attempt,piece,"verify_submit",self._pack("coder",attempt,canonical(asdict(coder))),
+                 self._pack("verifier",attempt,canonical(asdict(verifier))),verifier.max_charge_micro,
+                 self._pack("candidate",attempt,candidate),self._pack("verify-request",attempt,canonical(asdict(request)))))
+        return True
+
     def _upload_submit(self,request,blobs,stop):
         if tuple(blobs)!=request.blob_digests or sum(map(len,blobs.values()))!=request.input_bytes:
             raise ValueError("Immutable approved input changed")
@@ -210,7 +262,11 @@ class MeshCoordinator:
         candidate = self._unpack("candidate",attempt,candidate)
         verify_raw = self._unpack("verify-request",attempt,verify_raw)
         coder = _request(json.loads(coder_raw))
-        if (coder.attempt_id!=attempt or coder.piece_id!=piece
+        reused=lease.get("reuse_digest")
+        if reused is not None and (phase not in ("verify_submit","verify_poll")
+                or blob_digest(candidate)!=reused):
+            raise ValueError("Refresh lease requires exact retained bytes")
+        if ((reused is None and coder.attempt_id!=attempt) or coder.piece_id!=piece
                 or coder.peer_key!=lease["worker_key"] or coder.input_digest!=lease["input_digest"]):
             raise ValueError("Persisted request differs from live lease")
         if phase=="code_submit":
