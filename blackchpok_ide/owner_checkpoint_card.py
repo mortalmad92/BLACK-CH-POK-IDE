@@ -53,7 +53,7 @@ def save_card(path: Path, revision: str, digest: str) -> None:
 
 def load_recovery_phrase(path: Path, role: str) -> str:
     """Read exact generated role-specific words; never store or log them."""
-    if role not in ("MEMBER", "OWNER", "HISTORY"):
+    if role not in ("MEMBER", "OWNER", "HISTORY", "NEW_MEMBER"):
         raise ValueError("Unknown recovery role.")
     lines = _read_text(path).strip().splitlines()
     if lines[:3] != ["BlackChpok Recovery Phrase", f"Role: {role}", "Words: 24"]:
