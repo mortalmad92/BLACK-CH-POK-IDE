@@ -12,6 +12,7 @@ from time import time
 from .codemesh_protocol import (Evidence, Manifest, MAX_GATES, blob_digest,
                                 commitment, digest_value, identifier, integer)
 from .codemesh_wire import public_key_hex
+from .codemesh_sandbox import BackendReleaseUncertain
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,10 @@ def verify_piece(manifest, plan, *, attempt, inputs, body, worker_key,
                     status = check(subject,stop)
                     if type(status) is not str or status not in ("PASS","FAIL","UNKNOWN"):
                         status = "UNKNOWN"
+                except BackendReleaseUncertain:
+                    # Propagate uncertain teardown to the owner-first executor.
+                    # An UNKNOWN verdict must not release a still-running slot.
+                    raise
                 except Exception:
                     status = "UNKNOWN"
         outcomes.append((gate.name,status))
