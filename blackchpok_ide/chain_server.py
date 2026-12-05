@@ -7,8 +7,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import nullcontext
-import socket
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
 import threading
@@ -16,6 +15,7 @@ from .chain_client import HEALTH_PROTOCOL, read_chain_health
 import signal
 
 from . import chain_process, ledger_audit, swarm_mesh, chain_control
+from .chain_http import LocalChainHTTPServer as ReviewHTTPServer, control_response
 
 
 def review_handler(directory: Path, control=None):
@@ -49,16 +49,7 @@ def review_handler(directory: Path, control=None):
                 self._reply(403, {"error": "Historical review is read-only"})
                 return
             try:
-                if self.headers.get("Content-Type", "") != "application/json":
-                    raise ValueError("Invalid content type.")
-                size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= chain_control.MAX_BODY:
-                    raise ValueError("Invalid content length.")
-                raw = self.rfile.read(size)
-                if len(raw) != size:
-                    raise ValueError("Incomplete request.")
-                request = chain_control.decode(raw)
-                response = control.respond(request, health)
+                response = control_response(self, control, health)
             except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
                 self._reply(403, {"error": "Control request refused"})
                 return
@@ -67,37 +58,6 @@ def review_handler(directory: Path, control=None):
         def log_message(self, *_):
             pass
     return ReviewHandler
-
-
-class ReviewHTTPServer(ThreadingHTTPServer):
-    """Bounded concurrent local requests and exclusive listener binding."""
-    allow_reuse_address = False
-    daemon_threads = True
-
-    def __init__(self, *args, **kwargs):
-        self._slots = threading.BoundedSemaphore(8)
-        super().__init__(*args, **kwargs)
-
-    def server_bind(self):
-        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
-            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        super().server_bind()
-
-    def process_request(self, request, client_address):
-        if not self._slots.acquire(blocking=False):
-            self.shutdown_request(request)
-            return
-        try:
-            super().process_request(request, client_address)
-        except BaseException:
-            self._slots.release()
-            raise
-
-    def process_request_thread(self, request, client_address):
-        try:
-            super().process_request_thread(request, client_address)
-        finally:
-            self._slots.release()
 
 
 def _review_server(directory: Path, port: int, *, authenticated: bool = False) -> int:
@@ -128,10 +88,10 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("audit", "review", "serve", "status", "secure-status"), nargs="?", default="audit")
     parser.add_argument("--port", type=int, default=39930)
-    parser.add_argument("--authenticated", action="store_true", help="Enable native-session read-only review API")
+    parser.add_argument("--authenticated", action="store_true", help="Enable native-session read-only control API")
     args = parser.parse_args(argv)
-    if args.authenticated and args.mode != "review":
-        parser.error("--authenticated is only available in review mode.")
+    if args.authenticated and args.mode not in ("review", "serve"):
+        parser.error("--authenticated requires review or serve mode.")
     if not 1 <= args.port <= 65535:
         parser.error("Port must be between 1 and 65535.")
     if args.mode == "secure-status":
@@ -167,7 +127,10 @@ def main(argv=None) -> int:
             return 2
         from .swarm_p2p import SwarmP2PEngine
         node = swarm_mesh.GlobalNeuroMeshNode(chain=chain)
-        engine = SwarmP2PEngine(node, port=args.port, relay_only=True)
+        options = {"port": args.port, "relay_only": True}
+        if args.authenticated:
+            options["authenticated_control"] = True
+        engine = SwarmP2PEngine(node, **options)
         if not engine.start():
             print(json.dumps({"status": "START_BLOCKED", "code": "BIND_FAILED"}))
             return 2
@@ -179,7 +142,8 @@ def main(argv=None) -> int:
             signal.signal(signal.SIGTERM, request_stop)
         print(json.dumps({"status": "RUNNING", "mode": "LOCAL_RELAY",
                           "url": f"http://127.0.0.1:{engine.port}",
-                          "gpu_worker": False, "activation_authorized": False}), flush=True)
+                          "gpu_worker": False, "authenticated_control": args.authenticated,
+                          "activation_authorized": False}), flush=True)
         while not stop.wait(0.5):
             if getattr(chain, "_ledger_recovery_required", False):
                 print(json.dumps({"status": "STOPPED", "code": "RECOVERY_REQUIRED"}))
