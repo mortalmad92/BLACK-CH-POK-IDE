@@ -1477,5 +1477,32 @@ class LedgerAuditTests(unittest.TestCase):
                 cli._prompt("Synthetic prompt: ")
 
 
+    def test_history_backup_refuses_aliased_copies(self):
+        import os
+        from blackchpok_ide import history_backup as backup
+        local, cloud = (self.path.parent / p for p in ("local", "cloud"))
+        local.mkdir()
+        cloud.mkdir()
+        left, right = backup._paths(local, cloud, "a"*64, create=True)
+        left.write_bytes(b"synthetic")
+        os.link(left, right)
+        with self.assertRaisesRegex(ValueError, "same file"):
+            backup._paths(local, cloud, "a"*64)
+
+    def test_repair_unselected_refuses_to_change_existing_native_selection(self):
+        from blackchpok_ide import migration_recovery as cli, device_key_store as device
+        from blackchpok_ide import migration_checkpoint as checkpoint, history_backup as history
+        with patch.object(mesh, "default_chain_dir", return_value=self.path.parent), patch.object(
+                mesh, "find_desktop_gdrive_vault", return_value=self.path.parent/"cloud"), patch.object(
+                cli, "_prompt", return_value="synthetic recovery phrase"), patch.object(
+                device, "load_review_receipt", return_value={"fixture": True}), patch.object(
+                checkpoint, "load", return_value={"backup_id": "a"*64}), patch.object(
+                history, "recover_backup") as repair, contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(["repair-unselected", "--wallet", self.address,
+                "--backup-id", "b"*64, "--consent"]), 2)
+            repair.assert_not_called()
+            self.assertFalse(json.loads(out.getvalue())["activation_authorized"])
+
+
 if __name__ == "__main__":
     unittest.main()
