@@ -1708,6 +1708,7 @@ class BlackChpokIDE(tk.Tk):
         self.chat.on_queue_task = self._queue_from_chat
         self.chat.on_split_task = self._split_task_to_queue
         self.chat.on_open_queue = lambda: self.show_bottom("tasks")
+        self.chat.stage_strip.set_studio_command(self.open_live_studio)
         self.chat.on_open_skills = lambda: self.show_side("skills")
         self.chat.on_new_chat = self._on_new_chat
         self.chat.on_busy_change = self._on_chat_busy
@@ -8857,8 +8858,22 @@ class BlackChpokIDE(tk.Tk):
                 queue=self.task_queue, chat_id_provider=self._active_chat_id,
                 open_tasks=lambda: self.show_bottom("tasks"))
             self.tool_windows.attach("studio", self.live_studio)
+            session = getattr(self, "_studio_session", None)
+            if session is not None:
+                self.live_studio.attach_session(session)
         self.tool_windows.show("studio")
         self.live_studio.refresh()
+
+    def attach_live_studio_session(self, session) -> None:
+        """Attach an already provisioned mixed session on the UI thread."""
+        if session is not None:
+            from .codemesh_session import MeshSession
+            from .codemesh_mixed_coordinator import MixedCoordinator
+            if not isinstance(session, MeshSession) or not isinstance(session.coordinator, MixedCoordinator):
+                raise ValueError("Expected existing mixed session")
+        self._studio_session = session
+        if hasattr(self, "live_studio"):
+            self.live_studio.attach_session(session)
 
     def show_bottom(self, which: str = "terminal") -> None:
         """Показати нижню висувну панель (термінал, пошук, хаб, сайт).
