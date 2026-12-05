@@ -329,8 +329,12 @@ class WalletCabinetDialog(tk.Toplevel):
     def __init__(self, master: tk.Misc, node: swarm_mesh.GlobalNeuroMeshNode | None = None) -> None:
         super().__init__(master)
         self.withdraw()
+        if node is None and getattr(master, "_chain_session_unavailable", False) is True:
+            messagebox.showwarning("BlackChpok Chain", "Локальний вузол недоступний; інший процес може володіти реєстром.", parent=master)
+            self.destroy()
+            return
         try:
-            self.node = node or swarm_mesh.GlobalNeuroMeshNode()
+            self.node = node or getattr(master, "swarm_node", None) or swarm_mesh.GlobalNeuroMeshNode()
         except Exception:
             if not offer_configured_wallet_repair(master):
                 messagebox.showwarning("BlackChpok Wallet",
@@ -2734,6 +2738,10 @@ class GlobalOnChainChatDialog(tk.Toplevel):
 
     def __init__(self, master: tk.Misc, node: swarm_mesh.GlobalNeuroMeshNode | None = None) -> None:
         super().__init__(master)
+        if node is None and getattr(master, "_chain_session_unavailable", False) is True:
+            messagebox.showwarning("BlackChpok Chain", "Локальний вузол недоступний; інший процес може володіти реєстром.", parent=master)
+            self.destroy()
+            return
         self.node = node or getattr(master, "swarm_node", None) or swarm_mesh.GlobalNeuroMeshNode()
         self.title("BlackChpok Chain ($CHPOK) — Global On-Chain Chat")
         self.configure(bg=theme.BG)
