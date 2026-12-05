@@ -45,8 +45,8 @@ def prepare_transition(raw: bytes, receipt: dict, *, member_public: str,
         raise ValueError("Invalid member identity.")
     canonical = mesh.address_from_pubkey(member_public)
     if (not canonical or legacy_address == canonical
-            or canonical in mesh.TEST_SIMULATION_CLIENT_ADDRESSES
-            or legacy_address in mesh.TEST_SIMULATION_CLIENT_ADDRESSES):
+            or canonical in mesh.TEST_SIMULATION_ADDRESSES
+            or legacy_address in mesh.TEST_SIMULATION_ADDRESSES):
         raise ValueError("Unsupported member identity.")
     proposal = migration.prepare_state_proposal(raw)
     accounts = proposal["accounts_micro_chpok"]
