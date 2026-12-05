@@ -2466,14 +2466,22 @@ class BlackChpokChain:
         return hashlib.sha256(f"{b_idx}|{ts:.6f}|{prev}|{snd}|{rcp}|{amt:.6f}|{fee:.6f}|{burn:.6f}|{fp}|{tok}|{sig}".encode()).hexdigest()
 
     def _load_or_init_chain(self) -> list[ChpokBlock]:
-        if self.chain_path.is_file():
+        from . import ledger_disk
+        if self.chain_path.exists() or self.chain_path.is_symlink():
             try:
-                loaded = [ChpokBlock(**b) for b in json.loads(self.chain_path.read_text(encoding="utf-8"))]
+                raw = ledger_disk.read_bytes(self.chain_path)
+                loaded = [ChpokBlock(**b) for b in ledger_disk.decode_rows(raw)]
                 if loaded and self.verify_chain(loaded):
+                    current = ledger_disk.digest(raw)
+                    if hasattr(self, "_ledger_disk_digest") and self._ledger_disk_digest != current:
+                        raise PermissionError("Ledger changed on disk; restart and reconcile.")
+                    self._ledger_disk_digest = current
                     return loaded
-            except Exception as exc:
+            except (OSError, ValueError, TypeError, OverflowError, RecursionError) as exc:
                 raise ValueError("Could not load the existing CHPOK ledger.") from exc
             raise ValueError("The existing CHPOK ledger failed hash verification.")
+        if hasattr(self, "_ledger_disk_digest") or hasattr(self, "blocks"):
+            raise PermissionError("Existing ledger missing; recovery required.")
         ts = time.time()
         sig = hmac.new(self._secret.encode(), b"GENESIS", hashlib.sha256).hexdigest()
         h = self._compute_hash(0, ts, "0" * 64, "GENESIS", OWNER_TREASURY_ADDRESS, 1000000.0, 0.0, 0.0, "GENESIS", 0, sig)
@@ -2490,20 +2498,12 @@ class BlackChpokChain:
             from .device_key_store import legacy_startup_blocked
             if legacy_startup_blocked(self.chain_path.parent):
                 raise PermissionError("Encrypted startup selected; restart before writing ledger.")
-        document = json.dumps([asdict(b) for b in blocks], indent=2, allow_nan=False)
-        temporary_path = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=self.chain_path.parent, delete=False,
-            ) as temporary:
-                temporary_path = Path(temporary.name)
-                temporary.write(document)
-                temporary.flush()
-                os.fsync(temporary.fileno())
-            temporary_path.replace(self.chain_path)
-        finally:
-            if temporary_path is not None:
-                temporary_path.unlink(missing_ok=True)
+        from . import ledger_disk
+        document = json.dumps([asdict(b) for b in blocks], indent=2, allow_nan=False).encode("utf-8")
+        expected = getattr(self, "_ledger_disk_digest", None)
+        if expected is None and hasattr(self, "blocks"):
+            raise PermissionError("Ledger publication requires a loaded disk checkpoint.")
+        self._ledger_disk_digest = ledger_disk.publish(self.chain_path, document, expected)
         # The atomic replace already succeeded. Publish the committed list
         # in memory before touching secondary caches, so a later cache error
         # cannot make the caller retry against the pre-commit history.
