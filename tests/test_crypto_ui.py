@@ -997,5 +997,104 @@ class EncryptedHistoryCabinetTests(unittest.TestCase):
         self.recover.assert_not_called()
 
 
+class MemberRotationCabinetTests(unittest.TestCase):
+    def setUp(self):
+        from pathlib import Path
+        from contextlib import ExitStack
+        from blackchpok_ide import member_rotation as rotation, migration_checkpoint as checkpoint
+        from blackchpok_ide import ledger_migration as migration, history_backup as history
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.chain = Mock(address="fixture", wallet_path=Path("local/chpok_wallet.key"), blocks=[])
+        self.chain._read_wallet_data.return_value = {}
+        self.chain.is_2fa_confirmed.return_value = True
+        self.ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain),
+            _require_owner_access=Mock(return_value=True), _show_copyable_sim_dialog=Mock())
+        self.revision = "a"*32
+        self.raw = b"fixture"
+        self.receipt = {"signature": "fixture"}
+        self.initial = {"backup_id": "b"*64, "rotation": None}
+        self.final = dict(self.initial, rotation={"revision": self.revision})
+        def mock(obj, name, **kwargs):
+            return self.stack.enter_context(patch.object(obj, name, **kwargs))
+        self.messages = mock(wallet_dialog, "messagebox")
+        self.messages.askyesno.return_value = True
+        self.phrase = mock(wallet_dialog, "ask_history_recovery_phrase", return_value="history fixture phrase")
+        self.generate = mock(wallet_dialog, "ask_generated_recovery_phrase", return_value="new member fixture phrase")
+        self.owner = mock(wallet_dialog, "ask_owner_credentials", return_value=("c"*32, "d"*64, "owner fixture phrase"))
+        self.totp = mock(wallet_dialog, "ask_2fa_numpad_dialog", return_value="123456")
+        mock(wallet_dialog.swarm_mesh, "find_desktop_gdrive_vault", return_value=Path("cloud"))
+        self.load = mock(checkpoint, "load", return_value=self.initial)
+        self.recover = mock(checkpoint, "recover_pinned", return_value=(self.raw, self.receipt, self.initial))
+        self.live = mock(migration, "_live_archive", return_value=self.raw)
+        mock(history, "_paths", return_value=[Path("local-copy"), Path("cloud-copy")])
+        mock(history, "_read", return_value=b"ciphertext")
+        mock(history, "_id", return_value=self.initial["backup_id"])
+        self.stage = mock(rotation, "stage_rotation", return_value={"revision": self.revision})
+        def select(*args, **kwargs):
+            self.load.return_value = self.final
+            return self.final
+        self.select = mock(checkpoint, "pin_rotation", side_effect=select)
+        self.verify = mock(checkpoint, "verify_pinned_rotation", return_value={
+            "status": "STAGED_ROTATION_VERIFIED", "native_checkpoint_verified": True})
+        self.staged = mock(rotation, "recover_staged_review", return_value={"revision": self.revision})
+        self.both = mock(rotation, "verify_staged_rotation")
+
+    def invoke(self, mode="create"):
+        wallet_dialog.WalletCabinetDialog._member_rotation_action(self.ui, mode)
+
+    def test_create_stages_and_pins_with_fresh_2fa_then_verifies_both(self):
+        self.invoke()
+        self.generate.assert_called_once_with(self.ui, "NEW_MEMBER")
+        self.stage.assert_called_once_with(self.chain, encrypted_owner=self.owner.return_value,
+            recovery_passphrase=self.generate.return_value, current_password="", current_pin="",
+            totp_code="123456", consent=True)
+        self.select.assert_called_once()
+        self.assertTrue(self.both.call_args.kwargs["require_both"])
+        self.assertIn('"verified_copies": 2', self.ui._show_copyable_sim_dialog.call_args.args[1])
+        self.chain._save_chain.assert_not_called()
+
+    def test_no_archive_no_staging(self):
+        self.load.return_value = None
+        self.invoke()
+        self.phrase.assert_not_called()
+        self.stage.assert_not_called()
+
+    def test_existing_rotation_never_replaced(self):
+        self.load.return_value = self.final
+        self.invoke()
+        self.invoke("select")
+        self.generate.assert_not_called()
+        self.stage.assert_not_called()
+        self.select.assert_not_called()
+
+    def test_cancel_or_revoked_access_never_stages(self):
+        self.totp.return_value = None
+        self.invoke()
+        self.totp.return_value = "123456"
+        self.ui._require_owner_access.side_effect = [True, False]
+        self.invoke()
+        self.stage.assert_not_called()
+        self.select.assert_not_called()
+
+    def test_pin_failure_retains_revision_for_explicit_selection(self):
+        self.select.side_effect = PermissionError("fixture")
+        self.invoke()
+        self.verify.assert_not_called()
+        self.assertIn(self.revision, self.ui._show_copyable_sim_dialog.call_args.args[1])
+        self.assertIn("ROTATION_NOT_CONFIRMED_SELECTED", self.ui._show_copyable_sim_dialog.call_args.args[1])
+
+    def test_verify_requires_both_copies_and_no_signing(self):
+        self.load.return_value = self.final
+        self.recover.return_value = (self.raw, self.receipt, self.final)
+        self.phrase.side_effect = ["history fixture phrase", "new fixture phrase"]
+        self.both.side_effect = PermissionError("missing copy")
+        self.invoke("verify")
+        self.stage.assert_not_called()
+        self.select.assert_not_called()
+        self.ui._show_copyable_sim_dialog.assert_not_called()
+        self.messages.showwarning.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
