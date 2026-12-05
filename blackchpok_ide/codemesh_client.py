@@ -32,8 +32,9 @@ class ThinClient:
         self.jobs = frozenset(digest_value(v) for v in authorized_jobs)
         self.blobs = frozenset(digest_value(v) for v in authorized_blobs)
 
-    def _control(self, kind, payload):
-        raw = self.transport.exchange(kind, canonical(payload))
+    def _control(self, kind, payload, *, request=None):
+        raw = self.transport.exchange(kind, canonical(payload), request=request,
+                                      privacy=self.privacy if request is not None else None)
         data = _strict_json(raw)
         if type(data) is not dict or canonical(data)!=raw:
             raise ValueError("Invalid signed control reply")
@@ -59,7 +60,7 @@ class ThinClient:
                 or not set(request.blob_digests).issubset(self.blobs)):
             raise PermissionError("Request outside approved scope")
         return self._job_status(request.digest,
-            self._control("job", asdict(request)))
+            self._control("job", asdict(request), request=request))
 
     def status(self, job):
         return self._job_status(self._job(job),
@@ -94,7 +95,7 @@ class ThinClient:
                                             digest=digest,size=size)
         if should_stop():
             return False
-        reply = self._control("blob", {"op":"begin","digest":digest,"size":size})
+        reply = self._control("blob", {"op":"begin","digest":digest,"size":size}, request=request)
         offset = integer(reply.get("received"),0,size)
         if offset != size and offset % MAX_CHUNK:
             raise ValueError("Invalid resume offset")
@@ -111,7 +112,7 @@ class ThinClient:
                 raise PermissionError("Chunk differs from locally approved disclosure")
             response = self._control("blob", {"op":"put","digest":digest,
                 "offset":offset,"data":base64.b64encode(chunk).decode("ascii"),
-                "chunk_digest":sha256(chunk).hexdigest()})
+                "chunk_digest":sha256(chunk).hexdigest()}, request=request)
             offset += count
             if (response.get("received") != offset
                     or response.get("complete") is not (offset==size)):
