@@ -535,6 +535,8 @@ class BlackChpokIDE(tk.Tk):
         self._build_status()
         try:
             from . import swarm_mesh as _sm_init
+            from .chain_process import claim_chain_directory
+            claim_chain_directory(_sm_init.default_chain_dir())
             self.swarm_node = _sm_init.GlobalNeuroMeshNode(max_gpu_share_pct=30)
             self.swarm_node.start()
             from . import swarm_p2p as _sp2p
@@ -547,6 +549,7 @@ class BlackChpokIDE(tk.Tk):
             self.swarm_p2p.start()
         except Exception:
             self.swarm_node = None
+            self._chain_session_unavailable = True
 
         try:
             from . import i18n as _i18n_reg
@@ -1919,6 +1922,10 @@ class BlackChpokIDE(tk.Tk):
 
     def open_wallet_cabinet(self) -> None:
         from . import wallet_dialog
+        if getattr(self, "swarm_node", None) is None and getattr(self, "_chain_session_unavailable", False) is True:
+            messagebox.showwarning("BlackChpok Chain",
+                "Локальний вузол недоступний. Якщо запущено окремий сервер, зупиніть його й перезапустіть IDE.", parent=self)
+            return
         wallet_dialog.WalletCabinetDialog(self, getattr(self, "swarm_node", None))
 
     def _build_status(self) -> None:
