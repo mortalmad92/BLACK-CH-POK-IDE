@@ -26,6 +26,7 @@ KEYS: tuple[str, ...] = (
     "chat_split",    # ширина розмови всередині правої колонки
     "chat_row",      # висота розмови над полем вводу
     "context_width",  # ширина колонки контексту
+    "studio_width",   # embedded Live Studio width
     "preview_width",  # ширина колонки живого прев'ю (вбудований браузер)
     "composer_height",  # висота композера
     "bottom_height",    # висота нижньої панелі
