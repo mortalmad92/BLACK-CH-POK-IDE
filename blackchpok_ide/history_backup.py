@@ -78,7 +78,12 @@ def _paths(local: Path, cloud: Path, backup_id: str, *, create: bool = False):
             raise ValueError("Invalid backup root.")
     if roots[0].resolve() == roots[1].resolve():
         raise ValueError("Independent backup roots required.")
-    return tuple(root / (backup_id + ".chpok-history.enc") for root in roots)
+    paths = tuple(root / (backup_id + ".chpok-history.enc") for root in roots)
+    if any(path.is_symlink() for path in paths):
+        raise ValueError("Symbolic-link backup copy refused.")
+    if all(path.exists() for path in paths) and os.path.samefile(*paths):
+        raise ValueError("Backup copies must not reference the same file.")
+    return paths
 
 
 def _read(path: Path) -> bytes:
