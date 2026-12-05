@@ -349,5 +349,73 @@ class BindingProtocolTests(unittest.TestCase):
                 engine.stop()
 
 
+    def test_authenticated_relay_session_is_bound_and_retired(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from blackchpok_ide import swarm_p2p, chain_control as control
+        key = b"k"*32
+        retired = []
+        @contextmanager
+        def native(port):
+            self.assertGreater(port, 0)
+            try:
+                yield key
+            finally:
+                retired.append(port)
+        node = SimpleNamespace(chain=self.chain, verification=SimpleNamespace(eligible=False))
+        engine = swarm_p2p.SwarmP2PEngine(node, port=0, relay_only=True,
+                                         authenticated_control=True)
+        with patch.object(control, "native_session", side_effect=native):
+            self.assertTrue(engine.start())
+            try:
+                self.assertTrue(engine.is_running())
+                with patch.object(control, "load_session", return_value=key):
+                    report = control.secure_status(engine.port)
+                self.assertTrue(report["authenticated"])
+                self.assertEqual(report["mode"], "LOCAL_RELAY")
+                self.assertFalse(report["wallet_operations_authorized"])
+                with patch.object(control, "load_session", return_value=b"x"*32):
+                    self.assertEqual(control.secure_status(engine.port)["status"], "UNAVAILABLE")
+            finally:
+                engine.stop()
+        self.assertEqual(retired, [engine.port])
+        self.assertFalse(engine.is_running())
+        self.assertIsNone(engine._control_session)
+
+    def test_authenticated_relay_native_failure_releases_listener(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from blackchpok_ide import swarm_p2p, chain_control as control
+        @contextmanager
+        def native(port):
+            raise RuntimeError("synthetic credential store failure")
+            yield
+        node = SimpleNamespace(chain=self.chain, verification=SimpleNamespace(eligible=False))
+        engine = swarm_p2p.SwarmP2PEngine(node, port=0, relay_only=True,
+                                         authenticated_control=True)
+        with patch.object(control, "native_session", side_effect=native):
+            self.assertFalse(engine.start())
+        self.assertIsNone(engine._server)
+        self.assertFalse(engine.is_running())
+        replacement = swarm_p2p.SwarmP2PEngine(node, port=engine.port, relay_only=True)
+        self.assertTrue(replacement.start())
+        replacement.stop()
+
+    def test_relay_bind_conflict_does_not_rotate_native_credentials(self):
+        from types import SimpleNamespace
+        from blackchpok_ide import swarm_p2p, chain_control as control
+        node = SimpleNamespace(chain=self.chain, verification=SimpleNamespace(eligible=False))
+        first = swarm_p2p.SwarmP2PEngine(node, port=0, relay_only=True)
+        self.assertTrue(first.start())
+        try:
+            second = swarm_p2p.SwarmP2PEngine(node, port=first.port, relay_only=True,
+                                             authenticated_control=True)
+            with patch.object(control, "native_session") as native:
+                self.assertFalse(second.start())
+                native.assert_not_called()
+        finally:
+            first.stop()
+
+
 if __name__ == "__main__":
     unittest.main()
