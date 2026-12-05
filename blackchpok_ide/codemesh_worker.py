@@ -134,8 +134,15 @@ class WorkerRoleAdapter:
         # The trusted gate registry receives the approved context as a
         # read-only mapping, not mutable host files or remote commands.
         from types import MappingProxyType
+        from .codemesh_cache import CachedGate
         bound = {}
+        gate_names = {gate.implementation: gate.name for gate in plan.gates}
         for implementation,check in self.registry.items():
+            if type(check) is CachedGate and (check.implementation!=implementation
+                    or gate_names.get(implementation)!=check.profile.gate
+                    or check.cache.verifier!=self.key
+                    or check.cache.manifest!=self.manifest.digest):
+                continue  # Missing mandatory check must remain UNKNOWN.
             if callable(check):
                 def gate(subject,stopping,check=check):
                     return check(subject,MappingProxyType(context),stopping)
