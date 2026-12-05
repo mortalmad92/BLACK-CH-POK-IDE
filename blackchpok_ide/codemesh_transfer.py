@@ -12,6 +12,7 @@ import sqlite3
 
 from .codemesh_protocol import digest_value, integer
 from .codemesh_wire import WireHeader, MAX_BODY
+from .codemesh_storage import StorageCodec
 
 MAX_BLOB = 8 * 1024 * 1024
 MAX_CHUNK = 128 * 1024
@@ -21,11 +22,13 @@ MAX_NONCES = 16384
 
 
 class TransferStore:
-    def __init__(self, path, *, manifest, recipient):
+    def __init__(self, path, *, manifest, recipient, storage_key=None):
         self.path = str(path)
         self.manifest = digest_value(manifest)
         self.recipient = digest_value(recipient)
+        self._codec = StorageCodec(manifest=self.manifest,store_kind="transfer-"+self.recipient,key=storage_key)
         with self._db() as db:
+            self._codec.bind(db)
             db.execute("CREATE TABLE IF NOT EXISTS scope (id INTEGER PRIMARY KEY, manifest TEXT, recipient TEXT)")
             db.execute("""CREATE TABLE IF NOT EXISTS nonces (
                 sender TEXT NOT NULL, nonce TEXT NOT NULL, expires INTEGER NOT NULL,
@@ -132,7 +135,7 @@ class TransferStore:
             if offset < received:
                 old = db.execute("SELECT data FROM chunks WHERE digest=? AND offset=?",
                                  (digest,offset)).fetchone()
-                if old is not None and old[0] == data:
+                if old is not None and self._codec.decode("chunk",f"{digest}:{offset}",old[0]) == data:
                     return received, bool(complete)
                 raise ValueError("Conflicting retransmission")
             if complete or offset != received or offset + len(data) > size:
@@ -140,7 +143,8 @@ class TransferStore:
             # Fixed chunk boundaries prevent tiny-chunk metadata amplification.
             if len(data) != min(MAX_CHUNK, size-offset):
                 raise ValueError("Noncanonical chunk boundary")
-            db.execute("INSERT INTO chunks VALUES (?,?,?)", (digest,offset,data))
+            db.execute("INSERT INTO chunks VALUES (?,?,?)",
+                       (digest,offset,self._codec.encode("chunk",f"{digest}:{offset}",data)))
             received += len(data)
             if received == size:
                 actual = sha256()
@@ -148,8 +152,9 @@ class TransferStore:
                 for start, body in db.execute("SELECT offset,data FROM chunks WHERE digest=? ORDER BY offset", (digest,)):
                     if start != position:
                         raise ValueError("Corrupted transfer sequence")
-                    actual.update(body)
-                    position += len(body)
+                    plain = self._codec.decode("chunk",f"{digest}:{start}",body)
+                    actual.update(plain)
+                    position += len(plain)
                 if position != size or actual.hexdigest() != digest:
                     # Roll back final chunk; caller may explicitly discard the
                     # failed transfer rather than bless a corrupted artifact.
@@ -188,7 +193,8 @@ class TransferStore:
                              (digest,offset)).fetchone()
             if row is None:
                 raise ValueError("Verified chunk unavailable")
-            return row[0], sha256(row[0]).hexdigest()
+            plain = self._codec.decode("chunk",f"{digest}:{offset}",row[0])
+            return plain, sha256(plain).hexdigest()
 
     def discard(self, digest):
         """Local owner cleanup only; not a remote command."""
