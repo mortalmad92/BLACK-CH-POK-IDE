@@ -103,6 +103,94 @@ def _t(en_text: str) -> str:
 
 
 
+def ask_generated_recovery_phrase(parent: tk.Misc, role: str) -> str | None:
+    """Display a one-time local backup phrase and verify full transcription."""
+    from . import recovery_phrase
+    if role not in ("MEMBER", "OWNER"):
+        raise ValueError("Unknown recovery role.")
+    title = f"BlackChpok · Фраза відновлення {role}"
+    phrase = recovery_phrase.generate()
+
+    class PhraseDialog(simpledialog.Dialog):
+        def body(self, master):
+            self.saved = tk.BooleanVar(master=self, value=False)
+            tk.Label(master, text=f"24 слова · {role}", font=("Segoe UI", 14, "bold"),
+                     pady=8).pack(anchor="w")
+            tk.Label(master, text="Запишіть усі слова в правильному порядку. "
+                     "Це фраза шифрування резервної копії, а не новий ключ гаманця. "
+                     "Не показуйте її нікому.", wraplength=480, justify="left").pack(anchor="w", pady=(0, 10))
+            words = tk.Frame(master)
+            words.pack(fill="x", pady=4)
+            for index, word in enumerate(phrase.split()):
+                tk.Label(words, text=f"{index+1:02d}. {word}", font=("Consolas", 11),
+                         anchor="w", width=16, padx=3, pady=4).grid(
+                             row=index // 3, column=index % 3, sticky="w")
+            actions = tk.Frame(master)
+            actions.pack(fill="x", pady=10)
+            tk.Button(actions, text="Копіювати", command=self.copy_phrase,
+                      padx=12, pady=5).pack(side="left")
+            tk.Button(actions, text="Зберегти у TXT", command=self.save_phrase,
+                      padx=12, pady=5).pack(side="left", padx=8)
+            self.status = tk.Label(master, text="", wraplength=480, justify="left")
+            self.status.pack(anchor="w")
+            tk.Checkbutton(master, text="Я зберіг(ла) всі 24 слова у безпечному місці",
+                           variable=self.saved).pack(anchor="w", pady=8)
+            return None
+
+        def copy_phrase(self):
+            if not messagebox.askyesno(title,
+                    "Буфер обміну може бути доступний іншим програмам та історії Windows. "
+                    "Скопіювати фразу?", parent=self):
+                return
+            try:
+                self.clipboard_clear()
+                self.clipboard_append(phrase)
+                self.status.configure(text="Скопійовано. Очистіть буфер обміну та його історію після використання.")
+            except tk.TclError:
+                self.status.configure(text="Не вдалося скопіювати фразу.")
+
+        def save_phrase(self):
+            if not messagebox.askyesno(title,
+                    "TXT міститиме незашифровану фразу. Зберігайте лише на приватному носії, "
+                    "не в Google Drive, OneDrive або спільній папці. Продовжити?", parent=self):
+                return
+            filename = filedialog.asksaveasfilename(parent=self, title="Зберегти фразу відновлення",
+                defaultextension=".txt", filetypes=[("Текстовий файл", "*.txt")],
+                initialfile=f"BlackChpok-{role}-recovery.txt", initialdir=str(Path.home()))
+            if not filename:
+                return
+            try:
+                recovery_phrase.save_text(Path(filename), phrase)
+            except (OSError, ValueError):
+                self.status.configure(text="Не вдалося зберегти. Виберіть новий файл; наявні файли не перезаписуються.")
+                return
+            self.status.configure(text="TXT збережено. Захистіть файл від стороннього доступу.")
+
+        def validate(self):
+            if not self.saved.get():
+                self.status.configure(text="Підтвердьте, що зберегли усі слова.")
+                return False
+            return True
+
+        def apply(self):
+            self.result = True
+
+    if PhraseDialog(parent, title=title).result is not True:
+        return None
+    # The phrase is no longer displayed when the user confirms it.
+    while True:
+        confirmation = simpledialog.askstring(title,
+            "Введіть або вставте усі 24 слова зі збереженої копії у правильному порядку:",
+            show="*", parent=parent)
+        if confirmation is None:
+            return None
+        if recovery_phrase.matches(phrase, confirmation):
+            return phrase
+        if not messagebox.askretrycancel(title,
+                "Фраза не збігається. Перевірте всі слова та їх порядок.", parent=parent):
+            return None
+
+
 def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str) -> str:
     """Secure dark modal with on-screen numeric keypad (anti-keylogger) for Vault PIN + Google Authenticator 6-digit code."""
     try:
@@ -953,44 +1041,32 @@ class WalletCabinetDialog(tk.Toplevel):
         include_owner = (getattr(self, "_encrypted_owner_session", None) is None
                          and self._owner_access_allowed()) and messagebox.askyesno(
             title, "Також створити зашифровану копію ключа власника?", parent=self)
-        code = ""
-        if chain.is_2fa_confirmed():
-            code = ask_2fa_numpad_dialog(self, chain, title,
-                                      "Підтвердьте створення резервної копії через Google Authenticator.")
-            if not code or code == "REBIND_NEEDED":
-                return
-        password = simpledialog.askstring(title, "Фраза відновлення (щонайменше 16 символів):",
-                                          show="*", parent=self)
-        if password is None:
-            return
-        if len(password) < 16:
-            messagebox.showwarning(title, "Потрібна довга унікальна фраза відновлення.", parent=self)
-            return
-        confirmation = simpledialog.askstring(title, "Повторіть фразу відновлення:",
-                                              show="*", parent=self)
-        if confirmation is None:
-            return
-        if password != confirmation:
-            messagebox.showwarning(title, "Фрази не збігаються. Копії не створено.", parent=self)
-            return
-        owner_password = owner_confirmation = None
+        from . import recovery_phrase
+        password = owner_password = code = None
         options = {}
-        if include_owner:
-            owner_password = simpledialog.askstring(title,
-                "Окрема унікальна фраза OWNER (не менше 16 символів):",
-                show="*", parent=self)
-            if owner_password is None:
-                return
-            if len(owner_password) < 16 or owner_password == password:
-                messagebox.showwarning(title, "Фраза OWNER має бути довгою та відмінною від фрази гаманця.", parent=self)
-                return
-            owner_confirmation = simpledialog.askstring(title, "Повторіть фразу OWNER:",
-                                                         show="*", parent=self)
-            if owner_confirmation != owner_password:
-                messagebox.showwarning(title, "Фрази OWNER не збігаються. Копії не створено.", parent=self)
-                return
-            options["owner_recovery_passphrase"] = owner_password
         try:
+            password = ask_generated_recovery_phrase(self, "MEMBER")
+            if not password:
+                return
+            if include_owner:
+                owner_password = ask_generated_recovery_phrase(self, "OWNER")
+                if not owner_password:
+                    return
+                if recovery_phrase.matches(password, owner_password):
+                    messagebox.showwarning(title, "Фрази MEMBER та OWNER мають бути різними.", parent=self)
+                    return
+                options["owner_recovery_passphrase"] = owner_password
+            # Ask for the short-lived code only after the user has saved
+            # and confirmed both phrases.
+            code = ""
+            if chain.is_2fa_confirmed():
+                code = ask_2fa_numpad_dialog(self, chain, title,
+                    "Підтвердьте створення резервної копії через Google Authenticator.")
+                if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
+                    return
+            if include_owner and not self._owner_access_allowed():
+                messagebox.showwarning(title, "Доступ OWNER більше не підтверджено.", parent=self)
+                return
             result = chain.prepare_encrypted_key_backup(
                 password, consent=True, include_owner=bool(include_owner), totp_code=code,
                 new_revision=True, **options)
@@ -1002,7 +1078,7 @@ class WalletCabinetDialog(tk.Toplevel):
                 parent=self)
             return
         finally:
-            password = confirmation = code = owner_password = owner_confirmation = ""
+            password = code = owner_password = None
             options.clear()
         if result.get("wallet") == "SYNCED" and (not include_owner or result.get("owner") == "SYNCED"):
             messagebox.showinfo(title,
