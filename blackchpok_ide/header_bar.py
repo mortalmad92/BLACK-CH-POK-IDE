@@ -160,8 +160,9 @@ class HeaderBar(tk.Frame):
         widgets.Tip(self.reveal_btn, "Показати бічну панель (Ctrl+B)")
         self._reveal_shown = False
 
-        logo = tk.Label(brand, text="\u25c8", bg=theme.BG_ALT, fg=theme.ACCENT, font=(UI_FONT, ICON_SIZE + 1, "bold"))
-        self.logo = logo; self._brand_vec_img = icons.get_icon("brand", color=theme.ACCENT, size=42); logo.configure(image=self._brand_vec_img, text=""); logo.pack(side="left")
+        self.logo = tk.Label(brand, bg=theme.BG_ALT, bd=0)
+        self.refresh_brand_icon()
+        self.logo.pack(side="left")
         brand_title = tk.Frame(brand, bg=theme.BG_ALT)
         brand_title.pack(side="left", padx=(6, 10))
         tk.Label(brand_title, text="BLACKCHPOK", bg=theme.BG_ALT, fg=theme.FG_BRIGHT, font=(UI_FONT, 12, "bold")).pack(side="left")
@@ -786,6 +787,11 @@ class HeaderBar(tk.Frame):
         bottom.place(relx=0, rely=1.0, relwidth=1.0, anchor="sw")
         self.bug_btn.lift()
         self.after(250, self._bind_hover_dropdowns)
+
+    def refresh_brand_icon(self) -> None:
+        self._brand_vec_img = icons.get_icon(
+            "brand", color=theme.ACCENT, size=36, palette=False, master=self.logo)
+        self.logo.configure(image=self._brand_vec_img)
 
     def _paint_chain_badge(self) -> None:
         pill = self.swarm_pill

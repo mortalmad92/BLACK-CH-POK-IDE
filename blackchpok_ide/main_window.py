@@ -334,7 +334,6 @@ class BlackChpokIDE(tk.Tk):
         # мишкою, і наступний запуск відкриється так само.
         self.minsize(1020, 640)
         self._apply_start_geometry()
-        self._apply_icon()
 
         self.theme = theme.Theme(self, settings.ui.font_family, settings.ui.font_size,
                                  scale=getattr(settings.ui, "ui_scale", 1.0))
@@ -342,6 +341,7 @@ class BlackChpokIDE(tk.Tk):
         # тож жодного «світлого спалаху» при старті.
         theme.set_mode(getattr(settings.ui, "theme", theme.DEFAULT_MODE))
         self.theme.apply()
+        self._apply_icon()
         self.bind("<Map>", self._apply_native_caption, add="+")
         # Чіткий рендер: без цього після оголошення DPI-обізнаності пункти
         # рахуються за старим припущенням 96 DPI і текст лишається дрібним.
@@ -666,19 +666,10 @@ class BlackChpokIDE(tk.Tk):
             widgets.apply_native_caption(self)
 
     def _apply_icon(self) -> None:
-        from .config import resource_dir
-
-        icon = resource_dir() / "assets" / "icon.ico"
-        if icon.exists():
-            try:
-                self.iconbitmap(str(icon))
-                return
-            except tk.TclError:
-                pass
         try:
-            self._window_icon = icons.get_icon("brand", color=theme.ACCENT, size=32, master=self)
-            if self._window_icon is not None:
-                self.iconphoto(True, self._window_icon)
+            self._window_icon = icons.get_icon(
+                "brand", color=theme.ACCENT, size=32, palette=False, master=self)
+            self.iconphoto(True, self._window_icon)
         except tk.TclError:
             pass
 
@@ -3443,6 +3434,7 @@ class BlackChpokIDE(tk.Tk):
             hb = getattr(self, "header_bar", None)
             if hb is not None:
                 hb.configure(bg=theme.BG_ALT)
+                hb.refresh_brand_icon()
                 hb._paint_chain_badge()
                 if hasattr(hb, "_neon_bar_canvas"):
                     hb._neon_bar_canvas.configure(bg=theme.BG_ALT)
@@ -3495,6 +3487,7 @@ class BlackChpokIDE(tk.Tk):
         """
         theme.switch_mode(mode, root=self, theme_obj=self.theme)
         self._apply_native_caption()
+        self._apply_icon()
         self.settings.ui.theme = theme.current_mode()
         self.settings.save()
         try:
