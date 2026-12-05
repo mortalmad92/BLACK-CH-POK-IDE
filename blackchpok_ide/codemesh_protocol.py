@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from hashlib import sha256
+from functools import cached_property
 import json
 import re
 
@@ -97,6 +98,7 @@ class Manifest:
     cap_micro: int
     deadline: int
     attempts: int = 3
+    parallel_limit: int = 4
 
     def __post_init__(self):
         identifier(self.network)
@@ -106,6 +108,7 @@ class Manifest:
         integer(self.cap_micro, 0, CAP_MICRO)
         integer(self.deadline, 1, 2**63 - 1)
         integer(self.attempts, 1, 8)
+        integer(self.parallel_limit, 1, 16)
         identifiers(self.group_gates, MAX_GATES)
         if not GROUP_GATES.issubset(self.group_gates):
             raise ValueError("Missing mandatory group gates")
@@ -113,9 +116,11 @@ class Manifest:
             raise ValueError("Invalid piece count")
         if any(type(piece) is not PieceSpec for piece in self.pieces):
             raise ValueError("Invalid piece spec")
+        if sum(len(piece.dependencies) for piece in self.pieces) > 8192:
+            raise ValueError("Dependency graph exceeds edge budget")
         topological_order(self.pieces)
 
-    @property
+    @cached_property
     def digest(self):
         return commitment("manifest", asdict(self))
 

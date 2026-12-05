@@ -1,0 +1,228 @@
+"""Owner-first bounded background execution adapter (review/testnet).
+
+No actual GPU or OS sandbox implementation here. A trusted backend adapter
+must implement cooperative cancellation, real isolation and bounded output.
+The gate stays held until the adapter returns; it never kills the owner's
+model or frees resources solely because a timeout elapsed.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from queue import Full, Queue
+from threading import Event, Lock, Thread
+
+from .codemesh_execution import RemoteRequest
+from .codemesh_protocol import digest_value, integer
+from .provider_admission import OwnerFirstAdmission
+
+MAX_OUTPUT = 262144
+
+
+@dataclass(frozen=True)
+class Outcome:
+    request_digest: str
+    status: str
+    output: bytes = b""
+
+    def __post_init__(self):
+        digest_value(self.request_digest)
+        if self.status not in ("completed", "canceled", "expired", "failed", "deferred"):
+            raise ValueError("Unknown execution state")
+        if type(self.output) is not bytes or len(self.output) > MAX_OUTPUT:
+            raise ValueError("Invalid bounded output")
+        if self.status != "completed" and self.output:
+            raise ValueError("Failed jobs cannot publish successful output")
+
+
+class BackgroundExecutor:
+    """One background worker; explicit opt-in, no automatic start or sharing.
+
+    admit(request) must validate the funded testnet lease, role and content
+    scope; the callback is a trusted local policy, not remote input.
+    execute(request, stop) must return only after the actual backend stops.
+    A successful Outcome is a candidate, NOT a proof of quality or payment.
+    """
+    def __init__(self, gate, *, admit, execute, queue_limit=8, clock=None):
+        if not isinstance(gate, OwnerFirstAdmission) or not callable(admit) or not callable(execute):
+            raise ValueError("Explicit trusted adapters required")
+        integer(queue_limit, 1, 32)
+        self.gate = gate
+        self.admit = admit
+        self.execute = execute
+        if clock is None:
+            from time import time
+            clock = time
+        self.clock = clock
+        self._queue = Queue(maxsize=queue_limit)
+        self._lock = Lock()
+        self._wake = Event()
+        self._stopping = Event()
+        self._thread = None
+        self._states = {}
+        self._cancel = {}
+        self._active = None
+        self._uncertain_lease = None
+        self._capacity = queue_limit + 1
+        self._max_results = self._capacity * 4
+        self._acknowledged = set()
+
+    def start(self):
+        with self._lock:
+            if self._thread is not None:
+                raise RuntimeError("Executor already started; create a new instance after stop")
+            self._thread = Thread(target=self._loop, daemon=True,
+                                  name="BlackChpokBackground")
+            self._thread.start()
+
+    def submit(self, request, *, token_cap):
+        """Fast bounded enqueue. No blocking remote call on the UI thread."""
+        if type(request) is not RemoteRequest:
+            raise ValueError("Expected immutable remote request")
+        integer(token_cap, 1, 128)
+        key = request.digest
+        with self._lock:
+            if (self._thread is None or self._stopping.is_set()
+                    or int(self.clock()) >= request.deadline):
+                return False
+            if key in self._states or key in self._acknowledged or len(self._acknowledged)>=16384:
+                return False  # A duplicate is not another inference.
+            if len(self._states) >= self._max_results:
+                return False  # Explicit acknowledgment/retention is required.
+            if self._queue.full():
+                return False
+            self._states[key] = "queued"
+            self._cancel[key] = Event()
+            try:
+                self._queue.put_nowait((request, token_cap, key))
+            except Full:
+                self._states.pop(key, None)
+                self._cancel.pop(key, None)
+                return False
+            self._wake.set()
+            return True
+
+    def state(self, key):
+        with self._lock:
+            return "acknowledged" if key in self._acknowledged else self._states.get(key)
+
+    def cancel(self, key):
+        with self._lock:
+            event = self._cancel.get(key)
+            if event is None or isinstance(self._states.get(key), Outcome):
+                return False
+            event.set()
+            self._wake.set()
+            return True
+
+    def acknowledge(self, key):
+        """Drop a terminal result after durable consumer reconciliation.
+
+        Keep a small tombstone until the executor is stopped: replay defense
+        across restarts belongs to the signed lease journal, not this object.
+        """
+        with self._lock:
+            if not isinstance(self._states.get(key), Outcome):
+                return False
+            self._states.pop(key)
+            self._acknowledged.add(key)
+            self._cancel.pop(key, None)
+            return True
+
+    def stop(self):
+        """Signal cancellation and return immediately; UI must not join."""
+        with self._lock:
+            self._stopping.set()
+            for event in self._cancel.values():
+                event.set()
+            self._wake.set()
+
+    def confirm_backend_stopped(self):
+        """Trusted local adapter only, after independently confirming stop.
+
+        No remote route may call this. Sharing remains disabled until explicit
+        local reconfiguration and verified capacity.
+        """
+        with self._lock:
+            lease = self._uncertain_lease
+            if lease is None:
+                return False
+            if not self.gate.finish_remote(lease):
+                return False
+            self._uncertain_lease = None
+            return True
+
+    def stopped(self):
+        with self._lock:
+            return self._thread is not None and not self._thread.is_alive()
+
+    def _finish(self, key, status, output=b""):
+        with self._lock:
+            self._states[key] = Outcome(key, status, output)
+            self._active = None
+
+    def _loop(self):
+        from queue import Empty
+        while True:
+            if self._stopping.is_set() and self._queue.empty():
+                return
+            try:
+                request, cap, key = self._queue.get(timeout=0.2)
+            except Empty:
+                continue
+            try:
+                self._run(request, cap, key)
+            except Exception:
+                self._finish(key, "failed")
+            finally:
+                self._queue.task_done()
+
+    def _run(self, request, cap, key):
+        with self._lock:
+            cancel = self._cancel[key]
+        if cancel.is_set() or self._stopping.is_set():
+            self._finish(key, "canceled")
+            return
+        if int(self.clock()) >= request.deadline:
+            self._finish(key, "expired")
+            return
+        if self.admit(request) is not True:
+            self._finish(key, "deferred")
+            return
+        lease = self.gate.try_remote(cap)
+        if lease is None:
+            self._finish(key, "deferred")
+            return
+        backend_returned = False
+        try:
+            with self._lock:
+                self._states[key] = "running"
+                self._active = key
+
+            def should_stop():
+                return (cancel.is_set() or self._stopping.is_set()
+                        or self.gate.remote_should_stop(lease) or int(self.clock()) >= request.deadline)
+
+            if should_stop():
+                backend_returned = True  # Never started.
+                self._finish(key, "canceled")
+                return
+            # Adapter checks this predicate at bounded intervals and MUST
+            # wait for real backend termination before returning.
+            output = self.execute(request, should_stop)
+            backend_returned = True
+            if should_stop():
+                self._finish(key, "expired" if int(self.clock()) >= request.deadline
+                             else "canceled")
+            elif type(output) is not bytes or not 1 <= len(output) <= MAX_OUTPUT:
+                self._finish(key, "failed")
+            else:
+                self._finish(key, "completed", output)
+        finally:
+            if backend_returned:
+                self.gate.finish_remote(lease)
+            else:
+                # Exception is not proof that a GPU/subprocess actually stopped.
+                # Fail closed until the trusted local adapter confirms release.
+                self.gate.configure(enabled=False,cancellation_verified=False)
+                with self._lock:
+                    self._uncertain_lease = lease

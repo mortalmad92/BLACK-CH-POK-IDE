@@ -49,6 +49,7 @@ class OwnerFirstAdmission:
         self._enabled = False
         self._cancellation_verified = False
         self._spare = False
+        self._capacity_until: float | None = None
         self._local = set()
         self._remote: RemoteLease | None = None
         self._not_before = clock()
@@ -66,13 +67,29 @@ class OwnerFirstAdmission:
             if not enabled or not cancellation_verified:
                 self._cancel_locked()
 
-    def set_spare_capacity(self, available: bool) -> None:
+    def set_spare_capacity(self, available: bool, *, valid_for_s: float | None = None) -> None:
         if type(available) is not bool:
             raise ValueError("Expected explicit capacity observation")
+        if valid_for_s is not None and (type(valid_for_s) not in (int,float)
+                or not 0 < valid_for_s <= 60):
+            raise ValueError("Invalid observation lifetime")
         with self._lock:
             self._spare = available
+            self._capacity_until = self._clock()+valid_for_s if available and valid_for_s is not None else None
             if not available:
                 self._cancel_locked()
+
+    def _capacity_current_locked(self) -> bool:
+        if self._capacity_until is not None and self._clock() >= self._capacity_until:
+            self._spare = False
+            self._cancel_locked()
+        return self._spare
+
+    def remote_should_stop(self, lease: RemoteLease) -> bool:
+        """Check observation freshness even if a sampler has stalled."""
+        with self._lock:
+            return (lease is not self._remote or not self._capacity_current_locked()
+                    or lease.stop_requested)
 
     def request_local(self) -> object:
         """Register owner demand without waiting for backend cancellation."""
@@ -100,7 +117,7 @@ class OwnerFirstAdmission:
             raise ValueError("Remote request exceeds bounded token policy")
         with self._lock:
             if (not self._enabled or not self._cancellation_verified
-                    or not self._spare or self._local or self._remote is not None
+                    or not self._capacity_current_locked() or self._local or self._remote is not None
                     or self._clock() < self._not_before):
                 return None
             self._remote = RemoteLease(max_tokens)

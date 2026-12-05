@@ -1,0 +1,115 @@
+"""Explicit local provisioning of encrypted CodeMesh testnet stores.
+
+The caller supplies a private application-owned root (not a workspace or
+shared folder). Never create a key when reopening an existing job. Failure
+during provisioning leaves the directory intact for operator reconciliation.
+No private network authorization or wallet operations.
+"""
+from __future__ import annotations
+
+import os
+import stat
+from pathlib import Path
+
+from .codemesh_keys import JobKeys
+from .codemesh_protocol import Manifest, digest_value
+from .codemesh_journal import PieceJournal
+from .codemesh_transfer import TransferStore
+from .codemesh_coordinator import MeshCoordinator
+from .codemesh_privacy import RevocationStore
+
+
+def _directory(path):
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or path.is_symlink():
+        raise ValueError("Expected private real directory")
+    if getattr(info,"st_file_attributes",0) & 0x400:
+        raise ValueError("Reparse-point directory refused")
+    if os.name=="posix" and (info.st_uid!=os.getuid() or info.st_mode & 0o077):
+        raise PermissionError("Job directory must be private to the local user")
+    return path
+
+
+def _regular(path):
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or path.is_symlink() or info.st_nlink!=1
+            or getattr(info,"st_file_attributes",0) & 0x400):
+        raise ValueError("Unsafe database path")
+    if os.name=="posix" and info.st_uid!=os.getuid():
+        raise PermissionError("Database ownership mismatch")
+
+
+class EncryptedJobStores:
+    """Trusted host factory; Windows ACLs and parent paths are host obligations.
+
+    Store creation is explicit and serialized by atomic directory creation.
+    Opening is separate and never creates missing databases. The host must
+    ensure exclusive process ownership and protect the directory against
+    replacement; path checks alone are not a hostile-filesystem sandbox.
+    """
+    def __init__(self, root, manifest, recipient, keys, *, create=False):
+        if type(manifest) is not Manifest or manifest.network!="testnet":
+            raise ValueError("Only a controlled testnet manifest is supported")
+        if type(keys) is not JobKeys or type(create) is not bool:
+            raise ValueError("Explicit key manager and lifecycle required")
+        self.manifest = manifest
+        self.recipient = digest_value(recipient)
+        self._keys = keys
+        root = _directory(Path(root))
+        self.path = root/(manifest.digest+"-"+self.recipient)
+        if create:
+            # mkdir fences accidental reinitialization, even after a crash.
+            self.path.mkdir(mode=0o700,exist_ok=False)
+            _directory(self.path)
+            self._key = keys.create(manifest.digest,self.recipient)
+        else:
+            _directory(self.path)
+            self._key = keys.open(manifest.digest,self.recipient)
+        self._creating = create
+        self._opened = set()
+
+    def _path(self,name):
+        if name in self._opened:
+            raise RuntimeError("Store already opened by this factory")
+        path = self.path/name
+        if self._creating:
+            # A new factory may provision each named store once.
+            if path.exists() or path.is_symlink():
+                raise FileExistsError("Database already exists")
+        else:
+            _regular(path)
+        self._opened.add(name)
+        return path
+
+    def journal(self, *, trusted_keys, allowed_environments, clock=None):
+        options = {} if clock is None else {"clock":clock}
+        return PieceJournal(self._path("pieces.sqlite"),self.manifest,
+                            trusted_keys=trusted_keys,
+                            allowed_environments=allowed_environments,
+                            storage_key=self._key,**options)
+
+    def transfer(self):
+        return TransferStore(self._path("transfer.sqlite"),
+                             manifest=self.manifest.digest,recipient=self.recipient,
+                             storage_key=self._key)
+
+    def coordinator(self,journal,*,inputs,peers,client_for,allowed_keys,environment,clock=None,reputation=None):
+        if (not isinstance(journal,PieceJournal) or journal.manifest.digest!=self.manifest.digest
+                or Path(journal.path)!=self.path/"pieces.sqlite"):
+            raise ValueError("Journal belongs to a different job factory")
+        options = {} if clock is None else {"clock":clock}
+        return MeshCoordinator(self._path("coordinator.sqlite"),journal,
+            inputs=inputs,peers=peers,client_for=client_for,allowed_keys=allowed_keys,
+            environment=environment,storage_key=self._key,reputation=reputation,**options)
+
+    def revocations(self):
+        return RevocationStore(self._path("revocations.sqlite"),manifest=self.manifest.digest)
+
+    def close(self):
+        """Drop this factory's reference; already opened stores retain keys.
+
+        Host must stop all workers and discard store instances before
+        retiring credentials. No claim of Python memory zeroization.
+        """
+        self._key = None
+        self._opened.update(("pieces.sqlite","transfer.sqlite","coordinator.sqlite","revocations.sqlite"))

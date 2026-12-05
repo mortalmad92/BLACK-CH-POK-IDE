@@ -142,6 +142,7 @@ def chat(
     max_tokens: int | None = None,
     should_stop: Callable[[], bool] | None = None,
     timeout: float | None = None,
+    require_loaded: bool = False,
 ) -> dict[str, Any]:
     """Блокуюча генерація у форматі відповіді OpenAI.
 
@@ -156,7 +157,15 @@ def chat(
     (заміряно ``tools/check_stability.py``: 600 і 855 с із ``active 1``).
     Тепер виклик передає власний тайм-аут із налаштувань.
     """
-    rt = _ensure_loaded(model)
+    if require_loaded:
+        # Remote provider work must not trigger model load or eviction.
+        # Host must hold the shared model lifecycle/admission boundary.
+        rt = runtime()
+        if (not model or not rt.engine.loaded
+                or not same_model(rt.engine.model_path, model)):
+            raise EngineError("Requested preloaded model unavailable")
+    else:
+        rt = _ensure_loaded(model)
     started = time.perf_counter()
     payload_in = rt.generate(
         messages,

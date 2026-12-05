@@ -27,6 +27,8 @@ from .agent import AgentEvent, AgentRunner
 from .agent_tools import ToolRegistry
 from .config import Settings
 from . import i18n, icons
+from .chat_activity_view import project_activity, result_group
+from .chat_activity_ribbon import ActivityRibbon
 
 LOG = logging.getLogger("blackchpok.chat")
 
@@ -49,8 +51,8 @@ _DEFAULT_BODY_LINES = 60
 #: файл», а не «покажи код». Раніше кожен ``read_file`` вивалював у чат
 #: сотні рядків коду (з номерами рядків), стрічка розросталась, прокрутка
 #: смикалась, а власне відповідь агента губилась під простирадлом коду.
-#: Повний результат нікуди не зникає: він лишається за кліком у вікні
-#: «Результат інструмента» (``_show_full``).
+#: Отриманий результат доступний за кліком у вбудованому перегляді
+#: чату (``_show_full``).
 QUIET_RESULT_TOOLS = frozenset({"read_file", "read_files"})
 
 #: Абсолютний запобіжник: довший текст показуємо з власною прокруткою.
@@ -791,6 +793,12 @@ class ChatPanel(tk.Frame):
 
         # The new tabs are projections of received events, not model claims.
         self._activity = work_log.ActivityLedger()
+        self._activity_ribbon = ActivityRibbon(self.thoughts_dock)
+        self._activity_ribbon.grid(row=1,column=0,columnspan=2,sticky="ew",padx=10,pady=(2,4))
+        self._activity_ribbon.grid_remove()
+        self._activity_visual_dirty = False
+        self._activity_visual_last = 0.0
+        self._activity_visual_lang = i18n.get_lang()
         self._activity_text = tk.Text(self.thoughts_dock, height=int(self._thoughts_text.cget("height")),
             bg=theme.BG_CARD, fg=theme.FG, font=theme.font(10), wrap="word",
             bd=0, highlightthickness=0, padx=12, pady=8, state="disabled",
@@ -802,6 +810,11 @@ class ChatPanel(tk.Frame):
         self._activity_text.tag_configure("action", foreground=theme.ACCENT, underline=True)
         self._activity_text.tag_configure("error", foreground=theme.ERROR)
         widgets.attach_edit_actions(self._activity_text, readonly=True)
+        self._inline_result = None
+        self._activity_back = _ttk.Button(_td_head, text=i18n.tr("activity.back"),
+            command=lambda: self._show_timeline("results"))
+        self._activity_copy = _ttk.Button(_td_head, text=i18n.tr("activity.copy_result"),
+            command=self._copy_inline_result)
 
         # Collapsing the log changes only its presentation.
         self._timeline_mode = "collapsed"
@@ -810,6 +823,10 @@ class ChatPanel(tk.Frame):
 
         def _show_timeline(mode):
             self._timeline_mode = mode
+            if mode != "result_detail":
+                self._inline_result = None
+                self._activity_back.pack_forget()
+                self._activity_copy.pack_forget()
             if mode != "collapsed":
                 self.thoughts_dock.grid()
             elif not getattr(self, "_thought_stages", ()) and not self._activity.rows:
@@ -832,11 +849,19 @@ class ChatPanel(tk.Frame):
                 self._activity_text.grid()
                 self._thoughts_scroll.configure(command=self._activity_text.yview)
                 self._thoughts_scroll.grid()
+            elif mode == "result_detail":
+                self._activity_back.configure(text=i18n.tr("activity.back"))
+                self._activity_copy.configure(text=i18n.tr("activity.copy_result"))
+                self._activity_back.pack(side="right")
+                self._activity_copy.pack(side="right")
+                self._activity_text.grid()
+                self._thoughts_scroll.configure(command=self._activity_text.yview)
+                self._thoughts_scroll.grid()
             if mode != "collapsed":
                 self._thoughts_grip.grid()
             _td_btn.configure(text="▸" if mode == "collapsed" else "▾")
             for key, button in self._timeline_tabs.items():
-                button.set_active(mode == key)
+                button.set_active(mode == key or (mode == "result_detail" and key == "results"))
 
         self._show_timeline = _show_timeline
         _td_btn = widgets.HoverLabel(
@@ -2228,8 +2253,13 @@ class ChatPanel(tk.Frame):
         # План належить стрічці: новий чат не має починатись із етапів
         # попереднього завдання.
         self._agent_plan_stages = []
+        if hasattr(self, "stage_strip"):
+            self.stage_strip.clear()
         if hasattr(self, "_activity"):
             self._activity.clear()
+            if hasattr(self, "_activity_ribbon"):
+                self._activity_ribbon.show_view(project_activity(self._activity.rows))
+            self._activity_visual_dirty = False
             self._show_timeline("collapsed")
             self.thoughts_dock.grid_remove()
             self._render_activity()
@@ -3770,6 +3800,7 @@ class ChatPanel(tk.Frame):
             except queue.Empty:
                 pass
         self._flush_stream()
+        self._flush_activity_visual()
         try:
             if self._timer_alive():
                 self._events_after = self.after(90, self._poll_events)
@@ -4786,18 +4817,42 @@ class ChatPanel(tk.Frame):
             except Exception:
                 pass
 
+    def _flush_activity_visual(self) -> None:
+        if not hasattr(self, "_activity_ribbon"):
+            return
+        lang=i18n.get_lang()
+        language_changed=lang!=self._activity_visual_lang
+        if not getattr(self, "_activity_visual_dirty", False) and not language_changed:
+            return
+        now=time.monotonic()
+        if now-self._activity_visual_last<0.125:
+            return
+        self._activity_visual_last=now
+        self._activity_visual_lang=lang
+        self._activity_visual_dirty=False
+        try:
+            self._activity_ribbon.show_view(project_activity(self._activity.rows))
+            if self._timeline_mode in ("files", "commands", "results"):
+                self._render_activity()
+            elif language_changed and self._timeline_mode=="result_detail":
+                self._activity_back.configure(text=i18n.tr("activity.back"))
+                self._activity_copy.configure(text=i18n.tr("activity.copy_result"))
+                self._paint_inline_result()
+        except (ValueError,tk.TclError):
+            # A presentation error cannot break the agent event loop.
+            LOG.debug("Activity visual projection unavailable",exc_info=True)
+
     def _record_activity(self, event: AgentEvent) -> None:
         self._activity.record(event)
+        self._activity_visual_dirty=True
         self.thoughts_dock.grid()
-        if self._timeline_mode in ("files", "commands", "results"):
-            self._render_activity()
 
     def _open_activity_file(self, path: str) -> None:
         try:
             root = Path(self.registry.root).resolve()
             target = (root / path).resolve()
             if not target.is_relative_to(root) or not target.is_file():
-                raise ValueError("Файл недоступний у поточному проєкті")
+                raise ValueError(i18n.tr("activity.unavailable_file"))
             if self.on_open_file:
                 self.on_open_file(str(target), 0)
             else:
@@ -4816,16 +4871,22 @@ class ChatPanel(tk.Frame):
         for tag in view.tag_names():
             if tag.startswith("activity_"):
                 view.tag_delete(tag)
-        if not rows:
-            view.insert("end", {
-                "files": "Ще немає підтверджених змін файлів.",
-                "commands": "Ще немає викликів команд.",
-                "results": "Ще немає результатів інструментів.",
-            }.get(mode, ""))
+        if not rows and mode in ("files","commands","results"):
+            view.insert("end", i18n.tr("activity.no."+mode))
+        if mode == "results":
+            groups=("files","captures","checks","commands","other")
+            order={group:i for i,group in enumerate(groups)}
+            rows=sorted(rows,key=lambda row:order[result_group(row)])
+        previous=None
         for index, row in enumerate(rows):
             tag = f"activity_{index}"
-            status = "Очікує результату" if row["ok"] is None else (
-                "Успішно" if row["ok"] else "Помилка")
+            if mode == "results":
+                group=result_group(row)
+                if group!=previous:
+                    view.insert("end",i18n.tr("activity.group."+group)+"\n","title")
+                    previous=group
+            status = i18n.tr("activity.state."+("pending" if row["ok"] is None else
+                "success" if row["ok"] is True else "failed"))
             if mode == "files":
                 path = row["path"]
                 view.insert("end", path + "\n", ("action", tag))
@@ -4836,7 +4897,7 @@ class ChatPanel(tk.Frame):
                 view.insert("end", title + "\n", "title")
                 view.insert("end", status + "\n", "error" if row["ok"] is False else ())
                 if row["result"]:
-                    view.insert("end", "Переглянути отриманий результат\n", ("action", tag))
+                    view.insert("end", i18n.tr("activity.open_result")+"\n", ("action", tag))
                     view.tag_bind(tag, "<ButtonRelease-1>",
                                   lambda _e, value=row["result"]: self._show_full(value))
             view.insert("end", "\n")
@@ -4981,20 +5042,35 @@ class ChatPanel(tk.Frame):
             rel = target
         self._show_diff(str(rel), old_text, new_text)
 
+    def _copy_inline_result(self) -> None:
+        if self._inline_result is not None:
+            self._copy(self._inline_result)
+
     def _show_full(self, text: str) -> None:
-        if self.on_apply_code:
-            pass
-        win = tk.Toplevel(self)
-        win.title("Результат інструмента")
-        win.configure(bg=theme.BG)
-        win.geometry("760x520")
-        win.transient(self.winfo_toplevel())
-        box = tk.Text(win, wrap="word", bg=theme.BG_EDITOR, fg=theme.FG, bd=0,
-                      highlightthickness=0, font=self.fonts.mono_small, padx=12, pady=10)
-        box.pack(fill="both", expand=True, padx=8, pady=8)
-        box.insert("1.0", text)
+        """Inspect the received tool result inside the existing chat dock."""
+        if not isinstance(text, str):
+            return
+        self._inline_result = text
+        self._show_timeline("result_detail")
+        self._paint_inline_result()
+
+    def _paint_inline_result(self) -> None:
+        if self._inline_result is None:
+            return
+        text=self._inline_result
+        box=self._activity_text
+        box.configure(state="normal")
+        box.delete("1.0","end")
+        for tag in box.tag_names():
+            if tag.startswith("activity_"):
+                box.tag_delete(tag)
+        box.insert("end",i18n.tr("activity.result_detail")+"\n\n","title")
+        limit=128_000
+        box.insert("end",text[:limit])
+        if len(text)>limit:
+            box.insert("end","\n\n"+i18n.tr("activity.result_truncated",count=limit))
         box.configure(state="disabled")
-        widgets.Chip(win, "Закрити", win.destroy).pack(anchor="e", padx=10, pady=(0, 10))
+        box.yview_moveto(0)
 
     def _note(self, text: str, *, kind: str = "info") -> None:
         colour = {"error": theme.ERROR, "info": theme.FG_FAINT}.get(kind, theme.FG_FAINT)

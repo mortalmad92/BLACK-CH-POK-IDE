@@ -274,6 +274,9 @@ def register_all(window) -> None:
         "view.preview", "Live Preview", "Вигляд", window.toggle_preview,
         "Ctrl+Alt+V", group="view", level=commands.MENU))
     register(commands.Command(
+        "view.live_studio", "Live Studio", "Вигляд", lambda: window.open_live_studio(),
+        group="view", level=commands.MENU))
+    register(commands.Command(
         "view.focus", "Тільки чат", "Вигляд", window.toggle_focus_mode,
         "Ctrl+Alt+F", group="view", level=commands.MENU))
     register(commands.Command(

@@ -1,0 +1,80 @@
+"""Deferred regression tests for the read-only chat activity projection."""
+import unittest
+from dataclasses import asdict
+from blackchpok_ide.chat_activity_view import project_activity, result_group, MAX_RECORDS, MAX_MARKS
+
+
+class ChatActivityViewTests(unittest.TestCase):
+    def test_empty(self):
+        view=project_activity([])
+        self.assertEqual(view.retained,0)
+        self.assertEqual(view.marks,())
+
+    def test_tool_outcomes_are_not_project_acceptance(self):
+        rows=[{"name":"read_file","ok":True},
+              {"name":"python_check","ok":False},
+              {"name":"web_screenshot","ok":None}]
+        view=project_activity(rows)
+        self.assertEqual((view.succeeded,view.failed,view.pending),(1,1,1))
+        self.assertEqual(tuple((m.category,m.state) for m in view.marks),
+                         (("read","success"),("check","failed"),("vision","pending")))
+
+    def test_bound_and_order(self):
+        rows=[{"name":"read_file","ok":True} for _ in range(MAX_RECORDS+5)]
+        rows[-1]={"name":"write_file","ok":False}
+        view=project_activity(rows)
+        self.assertEqual(view.retained,MAX_RECORDS)
+        self.assertEqual(len(view.marks),MAX_MARKS)
+        self.assertEqual(view.succeeded,MAX_RECORDS-1)
+        self.assertEqual(view.marks[-1].number,MAX_RECORDS)
+        self.assertEqual(view.marks[-1].category,"code")
+
+    def test_raw_data_never_enters_projection(self):
+        secret="SYNTHETIC_PRIVATE_FIXTURE"
+        row={"name":secret,"ok":None,"arguments":secret,"id":secret,
+             "command":secret,"result":secret,"path":secret}
+        view=project_activity([row])
+        self.assertEqual(view.marks[0].category,"other")
+        self.assertNotIn(secret,repr(asdict(view)))
+        self.assertEqual(row["path"],secret)
+
+    def test_outcomes_deduplicate_paths_and_distinguish_tool_reports(self):
+        rows=[
+            {"name":"write_file","ok":True,"path":"fixture.py"},
+            {"name":"edit_file","ok":True,"path":"fixture.py"},
+            {"name":"edit_file","ok":False,"path":"other.py"},
+            {"name":"web_screenshot","ok":True},
+            {"name":"web_screenshot","ok":None},
+            {"name":"get_image_dimensions","ok":True},
+            {"name":"python_check","ok":True},
+            {"name":"web_audit","ok":False},
+            {"name":"run_command","ok":True,"command":"synthetic"},
+            {"name":"run_command","ok":False},
+        ]
+        o=project_activity(rows).outcomes
+        self.assertEqual((o.changed_files,o.captures_reported), (1,1))
+        self.assertEqual((o.checks_succeeded,o.checks_failed),(1,1))
+        self.assertEqual((o.commands_succeeded,o.commands_failed),(1,1))
+        self.assertEqual(result_group(rows[0]),"files")
+        self.assertEqual(result_group(rows[3]),"captures")
+        self.assertEqual(result_group(rows[5]),"other")
+        self.assertEqual(result_group(rows[6]),"checks")
+        self.assertEqual(result_group(rows[8]),"commands")
+
+    def test_outcome_summary_is_bounded_and_not_raw_data(self):
+        secret="SYNTHETIC_PRIVATE_FIXTURE"
+        rows=[{"name":"write_file","ok":True,"path":secret}]
+        rows.extend({"name":"read_file","ok":True} for _ in range(MAX_RECORDS))
+        view=project_activity(rows)
+        self.assertEqual(view.outcomes.changed_files,0)
+        self.assertNotIn(secret,repr(asdict(view)))
+
+    def test_invalid_outcome_is_not_success(self):
+        with self.assertRaises(ValueError):
+            project_activity([{"name":"run_command","ok":1}])
+        with self.assertRaises(ValueError):
+            project_activity([None])
+
+
+if __name__=="__main__":
+    unittest.main()

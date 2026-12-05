@@ -726,6 +726,7 @@ class BlackChpokIDE(tk.Tk):
         view_menu.add_command(label="Панель агента", accelerator="Ctrl+Alt+B", command=self.toggle_chat)
         view_menu.add_command(label="Колонка контексту", command=self.toggle_context)
         view_menu.add_command(label="Live Preview", accelerator="Ctrl+Alt+V", command=self.toggle_preview)
+        view_menu.add_command(label="Live Studio", command=self.open_live_studio)
         view_menu.add_command(label="Термінал", accelerator="Ctrl+`", command=self.toggle_terminal)
         view_menu.add_command(label="Сайт у браузері", accelerator="Ctrl+Alt+P",
                               command=self.open_site)
@@ -1657,6 +1658,7 @@ class BlackChpokIDE(tk.Tk):
         # 2b. Горизонтальний поділ: діалог | робоча область | контекст.
         self.h_split = ttk.PanedWindow(self.main_area, orient="horizontal")
         self.h_split.grid(row=1, column=0, sticky="nsew")
+        self._studio_shown = False
 
         # ── колонка діалогу (ЦЕНТРАЛЬНА)
         self.conversation_host = tk.Frame(self.h_split, bg=theme.BG, bd=0,
@@ -1686,6 +1688,7 @@ class BlackChpokIDE(tk.Tk):
         self.agent_new_chat_btn = widgets.IconButton(agent_header, "＋", self.new_chat_session,
                            tooltip="Новий чат")
         self.agent_new_chat_btn.pack(side="right", padx=4)
+        ttk.Button(agent_header, text="Live Studio", command=self.open_live_studio).pack(side="right", padx=4)
 
         # Вертикальний поділ: стрічка діалогу зверху, композер знизу.
         self.v_split = ttk.PanedWindow(self.conversation_host, orient="vertical")
@@ -1707,6 +1710,7 @@ class BlackChpokIDE(tk.Tk):
         self.chat.on_queue_task = self._queue_from_chat
         self.chat.on_split_task = self._split_task_to_queue
         self.chat.on_open_queue = lambda: self.show_bottom("tasks")
+        self.chat.stage_strip.set_studio_command(self.open_live_studio)
         self.chat.on_open_skills = lambda: self.show_side("skills")
         self.chat.on_new_chat = self._on_new_chat
         self.chat.on_busy_change = self._on_chat_busy
@@ -2206,6 +2210,7 @@ class BlackChpokIDE(tk.Tk):
                 "context": layout.clamp(
                     self.layout.get("context_width", self.settings.ui.context_width),
                     170, theme.CONTEXT_MAX_WIDTH),
+                "studio": self.layout.get("studio_width", 440),
                 "preview": self.layout.get("preview_width",
                     max(theme.PREVIEW_WIDTH, int(total * 0.36))),
             }
@@ -2307,6 +2312,8 @@ class BlackChpokIDE(tk.Tk):
                  str(self.centre): "editor",
                  str(self.context_host): "context",
                  str(self.preview_host): "preview"}
+        if hasattr(self, "live_studio"):
+            names[str(self.live_studio)] = "studio"
         return [names.get(str(pane), str(pane)) for pane in panes]
 
     def _remember_layout(self) -> None:
@@ -2335,6 +2342,8 @@ class BlackChpokIDE(tk.Tk):
                     self.layout.set("chat_split", spans["chat"])
                 if spans.get("context", 0) >= 170:
                     self.layout.set("context_width", spans["context"])
+                if spans.get("studio", 0) >= 240:
+                    self.layout.set("studio_width", spans["studio"])
                 if spans.get("preview", 0) >= 100:
                     self.layout.set("preview_width", spans["preview"])
             height = self.v_split.winfo_height()
@@ -2356,6 +2365,7 @@ class BlackChpokIDE(tk.Tk):
             ("context", self._context_shown), ("preview", self._preview_shown),
             ("bottom", self._bottom_shown), ("dock_maximized", self._dock_maximized),
             ("browser_focused", self._browser_focused),
+            ("studio", self._studio_shown),
         ):
             self.layout.set_visible(key, value)
         pages = {"tasks": self.task_center, "terminal": self.terminal,
@@ -2396,6 +2406,8 @@ class BlackChpokIDE(tk.Tk):
             page = pages.get(saved.get_text("bottom_tab", "tasks"), self.task_center)
             self.bottom_tabs.select(page)
             self.toggle_bottom(saved.is_visible("bottom", self.settings.ui.bottom_visible))
+        if saved.is_visible("studio", False) and self._chat_shown:
+            self.open_live_studio()
         if saved.is_visible("browser_focused", False) and self._preview_shown:
             self.toggle_browser_focus(True)
         if saved.is_visible("dock_maximized", False) and self._bottom_shown:
@@ -6494,7 +6506,8 @@ class BlackChpokIDE(tk.Tk):
     def _auto_dispatch_plan_to_swarm(self, steps: list[Any]) -> bool:
         """Automatically runs multi-step plans via P2P Swarm subagents when online peers are available."""
         p2p = getattr(self, "swarm_p2p", None)
-        if p2p is None or not steps or len(steps) < 2:
+        if (p2p is None or not steps or len(steps) < 2
+                or not p2p.legacy_fixture_inference_available()):
             return False
         online_peers = p2p.rank_best_peers()
         if not online_peers:
@@ -6515,7 +6528,7 @@ class BlackChpokIDE(tk.Tk):
     def _enrich_with_blockchain_subagents(self, user_text: str) -> str:
         """Automatically delegates sub-tasks to online BlackChpok Chain ($CHPOK) peers and injects results for the local agent."""
         p2p = getattr(self, "swarm_p2p", None)
-        if p2p is None:
+        if p2p is None or not p2p.legacy_fixture_inference_available():
             return user_text
         peers = p2p.rank_best_peers()
         if not peers:
@@ -6544,6 +6557,11 @@ class BlackChpokIDE(tk.Tk):
         clean = str(user_text or "").strip()
         if not clean.lower().startswith("/swarm_plan"):
             return False
+        from . import i18n
+        p2p = getattr(self, "swarm_p2p", None)
+        if p2p is None or not p2p.legacy_fixture_inference_available():
+            self.set_status(i18n.tr("swarm.legacy_blocked"))
+            return True
         goal = clean[len("/swarm_plan"):].strip()
         if not goal:
             self.set_status("Вкажіть задачу після /swarm_plan")
@@ -6566,12 +6584,14 @@ class BlackChpokIDE(tk.Tk):
     def run_planned_steps_with_swarm(self, steps: list[Any], project_context: str = "") -> str:
         """Executes planned task steps in parallel across P2P Swarm subagents (Fan-out / Map-Reduce)."""
         p2p = getattr(self, "swarm_p2p", None)
-        if p2p is None or not steps:
+        if p2p is None or not steps or not p2p.legacy_fixture_inference_available():
             return ""
         results = p2p.execute_plan_parallel(steps, project_context=project_context, max_workers=4)
         blocks: list[str] = []
         for item in results:
-            node_lbl = item.get("node", "local-gpu")
+            if not str(item.get("text") or "").strip():
+                continue
+            node_lbl = item.get("node", "unknown")
             ping = item.get("ping_ms", 0.0)
             role = item.get("role", "subagent")
             txt = str(item.get("text") or "").strip()
@@ -6590,10 +6610,12 @@ class BlackChpokIDE(tk.Tk):
         def _bg() -> None:
             try:
                 node = getattr(self, "swarm_node", None)
-                if node is not None and getattr(node, "verification", None) and node.verification.eligible:
+                if node is None:
+                    node = getattr(getattr(self, "swarm_p2p", None), "node", None)
+                if node is not None and getattr(getattr(node, "chain", None), "_isolated", False) is True:
                     node.reward_local_gpu_work(tokens_computed=est_tokens, elapsed_sec=dt, model_name=model_nm)
-                elif getattr(self, "swarm_p2p", None) is not None and getattr(self.swarm_p2p, "node", None) is not None:
-                    self.swarm_p2p.node.reward_local_gpu_work(tokens_computed=est_tokens, elapsed_sec=dt, model_name=model_nm)
+                # Ordinary chat token estimates are not accepted work. Do not
+                # mint rewards on a non-isolated ledger from chat telemetry.
             except Exception:
                 pass
         threading.Thread(target=_bg, daemon=True, name="ChatGpuTelemetryBg").start()
@@ -8658,7 +8680,9 @@ class BlackChpokIDE(tk.Tk):
                 wanted.append((self.centre, 1))
             if self._preview_shown:
                 wanted.append((self.preview_host, 0 if with_centre else 1))
-            if self._context_shown:
+            if self._studio_shown and self._chat_shown and hasattr(self, "live_studio") and not self._focus_mode:
+                wanted.append((self.live_studio, 0))
+            elif self._context_shown:
                 wanted.append((self.context_host, 0))
         try:
             current = [str(pane) for pane in self.h_split.panes()]
@@ -8848,6 +8872,42 @@ class BlackChpokIDE(tk.Tk):
         self._context_user_choice = target
         self._auto_context(target)
 
+    def open_live_studio(self) -> None:
+        """Reveal an embedded panel beside the chat, never a Toplevel."""
+        from .live_studio import LiveStudio
+        if not hasattr(self, "live_studio"):
+            self.live_studio = LiveStudio(self.h_split, queue=self.task_queue,
+                chat_id_provider=self._active_chat_id, on_close=self.close_live_studio)
+            session = getattr(self, "_studio_session", None)
+            if session is not None:
+                self.live_studio.attach_session(session, chat_id=self._studio_session_chat)
+        if self._focus_mode:
+            self.toggle_focus_mode(False)
+        self._browser_focused = False
+        self._chat_shown = True
+        self._studio_shown = True
+        self._reorder_panes(with_centre=(self._view == "workspace"))
+        self.live_studio.refresh()
+
+    def close_live_studio(self) -> None:
+        self._studio_shown = False
+        self._reorder_panes(with_centre=(self._view == "workspace"))
+
+    def attach_live_studio_session(self, session, *, chat_id=None) -> None:
+        """Attach an already provisioned mixed session on the UI thread."""
+        if session is not None:
+            from .codemesh_session import MeshSession
+            from .codemesh_mixed_coordinator import MixedCoordinator
+            if not isinstance(session, MeshSession) or not isinstance(session.coordinator, MixedCoordinator):
+                raise ValueError("Expected existing mixed session")
+        owner = (chat_id if chat_id is not None else self._active_chat_id()) if session is not None else ""
+        if session is not None and (not isinstance(owner, str) or not owner):
+            raise ValueError("Mixed session requires a chat owner")
+        self._studio_session = session
+        self._studio_session_chat = owner
+        if hasattr(self, "live_studio"):
+            self.live_studio.attach_session(session, chat_id=owner)
+
     def show_bottom(self, which: str = "terminal") -> None:
         """Показати нижню висувну панель (термінал, пошук, хаб, сайт).
 
@@ -8856,6 +8916,9 @@ class BlackChpokIDE(tk.Tk):
         відкриває робочу область, бо інакше її не було б видно.
         """
         if hasattr(self, "tool_windows"):
+            if which == "studio":
+                self.open_live_studio()
+                return
             if which == "site":
                 self.toggle_preview(True)
                 return
