@@ -1347,6 +1347,69 @@ class BlackChpokChain:
             raise PermissionError("Owner signature verification failed.")
         return f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:{signature}"
 
+    def _encrypted_owner_session_context(self) -> str:
+        if getattr(self, "_isolated", False) or getattr(self, "_force_non_owner", False):
+            raise PermissionError("Owner operations unavailable in this node.")
+        wallet = self._read_wallet_data()
+        if wallet.get("address") != self.address or wallet.get("secret") != self._secret:
+            raise PermissionError("Active wallet identity mismatch.")
+        if str(wallet.get("google_email") or "").strip().lower() != str(self.google_email or "").strip().lower():
+            raise PermissionError("Active wallet account mismatch.")
+        state = {"wallet": wallet, "commitments": [self.get_onchain_2fa_commitment(addr)
+                         for addr in (self.address, OWNER_TREASURY_ADDRESS)]}
+        return hashlib.sha256(json.dumps(state, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+    def authorize_encrypted_owner_session(self, revision: str, checkpoint: str,
+                                          owner_passphrase: str, *,
+                                          consent: bool = False, totp_code: str = "") -> tuple:
+        """Issue a short-lived signed UI proof; retain no recovery phrase or key."""
+        if consent is not True:
+            raise PermissionError("Explicit owner authorization required.")
+        from .encrypted_owner_storage import EncryptedOwnerSigner
+        cloud = find_desktop_gdrive_vault()
+        if cloud is None:
+            raise PermissionError("Configured synchronized vault unavailable.")
+        with self._lock, _KEY_SYNC_LOCK:
+            context = self._encrypted_owner_session_context()
+            signer = EncryptedOwnerSigner(revision, checkpoint, self.owner_key_path.parent, cloud, consent=True)
+            cipher_digest = signer.ciphertext_digest()
+            expires = time.monotonic() + 120.0
+            nonce = secrets.token_hex(32)
+            fields = (revision, checkpoint, context, cipher_digest, expires, nonce, str(cloud.resolve()))
+            challenge = "BLACKCHPOK:OWNER-UI-SESSION:v1:" + json.dumps(fields, ensure_ascii=False)
+            signature = self._sign_authorized_owner_operation(
+                challenge, totp_code, (revision, checkpoint, owner_passphrase))
+            if signer.ciphertext_digest() != cipher_digest or self._encrypted_owner_session_context() != context:
+                raise PermissionError("Owner authorization context changed.")
+            return fields + (signature,)
+
+    def encrypted_owner_session_valid(self, session: tuple) -> bool:
+        """Revalidate a UI proof, expiry, account, wallet and mounted ciphertexts.
+
+        This is not transaction authorization; each operation still decrypts the
+        owner key again and checks the current authenticator.
+        """
+        try:
+            revision, checkpoint, context, cipher_digest, expires, nonce, folder, signature = session
+            if not isinstance(expires, (int, float)) or not math.isfinite(expires) or time.monotonic() >= expires:
+                return False
+            from .encrypted_owner_storage import EncryptedOwnerSigner
+            cloud = find_desktop_gdrive_vault()
+            if cloud is None or str(cloud.resolve()) != folder:
+                return False
+            with _KEY_SYNC_LOCK:
+                if self._encrypted_owner_session_context() != context:
+                    return False
+                signer = EncryptedOwnerSigner(revision, checkpoint, self.owner_key_path.parent, cloud, consent=True)
+                if signer.ciphertext_digest() != cipher_digest:
+                    return False
+                prefix, public, sig = signature.split(":", 2)
+                challenge = "BLACKCHPOK:OWNER-UI-SESSION:v1:" + json.dumps(session[:-1], ensure_ascii=False)
+                return (prefix == "owner_ed25519" and public == OWNER_PUBLIC_KEY_HEX
+                        and verify_governance_command(challenge, sig))
+        except Exception:
+            return False
+
     def _sign_authorized_owner_operation(self, message: str, totp_code: str,
                                          encrypted_owner: tuple[str, str, str] | None,
                                          ) -> str:

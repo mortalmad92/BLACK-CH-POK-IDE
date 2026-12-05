@@ -24,6 +24,21 @@ class EncryptedOwnerSigner:
         self._revision = revision
         self._checkpoint = checkpoint
 
+    def ciphertext_digest(self) -> str:
+        """Check both copies and pinned manifest without decrypting or repairing."""
+        manifest = vault._matching_copy(self._local, self._cloud, vault._MANIFEST)
+        if not hmac.compare_digest(mesh.hashlib.sha256(manifest).hexdigest(), self._checkpoint):
+            raise PermissionError("Owner checkpoint mismatch.")
+        encrypted = vault._matching_copy(self._local, self._cloud, vault._NAMES["owner"])
+        for directory in (self._local, self._cloud):
+            for filename, blob in ((vault._MANIFEST, manifest), (vault._NAMES["owner"], encrypted)):
+                if not hmac.compare_digest(vault._read(directory / filename), blob):
+                    raise PermissionError("Owner copies differ.")
+            wallet = directory / vault._NAMES["wallet"]
+            if wallet.exists() or wallet.is_symlink():
+                raise PermissionError("Unexpected wallet in owner revision.")
+        return mesh.hashlib.sha256(encrypted).hexdigest()
+
     def _private_key(self, owner_passphrase: str) -> str:
         # Verify both mounted copies before exposing the signing credential,
         # with no repair or writes on the signing path.

@@ -367,6 +367,7 @@ class WalletCabinetDialog(tk.Toplevel):
 
     def _on_close(self) -> None:
         self._save_window_geometry()
+        self._encrypted_owner_session = None
         self._alive = False
         try:
             if getattr(self.master, "_wallet_cabinet_win", None) is self:
@@ -407,10 +408,47 @@ class WalletCabinetDialog(tk.Toplevel):
 
     def _owner_access_allowed(self) -> bool:
         try:
+            session = getattr(self, "_encrypted_owner_session", None)
+            if session is not None:
+                return self.node.chain.encrypted_owner_session_valid(session) is True
             return (getattr(self, "_vault_owner_status", "SYNCED") == "SYNCED"
                     and self.node.chain.is_owner() is True)
         except Exception:
             return False
+
+    def _unlock_encrypted_owner(self) -> None:
+        """Explicit owner login, available only when encrypted owner data exists."""
+        title = "BlackChpok · Зашифрований доступ"
+        chain = self.node.chain
+        phrase = code = None
+        try:
+            revision = simpledialog.askstring(title, "Ідентифікатор версії (32 hex-символи):", parent=self)
+            if revision is None:
+                return
+            checkpoint = simpledialog.askstring(title, "Довірена контрольна сума (64 hex-символи):", parent=self)
+            if checkpoint is None:
+                return
+            revision, checkpoint = revision.strip().lower(), checkpoint.strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{32}", revision) or not re.fullmatch(r"[0-9a-f]{64}", checkpoint):
+                raise ValueError("Invalid checkpoint format.")
+            phrase = simpledialog.askstring(title, "Незалежна фраза відновлення:", show="*", parent=self)
+            if not phrase:
+                return
+            code = ""
+            if (chain.is_2fa_confirmed() or chain.get_onchain_2fa_commitment(chain.address)
+                    or chain.get_onchain_2fa_commitment(swarm_mesh.OWNER_TREASURY_ADDRESS)):
+                code = ask_2fa_numpad_dialog(self, chain, title, "Підтвердьте доступ через Google Authenticator.")
+                if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
+                    return
+            session = chain.authorize_encrypted_owner_session(
+                revision, checkpoint, phrase, consent=True, totp_code=code)
+            self._encrypted_owner_session = session
+            self._sync_owner_access()
+        except Exception:
+            messagebox.showwarning(title, "Зашифрований доступ не підтверджено.", parent=self)
+        finally:
+            phrase = code = None
+
 
     def _sync_owner_access(self) -> bool:
         """Create or revoke the owner page as verified access changes."""
@@ -450,7 +488,8 @@ class WalletCabinetDialog(tk.Toplevel):
                 "Збережіть довгу унікальну фразу відновлення окремо від Google Drive.",
                 parent=self):
             return
-        include_owner = self._owner_access_allowed() and messagebox.askyesno(
+        include_owner = (getattr(self, "_encrypted_owner_session", None) is None
+                         and self._owner_access_allowed()) and messagebox.askyesno(
             title, "Також створити зашифровану копію ключа власника?", parent=self)
         code = ""
         if chain.is_2fa_confirmed():
@@ -526,7 +565,8 @@ class WalletCabinetDialog(tk.Toplevel):
                    "transfer": chain.transfer}
         if operation not in methods:
             raise ValueError("Unknown owner operation.")
-        use_encrypted = messagebox.askyesnocancel(
+        session = getattr(self, "_encrypted_owner_session", None)
+        use_encrypted = True if session is not None else messagebox.askyesnocancel(
             title, "Оберіть ключ для цієї операції.\n\n"
             "Так — незалежний зашифрований ключ OWNER.\n"
             "Ні — наявний незашифрований ключ (режим сумісності).\n"
@@ -545,17 +585,20 @@ class WalletCabinetDialog(tk.Toplevel):
                 if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
                     return None
             if use_encrypted:
-                revision = simpledialog.askstring(
-                    title, "Ідентифікатор версії OWNER (32 hex-символи):", parent=self)
-                if revision is None:
-                    return None
-                revision = revision.strip().lower()
-                checkpoint = simpledialog.askstring(
-                    title, "Довірена контрольна сума OWNER (64 hex-символи, з незалежної копії):",
-                    parent=self)
-                if checkpoint is None:
-                    return None
-                checkpoint = checkpoint.strip().lower()
+                if session is not None:
+                    revision, checkpoint = session[:2]
+                else:
+                    revision = simpledialog.askstring(
+                        title, "Ідентифікатор версії OWNER (32 hex-символи):", parent=self)
+                    if revision is None:
+                        return None
+                    revision = revision.strip().lower()
+                    checkpoint = simpledialog.askstring(
+                        title, "Довірена контрольна сума OWNER (64 hex-символи, з незалежної копії):",
+                        parent=self)
+                    if checkpoint is None:
+                        return None
+                    checkpoint = checkpoint.strip().lower()
                 if not re.fullmatch(r"[0-9a-f]{32}", revision) or not re.fullmatch(r"[0-9a-f]{64}", checkpoint):
                     messagebox.showwarning(title, "Неправильний формат версії або контрольної суми.", parent=self)
                     return None
@@ -588,7 +631,7 @@ class WalletCabinetDialog(tk.Toplevel):
 
     def _run_owner_gpu_subagent_test(self, status_lbl: tk.Label | None = None) -> None:
         """Runs a realistic Warmup + 3-request heavy load P2P GPU subagent simulation on native://blackchpok."""
-        if not self._require_owner_access():
+        if not self._require_owner_access() or not self.node.chain.is_owner():
             return
         if status_lbl is not None:
             status_lbl.configure(text="\u23f3 \u041f\u0440\u043e\u0433\u0440\u0456\u0432 GPU (Warmup) + 3 \u043d\u0430\u0432\u0430\u043d\u0442\u0430\u0436\u0443\u0432\u0430\u043b\u044c\u043d\u0456 \u0437\u0430\u043f\u0438\u0442\u0438...", fg=theme.WARN)
@@ -1318,6 +1361,13 @@ class WalletCabinetDialog(tk.Toplevel):
                   fg=theme.BTN_FG, relief="flat", font=theme.font(9, "bold"),
                   padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=10, pady=(0, 10))
 
+        # Do not expose privileged controls merely because backup files exist.
+        if (self.node.chain.wallet_path.parent / "encrypted_owner_revisions").is_dir():
+            tk.Button(backup_card, text="Відкрити зашифрований доступ",
+                      command=self._unlock_encrypted_owner, bg=theme.BG_INPUT,
+                      fg=theme.FG, relief="flat", font=theme.font(9),
+                      padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=10, pady=(0, 10))
+
         # ????? ??????: ??????? ??????? CHPOK
         c_tx = tk.Frame(w_cols, bg=theme.BG_CARD, highlightbackground=theme.BORDER, highlightthickness=1)
         c_tx.grid(row=0, column=1, sticky="nsew", padx=5)
@@ -1372,7 +1422,7 @@ class WalletCabinetDialog(tk.Toplevel):
 
         def _send():
             try:
-                if self.node.chain.is_owner():
+                if getattr(self, "_encrypted_owner_session", None) is not None or self.node.chain.is_owner():
                     blk = self._execute_owner_action("transfer",
                         recipient=rcp_v.get(), amount=float(amt_v.get()))
                     if blk is None:
@@ -2057,7 +2107,7 @@ class WalletCabinetDialog(tk.Toplevel):
 
         tk.Button(
             owner_tools_row, text="\u21bb \u041e\u043f\u0438\u0442\u0430\u0442\u0438 Mainline DHT",
-            command=lambda: self._publish_seed_to_gh(dht_stat_lbl) if self._require_owner_access() else None,
+            command=lambda: self._publish_seed_to_gh(dht_stat_lbl) if self._require_owner_access() and self.node.chain.is_owner() else None,
             bg=theme.BG_INPUT, fg=theme.ACCENT, activebackground=theme.BORDER_SOFT,
             font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=6, cursor="hand2",
         ).grid(row=0, column=0, sticky="ew", padx=(0, 4))

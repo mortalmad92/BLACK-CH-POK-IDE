@@ -458,3 +458,39 @@ class EncryptedOwnerSigningTests(unittest.TestCase):
         self.assertTrue(block.signature.startswith("owner_ed25519:"))
         self.assertEqual(chain.validate_ledger_security(chain.blocks), (True, "OK"))
         self.assertFalse(self.path.exists())
+
+
+    def test_encrypted_owner_session_without_legacy_file(self):
+        chain, auth = self._operation_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            session = chain.authorize_encrypted_owner_session(*auth, consent=True)
+            self.assertTrue(chain.encrypted_owner_session_valid(session))
+            self.assertNotIn(self.phrase, repr(session))
+            self.assertFalse(self.path.exists())
+            with patch.object(mesh.time, "monotonic", return_value=session[4] + 1):
+                self.assertFalse(chain.encrypted_owner_session_valid(session))
+            self.assertFalse(chain.encrypted_owner_session_valid(session[:-1] + ("forged",)))
+        chain._save_chain.assert_not_called()
+
+    def test_encrypted_owner_session_revoked_by_copy_change(self):
+        chain, auth = self._operation_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            session = chain.authorize_encrypted_owner_session(*auth, consent=True)
+            path = self.cloud / "encrypted_owner_revisions" / auth[0] / "owner_master.key.enc"
+            path.unlink()
+            self.assertFalse(chain.encrypted_owner_session_valid(session))
+            self.assertFalse(path.exists())
+
+    def test_encrypted_owner_session_requires_authenticator_when_bound(self):
+        chain, auth = self._operation_fixture()
+        wallet = json.loads(chain.wallet_path.read_text())
+        wallet.update(totp_confirmed=True, totp_secret=chain.totp_secret)
+        chain.wallet_path.write_text(json.dumps(wallet), encoding="utf-8")
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            with self.assertRaises(PermissionError):
+                chain.authorize_encrypted_owner_session(*auth, consent=True)
+            code = mesh.compute_totp_code(chain.totp_secret)
+            session = chain.authorize_encrypted_owner_session(*auth, consent=True, totp_code=code)
+            self.assertTrue(chain.encrypted_owner_session_valid(session))
+            chain.google_email = "different@example.invalid"
+            self.assertFalse(chain.encrypted_owner_session_valid(session))

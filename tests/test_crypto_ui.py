@@ -226,5 +226,30 @@ class OwnerOperationDialogTests(unittest.TestCase):
         self.chain.owner_mint_tokens.assert_not_called()
 
 
+    def test_encrypted_session_forces_encrypted_operation_without_legacy_choice(self):
+        self.ui._encrypted_owner_session = (self.revision, self.digest, "proof")
+        self.simpledialog.askstring.side_effect = [self.phrase]
+        self.invoke(amount=1)
+        self.messagebox.askyesnocancel.assert_not_called()
+        self.chain.owner_mint_tokens.assert_called_once_with(amount=1, totp_code="123456",
+            encrypted_owner=(self.revision, self.digest, self.phrase))
+
+    def test_invalid_encrypted_session_never_falls_back_to_legacy_role(self):
+        self.ui._encrypted_owner_session = (self.revision, self.digest, "proof")
+        self.chain.encrypted_owner_session_valid.return_value = False
+        self.chain.is_owner.return_value = True
+        self.assertFalse(wallet_dialog.WalletCabinetDialog._owner_access_allowed(self.ui))
+        self.chain.is_owner.assert_not_called()
+
+    def test_explicit_encrypted_owner_login_requests_proof(self):
+        self.simpledialog.askstring.side_effect = [self.revision, self.digest, self.phrase]
+        self.ui._sync_owner_access = Mock()
+        wallet_dialog.WalletCabinetDialog._unlock_encrypted_owner(self.ui)
+        self.chain.authorize_encrypted_owner_session.assert_called_once_with(
+            self.revision, self.digest, self.phrase, consent=True, totp_code="123456")
+        self.assertIs(self.ui._encrypted_owner_session,
+                      self.chain.authorize_encrypted_owner_session.return_value)
+
+
 if __name__ == "__main__":
     unittest.main()
