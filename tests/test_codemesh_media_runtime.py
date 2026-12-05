@@ -29,7 +29,7 @@ class LoopbackFixture(TestnetClient):
         self.peer_key=public_key_hex(recipient)
         self.manifest=service.store.manifest
 
-    def exchange(self,kind,body):
+    def _exchange(self,kind,body,request,privacy):
         _,raw=seal(self.sender,network="testnet",manifest=self.manifest,
                    recipient=self.peer_key,kind=kind,body=body,now=100)
         header,body=open_frame(raw,network="testnet",manifest=self.manifest,
