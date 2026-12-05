@@ -36,7 +36,10 @@ class LightEconomicsTests(unittest.TestCase):
         for count in (1, 10, 100, 1000, 10000, 100000):
             share = eco.equal_light_reward(self.minted, 0, count)
             self.assertLessEqual(share * count, limit)
+            self.assertLessEqual(share, eco.MAX_LIGHT_PER_NODE_MINUTE)
         self.assertEqual(eco.equal_light_reward(self.minted, 0, 0), 0)
+        self.assertEqual(eco.equal_light_reward(self.minted, 0, 1), 1000)
+        self.assertEqual(eco.forecast(self.minted, 1)["approx_daily_per_light_node_micro"], 1_440_000)
         self.assertFalse(eco.forecast(self.minted, 100)["activation_authorized"])
 
     def test_invalid_supply_minute_and_node_count_fail_closed(self):
