@@ -223,7 +223,8 @@ def audit_file(path: Path, *, details: bool = False) -> dict:
             raw = stream.read(MAX_LEDGER_BYTES + 1)
         if len(raw) > MAX_LEDGER_BYTES:
             return _report("LEDGER_TOO_LARGE")
-        rows = json.loads(raw)
+        from .ledger_disk import _unique, _constant
+        rows = json.loads(raw, object_pairs_hook=_unique, parse_constant=_constant)
         if not isinstance(rows, list):
             return _report("LEDGER_FORMAT_INVALID")
         for i, item in enumerate(rows):
