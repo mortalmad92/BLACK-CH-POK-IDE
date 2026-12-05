@@ -10,7 +10,7 @@ from dataclasses import replace
 from types import MappingProxyType
 
 from .codemesh_execution import ExecutionPeer, MAX_PEERS
-from .codemesh_protocol import ROLES, integer
+from .codemesh_protocol import ROLES, integer, commitment
 from .codemesh_reputation import ReputationBook
 
 
@@ -34,6 +34,11 @@ class ReputationRouter:
                 raise ValueError("Ambiguous enrolled model fingerprint")
             identities[key]=(identity,p)
         self.identities=MappingProxyType(identities)
+
+    @property
+    def digest(self):
+        return commitment("reputation-routing-v1",[self.book.scope,self.book.registry_digest,
+            sorted(self.benchmarks.items()),self.min_samples,self.min_evaluators])
 
     def operator(self,key,role,environment):
         entry=self.identities.get((key,role,environment))
