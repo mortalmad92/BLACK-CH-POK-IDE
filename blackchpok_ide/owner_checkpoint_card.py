@@ -51,11 +51,13 @@ def save_card(path: Path, revision: str, digest: str) -> None:
         os.fsync(stream.fileno())
 
 
-def load_owner_phrase(path: Path) -> str:
-    """Read exact generated OWNER words; never store or log them."""
+def load_recovery_phrase(path: Path, role: str) -> str:
+    """Read exact generated role-specific words; never store or log them."""
+    if role not in ("MEMBER", "OWNER", "HISTORY"):
+        raise ValueError("Unknown recovery role.")
     lines = _read_text(path).strip().splitlines()
-    if lines[:3] != ["BlackChpok Recovery Phrase", "Role: OWNER", "Words: 24"]:
-        raise ValueError("Expected a numbered OWNER recovery file.")
+    if lines[:3] != ["BlackChpok Recovery Phrase", f"Role: {role}", "Words: 24"]:
+        raise ValueError("Expected a numbered recovery file for the selected role.")
     words = []
     for index, line in enumerate(lines[-24:], 1):
         match = re.fullmatch(rf"{index:02d}\. ([a-z]+)", line)
@@ -71,3 +73,7 @@ def load_owner_phrase(path: Path) -> str:
     if recovery_phrase.encode_entropy((value >> 8).to_bytes(32, "big")) != phrase:
         raise ValueError("Invalid recovery checksum.")
     return phrase
+
+
+def load_owner_phrase(path: Path) -> str:
+    return load_recovery_phrase(path, "OWNER")
