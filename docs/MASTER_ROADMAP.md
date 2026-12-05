@@ -46,7 +46,7 @@
 | LIGHT-05 | Синхронізація, мережеве обслуговування 24/7 | 15% | Reachability prototype; header/finality proofs, обмін блоками, bounded sync, reconnect, relay та фізичний тест |
 | LIGHT-06 | Винагороди за підтверджені хвилини | 15% | Калькулятор бюджету; незалежні докази, унікальність minute receipts, batch settlement відсутні |
 | ECON-01 | Токеноміка 20 років | 45% | Integer budget prototype; simulation, governance approval, fees, інтеграція в консенсус |
-| QA-01 | Тести, аудит, реальний глобальний запуск | 30% | Full headless baseline: 652 discovered, 569 passed, 1 manifest error, 82 skips; console selftest passed (47584103183). Manifest fixed, Xvfb and Tk preflight passed; 76 focused tests passed on 53dbb5c, full displayed suite pending (47584348418). Other OS, actual models and WAN unverified |
+| QA-01 | Тести, аудит, реальний глобальний запуск | 30% | Displayed Linux run 47584348418: 652 tests, 648 passed, 1 failure + 3 errors, no skips; console selftest passed. Updated workspace fixture and localized expectations; two new embedded Studio GUI regressions (50ba3a0), run 47584701011 pending. Windows/macOS, real models and WAN unverified |
 
 **Стан mainnet: НЕ ГОТОВИЙ.** Жодна оцінка вище не дозволяє активацію. Загальний відсоток не обчислюється простим середнім: без консенсусу, реального PoI, мережевої безпеки і settlement навіть готовий UI не робить екосистему придатною до production.
 
@@ -629,6 +629,13 @@ Owner delegated prioritization. This is the implementation order inside the inte
 - `run_tests.py` (ea5de8f): registered all 15 omitted modules, 14 in new codemesh suite (including provider admission), one chat activity module in ui. Retain strict completeness, duplicate/missing checks and existing groups; no test disabled.
 - `.github/workflows/codemesh-review.yml` (53dbb5c): trigger on runner/main changes too; full Linux job installs Xvfb/xauth, validates strict manifest and explicitly opens/destroys Tk before running all tests under virtual display. [Run 47584348418](https://github.com/mortalmad92/BlackChpokIDE/actions/runs/47584348418): focused-review successful, 69 CodeMesh and 7 chat activity tests OK; full job manifest and display preflight successful, full displayed regression still running at recording time. Do not claim GUI acceptance from preflight or focused checks. Existing Tk controller fixtures may require updating for new embedded Studio state (source inspection: mocked _reorder_panes instances omit _studio_shown); inspect actual displayed test results before changing.
 - No activation, ledger changes, main merge, real models or GUI usability sign-off. S0 remains open, readiness unchanged. Continue with confirmed displayed regressions and inbound grant hardening.
+
+### S0.4 — displayed UI regressions and embedded Studio acceptance fixtures
+
+- Completed [run 47584348418](https://github.com/mortalmad92/BlackChpokIDE/actions/runs/47584348418), commit 53dbb5c: full strict suite with real Tk under Xvfb ran 652 tests in 96.911 s, 648 passed, 1 failure and 3 errors, no skips. Console selftest succeeded. The previous missing manifest modules no longer cause errors.
+- All four reported regressions concern test compatibility with the embedded Studio change: three mocked workspace controllers did not initialize the new _studio_shown state; one assertion expected the old Ukrainian success label instead of the deliberately qualified localized tool-reported-success label.
+- `tests/test_workspace_dock.py` (50ba3a0): initialize Studio/focus state in controller fixture; assert visibility persistence and qualified localized outcome/group labels; add two real-Tk tests for embedded panel lifecycle (same main window, context restoration, timer cancellation, reuse), English/Ukrainian presentation and synthetic mixed session isolation when changing chats. No test disabled; actual production execution and consent controls unchanged. New tests use synthetic session snapshots, not a live mixed job.
+- [Run 47584701011](https://github.com/mortalmad92/BlackChpokIDE/actions/runs/47584701011) started on 50ba3a0; final result not yet confirmed. No readiness increase or assertion of complete regression success. Remaining S0 work: verify rerun, inbound job-specific grant expiry and read denial, cross-platform regressions, full actual isolated app startup and real TLS/security checks. No live issuance, migration, main merge or production activation.
 
 ## 9. Правила оновлення документа
 
