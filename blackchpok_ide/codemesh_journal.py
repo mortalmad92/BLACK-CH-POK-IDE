@@ -407,6 +407,57 @@ class PieceJournal:
                        (canonical(request).decode("ascii"),))
             return request
 
+    def synthetic_group_binding(self, delivery, final_tree_digest, evidence):
+        """Validate live piece/group claims in one journal transaction.
+
+        A binding is not a payment authorization or proof of physical work.
+        The separate synthetic ledger requires independent service and buyer
+        delivery signatures. No actual wallet or workspace apply here.
+        """
+        from .codemesh_delivery import DeliveryManifest, group_delivery_digest
+        from .codemesh_payment_contract import GroupBinding
+        if (self.manifest.network!="testnet" or type(delivery) is not DeliveryManifest
+                or delivery.job_digest!=self.manifest_digest
+                or delivery.base_digest!=self.manifest.base_digest
+                or type(evidence) is not Evidence):
+            return None
+        artifact=group_delivery_digest(delivery,final_tree_digest)
+        with self._transaction() as db:
+            now=self._now()
+            self._expire(db,now)
+            verified=self._verified_entries(db,now)
+            row=db.execute("SELECT value FROM meta WHERE key='assembly'").fetchone()
+            if verified is None or row is None:
+                return None
+            entries,workers=verified
+            root=merkle_root(entries)
+            request=json.loads(row[0])
+            assembler=request["assembler_key"]
+            if (request["manifest_digest"]!=self.manifest_digest
+                    or root!=delivery.piece_root or root!=request["piece_root"]
+                    or evidence.environment_digest not in self.environments
+                    or not verify_evidence(evidence,manifest=self.manifest,
+                        subject="group",attempt=request["attempt_id"],artifact=artifact,
+                        inputs=root,required_gates=self.manifest.group_gates,
+                        trusted_keys=self.trusted_keys,excluded_keys=workers|{assembler},now=now)):
+                return None
+            contributors={("coder",key) for key in workers}
+            contributors.add(("assembler",assembler))
+            contributors.add(("verifier",evidence.verifier_key))
+            until=evidence.expires_at
+            for key,attempt,raw,expiry in db.execute(
+                    "SELECT id,attempt,evidence,evidence_until FROM pieces WHERE state='verified'"):
+                if not self._codec.encrypted and type(raw) is str:
+                    raw=raw.encode("ascii")
+                data=json.loads(self._codec.decode("evidence",key+":"+attempt,raw))
+                contributors.add(("verifier",data["verifier_key"]))
+                until=min(until,expiry)
+            if len({key for role,key in contributors})!=len(contributors):
+                return None  # Conservative distinct-role policy for this simulator.
+            return GroupBinding(self.manifest_digest,root,delivery.digest,
+                                final_tree_digest,evidence.digest,until,
+                                tuple(sorted(contributors)))
+
     def delivery_preview(self, delivery, final_tree_digest, evidence, agreed_micro):
         """Bind both exact changed-file delivery and full remote tree to evidence.
 
