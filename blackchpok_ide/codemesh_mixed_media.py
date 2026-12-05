@@ -117,6 +117,11 @@ class MediaNodeSpec:
                 or not set(self.reference_sources).issubset(node.dependencies)
                 or self.review_cap_micro>node.cap_micro):
             raise ValueError("Media specification outside frozen plan")
+        if self.modality=="visual_qa":
+            visual={n.piece_id for n in plan.nodes if n.piece_id in node.dependencies
+                    and n.kind in ("preview","image_generate","image_edit")}
+            if not visual or not visual.issubset(self.reference_sources):
+                raise ValueError("Visual QA must analyze the actual visual dependencies")
         references=list(self.static_refs)
         parents={key:artifact for key,artifact,_ in refs}
         for key in self.reference_sources:
@@ -178,7 +183,13 @@ class MixedMediaAdapter:
         task=spec.task(self.plan,node,refs,self.resolve)
         if budget<spec.review_cap_micro:
             return None
-        observations=tuple(o for o in self.observations(task)
+        raw=self.observations(task)
+        if type(raw) not in (tuple,list) or len(raw)>4096:
+            raise ValueError("Invalid bounded media observations")
+        from .codemesh_media_protocol import MediaObservation
+        if any(type(o) is not MediaObservation for o in raw):
+            raise ValueError("Untrusted observation shape")
+        observations=tuple(o for o in raw
                            if self.caps.get(o.capability.digest)==o.capability
                            and o.capability.peer!=self.acceptor
                            and o.capability.peer!=spec.buyer)
