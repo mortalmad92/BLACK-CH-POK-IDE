@@ -213,5 +213,87 @@ class BindingProtocolTests(unittest.TestCase):
         self.assertEqual(self.chain.chain_path.read_bytes(), raw)
 
 
+    def test_member_transfer_is_audited_before_writing(self):
+        self.chain.mint_inference_block("synthetic-gpu", 1000)
+        before = list(self.chain.blocks)
+        raw = self.chain.chain_path.read_bytes()
+        recipient = "chpok1" + "a"*38
+        with patch.object(self.chain, "validate_ledger_security",
+                          return_value=(False, "synthetic refusal")), patch.object(
+                              self.chain, "_save_chain") as save:
+            with self.assertRaisesRegex(ValueError, "synthetic refusal"):
+                self.chain.transfer(recipient=recipient, amount=0.001)
+            save.assert_not_called()
+        self.assertEqual(self.chain.blocks, before)
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+        self.chain.transfer(recipient=recipient, amount=0.001)
+        self.assertEqual(self.chain.validate_ledger_security(self.chain.blocks), (True, "OK"))
+
+    def test_member_transfer_write_failure_preserves_previous_state(self):
+        self.chain.mint_inference_block("synthetic-gpu", 1000)
+        before = list(self.chain.blocks)
+        raw = self.chain.chain_path.read_bytes()
+        with patch.object(self.chain, "_save_chain", side_effect=OSError("fixture failure")):
+            with self.assertRaises(OSError):
+                self.chain.transfer(recipient="chpok1"+"b"*38, amount=0.001)
+        self.assertEqual(self.chain.blocks, before)
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+
+    def test_chat_candidate_is_audited_and_failure_does_not_append(self):
+        self.chain.mint_inference_block("synthetic-gpu", 1000)
+        before = list(self.chain.blocks)
+        raw = self.chain.chain_path.read_bytes()
+        with patch.object(self.chain, "validate_ledger_security",
+                          return_value=(False, "synthetic refusal")), patch.object(
+                              self.chain, "_save_chain") as save:
+            with self.assertRaisesRegex(PermissionError, "synthetic refusal"):
+                self.chain.post_chat_message("Synthetic message")
+            save.assert_not_called()
+        with patch.object(self.chain, "_save_chain", side_effect=OSError("fixture failure")):
+            with self.assertRaises(OSError):
+                self.chain.post_chat_message("Synthetic message")
+        self.assertEqual(self.chain.blocks, before)
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+        self.chain.post_chat_message("Synthetic message")
+        self.assertEqual(self.chain.validate_ledger_security(self.chain.blocks), (True, "OK"))
+
+    def test_live_unaudited_history_cannot_be_replaced_by_longer_valid_fork(self):
+        genesis = self.chain.blocks[0]
+        invalid = self.rehash(self.block(genesis), signature="a"*64)
+        self.chain._save_chain([genesis, invalid])
+        self.chain._isolated = False
+        first = self.block(genesis)
+        later = self.block(first)
+        candidate = [genesis, first, later]
+        self.assertEqual(self.chain.validate_ledger_security(candidate), (True, "OK"))
+        raw = self.chain.chain_path.read_bytes()
+        self.assertFalse(self.chain.accept_external_chain(candidate))
+        self.assertEqual(self.chain.blocks, [genesis, invalid])
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+
+    def test_successful_live_extension_is_not_blocked_by_history_guard(self):
+        self.chain._isolated = False
+        first = self.block(self.chain.blocks[0])
+        self.assertTrue(self.chain.accept_external_chain(self.chain.blocks + [first]))
+        self.assertEqual(self.chain.blocks[-1], first)
+
+    def test_post_commit_cache_failure_retains_committed_memory_and_blocks_writes(self):
+        import json
+        with patch.object(self.chain.replay_guard, "register_blockhash",
+                          side_effect=RuntimeError("synthetic cache failure")):
+            with self.assertRaisesRegex(RuntimeError, "Ledger saved"):
+                self.chain.mint_inference_block("synthetic-gpu", 100)
+        raw = self.chain.chain_path.read_bytes()
+        self.assertEqual(json.loads(raw), [asdict(b) for b in self.chain.blocks])
+        self.assertEqual(len(self.chain.blocks), 2)
+        self.assertTrue(self.chain._ledger_recovery_required)
+        with self.assertRaisesRegex(PermissionError, "restart and reconciliation"):
+            self.chain.mint_inference_block("synthetic-gpu", 100)
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+        reopened = mesh.BlackChpokChain(data_dir=self.chain.chain_path.parent, isolated=True)
+        self.assertEqual(reopened.blocks, self.chain.blocks)
+        self.assertEqual(reopened.validate_ledger_security(reopened.blocks), (True, "OK"))
+
+
 if __name__ == "__main__":
     unittest.main()
