@@ -159,6 +159,43 @@ class BackupDialogTests(unittest.TestCase):
         self.assertNotIn("synthetic-sensitive-error", str(self.messagebox.showwarning.call_args))
 
 
+class HistoricalReviewDialogTests(unittest.TestCase):
+    def test_review_dialog_pins_only_after_separate_consent(self):
+        from blackchpok_ide import ledger_migration as migration
+        chain = Mock()
+        chain.blocks = []
+        chain._read_wallet_data.return_value = {}
+        chain.is_2fa_confirmed.return_value = False
+        ui = SimpleNamespace(node=SimpleNamespace(chain=chain),
+                             _require_owner_access=Mock(return_value=True),
+                             _show_copyable_sim_dialog=Mock())
+        receipt = {"activation_authorized": False}
+        for save in (False, True):
+            with patch.object(wallet_dialog, "messagebox") as messages, patch.object(
+                    wallet_dialog, "simpledialog") as prompts, patch.object(
+                    migration, "prepare_live_review", return_value=("a"*64, {})), patch.object(
+                    migration, "sign_live_review", return_value=receipt), patch.object(
+                    migration, "persist_live_review") as persist:
+                messages.askyesno.side_effect = [True, save]
+                prompts.askstring.side_effect = ["b"*32, "c"*64, "synthetic phrase"]
+                wallet_dialog.WalletCabinetDialog._sign_historical_state_review(ui)
+                if save:
+                    persist.assert_called_once_with(chain, receipt, consent=True)
+                else:
+                    persist.assert_not_called()
+                self.assertIn("НЕ активація", str(ui._show_copyable_sim_dialog.call_args))
+
+    def test_readiness_denied_owner_does_not_read_wallet(self):
+        from blackchpok_ide import ledger_migration as migration
+        ui = SimpleNamespace(node=SimpleNamespace(chain=Mock()),
+                             _require_owner_access=Mock(return_value=False),
+                             _show_copyable_sim_dialog=Mock())
+        with patch.object(migration, "live_migration_readiness") as ready:
+            wallet_dialog.WalletCabinetDialog._show_migration_readiness(ui)
+            ready.assert_not_called()
+        ui._show_copyable_sim_dialog.assert_not_called()
+
+
 class OwnerOperationDialogTests(unittest.TestCase):
     def setUp(self):
         self.chain = Mock()
