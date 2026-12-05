@@ -37,32 +37,13 @@ jobs:
         run: python -m pip install -r requirements.txt
       - name: Compile Python source
         run: python -m compileall -q blackchpok_ide tests
-      - name: Targeted agent runtime regressions
-        shell: pwsh
-        run: |
-          $patterns = @(
-            "test_agent_runtime.py",
-            "test_semantic_router.py",
-            "test_tool_registry_budget.py",
-            "test_tool_protocol.py",
-            "test_structured_orchestrator.py",
-            "test_task_lifecycle.py",
-            "test_file_evidence.py",
-            "test_context_policy.py",
-            "test_runner_dispatch.py",
-            "test_runner_loop.py",
-            "test_workspace_geometry.py",
-            "test_workspace_binding.py",
-            "test_workspace_dock.py",
-            "test_outline_icons.py",
-            "test_crypto_ui.py"
-          )
-          foreach ($pattern in $patterns) {
-            if (-not (Test-Path (Join-Path 'tests' $pattern) -PathType Leaf)) {
-              throw "Missing targeted test module: $pattern"
-            }
-            python -m unittest discover -s tests -p $pattern -v
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+      - name: Validate test suite classification
+        run: python run_tests.py --list
+      - name: Blockchain and security regressions
+        run: python run_tests.py blockchain
+      - name: UI and visual contracts
+        run: python run_tests.py ui
+      - name: IDE runtime regressions
+        run: python run_tests.py runtime
       - name: Full discovered unittest suite
         run: python -m unittest discover -s tests -v
