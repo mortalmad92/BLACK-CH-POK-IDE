@@ -96,5 +96,60 @@ class BindingProtocolTests(unittest.TestCase):
         self.assertFalse(self.chain.validate_ledger_security(self.chain.blocks + [old, new])[0])
 
 
+    def test_longer_fork_cannot_remove_observed_v2_binding(self):
+        genesis = self.chain.blocks[0]
+        first = self.block(genesis)
+        self.assertTrue(self.chain.accept_external_block(asdict(first)))
+        alternative = self.block(genesis, version=1)
+        later = self.block(alternative, version=1)
+        candidate = [genesis, alternative, later]
+        self.assertEqual(self.chain.validate_ledger_security(candidate), (True, "OK"))
+        before = self.chain.chain_path.read_bytes()
+        self.assertFalse(self.chain.accept_external_chain(candidate))
+        self.assertEqual(self.chain.blocks, [genesis, first])
+        self.assertEqual(self.chain.chain_path.read_bytes(), before)
+
+    def test_longer_fork_cannot_substitute_different_valid_v2_binding(self):
+        genesis = self.chain.blocks[0]
+        first = self.block(genesis)
+        self.assertTrue(self.chain.accept_external_block(asdict(first)))
+        alternative = self.block(genesis, commitment="a"*64)
+        later = self.block(alternative, commitment="a"*64)
+        candidate = [genesis, alternative, later]
+        self.assertEqual(self.chain.validate_ledger_security(candidate), (True, "OK"))
+        self.assertFalse(self.chain.accept_external_chain(candidate))
+        self.assertEqual(self.chain.blocks[-1], first)
+
+    def test_longer_chain_preserving_binding_anchor_is_accepted(self):
+        first = self.block(self.chain.blocks[0])
+        self.assertTrue(self.chain.accept_external_block(asdict(first)))
+        later = self.block(first)
+        candidate = self.chain.blocks + [later]
+        self.assertTrue(self.chain.accept_external_chain(candidate))
+        self.assertEqual(self.chain.blocks, candidate)
+        reopened = mesh.BlackChpokChain(data_dir=self.chain.chain_path.parent, isolated=True)
+        self.assertEqual(reopened.blocks, candidate)
+        self.assertEqual(reopened.get_onchain_2fa_commitment(), self.commitment)
+
+    def test_external_chain_does_not_bypass_existing_finality(self):
+        genesis = self.chain.blocks[0]
+        old = self.block(genesis, version=1)
+        self.assertTrue(self.chain.accept_external_block(asdict(old)))
+        self.chain.fork_consensus.finalized_hash = old.block_hash
+        alternative = self.block(genesis, commitment="b"*64, version=1)
+        later = self.block(alternative, commitment="b"*64, version=1)
+        self.assertFalse(self.chain.accept_external_chain([genesis, alternative, later]))
+        self.assertEqual(self.chain.blocks[-1], old)
+
+    def test_external_chain_validation_occurs_under_ledger_lock(self):
+        first = self.block(self.chain.blocks[0])
+        original = self.chain.validate_ledger_security
+        def audited(candidate):
+            self.assertTrue(self.chain._lock.locked())
+            return original(candidate)
+        with patch.object(self.chain, "validate_ledger_security", side_effect=audited):
+            self.assertTrue(self.chain.accept_external_chain(self.chain.blocks + [first]))
+
+
 if __name__ == "__main__":
     unittest.main()

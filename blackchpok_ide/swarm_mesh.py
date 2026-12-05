@@ -2506,6 +2506,40 @@ class BlackChpokChain:
                 return False, f"Unknown block sender '{b.sender}' at #{b.index}"
         return True, "OK"
 
+    def accept_external_chain(self, candidate: list[ChpokBlock]) -> bool:
+        """Adopt a longer audited history without rolling back known v2 bindings.
+
+        Existing locally observed v2 binding blocks are conservative local
+        anchors, not a claim of distributed finality. Validation and adoption
+        share the ledger lock so an intervening append cannot lose its anchor.
+        """
+        with self._lock:
+            try:
+                if not isinstance(candidate, list) or len(candidate) <= len(self.blocks):
+                    return False
+                # Snapshot the supplied list; block values are independently
+                # reconstructed by the network reader.
+                proposed = list(candidate)
+                ok, _ = self.validate_ledger_security(proposed)
+                if not ok:
+                    return False
+                finalized = self.fork_consensus.finalized_hash
+                if finalized and not any(b.block_hash == finalized for b in proposed):
+                    return False
+                # Retaining the latest v2 binding's exact hash and position
+                # retains the preceding history through its hash links.
+                # Check every anchor as well, rather than trusting an index.
+                for index, block in enumerate(self.blocks):
+                    if (block.recipient == "CHPOK_2FA_BIND"
+                            and str(block.gpu_fingerprint or "").startswith("2FA_COMMIT_V2:")):
+                        if proposed[index] != block:
+                            return False
+            except (TypeError, ValueError, OverflowError, AttributeError, IndexError):
+                return False
+            self._save_chain(proposed)
+            self.blocks = proposed
+            return True
+
     def accept_external_block(self, blk_dict: dict[str, Any]) -> bool:
         with self._lock:
             try:

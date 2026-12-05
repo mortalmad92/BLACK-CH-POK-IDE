@@ -258,6 +258,9 @@ class SwarmP2PEngine:
                     st["wallet"] = ch.address
                     st["balance_chpok"] = round(ch.balance(), 8)
                     st["pubkey"] = ch.public_key_hex
+                    # Informational capability, not trusted authorization or
+                    # evidence that the remote peer enforces these rules.
+                    st["authenticator_binding_version"] = 2
                     try:
                         reqs_ok, _miss = swarm_mesh.verify_node_runtime_requirements(ch.wallet_path.parent)
                     except Exception:
@@ -496,14 +499,8 @@ class SwarmP2PEngine:
             raw_blocks = data.get("blocks") or []
             cand = [self.node.chain.blocks[0].__class__(**b) for b in raw_blocks]
             if len(cand) > len(self.node.chain.blocks):
-                ok_sec, _ = self.node.chain.validate_ledger_security(cand)
-                if ok_sec:
-                    with self.node.chain._lock:
-                        fin_h = self.node.chain.fork_consensus.finalized_hash
-                        fin_ok = not fin_h or any(b.block_hash == fin_h for b in cand)
-                        if fin_ok and len(cand) > len(self.node.chain.blocks):
-                            self.node.chain._save_chain(cand)
-                            self.node.chain.blocks = cand
+                if not self.node.chain.accept_external_chain(cand):
+                    return False
             self.peers[peer_url]["last_seen"] = time.time()
             return True
         except Exception:
