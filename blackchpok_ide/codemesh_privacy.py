@@ -12,6 +12,9 @@ from dataclasses import dataclass
 from hashlib import sha256
 from time import time
 from types import MappingProxyType
+from threading import Lock
+from contextlib import contextmanager
+import sqlite3
 
 from .codemesh_execution import RemoteRequest
 from .codemesh_protocol import digest_value, integer
@@ -19,6 +22,75 @@ from .codemesh_transfer import MAX_BLOB, MAX_CHUNK
 
 CLASSES = frozenset(("public", "synthetic", "private", "confidential", "secret", "unknown"))
 EXPORTABLE = frozenset(("public", "synthetic"))
+MAX_REVOKED = 16384
+
+
+def inherited_classification(classes):
+    """Derived artifacts must not silently become less confidential.
+
+    Public/synthetic are both exportable only with separate explicit grants.
+    Unknown or absent provenance is blocked, not treated as public.
+    """
+    if type(classes) is not tuple or not 1<=len(classes)<=256:
+        return "unknown"
+    if any(type(c) is not str or c not in CLASSES for c in classes):
+        return "unknown"
+    for classification in ("secret","unknown","confidential","private","synthetic","public"):
+        if classification in classes:
+            return classification
+    return "unknown"
+
+
+class RevocationStore:
+    """Local durable deny list, scoped to one immutable manifest.
+
+    Call from a background worker. No remote actor may revoke or restore
+    grants. Never prune revocations before their approved expiry. If a
+    database fails, authorization must fail closed; it is not a rollback
+    proof against a malicious local administrator.
+    """
+    def __init__(self,path,*,manifest):
+        self.path = str(path)
+        self.manifest = digest_value(manifest)
+        with self._db() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS scope (id INTEGER PRIMARY KEY CHECK(id=1), manifest TEXT NOT NULL)")
+            row = db.execute("SELECT manifest FROM scope WHERE id=1").fetchone()
+            if row is None:
+                db.execute("INSERT INTO scope VALUES (1,?)",(self.manifest,))
+            elif row[0]!=self.manifest:
+                raise ValueError("Revocation database scope mismatch")
+            db.execute("CREATE TABLE IF NOT EXISTS revoked (request TEXT PRIMARY KEY, expires INTEGER NOT NULL)")
+
+    @contextmanager
+    def _db(self):
+        db = sqlite3.connect(self.path,timeout=1,isolation_level=None)
+        try:
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def revoke(self,request_digest,expires_at):
+        digest_value(request_digest)
+        integer(expires_at,1,2**63-1)
+        with self._db() as db:
+            # Never prune from a caller-controlled or rolled-back clock.
+            # Job-specific store may be removed only when the job is retired.
+            if db.execute("SELECT COUNT(*) FROM revoked").fetchone()[0]>=MAX_REVOKED:
+                if db.execute("SELECT 1 FROM revoked WHERE request=?",(request_digest,)).fetchone() is None:
+                    raise PermissionError("Revocation capacity exhausted; stop disclosure")
+            db.execute("""INSERT INTO revoked VALUES (?,?) ON CONFLICT(request)
+                DO UPDATE SET expires=MAX(expires,excluded.expires)""",(request_digest,expires_at))
+
+    def is_revoked(self,request_digest):
+        digest_value(request_digest)
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM revoked WHERE request=?",(request_digest,)).fetchone() is not None
 
 
 @dataclass(frozen=True)
@@ -83,7 +155,7 @@ class DisclosurePolicy:
     Request digest binds the role, peer, manifest, inputs and deadline.
     This gate intentionally has no "attested=True" bypass.
     """
-    def __init__(self, manifest, grants, *, clock=time):
+    def __init__(self, manifest, grants, *, clock=time, revocations=None):
         self.manifest = digest_value(manifest)
         if (type(grants) is not tuple or len(grants)>4096
                 or any(type(grant) is not DisclosureGrant for grant in grants)
@@ -93,11 +165,53 @@ class DisclosurePolicy:
             raise ValueError("Expected local clock")
         self._grants = MappingProxyType({g.request_digest:g for g in grants})
         self._clock = clock
+        if revocations is not None and (type(revocations) is not RevocationStore
+                or revocations.manifest!=self.manifest):
+            raise ValueError("Revocation scope mismatch")
+        self._revocations = revocations
+        self._lock = Lock()
+        self._denied = set()
+        self._closed = False
+
+    def revoke(self, request_digest):
+        """Local consent withdrawal. In-flight bytes cannot be recalled."""
+        digest_value(request_digest)
+        grant = self._grants.get(request_digest)
+        if grant is None:
+            return False
+        with self._lock:
+            self._denied.add(request_digest)
+            if self._revocations is not None:
+                try:
+                    self._revocations.revoke(request_digest,grant.expires_at)
+                except Exception:
+                    self._closed = True
+                    raise
+        return True
+
+    def close(self):
+        """Stop future exports from this policy instance."""
+        with self._lock:
+            self._closed = True
+
+    def _check_revocation(self, request_digest):
+        with self._lock:
+            if self._closed or request_digest in self._denied:
+                raise PermissionError("Disclosure consent withdrawn")
+            if self._revocations is not None:
+                try:
+                    denied = self._revocations.is_revoked(request_digest)
+                except Exception as exc:
+                    self._closed = True
+                    raise PermissionError("Revocation state unavailable") from exc
+                if denied:
+                    raise PermissionError("Disclosure consent withdrawn")
 
     def authorize(self, request, *, recipient):
         if type(request) is not RemoteRequest:
             raise PermissionError("Explicit approved request required")
         now = integer(int(self._clock()), 0, 2**63-1)
+        self._check_revocation(request.digest)
         grant = self._grants.get(request.digest)
         if (grant is None or request.manifest_digest!=self.manifest
                 or request.peer_key!=recipient or grant.recipient!=recipient
