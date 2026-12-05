@@ -662,7 +662,7 @@ class ScrollFrame(ttk.Frame):
     def _do_sync_scrollregion(self) -> None:
         """Один відкладений перерахунок області прокрутки."""
         self._scroll_sync_pending = False
-        self.sync_scrollregion()
+        self._update_scrollregion()
 
     def sync_scrollregion(self) -> None:
         """Перерахувати область прокрутки під поточний вміст.
@@ -687,6 +687,12 @@ class ScrollFrame(ttk.Frame):
         """
         try:
             self.inner.update_idletasks()
+        except tk.TclError:
+            return
+        self._update_scrollregion()
+
+    def _update_scrollregion(self) -> None:
+        try:
             bbox = self.canvas.bbox("all")
             if bbox is None:
                 self.canvas.configure(scrollregion=(0, 0, 0, 0))
@@ -723,20 +729,13 @@ class ScrollFrame(ttk.Frame):
 
     def _on_scroll(self, first: str, last: str) -> None:
         if self.hide_scrollbar_when_needed:
-            empty = float(first) <= 0.0 and float(last) >= 1.0
-            if empty:
+            hidden = float(first) <= 0.0 and float(last) >= 1.0
+            shown = bool(self.scroll.winfo_manager())
+            if hidden and shown:
                 self.scroll.grid_remove()
-            else:
+            elif not hidden and not shown:
                 self.scroll.grid()
-            # Коли смуга з'являється або зникає, ширина полотна міняється —
-            # без перерахунку вмісту лишалась «мертва» смуга праворуч:
-            # canvas 1047, а вміст 776 px (перевірено).
-            try:
-                self.canvas.update_idletasks()
-                self._on_canvas_configure(
-                    type("_E", (), {"width": self.canvas.winfo_width()})())
-            except (tk.TclError, AttributeError):
-                pass
+            # Canvas <Configure> handles the resulting width change.
         self.scroll.set(first, last)
 
     def clear(self) -> None:

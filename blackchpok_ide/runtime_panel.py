@@ -61,9 +61,18 @@ class RuntimePanel(tk.Frame):
         self._memory_text = ""
         self._build()
         self.bind("<Destroy>", self._on_destroy, add="+")
-        self.refresh_models()
-        self.refresh_status()
-        self._schedule_live()
+        self.bind("<Map>", self._on_map, add="+")
+        self.bind("<Unmap>", self._on_unmap, add="+")
+
+    def _on_map(self, event) -> None:
+        if event.widget is self:
+            self.refresh_all()
+            self._schedule_live()
+
+    def _on_unmap(self, event) -> None:
+        if event.widget is self and self._live_after is not None:
+            self.after_cancel(self._live_after)
+            self._live_after = None
 
     # ── життєвий цикл ──────────────────────────────────────────────────────
     def _on_destroy(self, event=None) -> None:

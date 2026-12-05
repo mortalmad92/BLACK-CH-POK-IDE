@@ -2,36 +2,38 @@
 from __future__ import annotations
 
 from pathlib import Path
+import time as _time_i18n
 import tkinter as tk
 from tkinter import ttk
 
 _LANG_FILE = Path.home() / ".blackchpok_lang"
 _CURRENT_LANG = "uk"
+_LAST_LANG_READ = float("-inf")
 _FLAG_CACHE: dict[str, tk.PhotoImage] = {}
 
 
 def get_lang() -> str:
-    global _CURRENT_LANG
-    try:
-        for _cand_f in (_APPDATA_LANG_FILE, _LANG_FILE):
-            if _cand_f.is_file():
-                val = _cand_f.read_text(encoding="utf-8").strip().lower()
-                if val in ("uk", "en"):
-                    _CURRENT_LANG = val
-                    return _CURRENT_LANG
-        if False:
-            val = _LANG_FILE.read_text(encoding="utf-8").strip().lower()
-            if val in ("uk", "en"):
-                _CURRENT_LANG = val
-    except Exception:
-        pass
+    global _CURRENT_LANG, _LAST_LANG_READ
+    now = _time_i18n.monotonic()
+    if now - _LAST_LANG_READ < 1.0:
+        return _CURRENT_LANG
+    _LAST_LANG_READ = now
+    for path in (_APPDATA_LANG_FILE, _LANG_FILE):
+        try:
+            value = path.read_text(encoding="utf-8").strip().lower()
+        except (OSError, UnicodeError):
+            continue
+        if value in ("uk", "en"):
+            _CURRENT_LANG = value
+            break
     return _CURRENT_LANG
 
 
 def set_lang(lang: str) -> str:
-    global _CURRENT_LANG
+    global _CURRENT_LANG, _LAST_LANG_READ
     val = "en" if str(lang or "").strip().lower().startswith("en") else "uk"
     _CURRENT_LANG = val
+    _LAST_LANG_READ = _time_i18n.monotonic()
     try:
         _persist_lang_everywhere(val)
         notify_all_windows(val)
@@ -40,7 +42,6 @@ def set_lang(lang: str) -> str:
     return val
 
 
-import time as _time_i18n
 _LAST_TOGGLE_TS = 0.0
 
 def toggle_lang() -> str:

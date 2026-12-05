@@ -5639,7 +5639,6 @@ class BlackChpokIDE(tk.Tk):
                 self._sync_chat_queue()
                 self._show_project_gate(
                     reason="Чатів немає. Вибери проєкт і створи новий чат.")
-        self.chat_list.refresh()
         self.nav_refresh_history()
         self.set_status(note)
         return True
@@ -8383,8 +8382,6 @@ class BlackChpokIDE(tk.Tk):
             self.mcp_panel.refresh()
         elif key == "rag":
             self.rag_panel.refresh_status()
-        elif key == "tools":
-            self.tools_panel.refresh()
         elif key == "changes":
             self.changes_panel.refresh()
         self._sync_rail_state(key)

@@ -719,6 +719,35 @@ class WorkspaceDockTests(unittest.TestCase):
         archived.assert_called_once_with()
         closed.assert_called_once_with()
 
+    def test_chat_search_coalesces_typing_and_cancels_on_clear(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.chat_list_panel import ChatListPanel
+
+        panel = ChatListPanel(self.root, theme.Theme(self.root))
+        panel.pack(fill="both", expand=True)
+        panel._show_search_placeholder(False)
+        panel.refresh = Mock()
+        for char in "пошук":
+            panel.search_entry.insert("end", char)
+            panel._on_search()
+        panel.refresh.assert_not_called()
+
+        settled = tk.BooleanVar(master=self.root)
+        self.root.after(180, settled.set, True)
+        self.root.wait_variable(settled)
+        self.assertEqual(panel.query, "пошук")
+        panel.refresh.assert_called_once_with()
+
+        panel.search_entry.insert("end", "!")
+        panel._on_search()
+        pending = panel._search_job
+        panel._clear_search()
+        self.assertIsNone(panel._search_job)
+        with self.assertRaises(tk.TclError):
+            self.root.tk.call("after", "info", pending)
+        self.assertEqual(panel.query, "")
+        self.assertEqual(panel.refresh.call_count, 2)
+
     def test_chat_groups_use_actual_dates_and_pins(self):
         from datetime import datetime, timedelta
         from blackchpok_ide.chat_list_panel import chat_group
@@ -954,7 +983,10 @@ class WorkspaceDockTests(unittest.TestCase):
             {"function": {"name": "mcp__test__scan", "parameters": {
                 "properties": {"depth": {"type": "integer"}}, "required": ["depth"]}}}]
         panel = ToolsPanel(self.root, theme.Theme(self.root), registry, mcp_manager=manager)
+        self.root.update()
+        registry.tool_schemas.assert_not_called()
         panel.pack(fill="both", expand=True)
+        self.root.deiconify()
         self.root.update()
         self.assertEqual(len(panel._items), 4)
         panel._toggle("write_file")

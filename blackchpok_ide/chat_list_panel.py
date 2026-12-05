@@ -348,6 +348,7 @@ class ChatListPanel(tk.Frame):
         self.on_close_chat = on_close_chat
         self.show_archived = False
         self.query = ""
+        self._search_job = None
         self.compact = False
         self._active_id = ""
         self._working_labels: list = []
@@ -358,6 +359,7 @@ class ChatListPanel(tk.Frame):
         self.refresh()
         # Панель можна розтягнути — рядки мають перемалюватись під ширину.
         self.bind("<Configure>", self._on_resize, add="+")
+        self.bind("<Destroy>", self._on_destroy, add="+")
 
     def _on_resize(self, event=None) -> None:
         width = int(getattr(event, "width", 0) or 0)
@@ -455,12 +457,24 @@ class ChatListPanel(tk.Frame):
                 self.search_entry.configure(fg=theme.FG_BRIGHT)
                 self._has_placeholder = False
 
+    def _cancel_search(self) -> None:
+        if self._search_job is not None:
+            self.after_cancel(self._search_job)
+            self._search_job = None
+
+    def _on_destroy(self, event) -> None:
+        if event.widget is self:
+            self._cancel_search()
+
     def _clear_search(self) -> None:
+        self._cancel_search()
+        changed = bool(self.query)
         self.search_entry.delete(0, "end")
         self._has_placeholder = False
         self.query = ""
         self.clear_search_btn.grid_forget()
-        self.refresh()
+        if changed:
+            self.refresh()
         if self.focus_get() is not self.search_entry:
             self._show_search_placeholder(True)
 
@@ -485,21 +499,31 @@ class ChatListPanel(tk.Frame):
         self.refresh()
 
     def _on_search(self, _event=None) -> None:
-        if getattr(self, "_has_placeholder", False):
+        if self._has_placeholder:
             return
-        self.query = self._search_text()
-        if self.query:
+        query = self._search_text()
+        self._cancel_search()
+        if query:
             self.clear_search_btn.grid(row=0, column=2, padx=(0, 6))
         else:
             self.clear_search_btn.grid_forget()
+        if query != self.query:
+            self._search_job = self.after(140, self._apply_search, query)
+
+    def _apply_search(self, query: str) -> None:
+        self._search_job = None
+        self.query = query
         self.refresh()
 
     # ── малювання ──────────────────────────────────────────────────────────
     def set_active(self, chat_id: str) -> None:
-        """Підсвітити активну сесію без перечитування сховища."""
+        """Update only the previous and next selected rows."""
+        previous = getattr(self, "_active_id", "")
         self._active_id = chat_id or ""
-        for row_id, row in self._rows.items():
-            row.set_active(row_id == self._active_id)
+        for row_id in {previous, self._active_id}:
+            row = self._rows.get(row_id)
+            if row is not None and row._active != (row_id == self._active_id):
+                row.set_active(row_id == self._active_id)
 
     def _animate_working_labels(self) -> None:
         """BlackChpok IDE 3.0.0."""
