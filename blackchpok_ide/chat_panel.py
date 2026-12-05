@@ -51,8 +51,8 @@ _DEFAULT_BODY_LINES = 60
 #: файл», а не «покажи код». Раніше кожен ``read_file`` вивалював у чат
 #: сотні рядків коду (з номерами рядків), стрічка розросталась, прокрутка
 #: смикалась, а власне відповідь агента губилась під простирадлом коду.
-#: Повний результат нікуди не зникає: він лишається за кліком у вікні
-#: «Результат інструмента» (``_show_full``).
+#: Отриманий результат доступний за кліком у вбудованому перегляді
+#: чату (``_show_full``).
 QUIET_RESULT_TOOLS = frozenset({"read_file", "read_files"})
 
 #: Абсолютний запобіжник: довший текст показуємо з власною прокруткою.
@@ -798,6 +798,7 @@ class ChatPanel(tk.Frame):
         self._activity_ribbon.grid_remove()
         self._activity_visual_dirty = False
         self._activity_visual_last = 0.0
+        self._activity_visual_lang = i18n.get_lang()
         self._activity_text = tk.Text(self.thoughts_dock, height=int(self._thoughts_text.cget("height")),
             bg=theme.BG_CARD, fg=theme.FG, font=theme.font(10), wrap="word",
             bd=0, highlightthickness=0, padx=12, pady=8, state="disabled",
@@ -4817,17 +4818,26 @@ class ChatPanel(tk.Frame):
                 pass
 
     def _flush_activity_visual(self) -> None:
-        if not getattr(self, "_activity_visual_dirty", False):
+        if not hasattr(self, "_activity_ribbon"):
+            return
+        lang=i18n.get_lang()
+        language_changed=lang!=self._activity_visual_lang
+        if not getattr(self, "_activity_visual_dirty", False) and not language_changed:
             return
         now=time.monotonic()
         if now-self._activity_visual_last<0.125:
             return
         self._activity_visual_last=now
+        self._activity_visual_lang=lang
         self._activity_visual_dirty=False
         try:
             self._activity_ribbon.show_view(project_activity(self._activity.rows))
             if self._timeline_mode in ("files", "commands", "results"):
                 self._render_activity()
+            elif language_changed and self._timeline_mode=="result_detail":
+                self._activity_back.configure(text=i18n.tr("activity.back"))
+                self._activity_copy.configure(text=i18n.tr("activity.copy_result"))
+                self._paint_inline_result()
         except (ValueError,tk.TclError):
             # A presentation error cannot break the agent event loop.
             LOG.debug("Activity visual projection unavailable",exc_info=True)
