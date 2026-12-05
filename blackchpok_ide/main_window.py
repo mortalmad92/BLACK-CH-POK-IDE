@@ -1658,6 +1658,7 @@ class BlackChpokIDE(tk.Tk):
         # 2b. Горизонтальний поділ: діалог | робоча область | контекст.
         self.h_split = ttk.PanedWindow(self.main_area, orient="horizontal")
         self.h_split.grid(row=1, column=0, sticky="nsew")
+        self._studio_shown = False
 
         # ── колонка діалогу (ЦЕНТРАЛЬНА)
         self.conversation_host = tk.Frame(self.h_split, bg=theme.BG, bd=0,
@@ -1687,6 +1688,7 @@ class BlackChpokIDE(tk.Tk):
         self.agent_new_chat_btn = widgets.IconButton(agent_header, "＋", self.new_chat_session,
                            tooltip="Новий чат")
         self.agent_new_chat_btn.pack(side="right", padx=4)
+        ttk.Button(agent_header, text="Live Studio", command=self.open_live_studio).pack(side="right", padx=4)
 
         # Вертикальний поділ: стрічка діалогу зверху, композер знизу.
         self.v_split = ttk.PanedWindow(self.conversation_host, orient="vertical")
@@ -2208,6 +2210,7 @@ class BlackChpokIDE(tk.Tk):
                 "context": layout.clamp(
                     self.layout.get("context_width", self.settings.ui.context_width),
                     170, theme.CONTEXT_MAX_WIDTH),
+                "studio": self.layout.get("studio_width", 440),
                 "preview": self.layout.get("preview_width",
                     max(theme.PREVIEW_WIDTH, int(total * 0.36))),
             }
@@ -2309,6 +2312,8 @@ class BlackChpokIDE(tk.Tk):
                  str(self.centre): "editor",
                  str(self.context_host): "context",
                  str(self.preview_host): "preview"}
+        if hasattr(self, "live_studio"):
+            names[str(self.live_studio)] = "studio"
         return [names.get(str(pane), str(pane)) for pane in panes]
 
     def _remember_layout(self) -> None:
@@ -2337,6 +2342,8 @@ class BlackChpokIDE(tk.Tk):
                     self.layout.set("chat_split", spans["chat"])
                 if spans.get("context", 0) >= 170:
                     self.layout.set("context_width", spans["context"])
+                if spans.get("studio", 0) >= 240:
+                    self.layout.set("studio_width", spans["studio"])
                 if spans.get("preview", 0) >= 100:
                     self.layout.set("preview_width", spans["preview"])
             height = self.v_split.winfo_height()
@@ -2358,6 +2365,7 @@ class BlackChpokIDE(tk.Tk):
             ("context", self._context_shown), ("preview", self._preview_shown),
             ("bottom", self._bottom_shown), ("dock_maximized", self._dock_maximized),
             ("browser_focused", self._browser_focused),
+            ("studio", self._studio_shown),
         ):
             self.layout.set_visible(key, value)
         pages = {"tasks": self.task_center, "terminal": self.terminal,
@@ -2391,13 +2399,15 @@ class BlackChpokIDE(tk.Tk):
         if hasattr(self, "tool_windows"):
             # Old oversized bottom-dock geometry must not reopen over chat.
             key = saved.get_text("bottom_tab", "tasks")
-            self.tool_windows.last = key if key in pages or key == "studio" else "tasks"
+            self.tool_windows.last = key if key in pages else "tasks"
             self.layout.set_visible("bottom", False)
             self.layout.set_visible("dock_maximized", False)
         else:
             page = pages.get(saved.get_text("bottom_tab", "tasks"), self.task_center)
             self.bottom_tabs.select(page)
             self.toggle_bottom(saved.is_visible("bottom", self.settings.ui.bottom_visible))
+        if saved.is_visible("studio", False) and self._chat_shown:
+            self.open_live_studio()
         if saved.is_visible("browser_focused", False) and self._preview_shown:
             self.toggle_browser_focus(True)
         if saved.is_visible("dock_maximized", False) and self._bottom_shown:
@@ -8660,7 +8670,9 @@ class BlackChpokIDE(tk.Tk):
                 wanted.append((self.centre, 1))
             if self._preview_shown:
                 wanted.append((self.preview_host, 0 if with_centre else 1))
-            if self._context_shown:
+            if self._studio_shown and self._chat_shown and hasattr(self, "live_studio") and not self._focus_mode:
+                wanted.append((self.live_studio, 0))
+            elif self._context_shown:
                 wanted.append((self.context_host, 0))
         try:
             current = [str(pane) for pane in self.h_split.panes()]
@@ -8851,29 +8863,40 @@ class BlackChpokIDE(tk.Tk):
         self._auto_context(target)
 
     def open_live_studio(self) -> None:
-        """Lazy independent window; does not start any agent or network job."""
+        """Reveal an embedded panel beside the chat, never a Toplevel."""
         from .live_studio import LiveStudio
         if not hasattr(self, "live_studio"):
-            self.live_studio = LiveStudio(self.tool_windows.create("studio"),
-                queue=self.task_queue, chat_id_provider=self._active_chat_id,
-                open_tasks=lambda: self.show_bottom("tasks"))
-            self.tool_windows.attach("studio", self.live_studio)
+            self.live_studio = LiveStudio(self.h_split, queue=self.task_queue,
+                chat_id_provider=self._active_chat_id, on_close=self.close_live_studio)
             session = getattr(self, "_studio_session", None)
             if session is not None:
-                self.live_studio.attach_session(session)
-        self.tool_windows.show("studio")
+                self.live_studio.attach_session(session, chat_id=self._studio_session_chat)
+        if self._focus_mode:
+            self.toggle_focus_mode(False)
+        self._browser_focused = False
+        self._chat_shown = True
+        self._studio_shown = True
+        self._reorder_panes(with_centre=(self._view == "workspace"))
         self.live_studio.refresh()
 
-    def attach_live_studio_session(self, session) -> None:
+    def close_live_studio(self) -> None:
+        self._studio_shown = False
+        self._reorder_panes(with_centre=(self._view == "workspace"))
+
+    def attach_live_studio_session(self, session, *, chat_id=None) -> None:
         """Attach an already provisioned mixed session on the UI thread."""
         if session is not None:
             from .codemesh_session import MeshSession
             from .codemesh_mixed_coordinator import MixedCoordinator
             if not isinstance(session, MeshSession) or not isinstance(session.coordinator, MixedCoordinator):
                 raise ValueError("Expected existing mixed session")
+        owner = (chat_id if chat_id is not None else self._active_chat_id()) if session is not None else ""
+        if session is not None and (not isinstance(owner, str) or not owner):
+            raise ValueError("Mixed session requires a chat owner")
         self._studio_session = session
+        self._studio_session_chat = owner
         if hasattr(self, "live_studio"):
-            self.live_studio.attach_session(session)
+            self.live_studio.attach_session(session, chat_id=owner)
 
     def show_bottom(self, which: str = "terminal") -> None:
         """Показати нижню висувну панель (термінал, пошук, хаб, сайт).
