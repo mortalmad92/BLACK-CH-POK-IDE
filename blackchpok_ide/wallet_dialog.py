@@ -46,7 +46,7 @@ import threading
 from pathlib import Path
 import os
 import tkinter as tk
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from . import i18n, swarm_mesh, theme, crypto_ui, widgets
 
 
@@ -641,6 +641,43 @@ class WalletCabinetDialog(tk.Toplevel):
         except Exception:
             messagebox.showwarning(title, "Перевірку готовності не завершено. "
                 "Історію та ключі не змінено.", parent=self)
+
+
+    def _export_signed_history(self) -> None:
+        from .ledger_review_bundle import export_pinned_review
+        title = "BlackChpok · Архів історії"
+        try:
+            if not self._require_owner_access():
+                return
+            if not messagebox.askyesno(title,
+                    "Зберегти точну копію історії з перевіреною квитанцією? "
+                    "Файл не зашифрований і може містити адреси, транзакції та історичні повідомлення. "
+                    "Виберіть приватну теку. Активний блокчейн не змінюється.", parent=self):
+                return
+            folder = filedialog.askdirectory(parent=self, mustexist=True, title=title)
+            if not folder or not self._require_owner_access():
+                return
+            export_pinned_review(self.node.chain, Path(folder), consent=True)
+            messagebox.showinfo(title, "Архів збережено та перевірено. Міграцію не активовано.", parent=self)
+        except Exception:
+            messagebox.showwarning(title, "Експорт не підтверджено. Потрібна актуальна закріплена квитанція, "
+                "вільна назва файлу та файлова система з підтримкою жорстких посилань.", parent=self)
+
+    def _inspect_signed_history(self) -> None:
+        from .ledger_review_bundle import inspect_bundle
+        title = "BlackChpok · Перевірка архіву"
+        try:
+            if not self._require_owner_access():
+                return
+            path = filedialog.askopenfilename(parent=self, title=title,
+                filetypes=[("BlackChpok review", "*.chpok-review.json")])
+            if not path or not self._require_owner_access():
+                return
+            report = inspect_bundle(Path(path))
+            self._show_copyable_sim_dialog(title, json.dumps(report, indent=2, ensure_ascii=False),
+                is_error=report["status"] != "VERIFIED_REVIEW_ONLY")
+        except Exception:
+            messagebox.showwarning(title, "Архів не перевірено. Активну історію не змінено.", parent=self)
 
     def _activate_member_encrypted_startup(self) -> None:
         WalletCabinetDialog._activate_encrypted_startup_impl(self, owner=False)
@@ -2348,6 +2385,14 @@ class WalletCabinetDialog(tk.Toplevel):
                   command=self._show_migration_readiness, bg=theme.BG_INPUT,
                   fg=theme.FG, relief="flat", font=theme.font(9),
                   padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=14, pady=(5, 0))
+
+        history_actions = tk.Frame(tab_owner, bg=theme.BG)
+        history_actions.pack(fill="x", padx=14, pady=(5, 0))
+        for label, action in (("Експорт підписаного архіву", self._export_signed_history),
+                              ("Перевірити архів", self._inspect_signed_history)):
+            tk.Button(history_actions, text=label, command=action, bg=theme.BG_INPUT,
+                      fg=theme.FG, relief="flat", font=theme.font(9), padx=10, pady=6,
+                      cursor="hand2").pack(side="left", padx=(0, 5))
 
         kpi_row = tk.Frame(tab_owner, bg=theme.BG)
         kpi_row.pack(fill="x", padx=14, pady=(12, 8))
