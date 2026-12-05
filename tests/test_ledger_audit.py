@@ -1364,7 +1364,17 @@ class LedgerAuditTests(unittest.TestCase):
                     revision=staged["revision"], local=local, cloud=cloud, consent=True)
                 self.assertEqual(pin["rotation"]["revision"], staged["revision"])
                 self.assertFalse(pin["activation_authorized"])
+                from blackchpok_ide import opening_state
+                opening = opening_state.review_pinned(chain, hp, rp, local, cloud)
+                self.assertTrue(opening["native_checkpoint_verified"])
+                self.assertEqual(opening["history_copies_verified"], 2)
+                self.assertEqual(opening["rotation_copies_verified"], 2)
+                self.assertTrue(opening["balance_conserved"])
+                self.assertFalse(opening["activation_authorized"])
                 metadata.unlink()
+                with self.assertRaises(PermissionError):
+                    opening_state.review_pinned(chain, hp, rp, local, cloud)
+                self.assertFalse(metadata.exists())
                 report = checkpoint.verify_pinned_rotation(chain.address, history_passphrase=hp,
                     rotation_passphrase=rp, local=local, cloud=cloud)
                 self.assertTrue(report["native_checkpoint_verified"])
@@ -1502,6 +1512,70 @@ class LedgerAuditTests(unittest.TestCase):
                 "--backup-id", "b"*64, "--consent"]), 2)
             repair.assert_not_called()
             self.assertFalse(json.loads(out.getvalue())["activation_authorized"])
+
+
+    def _opening_fixture(self, *, include_other=True):
+        from blackchpok_ide import member_rotation as rotation
+        chain, receipt, legacy, _, member = self._transition_fixture(include_other=include_other)
+        raw = self.path.read_bytes()
+        new_secret = "synthetic opening state independent member"
+        plan = rotation.prepare_rotation(raw, receipt, old_public=member, legacy_address=legacy,
+                                         new_public=rotation._public(new_secret))
+        certificate = {"plan": plan, "signatures": {
+            "OLD_MEMBER": rotation._sign(chain._secret, rotation.message(plan, "OLD_MEMBER")),
+            "NEW_MEMBER": rotation._sign(new_secret, rotation.message(plan, "NEW_MEMBER")),
+            "OWNER": mesh.sign_ed25519_message(self.private, rotation.message(plan, "OWNER"))}}
+        staged = {"certificate": certificate, "revision": "a"*32, "checkpoint": "b"*64,
+                  "activation_authorized": False}
+        staged["recovery_signature"] = rotation._sign(new_secret, rotation.recovery_message(staged))
+        return raw, receipt, staged
+
+    def test_opening_rehearsal_conserves_supply_and_separates_unknown_funds(self):
+        from blackchpok_ide import opening_state
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            raw, receipt, staged = self._opening_fixture()
+            candidate = opening_state.prepare(raw, receipt, staged)
+            plan = staged["certificate"]["plan"]
+            self.assertEqual(candidate["quarantined_accounts_micro_chpok"], {"chpok1" + "e"*38: 1_000_000})
+            self.assertEqual(candidate["attributed_accounts_micro_chpok"][plan["new_canonical_address"]], 1_000_392)
+            self.assertNotIn("chpok1" + "e"*38, candidate["attributed_accounts_micro_chpok"])
+            self.assertEqual(set(candidate["retired_member_addresses"]),
+                             {plan["legacy_address"], plan["old_canonical_address"]})
+            report = opening_state.summarize(candidate)
+            self.assertTrue(report["balance_conserved"])
+            self.assertEqual(report["quarantined_micro_chpok"], 1_000_000)
+            self.assertTrue(report["authenticator_commitment_retained"])
+            self.assertFalse(report["activation_authorized"])
+            self.assertFalse(report["consensus_transition_implemented"])
+            self.assertTrue(opening_state.verify(raw, receipt, staged, candidate))
+            self.assertEqual(candidate, opening_state.prepare(raw, receipt, staged))
+            self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_opening_rehearsal_rejects_modified_candidate_and_signatures(self):
+        from blackchpok_ide import opening_state
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            raw, receipt, staged = self._opening_fixture()
+            candidate = opening_state.prepare(raw, receipt, staged)
+            for changed in (dict(candidate, activation_authorized=True),
+                            dict(candidate, quarantined_accounts_micro_chpok={}),
+                            dict(candidate, minted_micro_chpok=candidate["minted_micro_chpok"]+1),
+                            dict(candidate, governance_policy="IMPORT_LEGACY"),
+                            dict(candidate, authenticator_commitment=None)):
+                self.assertFalse(opening_state.verify(raw, receipt, staged, changed))
+            self.assertFalse(opening_state.verify(raw+b" ", receipt, staged, candidate))
+            with self.assertRaises(PermissionError):
+                opening_state.prepare(raw, receipt, dict(staged, checkpoint="c"*64))
+
+    def test_opening_rehearsal_without_unresolved_funds_still_never_authorizes_activation(self):
+        from blackchpok_ide import opening_state
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            raw, receipt, staged = self._opening_fixture(include_other=False)
+            candidate = opening_state.prepare(raw, receipt, staged)
+            report = opening_state.summarize(candidate)
+            self.assertEqual(report["unresolved_account_count"], 0)
+            self.assertEqual(report["quarantined_micro_chpok"], 0)
+            self.assertFalse(report["activation_authorized"])
+            self.assertTrue(report["balance_conserved"])
 
 
 if __name__ == "__main__":
