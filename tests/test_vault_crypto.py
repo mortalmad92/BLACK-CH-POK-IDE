@@ -442,3 +442,15 @@ class OwnerCheckpointCardTests(unittest.TestCase):
             for role in ("MEMBER", "OWNER"):
                 with self.assertRaises(ValueError):
                     card.load_recovery_phrase(path, role)
+
+    def test_new_member_recovery_file_has_separate_role(self):
+        from blackchpok_ide import owner_checkpoint_card as card, recovery_phrase as phrase
+        generated = phrase.encode_entropy(bytes(32))
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "new-member.txt"
+            phrase.save_text(path, generated, role="NEW_MEMBER")
+            self.assertEqual(card.load_recovery_phrase(path, "NEW_MEMBER"), generated)
+            for role in ("MEMBER", "OWNER", "HISTORY"):
+                with self.assertRaises(ValueError):
+                    card.load_recovery_phrase(path, role)
+
