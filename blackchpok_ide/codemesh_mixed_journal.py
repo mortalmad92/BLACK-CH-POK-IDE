@@ -27,14 +27,18 @@ class MixedReceipt:
     artifact: str
     evidence: str
     reviewer: str
+    worker: str
+    route: str
+    quote_micro: int
     expires: int
     signature: str=""
 
     def __post_init__(self):
-        for value in (self.plan,self.inputs,self.artifact,self.evidence,self.reviewer):
+        for value in (self.plan,self.inputs,self.artifact,self.evidence,self.reviewer,self.worker,self.route):
             digest_value(value)
         identifier(self.node)
         identifier(self.attempt)
+        integer(self.quote_micro,0,2**63-1)
         integer(self.expires,1,2**63-1)
 
     def message(self):
@@ -146,8 +150,10 @@ class MixedJournal:
                 return ()
             states=dict(db.execute("SELECT id,state FROM mixed_nodes"))
             slots=self.plan.parallel_limit-sum(s=="leased" for s in states.values())
+            if slots<=0:
+                return ()
             return tuple(k for k in self.plan.order if states[k]=="missing"
-                         and all(states[d]=="verified" for d in self.nodes[k].dependencies))[:max(0,slots)]
+                         and all(states[d]=="verified" for d in self.nodes[k].dependencies))
 
     def lease(self,node,worker,*,quote_micro,route_digest,expected_inputs,ttl=120):
         if node not in self.nodes:
@@ -199,9 +205,10 @@ class MixedJournal:
         with self._db() as db:
             now,canceled=self._now(db)
             self._refresh(db,now)
-            row=db.execute("SELECT state,attempt,worker,inputs,deadline FROM mixed_nodes WHERE id=?",(receipt.node,)).fetchone()
+            row=db.execute("SELECT state,attempt,worker,inputs,deadline,route,active_quote FROM mixed_nodes WHERE id=?",(receipt.node,)).fetchone()
             if (canceled or now>=self.plan.deadline or row[0]!="leased"
                     or row[1]!=receipt.attempt or row[2]==receipt.reviewer
+                    or row[2]!=receipt.worker or row[5]!=receipt.route or row[6]!=receipt.quote_micro
                     or row[3]!=receipt.inputs or receipt.inputs!=self._inputs(db,receipt.node)
                     or not now<receipt.expires<=self.plan.deadline
                     or receipt.reviewer not in self.reviewers[receipt.node]
@@ -257,14 +264,15 @@ class MixedJournal:
             quoted=db.execute("SELECT COALESCE(SUM(quoted),0) FROM mixed_nodes").fetchone()[0]
             complete=(not canceled and now<self.plan.deadline and all(r[1]=="verified" for r in rows))
             if complete:
-                for key,attempt,worker,inputs,raw,artifact,evidence,expires in db.execute(
-                    "SELECT id,attempt,worker,inputs,receipt,artifact,evidence,expires FROM mixed_nodes"):
+                for key,attempt,worker,inputs,raw,artifact,evidence,expires,route,quote in db.execute(
+                    "SELECT id,attempt,worker,inputs,receipt,artifact,evidence,expires,route,active_quote FROM mixed_nodes"):
                     try:
                         receipt=MixedReceipt(**json.loads(raw))
                         valid=(receipt.plan==self.plan.digest and receipt.node==key
                                and receipt.attempt==attempt and receipt.inputs==inputs==self._inputs(db,key)
                                and receipt.artifact==artifact and receipt.digest==evidence
                                and receipt.expires==expires and now<expires<=self.plan.deadline
+                               and receipt.worker==worker and receipt.route==route and receipt.quote_micro==quote
                                and receipt.reviewer!=worker and receipt.reviewer in self.reviewers[key]
                                and valid_signature(receipt.reviewer,receipt.message(),receipt.signature))
                     except (ValueError,TypeError,KeyError):
