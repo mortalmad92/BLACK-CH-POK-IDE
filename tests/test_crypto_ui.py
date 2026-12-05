@@ -656,5 +656,118 @@ class IndependentChainStatusTests(unittest.TestCase):
             dialog.assert_not_called()
 
 
+class AuthenticatorKeypadTests(unittest.TestCase):
+    def _exercise(self, scenario, *, need_pin=True):
+        # Run the actual dialog callbacks without a graphical display or wallet.
+        from contextlib import ExitStack
+        chain = Mock()
+        chain.authenticator_dialog_state.return_value = "PIN_REQUIRED" if need_pin else "READY"
+        chain.unlock_2fa_with_pin.return_value = True
+        chain.verify_authenticator_login.return_value = True
+        fake = Mock()
+        window = fake.Toplevel.return_value
+        window.winfo_screenwidth.return_value = 1920
+        window.winfo_screenheight.return_value = 1080
+        window.register.side_effect = lambda callback: callback
+        variables, entries, buttons = [], [], {}
+
+        def variable(**_kwargs):
+            value = [""]
+            var = Mock()
+            var.get.side_effect = lambda: value[0]
+            var.set.side_effect = lambda new: value.__setitem__(0, new)
+            variables.append(var)
+            return var
+
+        def entry(*_args, **_kwargs):
+            widget = Mock()
+            entries.append(widget)
+            return widget
+
+        def button(*_args, **kwargs):
+            buttons[kwargs["text"]] = kwargs["command"]
+            return Mock()
+
+        fake.StringVar.side_effect = variable
+        fake.Entry.side_effect = entry
+        fake.Button.side_effect = button
+        def interact():
+            scenario(chain, variables, entries, buttons)
+        window.wait_window.side_effect = interact
+        with patch.object(wallet_dialog, "tk", fake):
+            result = wallet_dialog.ask_2fa_numpad_dialog(None, chain, "Test", "Test")
+        return result, chain
+
+    def test_eight_digit_pin_stays_selected_until_explicit_next(self):
+        def scenario(chain, variables, entries, buttons):
+            pin, code = variables
+            for digit in "12345678":
+                buttons[digit]()
+            self.assertEqual(pin.get(), "12345678")
+            self.assertEqual(code.get(), "")
+            chain.unlock_2fa_with_pin.assert_not_called()
+            buttons["Далі: Google Authenticator →"]()
+            for digit in "0123459":
+                buttons[digit]()
+            self.assertEqual(pin.get(), "12345678")
+            self.assertEqual(code.get(), "012345")
+            # Select PIN again, edit only that field.
+            callback = next(call.args[1] for call in entries[0].bind.call_args_list
+                            if call.args[0] == "<Button-1>")
+            callback(None)
+            buttons["⌫"]()
+            buttons["8"]()
+            self.assertEqual(pin.get(), "12345678")
+            self.assertEqual(code.get(), "012345")
+            next(action for label, action in buttons.items() if "Enter" in label)()
+        result, chain = self._exercise(scenario)
+        self.assertEqual(result, "012345")
+        chain.unlock_2fa_with_pin.assert_called_once_with("12345678")
+        chain.verify_authenticator_login.assert_called_once_with("012345")
+
+    def test_short_or_long_pin_never_auto_advances_and_incomplete_code_never_authenticates(self):
+        def scenario(chain, variables, entries, buttons):
+            pin, code = variables
+            for digit in "1234":
+                buttons[digit]()
+            self.assertEqual(pin.get(), "1234")
+            self.assertEqual(code.get(), "")
+            for digit in "567890":
+                buttons[digit]()
+            self.assertEqual(pin.get(), "1234567890")
+            self.assertEqual(code.get(), "")
+            buttons["Далі: Google Authenticator →"]()
+            buttons["1"]()
+            next(action for label, action in buttons.items() if "Enter" in label)()
+            chain.unlock_2fa_with_pin.assert_not_called()
+            chain.verify_authenticator_login.assert_not_called()
+        result, chain = self._exercise(scenario)
+        self.assertEqual(result, "")
+
+    def test_code_only_keypad_and_physical_input_validation(self):
+        def scenario(chain, variables, entries, buttons):
+            _, code = variables
+            validator = next(call.kwargs["validatecommand"][0]
+                             for call in entries[0].configure.call_args_list
+                             if "validatecommand" in call.kwargs)
+            self.assertTrue(validator("012345"))
+            self.assertFalse(validator("0123456"))
+            self.assertFalse(validator("abc"))
+            for digit in "1234567":
+                buttons[digit]()
+            self.assertEqual(code.get(), "123456")
+            buttons["⌫"]()
+            self.assertEqual(code.get(), "12345")
+            buttons["Очист."]()
+            self.assertEqual(code.get(), "")
+            for digit in "654321":
+                buttons[digit]()
+            next(action for label, action in buttons.items() if "Enter" in label)()
+        result, chain = self._exercise(scenario, need_pin=False)
+        self.assertEqual(result, "654321")
+        chain.unlock_2fa_with_pin.assert_not_called()
+        chain.verify_authenticator_login.assert_called_once_with("654321")
+
+
 if __name__ == "__main__":
     unittest.main()
