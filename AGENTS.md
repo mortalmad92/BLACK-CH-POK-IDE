@@ -15,3 +15,7 @@ BLACKCHPOK IDE targets Windows, Linux and macOS. Cross-platform compatibility is
 - Preserve existing features, avoid unrelated changes, and document limitations and unverified behavior.
 
 These requirements apply to human contributors and all AI coding agents.
+
+## Master roadmap and release gates
+
+[docs/MASTER_ROADMAP.md](docs/MASTER_ROADMAP.md) is the canonical project requirements and readiness register. Read it before starting work; preserve requirement IDs and update the corresponding status, evidence, remaining work and approximate readiness after each coherent change package. Never claim completion based solely on code existence or test count. Maintain a single repository and shared chain protocol, with independently installable IDE, standalone chain service and Light Node. Do not activate migration, production rewards, public relay or live transfers until their documented release gates and explicit owner authorization are satisfied. Do not create extra local IDE clones unnecessarily or delete existing worktrees/user data without checking dependencies and local changes.
