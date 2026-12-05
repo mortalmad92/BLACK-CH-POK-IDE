@@ -856,5 +856,47 @@ class RecoveryOrderDialogTests(unittest.TestCase):
                 text_input.assert_not_called()
 
 
+class OwnerCredentialFileDialogTests(unittest.TestCase):
+    def test_export_remembers_verified_pair_and_saves_without_secret(self):
+        from pathlib import Path
+        from blackchpok_ide import owner_checkpoint_card as card
+        ui = SimpleNamespace()
+        pair = ("a"*32, "b"*64)
+        with patch.object(wallet_dialog, "messagebox") as messages, patch.object(
+                wallet_dialog, "filedialog") as files, patch.object(card, "save_card") as save:
+            messages.askyesno.return_value = True
+            files.asksaveasfilename.return_value = "fixture.txt"
+            wallet_dialog.offer_owner_checkpoint_export(ui, *pair)
+            self.assertEqual(ui._last_owner_backup_checkpoint, pair)
+            save.assert_called_once_with(Path("fixture.txt"), *pair)
+
+    def test_fixed_owner_session_cannot_be_replaced_in_form(self):
+        pair = ("a"*32, "b"*64)
+        ui = SimpleNamespace(_last_owner_backup_checkpoint=("c"*32, "d"*64))
+        fake = Mock()
+        def variable(**kwargs):
+            value = [kwargs.get("value", "")]
+            var = Mock()
+            var.get.side_effect = lambda: value[0]
+            var.set.side_effect = lambda v: value.__setitem__(0, v)
+            return var
+        fake.StringVar.side_effect = variable
+        test = self
+        class Dialog:
+            def __init__(self, parent, title):
+                self.body(Mock())
+                test.assertEqual((self.revision.get(), self.digest.get()), pair)
+                self.phrase.set("synthetic phrase")
+                test.assertTrue(self.validate())
+                self.digest.set("e"*64)
+                test.assertFalse(self.validate())
+                self.digest.set(pair[1])
+                self.apply()
+        with patch.object(wallet_dialog, "tk", fake), patch.object(
+                wallet_dialog.simpledialog, "Dialog", Dialog):
+            self.assertEqual(wallet_dialog.ask_owner_credentials(ui, "fixture", fixed=pair),
+                             (*pair, "synthetic phrase"))
+
+
 if __name__ == "__main__":
     unittest.main()
