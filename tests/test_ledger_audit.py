@@ -1202,5 +1202,34 @@ class LedgerAuditTests(unittest.TestCase):
             control.decode(b'{"body": {}, "body": {}}')
 
 
+    def test_local_control_rejects_ambiguous_http_framing_before_authentication(self):
+        from email.message import Message
+        from io import BytesIO
+        from types import SimpleNamespace
+        from blackchpok_ide import chain_http
+        control, provider = Mock(), Mock()
+        for fields in (
+            [("Content-Type", "application/json"), ("Content-Length", "2"), ("Content-Length", "2")],
+            [("Content-Type", "application/json"), ("Content-Length", "2"), ("Transfer-Encoding", "chunked")],
+            [("Content-Type", "application/json"), ("Content-Type", "application/json"), ("Content-Length", "2")],
+            [("Content-Type", "application/json"), ("Content-Length", "999999")],
+            [("Content-Type", "application/json"), ("Content-Length", "3")],
+        ):
+            headers = Message()
+            for name, value in fields:
+                headers[name] = value
+            handler = SimpleNamespace(headers=headers, rfile=BytesIO(b"{}"))
+            with self.assertRaises(ValueError):
+                chain_http.control_response(handler, control, provider)
+        control.respond.assert_not_called()
+        provider.assert_not_called()
+
+    def test_standalone_transport_rejects_non_loopback_binding(self):
+        from blackchpok_ide import chain_http, chain_server
+        with self.assertRaises(ValueError):
+            chain_http.LocalChainHTTPServer(("0.0.0.0", 0),
+                                            chain_server.review_handler(self.path.parent))
+
+
 if __name__ == "__main__":
     unittest.main()
