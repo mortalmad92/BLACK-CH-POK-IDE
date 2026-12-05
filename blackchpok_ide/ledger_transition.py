@@ -60,11 +60,23 @@ def prepare_transition(raw: bytes, receipt: dict, *, member_public: str,
         # Treasury protection is independent; don't automatically merge it.
         if row["sender"] not in (legacy_address, canonical):
             raise PermissionError("Independent or unattributed authenticator binding.")
+        block = mesh.ChpokBlock(**row)
+        parts = block.signature.split(":", 2)
+        # Legacy V1 did not sign the commitment itself, but its transaction
+        # envelope must still be signed by the member whose key is migrating.
+        message = mesh._2fa_binding_signature_message(
+            block.index, block.prev_hash, block.sender, block.gpu_fingerprint)
+        if (len(parts) != 3 or parts[0] != "ed25519" or parts[1] != member_public
+                or not HEX128.fullmatch(parts[2])
+                or not mesh.verify_ed25519_signature(member_public, message, parts[2])):
+            raise PermissionError("Historical binding member signature not verified.")
         version, commitment = mesh._parse_2fa_binding_payload(row["gpu_fingerprint"])
         old = bindings.get(row["sender"])
         if old and (old[1] != commitment or (old[0] == 2 and version != 2)):
             raise PermissionError("Conflicting historical authenticator binding.")
         bindings[row["sender"]] = (version, commitment)
+    if legacy_address not in accounts and legacy_address not in bindings:
+        raise PermissionError("No historical legacy address to attribute.")
     commitments = {value[1] for value in bindings.values()}
     if len(commitments) > 1:
         raise PermissionError("Different historical authenticator commitments.")
@@ -90,6 +102,7 @@ def prepare_transition(raw: bytes, receipt: dict, *, member_public: str,
         "minted_micro_chpok": proposal["minted_micro_chpok"],
         "burned_micro_chpok": proposal["burned_micro_chpok"],
         "binding_v2_commitment": commitment,
+        "binding_policy": "RETAIN_COMMITMENT_REQUIRE_LOCAL_AUTHENTICATOR",
         "governance_policy": "FRESH_AUTHORIZATION_REQUIRED",
         "attribution_policy": "EXPLICIT_OWNER_TRUST_DECISION",
         "historical_signatures_reauthenticated": False,
