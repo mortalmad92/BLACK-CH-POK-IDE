@@ -134,6 +134,58 @@ _STRINGS: dict[str, dict[str, str]] = {
     "continue": {"uk": "\u25b6 \u041f\u0440\u043e\u0434\u043e\u0432\u0436\u0438\u0442\u0438", "en": "\u25b6 Continue"},
 }
 
+# Stable message IDs for new UI components. Do not translate protocol values.
+_STRINGS.update({
+    "studio.title": {"uk": "Live Studio", "en": "Live Studio"},
+    "studio.tasks": {"uk": "Центр завдань", "en": "Task Center"},
+    "studio.chat": {"uk": "Поточний чат", "en": "Current chat"},
+    "studio.network": {"uk": "Мережева сесія (testnet)", "en": "Network session (testnet)"},
+    "studio.kind.local_task": {"uk": "Завдання агента", "en": "Agent task"},
+    "studio.kind.code": {"uk": "Код", "en": "Code"},
+    "studio.kind.vision": {"uk": "Vision", "en": "Vision"},
+    "studio.kind.ocr": {"uk": "OCR", "en": "OCR"},
+    "studio.kind.image_generate": {"uk": "Генерація графіки", "en": "Image generation"},
+    "studio.kind.image_edit": {"uk": "Редагування графіки", "en": "Image editing"},
+    "studio.kind.visual_qa": {"uk": "Візуальна перевірка", "en": "Visual review"},
+    "studio.kind.assemble": {"uk": "Складання", "en": "Assembly"},
+    "studio.kind.preview": {"uk": "Попередній перегляд", "en": "Preview"},
+    "studio.kind.final_verify": {"uk": "Фінальна перевірка", "en": "Final review"},
+    "studio.status.waiting": {"uk": "Очікує", "en": "Waiting"},
+    "studio.status.analyzing": {"uk": "Аналіз", "en": "Analyzing"},
+    "studio.status.running": {"uk": "Виконується", "en": "Running"},
+    "studio.status.checking": {"uk": "Перевірка", "en": "Checking"},
+    "studio.status.done": {"uk": "Завершено в черзі", "en": "Completed in queue"},
+    "studio.status.failed": {"uk": "Помилка", "en": "Failed"},
+    "studio.status.paused": {"uk": "Пауза", "en": "Paused"},
+    "studio.status.canceled": {"uk": "Скасовано", "en": "Canceled"},
+    "studio.status.unknown": {"uk": "Невідомо", "en": "Unknown"},
+    "studio.status.assigned": {"uk": "Призначено", "en": "Assigned"},
+    "studio.status.verified": {"uk": "Перевірено", "en": "Verified"},
+    "studio.session.no_chat": {"uk": "Відкрийте чат для перегляду його завдань.", "en": "Open a chat to see its tasks."},
+    "studio.session.limit": {"uk": "Черга завелика для цього огляду. Відкрийте Центр завдань.", "en": "Queue too large for this overview. Open Task Center."},
+    "studio.session.unavailable": {"uk": "Немає опублікованого мережевого стану.", "en": "No network snapshot available."},
+    "studio.session.observed": {"uk": "Поточний знімок стану", "en": "Current snapshot"},
+    "studio.session.paused": {"uk": "Пауза", "en": "Paused"},
+    "studio.session.blocked": {"uk": "Заблоковано", "en": "Blocked"},
+    "studio.session.error": {"uk": "Помилка сесії", "en": "Session error"},
+    "studio.session.canceled": {"uk": "Скасовано", "en": "Canceled"},
+    "studio.session.mixed_claims_complete": {"uk": "Зафіксовано перевірені твердження; не доставка чи оплата.", "en": "Verified claims recorded; not delivery or payment."},
+    "studio.session.network_wait": {"uk": "Очікування мережі", "en": "Waiting for network"},
+    "studio.session.stopped": {"uk": "Сесію зупинено", "en": "Session stopped"},
+    "studio.session.terminal": {"uk": "Останній стан сесії", "en": "Last session state"},
+    "studio.session.waiting": {"uk": "Очікування", "en": "Waiting"},
+    "studio.session.default": {"uk": "Останній зафіксований стан", "en": "Last recorded state"},
+    "studio.error": {"uk": "Стан недоступний", "en": "State unavailable"},
+    "studio.error_detail": {"uk": "Не вдалося прочитати актуальний знімок.", "en": "Could not read the current snapshot."},
+    "studio.summary": {"uk": "{label}: {done} / {total} · Активні: {active} · Помилки: {failed}", "en": "{label}: {done} / {total} · Active: {active} · Failed: {failed}"},
+    "studio.unknown_total": {"uk": "Кількість завдань недоступна", "en": "Task count unavailable"},
+    "studio.testnet_detail": {"uk": "TESTNET · {detail} · Знімок сесії, не доказ доставки або оплати.", "en": "TESTNET · {detail} · Session snapshot, not proof of delivery or payment."},
+    "studio.truncated": {"uk": "Показано перші 128 завдань.", "en": "Showing the first 128 tasks."},
+    "studio.quote": {"uk": "Кошторис: {quoted:.6f} CHPOK · залишок {remaining:.6f} · не списання", "en": "Quote budget: {quoted:.6f} CHPOK · remaining {remaining:.6f} · not a debit"},
+    "studio.empty": {"uk": "Завдання з'являться після планування.", "en": "Tasks will appear after planning."},
+    "studio.node": {"uk": "{number:02d} · {kind}", "en": "{number:02d} · {kind}"},
+})
+
 _PAIRS: list[tuple[str, str]] = [
     ("\u0424\u0430\u0439\u043b \u25be", "File \u25be"),
     ("\u041f\u0440\u0430\u0432\u043a\u0430 \u25be", "Edit \u25be"),
@@ -225,9 +277,18 @@ def translate_text(text: str, target_lang: str | None = None) -> str:
     return text
 
 
-def tr(key: str) -> str:
+def tr(key: str, *, target_lang: str | None = None, **values) -> str:
+    """Translate a trusted UI message ID, then format named display values.
+
+    English and Ukrainian are the current supported interface languages.
+    Missing entries in future catalogs fall back to English, then Ukrainian.
+    Do not pass user content, prompts, paths or protocol values as message IDs.
+    """
+    lang = target_lang or get_lang()
     entry = _STRINGS.get(key)
-    return entry[get_lang()] if entry else translate_text(key)
+    template = (entry.get(lang) or entry.get("en") or entry.get("uk") or key
+                if entry else translate_text(key, lang))
+    return template.format(**values) if values else template
 
 
 _WIDGET_INIT = tk.Widget.__init__
