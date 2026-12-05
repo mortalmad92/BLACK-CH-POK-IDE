@@ -6,7 +6,6 @@ or network work on their event thread. No startup hook or automatic sharing.
 from __future__ import annotations
 
 from threading import Event, Lock, Thread
-from time import monotonic
 
 from .codemesh_coordinator import MeshCoordinator
 
@@ -73,8 +72,10 @@ class MeshSession:
             self._wake.clear()
             try:
                 if self._cancel.is_set():
-                    self.coordinator.journal.cancel()
-                    self._publish("canceled",self.coordinator.progress())
+                    unconfirmed = self.coordinator.cancel()
+                    report = self.coordinator.progress()
+                    report["remote_cancel_unconfirmed"] = unconfirmed
+                    self._publish("canceled",report)
                     return
                 if self._pause.is_set():
                     self._publish("paused",self.coordinator.progress())
@@ -90,6 +91,8 @@ class MeshSession:
                 if counts.get("verified",0)==report["total"]:
                     self._publish("pieces_verified",report)
                     return
+                if self._cancel.is_set() or self._pause.is_set() or self._stop.is_set():
+                    continue
                 if counts.get("rejected",0) or state=="paused":
                     self._publish("blocked",report)
                     return
