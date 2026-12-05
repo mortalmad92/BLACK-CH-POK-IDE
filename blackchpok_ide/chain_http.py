@@ -11,7 +11,9 @@ from . import chain_control
 class LocalChainHTTPServer(ThreadingHTTPServer):
     """Exclusive loopback listener with bounded concurrency."""
     allow_reuse_address = False
-    daemon_threads = True
+    # Drain in-flight local handlers before releasing process ownership.
+    daemon_threads = False
+    block_on_close = True
 
     def __init__(self, server_address, *args, **kwargs):
         if server_address[0] != "127.0.0.1":
