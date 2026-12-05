@@ -15,8 +15,8 @@
 
 | Перевірка | Результат на Windows |
 | --- | --- |
-| `..venv\Scripts\python.exe run_tests.py ui` | 139 із 139 |
-| `..venv\Scripts\python.exe run_tests.py all` | 472 із 472 |
+| `.\.venv\Scripts\python.exe run_tests.py ui` | 139 із 139 |
+| `.\.venv\Scripts\python.exe run_tests.py all` | 472 із 472 |
 | Аудит прив’язок у запущеній IDE | 304 перевірені елементи з обробниками |
 | Геометрія шапки | Усі 5 груп поміщаються та не перекривають одна одну |
 
