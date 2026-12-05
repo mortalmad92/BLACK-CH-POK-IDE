@@ -609,5 +609,29 @@ class OwnerActivationDialogTests(MemberActivationDialogTests):
         self.ui._on_close.assert_called_once()
 
 
+class IndependentChainStatusTests(unittest.TestCase):
+    def test_wallet_button_does_not_open_second_chain_when_server_owns_it(self):
+        from blackchpok_ide import main_window, chain_client
+        ui = SimpleNamespace(swarm_node=None, _chain_session_unavailable=True)
+        health = {"status": "RUNNING", "mode": "LOCAL_RELAY", "authenticated": False,
+                  "audit": {"status": "PASS", "code": "OK", "block_count": 5}}
+        with patch.object(chain_client, "read_chain_health", return_value=health), patch.object(
+                main_window, "messagebox") as messages, patch.object(
+                wallet_dialog, "WalletCabinetDialog") as dialog:
+            main_window.BlackChpokIDE.open_wallet_cabinet(ui)
+            messages.showinfo.assert_called_once()
+            dialog.assert_not_called()
+
+    def test_wallet_button_reports_unavailable_server_without_creating_wallet(self):
+        from blackchpok_ide import main_window, chain_client
+        ui = SimpleNamespace(swarm_node=None, _chain_session_unavailable=True)
+        with patch.object(chain_client, "read_chain_health", return_value={"status": "UNAVAILABLE"}), patch.object(
+                main_window, "messagebox") as messages, patch.object(
+                wallet_dialog, "WalletCabinetDialog") as dialog:
+            main_window.BlackChpokIDE.open_wallet_cabinet(ui)
+            messages.showwarning.assert_called_once()
+            dialog.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
