@@ -295,5 +295,49 @@ class BindingProtocolTests(unittest.TestCase):
         self.assertEqual(reopened.validate_ledger_security(reopened.blocks), (True, "OK"))
 
 
+    def test_standalone_relay_is_loopback_only_without_gpu_or_discovery(self):
+        import json
+        import urllib.request
+        import urllib.error
+        from types import SimpleNamespace
+        from blackchpok_ide import swarm_p2p
+        node = SimpleNamespace(chain=self.chain, verification=SimpleNamespace(eligible=False),
+            status_dict=lambda: {"eligible": False, "gpu": "", "vram_gb": 0,
+                                 "totp_secret": "synthetic secret", "totp_uri": "synthetic URI",
+                                 "google_email": "synthetic email"})
+        engine = swarm_p2p.SwarmP2PEngine(node, port=0, relay_only=True,
+                                         infer_callback=lambda *_: "must not run")
+        self.assertTrue(engine.disable_background_discovery)
+        self.assertIsNone(engine.infer_callback)
+        self.assertFalse(engine.add_peer("http://127.0.0.1:1"))
+        with patch.object(mesh, "verify_node_runtime_requirements", return_value=(True, [])):
+            self.assertTrue(engine.start())
+            try:
+                self.assertEqual(engine._server.server_address[0], "127.0.0.1")
+                root = f"http://127.0.0.1:{engine.port}"
+                with urllib.request.urlopen(root + "/swarm/status", timeout=5) as response:
+                    status = json.load(response)
+                self.assertTrue(status["relay_only"])
+                for key in ("totp_secret", "totp_uri", "google_email"):
+                    self.assertNotIn(key, status)
+                with urllib.request.urlopen(root + "/swarm/chain", timeout=5) as response:
+                    self.assertEqual(json.load(response)["blocks"], [asdict(b) for b in self.chain.blocks])
+                for path, code in (("/swarm/infer", 503), ("/swarm/announce", 403)):
+                    request = urllib.request.Request(root + path, data=b"{}", method="POST",
+                                                    headers={"Content-Type": "application/json"})
+                    with self.assertRaises(urllib.error.HTTPError) as error:
+                        urllib.request.urlopen(request, timeout=5)
+                    self.assertEqual(error.exception.code, code)
+                first = self.block(self.chain.blocks[-1])
+                request = urllib.request.Request(root + "/swarm/tx",
+                    data=json.dumps({"block": asdict(first)}).encode(), method="POST",
+                    headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(request, timeout=5) as response:
+                    self.assertTrue(json.load(response)["ok"])
+                self.assertEqual(self.chain.blocks[-1], first)
+            finally:
+                engine.stop()
+
+
 if __name__ == "__main__":
     unittest.main()
