@@ -233,6 +233,22 @@ class HistoricalReviewDialogTests(unittest.TestCase):
             ui.node.chain._save_chain.assert_not_called()
 
 
+    def test_transition_preview_requires_owner_and_is_read_only(self):
+        from blackchpok_ide import ledger_transition as transition
+        ui = SimpleNamespace(node=SimpleNamespace(chain=Mock()),
+                             _require_owner_access=Mock(return_value=False),
+                             _show_copyable_sim_dialog=Mock())
+        with patch.object(transition, "prepare_live_transition_review",
+                return_value=("a"*64, {"activation_authorized": False})) as preview:
+            wallet_dialog.WalletCabinetDialog._preview_dual_signed_transition(ui)
+            preview.assert_not_called()
+            ui._require_owner_access.return_value = True
+            wallet_dialog.WalletCabinetDialog._preview_dual_signed_transition(ui)
+            preview.assert_called_once_with(ui.node.chain)
+            ui._show_copyable_sim_dialog.assert_called_once()
+            ui.node.chain._save_chain.assert_not_called()
+
+
 class OwnerOperationDialogTests(unittest.TestCase):
     def setUp(self):
         self.chain = Mock()
