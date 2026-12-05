@@ -1386,5 +1386,51 @@ class LedgerAuditTests(unittest.TestCase):
             chain._save_chain.assert_not_called()
 
 
+    def test_migration_recovery_status_does_not_start_wallet_or_prompt(self):
+        from blackchpok_ide import migration_recovery as cli, device_key_store as device
+        from blackchpok_ide import migration_checkpoint as checkpoint
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, _, _, _ = self._transition_fixture()
+            raw = self.path.read_bytes()
+            with patch.object(mesh, "default_chain_dir", return_value=self.path.parent), patch.object(
+                    device, "load_review_receipt", return_value=receipt), patch.object(
+                    checkpoint, "load", return_value=None), patch.object(
+                    cli.getpass, "getpass") as prompt, patch.object(
+                    mesh.BlackChpokChain, "__init__", side_effect=AssertionError("Wallet init forbidden")) as open_wallet:
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(cli.main(["status", "--wallet", chain.address]), 0)
+                result = json.loads(output.getvalue())
+                self.assertEqual(result["receipt_status"], "MATCH")
+                self.assertFalse(result["backup_selected"])
+                self.assertFalse(result["activation_authorized"])
+                self.assertNotIn(chain.address, output.getvalue())
+                prompt.assert_not_called()
+                open_wallet.assert_not_called()
+            self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_migration_recovery_requires_explicit_consent_before_access(self):
+        from blackchpok_ide import migration_recovery as cli
+        with patch.object(mesh, "default_chain_dir") as directory, patch.object(
+                cli.getpass, "getpass") as prompt, contextlib.redirect_stderr(io.StringIO()):
+            for mode in sorted(cli.MUTATING):
+                with self.subTest(mode=mode), self.assertRaises(SystemExit) as error:
+                    cli.main([mode])
+                self.assertEqual(error.exception.code, 2)
+            directory.assert_not_called()
+            prompt.assert_not_called()
+
+    def test_native_checkpoint_rejects_ambiguous_or_activation_metadata(self):
+        from blackchpok_ide import migration_checkpoint as checkpoint, device_key_store as device
+        doc = {"format": checkpoint.FORMAT, "archive_sha256": "a"*64,
+               "receipt_sha256": "b"*64, "backup_id": "c"*64,
+               "rotation": None, "activation_authorized": False}
+        self.assertEqual(checkpoint._parse(json.dumps(doc)), doc)
+        for invalid in (json.dumps(dict(doc, activation_authorized=True)),
+                        json.dumps(dict(doc, rotation={"revision": "d"*32})),
+                        json.dumps(doc).replace('"rotation":', '"rotation": null, "rotation":')):
+            with self.assertRaises(device.DeviceStoreUnavailable):
+                checkpoint._parse(invalid)
+
+
 if __name__ == "__main__":
     unittest.main()
