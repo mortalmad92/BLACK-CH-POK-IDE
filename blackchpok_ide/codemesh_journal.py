@@ -18,17 +18,20 @@ from .codemesh_protocol import (
     identifier, integer, merkle_root, payment_preview, verify_evidence,
 )
 
+from .codemesh_storage import StorageCodec
+
 MAX_STORAGE = 64 * 1024 * 1024
 
 
 class PieceJournal:
     def __init__(self, path, manifest: Manifest, *, trusted_keys,
-                 allowed_environments, clock=time):
+                 allowed_environments, clock=time, storage_key=None):
         if type(manifest) is not Manifest:
             raise ValueError("Expected approved manifest")
         self.path = str(path)
         self.manifest = manifest
         self.manifest_digest = manifest.digest
+        self._codec = StorageCodec(manifest=self.manifest_digest,store_kind="piece-journal",key=storage_key)
         self.specs = {p.piece_id: p for p in manifest.pieces}
         self.trusted_keys = frozenset(digest_value(key) for key in trusted_keys)
         self.environments = frozenset(digest_value(key) for key in allowed_environments)
@@ -46,6 +49,7 @@ class PieceJournal:
         if manifest.policy_digest != self.policy:
             raise ValueError("Trust policy differs from frozen manifest")
         with self._transaction() as db:
+            self._codec.bind(db)
             db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             db.execute("""CREATE TABLE IF NOT EXISTS pieces (
                 id TEXT PRIMARY KEY, state TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0,
@@ -152,9 +156,10 @@ class PieceJournal:
                 return None
             row = db.execute("""SELECT p.content,b.body FROM pieces p JOIN blobs b
                 ON p.content=b.digest WHERE p.id=? AND p.state='verified'""",(piece_id,)).fetchone()
-            if row is None or blob_digest(row[1])!=row[0]:
+            if row is None:
                 return None
-            return row[1]
+            body = self._codec.decode("piece",row[0],row[1])
+            return body if blob_digest(body)==row[0] else None
 
     def _inputs(self, db, piece_id):
         entries = []
@@ -246,14 +251,15 @@ class PieceJournal:
             old = db.execute("SELECT body FROM blobs WHERE digest=?", (digest,)).fetchone()
             if old is None:
                 size = db.execute("SELECT COALESCE(SUM(length(body)),0) FROM blobs").fetchone()[0]
-                if size + len(blob) > MAX_STORAGE:
+                stored = self._codec.encode("piece",digest,blob)
+                if size + len(stored) > MAX_STORAGE:
                     return False
-                db.execute("INSERT INTO blobs VALUES (?,?)", (digest, blob))
-            elif old[0] != blob:
+                db.execute("INSERT INTO blobs VALUES (?,?)", (digest, stored))
+            elif self._codec.decode("piece",digest,old[0]) != blob:
                 raise ValueError("Corrupt blob store")
             db.execute("""UPDATE pieces SET state='verified',content=?,evidence=?,
                 evidence_digest=?,evidence_until=?,reason=NULL WHERE id=?""",
-                       (digest, canonical(asdict(evidence)).decode("ascii"),
+                       (digest, self._codec.encode("evidence",piece_id+":"+attempt,canonical(asdict(evidence))),
                         evidence.digest, evidence.expires_at, piece_id))
             return True
 
@@ -295,9 +301,11 @@ class PieceJournal:
             if state != "verified" or inputs != self._inputs(db, key):
                 return None
             body = db.execute("SELECT body FROM blobs WHERE digest=?", (digest,)).fetchone()
-            if body is None or blob_digest(body[0]) != digest:
+            if body is None or blob_digest(self._codec.decode("piece",digest,body[0])) != digest:
                 return None
-            data = json.loads(raw)
+            if not self._codec.encrypted and type(raw) is str:
+                raw = raw.encode("ascii")  # Legacy public fixture only.
+            data = json.loads(self._codec.decode("evidence",key+":"+attempt,raw))
             data["outcomes"] = tuple(tuple(item) for item in data["outcomes"])
             evidence = Evidence(**data)
             if (evidence.digest != evidence_digest
