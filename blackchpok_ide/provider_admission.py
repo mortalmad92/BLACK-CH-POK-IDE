@@ -1,0 +1,115 @@
+"""Owner-first admission gate for the future shared execution scheduler.
+
+Review-only: no runtime hooks, threads, model loading, wallet or network access.
+All callers must share ONE gate and keep local tickets until local work finishes.
+A remote lease is held until the backend actually stops, not merely until cancel.
+Only trusted runtime adapters may configure measured cancellation/capacity.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from threading import Event, Lock
+from time import monotonic
+from typing import Callable
+
+
+@dataclass(frozen=True, eq=False)
+class RemoteLease:
+    max_tokens: int
+    _stop: Event = field(default_factory=Event, repr=False)
+
+    @property
+    def stop_requested(self) -> bool:
+        return self._stop.is_set()
+
+    def wait_for_stop(self, timeout: float | None = None) -> bool:
+        return self._stop.wait(timeout)
+
+
+class OwnerFirstAdmission:
+    """Conservative idle-only admission; no claim of physical preemption.
+
+    Runtime integration must register local demand BEFORE backend admission,
+    and use local_ready() before starting conflicting local inference. The
+    cancellation event is cooperative; the backend must acknowledge actual
+    completion via finish_remote(). No automatic expiry frees a busy slot.
+    """
+
+    def __init__(self, *, token_cap: int = 128, idle_grace_s: float = 2.0,
+                 clock: Callable[[], float] = monotonic):
+        if type(token_cap) is not int or not 1 <= token_cap <= 1024:
+            raise ValueError("Invalid remote token cap")
+        if (type(idle_grace_s) not in (int, float)
+                or not 0 <= idle_grace_s <= 60):
+            raise ValueError("Invalid idle grace")
+        self._lock = Lock()
+        self._clock = clock
+        self._grace = idle_grace_s
+        self._token_cap = token_cap
+        self._enabled = False
+        self._cancellation_verified = False
+        self._spare = False
+        self._local = set()
+        self._remote: RemoteLease | None = None
+        self._not_before = clock()
+
+    def _cancel_locked(self) -> None:
+        if self._remote is not None:
+            self._remote._stop.set()
+
+    def configure(self, *, enabled: bool, cancellation_verified: bool) -> None:
+        if type(enabled) is not bool or type(cancellation_verified) is not bool:
+            raise ValueError("Expected explicit boolean runtime policy")
+        with self._lock:
+            self._enabled = enabled
+            self._cancellation_verified = cancellation_verified
+            if not enabled or not cancellation_verified:
+                self._cancel_locked()
+
+    def set_spare_capacity(self, available: bool) -> None:
+        if type(available) is not bool:
+            raise ValueError("Expected explicit capacity observation")
+        with self._lock:
+            self._spare = available
+            if not available:
+                self._cancel_locked()
+
+    def request_local(self) -> object:
+        """Register owner demand without waiting for backend cancellation."""
+        with self._lock:
+            ticket = object()
+            self._local.add(ticket)
+            self._cancel_locked()
+            return ticket
+
+    def local_ready(self, ticket: object) -> bool:
+        with self._lock:
+            return ticket in self._local and self._remote is None
+
+    def finish_local(self, ticket: object) -> bool:
+        with self._lock:
+            if ticket not in self._local:
+                return False
+            self._local.remove(ticket)
+            if not self._local:
+                self._not_before = self._clock() + self._grace
+            return True
+
+    def try_remote(self, max_tokens: int) -> RemoteLease | None:
+        if type(max_tokens) is not int or not 1 <= max_tokens <= self._token_cap:
+            raise ValueError("Remote request exceeds bounded token policy")
+        with self._lock:
+            if (not self._enabled or not self._cancellation_verified
+                    or not self._spare or self._local or self._remote is not None
+                    or self._clock() < self._not_before):
+                return None
+            self._remote = RemoteLease(max_tokens)
+            return self._remote
+
+    def finish_remote(self, lease: RemoteLease) -> bool:
+        """Call only after actual backend completion/cancellation."""
+        with self._lock:
+            if self._remote is None or lease is not self._remote:
+                return False
+            self._remote = None
+            return True
