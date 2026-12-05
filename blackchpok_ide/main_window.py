@@ -726,6 +726,7 @@ class BlackChpokIDE(tk.Tk):
         view_menu.add_command(label="Панель агента", accelerator="Ctrl+Alt+B", command=self.toggle_chat)
         view_menu.add_command(label="Колонка контексту", command=self.toggle_context)
         view_menu.add_command(label="Live Preview", accelerator="Ctrl+Alt+V", command=self.toggle_preview)
+        view_menu.add_command(label="Live Studio", command=self.open_live_studio)
         view_menu.add_command(label="Термінал", accelerator="Ctrl+`", command=self.toggle_terminal)
         view_menu.add_command(label="Сайт у браузері", accelerator="Ctrl+Alt+P",
                               command=self.open_site)
@@ -2389,7 +2390,7 @@ class BlackChpokIDE(tk.Tk):
         if hasattr(self, "tool_windows"):
             # Old oversized bottom-dock geometry must not reopen over chat.
             key = saved.get_text("bottom_tab", "tasks")
-            self.tool_windows.last = key if key in pages else "tasks"
+            self.tool_windows.last = key if key in pages or key == "studio" else "tasks"
             self.layout.set_visible("bottom", False)
             self.layout.set_visible("dock_maximized", False)
         else:
@@ -8848,6 +8849,17 @@ class BlackChpokIDE(tk.Tk):
         self._context_user_choice = target
         self._auto_context(target)
 
+    def open_live_studio(self) -> None:
+        """Lazy independent window; does not start any agent or network job."""
+        from .live_studio import LiveStudio
+        if not hasattr(self, "live_studio"):
+            self.live_studio = LiveStudio(self.tool_windows.create("studio"),
+                queue=self.task_queue, chat_id_provider=self._active_chat_id,
+                open_tasks=lambda: self.show_bottom("tasks"))
+            self.tool_windows.attach("studio", self.live_studio)
+        self.tool_windows.show("studio")
+        self.live_studio.refresh()
+
     def show_bottom(self, which: str = "terminal") -> None:
         """Показати нижню висувну панель (термінал, пошук, хаб, сайт).
 
@@ -8856,6 +8868,9 @@ class BlackChpokIDE(tk.Tk):
         відкриває робочу область, бо інакше її не було б видно.
         """
         if hasattr(self, "tool_windows"):
+            if which == "studio":
+                self.open_live_studio()
+                return
             if which == "site":
                 self.toggle_preview(True)
                 return
