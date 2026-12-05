@@ -135,7 +135,7 @@ class PieceJournal:
                 attempt=?,worker=?,until_ts=?,inputs=?,reason=NULL WHERE id=?""",
                        (attempt, worker_key, expiry, inputs, piece_id))
             return {"piece_id": piece_id, "attempt_id": attempt,
-                    "input_digest": inputs, "expires_at": expiry,
+                    "input_digest": inputs, "expires_at": expiry, "worker_key": worker_key,
                     "manifest_digest": self.manifest_digest}
 
     def accept(self, piece_id, attempt, blob, evidence: Evidence):
