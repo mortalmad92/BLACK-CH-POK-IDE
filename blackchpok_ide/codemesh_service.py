@@ -112,6 +112,11 @@ class GrantedService:
             request = self._job(header,body)
             # Bound testnet inference to the conservative owner-first cap.
             # Real token budget/role capability must be in the lease adapter.
+            size = self.store.complete_size(request.blob_digests,
+                authorized=self.blobs.get(header.sender, ()))
+            if size != request.input_bytes:
+                return canonical({"job":request.digest,"state":"deferred",
+                                  "payment_authorized":False})
             if (self.executor.state(request.digest) is None
                     and self.store.claim_job(request.digest, request.deadline,
                                              now=int(self.executor.clock()))):
