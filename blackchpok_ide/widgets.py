@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import sys
 import tkinter as tk
 from tkinter import ttk
 from typing import Callable, Iterable, Optional
@@ -314,19 +315,15 @@ class Tip:
             return
         win = tk.Toplevel(self.widget)
         win.wm_overrideredirect(True)
-        win.configure(bg=theme.ACCENT)
-        label = tk.Label(win, text=self.text, bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
-                         font=theme.font(10, "bold"), padx=10, pady=5, justify="left")
+        win.configure(bg=theme.BORDER_SOFT)
+        label = tk.Label(win, text=self.text, bg=theme.BG_ELEVATED, fg=theme.FG_BRIGHT,
+                         font=theme.font(9), padx=10, pady=6, justify="left",
+                         wraplength=min(360, max(80, win.winfo_screenwidth() - 42)))
         label.pack(padx=1, pady=1)
         win.update_idletasks()
         tw, th = win.winfo_reqwidth(), win.winfo_reqheight()
-        # BlackChpok IDE 3.0.0
-        if py - th - 14 >= 4:
-            x = max(4, px - tw // 2)
-            y = py - th - 14
-        else:
-            x = px + 42
-            y = max(4, py - 8)
+        y = py - th - 14 if py - th - 14 >= 8 else py + 18
+        x, y = clamp_to_screen(win, px - tw // 2, y, tw, th)
         win.wm_geometry(f"+{x}+{y}")
         self._win = win
         Tip._ACTIVE_TIP = self
@@ -1266,6 +1263,35 @@ def attach_edit_actions(widget, *, readonly: bool = False) -> None:
     widget.bind("<Button-3>", show_menu)
     widget.bind("<Shift-F10>", lambda e: show_menu(type("MenuPoint", (), {
         "x_root": widget.winfo_rootx() + 12, "y_root": widget.winfo_rooty() + 18})()))
+
+
+def apply_native_caption(window: tk.Misc) -> bool:
+    """Apply the current palette when Windows DWM supports caption colours."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        root_handle = ctypes.windll.user32.GetAncestor
+        root_handle.argtypes = (wintypes.HWND, wintypes.UINT)
+        root_handle.restype = wintypes.HWND
+        handle = root_handle(window.winfo_id(), 2)  # GA_ROOT, the native Tk wrapper
+        if not handle:
+            return False
+
+        set_attribute = ctypes.windll.dwmapi.DwmSetWindowAttribute
+        set_attribute.argtypes = (wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD)
+        set_attribute.restype = ctypes.c_long
+        background = wintypes.DWORD(int.from_bytes(bytes.fromhex(theme.BG_ALT[1:]), "little"))
+        foreground = wintypes.DWORD(int.from_bytes(bytes.fromhex(theme.FG_BRIGHT[1:]), "little"))
+        dark = wintypes.BOOL(theme.current_mode() == "dark")
+        set_attribute(handle, 20, ctypes.byref(dark), ctypes.sizeof(dark))
+        caption_ok = set_attribute(handle, 35, ctypes.byref(background), ctypes.sizeof(background)) == 0
+        text_ok = set_attribute(handle, 36, ctypes.byref(foreground), ctypes.sizeof(foreground)) == 0
+        return caption_ok and text_ok
+    except (AttributeError, OSError, tk.TclError):
+        return False
 
 
 def clamp_to_screen(window: tk.Misc, x: float, y: float,

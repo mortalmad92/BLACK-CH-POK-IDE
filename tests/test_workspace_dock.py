@@ -318,6 +318,29 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertTrue(any(not ok and "non-overlap" in detail
                             for ok, detail in ui_diagnostics.audit_header_geometry(host)))
 
+    def test_chain_badge_uses_semantic_palette_in_each_theme(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.header_bar import HeaderBar
+
+        pill = tk.Frame(self.root)
+        badge = SimpleNamespace(
+            swarm_pill=pill, swarm_dot_lbl=tk.Label(pill),
+            swarm_brand_lbl=tk.Label(pill), swarm_status_lbl=tk.Label(pill))
+        previous = theme.current_mode()
+        try:
+            for mode in ("dark", "light"):
+                theme.set_mode(mode)
+                for state in ("listening", "connected", "offline"):
+                    badge._chain_badge_state = state
+                    HeaderBar._paint_chain_badge(badge)
+                    self.assertEqual(pill.cget("bg"), theme.ACCENT_SOFT
+                                     if state == "connected" else theme.BG_CARD)
+                    self.assertEqual(badge.swarm_dot_lbl.cget("fg"), theme.FG_FAINT
+                                     if state == "offline" else theme.ACCENT)
+                    self.assertEqual(badge.swarm_brand_lbl.cget("fg"), theme.FG_BRIGHT)
+        finally:
+            theme.set_mode(previous)
+
     def test_ui_audit_distinguishes_static_icons_and_missing_callbacks(self):
         from blackchpok_ide import widgets, ui_diagnostics
         static = widgets.HoverLabel(self.root, "Decoration")
@@ -605,6 +628,21 @@ class WorkspaceDockTests(unittest.TestCase):
         SearchDialog.replace_one(ui)
         editor.text.delete.assert_called_once_with("sel.first", "sel.last")
         editor.text.insert.assert_called_once_with("insert", "BC-A")
+
+    def test_long_tooltip_stays_inside_right_screen_edge(self):
+        from blackchpok_ide import widgets
+
+        label = tk.Label(self.root)
+        screen_width = self.root.winfo_screenwidth()
+        label.winfo_pointerx = lambda: screen_width - 4
+        label.winfo_pointery = lambda: 10
+        tip = widgets.Tip(label, "BlackChpok Chain network monitor " * 10)
+        tip._show()
+        self.root.update_idletasks()
+        window = tip._win
+        self.assertLessEqual(window.winfo_rootx() + window.winfo_width(), screen_width)
+        self.assertGreater(window.winfo_height(), 30)
+        tip._hide()
 
     def test_destroyed_tooltip_cancels_pending_callback(self):
         from blackchpok_ide import widgets

@@ -482,7 +482,7 @@ class EditorTabs(tk.Frame):
         if txt is None:
             return
         try:
-            txt.tag_configure("agent_patch_hl", background="#123c2a")
+            txt.tag_configure("agent_patch_hl", background=theme.DIFF_ADD_BG)
             txt.tag_remove("agent_patch_hl", "1.0", "end")
             for start_ln, end_ln in changed_ranges:
                 txt.tag_add("agent_patch_hl", f"{start_ln}.0", f"{end_ln}.end + 1c")

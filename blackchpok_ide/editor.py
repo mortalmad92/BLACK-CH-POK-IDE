@@ -172,6 +172,8 @@ class CodeEditor(tk.Frame):
         else:
             self.gutter.grid_remove()
         syntax.configure_tags(self.text, self.fonts.mono, self.fonts.mono_bold)
+        self.text.tag_configure("syntax_error", background=theme.DIFF_DEL_BG, underline=True)
+        self.text.tag_configure("agent_patch_hl", background=theme.DIFF_ADD_BG)
         self._refresh_gutter(force=True)
         self._schedule_highlight()
 
@@ -262,8 +264,6 @@ class CodeEditor(tk.Frame):
         line = max(1, int(problem.line))
         try:
             self.text.tag_add("syntax_error", f"{line}.0", f"{line}.end+1c")
-            self.text.tag_configure("syntax_error", background="#3a1d1d",
-                                    underline=True)
             self.text.tag_raise("syntax_error")
         except tk.TclError:
             return

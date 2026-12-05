@@ -380,7 +380,7 @@ class _QueueStrip(tk.Frame):
                     pass
                 self._signature = ()
 
-            del_lbl = tk.Label(row, text="\u2715", bg=theme.BG_ALT, fg="#EF4444",
+            del_lbl = tk.Label(row, text="\u2715", bg=theme.BG_ALT, fg=theme.ERROR,
                                font=theme.font(9, "bold"), cursor="hand2", padx=6)
             del_lbl.grid(row=0, column=3, padx=(6, 0), sticky="e")
             del_lbl.bind("<Button-1>", lambda _e, fn=_del_strip_task: (fn(), "break")[1])
@@ -1244,7 +1244,7 @@ class ChatPanel(tk.Frame):
         self.bind("<Destroy>", self._cancel_queue_badge, add="+")
         self.queue_btn = widgets.IconButton(tools_row, "\u2630", self._queue_current, bg=theme.BG_CARD, fg=theme.FG, icon="list", size=22, tooltip="\u0414\u043e\u0434\u0430\u0442\u0438 \u0432 \u0447\u0435\u0440\u0433\u0443 \u0437\u0430\u0432\u0434\u0430\u043d\u044c")
         self.queue_btn.grid(row=0, column=5, padx=(0, 4))
-        self.stop_btn = widgets.IconButton(tools_row, "\u23f9", self.stop, bg=theme.BG_CARD, fg=getattr(theme, "ERR", getattr(theme, "RED", "#f85149")), icon="stop", size=22, tooltip="\u0417\u0443\u043f\u0438\u043d\u0438\u0442\u0438 \u0430\u0433\u0435\u043d\u0442\u0430")
+        self.stop_btn = widgets.IconButton(tools_row, "\u23f9", self.stop, bg=theme.BG_CARD, fg=theme.ERROR, icon="stop", size=22, tooltip="\u0417\u0443\u043f\u0438\u043d\u0438\u0442\u0438 \u0430\u0433\u0435\u043d\u0442\u0430")
         self.stop_btn.grid(row=0, column=6, padx=(0, 4))
         self.voice_settings = voice.VoiceSettings()
         self.voice_btn = voice_panel.VoiceButton(tools_row, self.fonts, settings=self.voice_settings, on_text=self._on_voice_text, on_status=self._note, bg=theme.BG_CARD)
@@ -1991,7 +1991,7 @@ class ChatPanel(tk.Frame):
         try:
             if not self.winfo_exists():
                 return
-            colors = ["#6E6096", "#4D7E8C", "#4A7D6B", "#827053", "#7E5E7B", "#536E94"]
+            colors = (theme.ACCENT, theme.SUCCESS, theme.BORDER_SOFT)
             dots = ["\u25cf\u25cb\u25cb", "\u25cb\u25cf\u25cb", "\u25cb\u25cb\u25cf", "\u25cb\u25cf\u25cb"]
             idx = getattr(self, "_neon_step", 0)
             self._neon_step = idx + 1
@@ -2070,7 +2070,7 @@ class ChatPanel(tk.Frame):
         except Exception: pass
         if getattr(self, "_input_live_after", None) is not None: return
         dots = ("\u25cf", "\u25c9", "\u25cb", "\u25c9")
-        cols = (getattr(theme, "ACCENT", "#38bdf8"), getattr(theme, "SUCCESS", "#22c55e"), getattr(theme, "ACCENT", "#38bdf8"), getattr(theme, "INFO", "#60a5fa"))
+        cols = (theme.ACCENT, theme.SUCCESS, theme.ACCENT_SOFT, theme.ACCENT_HOVER)
         def _tick() -> None:
             if not getattr(self, "_busy", False):
                 self._input_live_after = None

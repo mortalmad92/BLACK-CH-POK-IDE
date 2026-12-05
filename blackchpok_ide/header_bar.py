@@ -129,7 +129,6 @@ class HeaderBar(tk.Frame):
         self._build()
         self._neon_bar_canvas = tk.Canvas(self, height=2, bg=theme.BORDER, bd=0, highlightthickness=0)
         self._neon_bar_canvas.place(relx=0, rely=1, relwidth=1, anchor="sw")
-        self._neon_bar_pos = 0
         self.bind("<Configure>", self._on_resize, add="+")
         self.after_idle(self._refresh_header_layout)
         self.after(800, self._refresh_internet_async)
@@ -308,21 +307,21 @@ class HeaderBar(tk.Frame):
             git, text="\u25cf Internet: \u2026", command=self._refresh_internet_async,
             bg=theme.BG_CARD, fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, SMALL_SIZE, "bold"), padx=8, pady=3)
-        self.net_status.configure(bg="#161B22", padx=6, pady=2)
+        self.net_status.configure(bg=theme.BG_CARD, padx=6, pady=2)
         # hidden_dup: self.net_status.pack(side="left", padx=(0, 5))
         widgets.Tip(self.net_status, "Internet ON/OFF (click to check)")
         self.quick_gemini_btn = widgets.HoverLabel(
             git, text="\u2601 Gemini", command=lambda: self._menu("model"),
             bg=theme.BG_CARD, fg=theme.ACCENT, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, SMALL_SIZE, "bold"), padx=8, pady=3)
-        self.quick_gemini_btn.configure(bg="#161B22", padx=6, pady=2)
+        self.quick_gemini_btn.configure(bg=theme.BG_CARD, padx=6, pady=2)
         # Model selection is already accessible from the Model menu and composer.
         widgets.Tip(self.quick_gemini_btn, "Open model selection")
         self.quick_web_btn = widgets.HoverLabel(
             git, text="\U0001f50e Web Tools", command=lambda: self._command("agent.web_tools"),
             bg=theme.BG_CARD, fg=theme.FG, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, SMALL_SIZE, "bold"), padx=8, pady=3)
-        self.quick_web_btn.configure(bg="#161B22", padx=6, pady=2)
+        self.quick_web_btn.configure(bg=theme.BG_CARD, padx=6, pady=2)
         # Web Tools is available from the dedicated Tools menu.
         widgets.Tip(self.quick_web_btn, "Open web search and agent tools")
         self.quick_hub_btn = widgets.HoverLabel(
@@ -594,64 +593,36 @@ class HeaderBar(tk.Frame):
 
             _tick_mon()
 
-        self.swarm_pill = tk.Frame(
-            right,
-            bg="#0d1526",
-            highlightbackground="#1e3a5f",
-            highlightthickness=1,
-            cursor="hand2",
-        )
+        self.swarm_pill = tk.Frame(right, bg=theme.BG_CARD, highlightbackground=theme.BORDER,
+                                  highlightthickness=1, cursor="hand2", takefocus=True)
         self.swarm_pill.pack(side="left", padx=(0, 8), pady=2)
-
-        self.swarm_dot_lbl = tk.Label(
-            self.swarm_pill,
-            text="●",
-            bg="#0d1526",
-            fg="#38bdf8",
-            font=(UI_FONT, max(8, TEXT_SIZE - 1), "bold"),
-            padx=0,
-            pady=3,
-            cursor="hand2",
-        )
+        badge_font = theme.font(9, "bold")
+        self.swarm_dot_lbl = tk.Label(self.swarm_pill, text="●", bg=theme.BG_CARD,
+                                      fg=theme.FG_FAINT, font=badge_font, pady=3)
         self.swarm_dot_lbl.pack(side="left", padx=(9, 4))
-
-        self.swarm_brand_lbl = tk.Label(
-            self.swarm_pill,
-            text="BlackChpok Chain",
-            bg="#0d1526",
-            fg="#f8fafc",
-            font=(UI_FONT, max(8, TEXT_SIZE - 1), "bold"),
-            pady=3,
-            cursor="hand2",
-        )
+        self.swarm_brand_lbl = tk.Label(self.swarm_pill, text="BlackChpok Chain",
+                                        bg=theme.BG_CARD, fg=theme.FG_BRIGHT,
+                                        font=badge_font, pady=3)
         self.swarm_brand_lbl.pack(side="left")
-
-        self.swarm_status_lbl = tk.Label(
-            self.swarm_pill,
-            text="· Syncing...",
-            bg="#0d1526",
-            fg="#7dd3fc",
-            font=(UI_FONT, max(8, TEXT_SIZE - 1), "bold"),
-            padx=0,
-            pady=3,
-            cursor="hand2",
-        )
+        self.swarm_status_lbl = tk.Label(self.swarm_pill, text="· …", bg=theme.BG_CARD,
+                                         fg=theme.FG_DIM, font=badge_font, pady=3)
         self.swarm_status_lbl.pack(side="left", padx=(5, 10))
+        self._chain_badge_state = "offline"
 
-        def _swarm_hover_on(_e=None):
-            for w_part in (self.swarm_pill, self.swarm_dot_lbl, self.swarm_brand_lbl, self.swarm_status_lbl):
-                w_part.configure(bg="#152238")
+        def activate_chain_badge(_event):
+            _open_live_network_monitor()
+            return "break"
 
-        def _swarm_hover_off(_e=None):
-            base_bg = getattr(self, "_swarm_pill_bg", "#0d1526")
-            for w_part in (self.swarm_pill, self.swarm_dot_lbl, self.swarm_brand_lbl, self.swarm_status_lbl):
-                w_part.configure(bg=base_bg)
-
-        for w_part in (self.swarm_pill, self.swarm_dot_lbl, self.swarm_brand_lbl, self.swarm_status_lbl):
-            w_part.bind("<Button-1>", lambda _e: _open_live_network_monitor())
-            w_part.bind("<Enter>", _swarm_hover_on)
-            w_part.bind("<Leave>", _swarm_hover_off)
-            widgets.Tip(w_part, "BlackChpok Chain ($CHPOK) - Live P2P Network, GPU Telemetry & Ledger Monitor")
+        self.swarm_pill.bind("<Return>", activate_chain_badge)
+        self.swarm_pill.bind("<space>", activate_chain_badge)
+        for event in ("<FocusIn>", "<FocusOut>"):
+            self.swarm_pill.bind(event, lambda _e: self._paint_chain_badge())
+        for part in (self.swarm_pill, self.swarm_dot_lbl, self.swarm_brand_lbl, self.swarm_status_lbl):
+            part.configure(cursor="hand2")
+            part.bind("<Button-1>", activate_chain_badge)
+            part.bind("<Enter>", lambda _e: self._paint_chain_badge())
+            part.bind("<Leave>", lambda _e: self._paint_chain_badge())
+            widgets.Tip(part, "Монітор мережі BlackChpok Chain")
 
         def _poll_swarm_header():
             try:
@@ -663,41 +634,17 @@ class HeaderBar(tk.Frame):
                 node = getattr(top, "swarm_node", None)
                 h_num = len(node.chain.blocks) - 1 if (node is not None and getattr(node, "chain", None)) else 0
                 v_gb = float(getattr(getattr(node, "verification", None), "vram_gb", 12.0) or 12.0)
-                from . import swarm_mesh
                 med_tps = swarm_mesh.GLOBAL_TPS_TELEMETRY.median_tps(v_gb)
                 tps_seg = f" · {med_tps:.1f} tok/s" if med_tps is not None else ""
                 if p2p is not None and getattr(p2p, "_running", False):
                     cnt = len(getattr(p2p, "peers", {}))
-                    if cnt > 0:
-                        self._swarm_pill_bg = "#0b1f1a"
-                        self.swarm_pill.configure(bg="#0b1f1a", highlightbackground="#10b981")
-                        self.swarm_dot_lbl.configure(bg="#0b1f1a", fg="#10b981")
-                        self.swarm_brand_lbl.configure(bg="#0b1f1a", fg="#ecfdf5")
-                        self.swarm_status_lbl.configure(
-                            bg="#0b1f1a",
-                            text=f"· {cnt} peers · #{h_num}{tps_seg}",
-                            fg="#34d399",
-                        )
-                    else:
-                        self._swarm_pill_bg = "#0d172a"
-                        self.swarm_pill.configure(bg="#0d172a", highlightbackground="#0284c7")
-                        self.swarm_dot_lbl.configure(bg="#0d172a", fg="#38bdf8")
-                        self.swarm_brand_lbl.configure(bg="#0d172a", fg="#f0f9ff")
-                        self.swarm_status_lbl.configure(
-                            bg="#0d172a",
-                            text=f"· 0 peers · #{h_num}{tps_seg}",
-                            fg="#38bdf8",
-                        )
+                    self._chain_badge_state = "connected" if cnt else "listening"
+                    text = f"· {cnt} peers · #{h_num}{tps_seg}"
                 else:
-                    self._swarm_pill_bg = "#111827"
-                    self.swarm_pill.configure(bg="#111827", highlightbackground="#334155")
-                    self.swarm_dot_lbl.configure(bg="#111827", fg="#64748b")
-                    self.swarm_brand_lbl.configure(bg="#111827", fg="#cbd5e1")
-                    self.swarm_status_lbl.configure(
-                        bg="#111827",
-                        text=f"· Offline · #{h_num}",
-                        fg="#94a3b8",
-                    )
+                    self._chain_badge_state = "offline"
+                    text = f"· Offline · #{h_num}"
+                self.swarm_status_lbl.configure(text=text)
+                self._paint_chain_badge()
             except Exception:
                 pass
             self._refresh_header_layout()
@@ -800,7 +747,7 @@ class HeaderBar(tk.Frame):
             image=_init_flag,
             compound="left",
             command=_switch_ui_lang,
-            bg="#161B22",
+            bg=theme.BG_CARD,
             fg=theme.FG_BRIGHT,
             hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT,
@@ -820,7 +767,7 @@ class HeaderBar(tk.Frame):
 
         self.bug_btn = widgets.HoverLabel(
             self, text="\U0001f41e", command=self.run_dropdown_self_test,
-            bg=theme.BG_ALT, fg="#EF4444", hover_bg=theme.BG_HOVER,
+            bg=theme.BG_ALT, fg=theme.ERROR, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, ICON_SIZE), padx=6, pady=4)
         # UI self-test remains callable from the command registry, not a
         # permanent developer button overlapping the language selector.
@@ -839,6 +786,24 @@ class HeaderBar(tk.Frame):
         bottom.place(relx=0, rely=1.0, relwidth=1.0, anchor="sw")
         self.bug_btn.lift()
         self.after(250, self._bind_hover_dropdowns)
+
+    def _paint_chain_badge(self) -> None:
+        pill = self.swarm_pill
+        if not pill.winfo_exists():
+            return
+        state = self._chain_badge_state
+        x, y = pill.winfo_pointerxy()
+        hovered = (pill.winfo_ismapped()
+                   and pill.winfo_rootx() <= x < pill.winfo_rootx() + pill.winfo_width()
+                   and pill.winfo_rooty() <= y < pill.winfo_rooty() + pill.winfo_height())
+        focused = pill.focus_get() is pill
+        bg = (theme.BG_HOVER if hovered else
+              theme.ACCENT_SOFT if state == "connected" else theme.BG_CARD)
+        border = theme.ACCENT if focused or state == "connected" else theme.BORDER
+        pill.configure(bg=bg, highlightbackground=border, highlightcolor=border)
+        self.swarm_dot_lbl.configure(bg=bg, fg=theme.ACCENT if state != "offline" else theme.FG_FAINT)
+        self.swarm_brand_lbl.configure(bg=bg, fg=theme.FG_BRIGHT)
+        self.swarm_status_lbl.configure(bg=bg, fg=theme.ACCENT if state == "connected" else theme.FG_DIM)
 
     # ── дії ────────────────────────────────────────────────────────────────
     def set_reveal_visible(self, visible: bool) -> None:
@@ -1005,7 +970,7 @@ class HeaderBar(tk.Frame):
         try:
             if not self.winfo_exists():
                 return
-            palette = ["#7C6DA8", "#588B99", "#528B76", "#8E7B5B", "#8B6988", "#5E7CA6"]
+            palette = (theme.ACCENT, theme.SUCCESS, theme.FG_DIM)
             frames = ["\u280b", "\u2819", "\u2839", "\u2838", "\u283c", "\u2834", "\u2826", "\u2827", "\u2807", "\u280f"]
             i = getattr(self, "_busy_anim_idx", 0)
             self._busy_anim_idx = i + 1
@@ -1025,21 +990,12 @@ class HeaderBar(tk.Frame):
             if hasattr(self, "server_dot"):
                 self.server_dot.configure(fg=c1)
             if hasattr(self, "_neon_bar_canvas"):
-                import math
                 cv = self._neon_bar_canvas
-                w = max(240, cv.winfo_width())
+                width = cv.winfo_width()
                 cv.delete("all")
-                phase = getattr(self, "_neon_bar_pos", 0.0) + 0.18
-                self._neon_bar_pos = phase
-                steps = 32
-                sw = w / steps
-                for s in range(steps):
-                    t_val = phase + (s / steps) * 3.0 * math.pi
-                    r = int(115 + 45 * math.sin(t_val))
-                    g = int(130 + 45 * math.sin(t_val + 3.09))
-                    b = int(165 + 45 * math.sin(t_val + 4.18))
-                    hx = f"#{r:02x}{g:02x}{b:02x}"
-                    cv.create_rectangle(int(s * sw), 0, int((s + 1) * sw) + 1, 2, fill=hx, outline="")
+                span = max(20, width // 8)
+                x = (i * 18) % max(1, width + span) - span
+                cv.create_rectangle(x, 0, x + span, 2, fill=theme.ACCENT, outline="")
             self.after(120, self._tick_busy_animation)
         except Exception:
             self._busy_anim_on = False

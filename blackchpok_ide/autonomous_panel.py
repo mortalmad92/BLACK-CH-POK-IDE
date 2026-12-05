@@ -394,7 +394,7 @@ class AutonomousPanel(tk.Frame):
                 row=1, column=1, sticky="w", pady=(0, 4), padx=(0, 4))
             # Зняти задачу з черги (не для активної — її можна лише зупинити).
             widgets.IconButton(row, "\u2715", lambda t=task: self._drop_task(t),
-                               bg=theme.BG_CARD, fg="#EF4444",
+                               bg=theme.BG_CARD, fg=theme.ERROR,
                                font=theme.font(9), size=16,
                                tooltip="\u0412\u0438\u0434\u0430\u043b\u0438\u0442\u0438 \u0437\u0430\u0434\u0430\u0447\u0443 \u0437 \u0447\u0435\u0440\u0433\u0438").grid(
                 row=0, column=2, rowspan=2, padx=(2, 4), sticky="e")

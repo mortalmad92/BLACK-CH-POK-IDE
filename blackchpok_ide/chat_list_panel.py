@@ -531,7 +531,7 @@ class ChatListPanel(tk.Frame):
             if not self.winfo_exists():
                 return
             frames = ["\u280b", "\u2819", "\u2839", "\u2838", "\u283c", "\u2834", "\u2826", "\u2827", "\u2807", "\u280f"]
-            palette = ["#7C6DA8", "#588B99", "#528B76", "#8E7B5B", "#8B6988", "#5E7CA6"]
+            palette = (theme.ACCENT, theme.SUCCESS, theme.FG_DIM)
             step = getattr(self, "_wk_anim_step", 0)
             self._wk_anim_step = step + 1
             sp = frames[step % len(frames)]

@@ -342,6 +342,7 @@ class BlackChpokIDE(tk.Tk):
         # тож жодного «світлого спалаху» при старті.
         theme.set_mode(getattr(settings.ui, "theme", theme.DEFAULT_MODE))
         self.theme.apply()
+        self.bind("<Map>", self._apply_native_caption, add="+")
         # Чіткий рендер: без цього після оголошення DPI-обізнаності пункти
         # рахуються за старим припущенням 96 DPI і текст лишається дрібним.
         try:
@@ -660,6 +661,10 @@ class BlackChpokIDE(tk.Tk):
             self.geometry("1560x940")
         widgets.remember_window(self, "main", default_zoomed=True)
 
+    def _apply_native_caption(self, event=None) -> None:
+        if event is None or event.widget is self:
+            widgets.apply_native_caption(self)
+
     def _apply_icon(self) -> None:
         from .config import resource_dir
 
@@ -667,8 +672,15 @@ class BlackChpokIDE(tk.Tk):
         if icon.exists():
             try:
                 self.iconbitmap(str(icon))
+                return
             except tk.TclError:
                 pass
+        try:
+            self._window_icon = icons.get_icon("brand", color=theme.ACCENT, size=32, master=self)
+            if self._window_icon is not None:
+                self.iconphoto(True, self._window_icon)
+        except tk.TclError:
+            pass
 
     # ── меню ───────────────────────────────────────────────────────────────
     def _build_menu(self) -> None:
@@ -3431,6 +3443,7 @@ class BlackChpokIDE(tk.Tk):
             hb = getattr(self, "header_bar", None)
             if hb is not None:
                 hb.configure(bg=theme.BG_ALT)
+                hb._paint_chain_badge()
                 if hasattr(hb, "_neon_bar_canvas"):
                     hb._neon_bar_canvas.configure(bg=theme.BG_ALT)
                 for wname in ("pipeline_scheme_lbl", "net_status", "quick_gemini_btn", "quick_web_btn"):
@@ -3481,6 +3494,7 @@ class BlackChpokIDE(tk.Tk):
         власні кольори й самі не оновлюються.
         """
         theme.switch_mode(mode, root=self, theme_obj=self.theme)
+        self._apply_native_caption()
         self.settings.ui.theme = theme.current_mode()
         self.settings.save()
         try:
