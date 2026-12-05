@@ -19,3 +19,9 @@ These requirements apply to human contributors and all AI coding agents.
 ## Master roadmap and release gates
 
 [docs/MASTER_ROADMAP.md](docs/MASTER_ROADMAP.md) is the canonical project requirements and readiness register. Read it before starting work; preserve requirement IDs and update the corresponding status, evidence, remaining work and approximate readiness after each coherent change package. Never claim completion based solely on code existence or test count. Maintain a single repository and shared chain protocol, with independently installable IDE, standalone chain service and Light Node. Do not activate migration, production rewards, public relay or live transfers until their documented release gates and explicit owner authorization are satisfied. Do not create extra local IDE clones unnecessarily or delete existing worktrees/user data without checking dependencies and local changes.
+
+## Confidential execution boundary
+
+- Treat all customer workspace content, prompts, derived artifacts and context as private unless explicitly classified and authorized locally. Current CodeMesh testnet is public/synthetic fixtures only; do not upload real private source, credentials, personal data or wallet secrets to it.
+- Preserve fail-closed exact per-request disclosure grants, recipient/role/deadline binding and pre-send chunk verification. Never let a model, peer advertisement, unsigned remote metadata or a boolean attestation claim authorize disclosure. Do not bypass these gates through legacy inference or raw transport APIs.
+- Ordinary TLS, containers, VM isolation, hashing and fragment splitting are not protection against a privileged remote operator reading plaintext. Private production execution requires the audited policy, attestation, key release and encrypted storage gates in MASTER_ROADMAP section 4.10 (GPU-18). No implicit privacy downgrade or local compute fallback. Preserve owner-first and success-only settlement requirements.
