@@ -41,7 +41,7 @@ def pane_widths(total: int, panes: list[str], preferred: dict[str, int]) -> list
         if name == "chat" and "editor" in panes:
             # Preserve the user's size whenever there is room, but avoid a
             # previously maximized chat swallowing the editor on resize.
-            share = 0.28 if "preview" in panes else 0.32
+            share = 0.28 if "preview" in panes else 0.32 if "context" in panes else 0.46
             target = min(target, int(total * share))
         wanted[i] = max(minima[i], target)
 
@@ -88,11 +88,12 @@ def migrate_shell_layout(saved) -> bool:
         return False
     for key, default, maximum in (
         ("sidebar_width", 250, 300),
-        ("chat_split", 420, 480),
         ("context_width", 230, 280),
         ("composer_height", 216, 240),
         ("bottom_height", 220, 280),
     ):
         saved.set(key, min(saved.get(key, default) or default, maximum))
+    if saved.get("chat_split") > 0:
+        saved.set("chat_split", min(saved.get("chat_split"), 480))
     saved.set_visible("shell_v2_migrated", True)
     return True

@@ -198,8 +198,12 @@ class SettingsDialog(tk.Toplevel):
         ttk.Button(footer, text="Зберегти", style="Accent.TButton",
                    command=self._save).pack(side="right", padx=(0, 8))
 
-        header = tk.Frame(self, bg=theme.BG_ALT)
-        header.pack(fill="x", padx=16, pady=(14, 10))
+        header_card = widgets.Card(self, bg=theme.BG_ALT, border=theme.BORDER,
+                                   radius=12, padding=12)
+        header_card.pack(fill="x", padx=16, pady=(14, 10))
+        header = header_card.inner
+        widgets.HoverLabel(header, text="", icon="settings", icon_size=24,
+                           bg=theme.BG_ALT, fg=theme.ACCENT).pack(side="left", padx=(0, 10))
         heading = tk.Frame(header, bg=theme.BG_ALT)
         heading.pack(side="left", fill="x", expand=True)
         tk.Label(heading, text="Налаштування", bg=theme.BG_ALT,

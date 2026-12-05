@@ -1309,7 +1309,8 @@ class ChatPanel(tk.Frame):
         width = getattr(event, "width", 0) or self.bottom_box.winfo_width()
         if width <= 1:
             return
-        compact = width < 640
+        # One row fits the reference-sized pane; high UI scales wrap earlier.
+        compact = width < round(520 * theme.font_scale())
         if compact == getattr(self, "_composer_compact", None):
             return
         self._composer_compact = compact

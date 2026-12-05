@@ -2186,8 +2186,7 @@ class BlackChpokIDE(tk.Tk):
             roles = self._pane_roles(panes)
             preferred = {
                 "chat": self.layout.get("chat_split",
-                    int(getattr(self.settings.ui, "chat_width", 0) or
-                        getattr(self._chat_metrics, "chat_width", 0) or 420)),
+                    int(getattr(self.settings.ui, "chat_width", 0) or total * 0.44)),
                 "context": layout.clamp(
                     self.layout.get("context_width", self.settings.ui.context_width),
                     170, theme.CONTEXT_MAX_WIDTH),
@@ -8308,7 +8307,8 @@ class BlackChpokIDE(tk.Tk):
         ]
         items.append(("Відкрити файл з диска…", "Діалог вибору файлу", self.open_file_dialog))
         Palette(self, self.theme, "Швидке відкриття файлу", items,
-                placeholder="Назва або шлях файлу…", action_label="Відкрити")
+                placeholder="Назва або шлях файлу…", action_label="Відкрити",
+                window_key="quick_open", compact=True)
 
     def command_palette(self) -> None:
         """Палітра команд (Ctrl+Shift+P): усі команди з реєстру.
@@ -8323,7 +8323,7 @@ class BlackChpokIDE(tk.Tk):
             self.set_status("Реєстр команд порожній — це помилка ініціалізації.")
             return
         Palette(self, self.theme, "Командна палітра", items,
-                placeholder="Команда або категорія…")
+                placeholder="Команда або категорія…", window_key="command_palette")
 
     def _command_items(self) -> list[tuple[str, str, callable]]:
         """Сумісність: старі виклики отримують той самий список, що й палітра."""

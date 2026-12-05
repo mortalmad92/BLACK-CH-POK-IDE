@@ -14,6 +14,7 @@ import sys
 import threading
 import tkinter as tk
 from pathlib import Path
+from tkinter import ttk
 from typing import Callable, Optional
 
 from . import shell_session, theme, widgets
@@ -55,8 +56,8 @@ class TerminalPanel(tk.Frame):
         bar.grid(row=0, column=0, columnspan=2, sticky="ew", padx=(12, 8), pady=(8, 4))
         bar.columnconfigure(1, weight=1)
 
-        self.title = tk.Label(bar, text="ТЕРМІНАЛ", bg=theme.BG, fg=theme.FG_FAINT,
-                              font=theme.font(8, "bold"))
+        self.title = tk.Label(bar, text="Термінал", bg=theme.BG, fg=theme.FG_FAINT,
+                              font=theme.font(10, "bold"))
         self.title.grid(row=0, column=0, sticky="w")
 
         self.cwd_label = tk.Label(bar, text=_short_path(self.cwd), bg=theme.BG, fg=theme.FG_DIM,
@@ -91,12 +92,14 @@ class TerminalPanel(tk.Frame):
         self.output.tag_configure("exit_ok", foreground=theme.FG_FAINT)
         self.output.tag_configure("exit_err", foreground=theme.ERROR)
 
-        scroll = tk.Scrollbar(self, orient="vertical", command=self.output.yview)
+        scroll = ttk.Scrollbar(self, orient="vertical", command=self.output.yview)
         scroll.grid(row=2, column=1, sticky="ns", padx=(0, 6), pady=(0, 0))
-        self.output.configure(yscrollcommand=scroll.set)
+        horizontal = ttk.Scrollbar(self, orient="horizontal", command=self.output.xview)
+        horizontal.grid(row=3, column=0, sticky="ew", padx=(10, 0))
+        self.output.configure(yscrollcommand=scroll.set, xscrollcommand=horizontal.set)
 
         entry_row = tk.Frame(self, bg=theme.BG)
-        entry_row.grid(row=3, column=0, columnspan=2, sticky="ew", padx=(10, 8), pady=(6, 8))
+        entry_row.grid(row=4, column=0, columnspan=2, sticky="ew", padx=(10, 8), pady=(6, 8))
         entry_row.columnconfigure(1, weight=1)
 
         self.prompt = tk.Label(entry_row, text="›", bg=theme.BG, fg=theme.ACCENT,
@@ -106,7 +109,7 @@ class TerminalPanel(tk.Frame):
         self.entry = tk.Entry(
             entry_row, bg=theme.BG_INPUT, fg=theme.FG, insertbackground=theme.FG_BRIGHT,
             relief="flat", font=self.fonts.mono_small, bd=0, highlightthickness=1,
-            highlightbackground=theme.BORDER, highlightcolor=theme.ACCENT_SOFT,
+            highlightbackground=theme.BORDER, highlightcolor=theme.ACCENT,
         )
         self.entry.grid(row=0, column=1, sticky="ew", ipady=5, padx=(0, 6))
         self.entry.bind("<Return>", lambda _e: self._submit())

@@ -219,7 +219,7 @@ class EditorTabs(tk.Frame):
         # The empty editor uses the same palette as every other workspace.
         # Cards invoke the same real handlers as the keyboard shortcuts.
         self.empty_hint = tk.Frame(self.content, bg=theme.BG_EDITOR, bd=0)
-        self.empty_hint.place(relx=0.5, rely=0.5, anchor="center", relwidth=0.86)
+        self.empty_hint.place(relx=0.5, rely=0.5, anchor="center", width=1)
         self.empty_hint.columnconfigure(0, weight=1)
         tk.Label(self.empty_hint, text="РОБОЧА ОБЛАСТЬ",
                  bg=theme.BG_EDITOR, fg=theme.ACCENT,
@@ -245,7 +245,7 @@ class EditorTabs(tk.Frame):
             card.surface = widgets.RoundedSurface(card, fill=theme.BG_CARD,
                                                   border=theme.BORDER, radius=14)
             self.workspace_cards[key] = card
-            card.grid(row=r, column=c, sticky="nsew", padx=(0, 10), pady=(0, 10))
+            card.grid(row=r, column=c, sticky="nsew", padx=(0, 5) if c == 0 else (5, 0), pady=(0, 10))
             mark = widgets.HoverLabel(card, text="", icon=icon, icon_size=24,
                                       bg=theme.BG_CARD, fg=theme.ACCENT, padx=0, pady=0)
             mark.pack(anchor="w", padx=16, pady=(14, 6))
@@ -319,7 +319,7 @@ class EditorTabs(tk.Frame):
             # Cap the dashboard on wide monitors; allow it to shrink in Web
             # split mode. The original editor and shortcuts remain intact.
             width = max(1, self.content.winfo_width())
-            available = min(820, max(1, width - 40))
+            available = min(680, max(1, width - 40))
             self.empty_hint.place_configure(width=available, relwidth=0)
             for label in self.empty_hint.winfo_children():
                 if isinstance(label, tk.Label):
@@ -885,7 +885,7 @@ class EditorTabs(tk.Frame):
             if self._order:
                 self.select(self._order[min(len(self._order) - 1, 0)])
         if not self.editors and not self.empty_hint.winfo_ismapped():
-            self.empty_hint.place(relx=0.5, rely=0.42, anchor="center")
+            self.empty_hint.place(relx=0.5, rely=0.5, anchor="center")
         self._notify_changed()
 
     # ── відновлення закритих вкладок ──────────────────────────────────────

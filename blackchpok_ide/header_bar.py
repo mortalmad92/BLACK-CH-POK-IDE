@@ -172,14 +172,14 @@ class HeaderBar(tk.Frame):
             cb = widgets.HoverLabel(menu_group, text=i18n.tr(ck),
                 command=lambda k=ck: self._menu(k), bg=theme.BG_ALT,
                 fg=theme.FG, hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
-                font=self._menu_font, underline=-1, padx=10, pady=10)
+                font=self._menu_font, underline=-1, padx=5, pady=8)
             cb.pack(side="left", padx=1)
             self._buttons[ck] = cb
 
         self.agent_btn = widgets.HoverLabel(
             menu_group, text=i18n.tr("agent"), command=lambda: self._menu("agent"),
             bg=theme.BG_ALT, fg=theme.FG, hover_bg=theme.BG_HOVER,
-            hover_fg=theme.FG_BRIGHT, font=self._menu_font, underline=-1, padx=10, pady=10)
+            hover_fg=theme.FG_BRIGHT, font=self._menu_font, underline=-1, padx=5, pady=8)
         self.agent_btn.pack(side="left", padx=(2, 1))
         widgets.Tip(self.agent_btn, "\u0406\u043d\u0441\u0442\u0440\u0443\u043c\u0435\u043d\u0442\u0438 \u0430\u0433\u0435\u043d\u0442\u0430")
         self._buttons["agent"] = self.agent_btn
@@ -187,21 +187,21 @@ class HeaderBar(tk.Frame):
             cb = widgets.HoverLabel(menu_group, text=i18n.tr(ck),
                 command=lambda k=ck: self._menu(k), bg=theme.BG_ALT,
                 fg=theme.FG, hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
-                font=self._menu_font, underline=-1, padx=10, pady=10)
+                font=self._menu_font, underline=-1, padx=5, pady=8)
             cb.pack(side="left", padx=1)
             self._buttons[ck] = cb
 
         self.model_btn = widgets.HoverLabel(
             menu_group, text=i18n.tr("model"), command=lambda: self._menu("model"),
             bg=theme.BG_ALT, fg=theme.FG, hover_bg=theme.BG_HOVER,
-            hover_fg=theme.FG_BRIGHT, font=self._menu_font, underline=-1, padx=10, pady=10)
+            hover_fg=theme.FG_BRIGHT, font=self._menu_font, underline=-1, padx=5, pady=8)
         self.model_btn.pack(side="left", padx=(1, 4))
         self._model_tip = widgets.Tip(self.model_btn, "Вибір локальної чи хмарної моделі")
         self._buttons["model"] = self.model_btn
         help_btn = widgets.HoverLabel(menu_group, text=i18n.tr("cat_help"),
             command=lambda: self._menu("cat_help"), bg=theme.BG_ALT,
             fg=theme.FG, hover_bg=theme.BG_HOVER, hover_fg=theme.FG_BRIGHT,
-            font=self._menu_font, underline=-1, padx=10, pady=10)
+            font=self._menu_font, underline=-1, padx=5, pady=8)
         help_btn.pack(side="left", padx=1)
         self._buttons["cat_help"] = help_btn
 
@@ -1237,7 +1237,7 @@ class HeaderBar(tk.Frame):
         if signature == self._header_layout_signature:
             return
         self._header_layout_signature = signature
-        margin, gap = 10, 12
+        margin, gap = 10, 8
         rows = header_group_rows(width, widths, gap, margin)
         self._two_rows = len(rows) > 1
         self._header_divider.grid_remove()
@@ -1288,7 +1288,7 @@ class HeaderBar(tk.Frame):
                     "run.stop", "agent.stop"}
         hide -= keep_always
         # These commands have canonical homes in the workspace bar or palette.
-        hide.update(("run.browser", "ui.test_dropdowns"))
+        hide.update(("run.browser", "run.terminal", "ui.test_dropdowns"))
         self._hidden = set(hide)
         for key, button in self._buttons.items():
             try:

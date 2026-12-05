@@ -23,6 +23,8 @@ class Palette(tk.Toplevel):
         *,
         placeholder: str = "Фільтр…",
         action_label: str = "Виконати",
+        window_key: str = "",
+        compact: bool = False,
     ) -> None:
         super().__init__(master)
         self.fonts = fonts
@@ -44,8 +46,11 @@ class Palette(tk.Toplevel):
         self.title(title)
         self.transient(master)
         self.minsize(420, 280)
-        self._build(title, placeholder)
-        self._center()
+        self._build(placeholder)
+        width, height = (460, 340) if compact else (640, 460)
+        widgets.place_window(self, width=width, height=height, center_on=master)
+        if window_key:
+            widgets.remember_window(self, window_key)
         self.protocol("WM_DELETE_WINDOW", self.destroy)
         self.bind("<Escape>", lambda _e: self.destroy())
         self.bind("<Destroy>", self._forget, add="+")
@@ -71,19 +76,15 @@ class Palette(tk.Toplevel):
                 pass
         super().destroy()
 
-    def _build(self, title: str, placeholder: str) -> None:
+    def _build(self, placeholder: str) -> None:
         self.configure(bg=theme.BG_INPUT)
         wrapper = tk.Frame(self, bg=theme.BORDER_SOFT, padx=1, pady=1)
         wrapper.pack(fill="both", expand=True)
         body = tk.Frame(wrapper, bg=theme.BG_INPUT)
         body.pack(fill="both", expand=True)
 
-        self.title_label = tk.Label(body, text=title, bg=theme.BG_INPUT, fg=theme.FG_BRIGHT,
-                                    font=theme.font(12, "bold"), anchor="w")
-        self.title_label.configure(font=theme.font(15, "bold"))
-        self.title_label.pack(fill="x", padx=20, pady=(18, 6))
         tk.Label(body, text=placeholder, bg=theme.BG_INPUT, fg=theme.FG_DIM,
-                 font=theme.font(10), anchor="w").pack(fill="x", padx=20)
+                 font=theme.font(10), anchor="w").pack(fill="x", padx=20, pady=(14, 0))
 
         field = widgets.Card(body, bg=theme.BG_EDITOR, border=theme.BORDER_SOFT, radius=10)
         field.pack(fill="x", padx=20, pady=(6, 14))
@@ -136,10 +137,6 @@ class Palette(tk.Toplevel):
                                     font=self.fonts.ui)
         self.query_var.trace_add("write", self._on_query_changed)
         self._render()
-
-    def _center(self) -> None:
-        """Розмістити палітру по центру батька, не виходячи за екран."""
-        widgets.place_window(self, width=640, height=460, center_on=self.master)
 
     def _render(self, query: str = "") -> None:
         query = query.strip().lower()
@@ -397,31 +394,32 @@ class ProjectSearch(ttk.Frame):
         self.rowconfigure(1, weight=1)
 
         bar = ttk.Frame(self, style="Panel.TFrame")
-        bar.grid(row=0, column=0, sticky="ew", padx=8, pady=(6, 2))
-        bar.columnconfigure(0, weight=1)
+        bar.grid(row=0, column=0, columnspan=2, sticky="ew", padx=12, pady=(8, 6))
+        bar.columnconfigure(1, weight=1)
 
-        ttk.Label(bar, text="ПОШУК У ПРОЄКТІ", style="Header.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(bar, text="Запит", style="Panel.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(bar, text="Маска файлів", style="Panel.TLabel").grid(row=0, column=2, sticky="w", padx=6)
 
         self.query_entry = tk.Entry(bar, bg=theme.BG_INPUT, fg=theme.FG, insertbackground=theme.FG_BRIGHT,
                                     relief="flat", font=self.fonts.mono_small, width=28)
-        self.query_entry.grid(row=0, column=1, padx=6, ipady=3)
+        self.query_entry.grid(row=0, column=1, sticky="ew", padx=6, ipady=3)
         self.query_entry.bind("<Return>", lambda _e: self.run_search())
 
         self.glob_entry = tk.Entry(bar, bg=theme.BG_INPUT, fg=theme.FG, insertbackground=theme.FG_BRIGHT,
                                    relief="flat", font=self.fonts.mono_small, width=14)
-        self.glob_entry.grid(row=0, column=2, padx=4, ipady=3)
+        self.glob_entry.grid(row=0, column=3, padx=4, ipady=3)
         self.glob_entry.bind("<Return>", lambda _e: self.run_search())
 
         self.regex_var = tk.BooleanVar(value=False)
         regex_check = ttk.Checkbutton(bar, text="Regex", variable=self.regex_var,
                                       style="Panel.TCheckbutton")
-        regex_check.grid(row=0, column=3, padx=4)
+        regex_check.grid(row=0, column=4, padx=4)
         widgets.Tip(regex_check,
                     "Шукати за регулярним виразом Python, а не за звичайним текстом")
 
-        find_btn = ttk.Button(bar, text="Знайти", style="Icon.TButton",
+        find_btn = ttk.Button(bar, text="Знайти", style="Accent.TButton",
                               command=self.run_search)
-        find_btn.grid(row=0, column=4, padx=(4, 0))
+        find_btn.grid(row=0, column=5, padx=(4, 0))
         widgets.Tip(find_btn,
                     "Знайти збіги в усіх файлах проєкту (Enter у полі запиту). "
                     "Подвійний клік у результаті відкриває файл на цьому рядку")
@@ -439,10 +437,14 @@ class ProjectSearch(ttk.Frame):
 
         scroll = ttk.Scrollbar(self, orient="vertical", command=self.results.yview)
         scroll.grid(row=1, column=1, sticky="ns")
-        self.results.configure(yscrollcommand=scroll.set)
+        horizontal = ttk.Scrollbar(self, orient="horizontal", command=self.results.xview)
+        horizontal.grid(row=2, column=0, sticky="ew", padx=(8, 0))
+        self.results.configure(yscrollcommand=scroll.set, xscrollcommand=horizontal.set)
 
         self.summary = ttk.Label(self, text="", style="Panel.TLabel")
-        self.summary.grid(row=2, column=0, sticky="w", padx=8, pady=4)
+        self.summary.grid(row=3, column=0, sticky="w", padx=12, pady=4)
+        for entry in (self.query_entry, self.glob_entry):
+            widgets.attach_edit_actions(entry)
 
     def run_search(self) -> None:
         needle = (self.query_entry.get() or "").strip()
@@ -455,6 +457,8 @@ class ProjectSearch(ttk.Frame):
         root = self.root_provider()
         if not needle:
             return
+        self._hits = []
+        self.results.delete(*self.results.get_children(""))
         if not root:
             self.summary.configure(text="Спершу вибери теку проєкту — шукати ніде.")
             return
@@ -465,7 +469,6 @@ class ProjectSearch(ttk.Frame):
             self.summary.configure(text=str(exc))
             return
         self._hits = hits
-        self.results.delete(*self.results.get_children(""))
         for hit in hits:
             self.results.insert("", "end", values=(
                 ws.relative_to_root(root, hit.path), hit.line, hit.text,

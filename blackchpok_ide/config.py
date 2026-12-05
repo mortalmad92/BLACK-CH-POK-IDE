@@ -457,11 +457,11 @@ class UISettings:
     word_wrap: bool = False
     show_line_numbers: bool = True
     highlight_current_line: bool = True
-    sidebar_width: int = 300
-    chat_width: int = 460
+    sidebar_width: int = 252
+    chat_width: int = 0  # 0 follows the available workspace width
     context_width: int = 212
     chat_visible: bool = True
-    context_visible: bool = True
+    context_visible: bool = False
     bottom_height: int = 200
     composer_height: int = 168
     bottom_visible: bool = False
