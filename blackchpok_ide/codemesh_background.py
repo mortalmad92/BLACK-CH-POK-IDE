@@ -64,6 +64,7 @@ class BackgroundExecutor:
         self._active = None
         self._capacity = queue_limit + 1
         self._max_results = self._capacity * 4
+        self._acknowledged = set()
 
     def start(self):
         with self._lock:
@@ -83,7 +84,7 @@ class BackgroundExecutor:
             if (self._thread is None or self._stopping.is_set()
                     or int(self.clock()) >= request.deadline):
                 return False
-            if key in self._states:
+            if key in self._states or key in self._acknowledged or len(self._acknowledged)>=16384:
                 return False  # A duplicate is not another inference.
             if len(self._states) >= self._max_results:
                 return False  # Explicit acknowledgment/retention is required.
@@ -102,7 +103,7 @@ class BackgroundExecutor:
 
     def state(self, key):
         with self._lock:
-            return self._states.get(key)
+            return "acknowledged" if key in self._acknowledged else self._states.get(key)
 
     def cancel(self, key):
         with self._lock:
@@ -122,7 +123,8 @@ class BackgroundExecutor:
         with self._lock:
             if not isinstance(self._states.get(key), Outcome):
                 return False
-            self._states[key] = "acknowledged"
+            self._states.pop(key)
+            self._acknowledged.add(key)
             self._cancel.pop(key, None)
             return True
 
