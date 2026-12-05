@@ -1082,6 +1082,22 @@ def _new_wallet_password_fields(password: str, pin: str) -> dict:
     return {"auth_salt": salt.hex(), "auth_verifier": dk.hex(), "auth_kdf": "argon2id-v1"}
 
 
+# Versioned binding payload. Legacy blocks remain readable; new v2 blocks
+# authenticate the commitment itself, not merely the recipient marker.
+def _parse_2fa_binding_payload(payload: str) -> tuple[int, str]:
+    match = re.fullmatch(r"(2FA_COMMIT|2FA_COMMIT_V2):([0-9a-f]{64})", payload)
+    if match is None:
+        raise ValueError("Malformed authenticator binding payload.")
+    return (2 if match.group(1) == "2FA_COMMIT_V2" else 1, match.group(2))
+
+
+def _2fa_binding_signature_message(index: int, previous: str, sender: str,
+                                   payload: str) -> str:
+    version, _ = _parse_2fa_binding_payload(payload)
+    base = f"TX:{index}:{previous}:{sender}:CHPOK_2FA_BIND:0.0:0.0:0.0"
+    return f"{base}:{payload}" if version == 2 else base
+
+
 class BlackChpokChain:
     def __init__(self, data_dir: Path | None = None, *, isolated: bool = False,
                  encrypted_wallet_address: str | None = None) -> None:
@@ -1973,15 +1989,19 @@ class BlackChpokChain:
             self._update_wallet_data(changes)
         return cfg
 
-    def get_onchain_2fa_commitment(self, addr: str | None = None) -> str:
+    def _onchain_2fa_binding(self, addr: str | None = None) -> tuple[int, str]:
         target = addr or self.address
-        commit = ""
+        binding = (0, "")
         for b in self.blocks:
             if b.sender == target and b.recipient == "CHPOK_2FA_BIND":
-                fp = str(b.gpu_fingerprint or "")
-                if fp.startswith("2FA_COMMIT:"):
-                    commit = fp.split(":", 1)[1].strip()
-        return commit
+                current = _parse_2fa_binding_payload(str(b.gpu_fingerprint or ""))
+                if binding[0] == 2 and (current[0] != 2 or current[1] != binding[1]):
+                    raise PermissionError("Authenticator binding downgrade or replacement.")
+                binding = current
+        return binding
+
+    def get_onchain_2fa_commitment(self, addr: str | None = None) -> str:
+        return self._onchain_2fa_binding(addr)[1]
 
     def is_2fa_confirmed(self) -> bool:
         if getattr(self, "_encrypted_wallet_mode", False):
@@ -2034,15 +2054,18 @@ class BlackChpokChain:
     def confirm_2fa_binding(self, code: str, vault_pin: str = "") -> bool:
         if getattr(self, "_encrypted_wallet_mode", False):
             raise PermissionError("Authenticator changes require encrypted credential rotation.")
-        if not verify_totp_code(self.totp_secret, code):
+        if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code) or not verify_totp_code(self.totp_secret, code):
             return False
         commit_hex = hashlib.sha256(f"CHPOK_2FA_COMMIT:{self.totp_secret}".encode("utf-8")).hexdigest()
         with self._lock:
-            if self.get_onchain_2fa_commitment(self.address) != commit_hex:
+            version, previous_commitment = self._onchain_2fa_binding(self.address)
+            if previous_commitment and not hmac.compare_digest(previous_commitment, commit_hex):
+                raise PermissionError("Authenticator replacement requires a separate migration protocol.")
+            if version != 2:
                 prev = self.blocks[-1]
                 idx, ts = prev.index + 1, time.time()
-                fp = f"2FA_COMMIT:{commit_hex}"
-                tx_msg = f"TX:{idx}:{prev.block_hash}:{self.address}:CHPOK_2FA_BIND:0.0:0.0:0.0"
+                fp = f"2FA_COMMIT_V2:{commit_hex}"
+                tx_msg = _2fa_binding_signature_message(idx, prev.block_hash, self.address, fp)
                 if self.address == OWNER_TREASURY_ADDRESS and self.owner_key_path.is_file():
                     sig = self._sign_owner_block(tx_msg)
                 else:
@@ -2050,8 +2073,12 @@ class BlackChpokChain:
                     sig = f"ed25519:{self.public_key_hex}:{_tx_ed}"
                 bh = self._compute_hash(idx, ts, prev.block_hash, self.address, "CHPOK_2FA_BIND", 0.0, 0.0, 0.0, fp, 0, sig)
                 blk = ChpokBlock(idx, ts, prev.block_hash, self.address, "CHPOK_2FA_BIND", 0.0, 0.0, 0.0, fp, 0, sig, bh)
-                self.blocks.append(blk)
-                self._save_chain(self.blocks)
+                candidate = self.blocks + [blk]
+                ok, reason = self.validate_ledger_security(candidate)
+                if not ok:
+                    raise PermissionError(reason)
+                self._save_chain(candidate)
+                self.blocks = candidate
         changes = {"totp_confirmed": True}
         if vault_pin:
             changes["totp_secret_enc"] = encrypt_cloud_vault({"totp_secret": self.totp_secret}, vault_pin)
@@ -2336,6 +2363,7 @@ class BlackChpokChain:
             return False, "Broken cryptographic hash link"
         seen_hashes: set[str] = set()
         bound_2fa: dict[str, str] = {}
+        binding_versions: dict[str, int] = {}
         seen_sigs: set[str] = set()
         balances: dict[str, float] = {}
         total_minted = 0.0
@@ -2393,8 +2421,25 @@ class BlackChpokChain:
             raw_sig_main, _, raw_sig_2fa = b.signature.partition("|2FA:") if isinstance(b.signature, str) else ("", "", "")
             if index and not raw_sig_main.startswith(("ed25519:", "owner_ed25519:")):
                 return False, f"Missing Ed25519 signature at #{b.index}"
-            if b.recipient == "CHPOK_2FA_BIND" and str(b.gpu_fingerprint or "").startswith("2FA_COMMIT:"):
-                bound_2fa[b.sender] = str(b.gpu_fingerprint).split(":", 1)[1].strip()
+            binding_message = None
+            if b.recipient == "CHPOK_2FA_BIND":
+                if (not b.sender.startswith("chpok1") or amt or fee or burn
+                        or b.tokens_computed != 0 or raw_sig_2fa):
+                    return False, f"Invalid authenticator binding fields at #{b.index}"
+                try:
+                    version, commitment = _parse_2fa_binding_payload(str(b.gpu_fingerprint or ""))
+                    binding_message = _2fa_binding_signature_message(
+                        b.index, b.prev_hash, b.sender, b.gpu_fingerprint)
+                except (TypeError, ValueError):
+                    return False, f"Malformed authenticator binding at #{b.index}"
+                previous_version = binding_versions.get(b.sender, 0)
+                previous_commitment = bound_2fa.get(b.sender)
+                if (previous_version == 2 and version != 2
+                        or previous_commitment is not None and version == 2
+                        and commitment != previous_commitment):
+                    return False, f"Authenticator binding downgrade or replacement at #{b.index}"
+                bound_2fa[b.sender] = commitment
+                binding_versions[b.sender] = version
             elif b.sender in bound_2fa and b.recipient not in ("CHPOK_GLOBAL_CHAT", "CHPOK_2FA_BIND"):
                 exp_p2fa = hashlib.sha256(f"{bound_2fa[b.sender]}:{b.prev_hash}:{b.recipient}:{b.amount_chpok}".encode("utf-8")).hexdigest()
                 if not raw_sig_2fa or not hmac.compare_digest(raw_sig_2fa, exp_p2fa):
@@ -2415,6 +2460,8 @@ class BlackChpokChain:
                     message = f"TX:{b.index}:{b.prev_hash}:{b.sender}:{b.recipient}:{amt}:{fee}:{burn}"
                 else:
                     return False, f"Owner signature used for non-owner address at #{b.index}"
+                if binding_message is not None:
+                    message = binding_message
                 if pubkey != OWNER_PUBLIC_KEY_HEX or not verify_governance_command(message, signature):
                     return False, f"Invalid Owner Ed25519 signature at #{b.index}"
             elif raw_sig_main.startswith("ed25519:"):
@@ -2430,6 +2477,8 @@ class BlackChpokChain:
                     if address_from_pubkey(_pub_h) != b.sender:
                         return False, f"TX pubkey/sender mismatch at #{b.index}"
                     _msg = f"TX:{b.index}:{b.prev_hash}:{b.sender}:{b.recipient}:{amt}:{fee}:{burn}"
+                if binding_message is not None:
+                    _msg = binding_message
                 if not verify_ed25519_signature(_pub_h, _msg, _sig_h):
                     return False, f"Invalid Ed25519 signature at #{b.index}"
 

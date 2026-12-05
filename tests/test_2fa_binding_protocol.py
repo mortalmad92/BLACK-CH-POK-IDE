@@ -1,0 +1,100 @@
+"""Versioned binding protocol tests; synthetic wallets and ledgers only."""
+from dataclasses import asdict, replace
+import hashlib
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+import unittest
+from unittest.mock import patch
+
+from blackchpok_ide import swarm_mesh as mesh
+
+
+class BindingProtocolTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.chain = mesh.BlackChpokChain(data_dir=Path(tmp.name), isolated=True)
+        self.commitment = hashlib.sha256(
+            f"CHPOK_2FA_COMMIT:{self.chain.totp_secret}".encode()).hexdigest()
+
+    def block(self, previous, commitment=None, version=2):
+        commitment = self.commitment if commitment is None else commitment
+        fp = ("2FA_COMMIT_V2:" if version == 2 else "2FA_COMMIT:") + commitment
+        idx, ts = previous.index + 1, time.time()
+        sender, recipient = self.chain.address, "CHPOK_2FA_BIND"
+        msg = mesh._2fa_binding_signature_message(idx, previous.block_hash, sender, fp)
+        sig = f"ed25519:{self.chain.public_key_hex}:{mesh.sign_ed25519_message(self.chain.private_key_hex, msg)}"
+        bh = self.chain._compute_hash(idx, ts, previous.block_hash, sender, recipient,
+                                      0.0, 0.0, 0.0, fp, 0, sig)
+        return mesh.ChpokBlock(idx, ts, previous.block_hash, sender, recipient,
+                               0.0, 0.0, 0.0, fp, 0, sig, bh)
+
+    def rehash(self, block, **changes):
+        b = replace(block, **changes)
+        return replace(b, block_hash=self.chain._compute_hash(
+            b.index, b.timestamp, b.prev_hash, b.sender, b.recipient,
+            b.amount_chpok, b.fee_treasury, b.burned_chpok,
+            b.gpu_fingerprint, b.tokens_computed, b.signature))
+
+    def test_new_binding_signature_covers_commitment(self):
+        code = mesh.compute_totp_code(self.chain.totp_secret)
+        self.assertTrue(self.chain.confirm_2fa_binding(code))
+        b = self.chain.blocks[-1]
+        self.assertEqual(b.gpu_fingerprint, "2FA_COMMIT_V2:" + self.commitment)
+        self.assertEqual(self.chain.get_onchain_2fa_commitment(), self.commitment)
+        self.assertEqual(self.chain.validate_ledger_security(self.chain.blocks), (True, "OK"))
+        tampered = self.rehash(b, gpu_fingerprint="2FA_COMMIT_V2:" + "f"*64)
+        candidate = self.chain.blocks[:-1] + [tampered]
+        self.assertTrue(self.chain.verify_chain(candidate))
+        self.assertFalse(self.chain.validate_ledger_security(candidate)[0])
+
+    def test_historical_legacy_binding_and_same_commitment_upgrade(self):
+        old = self.block(self.chain.blocks[-1], version=1)
+        candidate = self.chain.blocks + [old]
+        self.assertEqual(self.chain.validate_ledger_security(candidate), (True, "OK"))
+        self.chain._save_chain(candidate)
+        self.chain.blocks = candidate
+        self.assertTrue(self.chain.confirm_2fa_binding(mesh.compute_totp_code(self.chain.totp_secret)))
+        self.assertEqual(len(self.chain.blocks), 3)
+        self.assertEqual(self.chain.get_onchain_2fa_commitment(), self.commitment)
+        self.assertEqual(self.chain.validate_ledger_security(self.chain.blocks), (True, "OK"))
+        self.assertTrue(self.chain.confirm_2fa_binding(mesh.compute_totp_code(self.chain.totp_secret)))
+        self.assertEqual(len(self.chain.blocks), 3)
+
+    def test_v2_downgrade_and_replacement_refused_even_with_valid_signatures(self):
+        first = self.block(self.chain.blocks[-1])
+        for bad in (self.block(first, version=1), self.block(first, commitment="a"*64)):
+            self.assertFalse(self.chain.validate_ledger_security(self.chain.blocks + [first, bad])[0])
+
+    def test_malformed_binding_and_nonzero_fields_refused(self):
+        first = self.block(self.chain.blocks[-1])
+        for bad in (self.rehash(first, gpu_fingerprint="2FA_COMMIT_V2:bad"),
+                    self.rehash(first, amount_chpok=1.0),
+                    self.rehash(first, tokens_computed=1),
+                    self.rehash(first, signature=first.signature + "|2FA:abc")):
+            self.assertFalse(self.chain.validate_ledger_security(self.chain.blocks + [bad])[0])
+
+    def test_local_rebinding_rejected_before_any_ledger_write(self):
+        first = self.block(self.chain.blocks[-1])
+        self.chain.blocks.append(first)
+        self.chain.totp_secret = mesh.generate_totp_secret()
+        with patch.object(self.chain, "_save_chain") as save:
+            with self.assertRaises(PermissionError):
+                self.chain.confirm_2fa_binding(mesh.compute_totp_code(self.chain.totp_secret))
+            save.assert_not_called()
+
+    def test_external_append_refuses_tampered_commitment(self):
+        first = self.block(self.chain.blocks[-1])
+        tampered = self.rehash(first, gpu_fingerprint="2FA_COMMIT_V2:" + "b"*64)
+        self.assertFalse(self.chain.accept_external_block(asdict(tampered)))
+        self.assertTrue(self.chain.accept_external_block(asdict(first)))
+
+    def test_legacy_to_v2_cannot_silently_replace_commitment(self):
+        old = self.block(self.chain.blocks[-1], version=1)
+        new = self.block(old, commitment="a"*64)
+        self.assertFalse(self.chain.validate_ledger_security(self.chain.blocks + [old, new])[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
