@@ -189,3 +189,20 @@ class PipelineAdapter:
             # Synchronization failure propagates; outer scheduler must not
             # release a potentially still-busy resource slot.
             self.synchronize()
+
+
+def native_vision_adapter(capability,model,*,max_tokens=128,timeout=30):
+    """Explicit native bridge adapter; no autoload or cloud fallback.
+
+    Enrollment must establish the exact loaded model/projector fingerprint,
+    real vision support and the shared owner/model lifecycle exclusion.
+    The bridge checks that the requested model is already loaded.
+    """
+    if type(model) is not str or not model.strip():
+        raise ValueError("Explicit enrolled local model required")
+    integer(timeout,1,120)
+    def generate(messages,tokens,stop):
+        from .native import bridge
+        return bridge.chat(messages,model=model,tools=None,max_tokens=tokens,
+                           should_stop=stop,timeout=timeout,require_loaded=True)
+    return VisionAdapter(capability,generate,max_tokens=max_tokens)
