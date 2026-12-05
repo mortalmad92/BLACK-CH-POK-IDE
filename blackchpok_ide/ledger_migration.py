@@ -409,6 +409,43 @@ def persist_live_review(chain, receipt: dict, *, consent: bool = False) -> dict:
         return device.pin_review_receipt(chain.address, raw, receipt, consent=True)
 
 
+
+def _local_identity_evidence(chain, proposal: dict) -> dict:
+    """Compare documented old/new derivations locally, without exporting secrets.
+
+    Matching a derivation is not retrospective transaction authorization.
+    Never remap a balance or modify the existing authenticator here.
+    """
+    _, derived_public = mesh.generate_ed25519_keypair(chain._secret)
+    canonical = mesh.address_from_pubkey(derived_public)
+    legacy = "chpok1" + hashlib.sha256(chain._secret.encode("utf-8")).hexdigest()[:38]
+    key_matches = bool(canonical and derived_public == chain.public_key_hex)
+    derived_addresses = {canonical, legacy, mesh.OWNER_TREASURY_ADDRESS}
+    accounts = proposal["accounts_micro_chpok"]
+    bindings = [b for b in chain.blocks if b.recipient == "CHPOK_2FA_BIND"]
+    legacy_binding_matches = 0
+    other_binding_count = 0
+    for b in bindings:
+        detail = audit._block_detail(b.index, b)
+        main = b.signature.partition("|2FA:")[0].split(":", 2)
+        if (key_matches and b.sender == legacy and len(main) == 3
+                and main[0] == "ed25519" and main[1] == derived_public
+                and detail["embedded_key_verification"] == "VALID_WITH_EMBEDDED_KEY"):
+            legacy_binding_matches += 1
+        if b.sender not in derived_addresses:
+            other_binding_count += 1
+    return {
+        "loaded_member_public_key_matches": key_matches,
+        "wallet_matches_documented_legacy_derivation": key_matches and chain.address == legacy,
+        "wallet_matches_canonical_derivation": key_matches and chain.address == canonical,
+        "funded_addresses_outside_documented_derivations": (
+            sum(a not in derived_addresses for a in accounts) if key_matches else None),
+        "legacy_bindings_matching_current_member_key": legacy_binding_matches,
+        "bindings_outside_documented_derivations": other_binding_count if key_matches else None,
+        "address_remap_authorized": False,
+    }
+
+
 def live_migration_readiness(chain) -> dict:
     """Redacted local readiness checks. Never authorize or change live state."""
     if getattr(chain, "_isolated", False) or getattr(chain, "_force_non_owner", False):
@@ -445,6 +482,7 @@ def live_migration_readiness(chain) -> dict:
             "governance_policy": proposal["governance_policy"],
             "authenticator_policy": proposal["authenticator_policy"],
             "consensus_transition_implemented": False,
+            "local_identity_evidence": _local_identity_evidence(chain, proposal),
         }
 
 
