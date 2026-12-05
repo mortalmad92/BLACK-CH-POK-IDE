@@ -151,5 +151,64 @@ class BindingProtocolTests(unittest.TestCase):
             self.assertTrue(self.chain.accept_external_chain(self.chain.blocks + [first]))
 
 
+    def test_simulation_identity_is_a_matching_ed25519_pair(self):
+        signature = mesh.sign_ed25519_message(mesh.TEST_SIMULATION_CLIENT_PRIVKEY,
+                                             "synthetic simulation identity")
+        self.assertTrue(mesh.verify_ed25519_signature(mesh.TEST_SIMULATION_CLIENT_PUBKEY,
+                        "synthetic simulation identity", signature))
+        self.assertEqual(mesh.TEST_SIMULATION_CLIENT_ADDRESS,
+                         mesh.address_from_pubkey(mesh.TEST_SIMULATION_CLIENT_PUBKEY))
+        self.assertEqual(len(mesh.TEST_SIMULATION_CLIENT_ADDRESSES), 3)
+
+    def test_isolated_simulation_poi_is_valid_but_live_import_is_denied(self):
+        self.chain.address = mesh.TEST_SIMULATION_CLIENT_ADDRESS
+        self.chain.private_key_hex = mesh.TEST_SIMULATION_CLIENT_PRIVKEY
+        self.chain.public_key_hex = mesh.TEST_SIMULATION_CLIENT_PUBKEY
+        self.chain.mint_inference_block("synthetic-gpu", 100)
+        self.assertEqual(self.chain.validate_ledger_security(self.chain.blocks), (True, "OK"))
+        self.chain._isolated = False
+        self.assertFalse(self.chain.validate_ledger_security(self.chain.blocks)[0])
+        self.assertTrue(mesh.is_simulation_client_block(self.chain.blocks[-1]))
+
+    def test_all_reserved_simulation_aliases_are_denied_on_live_ledger(self):
+        private, public = mesh.generate_ed25519_keypair("synthetic owner for reserved-address test")
+        genesis = self.chain.blocks[0]
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", public):
+            for address in mesh.TEST_SIMULATION_CLIENT_ADDRESSES:
+                with self.subTest(address=address):
+                    message = f"TX:1:{genesis.block_hash}:OWNER_MINT:{address}:1.0:0.0:0.0"
+                    signature = f"owner_ed25519:{public}:{mesh.sign_ed25519_message(private, message)}"
+                    block = self.rehash(self.block(genesis), sender="OWNER_MINT",
+                        recipient=address, amount_chpok=1.0, gpu_fingerprint="fixture",
+                        signature=signature)
+                    self.chain._isolated = True
+                    self.assertEqual(self.chain.validate_ledger_security([genesis, block]), (True, "OK"))
+                    self.chain._isolated = False
+                    self.assertFalse(self.chain.validate_ledger_security([genesis, block])[0])
+                    self.assertFalse(self.chain.accept_external_block(asdict(block)))
+        self.assertEqual(self.chain.blocks, [genesis])
+
+    def test_local_poi_failed_audit_never_writes_or_appends(self):
+        before = list(self.chain.blocks)
+        raw = self.chain.chain_path.read_bytes()
+        with patch.object(self.chain, "validate_ledger_security",
+                          return_value=(False, "synthetic refusal")), patch.object(
+                              self.chain, "_save_chain") as save:
+            with self.assertRaises(PermissionError):
+                self.chain.mint_inference_block("synthetic-gpu", 100)
+            save.assert_not_called()
+        self.assertEqual(self.chain.blocks, before)
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+
+    def test_local_poi_failed_publication_does_not_append_in_memory(self):
+        before = list(self.chain.blocks)
+        raw = self.chain.chain_path.read_bytes()
+        with patch.object(self.chain, "_save_chain", side_effect=OSError("synthetic write failure")):
+            with self.assertRaises(OSError):
+                self.chain.mint_inference_block("synthetic-gpu", 100)
+        self.assertEqual(self.chain.blocks, before)
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+
+
 if __name__ == "__main__":
     unittest.main()
