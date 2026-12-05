@@ -417,5 +417,53 @@ class BindingProtocolTests(unittest.TestCase):
             first.stop()
 
 
+    def test_unexpected_disk_edit_blocks_publication_without_overwriting(self):
+        before = list(self.chain.blocks)
+        edited = self.chain.chain_path.read_bytes() + b"\n"
+        self.chain.chain_path.write_bytes(edited)
+        with self.assertRaisesRegex(PermissionError, "changed on disk"):
+            self.chain.mint_inference_block("synthetic-gpu", 100)
+        self.assertEqual(self.chain.chain_path.read_bytes(), edited)
+        self.assertEqual(self.chain.blocks, before)
+        with self.assertRaises((ValueError, PermissionError)):
+            self.chain._load_or_init_chain()
+        self.assertEqual(self.chain.chain_path.read_bytes(), edited)
+
+    def test_missing_ledger_never_recreates_genesis_with_existing_wallet(self):
+        wallet = self.chain.wallet_path.read_bytes()
+        self.chain.chain_path.unlink()
+        with self.assertRaises(OSError):
+            self.chain.mint_inference_block("synthetic-gpu", 100)
+        with self.assertRaises(PermissionError):
+            self.chain._load_or_init_chain()
+        with self.assertRaisesRegex(PermissionError, "original ledger"):
+            mesh.BlackChpokChain(data_dir=self.chain.chain_path.parent, isolated=True)
+        self.assertFalse(self.chain.chain_path.exists())
+        self.assertEqual(self.chain.wallet_path.read_bytes(), wallet)
+
+    def test_ledger_publication_rechecks_disk_after_temporary_flush(self):
+        from blackchpok_ide import ledger_disk
+        raw = self.chain.chain_path.read_bytes()
+        before = list(self.chain.blocks)
+        edited = raw + b"\n"
+        real_fsync = ledger_disk.os.fsync
+        def fsync_and_edit(fd):
+            real_fsync(fd)
+            self.chain.chain_path.write_bytes(edited)
+        with patch.object(ledger_disk.os, "fsync", side_effect=fsync_and_edit):
+            with self.assertRaisesRegex(PermissionError, "changed on disk"):
+                self.chain.mint_inference_block("synthetic-gpu", 100)
+        self.assertEqual(self.chain.blocks, before)
+        self.assertEqual(self.chain.chain_path.read_bytes(), edited)
+        self.assertEqual(list(self.chain.chain_path.parent.glob(".chpok-ledger-*")), [])
+
+    def test_ledger_first_publication_does_not_replace_existing_file(self):
+        from blackchpok_ide import ledger_disk
+        raw = self.chain.chain_path.read_bytes()
+        with self.assertRaises(PermissionError):
+            ledger_disk.publish(self.chain.chain_path, raw, None)
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+
+
 if __name__ == "__main__":
     unittest.main()
