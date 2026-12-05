@@ -7,9 +7,13 @@ automatically. No file reads, telemetry, or secret values in diagnostics.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 from .codemesh_assembly import safe_relative_path
-from .codemesh_privacy import BlobDisclosure, EXPORTABLE, inherited_classification
+from .codemesh_privacy import (BlobDisclosure, DisclosureGrant, EXPORTABLE,
+                              inherited_classification)
+from .codemesh_execution import RemoteRequest
+from .codemesh_protocol import integer
 from .codemesh_transfer import MAX_BLOB
 
 MAX_TEXT = MAX_BLOB
@@ -70,3 +74,36 @@ def approved_text_disclosure(body, *, classification, path=None, parent_classes=
     if screen_text(body):
         raise PermissionError("Selected artifact failed local secret screening")
     return BlobDisclosure.from_approved_bytes(body,classification=classification)
+
+
+@dataclass(frozen=True)
+class SelectedText:
+    """Local selection, never populated from a remote classification claim."""
+    body: bytes
+    classification: str
+    path: str | None = None
+    parent_classes: tuple[str,...] | None = None
+
+
+def prepare_grant(request, artifacts, *, expires_at):
+    """Prepare exact screened grant after the host obtains local consent.
+
+    The caller must present the actual peer, purpose, data scope and retention
+    policy to the user. This method does not itself obtain that consent.
+    Returns only commitments, never secret values or full workspace content.
+    """
+    if type(request) is not RemoteRequest:
+        raise ValueError("Expected exact approved request")
+    integer(expires_at,1,request.deadline)
+    if (type(artifacts) is not tuple or len(artifacts)!=len(request.blob_digests)
+            or not 1<=len(artifacts)<=256
+            or any(type(a) is not SelectedText or type(a.body) is not bytes for a in artifacts)
+            or sum(len(a.body) for a in artifacts)!=request.input_bytes
+            or request.input_bytes>MAX_BLOB):
+        raise ValueError("Selection differs from request budget")
+    blobs = tuple(approved_text_disclosure(a.body,classification=a.classification,
+                                          path=a.path,parent_classes=a.parent_classes)
+                  for a in artifacts)
+    if tuple(b.digest for b in blobs)!=request.blob_digests:
+        raise PermissionError("Selection differs from exact approved input")
+    return DisclosureGrant(request.digest,request.peer_key,expires_at,blobs)
