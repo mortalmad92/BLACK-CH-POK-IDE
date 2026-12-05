@@ -831,5 +831,44 @@ class LedgerAuditTests(unittest.TestCase):
             self.assertNotIn(value, json.dumps(report))
 
 
+    def test_transition_rejects_reserved_identity_even_without_funded_balance(self):
+        from blackchpok_ide import ledger_transition as transition
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, _, legacy, canonical, member = self._transition_fixture()
+            previous = chain.blocks[-1]
+            idx = previous.index + 1
+            sender = mesh.TEST_SIMULATION_WORKER_ADDRESS
+            message = f"TX:{idx}:{previous.block_hash}:{sender}:{canonical}:0.0:0.0:0.0"
+            sig = f"ed25519:{mesh.TEST_SIMULATION_WORKER_PUBKEY}:" + mesh.sign_ed25519_message(
+                mesh.TEST_SIMULATION_WORKER_PRIVKEY, message)
+            chain.blocks.append(self.block(idx, previous.block_hash, sender, canonical, "fixture", sig))
+            self.write(chain.blocks)
+            digest, _ = migration.prepare_live_review(chain)
+            receipt = migration.sign_live_review(chain, digest, consent=True,
+                encrypted_owner=("revision", "checkpoint", "phrase"), totp_code="123456")
+            with self.assertRaisesRegex(PermissionError, "Reserved simulation identity"):
+                transition.prepare_transition(self.path.read_bytes(), receipt,
+                    member_public=member, legacy_address=legacy)
+
+    def test_unattributed_balance_provenance_identifies_reserved_worker(self):
+        from blackchpok_ide import device_key_store as device
+        secret = "synthetic independent wallet"
+        _, public = mesh.generate_ed25519_keypair(secret)
+        other = mesh.TEST_SIMULATION_WORKER_ADDRESS
+        mint = self.block(1, self.genesis.block_hash, "OWNER_MINT", other,
+                          "fixture", "a"*64, amount=1.0)
+        chain = self._review_chain([self.genesis, mint])
+        chain._secret = secret
+        chain.public_key_hex = public
+        chain.address = mesh.address_from_pubkey(public)
+        chain._read_wallet_data.return_value = {"address": chain.address, "secret": secret}
+        with patch.object(device, "load_review_receipt", return_value=None):
+            evidence = migration.live_migration_readiness(chain)["unattributed_balance_evidence"]
+        self.assertEqual(evidence["account_count"], 1)
+        self.assertTrue(evidence["accounts"][0]["events"][0]["known_test_address"])
+        self.assertFalse(evidence["remap_authorized"])
+        self.assertNotIn(other, json.dumps(evidence))
+
+
 if __name__ == "__main__":
     unittest.main()
