@@ -94,13 +94,14 @@ class PieceJournal:
 
     def _expire(self, db, now):
         db.execute("""UPDATE pieces SET state=CASE WHEN count>=? THEN 'rejected' ELSE 'missing' END,
-            attempt=NULL, worker=NULL, until_ts=NULL, inputs=NULL, reason='lease_expired'
+            attempt=NULL, worker=NULL, until_ts=NULL, inputs=NULL, content=NULL,
+            evidence=NULL,evidence_digest=NULL,evidence_until=NULL,reason='lease_expired'
             WHERE state='leased' AND until_ts<=?""", (self.manifest.attempts, now))
         expired = [row[0] for row in db.execute("SELECT id FROM pieces WHERE state='verified' AND (evidence_until IS NULL OR evidence_until<=?)", (now,))]
         if expired:
-            self._invalidate(db, expired, "evidence_expired")
+            self._invalidate(db, expired, "evidence_expired", retain_expired=True)
 
-    def _invalidate(self, db, roots, reason):
+    def _invalidate(self, db, roots, reason, *, retain_expired=False):
         """Invalidate affected descendants only; preserve unrelated verified pieces."""
         affected, queue = set(roots), list(roots)
         while queue:
@@ -108,11 +109,21 @@ class PieceJournal:
                 if child not in affected:
                     affected.add(child)
                     queue.append(child)
+        retained = []
+        if retain_expired:
+            for key in roots:
+                row = db.execute("SELECT attempt,worker,inputs,content,evidence,evidence_digest,evidence_until,count FROM pieces WHERE id=? AND state='verified'",(key,)).fetchone()
+                if row and row[-1]<self.manifest.attempts and all(v is not None for v in row):
+                    retained.append((*row[:-1],key))
         db.executemany("""UPDATE pieces SET
             state=CASE WHEN count>=? THEN 'rejected' ELSE 'missing' END,
             attempt=NULL,worker=NULL,until_ts=NULL,inputs=NULL,content=NULL,
             evidence=NULL,evidence_digest=NULL,evidence_until=NULL,reason=? WHERE id=?""",
             [(self.manifest.attempts,reason,key) for key in sorted(affected)])
+        # Retained bytes are NOT accepted, only eligible for a new verifier
+        # lease with identical inputs and historical author attribution.
+        db.executemany("""UPDATE pieces SET attempt=?,worker=?,inputs=?,content=?,
+            evidence=?,evidence_digest=?,evidence_until=? WHERE id=? AND state='missing'""",retained)
         db.execute("DELETE FROM meta WHERE key='assembly'")
         db.execute("DELETE FROM blobs WHERE digest NOT IN (SELECT content FROM pieces WHERE content IS NOT NULL)")
 
@@ -132,6 +143,45 @@ class PieceJournal:
             self._invalidate(db,piece_ids,reason)
             return True
 
+    def _refresh_candidate(self, db, piece_id):
+        row = db.execute("""SELECT p.attempt,p.worker,p.inputs,p.content,p.evidence,
+            p.evidence_digest,p.evidence_until,b.body FROM pieces p JOIN blobs b ON p.content=b.digest
+            WHERE p.id=? AND p.state='missing' AND p.reason='evidence_expired'""",(piece_id,)).fetchone()
+        if row is None:
+            return None
+        attempt,worker,inputs,digest,raw,ev_digest,until,stored=row
+        if inputs!=self._inputs(db,piece_id) or not until or until<1:
+            return None
+        body=self._codec.decode("piece",digest,stored)
+        if blob_digest(body)!=digest:
+            return None
+        if not self._codec.encrypted and type(raw) is str:
+            raw=raw.encode("ascii")
+        data=json.loads(self._codec.decode("evidence",piece_id+":"+attempt,raw))
+        data["outcomes"]=tuple(tuple(item) for item in data["outcomes"])
+        evidence=Evidence(**data)
+        # Historical verification is solely provenance, never current PASS.
+        if (evidence.digest!=ev_digest or evidence.expires_at!=until
+                or evidence.environment_digest not in self.environments
+                or not verify_evidence(evidence,manifest=self.manifest,subject=piece_id,
+                    attempt=attempt,artifact=digest,inputs=inputs,
+                    required_gates=self.specs[piece_id].required_gates,
+                    trusted_keys=self.trusted_keys,excluded_keys={worker},now=until-1)):
+            return None
+        return {"source_attempt":attempt,"worker_key":worker,"input_digest":inputs,
+                "digest":digest,"body":body}
+
+    def refresh_candidate(self,piece_id):
+        """Retrieve unaccepted expired bytes for a fresh remote check only."""
+        if piece_id not in self.specs:
+            raise ValueError("Unknown piece")
+        with self._transaction() as db:
+            now=self._now()
+            self._expire(db,now)
+            if now>=self.manifest.deadline or db.execute("SELECT 1 FROM meta WHERE key='canceled'").fetchone():
+                return None
+            return self._refresh_candidate(db,piece_id)
+
     def active_leases(self):
         """Recover current live leases after client restart."""
         with self._transaction() as db:
@@ -141,9 +191,9 @@ class PieceJournal:
                 return ()
             return tuple({"piece_id":key,"attempt_id":attempt,"worker_key":worker,
                           "expires_at":until,"input_digest":inputs,
-                          "manifest_digest":self.manifest_digest}
-                         for key,attempt,worker,until,inputs in db.execute(
-                             "SELECT id,attempt,worker,until_ts,inputs FROM pieces WHERE state='leased' ORDER BY id"))
+                          "manifest_digest":self.manifest_digest,"reuse_digest":content if reason=="reverify" else None}
+                         for key,attempt,worker,until,inputs,content,reason in db.execute(
+                             "SELECT id,attempt,worker,until_ts,inputs,content,reason FROM pieces WHERE state='leased' ORDER BY id"))
 
     def verified_blob(self, piece_id):
         """Read one current verified fragment; never treat it as executable."""
@@ -195,7 +245,7 @@ class PieceJournal:
                         break
             return tuple(result)
 
-    def lease(self, piece_id, worker_key, *, ttl=120):
+    def lease(self, piece_id, worker_key, *, ttl=120, reuse_attempt=None):
         identifier(piece_id)
         digest_value(worker_key)
         integer(ttl, 1, 3600)
@@ -216,14 +266,22 @@ class PieceJournal:
             inputs = self._inputs(db, piece_id)
             if inputs is None:
                 return None
+            retained = None
+            if reuse_attempt is not None:
+                retained=self._refresh_candidate(db,piece_id)
+                if (retained is None or retained["source_attempt"]!=reuse_attempt
+                        or retained["worker_key"]!=worker_key):
+                    return None
             attempt = uuid4().hex
             expiry = min(now + ttl, self.manifest.deadline)
             db.execute("""UPDATE pieces SET state='leased',count=count+1,
-                attempt=?,worker=?,until_ts=?,inputs=?,reason=NULL WHERE id=?""",
-                       (attempt, worker_key, expiry, inputs, piece_id))
+                attempt=?,worker=?,until_ts=?,inputs=?,reason=?,content=?,
+                evidence=NULL,evidence_digest=NULL,evidence_until=NULL WHERE id=?""",
+                       (attempt, worker_key, expiry, inputs,
+                        "reverify" if retained else None,retained["digest"] if retained else None,piece_id))
             return {"piece_id": piece_id, "attempt_id": attempt,
                     "input_digest": inputs, "expires_at": expiry, "worker_key": worker_key,
-                    "manifest_digest": self.manifest_digest}
+                    "manifest_digest": self.manifest_digest, "reuse_digest": retained["digest"] if retained else None}
 
     def accept(self, piece_id, attempt, blob, evidence: Evidence):
         """Accept only verified bytes for the live attempt; never execute them."""
@@ -236,10 +294,11 @@ class PieceJournal:
         with self._transaction() as db:
             now = self._now()
             self._expire(db, now)
-            row = db.execute("""SELECT state,attempt,worker,until_ts,inputs
+            row = db.execute("""SELECT state,attempt,worker,until_ts,inputs,reason,content
                                 FROM pieces WHERE id=?""", (piece_id,)).fetchone()
             if (row[0] != "leased" or row[1] != attempt or now >= row[3]
                     or row[4] != self._inputs(db, piece_id)
+                    or (row[5]=="reverify" and row[6]!=digest)
                     or type(evidence) is not Evidence
                     or evidence.environment_digest not in self.environments):
                 return False
@@ -271,9 +330,11 @@ class PieceJournal:
             self._expire(db, self._now())
             result = db.execute("""UPDATE pieces SET
                 state=CASE WHEN count>=? THEN 'rejected' ELSE 'missing' END,
-                attempt=NULL,worker=NULL,until_ts=NULL,inputs=NULL,reason=?
+                attempt=NULL,worker=NULL,until_ts=NULL,inputs=NULL,content=NULL,
+                evidence=NULL,evidence_digest=NULL,evidence_until=NULL,reason=?
                 WHERE id=? AND state='leased' AND attempt=?""",
                                 (self.manifest.attempts, reason, piece_id, attempt))
+            db.execute("DELETE FROM blobs WHERE digest NOT IN (SELECT content FROM pieces WHERE content IS NOT NULL)")
             return result.rowcount == 1
 
     def cancel(self):
