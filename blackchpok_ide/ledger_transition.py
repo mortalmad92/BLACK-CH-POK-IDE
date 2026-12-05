@@ -45,8 +45,8 @@ def prepare_transition(raw: bytes, receipt: dict, *, member_public: str,
         raise ValueError("Invalid member identity.")
     canonical = mesh.address_from_pubkey(member_public)
     if (not canonical or legacy_address == canonical
-            or canonical == mesh.TEST_SIMULATION_CLIENT_ADDRESS
-            or legacy_address == mesh.TEST_SIMULATION_CLIENT_ADDRESS):
+            or canonical in mesh.TEST_SIMULATION_CLIENT_ADDRESSES
+            or legacy_address in mesh.TEST_SIMULATION_CLIENT_ADDRESSES):
         raise ValueError("Unsupported member identity.")
     proposal = migration.prepare_state_proposal(raw)
     accounts = proposal["accounts_micro_chpok"]
@@ -55,6 +55,8 @@ def prepare_transition(raw: bytes, receipt: dict, *, member_public: str,
         raise PermissionError("Unattributed funded addresses.")
     bindings = {}
     for row in json.loads(raw):
+        if mesh.is_simulation_client_block(mesh.ChpokBlock(**row)):
+            raise PermissionError("Reserved simulation identity in historical ledger.")
         if row["recipient"] != "CHPOK_2FA_BIND":
             continue
         # Treasury protection is independent; don't automatically merge it.
