@@ -95,7 +95,8 @@ class TestnetClient:
             raise PermissionError("Unsupported outgoing operation")
         op=data.get("op")
         fields={"op","digest","size"} if op=="begin" else {"op","digest","offset","data","chunk_digest"} if op=="put" else set()
-        if not fields or set(data)!=(fields|{"request"} if media else fields):
+        if (not fields or set(data)!=(fields|{"request"} if media else fields|{"job"})
+                or (code and data.get("job")!=request.digest)):
             raise PermissionError("Unsupported blob operation")
         blob=next((b for b in grant.blobs if b.digest==data["digest"]),None)
         if blob is None:
