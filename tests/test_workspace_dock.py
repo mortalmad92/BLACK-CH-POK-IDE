@@ -682,9 +682,10 @@ class WorkspaceDockTests(unittest.TestCase):
         from blackchpok_ide.chat_list_panel import _SessionRow, ChatListPanel
         self.root.deiconify()
         self.root.geometry("1000x700")
-        chat = SimpleNamespace(id="one", workspace="", title="Test chat",
+        chat = SimpleNamespace(id="one", workspace="", title="Перевірка адаптивності списку чатів",
             messages=[], pinned=False, archived=False, status="idle",
-            preview=lambda limit: "Example", age_text="now")
+            preview=lambda limit: "Довгий попередній перегляд останнього повідомлення",
+            age_text="now")
         opened, archived, closed = Mock(), Mock(), Mock()
         host = tk.Frame(self.root, bg=theme.BG_ALT)
         host.pack(fill="x")
@@ -692,6 +693,16 @@ class WorkspaceDockTests(unittest.TestCase):
             on_open=opened, on_menu=Mock(), on_archive=archived, on_close=closed)
         row.pack(fill="x")
         self.root.update()
+        self.assertEqual(row.title_label.cget("text"), chat.title)
+        host.pack_forget()
+        host.place(x=0, y=0, width=205)
+        self.root.update()
+        self.assertTrue(row.title_label.cget("text").endswith("…"))
+        self.assertTrue(row.preview_label.cget("text").endswith("…"))
+        self.assertLessEqual(row.actions_host.winfo_x() + row.actions_host.winfo_width(), 205)
+        host.place_configure(width=700)
+        self.root.update()
+        self.assertEqual(row.title_label.cget("text"), chat.title)
         ui = SimpleNamespace(_rows={"one": row})
         ChatListPanel.set_active(ui, "one")
         shape, = row.surface.find_withtag("surface")

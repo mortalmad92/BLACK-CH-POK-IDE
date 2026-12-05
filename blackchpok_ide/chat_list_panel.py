@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta
 import tkinter as tk
+from tkinter import font as tkfont
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -45,9 +46,6 @@ STATUS_LABELS = {
     STATUS_QUEUED: "У черзі",
     STATUS_IDLE: "",
 }
-
-#: Скільки символів назви лишаємо, коли рядок вузький.
-COMPACT_TITLE_CHARS = 26
 
 #: Панель, вужча за це, не показує правий блок «час · статус» окремою
 #: колонкою — інакше назва чату обрізається до кількох символів.
@@ -95,7 +93,6 @@ class _SessionRow(tk.Frame):
         self.chat = chat
         self._bg = bg
         self._active = active
-        self._compact = compact
         self._narrow = narrow
         self._on_archive = on_archive
         self._on_close = on_close
@@ -103,7 +100,7 @@ class _SessionRow(tk.Frame):
 
         # ── колонка 0: статус-індикатор агента
         self.dot = pulse.PulseDot(self, size=11, bg=bg, state=self._dot_state(chat.status))
-        self.dot.grid(row=0, column=0, rowspan=2, padx=(12, 9), pady=(12, 10))
+        self.dot.grid(row=0, column=0, sticky="n", padx=(9, 7), pady=(10, 0))
 
         # ── колонка 1: назва + прев'ю
         _ws_raw = str(getattr(chat, "workspace", "") or "").strip()
@@ -125,35 +122,36 @@ class _SessionRow(tk.Frame):
             title = _raw_title or _first_q or "\u041d\u043e\u0432\u0438\u0439 \u0430\u0433\u0435\u043d\u0442"
         if chat.pinned:
             title = "\u2605 " + title
-        limit = COMPACT_TITLE_CHARS if compact else 56
-        if len(title) > limit:
-            title = title[: limit - 1] + "\u2026"
         self.title_label = tk.Label(
             self, text=title, bg=bg,
             fg=theme.FG_BRIGHT if active else theme.FG,
-            font=theme.font(11, "bold"),
-            anchor="w", justify="left",
+            font=theme.font(9 if compact else 10, "bold"),
+            width=1, anchor="w", justify="left",
         )
-        self.title_label.grid(row=0, column=1, sticky="ew", padx=(0, 4), pady=(12, 0))
+        self.title_label.grid(row=0, column=1, columnspan=2 if narrow else 1,
+                              sticky="ew", padx=(0, 4), pady=(6, 0))
+        self._fit_label(self.title_label, title)
 
         preview = chat.preview(46 if narrow else 72) or _ws_name or "Порожня сесія"
         self.preview_label = tk.Label(
             self, text=preview, bg=bg, fg=theme.FG_DIM,
-            font=theme.font(10), anchor="w", justify="left",
+            font=theme.font(9), width=1, anchor="w", justify="left",
         )
-        self.preview_label.grid(row=1, column=1, sticky="ew", padx=(0, 4), pady=(4, 9))
+        self.preview_label.grid(row=1, column=1, columnspan=3,
+                                sticky="ew", padx=(0, 8), pady=(1, 4))
+        self._fit_label(self.preview_label, preview)
 
         self.meta_label = tk.Label(self, text=chat.age_text, bg=bg, fg=theme.FG_DIM,
                                    font=theme.font(8), anchor="e")
         self.status_label = tk.Label(self, text="", bg=bg, fg=theme.FG_DIM,
                                      font=theme.font(8), anchor="w")
         if not narrow:
-            self.meta_label.grid(row=0, column=2, sticky="e", padx=(2, 8), pady=(8, 0))
-        self.status_label.grid(row=2, column=1, columnspan=2, sticky="w", pady=(0, 7))
+            self.meta_label.grid(row=0, column=2, sticky="e", padx=(2, 8), pady=(6, 0))
+        self.status_label.grid(row=2, column=1, columnspan=2, sticky="w", pady=(0, 5))
 
         # ── колонка 3: іконки дій (архівувати · закрити)
         self.actions_host = tk.Frame(self, bg=bg, bd=0, highlightthickness=0)
-        self.actions_host.grid(row=0, column=3, rowspan=2, sticky="e", padx=(0, 6))
+        self.actions_host.grid(row=0, column=3, sticky="e", padx=(0, 6), pady=(4, 0))
         self.archive_btn = self._make_icon(
             "⊟", "Архівувати сесію" if not chat.archived else "Повернути з архіву",
             self._archive)
@@ -180,6 +178,32 @@ class _SessionRow(tk.Frame):
         self.bind("<FocusOut>", lambda _e: self.surface.set_surface(
             self._bg, theme.ACCENT if self._active else theme.BORDER))
         self.refresh_status()
+
+    @staticmethod
+    def _fit_label(label: tk.Label, text: str) -> None:
+        """Keep the natural text length out of geometry negotiation."""
+        font = tkfont.Font(root=label, font=label.cget("font"))
+        tip = widgets.Tip(label, "")
+
+        def fit(event):
+            available = event.width - 2 * int(label.cget("padx"))
+            if font.measure(text) <= available:
+                visible = text
+            elif font.measure("…") > available:
+                visible = ""
+            else:
+                left, right = 0, len(text)
+                while left < right:
+                    middle = (left + right + 1) // 2
+                    if font.measure(text[:middle] + "…") <= available:
+                        left = middle
+                    else:
+                        right = middle - 1
+                visible = text[:left].rstrip() + "…"
+            label.configure(text=visible)
+            tip.text = tip._raw_tip_text = text if visible != text else ""
+
+        label.bind("<Configure>", fit, add="+")
 
     def _make_icon(self, text: str, tip: str, command) -> tk.Label:
         """Іконка дії в рядку сесії (досить велика, щоб у неї влучити)."""
@@ -367,11 +391,10 @@ class ChatListPanel(tk.Frame):
             relief="flat", font=theme.font(10), bd=0, highlightthickness=0,
         )
         self.search_entry.grid(row=0, column=1, sticky="ew", ipady=7, padx=(0, 6))
-        self.clear_search_btn = tk.Label(
-            search_host, text="\u2715", bg=theme.BG_CARD, fg=theme.FG_FAINT,
-            font=theme.font(8), cursor="hand2", padx=4
-        )
-        self.clear_search_btn.bind("<ButtonRelease-1>", lambda _e: self._clear_search())
+        self.clear_search_btn = widgets.HoverLabel(
+            search_host, text="×", command=self._clear_search, bg=theme.BG_CARD,
+            fg=theme.FG_DIM, font=theme.font(10), padx=5)
+        widgets.Tip(self.clear_search_btn, "Очистити пошук (Esc)")
         self.search_entry.bind("<FocusIn>", lambda _e: self._show_search_placeholder(False))
         self.search_entry.bind("<FocusOut>", lambda _e: self._show_search_placeholder(True) if not self.search_entry.get().strip() else None)
         self.search_entry.bind("<KeyRelease>", self._on_search)
@@ -518,16 +541,16 @@ class ChatListPanel(tk.Frame):
         else:
             chats = [c for c in chats if bool(c.archived) == self.show_archived]
 
-        counts = self.store.counts()
-        self.count_label.configure(text=f"{counts.get('усього', 0)}")
+        self.count_label.configure(text=str(len(chats)))
         self.active_tab.configure(bg=theme.BG_ALT if self.show_archived else theme.BG_ACTIVE,
                                   fg=theme.FG_FAINT if self.show_archived else theme.FG_BRIGHT)
         self.arch_tab.configure(bg=theme.BG_ACTIVE if self.show_archived else theme.BG_ALT,
                                 fg=theme.FG_BRIGHT if self.show_archived else theme.FG_FAINT)
 
         if not chats:
-            text = "Архів порожній" if self.show_archived else (
-                "Нічого не знайдено" if self.query else "Чатів ще немає — створи перший.")
+            text = ("Нічого не знайдено" if self.query else
+                    "Архів порожній" if self.show_archived else
+                    "Чатів ще немає — створи перший.")
             tk.Label(self.host, text=text, bg=theme.BG_ALT, fg=theme.FG_FAINT,
                      font=theme.font(8), justify="left", anchor="w",
                      wraplength=max(160, self.winfo_width() - 32)).pack(
@@ -566,7 +589,7 @@ class ChatListPanel(tk.Frame):
             compact=self.compact,
             narrow=self._narrow(),
         )
-        row.pack(fill="x", padx=8, pady=(0, 8))
+        row.pack(fill="x", padx=8, pady=(0, 5))
         self._rows[chat.id] = row
 
     def _narrow(self) -> bool:
