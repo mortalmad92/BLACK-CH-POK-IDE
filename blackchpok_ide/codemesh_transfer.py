@@ -31,6 +31,7 @@ class TransferStore:
                 sender TEXT NOT NULL, nonce TEXT NOT NULL, expires INTEGER NOT NULL,
                 PRIMARY KEY(sender,nonce))""")
             db.execute("CREATE INDEX IF NOT EXISTS nonces_expiry ON nonces(expires)")
+            db.execute("CREATE TABLE IF NOT EXISTS claimed_jobs (digest TEXT PRIMARY KEY, expires INTEGER NOT NULL)")
             db.execute("""CREATE TABLE IF NOT EXISTS artifacts (
                 digest TEXT PRIMARY KEY, size INTEGER NOT NULL,
                 received INTEGER NOT NULL DEFAULT 0, complete INTEGER NOT NULL DEFAULT 0)""")
@@ -73,6 +74,24 @@ class TransferStore:
             cursor = db.execute("INSERT OR IGNORE INTO nonces VALUES (?,?,?)",
                                 (header.sender, header.nonce, header.expires))
             return cursor.rowcount == 1
+
+    def claim_job(self, digest, deadline, *, now):
+        """At-most-once admission across restarts; a crash can lose a job.
+
+        A fresh fenced attempt is required after interrupted admission.
+        This is not an exactly-once execution or settlement proof.
+        """
+        digest_value(digest)
+        integer(now, 0, 2**63-1)
+        integer(deadline, 1, 2**63-1)
+        if now >= deadline:
+            return False
+        with self._db() as db:
+            db.execute("DELETE FROM claimed_jobs WHERE expires<=?", (now,))
+            if db.execute("SELECT COUNT(*) FROM claimed_jobs").fetchone()[0]>=16384:
+                return False
+            row = db.execute("INSERT OR IGNORE INTO claimed_jobs VALUES (?,?)", (digest,deadline))
+            return row.rowcount == 1
 
     def begin(self, digest, size, *, authorized):
         """Reserve transfer space against a previously approved exact digest."""
