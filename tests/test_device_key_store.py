@@ -76,6 +76,30 @@ class DeviceKeyStoreTests(unittest.TestCase):
             device.remember_unlock(self.encrypted, "wallet", self.password, consent=True)
 
 
+    def test_control_session_rotates_and_does_not_touch_wallet_credentials(self):
+        from blackchpok_ide import chain_control as control
+        wallet_account = device._account(self.encrypted, "wallet")
+        self.entries[device._SERVICE, wallet_account] = self.password
+        with control.native_session(39930) as first:
+            self.assertEqual(len(first), 32)
+            self.assertEqual(control.load_session(39930), first)
+            with self.assertRaises(ValueError):
+                control.load_session(39931)
+        with self.assertRaises(ValueError):
+            control.load_session(39930)
+        with control.native_session(39930) as second:
+            self.assertNotEqual(first, second)
+        self.assertEqual(self.entries, {(device._SERVICE, wallet_account): self.password})
+
+    def test_control_cleanup_never_deletes_other_session_credential(self):
+        from blackchpok_ide import chain_control as control
+        account = control._account(39930)
+        with control.native_session(39930):
+            self.entries[device._SERVICE, account] = "b"*64
+        self.assertEqual(control.load_session(39930), bytes.fromhex("b"*64))
+        self.backend.delete_password.assert_not_called()
+
+
 class NativeBackendSelectionTests(unittest.TestCase):
     def test_native_backend_mapping_for_three_platforms(self):
         for os_name, module_name, cls_name in (
