@@ -173,6 +173,16 @@ def prepare_delivery(manifest, contract, *, piece_root, pieces, read_base, emit)
     return DeliveryManifest(manifest.digest,manifest.base_digest,piece_root,tuple(files))
 
 
+def group_delivery_digest(delivery, final_tree_digest):
+    """Final verifier must sign this binding after real integrated testing.
+
+    A digest is only a commitment, never itself a quality verdict.
+    """
+    if type(delivery) is not DeliveryManifest:
+        raise ValueError("Expected immutable delivery")
+    return commitment("verified-group-delivery",[delivery.digest,digest_value(final_tree_digest)])
+
+
 def verify_delivered_file(delivery,path,body,*,current_digest):
     """Cheap client-side exact preimage/delta check. Does not modify files."""
     if type(delivery) is not DeliveryManifest:
