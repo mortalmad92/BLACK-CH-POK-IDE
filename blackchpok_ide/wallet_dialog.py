@@ -105,25 +105,15 @@ def _t(en_text: str) -> str:
 
 def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str) -> str:
     """Secure dark modal with on-screen numeric keypad (anti-keylogger) for Vault PIN + Google Authenticator 6-digit code."""
-    need_pin = False
-    _has_any_secret = bool(getattr(chain, "totp_secret", ""))
     try:
-        if chain.wallet_path.is_file():
-            _wd0 = chain._read_wallet_data()
-            if str(_wd0.get("totp_secret") or "").strip() or str(_wd0.get("totp_secret_enc") or "").strip():
-                _has_any_secret = True
+        state = chain.authenticator_dialog_state()
     except Exception:
-        pass
-    if not _has_any_secret:
-        return "REBIND_NEEDED"
-    try:
-        if chain.wallet_path.is_file():
-            _wd = chain._read_wallet_data()
-            if not getattr(chain, "totp_secret", "") and str(_wd.get("totp_secret") or "").strip():
-                chain.totp_secret = str(_wd.get("totp_secret")).strip()
-            need_pin = bool(str(_wd.get("totp_secret_enc") or "").strip()) and not bool(getattr(chain, "totp_secret", ""))
-    except Exception:
-        pass
+        messagebox.showwarning(title, "Не вдалося перевірити сховище гаманця.", parent=parent)
+        return ""
+    if state not in ("READY", "PIN_REQUIRED"):
+        messagebox.showwarning(title, "Секрет Google Authenticator недоступний. Потрібне відновлення.", parent=parent)
+        return ""
+    need_pin = state == "PIN_REQUIRED"
 
     dlg = tk.Toplevel(parent)
     dlg.title(title)
@@ -212,9 +202,12 @@ def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str
             if not chain.unlock_2fa_with_pin(pin_v.get().strip()):
                 err_lbl.configure(text="\u274c \u041d\u0435\u0432\u0456\u0440\u043d\u0438\u0439 PIN-\u043a\u043e\u0434 \u0441\u0435\u0439\u0444\u0443!")
                 return
-        c_clean = "".join(ch for ch in code_v.get() if ch.isdigit())
-        if len(c_clean) != 6 or not swarm_mesh.verify_totp_code(chain.totp_secret, c_clean):
-            err_lbl.configure(text="\u274c \u041d\u0435\u0432\u0456\u0440\u043d\u0438\u0439 6-\u0437\u043d\u0430\u0447\u043d\u0438\u0439 \u043a\u043e\u0434 Google Authenticator!")
+        c_clean = code_v.get().strip()
+        try:
+            if chain.verify_authenticator_login(c_clean) is not True:
+                raise PermissionError("Authenticator verification failed.")
+        except Exception:
+            err_lbl.configure(text="Не вдалося підтвердити код або доступ до гаманця.")
             return
         res_code["val"] = c_clean
         dlg.destroy()
@@ -247,6 +240,37 @@ def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str
     dlg.bind("<Escape>", lambda _e: dlg.destroy())
     dlg.wait_window()
     return res_code["val"]
+
+
+def authorize_wallet_window(parent, chain, title: str) -> bool:
+    """Require fresh 2FA on first entry and reject unavailable bound secrets.
+
+    A cached cabinet confirmation is scoped to the current wallet address,
+    expires according to preferences, and is never accepted in encrypted
+    startup mode (where a fresh prompt is required for each window).
+    """
+    try:
+        bound = bool(chain.is_2fa_confirmed() or chain.get_onchain_2fa_commitment())
+        if not bound:
+            return True
+        if not chain.has_recoverable_2fa_secret():
+            messagebox.showwarning(title, "Прив'язаний Google Authenticator недоступний. Вхід заблоковано.", parent=parent)
+            return False
+        mins = int(chain.get_2fa_settings().get("auto_lock_minutes", 2))
+        encrypted = getattr(chain, "_encrypted_wallet_mode", False) is True
+        if (not encrypted and mins in (1, 2, 3)
+                and getattr(parent, "_chpok_2fa_verified_address", None) == chain.address
+                and time.time() < float(getattr(parent, "_chpok_2fa_verified_until", 0.0))):
+            return True
+        code = ask_2fa_numpad_dialog(parent, chain, title, "Підтвердьте вхід через Google Authenticator.")
+        if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
+            return False
+        parent._chpok_2fa_verified_address = chain.address
+        parent._chpok_2fa_verified_until = time.time() + (mins * 60 if mins in (1, 2, 3) else 0)
+        return True
+    except Exception:
+        messagebox.showwarning(title, "Вхід не підтверджено. Перевірте стан гаманця.", parent=parent)
+        return False
 
 
 class WalletCabinetDialog(tk.Toplevel):
@@ -287,24 +311,10 @@ class WalletCabinetDialog(tk.Toplevel):
         if sync.get("wallet_local_changed"):
             master._chpok_2fa_verified_until = 0.0
         self.node.chain.ensure_user_identity_key()
-        cfg_2fa = self.node.chain.get_2fa_settings()
-        lock_mins = int(cfg_2fa.get("auto_lock_minutes", 0))
-        if self.node.chain.is_2fa_confirmed() and self.node.chain.has_recoverable_2fa_secret() and lock_mins > 0 and time.time() > float(getattr(master, "_chpok_2fa_verified_until", 0.0)):
-            code_in = ask_2fa_numpad_dialog(master, self.node.chain, "BlackChpok On-Chain 2FA", "\u0412\u0445\u0456\u0434 \u0443 \u043a\u0430\u0431\u0456\u043d\u0435\u0442 \u0447\u0435\u0440\u0435\u0437 \u0435\u043a\u0440\u0430\u043d\u043d\u0443 \u043a\u043b\u0430\u0432\u0456\u0430\u0442\u0443\u0440\u0443:")
-            if not code_in:
-                self._alive = False
-                self.destroy()
-                return
-            if code_in == "REBIND_NEEDED":
-                pass
-            master._chpok_2fa_verified_until = time.time() + ((lock_mins * 60 if lock_mins > 0 else 86400 * 365))
-            try:
-                self.transient(master)
-            except Exception:
-                pass
-            self.deiconify()
-            self.lift()
-            self.focus_force()
+        if not authorize_wallet_window(master, self.node.chain, "BlackChpok On-Chain 2FA"):
+            self._alive = False
+            self.destroy()
+            return
         try:
             self.master._wallet_logged_in = True
         except Exception:
@@ -1053,7 +1063,7 @@ class WalletCabinetDialog(tk.Toplevel):
             if not getattr(self, "_alive", False):
                 return
             now_s = _dt.datetime.now().strftime("%H:%M:%S")
-            res = swarm_mesh.smart_sync_existing_gdrive_keys(self.node.chain.wallet_path.parent, allow_wallet_pull=False)
+            res = self.node.chain.sync_wallet_storage()
             self._vault_owner_status = res.get("owner", "DRIVE_OFFLINE")
             if res.get("connected") and (res.get("wallet") != "SYNCED"
                     or res.get("owner") not in ("ABSENT", "SYNCED")):
@@ -1084,7 +1094,7 @@ class WalletCabinetDialog(tk.Toplevel):
         try:
             import datetime as _dt
             now_s = _dt.datetime.now().strftime("%H:%M:%S")
-            res = swarm_mesh.smart_sync_existing_gdrive_keys(self.node.chain.wallet_path.parent, allow_wallet_pull=False)
+            res = self.node.chain.sync_wallet_storage()
             self._vault_owner_status = res.get("owner", "DRIVE_OFFLINE")
             if not res.get("connected"):
                 self.gd_badge.configure(
@@ -1303,7 +1313,8 @@ class WalletCabinetDialog(tk.Toplevel):
 
                 def _save_sec_prefs():
                     saved = self.node.chain.save_2fa_settings(auto_lock_minutes=lock_v.get(), chat_require_2fa=chat2fa_v.get())
-                    self.master._chpok_2fa_verified_until = float("inf") if saved["auto_lock_minutes"] == 0 else (time.time() + saved["auto_lock_minutes"] * 60)
+                    # Saving preferences is not a new authentication event.
+                    self.master._chpok_2fa_verified_until = 0.0
                     self._run_live_header_save_sync()
 
                 tk.Button(qr_holder, text="\U0001f4be \u0417\u0431\u0435\u0440\u0435\u0433\u0442\u0438 \u043d\u0430\u043b\u0430\u0448\u0442\u0443\u0432\u0430\u043d\u043d\u044f 2FA", command=_save_sec_prefs, bg=theme.BG_INPUT, fg=theme.ACCENT, relief="flat", font=("Segoe UI", 8, "bold"), padx=10, pady=4, cursor="hand2").pack(anchor="w")
@@ -2263,17 +2274,19 @@ class GlobalOnChainChatDialog(tk.Toplevel):
         self._selected_sender = ""
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.bind("<Escape>", lambda _e: self._on_close())
-        _c_mins = int(self.node.chain.get_2fa_settings().get("auto_lock_minutes", 2))
-        lock_mins = _c_mins
-        if self.node.chain.is_2fa_confirmed() and self.node.chain.has_recoverable_2fa_secret() and lock_mins > 0 and time.time() > float(getattr(master, "_chpok_2fa_verified_until", 0.0)):
-            self.withdraw()
-            _c2 = ask_2fa_numpad_dialog(master, self.node.chain, "BlackChpok Chat 2FA", "\u0412\u0445\u0456\u0434 \u0443 \u0447\u0430\u0442 \u0447\u0435\u0440\u0435\u0437 \u0435\u043a\u0440\u0430\u043d\u043d\u0443 \u043a\u043b\u0430\u0432\u0456\u0430\u0442\u0443\u0440\u0443:")
-            if not _c2:
+        self.withdraw()
+        if getattr(self.node.chain, "_encrypted_wallet_mode", False) is True:
+            sync = self.node.chain.sync_wallet_storage()
+            if not sync.get("connected") or sync.get("wallet") != "SYNCED":
+                messagebox.showwarning("BlackChpok Chat", "Зашифроване сховище не підтверджено.", parent=master)
                 self._alive = False
                 self.destroy()
                 return
-            master._chpok_2fa_verified_until = time.time() + (_c_mins * 60)
-            self.deiconify()
+        if not authorize_wallet_window(master, self.node.chain, "BlackChpok Chat 2FA"):
+            self._alive = False
+            self.destroy()
+            return
+        self.deiconify()
         self._build_ui()
         widgets.remember_window(self, "global_chat")
         self._tick_chat()
@@ -2344,8 +2357,11 @@ class GlobalOnChainChatDialog(tk.Toplevel):
             if not txt:
                 return
             try:
-                if self.node.chain.is_2fa_confirmed() and self.node.chain.get_2fa_settings().get('chat_require_2fa', False) and not ask_2fa_numpad_dialog(self, self.node.chain, 'Chat 2FA', '\u041f\u0456\u0434\u0442\u0432\u0435\u0440\u0434\u044c\u0442\u0435 \u043f\u043e\u0432\u0456\u0434\u043e\u043c\u043b\u0435\u043d\u043d\u044f 2FA:'):
-                    return
+                chain = self.node.chain
+                if chain.is_2fa_confirmed() and chain.get_2fa_settings().get("chat_require_2fa", False):
+                    code = ask_2fa_numpad_dialog(self, chain, "Chat 2FA", "Підтвердьте повідомлення через 2FA:")
+                    if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
+                        return
                 blk = self.node.chain.post_chat_message(txt)
                 self.in_v.set("")
                 p2p_eng = getattr(swarm_p2p, "ACTIVE_SWARM_ENGINE", None)
@@ -2389,9 +2405,9 @@ class GlobalOnChainChatDialog(tk.Toplevel):
             return
         try:
             ch = self.node.chain
-            gd_path = swarm_mesh.sync_keys_with_desktop_gdrive(ch.wallet_path.parent)
+            sync = ch.sync_wallet_storage()
             short_w = f"{ch.address[:12]}..{ch.address[-6:]}"
-            if gd_path:
+            if sync.get("connected") and sync.get("wallet") == "SYNCED":
                 self.auth_lbl.configure(text=f"\u25cf Google Drive Keys Synced  \u00b7  {short_w}", fg=theme.SUCCESS)
             else:
                 self.auth_lbl.configure(text=f"\u25cb Local Identity Key  \u00b7  {short_w}", fg=theme.WARN)

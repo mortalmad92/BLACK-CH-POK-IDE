@@ -293,5 +293,67 @@ class WalletEnrollmentDialogTests(unittest.TestCase):
         self.assertNotIn(self.phrase, str(self.messagebox.showwarning.call_args))
 
 
+class WalletWindowAuthorizationTests(unittest.TestCase):
+    def setUp(self):
+        self.chain = Mock()
+        self.chain.address = "fixture-wallet"
+        self.chain._encrypted_wallet_mode = False
+        self.chain.is_2fa_confirmed.return_value = True
+        self.chain.get_onchain_2fa_commitment.return_value = ""
+        self.chain.has_recoverable_2fa_secret.return_value = True
+        self.chain.get_2fa_settings.return_value = {"auto_lock_minutes": 2}
+        self.parent = SimpleNamespace()
+        self.prompt = patch.object(wallet_dialog, "ask_2fa_numpad_dialog", return_value="123456")
+        self.ask = self.prompt.start()
+        self.addCleanup(self.prompt.stop)
+        self.msg = patch.object(wallet_dialog, "messagebox")
+        self.msg.start()
+        self.addCleanup(self.msg.stop)
+
+    def authorize(self):
+        return wallet_dialog.authorize_wallet_window(self.parent, self.chain, "Test")
+
+    def test_bound_missing_secret_never_opens_window(self):
+        self.chain.has_recoverable_2fa_secret.return_value = False
+        self.assertFalse(self.authorize())
+        self.ask.assert_not_called()
+
+    def test_cancel_rebind_and_invalid_code_never_authorize(self):
+        for result in ("", "REBIND_NEEDED", "123"):
+            self.ask.return_value = result
+            self.assertFalse(self.authorize())
+        self.assertFalse(hasattr(self.parent, "_chpok_2fa_verified_until"))
+
+    def test_cached_verification_is_scoped_to_wallet(self):
+        self.assertTrue(self.authorize())
+        self.assertTrue(self.authorize())
+        self.ask.assert_called_once()
+        self.chain.address = "another-fixture-wallet"
+        self.assertTrue(self.authorize())
+        self.assertEqual(self.ask.call_count, 2)
+
+    def test_encrypted_mode_does_not_reuse_cached_login(self):
+        self.chain._encrypted_wallet_mode = True
+        self.assertTrue(self.authorize())
+        self.assertTrue(self.authorize())
+        self.assertEqual(self.ask.call_count, 2)
+
+    def test_disabled_auto_lock_does_not_skip_initial_2fa(self):
+        self.chain.get_2fa_settings.return_value = {"auto_lock_minutes": 0}
+        self.assertTrue(self.authorize())
+        self.ask.assert_called_once()
+
+    def test_ledger_binding_requires_authentication_even_if_local_flag_missing(self):
+        self.chain.is_2fa_confirmed.return_value = False
+        self.chain.get_onchain_2fa_commitment.return_value = "fixture-binding"
+        self.assertTrue(self.authorize())
+        self.ask.assert_called_once()
+
+    def test_unavailable_wallet_backend_denies_before_prompt(self):
+        self.chain.is_2fa_confirmed.side_effect = PermissionError("fixture")
+        self.assertFalse(self.authorize())
+        self.ask.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

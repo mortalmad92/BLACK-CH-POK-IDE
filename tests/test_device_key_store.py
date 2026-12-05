@@ -555,6 +555,20 @@ class RecoveryCheckpointTests(unittest.TestCase):
         self.assertEqual(legacy.wallet_path.read_bytes(), raw)
 
 
+    def test_encrypted_authenticator_dialog_and_login_without_plaintext(self):
+        legacy, raw = self._encrypted_startup_fixture()
+        legacy.wallet_path.unlink()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            chain = mesh.BlackChpokChain(data_dir=self.local, encrypted_wallet_address=self.address)
+            self.assertEqual(chain.authenticator_dialog_state(), "READY")
+            code = mesh.compute_totp_code(chain.totp_secret)
+            self.assertTrue(chain.verify_authenticator_login(code))
+            chain.totp_secret = mesh.generate_totp_secret()
+            with self.assertRaises(PermissionError):
+                chain.verify_authenticator_login(mesh.compute_totp_code(chain.totp_secret))
+        self.assertFalse(legacy.wallet_path.exists())
+
+
 class WalletProcessLockTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()

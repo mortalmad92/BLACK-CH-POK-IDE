@@ -1820,11 +1820,31 @@ class BlackChpokChain:
             return True
         return self.user_key_path().is_file() or self.owner_key_path.is_file()
 
+    def authenticator_dialog_state(self) -> str:
+        """Read the selected wallet backend, not the presence of a legacy file."""
+        data = self._read_wallet_data()
+        if data.get("totp_secret_enc"):
+            return "READY" if self.totp_secret else "PIN_REQUIRED"
+        secret = str(data.get("totp_secret") or "").strip()
+        if not secret:
+            return "UNAVAILABLE"
+        self.totp_secret = secret
+        return "READY"
+
     def verify_authenticator_login(self, code: str) -> bool:
         self._check_lockout()
-        if not self.has_physical_key():
-            raise PermissionError("Physical key file missing! Restore your .enc key file first.")
-        if not verify_totp_code(self.totp_secret, code):
+        data = self._read_wallet_data()
+        if data.get("address") != self.address or data.get("secret") != self._secret:
+            raise PermissionError("Wallet identity mismatch.")
+        secret = str(self.totp_secret or "")
+        if data.get("totp_secret") and not hmac.compare_digest(
+                str(data["totp_secret"]), secret):
+            raise PermissionError("Authenticator secret mismatch.")
+        digest = hashlib.sha256(f"CHPOK_2FA_COMMIT:{secret}".encode()).hexdigest()
+        for expected in (self.get_onchain_2fa_commitment(), data.get("onchain_2fa_commitment")):
+            if expected and not hmac.compare_digest(str(expected), digest):
+                raise PermissionError("Authenticator commitment mismatch.")
+        if not secret or not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code) or not verify_totp_code(secret, code):
             self._record_failed_attempt()
             raise ValueError("Wrong 6-digit Google Authenticator code.")
         self._reset_failed_attempts()
