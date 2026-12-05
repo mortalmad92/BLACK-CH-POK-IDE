@@ -81,6 +81,36 @@ class DisclosureTests(unittest.TestCase):
         self.assertEqual(len(self.transport.calls),1)
         self.assertNotIn(changed,self.transport.calls[0][1])
 
+    def test_transport_rejects_raw_payloads_before_network(self):
+        transport=FakeTransport()
+        for kind,body in (("job",canonical({"prompt":"synthetic"})),
+                          ("blob",canonical({"op":"begin","digest":self.blob.digest,"size":self.blob.size})),
+                          ("status",canonical({"job":D,"prompt":"synthetic"})),
+                          ("offer",canonical({"job":D}))):
+            with self.assertRaises(PermissionError):
+                transport.exchange(kind,body)
+        self.assertEqual(transport.calls,[])
+
+    def test_transport_checks_exact_chunk_and_live_consent(self):
+        import base64
+        from dataclasses import asdict
+        transport=FakeTransport()
+        policy=self.policy()
+        def put(body):
+            return canonical({"op":"put","digest":self.blob.digest,"offset":0,
+                "data":base64.b64encode(body).decode("ascii"),
+                "chunk_digest":sha256(body).hexdigest()})
+        with self.assertRaises(PermissionError):
+            transport.exchange("blob",put(b"x"*len(self.body)),request=self.request,privacy=policy)
+        self.assertEqual(transport.calls,[])
+        transport.exchange("blob",put(self.body),request=self.request,privacy=policy)
+        transport.exchange("job",canonical(asdict(self.request)),request=self.request,privacy=policy)
+        self.assertEqual(len(transport.calls),2)
+        policy.revoke(self.request.digest)
+        with self.assertRaises(PermissionError):
+            transport.exchange("blob",put(self.body),request=self.request,privacy=policy)
+        self.assertEqual(len(transport.calls),2)
+
     def test_scope_and_chunk_commitments(self):
         self.assertTrue(self.blob.verify_chunk(0,self.body))
         self.assertFalse(self.blob.verify_chunk(0,b"x"*len(self.body)))
