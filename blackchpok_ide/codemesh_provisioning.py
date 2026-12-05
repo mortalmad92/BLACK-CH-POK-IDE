@@ -93,14 +93,14 @@ class EncryptedJobStores:
                              manifest=self.manifest.digest,recipient=self.recipient,
                              storage_key=self._key)
 
-    def coordinator(self,journal,*,inputs,peers,client_for,allowed_keys,environment,clock=None):
+    def coordinator(self,journal,*,inputs,peers,client_for,allowed_keys,environment,clock=None,reputation=None):
         if (not isinstance(journal,PieceJournal) or journal.manifest.digest!=self.manifest.digest
                 or Path(journal.path)!=self.path/"pieces.sqlite"):
             raise ValueError("Journal belongs to a different job factory")
         options = {} if clock is None else {"clock":clock}
         return MeshCoordinator(self._path("coordinator.sqlite"),journal,
             inputs=inputs,peers=peers,client_for=client_for,allowed_keys=allowed_keys,
-            environment=environment,storage_key=self._key,**options)
+            environment=environment,storage_key=self._key,reputation=reputation,**options)
 
     def revocations(self):
         return RevocationStore(self._path("revocations.sqlite"),manifest=self.manifest.digest)
