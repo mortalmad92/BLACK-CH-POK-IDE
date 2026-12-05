@@ -1,0 +1,72 @@
+"""Bounded local secret screening for explicitly selected CodeMesh artifacts.
+
+Defense in depth only: regex screening cannot prove absence of secrets or
+classify private source as public. Never scan the entire user's workspace
+automatically. No file reads, telemetry, or secret values in diagnostics.
+"""
+from __future__ import annotations
+
+import re
+
+from .codemesh_assembly import safe_relative_path
+from .codemesh_privacy import BlobDisclosure, EXPORTABLE, inherited_classification
+from .codemesh_transfer import MAX_BLOB
+
+MAX_TEXT = MAX_BLOB
+_BLOCKED_NAMES = frozenset(("id_rsa","id_ed25519","id_ecdsa","credentials",
+    "credentials.json","secrets.json","wallet.json","owner_key.json",
+    ".npmrc",".pypirc",".netrc",".git-credentials","kubeconfig"))
+_BLOCKED_COMPONENTS = frozenset((".git",".ssh",".aws",".gnupg",".kube",
+    ".azure",".config","wallet","wallets","secrets","vault"))
+_BLOCKED_SUFFIXES = (".pem",".key",".p12",".pfx",".kdbx",".keystore")
+_PATTERNS = (
+    ("private_key", re.compile(rb"-----BEGIN [A-Z0-9 ]{0,48}PRIVATE KEY-----")),
+    ("known_token", re.compile(rb"(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{12,}|sk-(?:proj-)?[A-Za-z0-9_-]{20,})")),
+    ("credential_assignment", re.compile(rb"""(?im)\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password|passwd|private[_-]?key|mnemonic|seed[_-]?phrase|totp[_-]?secret)\b[ \t"']{0,4}[:=][ \t]{0,8}["'][^"'\r\n]{8,}["']""")),
+    ("authorization_header", re.compile(rb"(?i)\b(?:Bearer|Basic)[ \t]+[A-Za-z0-9+/_.=-]{16,}")),
+)
+
+
+def path_allowed(path):
+    """Portable exact relative path filter, not a filesystem authorization."""
+    try:
+        safe_relative_path(path)
+    except (ValueError,TypeError):
+        return False
+    components = path.casefold().split("/")
+    name = components[-1]
+    return not (any(part in _BLOCKED_COMPONENTS for part in components)
+        or name in _BLOCKED_NAMES or name.startswith(".env")
+        or name.endswith(_BLOCKED_SUFFIXES))
+
+
+def screen_text(body):
+    """Return reason codes only. Binary/unsupported text is blocked."""
+    if type(body) is not bytes or not 1<=len(body)<=MAX_TEXT:
+        return ("unsupported_size",)
+    if b"\0" in body:
+        return ("unsupported_binary",)
+    try:
+        body.decode("utf-8",errors="strict")
+    except UnicodeError:
+        return ("unsupported_encoding",)
+    return tuple(code for code,pattern in _PATTERNS if pattern.search(body))
+
+
+def approved_text_disclosure(body, *, classification, path=None, parent_classes=None):
+    """Trusted local consent preparation; never called on model authority.
+
+    Source artifacts require an explicit local classification. Derived
+    artifacts must additionally supply their actual parent classifications.
+    This helper only prepares commitments; DisclosurePolicy still requires
+    exact recipient/request consent. No silent redaction or rewriting.
+    """
+    if classification not in EXPORTABLE:
+        raise PermissionError("Nonpublic data blocked on ordinary testnet workers")
+    if parent_classes is not None and inherited_classification(parent_classes) not in EXPORTABLE:
+        raise PermissionError("Derived artifact inherits restricted confidentiality")
+    if path is not None and not path_allowed(path):
+        raise PermissionError("Sensitive or unsupported path")
+    if screen_text(body):
+        raise PermissionError("Selected artifact failed local secret screening")
+    return BlobDisclosure.from_approved_bytes(body,classification=classification)
