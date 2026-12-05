@@ -487,5 +487,58 @@ class LedgerAuditTests(unittest.TestCase):
         chain._save_chain.assert_not_called()
 
 
+    def test_live_review_persistence_and_readiness_keep_activation_disabled(self):
+        from blackchpok_ide import device_key_store as device
+        chain = self._review_chain([self.genesis])
+        chain.public_key_hex = self.public
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            digest, _ = migration.prepare_live_review(chain)
+            receipt = migration.sign_live_review(chain, digest, consent=True,
+                encrypted_owner=("revision", "checkpoint", "phrase"))
+            raw = self.path.read_bytes()
+            with patch.object(device, "pin_review_receipt", return_value=receipt) as pin:
+                with self.assertRaises(PermissionError):
+                    migration.persist_live_review(chain, receipt)
+                pin.assert_not_called()
+                self.assertEqual(migration.persist_live_review(chain, receipt, consent=True), receipt)
+                pin.assert_called_once_with(chain.address, raw, receipt, consent=True)
+            with patch.object(device, "load_review_receipt", return_value=receipt):
+                result = migration.live_migration_readiness(chain)
+                self.assertEqual(result["receipt_status"], "MATCH")
+                self.assertFalse(result["activation_authorized"])
+                self.assertTrue(result["wallet_address_is_canonical"])
+                self.assertEqual(result["accounts_outside_current_wallet_and_treasury"], 0)
+                self.assertNotIn(self.address, json.dumps(result))
+                self.path.write_bytes(raw+b" ")
+                self.assertEqual(migration.live_migration_readiness(chain)["receipt_status"], "MISMATCH")
+        chain._save_chain.assert_not_called()
+
+    def test_readiness_flags_other_accounts_and_historical_binding(self):
+        from blackchpok_ide import device_key_store as device
+        other = "chpok1" + "b"*38
+        mint = self.block(1, self.genesis.block_hash, "OWNER_MINT", other,
+                          "fixture", "a"*64, amount=1.)
+        binding = self.block(2, mint.block_hash, other, "CHPOK_2FA_BIND",
+                             "2FA_COMMIT:"+"b"*64, "legacy")
+        chain = self._review_chain([self.genesis, mint, binding])
+        chain.public_key_hex = self.public
+        with patch.object(device, "load_review_receipt", side_effect=device.DeviceStoreUnavailable()):
+            result = migration.live_migration_readiness(chain)
+        self.assertEqual(result["receipt_status"], "STORE_UNAVAILABLE_OR_INVALID")
+        self.assertEqual(result["accounts_outside_current_wallet_and_treasury"], 1)
+        self.assertEqual(result["bindings_outside_canonical_member_address"], 1)
+        self.assertFalse(result["consensus_transition_implemented"])
+        self.assertNotIn(other, json.dumps(result))
+
+    def test_persist_review_refuses_stale_in_memory_ledger(self):
+        from blackchpok_ide import device_key_store as device
+        chain = self._review_chain([self.genesis])
+        self.write([self.genesis, self.binding(2)])
+        with patch.object(device, "pin_review_receipt") as pin:
+            with self.assertRaises(PermissionError):
+                migration.persist_live_review(chain, {}, consent=True)
+            pin.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
