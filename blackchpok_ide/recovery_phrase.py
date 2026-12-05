@@ -172,7 +172,7 @@ def _words(phrase: str) -> tuple[str, ...]:
 def numbered_text(phrase: str, role: str | None = None) -> str:
     """Human-readable export; numbering is not part of the encryption password."""
     words = _words(phrase)
-    if role not in (None, "MEMBER", "OWNER"):
+    if role not in (None, "MEMBER", "OWNER", "HISTORY"):
         raise ValueError("Unknown recovery role.")
     header = "BlackChpok Recovery Phrase\n"
     if role is not None:
