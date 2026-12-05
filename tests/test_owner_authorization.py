@@ -415,6 +415,26 @@ class EncryptedOwnerSigningTests(unittest.TestCase):
         revision, digest = self.create_revision()
         return chain, (revision, digest, self.phrase)
 
+
+    def test_signed_state_review_uses_real_encrypted_owner_without_plaintext(self):
+        from dataclasses import asdict
+        from blackchpok_ide import ledger_migration as migration
+        chain, auth = self._operation_fixture()
+        chain.chain_path = self.path.parent / "chpok_ledger.json"
+        chain.chain_path.write_text(json.dumps([asdict(b) for b in chain.blocks]), encoding="utf-8")
+        raw = chain.chain_path.read_bytes()
+        digest, _ = migration.prepare_live_review(chain)
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            with self.assertRaises(ValueError):
+                migration.sign_live_review(chain, digest, consent=True,
+                    encrypted_owner=(auth[0], auth[1], "wrong"))
+            receipt = migration.sign_live_review(chain, digest, consent=True, encrypted_owner=auth)
+        self.assertTrue(migration.verify_review_receipt(raw, receipt))
+        self.assertFalse(receipt["activation_authorized"])
+        self.assertFalse(self.path.exists())
+        self.assertEqual(chain.chain_path.read_bytes(), raw)
+        chain._save_chain.assert_not_called()
+
     def test_encrypted_owner_mint_and_governance_without_legacy_key(self):
         chain, auth = self._operation_fixture()
         with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
