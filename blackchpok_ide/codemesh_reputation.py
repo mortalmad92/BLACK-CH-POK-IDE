@@ -8,6 +8,7 @@ disclosure or execution authorization is conferred by reputation.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from contextlib import contextmanager
 import json
 import sqlite3
@@ -143,6 +144,9 @@ class ReputationBook:
         for obj in (*self.providers.values(),*self.evaluators.values()):
             if key_operators.setdefault(obj.key,obj.operator)!=obj.operator:
                 raise ValueError("Inconsistent operator attribution")
+        # Only exact immutable signed claims are memoized; time windows and
+        # local quarantine are still checked on every scoring pass.
+        self._valid_cached=lru_cache(maxsize=MAX_ROWS)(self._valid)
         self.registry_digest=commitment("reputation-registry-v1",[
             sorted(self.providers),sorted((e.key,e.operator) for e in self.evaluators.values()),
             sorted(self.benchmarks)])
@@ -302,7 +306,7 @@ class ReputationBook:
                         or recorded>now):
                     continue
                 evidence=Assessment(**json.loads(result))
-                if not self._valid(challenge,evidence):
+                if not self._valid_cached(challenge,evidence):
                     continue
             except (ValueError,TypeError,KeyError):
                 continue
