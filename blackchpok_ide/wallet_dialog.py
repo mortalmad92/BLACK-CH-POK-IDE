@@ -679,6 +679,22 @@ class WalletCabinetDialog(tk.Toplevel):
         except Exception:
             messagebox.showwarning(title, "Архів не перевірено. Активну історію не змінено.", parent=self)
 
+
+    def _preview_dual_signed_transition(self) -> None:
+        """Read-only preview. Signing and consensus activation are separate."""
+        from .ledger_transition import prepare_live_transition_review
+        title = "BlackChpok · Проєкт переходу"
+        try:
+            if not self._require_owner_access():
+                return
+            _, report = prepare_live_transition_review(self.node.chain)
+            self._show_copyable_sim_dialog(title,
+                json.dumps(report, indent=2, ensure_ascii=False), is_error=False)
+        except Exception:
+            messagebox.showwarning(title, "Проєкт переходу недоступний. Потрібна актуальна "
+                "закріплена квитанція та відповідність історичних адрес і підписів. "
+                "Активну історію не змінено.", parent=self)
+
     def _activate_member_encrypted_startup(self) -> None:
         WalletCabinetDialog._activate_encrypted_startup_impl(self, owner=False)
 
@@ -2393,6 +2409,11 @@ class WalletCabinetDialog(tk.Toplevel):
             tk.Button(history_actions, text=label, command=action, bg=theme.BG_INPUT,
                       fg=theme.FG, relief="flat", font=theme.font(9), padx=10, pady=6,
                       cursor="hand2").pack(side="left", padx=(0, 5))
+
+        tk.Button(tab_owner, text="Переглянути проєкт переходу (без активації)",
+                  command=self._preview_dual_signed_transition, bg=theme.BG_INPUT,
+                  fg=theme.FG, relief="flat", font=theme.font(9),
+                  padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=14, pady=(5, 0))
 
         kpi_row = tk.Frame(tab_owner, bg=theme.BG)
         kpi_row.pack(fill="x", padx=14, pady=(12, 8))
