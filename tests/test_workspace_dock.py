@@ -31,6 +31,7 @@ class WorkspaceDockTests(unittest.TestCase):
         self.ui = SimpleNamespace(main_area=area, h_split=split,
                                   bottom_sash=sash, bottom_tabs=tabs,
                                   _dock_maximized=False, _bottom_shown=False,
+                                  _studio_shown=False, _focus_mode=False,
                                   _bottom_height=220, _sash_after=Mock(),
                                   _highlight_workspace=Mock())
         self.ui._place_bottom = lambda show: BlackChpokIDE._place_bottom(self.ui, show)
@@ -75,6 +76,86 @@ class WorkspaceDockTests(unittest.TestCase):
         ui._chat_shown = True
         BlackChpokIDE._reorder_panes(ui, with_centre=True)
         self.assertEqual(ui.h_split.panes()[0], str(ui.conversation_host))
+
+    def test_live_studio_remains_embedded_and_restores_context(self):
+        from blackchpok_ide import theme
+        theme.Theme(self.root)
+        ui = self.ui
+        for name in ("conversation_host", "centre", "preview_host", "context_host"):
+            setattr(ui, name, tk.Frame(ui.h_split))
+        ui._browser_focused = False
+        ui._chat_shown = ui._context_shown = True
+        ui._preview_shown = False
+        ui._view = "workspace"
+        ui.task_queue = SimpleNamespace(tasks=[], paused=False)
+        ui._active_chat_id = lambda: "fixture-chat"
+        ui._reorder_panes = lambda **kw: BlackChpokIDE._reorder_panes(ui, **kw)
+        ui.close_live_studio = lambda: BlackChpokIDE.close_live_studio(ui)
+        self.root.deiconify()
+        self.root.update()
+        ui._reorder_panes(with_centre=True)
+        original = ui.h_split.panes()
+        BlackChpokIDE.open_live_studio(ui)
+        self.root.update()
+        studio = ui.live_studio
+        self.assertIs(studio.master, ui.h_split)
+        self.assertIs(studio.winfo_toplevel(), self.root)
+        self.assertEqual(ui.h_split.panes(),
+                         (str(ui.conversation_host), str(ui.centre), str(studio)))
+        ui.close_live_studio()
+        self.root.update()
+        self.assertEqual(ui.h_split.panes(), original)
+        self.assertIsNone(studio._timer)
+        BlackChpokIDE.open_live_studio(ui)
+        self.root.update()
+        self.assertIs(ui.live_studio, studio)
+
+    def test_live_studio_bilingual_and_chat_scoped(self):
+        from blackchpok_ide import theme, i18n, queue_engine as q
+        from blackchpok_ide.live_studio import LiveStudio
+        from blackchpok_ide.codemesh_session import MeshSession
+        from blackchpok_ide.codemesh_mixed_coordinator import MixedCoordinator
+        from unittest.mock import patch
+        theme.Theme(self.root)
+        active = ["fixture-a"]
+        queue = SimpleNamespace(tasks=[
+            q.QueueTask("local fixture", chat_id="fixture-a", status=q.DONE),
+            q.QueueTask("other fixture", chat_id="fixture-b", status=q.FAILED),
+        ], paused=False)
+        panel = LiveStudio(self.root, queue=queue,
+            chat_id_provider=lambda: active[0], on_close=Mock())
+        panel.pack(fill="both", expand=True)
+        self.root.deiconify()
+        self.root.update()
+        session = MeshSession(object.__new__(MixedCoordinator))
+        session._publish("waiting", {
+            "studio_nodes": ((1, "image_generate", "leased", 1, ()),),
+            "quote_committed_micro": 100,
+            "quote_remaining_micro": 200,
+        })
+        panel.attach_session(session, chat_id="fixture-a")
+        with patch.object(i18n, "_CURRENT_LANG", "en"):
+            panel._language_changed()
+            panel._source.set("mixed")
+            panel.refresh()
+            self.assertIn("TESTNET", panel._detail.get())
+            self.assertEqual(panel._labels["close"].get(), "Collapse")
+            labels = [panel.canvas.itemcget(item, "text")
+                      for item in panel.canvas.find_all()
+                      if panel.canvas.type(item) == "text"]
+            self.assertTrue(any("Image generation" in label for label in labels))
+            active[0] = "fixture-b"
+            panel.refresh()
+            self.assertEqual(panel._source.get(), "local")
+            self.assertEqual(str(panel._remote.cget("state")), "disabled")
+            self.assertNotIn("TESTNET", panel._detail.get())
+            self.assertEqual(panel._cost.get(), "")
+            self.assertIn("Failed: 1", panel._summary.get())
+        with patch.object(i18n, "_CURRENT_LANG", "uk"):
+            panel._language_changed()
+            self.assertEqual(panel._labels["close"].get(), "Згорнути")
+            self.assertIn("Помилки: 1", panel._summary.get())
+        panel.destroy()
 
     def test_preview_presets_use_real_cdp_and_do_not_fake_success(self):
         from blackchpok_ide.live_preview import LivePreviewPanel
@@ -454,6 +535,7 @@ class WorkspaceDockTests(unittest.TestCase):
         ui._sidebar_visible = lambda: True
         ui._chat_shown = ui._preview_shown = True
         ui._context_shown = ui._browser_focused = False
+        ui._studio_shown = True
         ui.task_center, ui.terminal, ui.project_search, ui.model_hub = (
             Mock(), self.page, Mock(), Mock())
         ui.bottom_tabs.select(self.page)
@@ -462,6 +544,7 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertEqual(ui.layout.get_text("bottom_tab"), "terminal")
         self.assertEqual(ui.layout.get_text("active_side"), "mcp")
         self.assertTrue(ui.layout.is_visible("preview"))
+        self.assertTrue(ui.layout.is_visible("studio"))
         save.assert_called_once_with(ui.layout)
 
     def test_rounded_card_keeps_native_controls_above_surface(self):
@@ -1018,7 +1101,9 @@ class WorkspaceDockTests(unittest.TestCase):
         ui._timeline_mode = "results"
         ChatPanel._render_activity(ui)
         self.assertIn("write_file", view.get("1.0", "end-1c"))
-        self.assertIn("Успішно", view.get("1.0", "end-1c"))
+        from blackchpok_ide import i18n
+        self.assertIn(i18n.tr("activity.state.success"), view.get("1.0", "end-1c"))
+        self.assertIn(i18n.tr("activity.group.files"), view.get("1.0", "end-1c"))
         self.assertTrue(view.tag_ranges("activity_0"))
         ledger.clear()
         ChatPanel._render_activity(ui)
