@@ -7,6 +7,9 @@ from PIL import Image, ImageDraw
 
 # Paths, ellipses, rounded rectangles and arcs use a shared coordinate system.
 # Each command is (operation, coordinates...). All strokes are 1.7 units.
+_BRAND_TILE = (12, 1.8, 21, 7, 21, 17, 12, 22.2, 3, 17, 3, 7)
+_BRAND_BLACK = "#090B0E"
+
 ICONS = {
     "plus": [("l", 12, 5, 12, 19), ("l", 5, 12, 19, 12)],
     "file_plus": [("l", 13, 3, 5, 3, 5, 21, 19, 21, 19, 9, 13, 3, 13, 9, 19, 9), ("l", 12, 12, 12, 18), ("l", 9, 15, 15, 15)],
@@ -38,10 +41,9 @@ ICONS = {
     "maximize": [("l", 3, 9, 3, 3, 9, 3), ("l", 15, 3, 21, 3, 21, 9), ("l", 21, 15, 21, 21, 15, 21), ("l", 9, 21, 3, 21, 3, 15)],
     "close": [("l", 6, 6, 18, 18), ("l", 18, 6, 6, 18)],
     "brand": [
-        ("l", 12, 2, 21, 7, 21, 17, 12, 22, 3, 17, 3, 7, 12, 2),
-        ("l", 3, 7, 12, 12, 21, 7),
-        ("l", 12, 12, 12, 22),
-        ("l", 7.5, 4.5, 16.5, 9.5, 16.5, 14.5),
+        ("l", *_BRAND_TILE, *_BRAND_TILE[:2]),
+        ("l", 8, 6.5, 13, 6.5, 16.2, 9.2, 13, 12, 8, 12),
+        ("l", 13, 12, 16.2, 14.8, 13, 17.5, 8, 17.5, 8, 6.5),
     ],
     "send": [("l", 12, 21, 12, 3), ("l", 5, 10, 12, 3, 19, 10)],
     "copy": [("r", 8, 8, 21, 21, 2), ("l", 5, 16, 3, 16, 3, 3, 16, 3, 16, 5)],
@@ -88,6 +90,9 @@ def render_icon(name: str, color: str, size: int) -> Image.Image:
     draw = ImageDraw.Draw(image)
     def point(x, y):
         return (round(x * factor), round(y * factor))
+    if name == "brand" or name not in ICONS:
+        draw.polygon([point(x, y) for x, y in zip(_BRAND_TILE[::2], _BRAND_TILE[1::2])],
+                     fill=_BRAND_BLACK)
     for op, *coords in ICONS.get(name, ICONS["brand"]):
         if op == "l":
             points = [point(x, y) for x, y in zip(coords[::2], coords[1::2])]
