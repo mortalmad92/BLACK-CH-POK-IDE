@@ -1193,6 +1193,10 @@ class BlackChpokChain:
         self.chain_path = base / "chpok_ledger.json"
         self.params_path = base / "network_params.json"
         self.cloud_mirror_path = base / "google_drive_vault.enc"
+        # An existing wallet with a missing ledger is a recovery case, not
+        # first launch. Never silently mint a replacement genesis.
+        if (self.wallet_path.exists() or self.wallet_path.is_symlink()) and not self.chain_path.is_file():
+            raise PermissionError("Existing wallet requires its original ledger; recovery required.")
         self._lock = threading.Lock()
         self.params = self._load_params()
         self.address, self._secret, self.totp_secret, self.passkey_enabled, self.google_email = self._load_wallet()
