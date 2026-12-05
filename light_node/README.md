@@ -1,5 +1,7 @@
 # BlackChpok Light Node 0.1 — independent prototype
 
+[Master roadmap and readiness register (UA)](../docs/MASTER_ROADMAP.md).
+
 A separate command-line package for a CPU-only computer. No IDE, model
 runtime, CUDA, GPU or wallet software is required. The first implementation
 responds to fresh Ed25519 reachability challenges and measures observed
