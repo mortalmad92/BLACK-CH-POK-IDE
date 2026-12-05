@@ -1244,5 +1244,147 @@ class LedgerAuditTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), duplicate)
 
 
+    def test_encrypted_history_backup_authenticates_exact_signed_archive(self):
+        from blackchpok_ide import history_backup as backup
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            _, receipt, _, _, _ = self._transition_fixture()
+            raw = self.path.read_bytes()
+            phrase = "synthetic history recovery phrase"
+            encrypted = backup.seal(raw, receipt, phrase)
+            self.assertEqual(backup.open_backup(encrypted, phrase), (raw, receipt))
+            self.assertNotIn(raw, encrypted)
+            self.assertNotEqual(backup.seal(raw, receipt, phrase), encrypted)
+            for blob, password in ((encrypted, "wrong synthetic phrase"),
+                                   (encrypted[:-1] + bytes([encrypted[-1] ^ 1]), phrase),
+                                   (b"wrong" + encrypted, phrase)):
+                with self.assertRaises(ValueError):
+                    backup.open_backup(blob, password)
+            with self.assertRaises(PermissionError):
+                backup.seal(raw+b" ", receipt, phrase)
+
+    def test_history_backup_repairs_only_missing_copy_and_never_live_history(self):
+        from blackchpok_ide import history_backup as backup
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            _, receipt, _, _, _ = self._transition_fixture()
+            raw = self.path.read_bytes()
+            local, cloud, out = (self.path.parent / p for p in ("local", "cloud", "review"))
+            for p in (local, cloud, out):
+                p.mkdir()
+            phrase = "synthetic history recovery phrase"
+            with self.assertRaises(PermissionError):
+                backup.create_backup(raw, receipt, phrase, local, cloud)
+            backup_id = backup.create_backup(raw, receipt, phrase, local, cloud, consent=True)
+            left, right = backup._paths(local, cloud, backup_id)
+            original = left.read_bytes()
+            self.assertEqual(original, right.read_bytes())
+            right.unlink()
+            self.assertEqual(backup.recover_backup(backup_id, phrase, local, cloud,
+                expected_receipt=receipt), (raw, receipt))
+            self.assertFalse(right.exists())
+            with self.assertRaises(PermissionError):
+                backup.recover_backup(backup_id, phrase, local, cloud,
+                    expected_receipt=dict(receipt, signature="0"*128), repair=True)
+            self.assertFalse(right.exists())
+            backup.recover_backup(backup_id, phrase, local, cloud, expected_receipt=receipt, repair=True)
+            self.assertEqual(right.read_bytes(), original)
+            right.write_bytes(b"conflicting ciphertext")
+            with self.assertRaises(PermissionError):
+                backup.recover_backup(backup_id, phrase, local, cloud, expected_receipt=receipt, repair=True)
+            self.assertEqual(right.read_bytes(), b"conflicting ciphertext")
+            self.assertEqual(left.read_bytes(), original)
+            right.unlink()
+            target = backup.extract_for_review(backup_id, phrase, local, cloud, out,
+                expected_receipt=receipt, consent=True)
+            self.assertEqual(target.name, "historical-review-only.json")
+            self.assertEqual(target.read_bytes(), raw)
+            with self.assertRaises(FileExistsError):
+                backup.extract_for_review(backup_id, phrase, local, cloud, out,
+                    expected_receipt=receipt, consent=True)
+            self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_live_backup_export_requires_pinned_receipt_and_keeps_wallet_unchanged(self):
+        from blackchpok_ide import history_backup as backup, device_key_store as device
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, _, _, _ = self._transition_fixture()
+            raw = self.path.read_bytes()
+            local, cloud = (self.path.parent / p for p in ("local", "cloud"))
+            local.mkdir()
+            cloud.mkdir()
+            phrase = "synthetic history recovery phrase"
+            with patch.object(device, "require_review_receipt", return_value=receipt) as require:
+                result = backup.export_live_backup(chain, phrase, local, cloud, consent=True)
+            self.assertEqual(require.call_count, 2)
+            self.assertEqual(backup.recover_backup(result, phrase, local, cloud,
+                expected_receipt=receipt), (raw, receipt))
+            self.assertEqual(self.path.read_bytes(), raw)
+            chain._save_chain.assert_not_called()
+
+    def test_native_migration_checkpoint_pins_exact_backup_and_rotation(self):
+        from blackchpok_ide import history_backup as backup, migration_checkpoint as checkpoint
+        from blackchpok_ide import member_rotation as rotation, device_key_store as device
+        from blackchpok_ide import portable_key_vault as vault
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, _, _, _ = self._transition_fixture(include_other=True)
+            local, cloud = (self.path.parent / p for p in ("local", "cloud"))
+            local.mkdir()
+            cloud.mkdir()
+            chain.wallet_path = local / "chpok_wallet.key"
+            raw = self.path.read_bytes()
+            hp, rp = "synthetic history recovery phrase", "synthetic member recovery phrase"
+            entries = {(device._SERVICE, device._review_receipt_account(chain.address)): json.dumps(receipt)}
+            backend = Mock()
+            backend.get_password.side_effect = lambda service, account: entries.get((service, account))
+            backend.set_password.side_effect = lambda service, account, value: entries.__setitem__((service, account), value)
+            with patch.object(device, "_native_backend", return_value=backend), patch.object(
+                    device, "_checkpoint_lock_path", return_value=self.path.parent/"native.lock"), patch.object(
+                    mesh, "find_desktop_gdrive_vault", return_value=cloud):
+                backup_id = backup.export_live_backup(chain, hp, local, cloud, consent=True)
+                left, right = backup._paths(local, cloud, backup_id)
+                ciphertext = right.read_bytes()
+                right.unlink()
+                with self.assertRaises(OSError):
+                    checkpoint.pin_backup(chain.address, backup_id, hp, local, cloud, consent=True)
+                right.write_bytes(ciphertext)
+                pin = checkpoint.pin_backup(chain.address, backup_id, hp, local, cloud, consent=True)
+                self.assertIsNone(pin["rotation"])
+                self.assertFalse(pin["activation_authorized"])
+                staged = rotation.stage_rotation(chain, encrypted_owner=("revision", "checkpoint", "phrase"),
+                    recovery_passphrase=rp, totp_code="123456", consent=True)
+                roots = rotation._staging_dirs(local, cloud)
+                _, cloud_revision = vault._revision_dirs(*roots, staged["revision"])
+                metadata = cloud_revision / rotation.REVIEW_FILE
+                original = metadata.read_bytes()
+                metadata.unlink()
+                with self.assertRaises(PermissionError):
+                    checkpoint.pin_rotation(chain.address, history_passphrase=hp, rotation_passphrase=rp,
+                        revision=staged["revision"], local=local, cloud=cloud, consent=True)
+                self.assertIsNone(checkpoint.load(chain.address)["rotation"])
+                metadata.write_bytes(original)
+                pin = checkpoint.pin_rotation(chain.address, history_passphrase=hp, rotation_passphrase=rp,
+                    revision=staged["revision"], local=local, cloud=cloud, consent=True)
+                self.assertEqual(pin["rotation"]["revision"], staged["revision"])
+                self.assertFalse(pin["activation_authorized"])
+                metadata.unlink()
+                report = checkpoint.verify_pinned_rotation(chain.address, history_passphrase=hp,
+                    rotation_passphrase=rp, local=local, cloud=cloud)
+                self.assertTrue(report["native_checkpoint_verified"])
+                self.assertEqual(report["unresolved_account_count"], 1)
+                self.assertFalse(metadata.exists())
+                checkpoint.verify_pinned_rotation(chain.address, history_passphrase=hp,
+                    rotation_passphrase=rp, local=local, cloud=cloud, repair=True)
+                self.assertEqual(metadata.read_bytes(), original)
+                right.unlink()
+                restored, _, actual = checkpoint.recover_pinned(chain.address, hp, local, cloud, repair=True)
+                self.assertEqual(restored, raw)
+                self.assertEqual(actual, pin)
+                self.assertEqual(right.read_bytes(), ciphertext)
+                other = backup.create_backup(raw, receipt, hp, local, cloud, consent=True)
+                with self.assertRaises(PermissionError):
+                    checkpoint.pin_backup(chain.address, other, hp, local, cloud, consent=True)
+                self.assertEqual(checkpoint.load(chain.address), pin)
+            self.assertEqual(self.path.read_bytes(), raw)
+            chain._save_chain.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
