@@ -8,31 +8,12 @@ from __future__ import annotations
 
 import tkinter as tk
 from tkinter import ttk
-from . import theme
+from . import theme, i18n
 from .live_studio_state import local_snapshot, mixed_snapshot
 
-LABELS = {
-    "local_task":"Завдання агента","code":"Код","vision":"Vision","ocr":"OCR",
-    "image_generate":"Генерація графіки","image_edit":"Редагування графіки",
-    "visual_qa":"Візуальна перевірка","assemble":"Складання",
-    "preview":"Попередній перегляд","final_verify":"Фінальна перевірка",
-}
-STATES = {
-    "waiting":"Очікує","analyzing":"Аналіз","running":"Виконується",
-    "checking":"Перевірка","done":"Завершено в черзі","failed":"Помилка",
-    "paused":"Пауза","canceled":"Скасовано","unknown":"Невідомо",
-    "assigned":"Призначено","verified":"Перевірено",
-}
-SESSION_STATES = {
-    "no_chat":"Відкрийте чат для перегляду його завдань.",
-    "limit":"Черга завелика для цього огляду. Відкрийте Центр завдань.",
-    "unavailable":"Немає опублікованого мережевого стану.",
-    "observed":"Поточний знімок стану","paused":"Пауза",
-    "blocked":"Заблоковано","error":"Помилка сесії","canceled":"Скасовано",
-    "mixed_claims_complete":"Зафіксовано перевірені твердження; не доставка чи оплата.",
-    "network_wait":"Очікування мережі","stopped":"Сесію зупинено",
-    "terminal":"Останній стан сесії","waiting":"Очікування",
-}
+SESSION_STATES = frozenset(("no_chat","limit","unavailable","observed","paused",
+    "blocked","error","canceled","mixed_claims_complete","network_wait",
+    "stopped","terminal","waiting"))
 
 
 class LiveStudio(tk.Frame):
@@ -44,20 +25,21 @@ class LiveStudio(tk.Frame):
         self._timer=None
         self._signature=None
         self._source=tk.StringVar(value="local")
-        self._header=tk.StringVar(value="Live Studio")
+        self._labels={key:tk.StringVar(master=self,value=i18n.tr("studio."+key))
+                      for key in ("title","tasks","chat","network")}
         self._summary=tk.StringVar()
         self._detail=tk.StringVar()
         self._cost=tk.StringVar()
         head=tk.Frame(self,bg=theme.BG)
         head.pack(fill="x",padx=20,pady=(18,6))
-        tk.Label(head,text="Live Studio",font=("TkDefaultFont",19,"bold"),
+        tk.Label(head,textvariable=self._labels["title"],font=("TkDefaultFont",19,"bold"),
                  bg=theme.BG,fg=theme.FG).pack(side="left")
-        ttk.Button(head,text="Центр завдань",command=open_tasks).pack(side="right")
+        ttk.Button(head,textvariable=self._labels["tasks"],command=open_tasks).pack(side="right")
         modes=tk.Frame(self,bg=theme.BG)
         modes.pack(fill="x",padx=20,pady=4)
-        ttk.Radiobutton(modes,text="Поточний чат",variable=self._source,
+        ttk.Radiobutton(modes,textvariable=self._labels["chat"],variable=self._source,
                         value="local",command=self.refresh).pack(side="left")
-        self._remote=ttk.Radiobutton(modes,text="Мережева сесія (testnet)",
+        self._remote=ttk.Radiobutton(modes,textvariable=self._labels["network"],
                          variable=self._source,value="mixed",command=self.refresh,state="disabled")
         self._remote.pack(side="left",padx=12)
         tk.Label(self,textvariable=self._summary,bg=theme.BG,fg=theme.FG,
@@ -88,6 +70,13 @@ class LiveStudio(tk.Frame):
         self.bind("<Map>",self._mapped,add="+")
         self.bind("<Unmap>",self._unmapped,add="+")
         self.bind("<Destroy>",self._destroyed,add="+")
+        self._language_binding=master.bind(i18n.LANGUAGE_CHANGED,self._language_changed,add="+")
+
+    def _language_changed(self,event=None):
+        for key,var in self._labels.items():
+            var.set(i18n.tr("studio."+key))
+        self._signature=None
+        self.refresh()
 
     def attach_session(self,session):
         """Explicit local host attachment; never start or stop a session here."""
@@ -114,6 +103,11 @@ class LiveStudio(tk.Frame):
     def _destroyed(self,event):
         if event.widget is self:
             self._cancel_timer()
+            if self._language_binding:
+                try:
+                    self.master.unbind(i18n.LANGUAGE_CHANGED,self._language_binding)
+                except tk.TclError:
+                    pass
 
     def _cancel_timer(self):
         if self._timer is not None:
@@ -142,28 +136,30 @@ class LiveStudio(tk.Frame):
                 snapshot=local_snapshot(self.queue,self.chat_id_provider())
         except (ValueError,TypeError,AttributeError,KeyError):
             self._signature=None
-            self._summary.set("Стан недоступний")
-            self._detail.set("Не вдалося прочитати актуальний знімок.")
+            self._summary.set(i18n.tr("studio.error"))
+            self._detail.set(i18n.tr("studio.error_detail"))
             self._cost.set("")
             self._progress.configure(value=0,maximum=1)
             self.canvas.delete("all")
             return
-        signature=(snapshot,theme.current_mode())
+        signature=(snapshot,theme.current_mode(),i18n.get_lang())
         if signature==self._signature:
             return
         self._signature=signature
-        label="Перевірено" if snapshot.source=="mixed" else "Завершено в черзі"
-        self._summary.set(f"{label}: {snapshot.done} / {snapshot.total}   ·   Активні: {snapshot.active}   ·   Помилки: {snapshot.failed}"
-                          if snapshot.total is not None else "Кількість завдань недоступна")
+        label=i18n.tr("studio.status.verified" if snapshot.source=="mixed" else "studio.status.done")
+        self._summary.set(i18n.tr("studio.summary",label=label,done=snapshot.done,
+            total=snapshot.total,active=snapshot.active,failed=snapshot.failed)
+            if snapshot.total is not None else i18n.tr("studio.unknown_total"))
         self._progress.configure(maximum=max(1,snapshot.total or 0),value=snapshot.done)
-        detail=SESSION_STATES.get(snapshot.state,"Останній зафіксований стан")
+        detail=i18n.tr("studio.session."+(snapshot.state if snapshot.state in SESSION_STATES else "default"))
         if snapshot.source=="mixed":
-            detail="TESTNET · "+detail+" · Знімок сесії, не доказ доставки або оплати."
+            detail=i18n.tr("studio.testnet_detail",detail=detail)
         if snapshot.truncated:
-            detail+=" Показано перші 128 завдань."
+            detail+=" "+i18n.tr("studio.truncated")
         self._detail.set(detail)
         if snapshot.quote_micro is not None and snapshot.remaining_micro is not None:
-            self._cost.set(f"Ліміт оцінок: {snapshot.quote_micro/1e6:.6f} CHPOK використано в кошторисі · залишок {snapshot.remaining_micro/1e6:.6f} · не списання")
+            self._cost.set(i18n.tr("studio.quote",quoted=snapshot.quote_micro/1e6,
+                                   remaining=snapshot.remaining_micro/1e6))
         else:
             self._cost.set("")
         self._draw(snapshot.nodes)
@@ -173,7 +169,7 @@ class LiveStudio(tk.Frame):
         c.configure(bg=theme.BG_CARD)
         c.delete("all")
         if not nodes:
-            c.create_text(24,28,anchor="nw",text="Завдання з'являться після планування.",
+            c.create_text(24,28,anchor="nw",text=i18n.tr("studio.empty"),
                           fill=theme.FG_DIM)
             c.configure(scrollregion=(0,0,640,280))
             return
@@ -204,8 +200,8 @@ class LiveStudio(tk.Frame):
             c.create_rectangle(x,y,x+192,y+64,fill=theme.BG_ELEVATED,
                                outline=color,width=2)
             c.create_text(x+10,y+10,anchor="nw",fill=theme.FG,
-                          text=f"{node.number:02d} · {LABELS[node.kind]}",width=174)
+                          text=i18n.tr("studio.node",number=node.number,kind=i18n.tr("studio.kind."+node.kind)),width=174)
             c.create_text(x+10,y+38,anchor="nw",fill=color,
-                          text=STATES[node.state],width=174)
+                          text=i18n.tr("studio.status."+node.state),width=174)
         c.configure(scrollregion=(0,0,max(x for x,y in positions.values())+216,
                                    max(y for x,y in positions.values())+88))
