@@ -174,8 +174,9 @@ class MeshCoordinator:
         client = self.client_for(request)
         if not isinstance(client,ThinClient):
             raise ValueError("Expected scoped thin client")
+        client._disclosure(request)
         for digest,body in blobs.items():
-            if stop() or not client.upload(digest,len(body),BytesIO(body),should_stop=stop):
+            if stop() or not client.upload(digest,len(body),BytesIO(body),request=request,should_stop=stop):
                 return None
         if stop():
             return None
