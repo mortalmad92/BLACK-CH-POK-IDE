@@ -965,10 +965,11 @@ class LedgerAuditTests(unittest.TestCase):
         raw = self.path.read_bytes()
         with patch.object(mesh, "default_chain_dir", return_value=self.path.parent), patch.object(
                 server.chain_process, "claim_chain_directory") as claim, patch.object(
-                mesh, "BlackChpokChain", wraps=mesh.BlackChpokChain) as open_chain:
+                mesh.BlackChpokChain, "__init__", side_effect=AssertionError("Wallet initialization forbidden")) as open_chain:
             # Audit uses BlackChpokChain.__new__ directly, not wallet initialization.
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(server.main(["serve"]), 2)
+            self.assertEqual(json.loads(out.getvalue())["code"], "LEGACY_OR_MISSING_SIGNATURE")
             claim.assert_called_once_with(self.path.parent)
             open_chain.assert_not_called()
         self.assertEqual(self.path.read_bytes(), raw)
