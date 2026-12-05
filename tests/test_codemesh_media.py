@@ -1,0 +1,120 @@
+"""Deferred regressions for multimodal contracts. No real model or network."""
+import struct
+import zlib
+import tempfile
+import unittest
+from dataclasses import replace
+from hashlib import sha256
+from pathlib import Path
+
+from blackchpok_ide.codemesh_media_protocol import (
+    MediaTask,MediaCapability,MediaObservation,MediaRequest,select_media_peer,
+)
+from blackchpok_ide.codemesh_media_artifacts import (
+    SIGNATURE,inspect_png,decode_png_worker,Asset,AssetDelivery,validate_delivery,
+)
+from blackchpok_ide.codemesh_media_privacy import prepare_media_grant,MediaDisclosure
+from blackchpok_ide.codemesh_media_quality import (
+    MediaEvidence,IMAGE_GATES,acceptance_preview,approval_message,
+)
+from blackchpok_ide.codemesh_privacy import RevocationStore
+from blackchpok_ide.codemesh_wire import public_key_hex
+
+D="a"*64
+P="b"*64
+PROMPT=b"Create a synthetic red square."
+
+
+def chunk(kind,body):
+    return struct.pack(">I",len(body))+kind+body+struct.pack(">I",zlib.crc32(kind+body)&0xffffffff)
+
+
+def png():
+    return (SIGNATURE+chunk(b"IHDR",struct.pack(">IIBBBBB",1,1,8,2,0,0,0))
+            +chunk(b"IDAT",zlib.compress(b"\x00\xff\x00\x00"))+chunk(b"IEND",b""))
+
+
+class MultimodalTests(unittest.TestCase):
+    def setUp(self):
+        self.task=MediaTask(D,"asset","image_generate",sha256(PROMPT).hexdigest(),D,
+            (),300,100,output_width=1,output_height=1,output_count=1,
+            max_output_bytes=4096,steps=20)
+        self.cap=MediaCapability(P,"operator",D,D,D,"image_generate",
+            0,0,1024,1,0,4096,30)
+        self.request=MediaRequest(self.task,"attempt",self.cap,70,200)
+
+    def test_capability_routing_rejects_wrong_modality_limits_and_stale(self):
+        obs=MediaObservation(self.cap,D,9500,9800,1000,70,200,1)
+        def choose(observations,now=100,budget=100):
+            return select_media_peer(self.task,observations,
+                approved_capabilities=(self.cap.digest,),benchmark=D,
+                now=now,remaining_micro=budget)
+        self.assertEqual(choose((obs,)),obs)
+        self.assertIsNone(choose((obs,),now=200))
+        self.assertIsNone(choose((obs,),budget=69))
+        self.assertIsNone(choose((replace(obs,capability=replace(self.cap,modality="vision")),)))
+        self.assertFalse(replace(self.cap,max_steps=10).supports(self.task))
+
+    def test_png_profile_and_delivery(self):
+        raw=png()
+        ref=inspect_png(raw)
+        self.assertEqual((ref.width,ref.height),(1,1))
+        self.assertEqual(decode_png_worker(raw,ref),ref)
+        for invalid in (raw+b"x",raw[:-1],raw[:33]+chunk(b"tEXt",b"note\x00private")+raw[33:]):
+            with self.assertRaises(ValueError):
+                inspect_png(invalid)
+        delivery=AssetDelivery(self.task.digest,(Asset("assets/red.png",ref),))
+        self.assertTrue(validate_delivery(self.task,delivery,allowed_paths=("assets/red.png",),
+                                          read_blob=lambda _:raw))
+        self.assertFalse(validate_delivery(self.task,delivery,allowed_paths=("assets/other.png",),
+                                           read_blob=lambda _:raw))
+
+    def test_media_consent_and_persistent_revocation(self):
+        raw=png()
+        task=replace(self.task,modality="vision",references=(inspect_png(raw),),
+                     output_width=0,output_height=0,output_count=0,steps=0)
+        cap=replace(self.cap,modality="vision",input_images=1,input_pixels=1024,
+                    input_bytes=4096,output_images=0,output_pixels=0,max_steps=0)
+        req=MediaRequest(task,"attempt",cap,70,200)
+        with self.assertRaises(PermissionError):
+            prepare_media_grant(req,prompt=PROMPT,prompt_class="synthetic",
+                                images=((raw,"private"),),expires=180,confirmed=True)
+        grant=prepare_media_grant(req,prompt=PROMPT,prompt_class="synthetic",
+                                 images=((raw,"synthetic"),),expires=180,confirmed=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"revocations.sqlite"
+            def policy():
+                return MediaDisclosure(req,grant,RevocationStore(path,manifest=D),clock=lambda:100)
+            p=policy()
+            args=dict(recipient=P,digest=sha256(raw).hexdigest(),offset=0,body=raw)
+            self.assertTrue(p.authorize_chunk(**args))
+            with self.assertRaises(PermissionError):
+                p.authorize_chunk(**dict(args,body=raw+b"x"))
+            p.revoke()
+            with self.assertRaises(PermissionError):
+                policy().authorize_chunk(**args)
+
+    def test_image_evidence_and_human_approval(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        reviewer=Ed25519PrivateKey.generate()
+        buyer=Ed25519PrivateKey.generate()
+        key,buyer_key=public_key_hex(reviewer),public_key_hex(buyer)
+        e=MediaEvidence(self.request.digest,D,self.task.rubric_digest,key,D,190,
+                        tuple(sorted((g,"PASS") for g in IMAGE_GATES)))
+        e=replace(e,signature=reviewer.sign(e.message()).hex())
+        def preview(signature="",reviewers=None,result=D):
+            return acceptance_preview(self.request,e,result_digest=result,
+                reviewers=reviewers if reviewers is not None else {key:("independent",D)},
+                buyer=buyer_key,now=100,approval_signature=signature)
+        self.assertFalse(preview()["evidence_accepted"])
+        sig=buyer.sign(approval_message(self.request,e,buyer_key)).hex()
+        accepted=preview(sig)
+        self.assertTrue(accepted["evidence_accepted"])
+        self.assertFalse(accepted["spend_authorized"])
+        self.assertEqual(accepted["estimated_accepted_micro"],70)
+        self.assertEqual(preview(sig,reviewers={key:("operator",D)})["estimated_accepted_micro"],0)
+        self.assertEqual(preview(sig,result=P)["estimated_accepted_micro"],0)
+
+
+if __name__=="__main__":
+    unittest.main()
