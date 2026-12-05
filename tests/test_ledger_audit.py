@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from blackchpok_ide import ledger_audit as audit
+from blackchpok_ide import ledger_migration as migration
 from blackchpok_ide import swarm_mesh as mesh
 
 
@@ -194,6 +195,72 @@ class LedgerAuditTests(unittest.TestCase):
         self.assertEqual(row["historical_governance_message"], "VALID_WITH_EMBEDDED_KEY")
         self.assertEqual(row["owner_key"], "NONCANONICAL")
         self.assertEqual(report["status"], "BLOCKED")
+
+
+    def test_archive_review_preserves_blocked_history_without_authorizing(self):
+        legacy = self.block(1, self.genesis.block_hash, "OWNER_MINT",
+                            self.address, "fixture", "a"*64, amount=1.)
+        self.write([self.genesis, legacy])
+        raw = self.path.read_bytes()
+        with patch.object(mesh.BlackChpokChain, "__init__", side_effect=AssertionError("wallet access")):
+            manifest, strict = migration.prepare_archive(raw)
+            review = migration.review_file(self.path)
+        self.assertEqual(strict["code"], "LEGACY_OR_MISSING_SIGNATURE")
+        self.assertEqual(manifest["purpose"], migration.PURPOSE)
+        self.assertEqual(review["status"], "REVIEW_REQUIRED")
+        self.assertFalse(review["activation_authorized"])
+        self.assertFalse(review["attestation_created"])
+        self.assertNotIn(manifest["archive_sha256"], json.dumps(review))
+        self.assertEqual(self.path.read_bytes(), raw)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_archive_attestation_is_exact_and_canonical(self):
+        self.write([self.genesis])
+        raw = self.path.read_bytes()
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            manifest, _ = migration.prepare_archive(raw)
+            sig = mesh.sign_ed25519_message(self.private, migration.archive_message(manifest))
+            self.assertTrue(migration.verify_archive_attestation(raw, manifest, sig))
+            self.assertFalse(migration.verify_archive_attestation(raw + b" ", manifest, sig))
+            self.assertFalse(migration.verify_archive_attestation(
+                raw, dict(manifest, purpose="AUTHORIZE_STATE"), sig))
+            self.assertFalse(migration.verify_archive_attestation(
+                raw, dict(manifest, block_count=True), sig))
+            self.assertFalse(migration.verify_archive_attestation(raw, manifest, "a"*64))
+            other_priv, _ = mesh.generate_ed25519_keypair("untrusted archive signer")
+            other_sig = mesh.sign_ed25519_message(other_priv, migration.archive_message(manifest))
+            self.assertFalse(migration.verify_archive_attestation(raw, manifest, other_sig))
+        self.assertFalse(migration.verify_archive_attestation(raw, manifest, sig))
+
+    def test_archive_rejects_duplicate_json_and_hash_tampering(self):
+        self.write([self.genesis])
+        raw = self.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "ARCHIVE_STRUCTURE_INVALID"):
+            migration.prepare_archive(raw.replace(b'"index": 0', b'"index": 0, "index": 0'))
+        self.write([replace(self.genesis, block_hash="0"*64)])
+        self.assertEqual(migration.review_file(self.path)["status"], "BLOCKED")
+
+    def test_archive_rejects_invalid_position_and_negative_amount(self):
+        wrong = self.block(2, self.genesis.block_hash, "OWNER_MINT",
+                           self.address, "fixture", "a"*64, amount=1.)
+        self.write([self.genesis, wrong])
+        self.assertEqual(migration.review_file(self.path)["code"], "ARCHIVE_STRUCTURE_INVALID")
+        negative = self.block(1, self.genesis.block_hash, "OWNER_MINT",
+                              self.address, "fixture", "a"*64, amount=-1.)
+        self.write([self.genesis, negative])
+        self.assertEqual(migration.review_file(self.path)["code"], "ARCHIVE_STRUCTURE_INVALID")
+
+    def test_archive_cli_is_redacted_and_refuses_other_paths(self):
+        self.write([self.genesis])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(migration.main(["--ledger", str(self.path)]), 0)
+        report = json.loads(out.getvalue())
+        self.assertFalse(report["activation_authorized"])
+        self.assertNotIn(self.genesis.block_hash, out.getvalue())
+        with patch.object(Path, "open", side_effect=AssertionError("Unexpected read")):
+            self.assertEqual(migration.review_file(self.path.with_name("owner_master.key"))["code"],
+                             "ARCHIVE_UNAVAILABLE")
 
 
 if __name__ == "__main__":
