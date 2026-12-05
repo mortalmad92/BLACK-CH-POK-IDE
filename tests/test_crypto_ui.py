@@ -159,5 +159,72 @@ class BackupDialogTests(unittest.TestCase):
         self.assertNotIn("synthetic-sensitive-error", str(self.messagebox.showwarning.call_args))
 
 
+class OwnerOperationDialogTests(unittest.TestCase):
+    def setUp(self):
+        self.chain = Mock()
+        self.chain.is_2fa_confirmed.return_value = True
+        self.chain.get_onchain_2fa_commitment.return_value = ""
+        self.ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain),
+                                  _require_owner_access=Mock(return_value=True))
+        for name in ("messagebox", "simpledialog", "ask_2fa_numpad_dialog"):
+            p = patch.object(wallet_dialog, name)
+            setattr(self, name, p.start())
+            self.addCleanup(p.stop)
+        self.messagebox.askyesnocancel.return_value = True
+        self.ask_2fa_numpad_dialog.return_value = "123456"
+        self.revision = "a" * 32
+        self.digest = "b" * 64
+        self.phrase = "synthetic independent owner phrase"
+        self.simpledialog.askstring.side_effect = [self.revision, self.digest, self.phrase]
+
+    def invoke(self, operation="mint", **params):
+        return wallet_dialog.WalletCabinetDialog._execute_owner_action(
+            self.ui, operation, **params)
+
+    def test_encrypted_owner_operations_forward_only_selected_credentials(self):
+        for operation, method, params in (
+                ("mint", self.chain.owner_mint_tokens, {"recipient": "fixture", "amount": 1}),
+                ("governance", self.chain.owner_update_economics, {"worker_pct": 90}),
+                ("transfer", self.chain.transfer, {"recipient": "fixture", "amount": 2})):
+            self.simpledialog.askstring.side_effect = [self.revision, self.digest, self.phrase]
+            self.assertIs(self.invoke(operation, **params), method.return_value)
+            method.assert_called_once_with(**params, totp_code="123456",
+                encrypted_owner=(self.revision, self.digest, self.phrase))
+
+    def test_explicit_legacy_choice_does_not_prompt_for_owner_phrase(self):
+        self.messagebox.askyesnocancel.return_value = False
+        self.invoke(amount=1)
+        self.chain.owner_mint_tokens.assert_called_once_with(amount=1, totp_code="123456")
+        self.simpledialog.askstring.assert_not_called()
+
+    def test_cancelled_owner_operation_never_invokes_core(self):
+        self.messagebox.askyesnocancel.return_value = None
+        self.assertIsNone(self.invoke())
+        self.messagebox.askyesnocancel.return_value = True
+        self.simpledialog.askstring.side_effect = [self.revision, self.digest, None]
+        self.assertIsNone(self.invoke())
+        self.chain.owner_mint_tokens.assert_not_called()
+
+    def test_owner_rebind_and_invalid_checkpoint_do_not_execute(self):
+        self.ask_2fa_numpad_dialog.return_value = "REBIND_NEEDED"
+        self.assertIsNone(self.invoke())
+        self.simpledialog.askstring.assert_not_called()
+        self.ask_2fa_numpad_dialog.return_value = "123456"
+        self.simpledialog.askstring.side_effect = [self.revision, "invalid"]
+        self.assertIsNone(self.invoke())
+        self.chain.owner_mint_tokens.assert_not_called()
+
+    def test_owner_backend_failure_never_retries_or_displays_secret(self):
+        self.chain.owner_mint_tokens.side_effect = RuntimeError(self.phrase)
+        self.assertIsNone(self.invoke(amount=1))
+        self.chain.owner_mint_tokens.assert_called_once()
+        self.assertNotIn(self.phrase, str(self.messagebox.showerror.call_args))
+
+    def test_owner_access_revoked_after_prompt_aborts_operation(self):
+        self.ui._require_owner_access.side_effect = [True, False]
+        self.assertIsNone(self.invoke())
+        self.chain.owner_mint_tokens.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

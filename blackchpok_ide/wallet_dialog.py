@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 
 def format_chpok_amount(val: float) -> str:
@@ -513,6 +514,69 @@ class WalletCabinetDialog(tk.Toplevel):
                 "Перевірте завершення синхронізації у хмарному клієнті. "
                 "Активні ключі не змінено; це резервний знімок, а не активне шифрування.",
                 parent=self)
+
+    def _execute_owner_action(self, operation: str, **parameters):
+        """Select signing backend for one operation; cancellation never falls back."""
+        if not self._require_owner_access():
+            return None
+        chain = self.node.chain
+        title = "BlackChpok · OWNER"
+        methods = {"mint": chain.owner_mint_tokens,
+                   "governance": chain.owner_update_economics,
+                   "transfer": chain.transfer}
+        if operation not in methods:
+            raise ValueError("Unknown owner operation.")
+        use_encrypted = messagebox.askyesnocancel(
+            title, "Оберіть ключ для цієї операції.\n\n"
+            "Так — незалежний зашифрований ключ OWNER.\n"
+            "Ні — наявний незашифрований ключ (режим сумісності).\n"
+            "Скасувати — не виконувати операцію.", parent=self)
+        if use_encrypted is None:
+            return None
+        code = ""
+        phrase = None
+        options = {}
+        try:
+            if (chain.is_2fa_confirmed()
+                    or chain.get_onchain_2fa_commitment(chain.address)
+                    or chain.get_onchain_2fa_commitment(swarm_mesh.OWNER_TREASURY_ADDRESS)):
+                code = ask_2fa_numpad_dialog(
+                    self, chain, title, "Підтвердьте операцію OWNER через Google Authenticator.")
+                if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
+                    return None
+            if use_encrypted:
+                revision = simpledialog.askstring(
+                    title, "Ідентифікатор версії OWNER (32 hex-символи):", parent=self)
+                if revision is None:
+                    return None
+                revision = revision.strip().lower()
+                checkpoint = simpledialog.askstring(
+                    title, "Довірена контрольна сума OWNER (64 hex-символи, з незалежної копії):",
+                    parent=self)
+                if checkpoint is None:
+                    return None
+                checkpoint = checkpoint.strip().lower()
+                if not re.fullmatch(r"[0-9a-f]{32}", revision) or not re.fullmatch(r"[0-9a-f]{64}", checkpoint):
+                    messagebox.showwarning(title, "Неправильний формат версії або контрольної суми.", parent=self)
+                    return None
+                phrase = simpledialog.askstring(title, "Незалежна фраза відновлення OWNER:",
+                                                 show="*", parent=self)
+                if not phrase:
+                    return None
+                options["encrypted_owner"] = (revision, checkpoint, phrase)
+            # Recheck authorization after modal dialogs; don't rely on a stale tab.
+            if not self._require_owner_access():
+                return None
+            return methods[operation](**parameters, totp_code=code, **options)
+        except Exception:
+            # Credentials and provider error details must not reach the UI or log.
+            messagebox.showerror(title,
+                "Операцію не підтверджено. Перевірте дані та стан реєстру. "
+                "Автоматичний перехід на інший ключ не виконувався.", parent=self)
+            return None
+        finally:
+            options.clear()
+            phrase = code = None
 
     def _require_owner_access(self) -> bool:
         if self._sync_owner_access():
@@ -1308,10 +1372,20 @@ class WalletCabinetDialog(tk.Toplevel):
 
         def _send():
             try:
-                t_code = ""
-                if self.node.chain.is_2fa_confirmed():
-                    t_code = ask_2fa_numpad_dialog(self, self.node.chain, "BlackChpok On-Chain 2FA", "\u041e\u0431\u043e\u0432'\u044f\u0437\u043a\u043e\u0432\u0435 \u043f\u0456\u0434\u0442\u0432\u0435\u0440\u0434\u0436\u0435\u043d\u043d\u044f \u0432\u0438\u0432\u043e\u0434\u0443 $CHPOK:")
-                blk = self.node.chain.transfer(recipient=rcp_v.get(), amount=float(amt_v.get()), totp_code=t_code)
+                if self.node.chain.is_owner():
+                    blk = self._execute_owner_action("transfer",
+                        recipient=rcp_v.get(), amount=float(amt_v.get()))
+                    if blk is None:
+                        return
+                else:
+                    t_code = ""
+                    if self.node.chain.is_2fa_confirmed():
+                        t_code = ask_2fa_numpad_dialog(self, self.node.chain,
+                            "BlackChpok On-Chain 2FA", "Підтвердьте переказ $CHPOK:")
+                        if not isinstance(t_code, str) or not re.fullmatch(r"[0-9]{6}", t_code):
+                            return
+                    blk = self.node.chain.transfer(recipient=rcp_v.get(),
+                                                   amount=float(amt_v.get()), totp_code=t_code)
                 p2p = getattr(self.master, "swarm_p2p", None)
                 sent_n = p2p.broadcast_block(blk) if p2p is not None else 0
                 self._refresh_live_views()
@@ -1938,27 +2012,19 @@ class WalletCabinetDialog(tk.Toplevel):
         def _save_and_broadcast() -> None:
             if not self._require_owner_access():
                 return
-            code_2fa = ""
-            if self.node.chain.is_2fa_confirmed():
-                code_2fa = ask_2fa_numpad_dialog(
-                    self, self.node.chain,
-                    "Owner Governance 2FA",
-                    "\u041f\u0456\u0434\u0442\u0432\u0435\u0440\u0434\u044c\u0442\u0435 \u0437\u043c\u0456\u043d\u0443 \u043f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u0456\u0432 \u043c\u0435\u0440\u0435\u0436\u0456 (PIN + Google Auth):",
-                )
-                if not code_2fa:
-                    return
             try:
                 cf_val = max(0.0000001, round(float(v_chat_fee.get()), 8))
             except Exception:
                 cf_val = 0.0000034
             try:
-                new_p = self.node.chain.owner_update_economics(
+                new_p = self._execute_owner_action("governance",
                     worker_pct=v_worker.get(), treasury_pct=v_treasury.get(),
                     burn_pct=v_burn.get(), reward_per_1k=v_rate.get(),
                     min_vram=float(self.node.chain.params.get("min_vram_gb", 6.0)),
                     chat_base_fee=cf_val,
-                    totp_code=code_2fa,
                 )
+                if new_p is None:
+                    return
                 p2p = getattr(self.master, "swarm_p2p", None)
                 if p2p is not None:
                     threading.Thread(target=p2p.broadcast_governance, args=(new_p,), daemon=True).start()
@@ -2058,21 +2124,13 @@ class WalletCabinetDialog(tk.Toplevel):
             if amt <= 0:
                 messagebox.showwarning("BlackChpok Mint", "\u0412\u0432\u0435\u0434\u0456\u0442\u044c \u043a\u043e\u0440\u0435\u043a\u0442\u043d\u0443 \u0441\u0443\u043c\u0443 $CHPOK.", parent=self)
                 return
-            code_2fa = ""
-            if self.node.chain.is_2fa_confirmed():
-                code_2fa = ask_2fa_numpad_dialog(
-                    self, self.node.chain,
-                    "Owner Mint 2FA",
-                    f"\u041f\u0456\u0434\u0442\u0432\u0435\u0440\u0434\u044c\u0442\u0435 \u043a\u0430\u0440\u0431\u0443\u0432\u0430\u043d\u043d\u044f {amt:,.2f} $CHPOK (PIN + Google Auth):",
-                )
-                if not code_2fa:
-                    return
             try:
-                blk = self.node.chain.owner_mint_tokens(
+                blk = self._execute_owner_action("mint",
                     recipient=mint_rcp_v.get().strip(),
                     amount=amt,
-                    totp_code=code_2fa,
                 )
+                if blk is None:
+                    return
                 p2p = getattr(self.master, "swarm_p2p", None)
                 if p2p is not None:
                     threading.Thread(target=p2p.broadcast_block, args=(blk,), daemon=True).start()
