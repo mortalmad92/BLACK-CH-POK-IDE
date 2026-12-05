@@ -870,5 +870,109 @@ class LedgerAuditTests(unittest.TestCase):
         self.assertNotIn(other, json.dumps(evidence))
 
 
+    def test_rotation_preserves_unattributed_balances_and_requires_three_signatures(self):
+        from blackchpok_ide import member_rotation as rotation
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, legacy, canonical, member = self._transition_fixture(include_other=True)
+            raw = self.path.read_bytes()
+            new_secret = "synthetic independent replacement member"
+            new_public = rotation._public(new_secret)
+            plan = rotation.prepare_rotation(raw, receipt, old_public=member,
+                                             legacy_address=legacy, new_public=new_public)
+            other = "chpok1" + "e"*38
+            self.assertEqual(plan["unresolved_accounts_micro_chpok"], {other: 1_000_000})
+            self.assertEqual(plan["opening_accounts_micro_chpok"][other], 1_000_000)
+            self.assertEqual(plan["opening_accounts_micro_chpok"][plan["new_canonical_address"]], 1_000_392)
+            self.assertNotIn(legacy, plan["opening_accounts_micro_chpok"])
+            self.assertNotIn(canonical, plan["opening_accounts_micro_chpok"])
+            self.assertFalse(plan["activation_authorized"])
+            certificate = {"plan": plan, "signatures": {
+                "OLD_MEMBER": rotation._sign(chain._secret, rotation.message(plan, "OLD_MEMBER")),
+                "NEW_MEMBER": rotation._sign(new_secret, rotation.message(plan, "NEW_MEMBER")),
+                "OWNER": mesh.sign_ed25519_message(self.private, rotation.message(plan, "OWNER"))}}
+            self.assertTrue(rotation.verify_rotation(raw, receipt, certificate))
+            for role in rotation.ROLES:
+                changed = dict(certificate, signatures=dict(certificate["signatures"], **{role: "a"*128}))
+                self.assertFalse(rotation.verify_rotation(raw, receipt, changed))
+            self.assertFalse(rotation.verify_rotation(raw+b" ", receipt, certificate))
+            self.assertFalse(rotation.verify_rotation(raw, receipt,
+                dict(certificate, plan=dict(plan, activation_authorized=True))))
+
+    def test_rotation_encrypted_staging_and_missing_copy_recovery(self):
+        from blackchpok_ide import member_rotation as rotation, device_key_store as device
+        from blackchpok_ide import portable_key_vault as vault
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, _, _, _ = self._transition_fixture(include_other=True)
+            local, cloud = self.path.parent / "local", self.path.parent / "cloud"
+            local.mkdir()
+            cloud.mkdir()
+            chain.wallet_path = local / "chpok_wallet.key"
+            wallet = dict(chain._read_wallet_data(), totp_confirmed=True,
+                          totp_secret=chain.totp_secret, key_id="fixture")
+            chain._read_wallet_data.return_value = wallet
+            chain.wallet_path.write_text(json.dumps(wallet), encoding="utf-8")
+            original = chain.wallet_path.read_bytes()
+            raw = self.path.read_bytes()
+            phrase = "synthetic recovery phrase 123"
+            with patch.object(mesh, "find_desktop_gdrive_vault", return_value=cloud), patch.object(
+                    device, "require_review_receipt", return_value=receipt):
+                staged = rotation.stage_rotation(chain, encrypted_owner=("revision", "checkpoint", "phrase"),
+                    recovery_passphrase=phrase, totp_code="123456", consent=True)
+            self.assertTrue(rotation.verify_recovery_metadata(raw, receipt, staged))
+            self.assertFalse(rotation.verify_recovery_metadata(raw, receipt,
+                dict(staged, checkpoint="f"*64)))
+            local_stage, cloud_stage = rotation._staging_dirs(local, cloud)
+            left, right = vault._revision_dirs(local_stage, cloud_stage, staged["revision"])
+            self.assertEqual((left / rotation.REVIEW_FILE).read_bytes(), (right / rotation.REVIEW_FILE).read_bytes())
+            (right / rotation.REVIEW_FILE).unlink()
+            (right / "chpok_wallet.key.enc").unlink()
+            recovered = rotation.recover_staged_review(raw, receipt, staged["revision"],
+                recovery_passphrase=phrase, local_dir=local, cloud_dir=cloud, repair=True)
+            self.assertEqual(recovered, staged)
+            self.assertTrue((right / rotation.REVIEW_FILE).is_file())
+            self.assertTrue((right / "chpok_wallet.key.enc").is_file())
+            result = rotation.verify_staged_rotation(raw, receipt, staged,
+                recovery_passphrase=phrase, local_dir=local, cloud_dir=cloud)
+            self.assertEqual(result["status"], "STAGED_ROTATION_VERIFIED")
+            self.assertEqual(result["unresolved_account_count"], 1)
+            self.assertFalse(result["activation_authorized"])
+            self.assertEqual(chain.wallet_path.read_bytes(), original)
+            self.assertEqual(self.path.read_bytes(), raw)
+            chain._save_chain.assert_not_called()
+
+    def test_rotation_refuses_wrong_authenticator_before_creating_staging(self):
+        from blackchpok_ide import member_rotation as rotation, device_key_store as device
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, _, _, _ = self._transition_fixture()
+            local, cloud = self.path.parent / "local", self.path.parent / "cloud"
+            local.mkdir()
+            cloud.mkdir()
+            chain.wallet_path = local / "chpok_wallet.key"
+            chain.verify_authenticator_login.return_value = False
+            auth = ("revision", "checkpoint", "phrase")
+            with patch.object(mesh, "find_desktop_gdrive_vault", return_value=cloud), patch.object(
+                    device, "require_review_receipt", return_value=receipt):
+                with self.assertRaises(PermissionError):
+                    rotation.stage_rotation(chain, encrypted_owner=auth,
+                        recovery_passphrase="synthetic recovery phrase", consent=True, totp_code="123456")
+            self.assertFalse((local / rotation.STAGING).exists())
+            self.assertFalse((cloud / rotation.STAGING).exists())
+
+    def test_standalone_server_refuses_unaudited_history_before_wallet_open(self):
+        from blackchpok_ide import chain_server as server
+        self.write([self.genesis, self.block(1, self.genesis.block_hash, "OWNER_MINT",
+                                          self.address, "fixture", "a"*64, amount=1.)])
+        raw = self.path.read_bytes()
+        with patch.object(mesh, "default_chain_dir", return_value=self.path.parent), patch.object(
+                server.chain_process, "claim_chain_directory") as claim, patch.object(
+                mesh, "BlackChpokChain", wraps=mesh.BlackChpokChain) as open_chain:
+            # Audit uses BlackChpokChain.__new__ directly, not wallet initialization.
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(server.main(["serve"]), 2)
+            claim.assert_called_once_with(self.path.parent)
+            open_chain.assert_not_called()
+        self.assertEqual(self.path.read_bytes(), raw)
+
+
 if __name__ == "__main__":
     unittest.main()
