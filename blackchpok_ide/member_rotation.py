@@ -219,19 +219,51 @@ def stage_rotation(chain, *, encrypted_owner: tuple[str, str, str],
         wallet_raw = json.dumps(updated, sort_keys=True, allow_nan=False).encode()
         revision = vault.create_encrypted_revision(wallet_raw, recovery_passphrase, local_dir, cloud_dir)
         checkpoint = vault.verify_revision_checkpoint(revision, recovery_passphrase, local_dir, cloud_dir)
-        return {"certificate": certificate, "revision": revision,
-                "checkpoint": checkpoint, "activation_authorized": False}
+        staged = {"certificate": certificate, "revision": revision,
+                  "checkpoint": checkpoint, "activation_authorized": False}
+        backup_message = recovery_message(staged)
+        # Bind the exact encrypted revision to the certified new key. A
+        # substituted valid backup of the same address must not be accepted.
+        staged["recovery_signature"] = _sign(new_secret, backup_message)
+        if not verify_recovery_metadata(raw, receipt, staged):
+            raise PermissionError("Rotation backup authentication failed.")
+        return staged
+
+
+def recovery_message(staged: dict) -> str:
+    return DOMAIN + ":RECOVERY:" + transition._canonical({
+        "certificate_sha256": transition._hash(staged["certificate"]),
+        "revision": staged["revision"], "checkpoint": staged["checkpoint"],
+        "activation_authorized": False,
+    })
+
+
+def verify_recovery_metadata(raw: bytes, receipt: dict, staged: dict) -> bool:
+    try:
+        return (type(staged) is dict
+                and set(staged) == {"certificate", "revision", "checkpoint",
+                                    "activation_authorized", "recovery_signature"}
+                and staged["activation_authorized"] is False
+                and isinstance(staged["revision"], str)
+                and len(staged["revision"]) == 32
+                and all(c in "0123456789abcdef" for c in staged["revision"])
+                and isinstance(staged["checkpoint"], str)
+                and bool(transition.HEX64.fullmatch(staged["checkpoint"]))
+                and isinstance(staged["recovery_signature"], str)
+                and bool(transition.HEX128.fullmatch(staged["recovery_signature"]))
+                and verify_rotation(raw, receipt, staged["certificate"])
+                and mesh.verify_ed25519_signature(
+                    staged["certificate"]["plan"]["new_public"],
+                    recovery_message(staged), staged["recovery_signature"]))
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+        return False
 
 
 def verify_staged_rotation(raw: bytes, receipt: dict, staged: dict, *,
                            recovery_passphrase: str, local_dir: Path,
                            cloud_dir: Path) -> dict:
     """Recover/repair only the staged encrypted revision, never live credentials."""
-    if (type(staged) is not dict or set(staged) != {"certificate", "revision", "checkpoint", "activation_authorized"}
-            or staged["activation_authorized"] is not False
-            or not verify_rotation(raw, receipt, staged["certificate"])
-            or not isinstance(staged["checkpoint"], str)
-            or not transition.HEX64.fullmatch(staged["checkpoint"])):
+    if not verify_recovery_metadata(raw, receipt, staged):
         raise PermissionError("Invalid rotation recovery metadata.")
     local, cloud = _staging_dirs(local_dir, cloud_dir)
     recovered = vault.recover_encrypted_revision(staged["revision"], "wallet",
@@ -240,7 +272,7 @@ def verify_staged_rotation(raw: bytes, receipt: dict, staged: dict, *,
     plan = staged["certificate"]["plan"]
     if (wallet.get("address") != plan["new_canonical_address"]
             or _public(wallet["secret"]) != plan["new_public"]
-            or wallet.get("onchain_2fa_commitment") != plan["retained_authenticator_commitment"]):
+            or (wallet.get("onchain_2fa_commitment") or None) != plan["retained_authenticator_commitment"]):
         raise PermissionError("Recovered rotation identity or binding mismatch.")
     return {"status": "STAGED_ROTATION_VERIFIED", "activation_authorized": False,
             "unresolved_account_count": len(plan["unresolved_accounts_micro_chpok"])}
