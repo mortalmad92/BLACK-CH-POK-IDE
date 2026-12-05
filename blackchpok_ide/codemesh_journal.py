@@ -344,21 +344,18 @@ class PieceJournal:
                 or delivery.job_digest != self.manifest_digest
                 or delivery.base_digest != self.manifest.base_digest):
             raise ValueError("Delivery scope mismatch")
-        with self._transaction() as db:
-            self._expire(db,self._now())
-            verified = self._verified_entries(db,self._now())
-            if verified is None or merkle_root(verified[0])!=delivery.piece_root:
-                return payment_preview(self.manifest,accepted=False,agreed_micro=agreed_micro)
         return self.group_preview(group_delivery_digest(delivery,final_tree_digest),
-                                  evidence,agreed_micro)
+                                  evidence,agreed_micro,expected_piece_root=delivery.piece_root)
 
-    def group_preview(self, final_tree_digest, evidence, agreed_micro):
+    def group_preview(self, final_tree_digest, evidence, agreed_micro, *, expected_piece_root=None):
         """Check integrated-tree attestation; return NO actual spending authority.
 
         Delivery/preimage reconciliation and real escrow/finality are not yet
         implemented. Even a positive preview must not trigger a payment.
         """
         digest_value(final_tree_digest)
+        if expected_piece_root is not None:
+            digest_value(expected_piece_root)
         with self._transaction() as db:
             now = self._now()
             self._expire(db,now)
@@ -370,6 +367,7 @@ class PieceJournal:
                 request = json.loads(row[0])
                 root = merkle_root(entries)
                 accepted = (request["piece_root"] == root
+                    and (expected_piece_root is None or expected_piece_root==root)
                     and evidence.environment_digest in self.environments
                     and verify_evidence(evidence, manifest=self.manifest,
                         subject="group", attempt=request["attempt_id"],
