@@ -69,6 +69,9 @@ class WorkerRoleAdapter:
         total = 0
         for digest in request.blob_digests:
             chunks,offset = [],0
+            size = self.store.complete_size((digest,),authorized=request.blob_digests)
+            if size is None:
+                raise ValueError("Incomplete immutable input")
             while True:
                 if stop():
                     return None
@@ -81,9 +84,7 @@ class WorkerRoleAdapter:
                 if total>request.input_bytes:
                     raise ValueError("Actual input exceeds approved bound")
                 offset += len(chunk)
-                # The store exposes a complete size for each immutable blob.
-                size = self.store.complete_size((digest,),authorized=request.blob_digests)
-                if size is None or offset>size:
+                if offset>size:
                     raise ValueError("Stored blob changed")
                 if offset==size:
                     break
