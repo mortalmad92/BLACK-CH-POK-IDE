@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from contextlib import contextmanager
-from hashlib import sha256
 import json
 import sqlite3
 from time import time
@@ -144,12 +143,15 @@ class ReputationBook:
         for obj in (*self.providers.values(),*self.evaluators.values()):
             if key_operators.setdefault(obj.key,obj.operator)!=obj.operator:
                 raise ValueError("Inconsistent operator attribution")
+        self.registry_digest=commitment("reputation-registry-v1",[
+            sorted(self.providers),sorted((e.key,e.operator) for e in self.evaluators.values()),
+            sorted(self.benchmarks)])
         with self._db() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS scope (id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT, highwater INTEGER)")
-            row=db.execute("SELECT digest FROM scope WHERE id=1").fetchone()
+            db.execute("CREATE TABLE IF NOT EXISTS scope (id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT, highwater INTEGER, registry TEXT)")
+            row=db.execute("SELECT digest,registry FROM scope WHERE id=1").fetchone()
             if row is None:
-                db.execute("INSERT INTO scope VALUES (1,?,0)",(self.scope,))
-            elif row[0]!=self.scope:
+                db.execute("INSERT INTO scope VALUES (1,?,0,?)",(self.scope,self.registry_digest))
+            elif row!=(self.scope,self.registry_digest):
                 raise ValueError("Reputation scope mismatch")
             db.execute("""CREATE TABLE IF NOT EXISTS challenges (
                 digest TEXT PRIMARY KEY, payload BLOB NOT NULL, bucket TEXT NOT NULL UNIQUE,
@@ -224,7 +226,8 @@ class ReputationBook:
                 or challenge.identity not in self.providers
                 or challenge.benchmark not in self.benchmarks
                 or challenge.evaluator not in self.evaluators
-                or assessment.total!=self.benchmarks[challenge.benchmark].cases):
+                or assessment.total!=self.benchmarks[challenge.benchmark].cases
+                or assessment.elapsed_ms>(challenge.deadline-challenge.issued)*1000):
             return False
         provider=self.providers[challenge.identity]
         auditor=self.evaluators[challenge.evaluator]
