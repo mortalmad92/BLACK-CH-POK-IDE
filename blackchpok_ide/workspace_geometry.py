@@ -3,7 +3,7 @@ from __future__ import annotations
 
 # Preferred minimums, not hard widget constraints. Scale them down together
 # when a narrow window cannot fit every explicitly visible pane.
-_MINIMUM = {"chat": 260, "editor": 420, "context": 170, "preview": 380}
+_MINIMUM = {"chat": 260, "editor": 420, "context": 170, "preview": 380, "studio": 320}
 
 
 def pane_widths(total: int, panes: list[str], preferred: dict[str, int]) -> list[int]:
