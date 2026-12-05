@@ -266,19 +266,39 @@ def verify_recovery_metadata(raw: bytes, receipt: dict, staged: dict) -> bool:
 
 def verify_staged_rotation(raw: bytes, receipt: dict, staged: dict, *,
                            recovery_passphrase: str, local_dir: Path,
-                           cloud_dir: Path) -> dict:
-    """Recover/repair only the staged encrypted revision, never live credentials."""
+                           cloud_dir: Path, repair: bool = True,
+                           require_both: bool = False) -> dict:
+    """Verify staged identity before any optional missing-copy repair."""
     if not verify_recovery_metadata(raw, receipt, staged):
         raise PermissionError("Invalid rotation recovery metadata.")
     local, cloud = _staging_dirs(local_dir, cloud_dir)
-    recovered = vault.recover_encrypted_revision(staged["revision"], "wallet",
-        recovery_passphrase, local, cloud, expected_manifest_sha256=staged["checkpoint"])
-    wallet = json.loads(recovered)
+    left, right = vault._revision_dirs(local, cloud, staged["revision"])
+    manifest, encrypted, plaintext = vault._verified_revision(
+        left, right, staged["revision"], recovery_passphrase, staged["checkpoint"])
+    if set(plaintext) != {"wallet"}:
+        raise PermissionError("Unexpected role in staged member revision.")
+    wallet = json.loads(plaintext["wallet"])
     plan = staged["certificate"]["plan"]
     if (wallet.get("address") != plan["new_canonical_address"]
             or _public(wallet["secret"]) != plan["new_public"]
             or (wallet.get("onchain_2fa_commitment") or None) != plan["retained_authenticator_commitment"]):
         raise PermissionError("Recovered rotation identity or binding mismatch.")
+    if require_both:
+        for directory in (left, right):
+            for filename, blob in (*encrypted.items(), (vault._MANIFEST, manifest)):
+                if vault._read(directory / filename) != blob:
+                    raise PermissionError("Both staged revision copies required.")
+            if not (directory / REVIEW_FILE).is_file() or (directory / REVIEW_FILE).is_symlink():
+                raise PermissionError("Both staged review metadata copies required.")
+        confirmed = recover_staged_review(raw, receipt, staged["revision"],
+            recovery_passphrase=recovery_passphrase, local_dir=local_dir, cloud_dir=cloud_dir)
+        if confirmed != staged:
+            raise PermissionError("Staged metadata differs from verified rotation.")
+    if repair is True:
+        recovered = vault.recover_encrypted_revision(staged["revision"], "wallet",
+            recovery_passphrase, local, cloud, expected_manifest_sha256=staged["checkpoint"])
+        if recovered != plaintext["wallet"]:
+            raise PermissionError("Staged wallet changed during repair.")
     return {"status": "STAGED_ROTATION_VERIFIED", "activation_authorized": False,
             "unresolved_account_count": len(plan["unresolved_accounts_micro_chpok"])}
 
