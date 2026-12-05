@@ -100,7 +100,95 @@ def audit_blocks(blocks: list[mesh.ChpokBlock]) -> dict:
         return _report("LEDGER_VALIDATION_ERROR", count=len(blocks), **counts)
 
 
-def audit_file(path: Path) -> dict:
+
+# Detailed output is opt-in and bounded. Only fixed labels and positions
+# leave this process; the embedded key is used for diagnosis, not trust.
+MAX_DETAIL_BLOCKS = 256
+
+
+def _block_detail(position: int, b: mesh.ChpokBlock) -> dict:
+    if b.sender == "GENESIS":
+        kind = "GENESIS"
+    elif b.recipient == "CHPOK_GOVERNANCE":
+        kind = "GOVERNANCE"
+    elif b.recipient == "CHPOK_2FA_BIND":
+        kind = "AUTHENTICATOR_BINDING"
+    elif b.sender == "OWNER_MINT":
+        kind = "OWNER_MINT"
+    elif b.sender == "COINBASE_POI":
+        kind = "PROOF_OF_INFERENCE"
+    elif b.recipient == "CHPOK_GLOBAL_CHAT":
+        kind = "CHAT"
+    elif b.sender == mesh.OWNER_TREASURY_ADDRESS:
+        kind = "TREASURY_TRANSFER"
+    elif b.sender.startswith("chpok1"):
+        kind = "MEMBER_TRANSFER"
+    else:
+        kind = "OTHER"
+
+    main, _, _ = b.signature.partition("|2FA:")
+    prefix, _, rest = main.partition(":")
+    key_match = "NOT_APPLICABLE"
+    verification = "NOT_CHECKED"
+    if prefix in ("ed25519", "owner_ed25519"):
+        scheme = "OWNER_ED25519" if prefix == "owner_ed25519" else "MEMBER_ED25519"
+        pub, sep, sig = rest.partition(":")
+        if not sep or not re.fullmatch(r"[0-9a-fA-F]{64}", pub) or not re.fullmatch(r"[0-9a-fA-F]{128}", sig):
+            verification = "MALFORMED"
+        elif prefix == "owner_ed25519":
+            key_match = "CANONICAL" if pub == mesh.OWNER_PUBLIC_KEY_HEX else "NONCANONICAL"
+            # Verify the signature with its stated key under the *current*
+            # message format. A valid result is NOT owner authorization.
+            try:
+                if kind == "GOVERNANCE":
+                    message = (f"TX:{b.index}:{b.prev_hash}:{b.sender}:"
+                               f"CHPOK_GOVERNANCE:0.0:0.0:0.0:{b.gpu_fingerprint}")
+                elif kind == "PROOF_OF_INFERENCE":
+                    message = (f"POI:{b.index}:{b.prev_hash}:{b.recipient}:"
+                               f"{float(b.amount_chpok)}:{float(b.fee_treasury)}:"
+                               f"{float(b.burned_chpok)}:{int(b.tokens_computed)}")
+                elif kind == "AUTHENTICATOR_BINDING":
+                    message = mesh._2fa_binding_signature_message(
+                        b.index, b.prev_hash, b.sender, b.gpu_fingerprint)
+                else:
+                    message = (f"TX:{b.index}:{b.prev_hash}:{b.sender}:{b.recipient}:"
+                               f"{float(b.amount_chpok)}:{float(b.fee_treasury)}:"
+                               f"{float(b.burned_chpok)}")
+                verification = ("VALID_WITH_EMBEDDED_KEY" if
+                                mesh.verify_ed25519_signature(pub, message, sig)
+                                else "INVALID_CURRENT_MESSAGE")
+            except (TypeError, ValueError, OverflowError, AttributeError):
+                verification = "UNVERIFIABLE"
+    elif not main:
+        scheme = "MISSING"
+    elif re.fullmatch(r"[0-9a-fA-F]{64}", main):
+        scheme = "LEGACY_HEX_64"
+    elif re.fullmatch(r"[0-9a-fA-F]{128}", main):
+        scheme = "LEGACY_HEX_128"
+    else:
+        scheme = "LEGACY_OTHER"
+
+    binding = "NOT_APPLICABLE"
+    if kind == "AUTHENTICATOR_BINDING":
+        try:
+            version, _ = mesh._parse_2fa_binding_payload(b.gpu_fingerprint)
+            binding = "V2" if version == 2 else "V1"
+        except (TypeError, ValueError):
+            binding = "INVALID"
+    return {"position": position, "kind": kind, "signature_format": scheme,
+            "owner_key": key_match, "embedded_key_verification": verification,
+            "binding": binding}
+
+
+def _add_details(report: dict, blocks: list[mesh.ChpokBlock]) -> dict:
+    # A bounded diagnostic cannot be mistaken for a full independent audit.
+    report["details"] = [_block_detail(i, b) for i, b in
+                         enumerate(blocks[:MAX_DETAIL_BLOCKS])]
+    report["details_truncated"] = len(blocks) > MAX_DETAIL_BLOCKS
+    return report
+
+
+def audit_file(path: Path, *, details: bool = False) -> dict:
     """Read only the canonical ledger filename; never inspect other files."""
     path = Path(path)
     if path.name != "chpok_ledger.json" or path.is_symlink() or not path.is_file():
@@ -116,7 +204,9 @@ def audit_file(path: Path) -> dict:
         for i, item in enumerate(rows):
             if not _valid_shape(item):
                 return _report("BLOCK_FORMAT_INVALID", count=len(rows), first=i)
-        return audit_blocks([mesh.ChpokBlock(**item) for item in rows])
+        blocks = [mesh.ChpokBlock(**item) for item in rows]
+        report = audit_blocks(blocks)
+        return _add_details(report, blocks) if details else report
     except (ValueError, TypeError, OverflowError, RecursionError):
         return _report("LEDGER_FORMAT_INVALID")
     except OSError:
@@ -126,8 +216,9 @@ def audit_file(path: Path) -> dict:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ledger", type=Path, required=True)
+    parser.add_argument("--details", action="store_true", help="Report bounded, redacted per-block format diagnostics")
     args = parser.parse_args(argv)
-    result = audit_file(args.ledger)
+    result = audit_file(args.ledger, details=args.details)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0 if result["status"] == "PASS" else 2
 
