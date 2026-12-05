@@ -33,7 +33,7 @@
 | CHAIN-03 | Атомарне збереження і міграція | 45% | ledger_disk, підписаний початковий стан; журнал переходу, rollback-safe activation, відновлення після падіння |
 | CHAIN-04 | Спільні гаманці, реальні перекази, квитанції | 40% | Legacy wallet і review-only light wallet; підтверджений баланс, nonce, fees, broadcast, історія у v2 |
 | NET-01 | P2P, DHT, discovery | 45% | IPv4 Mainline DHT і LAN, кореляція відповідей; підписані peer records, IPv6, постійний routing, міжмережеві тести |
-| NET-02 | NAT/CGNAT, encrypted transport, relay | 20% | Старі STUN/UPnP; authenticated transport, реальний hole punching та обмежений relay не підтверджено |
+| NET-02 | NAT/CGNAT, encrypted transport, relay | 25% | Legacy STUN/UPnP плюс opt-in loopback TLS testnet (c4e9128), CA/hostname/cert pin, signed frames; WAN reachability, NAT traversal, relay, slow-client/DoS та cert lifecycle не підтверджені |
 | NET-03 | Anti-Sybil / незалежні оператори | 15% | Локальна single-instance lease; мережеве admission, proof-of-service і collusion resistance відсутні |
 | GPU-01 | Виявлення GPU, sharing, scheduling | 45% | Legacy GPU probe/розподіл задач; справжній контроль навантаження, пріоритет локального користувача, Linux/macOS |
 | GPU-02 | Віддалена генерація локальної моделі | 35% | Старий /swarm/infer; усунути fallback-заглушку, обов'язкові підписи, точний backend usage, opt-in |
@@ -71,7 +71,7 @@
 | ID | Напрям | Оцінка | Доказ / що залишилось |
 |---|---|---:|---|
 | GPU-04 | Координатор розподілених AI-субагентів | 25% | Legacy fan-out у swarm_p2p; потрібні DAG залежностей, capability routing, leased jobs, retries, локальна перевірка результатів |
-| GPU-05 | Пріоритет власника GPU та ізоляція паралельних сесій | 15% | Review-only `provider_admission.py` (e83605b), 7/7 isolated Linux unit tests (0301401, blob SHA verified); runtime integration, real cancellation, backend slots, resource limits і фізичні заміри ще відсутні |
+| GPU-05 | Пріоритет власника GPU та ізоляція паралельних сесій | 20% | Review-only owner-first admission і bounded background executor (574814d); cooperative stop/fail-closed on uncertain release; реальні backend adapters, OS/GPU limits та заміри відсутні |
 | GPU-06 | Приватний Global Context Mesh на базі NEUROMESH | 10% | Є локальний контекст та P2P-запити; немає scoped context packets, versioned project snapshots, remote patch validation та access control |
 
 - Локальний deterministic orchestrator зберігає роль координатора (головна модель локальна або віддалена залежно від режиму), формує DAG задач із залежностями, делегує лише незалежні частини (код, тести, рев'ю, діагностика). Не розподіляти один autoregressive token stream між випадковими моделями через WAN. Не обіцяти прискорення послідовних задач.
@@ -105,7 +105,7 @@
 
 | ID | Напрям | Оцінка | Доказ / що залишилось |
 |---|---|---:|---|
-| GPU-09 | Network Only / CPU-only compute consumer | 5% | Вимога зафіксована; є загальний agent runtime, legacy P2P і quote preview, але немає production remote inference provider, повного agent protocol та settlement |
+| GPU-09 | Network Only / CPU-only compute consumer | 10% | ThinClient testnet API (4889fdc), remote-only routing, scoped transfer; немає інтеграції first-run/AgentRunner/LLMClient, реального wallet і WAN |
 
 **Це обов'язковий самостійний сценарій користувача, а не допоміжний режим Hybrid.** Користувач може встановити IDE на підтримуваний старий CPU-only ПК, не завантажувати GGUF, llama.cpp, CUDA, драйвери GPU чи інший локальний inference runtime, не реєструватися compute/light provider і не заробляти монети самостійно. Після отримання фіналізованих CHPOK переказом або через майбутній підтримуваний біржовий депозит він може замовляти всю AI-генерацію через BlackChpok Network. Куплені, зароблені та отримані CHPOK мають рівні права. Біржовий лістинг і прямий fiat on-ramp не є наявними можливостями.
 
@@ -122,7 +122,7 @@
 
 | ID | Напрям | Оцінка | Доказ / що залишилось |
 |---|---|---:|---|
-| GPU-10 | Quality Verification Engine / незалежне рев'ю | 0% | Нова вимога; спеціалізований pipeline і критерії приймання ще не перевірені |
+| GPU-10 | Quality Verification Engine / незалежне рев'ю | 5% | Contract-bound remote verifier adapter (a0c7dac), ordered gates and UNKNOWN on missing checker; реальні independent reviewer, protected functional/security tests, sandbox і operator trust ще відсутні |
 | GPU-11 | Smart Code Integration Engine / транзакційні changesets | 10% | Review-only scoped byte-edit assembly (7a0d785); exact preimage, conflicts, UTF-8; multi-file transaction, scope adapter, editor integration/rollback відсутні |
 | GPU-12 | Evidence-based model/provider reputation | 0% | Нова вимога; відтворювані benchmarks, історія якості та anti-collusion |
 | GPU-13 | Quality-aware repair, acceptance and settlement | 10% | Durable bounded attempts, lease fencing and group acceptance preview (2997e49); actual repair dispatch, disputes and settlement відсутні |
@@ -173,7 +173,7 @@
 
 | ID | Напрям | Оцінка | Доказ / що залишилось |
 |---|---|---:|---|
-| GPU-14 | Automatic Code Quality Engine / детерміновані gates та PoQ evidence | 10% | Frozen manifest gates, Ed25519 signed evidence, artifact binding and fail-closed validation (2bb5639); actual remote sandbox/test runner, independent operator trust and test results відсутні |
+| GPU-14 | Automatic Code Quality Engine / детерміновані gates та PoQ evidence | 15% | Signed evidence (2bb5639), frozen per-piece verification plan/adapter (a0c7dac), fail-closed gate results; actual remote sandbox, trustworthy functional/security checks, quorum and E2E відсутні |
 | ECON-04 | Pay-only-for-accepted-work / PoQ-gated settlement | 5% | Group evidence-bound payment preview, zero on rejected evidence, always spend_authorized=false (2997e49); PoI, escrow, delivery, consensus and real settlement відсутні |
 
 #### 4.5.1. Contract-first: визначити якість до запуску
@@ -217,7 +217,7 @@
 
 | ID | Напрям | Оцінка | Доказ / що залишилось |
 |---|---|---:|---|
-| GPU-15 | Incremental Quality Engine / scoped context, micro-patches, impact analysis, adaptive verification, bounded resources | 5% | Bounded DAG/parallel leases and cached manifest digest (2bb5639/2997e49); impact analysis, evidence cache, adaptive resource enforcement and benchmarks відсутні |
+| GPU-15 | Incremental Quality Engine / scoped context, micro-patches, impact analysis, adaptive verification, bounded resources | 10% | Bounded DAG/leases, cached manifest digest, conservative dependency impact planner + evidence cache-key (b6e9acf); actual language index adapters, cache store/invalidation, adaptive resource measurements відсутні |
 
 #### 4.6.1. Semantic micro-tasks та компактний контекст
 
@@ -260,7 +260,7 @@
 
 | ID | Напрям | Оцінка | Доказ / що залишилось |
 |---|---|---:|---|
-| GPU-16 | CodeMesh / semantic pieces, signed manifest, content-addressed storage, incremental assembly and resume | 20% | Review-only CodeMesh manifest/DAG/Merkle, SQLite pieces/leases/restart and scoped assembly (2bb5639/2997e49/7a0d785); signed offers, transport, dependency invalidation, UI and E2E відсутні |
+| GPU-16 | CodeMesh / semantic pieces, signed manifest, content-addressed storage, incremental assembly and resume | 25% | Manifest/DAG/Merkle, SQLite piece journal, scoped assembly, authenticated wire and resumable CAS (748d526/ff50801); signed funded offers, live WAN, dependency invalidation, delivery/apply/UI та E2E відсутні |
 
 #### 4.7.1. Маніфест замість .torrent
 
@@ -299,7 +299,7 @@
 
 | ID | Напрям | Оцінка | Доказ / що залишилось |
 |---|---|---:|---|
-| GPU-17 | Network Only Thin Client / remote verification, build and assembly fabric | 10% | Remote request/routing and thin-client placement policy (c666162); live transport, remote workers, sandbox, measured resource limits and IDE integration відсутні |
+| GPU-17 | Network Only Thin Client / remote verification, build and assembly fabric | 20% | Thin client, explicit testnet HTTPS, scoped job grants, bounded owner-first background adapter and verifier plan (4889fdc/cb24aa9/574814d/a0c7dac); actual remote inference/build/sandbox, orchestration, IDE integration and measurements відсутні |
 
 #### 4.8.1. Ролі та межі довіри
 
@@ -351,6 +351,20 @@
 **Пакет CodeMesh foundation (2026-12-05; код review-only, виконання тестів відкладено за рішенням власника):** `codemesh_protocol.py` (2bb5639), `codemesh_journal.py` (2997e49), `codemesh_execution.py` (c666162), `codemesh_assembly.py` (7a0d785), `tests/test_codemesh.py` (b1d1014). Immutable manifest, DAG, SHA-256/Merkle, перевірка Ed25519 claims від локально погоджених keys/env, bounded leases/retry, SQLite journal, remote placement/request planning та deterministic scoped byte assembly. Стартові review limits: 2048 pieces, 8192 graph edges, 256 KiB/piece, 64 MiB blob storage/job, 4 active leases (configurable 1–16), 8 MiB/file/context; не виміряні SLA. Всі spending/activation/dispatch preview flags false. Жоден модуль не здійснює реальну оплату або запускає неперевірений код. Нові unit tests написані, але НЕ запускалися; CI/Windows/WAN не підтверджено. Наявний legacy inference/reward path не змінювався і не дозволений для production PoQ.
 
 **Залишок інтеграції:** freeze/authorize real contract and scope; authenticated signed worker offers/results and scoped CAS transport; actual protected remote sandbox/toolchain, test harness and independent operator trust/quorum; per-role leases for verification/build/assembly, actual cancellation and resource control; evidence expiration/invalidation/reverification and durable verified delivery; full impact analysis and safe multi-file apply/rollback; existing AgentRunner/editor/NEUROMESH/wallet v2 integration; PoI and consensus escrow exactly-once; adversarial and physical E2E acceptance. Single verifier key exclusion не доводить незалежність оператора. Prototype journal trust is caller/local-storage based, not production consensus. No mainnet activation. Рішення про великі пакети змін не скасовує mandatory release tests; прогрес оцінено приблизно за наявністю review code, не за пройденими тестами.
+
+**Пакет CodeMesh Transport & Execution Adapters (2026-12-05; review/testnet, запуск тестів відкладено):**
+
+- `codemesh_wire.py` (748d526): bounded canonical Ed25519 frames, manifest/network/recipient/kind, body hash, freshness, reply-to nonce.
+- `codemesh_transfer.py` (ff50801): private scoped SQLite CAS, 128 KiB chunks, resume offset, whole-blob digest, quotas, durable nonce replay protection і at-most-once exact-request admission. Після crash між claim/enqueue або втраченого result потрібен новий fenced attempt; не exactly-once execution.
+- `codemesh_transport.py` (c4e9128): opt-in loopback HTTPS listener, TLS CA/hostname + cert pin on client, signed responses. Без автозапуску, WAN/public access, DHT routing, NAT traversal; slow-client total deadlines, rate limits, cert lifecycle і authenticated relay ще потрібні. Не відкривати в інтернет.
+- `codemesh_service.py` (cb24aa9): bridge signed requests → explicitly preprovisioned exact job/blob grants → complete input size validation → bounded background queue; status/cancel/result/chunk exchange. Grants встановлює довірений локальний оператор, не peer; live funded authorization adapter ще не реалізований.
+- `codemesh_client.py` (4889fdc): scoped submit/status/cancel, resumable stream upload, bounded result fetch + SHA-256; синхронний API для фонового потоку, не UI thread, не підключений до IDE AgentRunner. Жодної локальної LLM/компіляції/тестів.
+- `codemesh_background.py` (574814d): one worker, bounded queue/result memory, explicit startup, owner-first admission, cancellation predicate, conservative token cap, fail-closed fence if backend termination uncertain. Actual cancellation and OS/GPU resource limits need trusted runtime integration and measurements. No arbitrary shell.
+- `codemesh_impact.py` (b6e9acf): conservative reverse-dependency closure, targeted test plan, escalation on stale/unknown/critical impact, exact-input evidence cache keys. Поки немає trusted index producer, evidence cache store та вимірів.
+- `codemesh_verification.py` (a0c7dac): manifest-bound gate implementation digests, cheap-first registered checker adapter, signed per-piece Evidence, no PASS for unknown/failed/missing gate. Python syntax-only optional checker не підтверджує functional/security. Для v1 testnet piece spec_digest = VerificationPlan.digest; actual sandbox/toolchain/runner and group integration attestation missing.
+- `tests/test_codemesh_network.py` (80b12dc): 5 regression methods for frames/replay, transfer resume/hash, durable claims, impact and verifier binding; **не запускалися**. Немає фактичного TLS handshake/E2E, GPU/CPU measurements чи CI підтвердження.
+
+Усі нові модулі залишаються окремими review/testnet компонентами. Потрібні coordinator integration з PieceJournal (leases, verifier requests, artifact/evidence acceptance, expiry/invalidation), durable result recovery, authenticated provider identity/independent operators, safe sandbox/assembly/apply, NEUROMESH/IDE UI, wallet/escrow/consensus і закриття legacy reward bypass. Немає активації/реальних платежів. Параметри прототипу (128 KiB chunk, 8 MiB input blob, 64 MiB CAS quota, один worker, 128 token cap) — не production SLA. Прогрес підвищено лише за наявністю коду; усі release gates та повний suite залишаються обов'язковими.
 
 ## 5. Light Node — вимоги
 
