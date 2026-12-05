@@ -558,7 +558,7 @@ class WalletCabinetDialog(tk.Toplevel):
 
     def _sign_historical_state_review(self) -> None:
         """Explicit local review, not a migration or owner privilege grant."""
-        from .ledger_migration import prepare_live_review, sign_live_review
+        from .ledger_migration import prepare_live_review, sign_live_review, persist_live_review
         title = "BlackChpok · Підпис історичного стану"
         chain = self.node.chain
         phrase = password = pin = code = None
@@ -606,16 +606,41 @@ class WalletCabinetDialog(tk.Toplevel):
             receipt = sign_live_review(chain, digest, consent=True,
                 encrypted_owner=(revision, checkpoint, phrase),
                 current_password=password, current_pin=pin, totp_code=code)
+            saved = False
+            if messagebox.askyesno(title,
+                    "Закріпити перевірену квитанцію в системному сховищі цього ПК? "
+                    "Це не активація та не заміна ключів.", parent=self):
+                try:
+                    if self._require_owner_access():
+                        persist_live_review(chain, receipt, consent=True)
+                        saved = True
+                except Exception:
+                    messagebox.showwarning(title, "Системне збереження не підтверджено. "
+                        "Квитанція доступна лише для копіювання.", parent=self)
             self._show_copyable_sim_dialog(title,
                 "Підпис перевірено. Це локальна квитанція перегляду, НЕ активація.\n"
-                "Збережіть її окремо, якщо потрібно.\n\n" +
-                json.dumps(receipt, indent=2, ensure_ascii=False), is_error=False)
+                + ("Системне збереження підтверджено.\n" if saved else
+                   "Системне збереження не підтверджено.\n")
+                + "\n" + json.dumps(receipt, indent=2, ensure_ascii=False), is_error=False)
         except Exception:
             messagebox.showwarning(title,
                 "Підпис не підтверджено. Перевірте зашифровані копії, пароль, 2FA та незмінність історії. "
                 "Міграцію не активовано.", parent=self)
         finally:
             phrase = password = pin = code = None
+
+    def _show_migration_readiness(self) -> None:
+        from .ledger_migration import live_migration_readiness
+        title = "BlackChpok · Готовність міграції"
+        try:
+            if not self._require_owner_access():
+                return
+            report = live_migration_readiness(self.node.chain)
+            self._show_copyable_sim_dialog(title,
+                json.dumps(report, indent=2, ensure_ascii=False), is_error=False)
+        except Exception:
+            messagebox.showwarning(title, "Перевірку готовності не завершено. "
+                "Історію та ключі не змінено.", parent=self)
 
     def _activate_member_encrypted_startup(self) -> None:
         WalletCabinetDialog._activate_encrypted_startup_impl(self, owner=False)
@@ -2318,6 +2343,11 @@ class WalletCabinetDialog(tk.Toplevel):
                   command=self._sign_historical_state_review, bg=theme.BG_INPUT,
                   fg=theme.FG, relief="flat", font=theme.font(9),
                   padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=14, pady=(10, 0))
+
+        tk.Button(tab_owner, text="Перевірити готовність міграції",
+                  command=self._show_migration_readiness, bg=theme.BG_INPUT,
+                  fg=theme.FG, relief="flat", font=theme.font(9),
+                  padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=14, pady=(5, 0))
 
         kpi_row = tk.Frame(tab_owner, bg=theme.BG)
         kpi_row.pack(fill="x", padx=14, pady=(12, 8))
