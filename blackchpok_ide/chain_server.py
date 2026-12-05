@@ -145,6 +145,9 @@ def main(argv=None) -> int:
                           "gpu_worker": False, "authenticated_control": args.authenticated,
                           "activation_authorized": False}), flush=True)
         while not stop.wait(0.5):
+            if not engine.is_running():
+                print(json.dumps({"status": "STOPPED", "code": "LISTENER_UNAVAILABLE"}))
+                return 2
             if getattr(chain, "_ledger_recovery_required", False):
                 print(json.dumps({"status": "STOPPED", "code": "RECOVERY_REQUIRED"}))
                 return 2
