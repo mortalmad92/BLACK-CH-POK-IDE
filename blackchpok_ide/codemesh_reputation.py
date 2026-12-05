@@ -310,7 +310,8 @@ class ReputationBook:
                 continue
             c=counts[challenge.identity]
             c[evidence.outcome]+=1
-            c["evaluators"].add(self.evaluators[evidence.evaluator].operator)
+            if evidence.outcome in ("accepted","rejected"):
+                c["evaluators"].add(self.evaluators[evidence.evaluator].operator)
             if evidence.outcome=="accepted":
                 c["latencies"].append(evidence.elapsed_ms)
         result={}
