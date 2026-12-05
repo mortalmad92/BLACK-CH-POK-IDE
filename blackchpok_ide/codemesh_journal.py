@@ -93,13 +93,15 @@ class PieceJournal:
         return integer(int(self.clock()), 0, 2**63 - 1)
 
     def _expire(self, db, now):
-        db.execute("""UPDATE pieces SET state=CASE WHEN count>=? THEN 'rejected' ELSE 'missing' END,
+        expired_leases = db.execute("""UPDATE pieces SET state=CASE WHEN count>=? THEN 'rejected' ELSE 'missing' END,
             attempt=NULL, worker=NULL, until_ts=NULL, inputs=NULL, content=NULL,
             evidence=NULL,evidence_digest=NULL,evidence_until=NULL,reason='lease_expired'
             WHERE state='leased' AND until_ts<=?""", (self.manifest.attempts, now))
         expired = [row[0] for row in db.execute("SELECT id FROM pieces WHERE state='verified' AND (evidence_until IS NULL OR evidence_until<=?)", (now,))]
         if expired:
             self._invalidate(db, expired, "evidence_expired", retain_expired=True)
+        elif expired_leases.rowcount:
+            db.execute("DELETE FROM blobs WHERE digest NOT IN (SELECT content FROM pieces WHERE content IS NOT NULL)")
 
     def _invalidate(self, db, roots, reason, *, retain_expired=False):
         """Invalidate affected descendants only; preserve unrelated verified pieces."""
@@ -279,6 +281,8 @@ class PieceJournal:
                 evidence=NULL,evidence_digest=NULL,evidence_until=NULL WHERE id=?""",
                        (attempt, worker_key, expiry, inputs,
                         "reverify" if retained else None,retained["digest"] if retained else None,piece_id))
+            if retained is None:
+                db.execute("DELETE FROM blobs WHERE digest NOT IN (SELECT content FROM pieces WHERE content IS NOT NULL)")
             return {"piece_id": piece_id, "attempt_id": attempt,
                     "input_digest": inputs, "expires_at": expiry, "worker_key": worker_key,
                     "manifest_digest": self.manifest_digest, "reuse_digest": retained["digest"] if retained else None}
