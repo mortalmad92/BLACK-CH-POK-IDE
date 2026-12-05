@@ -104,5 +104,54 @@ class LedgerAuditTests(unittest.TestCase):
             self.assertEqual(audit.main(["--ledger", str(self.path)]), 2)
 
 
+    def test_details_distinguish_missing_legacy_and_noncanonical_owner(self):
+        legacy = self.block(1, self.genesis.block_hash, "OWNER_MINT", self.address,
+                            "fixture", "a"*64, amount=1.)
+        message = (f"TX:2:{legacy.block_hash}:OWNER_MINT:"
+                   f"{self.address}:1.0:0.0:0.0")
+        signature = f"owner_ed25519:{self.public}:{mesh.sign_ed25519_message(self.private, message)}"
+        old_owner = self.block(2, legacy.block_hash, "OWNER_MINT", self.address,
+                               "fixture", signature, amount=1.)
+        self.write([self.genesis, legacy, old_owner])
+        before = self.path.read_bytes()
+        original = audit.audit_file(self.path)
+        detailed = audit.audit_file(self.path, details=True)
+        rows = detailed.pop("details")
+        self.assertFalse(detailed.pop("details_truncated"))
+        self.assertEqual(detailed, original)
+        self.assertEqual(original["status"], "BLOCKED")
+        self.assertEqual(rows[1]["signature_format"], "LEGACY_HEX_64")
+        self.assertEqual(rows[2]["owner_key"], "NONCANONICAL")
+        self.assertEqual(rows[2]["embedded_key_verification"], "VALID_WITH_EMBEDDED_KEY")
+        serialized = json.dumps(rows)
+        for value in (self.public, self.private, self.address, signature, legacy.block_hash):
+            self.assertNotIn(value, serialized)
+        self.assertEqual(before, self.path.read_bytes())
+
+    def test_details_malformed_owner_and_binding_are_redacted(self):
+        invalid = self.block(1, self.genesis.block_hash, self.address,
+                             "CHPOK_2FA_BIND", "private-looking-fixture",
+                             "owner_ed25519:private-looking-fixture")
+        self.write([self.genesis, invalid])
+        result = audit.audit_file(self.path, details=True)
+        row = result["details"][1]
+        self.assertEqual(row["binding"], "INVALID")
+        self.assertEqual(row["embedded_key_verification"], "MALFORMED")
+        self.assertNotIn("private-looking-fixture", json.dumps(result))
+
+    def test_details_cli_keeps_exit_status_and_bounded_output(self):
+        invalid = self.block(1, self.genesis.block_hash, "OWNER_MINT",
+                             self.address, "fixture", "", amount=1.)
+        self.write([self.genesis, invalid])
+        out = io.StringIO()
+        with patch.object(audit, "MAX_DETAIL_BLOCKS", 1), contextlib.redirect_stdout(out):
+            self.assertEqual(audit.main(["--ledger", str(self.path), "--details"]), 2)
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["status"], "BLOCKED")
+        self.assertTrue(result["details_truncated"])
+        self.assertEqual(len(result["details"]), 1)
+        self.assertEqual(result["first_block"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
