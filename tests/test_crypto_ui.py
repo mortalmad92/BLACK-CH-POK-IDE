@@ -196,6 +196,43 @@ class HistoricalReviewDialogTests(unittest.TestCase):
         ui._show_copyable_sim_dialog.assert_not_called()
 
 
+    def test_archive_export_requires_consent_and_owner_recheck(self):
+        from blackchpok_ide import ledger_review_bundle as bundle
+        from pathlib import Path
+        ui = SimpleNamespace(node=SimpleNamespace(chain=Mock()),
+                             _require_owner_access=Mock(return_value=True))
+        with patch.object(wallet_dialog, "messagebox") as messages, patch.object(
+                wallet_dialog, "filedialog") as files, patch.object(
+                bundle, "export_pinned_review") as export:
+            messages.askyesno.return_value = False
+            wallet_dialog.WalletCabinetDialog._export_signed_history(ui)
+            files.askdirectory.assert_not_called()
+            export.assert_not_called()
+            messages.askyesno.return_value = True
+            files.askdirectory.return_value = "private-folder"
+            ui._require_owner_access.side_effect = [True, False]
+            wallet_dialog.WalletCabinetDialog._export_signed_history(ui)
+            export.assert_not_called()
+            ui._require_owner_access.side_effect = None
+            wallet_dialog.WalletCabinetDialog._export_signed_history(ui)
+            export.assert_called_once_with(ui.node.chain, Path("private-folder"), consent=True)
+
+    def test_archive_inspection_never_imports_live_history(self):
+        from blackchpok_ide import ledger_review_bundle as bundle
+        from pathlib import Path
+        ui = SimpleNamespace(node=SimpleNamespace(chain=Mock()),
+                             _require_owner_access=Mock(return_value=True),
+                             _show_copyable_sim_dialog=Mock())
+        with patch.object(wallet_dialog, "filedialog") as files, patch.object(
+                bundle, "inspect_bundle", return_value={"status": "VERIFIED_REVIEW_ONLY",
+                                                        "activation_authorized": False}) as inspect:
+            files.askopenfilename.return_value = "fixture.chpok-review.json"
+            wallet_dialog.WalletCabinetDialog._inspect_signed_history(ui)
+            inspect.assert_called_once_with(Path("fixture.chpok-review.json"))
+            ui._show_copyable_sim_dialog.assert_called_once()
+            ui.node.chain._save_chain.assert_not_called()
+
+
 class OwnerOperationDialogTests(unittest.TestCase):
     def setUp(self):
         self.chain = Mock()
