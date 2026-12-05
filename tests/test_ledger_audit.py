@@ -1027,6 +1027,11 @@ class LedgerAuditTests(unittest.TestCase):
                 with urllib.request.urlopen(root+"/health", timeout=5) as response:
                     payload = json.load(response)
                 self.assertEqual(payload["mode"], "HISTORICAL_REVIEW_ONLY")
+                from blackchpok_ide.chain_client import read_chain_health
+                health = read_chain_health(http.server_port)
+                self.assertEqual(health["status"], "RUNNING")
+                self.assertEqual(health["audit"]["code"], "LEGACY_OR_MISSING_SIGNATURE")
+                self.assertFalse(health["authenticated"])
                 self.assertFalse(payload["activation_authorized"])
                 self.assertEqual(payload["audit"]["code"], "LEGACY_OR_MISSING_SIGNATURE")
                 self.assertNotIn(self.address, json.dumps(payload))
@@ -1041,6 +1046,52 @@ class LedgerAuditTests(unittest.TestCase):
                 http.shutdown()
                 thread.join(5)
         self.assertEqual(self.path.read_bytes(), raw)
+
+
+    def test_chain_health_client_redacts_and_validates_protocol(self):
+        from blackchpok_ide import chain_client as client
+        payload = {"protocol": client.HEALTH_PROTOCOL, "mode": "HISTORICAL_REVIEW_ONLY",
+                   "activation_authorized": False, "secret": "fixture sensitive",
+                   "audit": {"status": "BLOCKED", "code": "LEGACY_OR_MISSING_SIGNATURE",
+                             "block_count": 2, "first_block": 1, "private_key": "fixture sensitive"}}
+        report = client.validate_health(payload)
+        self.assertEqual(report["status"], "RUNNING")
+        self.assertFalse(report["authenticated"])
+        self.assertNotIn("fixture sensitive", json.dumps(report))
+        for invalid in (dict(payload, protocol="unknown"), dict(payload, activation_authorized=True),
+                        dict(payload, mode="UNKNOWN"), dict(payload, audit=dict(payload["audit"], first_block=2)),
+                        dict(payload, audit=dict(payload["audit"], code="unknown data")),
+                        dict(payload, audit=dict(payload["audit"], status="PASS"))):
+            with self.assertRaises(ValueError):
+                client.validate_health(invalid)
+
+    def test_chain_health_client_refuses_redirect_and_oversized_response(self):
+        from blackchpok_ide import chain_client as client
+        for status, size in ((302, "12"), (200, str(client.MAX_RESPONSE+1)), (200, None)):
+            with self.subTest(status=status, size=size):
+                response = Mock()
+                response.status = status
+                response.getheader.side_effect = lambda k, default=None: (
+                    "application/json" if k == "Content-Type" else size)
+                with patch.object(client.http.client, "HTTPConnection") as connect:
+                    connection = connect.return_value
+                    connection.getresponse.return_value = response
+                    report = client.read_chain_health(39930)
+                    self.assertEqual(report["status"], "UNAVAILABLE")
+                    connect.assert_called_once_with("127.0.0.1", 39930, timeout=1.0)
+                    connection.request.assert_called_once()
+                    response.read.assert_not_called()
+                    connection.close.assert_called_once()
+
+    def test_chain_status_command_does_not_open_live_wallet(self):
+        from blackchpok_ide import chain_server as server
+        with patch.object(server, "read_chain_health", return_value={"status": "RUNNING"}) as read, patch.object(
+                mesh, "default_chain_dir") as directory:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(server.main(["status", "--port", "39931"]), 0)
+            read.assert_called_once_with(39931)
+            directory.assert_not_called()
+            self.assertEqual(json.loads(out.getvalue())["status"], "RUNNING")
 
 
 if __name__ == "__main__":
