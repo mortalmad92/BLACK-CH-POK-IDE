@@ -27,7 +27,10 @@ MIN_DISCRETE_VRAM_GB = 6.0
 MAX_SUPPLY_CHPOK = 21_000_000.0
 HALVING_INTERVAL_CHPOK = 2_100_000.0
 
-OWNER_PUBLIC_KEY_HEX = "5cb2b8cf81eddc588a73904103ec59556d1df82f9a9d43ff97fac99968eb3bce"
+# Canonical public Ed25519 key derived from the existing owner credential.
+# Public-only correction: never derive or trust a consensus key from an incoming
+# block, a mutable wallet setting, or an unverified local owner file.
+OWNER_PUBLIC_KEY_HEX = "7eb67c2b757f40cf1a918a135a776b8e8a166868607d06ab803154c30a788146"
 
 
 
@@ -361,7 +364,7 @@ def verify_totp_code(secret_b32: str, code: str) -> bool:
 
 def verify_windows_hello_passkey(prompt: str = "Confirm Passkey / Windows Hello") -> tuple[bool, str]:
     if platform.system() != "Windows":
-        return True, "OS session verified"
+        return False, "Windows Hello is unavailable on this platform."
     try:
         ps = (
             "Add-Type -AssemblyName System.Runtime.WindowsRuntime;"
@@ -374,34 +377,84 @@ def verify_windows_hello_passkey(prompt: str = "Confirm Passkey / Windows Hello"
         )
         p = subprocess.run(["pwsh", "-NoLogo", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=45)
         res = (p.stdout or "").strip()
-        if any(k in res for k in ("Verified", "DeviceNotPresent", "NotConfiguredForUser", "DisabledByPolicy")):
-            return True, f"Passkey verified ({res})"
-        if "Canceled" in res:
+        if p.returncode == 0 and res == "Verified":
+            return True, "Windows Hello verified."
+        if p.returncode == 0 and res == "Canceled":
             return False, "Passkey verification cancelled by user."
-        return True, "Local Windows session verified"
+        return False, "Windows Hello could not verify the user."
     except Exception:
-        return True, "Local Windows session verified"
+        return False, "Windows Hello verification unavailable."
+
+
+# Version 2 uses standard authenticated encryption and a memory-hard KDF.
+# Fixed parameters prevent attacker-controlled memory/time allocations.
+_VAULT_V2_AAD = b"BlackChpokIDE:vault:v2:Argon2id:64MiB:3:4:AES-256-GCM"
+_VAULT_MAX_B64 = 4 * 1024 * 1024
+
+
+def _vault_v2_key(passphrase: str, salt: bytes) -> bytes:
+    from argon2.low_level import Type, hash_secret_raw
+    return hash_secret_raw(passphrase.encode("utf-8"), salt, time_cost=3,
+                           memory_cost=65536, parallelism=4, hash_len=32,
+                           type=Type.ID, version=19)
 
 
 def encrypt_cloud_vault(payload: dict[str, Any], passphrase: str) -> str:
-    salt = secrets.token_bytes(16)
-    dk = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, 200_000, dklen=32)
-    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    stream = b"".join(hashlib.sha256(dk + i.to_bytes(4, "big")).digest() for i in range((len(raw) // 32) + 1))
-    cipher = bytes(a ^ b for a, b in zip(raw, stream[:len(raw)]))
-    mac = hmac.new(dk, salt + cipher, hashlib.sha256).hexdigest()
-    return base64.b64encode(json.dumps({"v": 1, "salt": base64.b64encode(salt).decode(), "cipher": base64.b64encode(cipher).decode(), "mac": mac}).encode()).decode()
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    if not isinstance(payload, dict) or not isinstance(passphrase, str) or not passphrase:
+        raise ValueError("Invalid vault input.")
+    salt, nonce = secrets.token_bytes(16), secrets.token_bytes(12)
+    key = _vault_v2_key(passphrase, salt)
+    raw = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    if len(raw) > 2 * 1024 * 1024:
+        raise ValueError("Vault payload too large.")
+    cipher = AESGCM(key).encrypt(nonce, raw, _VAULT_V2_AAD)
+    env = {"v": 2, "salt": base64.b64encode(salt).decode("ascii"),
+           "nonce": base64.b64encode(nonce).decode("ascii"),
+           "cipher": base64.b64encode(cipher).decode("ascii")}
+    return base64.b64encode(json.dumps(env).encode("utf-8")).decode("ascii")
 
 
 def decrypt_cloud_vault(blob_b64: str, passphrase: str) -> dict[str, Any]:
-    env = json.loads(base64.b64decode(blob_b64.encode()).decode())
-    salt, cipher = base64.b64decode(env["salt"]), base64.b64decode(env["cipher"])
-    dk = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, 200_000, dklen=32)
-    if not hmac.compare_digest(hmac.new(dk, salt + cipher, hashlib.sha256).hexdigest(), env["mac"]):
-        raise ValueError("Invalid vault password.")
-    stream = b"".join(hashlib.sha256(dk + i.to_bytes(4, "big")).digest() for i in range((len(cipher) // 32) + 1))
-    return json.loads(bytes(a ^ b for a, b in zip(cipher, stream[:len(cipher)])).decode("utf-8"))
-
+    """Read authenticated v2 or legacy v1. Never write or downgrade on read."""
+    try:
+        if not isinstance(blob_b64, str) or len(blob_b64) > _VAULT_MAX_B64:
+            raise ValueError("Invalid vault size.")
+        env = json.loads(base64.b64decode(blob_b64, validate=True).decode("utf-8"))
+        if not isinstance(env, dict) or type(env.get("v")) is not int:
+            raise ValueError("Invalid vault version.")
+        salt = base64.b64decode(env["salt"], validate=True)
+        cipher = base64.b64decode(env["cipher"], validate=True)
+        if len(salt) != 16:
+            raise ValueError("Invalid vault salt.")
+        if env["v"] == 2:
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+            if set(env) != {"v", "salt", "nonce", "cipher"}:
+                raise ValueError("Invalid vault envelope.")
+            nonce = base64.b64decode(env["nonce"], validate=True)
+            if len(nonce) != 12 or len(cipher) < 16:
+                raise ValueError("Invalid vault nonce or ciphertext.")
+            raw = AESGCM(_vault_v2_key(passphrase, salt)).decrypt(nonce, cipher, _VAULT_V2_AAD)
+        elif env["v"] == 1:
+            # Existing backups and enrolled authenticator secrets remain readable.
+            if set(env) != {"v", "salt", "cipher", "mac"}:
+                raise ValueError("Invalid legacy vault envelope.")
+            dk = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, 200_000, dklen=32)
+            if not hmac.compare_digest(hmac.new(dk, salt + cipher, hashlib.sha256).hexdigest(), env["mac"]):
+                raise ValueError("Invalid vault password.")
+            stream = b"".join(hashlib.sha256(dk + i.to_bytes(4, "big")).digest()
+                              for i in range((len(cipher) // 32) + 1))
+            raw = bytes(a ^ b for a, b in zip(cipher, stream[:len(cipher)]))
+        else:
+            raise ValueError("Unsupported vault version.")
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("Invalid vault payload.")
+        return data
+    except ImportError:
+        raise RuntimeError("Vault encryption requires cryptography and argon2-cffi.") from None
+    except Exception:
+        raise ValueError("Invalid vault password or damaged vault.") from None
 
 
 def generate_ed25519_keypair(seed_hex: str) -> tuple[str, str]:
@@ -472,7 +525,21 @@ def compute_hardware_anchor() -> str:
 
 
 def find_desktop_gdrive_vault() -> Path | None:
-    """Detects mounted Google Drive Desktop folder via Windows Registry, DriveFS & drive letters."""
+    """Find a configured synchronized vault or an existing desktop Drive folder.
+
+    An explicit path is authoritative, including when unavailable. Never
+    silently redirect credentials to another folder or account.
+    """
+    configured = os.environ.get("BLACKCHPOK_VAULT_DIR", "").strip()
+    if configured:
+        try:
+            vault = Path(configured).expanduser()
+            if vault.is_absolute() and vault.is_dir() and not vault.is_symlink():
+                if vault.resolve() != default_chain_dir().resolve():
+                    return vault
+        except (OSError, RuntimeError, ValueError):
+            pass
+        return None
     candidates: list[Path] = []
     if platform.system() == "Windows":
         try:
@@ -486,10 +553,25 @@ def find_desktop_gdrive_vault() -> Path | None:
                     candidates.append(p)
         except Exception:
             pass
-    for letter in "GHIJKLMNOPQRSTUVWXYZDEF":
-        for sub in ("My Drive", "\u041c\u0456\u0439 \u0434\u0438\u0441\u043a", "\u041c\u043e\u0439 \u0434\u0438\u0441\u043a", ""):
-            candidates.append(Path(f"{letter}:/{sub}") if sub else Path(f"{letter}:/"))
+    if platform.system() == "Windows":
+        for letter in "GHIJKLMNOPQRSTUVWXYZDEF":
+            for sub in ("My Drive", "\u041c\u0456\u0439 \u0434\u0438\u0441\u043a", "\u041c\u043e\u0439 \u0434\u0438\u0441\u043a", ""):
+                candidates.append(Path(f"{letter}:/{sub}") if sub else Path(f"{letter}:/"))
     candidates.extend([Path.home() / "Google Drive" / "My Drive", Path.home() / "Google Drive"])
+    for root in candidates:
+        try:
+            vault = root / "BlackChpokIDE_Vault"
+            if vault.is_dir() and (vault / "owner_master.key").is_file():
+                return vault
+        except OSError:
+            continue
+    for root in candidates:
+        try:
+            vault = root / "BlackChpokIDE_Vault"
+            if vault.is_dir() and (vault / "chpok_wallet.key").is_file():
+                return vault
+        except OSError:
+            continue
     for root in candidates:
         try:
             if root.is_dir() and (root / "desktop.ini").exists() or (root.parent == root and root.exists() and "google" in str(root).lower()):
@@ -513,8 +595,8 @@ def verify_node_runtime_requirements(chain_dir: Path) -> tuple[bool, list[str]]:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: F401
     except Exception:
         missing.append("cryptography (Ed25519 / AES-256-GCM)")
-    if not is_gdrive_installed() or find_desktop_gdrive_vault() is None:
-        missing.append("Google Drive Desktop (signed in & synced)")
+    if find_desktop_gdrive_vault() is None:
+        missing.append("Google Drive or configured synchronized vault folder")
     return (len(missing) == 0), missing
 
 
@@ -538,40 +620,13 @@ def _wallet_2fa_security_rank(p: Path) -> int:
         return -1
 
 
+_KEY_SYNC_LOCK = threading.RLock()
+
+
 def sync_keys_with_desktop_gdrive(chain_dir: Path) -> str:
-    """Anti-dupe canonical key sync with strict 2FA anti-downgrade protection."""
-    vdir = find_desktop_gdrive_vault()
-    if vdir is None:
-        return ""
-    for fname in ("owner_master.key", "chpok_wallet.key", "user_identity.key", "wallet.json"):
-        loc = chain_dir / fname
-        cld = vdir / fname
-        if cld.is_file():
-            if not loc.is_file():
-                shutil.copy2(cld, loc)
-            else:
-                try:
-                    if loc.read_bytes() != cld.read_bytes():
-                        if fname in ("chpok_wallet.key", "wallet.json"):
-                            r_loc = _wallet_2fa_security_rank(loc)
-                            r_cld = _wallet_2fa_security_rank(cld)
-                            if r_loc > r_cld:
-                                shutil.copy2(loc, cld)
-                            elif r_cld > r_loc:
-                                shutil.copy2(cld, loc)
-                            elif loc.stat().st_mtime > cld.stat().st_mtime + 1.0:
-                                shutil.copy2(loc, cld)
-                            elif cld.stat().st_mtime > loc.stat().st_mtime + 1.0:
-                                shutil.copy2(cld, loc)
-                        elif loc.stat().st_mtime > cld.stat().st_mtime + 1.0:
-                            shutil.copy2(loc, cld)
-                        elif cld.stat().st_mtime > loc.stat().st_mtime + 1.0:
-                            shutil.copy2(cld, loc)
-                except Exception:
-                    pass
-        elif loc.is_file():
-            shutil.copy2(loc, cld)
-    return str(vdir)
+    """Compatibility entry point for the single bidirectional reconciler."""
+    result = smart_sync_existing_gdrive_keys(chain_dir)
+    return str(result["dir"]) if result["connected"] else ""
 
 
 def is_gdrive_installed() -> bool:
@@ -639,12 +694,40 @@ def _verified_owner_private_key(data: dict[str, Any]) -> str:
     raise PermissionError("Owner key cannot sign with the canonical Ed25519 key.")
 
 
+def restore_missing_owner_key(chain_dir: Path, vault_dir: Path) -> bool:
+    """Restore a verified owner file locally, without changing the Drive copy.
+
+    Exclusive creation prevents racing a pre-existing key. No key contents,
+    hashes or signatures are returned, logged or sent over the network.
+    """
+    from .device_key_store import legacy_startup_blocked
+    if legacy_startup_blocked(chain_dir):
+        return False
+    local = Path(chain_dir) / "owner_master.key"
+    source = Path(vault_dir) / "owner_master.key"
+    if local.exists():
+        return False
+    try:
+        raw = source.read_bytes()
+        _verified_owner_private_key(json.loads(raw.decode("utf-8-sig")))
+        with local.open("xb") as out:
+            try:
+                out.write(raw)
+            except OSError:
+                out.close()
+                local.unlink(missing_ok=True)
+                raise
+        return True
+    except Exception:
+        return False
+
+
 def verify_single_key_hashes(key_path: Path, is_owner_file: bool = False) -> tuple[bool, str]:
     """Cryptographically verifies internal SHA-256 hashes of a key file."""
     if not key_path.is_file():
         return False, f"Missing key file: {key_path.name}"
     try:
-        data = json.loads(key_path.read_text(encoding="utf-8"))
+        data = json.loads(key_path.read_text(encoding="utf-8-sig"))
         if is_owner_file:
             _verified_owner_private_key(data)
             return True, "Owner identity and Ed25519 signing key verified"
@@ -659,11 +742,16 @@ def verify_single_key_hashes(key_path: Path, is_owner_file: bool = False) -> tup
                 return False, "Wallet address SHA-256 hash mismatch!"
             return True, "Wallet key hashes verified"
     except Exception as exc:
+        if is_owner_file:
+            return False, "Owner key verification failed"
         return False, f"Key parse error: {exc}"
 
 
 def verify_dual_keys_and_hashes(chain_dir: Path) -> tuple[bool, str]:
     """Verifies BOTH local PC key copy and Google Drive key copy + their internal SHA-256 hashes."""
+    from .device_key_store import legacy_startup_blocked
+    if legacy_startup_blocked(chain_dir):
+        return False, "Use the encrypted wallet storage verifier."
     vdir = find_desktop_gdrive_vault()
     if vdir is None:
         return False, "Google Drive folder not found on PC."
@@ -692,34 +780,82 @@ def verify_dual_keys_and_hashes(chain_dir: Path) -> tuple[bool, str]:
 
 
 def discover_existing_key_files(chain_dir: Path) -> None:
-    """Automatically locates user/owner keys in standard PC folders without creating duplicates."""
-    search_dirs = [
-        chain_dir,
-        Path.home() / "Desktop",
-        Path.home() / "Downloads",
-        Path.home() / "Documents",
-        Path.home() / "Google Drive",
-        Path.home() / "OneDrive",
-    ]
-    for target_name in ("owner_master.key", "chpok_wallet.key"):
-        dst = chain_dir / target_name
-        if dst.is_file():
-            continue
-        for d in search_dirs:
-            cand = d / target_name
-            if cand.is_file() and cand != dst:
+    """Restore only validated, unambiguous legacy candidates without overwriting."""
+    from .device_key_store import legacy_startup_blocked
+    if legacy_startup_blocked(chain_dir):
+        raise PermissionError("Legacy discovery disabled after encrypted startup selection.")
+    search_dirs = [Path.home() / name for name in
+                   ("Desktop", "Downloads", "Documents", "Google Drive", "OneDrive")]
+    with _KEY_SYNC_LOCK:
+        for name in ("owner_master.key", "chpok_wallet.key"):
+            owner = name == "owner_master.key"
+            dst = chain_dir / name
+            if dst.exists() or dst.is_symlink():
+                continue
+            valid = []
+            found = False
+            for directory in search_dirs:
+                candidate = directory / name
+                if not candidate.exists() and not candidate.is_symlink():
+                    continue
+                found = True
                 try:
-                    try:
-                        _src_json = json.loads(cand.read_text(encoding="utf-8"))
-                        if isinstance(_src_json, dict) and dst.name == "chpok_wallet.key":
-                            atomic_safe_write_wallet_json(dst, _src_json)
-                        else:
-                            dst.write_text(cand.read_text(encoding="utf-8"), encoding="utf-8")
-                    except Exception:
-                        dst.write_text(cand.read_text(encoding="utf-8"), encoding="utf-8")
-                    break
+                    raw, _ = _validated_sync_data(candidate, owner)
+                    valid.append(raw)
                 except Exception:
-                    pass
+                    continue
+            if not valid or any(raw != valid[0] for raw in valid[1:]):
+                if found and not owner:
+                    raise PermissionError("Wallet discovery requires explicit recovery; no key was created.")
+                continue
+            _write_missing_key(dst, valid[0])
+            if _validated_sync_data(dst, owner)[0] != valid[0]:
+                raise PermissionError("Discovered key copy could not be verified.")
+
+
+def migrate_legacy_wallet_files(chain_dir: Path) -> None:
+    """Non-destructive migration of the old wallet and optional identity metadata.
+
+    Preserve all source files even on success. Unknown or conflicting split
+    identity formats require explicit recovery rather than a replacement.
+    """
+    from .device_key_store import legacy_startup_blocked
+    if legacy_startup_blocked(chain_dir):
+        raise PermissionError("Legacy migration disabled after encrypted startup selection.")
+    wallet = chain_dir / "chpok_wallet.key"
+    legacy = chain_dir / "chpok_wallet.json"
+    identity = chain_dir / "user_identity.key"
+    with _KEY_SYNC_LOCK:
+        if wallet.exists() or wallet.is_symlink():
+            return
+        if not legacy.exists() and not legacy.is_symlink():
+            if identity.exists() or identity.is_symlink():
+                raise PermissionError("Legacy identity requires its original wallet.")
+            return
+        try:
+            raw, data = _validated_sync_data(legacy, False)
+            if identity.exists() or identity.is_symlink():
+                if identity.is_symlink():
+                    raise ValueError("Legacy identity path invalid.")
+                split = json.loads(identity.read_text(encoding="utf-8-sig"))
+                if (not isinstance(split, dict) or split.get("wallet") != data["address"]
+                        or not isinstance(split.get("secret_hex"), str)
+                        or not isinstance(split.get("key_id"), str)
+                        or not split["secret_hex"] or not split["key_id"]):
+                    raise ValueError("Legacy identity mismatch.")
+                for field in ("wallet", "secret_hex", "key_id", "created_at"):
+                    if field not in split:
+                        continue
+                    if field in data and data[field] != split[field]:
+                        raise ValueError("Conflicting legacy identity metadata.")
+                    data[field] = split[field]
+                raw = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+                _validate_key_bytes(raw, False)
+            _write_missing_key(wallet, raw)
+            if _validated_sync_data(wallet, False)[0] != raw:
+                raise ValueError("Legacy copy verification failed.")
+        except Exception:
+            raise PermissionError("Legacy wallet migration requires recovery; original files retained.") from None
 
 
 @dataclass
@@ -923,34 +1059,103 @@ DEFAULT_NETWORK_PARAMS = {
 }
 
 
+def _wallet_password_matches(data: dict, password: str, pin: str) -> bool:
+    salt = str(data.get("auth_salt") or "")
+    expected = str(data.get("auth_verifier") or "")
+    scheme = data.get("auth_kdf")
+    if not salt and not expected and scheme is None:
+        return True
+    if not salt or not expected:
+        raise PermissionError("Incomplete wallet authentication settings.")
+    pw, pn = str(password).strip(), str(pin).strip()
+    if scheme == "argon2id-v1":
+        from argon2.low_level import hash_secret_raw, Type
+        if not re.fullmatch(r"[0-9a-f]{32}", salt) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+            raise PermissionError("Invalid wallet verifier metadata.")
+        dk = hash_secret_raw(json.dumps([pw, pn], ensure_ascii=False).encode(),
+                             bytes.fromhex(salt), time_cost=3, memory_cost=65536,
+                             parallelism=4, hash_len=32, type=Type.ID, version=19).hex()
+    elif scheme is None:
+        dk = hashlib.pbkdf2_hmac("sha256", f"{pw}:{pn}".encode(), salt.encode("ascii"), 200_000).hex()
+    else:
+        raise PermissionError("Unsupported wallet verifier format.")
+    return hmac.compare_digest(dk, expected)
+
+
+def _new_wallet_password_fields(password: str, pin: str) -> dict:
+    from argon2.low_level import hash_secret_raw, Type
+    pw, pn = str(password or "").strip(), str(pin or "").strip()
+    if len(pw) < 16 or not re.fullmatch(r"[0-9]{4,8}", pn):
+        raise ValueError("Use a strong password of at least 16 characters and a 4–8 digit PIN.")
+    salt = secrets.token_bytes(16)
+    dk = hash_secret_raw(json.dumps([pw, pn], ensure_ascii=False).encode(),
+                         salt, time_cost=3, memory_cost=65536, parallelism=4,
+                         hash_len=32, type=Type.ID, version=19)
+    return {"auth_salt": salt.hex(), "auth_verifier": dk.hex(), "auth_kdf": "argon2id-v1"}
+
+
+# Versioned binding payload. Legacy blocks remain readable; new v2 blocks
+# authenticate the commitment itself, not merely the recipient marker.
+def _parse_2fa_binding_payload(payload: str) -> tuple[int, str]:
+    match = re.fullmatch(r"(2FA_COMMIT|2FA_COMMIT_V2):([0-9a-f]{64})", payload)
+    if match is None:
+        raise ValueError("Malformed authenticator binding payload.")
+    return (2 if match.group(1) == "2FA_COMMIT_V2" else 1, match.group(2))
+
+
+def _2fa_binding_signature_message(index: int, previous: str, sender: str,
+                                   payload: str) -> str:
+    version, _ = _parse_2fa_binding_payload(payload)
+    base = f"TX:{index}:{previous}:{sender}:CHPOK_2FA_BIND:0.0:0.0:0.0"
+    return f"{base}:{payload}" if version == 2 else base
+
+
 class BlackChpokChain:
-    def __init__(self, data_dir: Path | None = None, *, isolated: bool = False) -> None:
+    def __init__(self, data_dir: Path | None = None, *, isolated: bool = False,
+                 encrypted_wallet_address: str | None = None) -> None:
         base = data_dir or default_chain_dir()
         base.mkdir(parents=True, exist_ok=True)
         self._isolated = bool(isolated)
+        self._uses_desktop_vault = data_dir is None and not isolated
+        self._encrypted_wallet_storage = None
+        self._startup_selection_required = False
+        self._configured_owner_pin = None
         if not isolated:
+            from .device_key_store import load_startup_policy
+            policy = load_startup_policy(base)
+            if policy is not None:
+                selected, self._configured_owner_pin = policy
+                if encrypted_wallet_address is not None and encrypted_wallet_address != selected:
+                    raise PermissionError("Requested wallet differs from native startup selection.")
+                encrypted_wallet_address = selected
+                self._startup_selection_required = True
+        self._encrypted_wallet_mode = encrypted_wallet_address is not None
+        if self._encrypted_wallet_mode:
+            if isolated:
+                raise PermissionError("Encrypted wallet startup unavailable in isolated mode.")
+            from .encrypted_wallet_storage import EncryptedWalletStorage
+            cloud = find_desktop_gdrive_vault()
+            if cloud is None or not (base / "chpok_ledger.json").is_file():
+                raise PermissionError("Encrypted startup requires synchronized vault and existing ledger.")
+            self.gdrive_vault_dir = str(cloud)
+            self._encrypted_wallet_storage = EncryptedWalletStorage(
+                encrypted_wallet_address, base, cloud, consent=True)
+        elif not isolated:
             if data_dir is None:
                 discover_existing_key_files(base)
-            self.gdrive_vault_dir = sync_keys_with_desktop_gdrive(base) if data_dir is None else ""
+            self.gdrive_vault_dir = ""
+            if data_dir is None:
+                sync = smart_sync_existing_gdrive_keys(base)
+                self.gdrive_vault_dir = str(sync["dir"])
+                if sync["connected"] and sync["wallet"] not in ("ABSENT", "SYNCED"):
+                    raise PermissionError("Wallet copies require safe recovery before startup.")
         else:
             self.gdrive_vault_dir = ""
             self.owner_key_path = base / "_isolated_no_owner.key"
         self.wallet_path = base / "chpok_wallet.key"
         self.owner_key_path = base / ("_isolated_no_owner.key" if isolated else "owner_master.key")
-        # Migrate legacy split files (chpok_wallet.json + user_identity.key) into single chpok_wallet.key
-        legacy_w = base / "chpok_wallet.json"
-        legacy_u = base / "user_identity.key"
-        if not self.wallet_path.is_file() and legacy_w.is_file():
-            try:
-                self.wallet_path.write_text(legacy_w.read_text(encoding="utf-8"), encoding="utf-8")
-            except Exception:
-                pass
-        for lf in (legacy_w, legacy_u):
-            if lf.is_file():
-                try:
-                    lf.unlink()
-                except Exception:
-                    pass
+        if not self._encrypted_wallet_mode:
+            migrate_legacy_wallet_files(base)
         self.chain_path = base / "chpok_ledger.json"
         self.params_path = base / "network_params.json"
         self.cloud_mirror_path = base / "google_drive_vault.enc"
@@ -963,6 +1168,19 @@ class BlackChpokChain:
         self.replay_guard = BlockhashReplayGuard()
         self.fork_consensus = ForkLockoutConsensus()
         self.blocks: list[ChpokBlock] = self._load_or_init_chain()
+        if self._encrypted_wallet_mode:
+            if self._startup_selection_required:
+                self._require_configured_ledger(self.blocks)
+                self.configured_owner_checkpoint()
+            data = self._read_wallet_data()
+            commitment = self.get_onchain_2fa_commitment()
+            if commitment and not data.get("totp_confirmed"):
+                raise PermissionError("Encrypted snapshot lacks bound authenticator.")
+            if data.get("totp_confirmed") and not (data.get("totp_secret") or data.get("totp_secret_enc")):
+                raise PermissionError("Encrypted snapshot lacks recoverable authenticator.")
+            if commitment and self.totp_secret and not hmac.compare_digest(
+                    commitment, hashlib.sha256(f"CHPOK_2FA_COMMIT:{self.totp_secret}".encode()).hexdigest()):
+                raise PermissionError("Encrypted authenticator commitment mismatch.")
         self.sync_params_from_chain()
         for _blk in self.blocks[-150:]:
             self.replay_guard.register_blockhash(getattr(_blk, "block_hash", ""))
@@ -978,18 +1196,343 @@ class BlackChpokChain:
 
     def _require_owner_key(self) -> str:
         if getattr(self, "_force_non_owner", False) or getattr(self, "_isolated", False):
-            raise PermissionError("Owner access disabled for this node.")
+            raise PermissionError("OWNER_NODE_DISABLED")
+        if getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("OWNER_ENCRYPTED_AUTH_REQUIRED")
+        from .device_key_store import legacy_startup_blocked
+        if legacy_startup_blocked(self.owner_key_path.parent):
+            raise PermissionError("OWNER_ENCRYPTED_AUTH_REQUIRED")
         try:
-            data = json.loads(self.owner_key_path.read_text(encoding="utf-8"))
-            private_key = _verified_owner_private_key(data)
-            mail = str(self.google_email or "").strip().lower()
-            if mail and not hmac.compare_digest(
-                    hashlib.sha256(mail.encode("utf-8")).hexdigest(), OWNER_EMAIL_HASH):
-                raise PermissionError("Owner account mismatch.")
-            return private_key
+            data = json.loads(self.owner_key_path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            raise PermissionError("OWNER_LOCAL_KEY_MISSING") from None
+        except (UnicodeError, ValueError):
+            raise PermissionError("OWNER_KEY_FORMAT_INVALID") from None
         except Exception:
-            # Never surface secret values, file contents, or parsing details.
-            raise PermissionError("Owner Master Key verification failed.") from None
+            raise PermissionError("OWNER_KEY_UNREADABLE") from None
+        try:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: F401
+        except ImportError:
+            raise PermissionError("OWNER_CRYPTO_UNAVAILABLE") from None
+        try:
+            private_key = _verified_owner_private_key(data)
+        except PermissionError as exc:
+            # Map only fixed, developer-defined errors; never expose raw values.
+            code = {
+                "Invalid Owner Master Key.": "OWNER_KEY_FORMAT_INVALID",
+                "Owner private key missing.": "OWNER_PRIVATE_KEY_MISSING",
+                "Owner Master Key identity mismatch.": "OWNER_IDENTITY_MISMATCH",
+                "Owner key cannot sign with the canonical Ed25519 key.": "OWNER_SIGNATURE_MISMATCH",
+            }.get(str(exc), "OWNER_KEY_INVALID")
+            raise PermissionError(code) from None
+        except Exception:
+            raise PermissionError("OWNER_KEY_INVALID") from None
+        mail = str(self.google_email or "").strip().lower()
+        if mail and not hmac.compare_digest(
+                hashlib.sha256(mail.encode("utf-8")).hexdigest(), OWNER_EMAIL_HASH):
+            raise PermissionError("OWNER_ACCOUNT_MISMATCH")
+        return private_key
+
+    def prepare_wallet_cabinet(self) -> dict[str, Any]:
+        """Require synchronized wallet copies before granting cabinet access."""
+        if getattr(self, "_isolated", False):
+            return {"connected": False, "wallet": "ISOLATED", "owner": "ABSENT"}
+        if getattr(self, "_encrypted_wallet_mode", False):
+            return self.sync_wallet_storage()
+        result = smart_sync_existing_gdrive_keys(self.wallet_path.parent)
+        if result["wallet"] != "SYNCED":
+            return result
+        try:
+            _, data = _validated_sync_data(self.wallet_path, False)
+            if data["address"] != self.address or data["secret"] != self._secret:
+                result["wallet"] = "RESTART_REQUIRED"
+                return result
+            self.google_email = str(data.get("google_email") or "")
+            self.passkey_enabled = bool(data.get("passkey_enabled", False))
+            self.totp_secret = str(data.get("totp_secret") or "")
+        except Exception:
+            result["wallet"] = "INVALID_OR_UNREADABLE"
+        return result
+
+    def _require_configured_ledger(self, blocks) -> None:
+        from .device_key_store import require_ledger_anchor
+        ok, reason = self.validate_ledger_security(blocks)
+        if not ok:
+            raise PermissionError("Configured encrypted ledger failed its security audit: " + reason)
+        require_ledger_anchor(self.address, [b.block_hash for b in blocks])
+
+    def _owner_migration_evidence(self, cloud: Path) -> bool:
+        local = self.wallet_path.parent
+        return (self.address == OWNER_TREASURY_ADDRESS or
+                any(path.exists() or path.is_symlink() for path in (
+                    self.owner_key_path, cloud / "owner_master.key",
+                    local / "encrypted_owner_revisions", cloud / "encrypted_owner_revisions")))
+
+    def configured_owner_checkpoint(self) -> tuple[str, str] | None:
+        """Return verified public owner revision metadata, never an owner login."""
+        if not getattr(self, "_startup_selection_required", False):
+            return None
+        from . import device_key_store as device
+        from .encrypted_owner_storage import EncryptedOwnerSigner
+        cloud = find_desktop_gdrive_vault()
+        if cloud is None:
+            raise PermissionError("Configured vault unavailable.")
+        storage = self._encrypted_wallet_storage
+        if cloud.resolve() != storage.cloud_dir.resolve():
+            raise PermissionError("Configured vault changed.")
+        policy = device.load_startup_policy(self.wallet_path.parent)
+        if policy != (self.address, self._configured_owner_pin):
+            raise PermissionError("Native startup policy changed.")
+        pin = self._configured_owner_pin
+        if pin is None:
+            if self._owner_migration_evidence(cloud):
+                raise PermissionError("Owner material present but not configured.")
+            return None
+        revision, digest, cipher = pin
+        signer = EncryptedOwnerSigner(revision, digest, self.wallet_path.parent, cloud, consent=True)
+        if not hmac.compare_digest(signer.ciphertext_digest(), cipher):
+            raise PermissionError("Configured owner ciphertext changed.")
+        return revision, digest
+
+    def prepare_encrypted_startup(self, *, consent: bool = False,
+                                  current_password: str = "", current_pin: str = "",
+                                  totp_code: str = "",
+                                  owner_authorization: tuple[str, str, str] | None = None) -> str:
+        """Verify a member or independently authenticated owner for next startup."""
+        if consent is not True or getattr(self, "_isolated", False) or getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("Explicit legacy-to-encrypted activation required.")
+        from . import device_key_store as device
+        cloud = find_desktop_gdrive_vault()
+        if cloud is None:
+            raise PermissionError("Synchronized vault unavailable.")
+        with self._lock, _KEY_SYNC_LOCK:
+            local = self.wallet_path.parent
+            owner_required = self._owner_migration_evidence(cloud)
+            if owner_required != (owner_authorization is not None):
+                raise PermissionError("Owner activation requires independent owner authorization.")
+            if device.startup_marker_present(local) or device.load_startup_selection(local) is not None:
+                raise PermissionError("Encrypted startup already selected; restart required.")
+            raw, data = _validated_sync_data(self.wallet_path, False)
+            cloud_raw, _ = _validated_sync_data(cloud / self.wallet_path.name, False)
+            if raw != cloud_raw or data.get("address") != self.address or data.get("secret") != self._secret:
+                raise PermissionError("Current wallet copies or identity mismatch.")
+            self._check_lockout()
+            if not _wallet_password_matches(data, current_password, current_pin):
+                self._record_failed_attempt()
+                raise PermissionError("Current wallet credentials not verified.")
+            commitment = self.get_onchain_2fa_commitment()
+            if data.get("totp_confirmed") or data.get("onchain_2fa_commitment") or commitment:
+                if self.verify_authenticator_login(totp_code) is not True:
+                    raise PermissionError("Authenticator verification required.")
+            if device.open_pinned_wallet_data(self.address, local, cloud,
+                    wallet_only=True, require_pair=True) != data:
+                raise PermissionError("Encrypted snapshot does not match current wallet.")
+            if not data.get("key_id") or not data.get("secret_hex") or not (data.get("totp_secret") or data.get("totp_secret_enc")):
+                raise PermissionError("Encrypted startup identity metadata is incomplete.")
+            if commitment and not data.get("totp_confirmed"):
+                raise PermissionError("Authenticator binding metadata incomplete.")
+            # A native anchor is not a reason to trust an unaudited history.
+            ok, reason = self.validate_ledger_security(self.blocks)
+            if not ok:
+                raise PermissionError("Ledger activation audit failed: " + reason)
+            # Check the on-disk history before pinning the current in-memory tip.
+            disk = self._load_or_init_chain() if self.chain_path.is_file() else []
+            if disk != self.blocks:
+                raise PermissionError("Ledger differs from the current disk history.")
+            owner_pin = None
+            if owner_required:
+                from .encrypted_owner_storage import EncryptedOwnerSigner
+                self._require_owner_key()
+                local_owner, _ = _validated_sync_data(self.owner_key_path, True)
+                cloud_owner, _ = _validated_sync_data(cloud / "owner_master.key", True)
+                if not hmac.compare_digest(local_owner, cloud_owner):
+                    raise PermissionError("Existing owner copies differ.")
+                if (not isinstance(owner_authorization, tuple) or len(owner_authorization) != 3
+                        or not all(isinstance(value, str) and value for value in owner_authorization)):
+                    raise PermissionError("Independent owner authorization required.")
+                revision, digest, phrase = owner_authorization
+                signer = EncryptedOwnerSigner(revision, digest, local, cloud, consent=True)
+                before = signer.ciphertext_digest()
+                challenge = "BLACKCHPOK:OWNER-STARTUP:v1:" + secrets.token_hex(32)
+                signature = self._sign_authorized_owner_operation(challenge, totp_code, owner_authorization)
+                prefix, public, sig = signature.split(":", 2)
+                if (prefix != "owner_ed25519" or public != OWNER_PUBLIC_KEY_HEX
+                        or not verify_governance_command(challenge, sig)
+                        or signer.ciphertext_digest() != before):
+                    raise PermissionError("Owner startup authorization not verified.")
+                owner_pin = (revision, digest, before)
+            old = device.load_ledger_anchor(self.address)
+            device.pin_audited_ledger_anchor(self.address, [b.block_hash for b in self.blocks],
+                                             expected_previous=old, consent=True)
+            device.publish_startup_selection(self.address, local, consent=True, owner_pin=owner_pin)
+            return "ENCRYPTED_STARTUP_SELECTED_RESTART_REQUIRED"
+
+    def advance_encrypted_ledger_anchor(self, *, consent: bool = False,
+                                        current_password: str = "", current_pin: str = "",
+                                        totp_code: str = "") -> tuple[int, str]:
+        if consent is not True or not getattr(self, "_startup_selection_required", False):
+            raise PermissionError("Configured encrypted startup and explicit consent required.")
+        from . import device_key_store as device
+        with self._lock, _KEY_SYNC_LOCK:
+            data = self._read_wallet_data()
+            self._check_lockout()
+            if not _wallet_password_matches(data, current_password, current_pin):
+                self._record_failed_attempt()
+                raise PermissionError("Current wallet credentials not verified.")
+            if data.get("totp_confirmed") or data.get("onchain_2fa_commitment") or self.get_onchain_2fa_commitment():
+                if self.verify_authenticator_login(totp_code) is not True:
+                    raise PermissionError("Authenticator verification required.")
+            self._require_configured_ledger(self.blocks)
+            if not self.chain_path.is_file() or self._load_or_init_chain() != self.blocks:
+                raise PermissionError("Ledger differs from current disk history.")
+            old = device.load_ledger_anchor(self.address)
+            return device.pin_audited_ledger_anchor(self.address, [b.block_hash for b in self.blocks],
+                                                   expected_previous=old, consent=True)
+
+    def repair_encrypted_owner_storage(self, owner_passphrase: str, *,
+                                       consent: bool = False) -> str:
+        if (consent is not True or not getattr(self, "_startup_selection_required", False)
+                or self._configured_owner_pin is None):
+            raise PermissionError("Configured owner recovery consent required.")
+        from . import device_key_store as device
+        cloud = find_desktop_gdrive_vault()
+        if cloud is None or cloud.resolve() != self._encrypted_wallet_storage.cloud_dir.resolve():
+            raise PermissionError("Configured vault unavailable.")
+        with self._lock, _KEY_SYNC_LOCK:
+            if device.load_startup_policy(self.wallet_path.parent) != (self.address, self._configured_owner_pin):
+                raise PermissionError("Native owner policy changed.")
+            if device.repair_configured_owner(self.wallet_path.parent, cloud, owner_passphrase,
+                                               consent=True) != self._configured_owner_pin[:2]:
+                raise PermissionError("Owner recovery not verified.")
+            self.configured_owner_checkpoint()
+            return "ENCRYPTED_OWNER_REPAIRED"
+
+    def repair_encrypted_wallet_storage(self, *, consent: bool = False) -> str:
+        """Explicitly repair an enrolled encrypted wallet without plaintext writes."""
+        if consent is not True or not getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("Explicit encrypted wallet repair required.")
+        from . import device_key_store as device
+        from .encrypted_wallet_storage import EncryptedWalletStorage
+        cloud = find_desktop_gdrive_vault()
+        if cloud is None:
+            raise PermissionError("Synchronized vault unavailable.")
+        with self._lock, _KEY_SYNC_LOCK:
+            old = self._encrypted_wallet_storage
+            if cloud.resolve() != old.cloud_dir.resolve():
+                raise PermissionError("Configured vault path changed.")
+            if device.load_checkpoint(self.address) != old._checkpoint:
+                raise PermissionError("Trusted wallet revision changed; restart required.")
+            device.repair_pinned_wallet_copies(self.address, self.wallet_path.parent, cloud,
+                                               consent=True)
+            replacement = EncryptedWalletStorage(self.address, self.wallet_path.parent, cloud,
+                                                 consent=True)
+            try:
+                data = replacement.read()
+                if replacement._checkpoint != old._checkpoint:
+                    raise PermissionError("Trusted wallet revision changed; restart required.")
+                if data.get("address") != self.address or data.get("secret") != self._secret:
+                    raise PermissionError("Recovered wallet identity mismatch.")
+                if getattr(self, "_startup_selection_required", False):
+                    self._require_configured_ledger(self.blocks)
+            except Exception:
+                replacement.close()
+                raise
+            old.close()
+            self._encrypted_wallet_storage = replacement
+            # Do not carry forward an unlocked nested authenticator from a
+            # storage session that was previously unavailable.
+            self.totp_secret = str(data.get("totp_secret") or "")
+            return "ENCRYPTED_WALLET_REPAIRED"
+
+    def sync_wallet_storage(self) -> dict[str, Any]:
+        """Never send retained plaintext keys through the encrypted startup path."""
+        if not getattr(self, "_encrypted_wallet_mode", False):
+            return smart_sync_existing_gdrive_keys(self.wallet_path.parent, allow_wallet_pull=False)
+        result = {"connected": False, "wallet": "DRIVE_OFFLINE", "owner": "ABSENT",
+                  "dir": "", "checked": 0, "updated": 0, "wallet_local_changed": False}
+        try:
+            cloud = find_desktop_gdrive_vault()
+            storage = self._encrypted_wallet_storage
+            if cloud is None or cloud.resolve() != storage.cloud_dir.resolve():
+                return result
+            result.update(connected=True, dir=str(cloud))
+            current = storage.read()
+            if current.get("address") != self.address or current.get("secret") != self._secret:
+                raise PermissionError("Wallet identity changed.")
+            if getattr(self, "_startup_selection_required", False):
+                if self.configured_owner_checkpoint() is not None:
+                    result.update(owner="SYNCED", checked=2)
+                else:
+                    result.update(checked=1)
+            else:
+                result.update(checked=1)
+            result["wallet"] = "SYNCED"
+        except Exception:
+            result["wallet"] = "INVALID_OR_UNREADABLE"
+        return result
+
+    def prepare_encrypted_key_backup(self, recovery_passphrase: str, *,
+                                     consent: bool = False, include_owner: bool = False,
+                                     totp_code: str = "", new_revision: bool = False,
+                                     owner_recovery_passphrase: str | None = None) -> dict[str, str]:
+        """Opt-in staging only. No automatic login or plaintext deletion."""
+        if getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("Legacy snapshot workflow unavailable in encrypted startup mode.")
+        if consent is not True or getattr(self, "_isolated", False):
+            raise PermissionError("Explicit live wallet backup consent is required.")
+        from .portable_key_vault import create_encrypted_revision, create_owner_revision, stage_encrypted_pair
+        vault = find_desktop_gdrive_vault()
+        if vault is None:
+            raise PermissionError("Configured synchronized vault is unavailable.")
+        with self._lock, _KEY_SYNC_LOCK:
+            # Validate existing copies without changing or reconciling plaintext.
+            local_dir = self.wallet_path.parent
+            wallet_raw, wallet = _validated_sync_data(self.wallet_path, False)
+            cloud_raw, _ = _validated_sync_data(vault / self.wallet_path.name, False)
+            if not hmac.compare_digest(wallet_raw, cloud_raw):
+                raise PermissionError("Wallet copies require reconciliation before backup.")
+            if wallet["address"] != self.address or wallet["secret"] != self._secret:
+                raise PermissionError("Wallet identity changed; restart required.")
+            if wallet.get("totp_confirmed") or wallet.get("onchain_2fa_commitment"):
+                if not re.fullmatch(r"[0-9]{6}", totp_code or "") or not verify_totp_code(
+                        getattr(self, "totp_secret", ""), totp_code):
+                    raise PermissionError("Fresh Google Authenticator verification is required.")
+            owner_raw = None
+            if include_owner:
+                self._require_owner_key()
+                owner_raw, _ = _validated_sync_data(self.owner_key_path, True)
+                cloud_owner, _ = _validated_sync_data(vault / self.owner_key_path.name, True)
+                if not hmac.compare_digest(owner_raw, cloud_owner):
+                    raise PermissionError("Owner copies require reconciliation before backup.")
+            if owner_raw is not None:
+                if (not new_revision or not isinstance(owner_recovery_passphrase, str)
+                        or len(owner_recovery_passphrase) < 16
+                        or not isinstance(recovery_passphrase, str)
+                        or len(recovery_passphrase) < 16
+                        or hmac.compare_digest(owner_recovery_passphrase.encode("utf-8"),
+                                               recovery_passphrase.encode("utf-8"))):
+                    raise PermissionError("Separate owner recovery phrase and revision required.")
+            if new_revision:
+                revision = create_encrypted_revision(wallet_raw, recovery_passphrase,
+                    local_dir, vault)
+                result = {"wallet": "SYNCED", "revision": revision}
+                if owner_raw is not None:
+                    owner_revision, owner_digest = create_owner_revision(
+                        owner_raw, owner_recovery_passphrase, local_dir, vault,
+                        wallet_passphrase=recovery_passphrase)
+                    result.update(owner="SYNCED", owner_revision=owner_revision,
+                                  owner_checkpoint=owner_digest)
+                return result
+            return {"wallet": stage_encrypted_pair(wallet_raw, "wallet",
+                        recovery_passphrase, local_dir, vault)}
+
+    def owner_access_status(self) -> str:
+        """Safe diagnostic code, without key material, email or file contents."""
+        try:
+            self._require_owner_key()
+            return "OWNER_VERIFIED"
+        except PermissionError as exc:
+            return str(exc)
 
     def is_owner(self) -> bool:
         try:
@@ -1090,6 +1633,38 @@ class BlackChpokChain:
                 logging.getLogger(__name__).warning("Could not update the CHPOK parameter cache", exc_info=True)
         return self.params
 
+    def verify_encrypted_owner_signing(self, revision: str, checkpoint: str,
+                                       owner_passphrase: str, *,
+                                       consent: bool = False, totp_code: str = "") -> str:
+        """Explicit read-only signing preflight, never a ledger transaction."""
+        if consent is not True or getattr(self, "_isolated", False) or getattr(self, "_force_non_owner", False):
+            raise PermissionError("Owner signing preview unavailable.")
+        from .encrypted_owner_storage import EncryptedOwnerSigner
+        cloud = find_desktop_gdrive_vault()
+        if cloud is None:
+            raise PermissionError("Configured synchronized vault unavailable.")
+        # Keep existing owner/account authorization and require the existing
+        # authenticator when bound locally or in the ledger.
+        with self._lock, _KEY_SYNC_LOCK:
+            self._require_owner_key()
+            commitment = self.get_onchain_2fa_commitment()
+            if self.is_2fa_confirmed() or commitment:
+                secret = str(getattr(self, "totp_secret", "") or "")
+                if (not secret or not re.fullmatch(r"[0-9]{6}", totp_code or "")
+                        or not verify_totp_code(secret, totp_code)):
+                    raise PermissionError("Fresh owner authenticator verification required.")
+                if commitment and not hmac.compare_digest(
+                        commitment, hashlib.sha256(f"CHPOK_2FA_COMMIT:{secret}".encode()).hexdigest()):
+                    raise PermissionError("Authenticator commitment mismatch.")
+            signer = EncryptedOwnerSigner(revision, checkpoint, self.owner_key_path.parent,
+                                          cloud, consent=True)
+            challenge = "BLACKCHPOK:ENCRYPTED-OWNER-PREFLIGHT:v1:" + secrets.token_hex(32)
+            signature = signer.sign(challenge, owner_passphrase, google_email=self.google_email)
+            prefix, pub, sig = signature.split(":", 2)
+            if prefix != "owner_ed25519" or pub != OWNER_PUBLIC_KEY_HEX or not verify_governance_command(challenge, sig):
+                raise PermissionError("Encrypted owner signature verification failed.")
+            return "ENCRYPTED_OWNER_SIGNING_VERIFIED"
+
     def _sign_owner_block(self, message: str) -> str:
         # Re-read and revalidate the actual key at signing time, including
         # account restrictions. No cached UI permission can authorize a block.
@@ -1099,8 +1674,122 @@ class BlackChpokChain:
             raise PermissionError("Owner signature verification failed.")
         return f"owner_ed25519:{OWNER_PUBLIC_KEY_HEX}:{signature}"
 
-    def owner_update_economics(self, *, worker_pct: float, treasury_pct: float, burn_pct: float, reward_per_1k: float, min_vram: float, chat_base_fee: float | None = None, totp_code: str = "") -> dict[str, Any]:
-        self._require_owner_key()
+    def _encrypted_owner_session_context(self) -> str:
+        if getattr(self, "_isolated", False) or getattr(self, "_force_non_owner", False):
+            raise PermissionError("Owner operations unavailable in this node.")
+        wallet = self._read_wallet_data()
+        if wallet.get("address") != self.address or wallet.get("secret") != self._secret:
+            raise PermissionError("Active wallet identity mismatch.")
+        if str(wallet.get("google_email") or "").strip().lower() != str(self.google_email or "").strip().lower():
+            raise PermissionError("Active wallet account mismatch.")
+        state = {"wallet": wallet, "commitments": [self.get_onchain_2fa_commitment(addr)
+                         for addr in (self.address, OWNER_TREASURY_ADDRESS)]}
+        return hashlib.sha256(json.dumps(state, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+    def authorize_encrypted_owner_session(self, revision: str, checkpoint: str,
+                                          owner_passphrase: str, *,
+                                          consent: bool = False, totp_code: str = "") -> tuple:
+        """Issue a short-lived signed UI proof; retain no recovery phrase or key."""
+        if consent is not True:
+            raise PermissionError("Explicit owner authorization required.")
+        from .encrypted_owner_storage import EncryptedOwnerSigner
+        cloud = find_desktop_gdrive_vault()
+        if cloud is None:
+            raise PermissionError("Configured synchronized vault unavailable.")
+        with self._lock, _KEY_SYNC_LOCK:
+            context = self._encrypted_owner_session_context()
+            signer = EncryptedOwnerSigner(revision, checkpoint, self.owner_key_path.parent, cloud, consent=True)
+            cipher_digest = signer.ciphertext_digest()
+            expires = time.monotonic() + 120.0
+            nonce = secrets.token_hex(32)
+            fields = (revision, checkpoint, context, cipher_digest, expires, nonce, str(cloud.resolve()))
+            challenge = "BLACKCHPOK:OWNER-UI-SESSION:v1:" + json.dumps(fields, ensure_ascii=False)
+            signature = self._sign_authorized_owner_operation(
+                challenge, totp_code, (revision, checkpoint, owner_passphrase))
+            if signer.ciphertext_digest() != cipher_digest or self._encrypted_owner_session_context() != context:
+                raise PermissionError("Owner authorization context changed.")
+            return fields + (signature,)
+
+    def encrypted_owner_session_valid(self, session: tuple) -> bool:
+        """Revalidate a UI proof, expiry, account, wallet and mounted ciphertexts.
+
+        This is not transaction authorization; each operation still decrypts the
+        owner key again and checks the current authenticator.
+        """
+        try:
+            revision, checkpoint, context, cipher_digest, expires, nonce, folder, signature = session
+            if not isinstance(expires, (int, float)) or not math.isfinite(expires) or time.monotonic() >= expires:
+                return False
+            from .encrypted_owner_storage import EncryptedOwnerSigner
+            cloud = find_desktop_gdrive_vault()
+            if cloud is None or str(cloud.resolve()) != folder:
+                return False
+            with _KEY_SYNC_LOCK:
+                if self._encrypted_owner_session_context() != context:
+                    return False
+                if getattr(self, "_startup_selection_required", False):
+                    if self.configured_owner_checkpoint() != (revision, checkpoint):
+                        return False
+                signer = EncryptedOwnerSigner(revision, checkpoint, self.owner_key_path.parent, cloud, consent=True)
+                if signer.ciphertext_digest() != cipher_digest:
+                    return False
+                prefix, public, sig = signature.split(":", 2)
+                challenge = "BLACKCHPOK:OWNER-UI-SESSION:v1:" + json.dumps(session[:-1], ensure_ascii=False)
+                return (prefix == "owner_ed25519" and public == OWNER_PUBLIC_KEY_HEX
+                        and verify_governance_command(challenge, sig))
+        except Exception:
+            return False
+
+    def _sign_authorized_owner_operation(self, message: str, totp_code: str,
+                                         encrypted_owner: tuple[str, str, str] | None,
+                                         ) -> str:
+        """Use one explicitly selected owner signing backend; never fall back."""
+        if encrypted_owner is None:
+            return self._sign_owner_block(message)
+        if getattr(self, "_isolated", False) or getattr(self, "_force_non_owner", False):
+            raise PermissionError("Owner operations unavailable in this node.")
+        if (not isinstance(encrypted_owner, tuple) or len(encrypted_owner) != 3
+                or not all(isinstance(value, str) and value for value in encrypted_owner)):
+            raise PermissionError("Complete encrypted owner authorization required.")
+        from .encrypted_owner_storage import EncryptedOwnerSigner
+        cloud = find_desktop_gdrive_vault()
+        if cloud is None:
+            raise PermissionError("Configured synchronized vault unavailable.")
+        with _KEY_SYNC_LOCK:
+            wallet = self._read_wallet_data()
+            if wallet.get("address") != self.address or wallet.get("secret") != self._secret:
+                raise PermissionError("Active wallet identity mismatch.")
+            mail = str(wallet.get("google_email") or "").strip().lower()
+            if mail != str(self.google_email or "").strip().lower():
+                raise PermissionError("Active wallet account mismatch.")
+            commitments = {self.get_onchain_2fa_commitment(addr)
+                           for addr in (self.address, OWNER_TREASURY_ADDRESS)} - {""}
+            if wallet.get("totp_confirmed") or wallet.get("onchain_2fa_commitment") or commitments:
+                secret = str(self.totp_secret or "")
+                if (not secret or not re.fullmatch(r"[0-9]{6}", totp_code or "")
+                        or not verify_totp_code(secret, totp_code)):
+                    raise PermissionError("Fresh owner authenticator verification required.")
+                digest = hashlib.sha256(f"CHPOK_2FA_COMMIT:{secret}".encode()).hexdigest()
+                if any(not hmac.compare_digest(c, digest) for c in commitments):
+                    raise PermissionError("Owner authenticator commitment mismatch.")
+                if wallet.get("onchain_2fa_commitment") and not hmac.compare_digest(
+                        str(wallet["onchain_2fa_commitment"]), digest):
+                    raise PermissionError("Wallet authenticator commitment mismatch.")
+                if wallet.get("totp_secret") and not hmac.compare_digest(
+                        str(wallet["totp_secret"]), secret):
+                    raise PermissionError("Wallet authenticator mismatch.")
+            revision, checkpoint, phrase = encrypted_owner
+            if getattr(self, "_startup_selection_required", False):
+                if self.configured_owner_checkpoint() != (revision, checkpoint):
+                    raise PermissionError("Owner revision not authorized by native startup policy.")
+            signer = EncryptedOwnerSigner(revision, checkpoint, self.owner_key_path.parent,
+                                          cloud, consent=True)
+            return signer.sign(message, phrase, google_email=mail)
+
+    def owner_update_economics(self, *, worker_pct: float, treasury_pct: float, burn_pct: float, reward_per_1k: float, min_vram: float, chat_base_fee: float | None = None, totp_code: str = "",
+                               encrypted_owner: tuple[str, str, str] | None = None) -> dict[str, Any]:
+        if encrypted_owner is None:
+            self._require_owner_key()
         if self.is_2fa_confirmed() and (not totp_code or not verify_totp_code(self.totp_secret, totp_code)):
             raise PermissionError("Owner On-Chain 2FA required to update network economics!")
         total = round(float(worker_pct) + float(treasury_pct) + float(burn_pct), 2)
@@ -1118,7 +1807,7 @@ class BlackChpokChain:
             gov_fp = f"GOV:w={w_clean}:t={t_clean}:b={b_clean}:r={r_clean}:v={v_clean}:cf={cur_chat_fee}"
             sender = OWNER_TREASURY_ADDRESS
             tx_msg = f"TX:{idx}:{prev.block_hash}:{sender}:CHPOK_GOVERNANCE:0.0:0.0:0.0:{gov_fp}"
-            sig = self._sign_owner_block(tx_msg)
+            sig = self._sign_authorized_owner_operation(tx_msg, totp_code, encrypted_owner)
             commit_2fa = self.get_onchain_2fa_commitment(sender)
             if commit_2fa:
                 p2fa = hashlib.sha256(f"{commit_2fa}:{prev.block_hash}:CHPOK_GOVERNANCE:0.0".encode()).hexdigest()
@@ -1134,8 +1823,10 @@ class BlackChpokChain:
             self.params["_last_gov_block"] = asdict(blk)
             return dict(self.params)
 
-    def owner_mint_tokens(self, *, recipient: str, amount: float, totp_code: str = "") -> ChpokBlock:
-        self._require_owner_key()
+    def owner_mint_tokens(self, *, recipient: str, amount: float, totp_code: str = "",
+                          encrypted_owner: tuple[str, str, str] | None = None) -> ChpokBlock:
+        if encrypted_owner is None:
+            self._require_owner_key()
         if self.is_2fa_confirmed() and (not totp_code or not verify_totp_code(self.totp_secret, totp_code)):
             raise PermissionError("Owner 2FA Google Authenticator required for minting!")
         rcp = str(recipient or OWNER_TREASURY_ADDRESS).strip()
@@ -1153,7 +1844,7 @@ class BlackChpokChain:
             prev = self.blocks[-1]
             idx, ts = prev.index + 1, time.time()
             tx_msg = f"TX:{idx}:{prev.block_hash}:OWNER_MINT:{rcp}:{amt}:0.0:0.0"
-            sig = self._sign_owner_block(tx_msg)
+            sig = self._sign_authorized_owner_operation(tx_msg, totp_code, encrypted_owner)
             commit_2fa = self.get_onchain_2fa_commitment(self.address)
             if commit_2fa:
                 p2fa = hashlib.sha256(f"{commit_2fa}:{prev.block_hash}:{rcp}:{amt}".encode("utf-8")).hexdigest()
@@ -1170,20 +1861,182 @@ class BlackChpokChain:
             return blk
 
 
-    def _load_wallet(self) -> tuple[str, str, str, bool, str]:
-        if self.wallet_path.is_file():
+    def enroll_encrypted_wallet_device(self, revision: str, recovery_passphrase: str, *,
+                                       consent: bool = False, totp_code: str = "") -> str:
+        """Enroll a matching snapshot; do not activate or replace legacy storage."""
+        if getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("Legacy snapshot workflow unavailable in encrypted startup mode.")
+        if consent is not True or getattr(self, "_isolated", False):
+            raise PermissionError("Explicit live wallet enrollment consent required.")
+        from .device_key_store import enroll_current_wallet_revision
+        vault = find_desktop_gdrive_vault()
+        if vault is None:
+            raise PermissionError("Configured synchronized vault unavailable.")
+        with self._lock, _KEY_SYNC_LOCK:
+            raw, current = _validated_sync_data(self.wallet_path, False)
+            cloud_raw, _ = _validated_sync_data(vault / self.wallet_path.name, False)
+            if not hmac.compare_digest(raw, cloud_raw):
+                raise PermissionError("Current wallet copies require reconciliation.")
+            if current.get("address") != self.address or current.get("secret") != self._secret:
+                raise PermissionError("Running wallet identity changed.")
+            commitment = self.get_onchain_2fa_commitment()
+            if current.get("totp_confirmed") or current.get("onchain_2fa_commitment") or commitment:
+                secret = str(getattr(self, "totp_secret", "") or "")
+                if (not secret or not re.fullmatch(r"[0-9]{6}", totp_code or "")
+                        or not verify_totp_code(secret, totp_code)):
+                    raise PermissionError("Fresh Google Authenticator verification required.")
+                digest = hashlib.sha256(f"CHPOK_2FA_COMMIT:{secret}".encode()).hexdigest()
+                for expected in (commitment, current.get("onchain_2fa_commitment")):
+                    if expected and not hmac.compare_digest(str(expected), digest):
+                        raise PermissionError("Authenticator commitment mismatch.")
+                if current.get("totp_secret") and not hmac.compare_digest(
+                        str(current["totp_secret"]), secret):
+                    raise PermissionError("Authenticator secret mismatch.")
+                if not commitment and not current.get("onchain_2fa_commitment") and not current.get("totp_secret"):
+                    raise PermissionError("No independently verifiable authenticator binding; recovery required.")
+            enroll_current_wallet_revision(
+                self.address, revision, recovery_passphrase, self.wallet_path.parent, vault,
+                expected_wallet=current, consent=True)
+            return "DEVICE_ENROLLED"
+
+    def verify_encrypted_wallet_startup(self, *,
+                                        recovery_passphrase: str | None = None) -> str:
+        """Preflight encrypted startup without changing the running wallet.
+
+        Until encrypted persistence is integrated, this method verifies exact
+        equality with the current wallet including its security settings.
+        It does not switch the active storage backend or bypass authorization.
+        """
+        if getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("Legacy snapshot workflow unavailable in encrypted startup mode.")
+        if getattr(self, "_isolated", False):
+            raise PermissionError("Encrypted startup is unavailable in isolated mode.")
+        from .device_key_store import open_pinned_wallet_data
+        vault = find_desktop_gdrive_vault()
+        if vault is None:
+            raise PermissionError("Configured synchronized vault unavailable.")
+        with self._lock, _KEY_SYNC_LOCK:
+            _, current = _validated_sync_data(self.wallet_path, False)
+            if current.get("address") != self.address or current.get("secret") != self._secret:
+                raise PermissionError("Running wallet identity changed.")
+            data = open_pinned_wallet_data(self.address, self.wallet_path.parent, vault,
+                                          recovery_passphrase=recovery_passphrase)
+            if data != current:
+                raise PermissionError("Encrypted snapshot is stale or differs from active wallet.")
+            return "ENCRYPTED_STARTUP_VERIFIED"
+
+    def open_encrypted_storage_preview(self, *, consent: bool = False):
+        """Open a verified storage session without switching active chain writes.
+
+        The preview must match the current wallet exactly. It is intentionally
+        not installed into the running node: ledger writers, owner separation
+        and legacy synchronization still need a coordinated activation path.
+        """
+        if getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("Legacy snapshot workflow unavailable in encrypted startup mode.")
+        if consent is not True or getattr(self, "_isolated", False) or self.is_owner():
+            raise PermissionError("Explicit member-wallet storage preview required.")
+        from .encrypted_wallet_storage import EncryptedWalletStorage
+        vault = find_desktop_gdrive_vault()
+        if vault is None:
+            raise PermissionError("Configured synchronized vault unavailable.")
+        with self._lock, _KEY_SYNC_LOCK:
+            current = self._read_wallet_data()
+            if current.get("address") != self.address or current.get("secret") != self._secret:
+                raise PermissionError("Running wallet identity changed.")
+            storage = EncryptedWalletStorage(self.address, self.wallet_path.parent, vault,
+                                             consent=True)
             try:
-                d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
-                if d.get("address") and d.get("secret"):
-                    _ts = str(d.get("totp_secret") or "").strip()
-                    _has_enc = bool(str(d.get("totp_secret_enc") or "").strip())
-                    if not _ts and not _has_enc:
-                        _ts = generate_totp_secret()
-                        d["totp_secret"] = _ts
-                        atomic_safe_write_wallet_json(self.wallet_path, d)
-                    return str(d["address"]), str(d["secret"]), _ts, bool(d.get("passkey_enabled", False)), str(d.get("google_email") or "")
+                if storage.read() != current:
+                    raise PermissionError("Encrypted snapshot differs from active wallet.")
+                return storage
             except Exception:
-                pass
+                storage.close()
+                raise
+
+    def _read_wallet_data(self) -> dict[str, Any]:
+        """Central wallet storage reader; malformed or missing keys are errors."""
+        with _KEY_SYNC_LOCK:
+            if getattr(self, "_encrypted_wallet_mode", False):
+                return self._encrypted_wallet_storage.read()
+            from .device_key_store import legacy_startup_blocked
+            if legacy_startup_blocked(self.wallet_path.parent):
+                raise PermissionError("Encrypted startup selected; restart required.")
+            _, data = _validated_sync_data(self.wallet_path, False)
+            return data
+
+    def _update_wallet_data(self, changes: dict[str, Any], *,
+                            create: bool = False) -> dict[str, Any]:
+        """Update only named fields; preserve identity and unrelated metadata.
+
+        Storage is still the legacy backend. This boundary is intentionally
+        separate from the encrypted snapshot and native credential stores.
+        """
+        with _KEY_SYNC_LOCK:
+            if getattr(self, "_encrypted_wallet_mode", False):
+                if create:
+                    raise PermissionError("Encrypted identity creation refused.")
+                return self._encrypted_wallet_storage.update_preferences(changes)
+            from .device_key_store import legacy_startup_blocked
+            if legacy_startup_blocked(self.wallet_path.parent):
+                raise PermissionError("Encrypted startup selected; restart required.")
+            if self.wallet_path.exists():
+                if create:
+                    raise PermissionError("Wallet already exists; creation refused.")
+                old = self._read_wallet_data()
+                merged = dict(old)
+                merged.update(changes)
+                if any(merged.get(k) != old.get(k) for k in ("address", "secret")):
+                    raise PermissionError("Wallet identity replacement refused.")
+                for key in ("totp_confirmed", "totp_secret_enc", "auth_salt",
+                            "auth_verifier", "key_id", "secret_hex",
+                            "onchain_2fa_commitment"):
+                    if old.get(key) and not merged.get(key):
+                        raise PermissionError("Wallet protection removal refused.")
+                if merged.get("totp_secret_enc"):
+                    merged.pop("totp_secret", None)
+            elif create:
+                merged = dict(changes)
+            else:
+                raise PermissionError("Existing wallet missing; update refused.")
+            raw = json.dumps(merged, ensure_ascii=False).encode("utf-8")
+            _validate_key_bytes(raw, False)
+            atomic_safe_write_wallet_json(self.wallet_path, merged)
+            return self._read_wallet_data()
+
+    def _load_wallet(self) -> tuple[str, str, str, bool, str]:
+        # A corrupt, unreadable or locked wallet is not a first launch.
+        # Never replace an existing identity with newly generated credentials.
+        if getattr(self, "_encrypted_wallet_mode", False):
+            d = self._read_wallet_data()
+            ts = str(d.get("totp_secret") or "").strip()
+            if not ts and not d.get("totp_secret_enc"):
+                raise PermissionError("Encrypted snapshot lacks authenticator material.")
+            if not d.get("key_id") or not d.get("secret_hex"):
+                raise PermissionError("Encrypted snapshot lacks existing user identity metadata.")
+            return str(d["address"]), str(d["secret"]), ts, bool(d.get("passkey_enabled", False)), str(d.get("google_email") or "")
+        if self.wallet_path.exists():
+            try:
+                d = self._read_wallet_data()
+                ts = str(d.get("totp_secret") or "").strip()
+                has_enc = bool(str(d.get("totp_secret_enc") or "").strip())
+                if not ts and not has_enc:
+                    if d.get("totp_confirmed"):
+                        raise ValueError("Confirmed authenticator secret missing.")
+                    ts = generate_totp_secret()
+                    self._update_wallet_data({"totp_secret": ts})
+                return str(d["address"]), str(d["secret"]), ts, bool(d.get("passkey_enabled", False)), str(d.get("google_email") or "")
+            except Exception:
+                raise PermissionError("Existing wallet could not be verified. Restore the original wallet; no replacement was generated.") from None
+        if self.chain_path.exists():
+            raise PermissionError("Existing ledger requires its original wallet. Reconnect the vault or restore the original key.")
+        from .portable_key_vault import has_encrypted_wallet_artifacts
+        if has_encrypted_wallet_artifacts(self.wallet_path.parent):
+            raise PermissionError("Encrypted wallet recovery required; no replacement was generated.")
+        if getattr(self, "_uses_desktop_vault", False):
+            vault = find_desktop_gdrive_vault()
+            if vault is not None and has_encrypted_wallet_artifacts(vault):
+                raise PermissionError("Encrypted wallet recovery required; no replacement was generated.")
         secret = secrets.token_hex(32)
         _, public_key = generate_ed25519_keypair(secret)
         addr = address_from_pubkey(public_key)
@@ -1200,7 +2053,7 @@ class BlackChpokChain:
 
     def has_pin_password(self) -> bool:
         try:
-            d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
+            d = self._read_wallet_data()
             return bool(d.get("auth_verifier") and d.get("auth_salt"))
         except Exception:
             return False
@@ -1214,20 +2067,55 @@ class BlackChpokChain:
             raise ValueError("PIN must be 4 to 8 digits.")
         salt = secrets.token_hex(16)
         dk = hashlib.pbkdf2_hmac("sha256", f"{pw}:{pn}".encode("utf-8"), salt.encode("ascii"), 200_000).hex()
-        d = json.loads(self.wallet_path.read_text(encoding="utf-8")) if self.wallet_path.is_file() else {}
-        d["auth_salt"] = salt
-        d["auth_verifier"] = dk
-        atomic_safe_write_wallet_json(self.wallet_path, d)
+        self._update_wallet_data({"auth_salt": salt, "auth_verifier": dk})
+
+    def rotate_encrypted_wallet_password(self, *, current_password: str, current_pin: str,
+                                         new_password: str, new_pin: str,
+                                         totp_code: str = "", vault_pin: str = "",
+                                         consent: bool = False) -> None:
+        if consent is not True or not getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("Explicit encrypted wallet rotation required.")
+        with self._lock, _KEY_SYNC_LOCK:
+            self._check_lockout()
+            data = self._read_wallet_data()
+            if data.get("address") != self.address or data.get("secret") != self._secret:
+                raise PermissionError("Wallet identity mismatch.")
+            if not _wallet_password_matches(data, current_password, current_pin):
+                self._record_failed_attempt()
+                raise PermissionError("Current wallet credentials not verified.")
+            self._encrypted_wallet_storage.rotate_password(
+                current_password=current_password, current_pin=current_pin,
+                new_password=new_password, new_pin=new_pin, totp_code=totp_code,
+                vault_pin=vault_pin, ledger_commitment=self.get_onchain_2fa_commitment(),
+                consent=True)
+            self._reset_failed_attempts()
+
+    def rotate_encrypted_authenticator_protection(self, *, current_password: str,
+                                                   current_pin: str, current_vault_pin: str,
+                                                   new_vault_phrase: str, totp_code: str,
+                                                   consent: bool = False) -> None:
+        if consent is not True or not getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("Explicit encrypted authenticator protection required.")
+        with self._lock, _KEY_SYNC_LOCK:
+            self._check_lockout()
+            data = self._read_wallet_data()
+            if data.get("address") != self.address or data.get("secret") != self._secret:
+                raise PermissionError("Wallet identity mismatch.")
+            if not _wallet_password_matches(data, current_password, current_pin):
+                self._record_failed_attempt()
+                raise PermissionError("Current wallet credentials not verified.")
+            self._encrypted_wallet_storage.rotate_authenticator_protection(
+                current_password=current_password, current_pin=current_pin,
+                current_vault_pin=current_vault_pin, new_vault_phrase=new_vault_phrase,
+                totp_code=totp_code, ledger_commitment=self.get_onchain_2fa_commitment(),
+                consent=True)
+            self.totp_secret = ""
+            self._reset_failed_attempts()
 
     def verify_pin_password(self, password: str, pin: str) -> bool:
         self._check_lockout()
-        d = json.loads(self.wallet_path.read_text(encoding="utf-8")) if self.wallet_path.is_file() else {}
-        salt = str(d.get("auth_salt") or "")
-        expected = str(d.get("auth_verifier") or "")
-        if not salt or not expected:
-            return True
-        dk = hashlib.pbkdf2_hmac("sha256", f"{str(password).strip()}:{str(pin).strip()}".encode("utf-8"), salt.encode("ascii"), 200_000).hex()
-        if not hmac.compare_digest(dk, expected):
+        d = self._read_wallet_data()
+        if not _wallet_password_matches(d, password, pin):
             self._record_failed_attempt()
             raise ValueError("Wrong Master Password or PIN code.")
         self._reset_failed_attempts()
@@ -1238,29 +2126,52 @@ class BlackChpokChain:
         return self.wallet_path
 
     def ensure_user_identity_key(self) -> str:
-        uk = self.user_key_path()
-        if uk.is_file():
-            try:
-                d = json.loads(uk.read_text(encoding="utf-8"))
-                if d.get("key_id") and d.get("secret_hex"):
-                    return str(d["key_id"])
-            except Exception:
-                pass
-        sec = secrets.token_hex(32)
-        kid = f"key_{hashlib.sha256(sec.encode()).hexdigest()[:24]}"
-        _merged_uk = json.loads(uk.read_text(encoding="utf-8")) if uk.is_file() else {}
-        _merged_uk.update({"key_id": kid, "secret_hex": sec, "wallet": self.address, "created_at": _merged_uk.get("created_at", time.time())})
-        atomic_safe_write_wallet_json(uk, _merged_uk)
-        return kid
+        with _KEY_SYNC_LOCK:
+            d = self._read_wallet_data()
+            if d.get("key_id") and d.get("secret_hex"):
+                return str(d["key_id"])
+            if d.get("key_id") or d.get("secret_hex"):
+                raise PermissionError("Incomplete user identity; recovery required.")
+            sec = secrets.token_hex(32)
+            kid = f"key_{hashlib.sha256(sec.encode()).hexdigest()[:24]}"
+            self._update_wallet_data({"key_id": kid, "secret_hex": sec,
+                                      "wallet": self.address,
+                                      "created_at": d.get("created_at", time.time())})
+            return kid
 
     def has_physical_key(self) -> bool:
+        if getattr(self, "_encrypted_wallet_mode", False):
+            self._read_wallet_data()
+            return True
         return self.user_key_path().is_file() or self.owner_key_path.is_file()
+
+    def authenticator_dialog_state(self) -> str:
+        """Read the selected wallet backend, not the presence of a legacy file."""
+        data = self._read_wallet_data()
+        if data.get("totp_secret_enc"):
+            if self.totp_secret:
+                return "READY"
+            return "PHRASE_REQUIRED" if data.get("totp_vault_format") == "passphrase-v1" else "PIN_REQUIRED"
+        secret = str(data.get("totp_secret") or "").strip()
+        if not secret:
+            return "UNAVAILABLE"
+        self.totp_secret = secret
+        return "READY"
 
     def verify_authenticator_login(self, code: str) -> bool:
         self._check_lockout()
-        if not self.has_physical_key():
-            raise PermissionError("Physical key file missing! Restore your .enc key file first.")
-        if not verify_totp_code(self.totp_secret, code):
+        data = self._read_wallet_data()
+        if data.get("address") != self.address or data.get("secret") != self._secret:
+            raise PermissionError("Wallet identity mismatch.")
+        secret = str(self.totp_secret or "")
+        if data.get("totp_secret") and not hmac.compare_digest(
+                str(data["totp_secret"]), secret):
+            raise PermissionError("Authenticator secret mismatch.")
+        digest = hashlib.sha256(f"CHPOK_2FA_COMMIT:{secret}".encode()).hexdigest()
+        for expected in (self.get_onchain_2fa_commitment(), data.get("onchain_2fa_commitment")):
+            if expected and not hmac.compare_digest(str(expected), digest):
+                raise PermissionError("Authenticator commitment mismatch.")
+        if not secret or not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code) or not verify_totp_code(secret, code):
             self._record_failed_attempt()
             raise ValueError("Wrong 6-digit Google Authenticator code.")
         self._reset_failed_attempts()
@@ -1268,9 +2179,12 @@ class BlackChpokChain:
 
 
     def get_gpu_allocation_pct(self) -> int:
+        if getattr(self, "_encrypted_wallet_mode", False):
+            d = self._read_wallet_data()
+            return max(10, min(100, int(d.get("gpu_allocation_pct", 100))))
         try:
             if self.wallet_path.is_file():
-                d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
+                d = self._read_wallet_data()
                 val = int(d.get("gpu_allocation_pct", 100))
                 return max(10, min(100, val))
         except Exception:
@@ -1279,18 +2193,17 @@ class BlackChpokChain:
 
     def set_gpu_allocation_pct(self, pct: int) -> int:
         clean_pct = max(10, min(100, int(pct)))
-        try:
-            d = json.loads(self.wallet_path.read_text(encoding="utf-8")) if self.wallet_path.is_file() else {}
-            d["gpu_allocation_pct"] = clean_pct
-            atomic_safe_write_wallet_json(self.wallet_path, d)
-        except Exception:
-            pass
+        self._update_wallet_data({"gpu_allocation_pct": clean_pct})
         return clean_pct
 
     def get_2fa_settings(self) -> dict[str, Any]:
+        if getattr(self, "_encrypted_wallet_mode", False):
+            d = self._read_wallet_data()
+            return {"auto_lock_minutes": int(d.get("auto_lock_minutes", 2)),
+                    "chat_require_2fa": bool(d.get("chat_require_2fa", False))}
         try:
             if self.wallet_path.is_file():
-                d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
+                d = self._read_wallet_data()
                 ts = str(d.get("totp_secret") or "").strip()
                 if ts:
                     self.totp_secret = ts
@@ -1305,32 +2218,36 @@ class BlackChpokChain:
     def save_2fa_settings(self, *, auto_lock_minutes: int, chat_require_2fa: bool) -> dict[str, Any]:
         mins = int(auto_lock_minutes) if int(auto_lock_minutes) in (0, 1, 2, 3) else 2
         cfg = {"auto_lock_minutes": mins, "chat_require_2fa": bool(chat_require_2fa)}
-        try:
-            d = json.loads(self.wallet_path.read_text(encoding="utf-8")) if self.wallet_path.is_file() else {}
-            if self.totp_secret:
-                if not d.get("totp_secret_enc"):
-                    d["totp_secret"] = self.totp_secret
-            d["auto_lock_minutes"] = cfg["auto_lock_minutes"]
-            d["chat_require_2fa"] = cfg["chat_require_2fa"]
-            atomic_safe_write_wallet_json(self.wallet_path, d)
-        except Exception:
-            pass
+        with _KEY_SYNC_LOCK:
+            d = self._read_wallet_data()
+            changes = dict(cfg)
+            if (not getattr(self, "_encrypted_wallet_mode", False)
+                    and self.totp_secret and not d.get("totp_secret_enc")):
+                changes["totp_secret"] = self.totp_secret
+            self._update_wallet_data(changes)
         return cfg
 
-    def get_onchain_2fa_commitment(self, addr: str | None = None) -> str:
+    def _onchain_2fa_binding(self, addr: str | None = None) -> tuple[int, str]:
         target = addr or self.address
-        commit = ""
+        binding = (0, "")
         for b in self.blocks:
             if b.sender == target and b.recipient == "CHPOK_2FA_BIND":
-                fp = str(b.gpu_fingerprint or "")
-                if fp.startswith("2FA_COMMIT:"):
-                    commit = fp.split(":", 1)[1].strip()
-        return commit
+                current = _parse_2fa_binding_payload(str(b.gpu_fingerprint or ""))
+                if binding[0] == 2 and (current[0] != 2 or current[1] != binding[1]):
+                    raise PermissionError("Authenticator binding downgrade or replacement.")
+                binding = current
+        return binding
+
+    def get_onchain_2fa_commitment(self, addr: str | None = None) -> str:
+        return self._onchain_2fa_binding(addr)[1]
 
     def is_2fa_confirmed(self) -> bool:
+        if getattr(self, "_encrypted_wallet_mode", False):
+            d = self._read_wallet_data()
+            return bool(d.get("totp_confirmed") or self.get_onchain_2fa_commitment())
         try:
             if self.wallet_path.is_file():
-                d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
+                d = self._read_wallet_data()
                 if bool(d.get("totp_confirmed")) and (str(d.get("totp_secret_enc") or "").strip() or str(d.get("totp_secret") or "").strip()):
                     return True
         except Exception:
@@ -1338,9 +2255,12 @@ class BlackChpokChain:
         return False
 
     def has_recoverable_2fa_secret(self) -> bool:
+        if getattr(self, "_encrypted_wallet_mode", False):
+            d = self._read_wallet_data()
+            return bool(d.get("totp_confirmed") and (d.get("totp_secret") or d.get("totp_secret_enc")))
         try:
             if self.wallet_path.is_file():
-                d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
+                d = self._read_wallet_data()
                 if not bool(d.get("totp_confirmed")):
                     return False
                 if str(d.get("totp_secret") or "").strip() or str(d.get("totp_secret_enc") or "").strip():
@@ -1351,13 +2271,18 @@ class BlackChpokChain:
 
     def unlock_2fa_with_pin(self, pin: str) -> bool:
         try:
-            d = json.loads(self.wallet_path.read_text(encoding="utf-8"))
+            d = self._read_wallet_data()
             enc_b64 = str(d.get("totp_secret_enc") or "").strip()
             if not enc_b64:
                 return bool(self.totp_secret)
             dec = decrypt_cloud_vault(enc_b64, str(pin or ""))
             ts = str(dec.get("totp_secret") or "").strip()
             if ts:
+                if getattr(self, "_encrypted_wallet_mode", False):
+                    digest = hashlib.sha256(f"CHPOK_2FA_COMMIT:{ts}".encode()).hexdigest()
+                    for expected in (self.get_onchain_2fa_commitment(), d.get("onchain_2fa_commitment")):
+                        if expected and not hmac.compare_digest(str(expected), digest):
+                            return False
                 self.totp_secret = ts
                 return True
         except Exception:
@@ -1365,15 +2290,20 @@ class BlackChpokChain:
         return False
 
     def confirm_2fa_binding(self, code: str, vault_pin: str = "") -> bool:
-        if not verify_totp_code(self.totp_secret, code):
+        if getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("Authenticator changes require encrypted credential rotation.")
+        if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code) or not verify_totp_code(self.totp_secret, code):
             return False
         commit_hex = hashlib.sha256(f"CHPOK_2FA_COMMIT:{self.totp_secret}".encode("utf-8")).hexdigest()
         with self._lock:
-            if self.get_onchain_2fa_commitment(self.address) != commit_hex:
+            version, previous_commitment = self._onchain_2fa_binding(self.address)
+            if previous_commitment and not hmac.compare_digest(previous_commitment, commit_hex):
+                raise PermissionError("Authenticator replacement requires a separate migration protocol.")
+            if version != 2:
                 prev = self.blocks[-1]
                 idx, ts = prev.index + 1, time.time()
-                fp = f"2FA_COMMIT:{commit_hex}"
-                tx_msg = f"TX:{idx}:{prev.block_hash}:{self.address}:CHPOK_2FA_BIND:0.0:0.0:0.0"
+                fp = f"2FA_COMMIT_V2:{commit_hex}"
+                tx_msg = _2fa_binding_signature_message(idx, prev.block_hash, self.address, fp)
                 if self.address == OWNER_TREASURY_ADDRESS and self.owner_key_path.is_file():
                     sig = self._sign_owner_block(tx_msg)
                 else:
@@ -1381,16 +2311,19 @@ class BlackChpokChain:
                     sig = f"ed25519:{self.public_key_hex}:{_tx_ed}"
                 bh = self._compute_hash(idx, ts, prev.block_hash, self.address, "CHPOK_2FA_BIND", 0.0, 0.0, 0.0, fp, 0, sig)
                 blk = ChpokBlock(idx, ts, prev.block_hash, self.address, "CHPOK_2FA_BIND", 0.0, 0.0, 0.0, fp, 0, sig, bh)
-                self.blocks.append(blk)
-                self._save_chain(self.blocks)
-        d = json.loads(self.wallet_path.read_text(encoding="utf-8")) if self.wallet_path.is_file() else {}
+                candidate = self.blocks + [blk]
+                ok, reason = self.validate_ledger_security(candidate)
+                if not ok:
+                    raise PermissionError(reason)
+                self._save_chain(candidate)
+                self.blocks = candidate
+        changes = {"totp_confirmed": True}
         if vault_pin:
-            d["totp_secret_enc"] = encrypt_cloud_vault({"totp_secret": self.totp_secret}, vault_pin)
-            d["totp_secret"] = ""
+            changes["totp_secret_enc"] = encrypt_cloud_vault({"totp_secret": self.totp_secret}, vault_pin)
+            changes["totp_secret"] = ""
         else:
-            d["totp_secret"] = self.totp_secret
-        d["totp_confirmed"] = True
-        atomic_safe_write_wallet_json(self.wallet_path, d)
+            changes["totp_secret"] = self.totp_secret
+        self._update_wallet_data(changes)
         return True
     def _sec_state_path(self) -> Path:
         return self.wallet_path.with_name("security_guard.json")
@@ -1424,35 +2357,75 @@ class BlackChpokChain:
             sp.write_text(json.dumps({"fails": 0, "locked_until": 0}), encoding="utf-8")
 
     def _save_wallet_fields(self, addr: str, secret: str, totp: str, passkey: bool, email: str) -> None:
-        atomic_safe_write_wallet_json(self.wallet_path, {"address": addr, "secret": secret, "totp_secret": totp, "passkey_enabled": passkey, "google_email": email})
-        sync_keys_with_desktop_gdrive(self.wallet_path.parent)
+        self._update_wallet_data({"address": addr, "secret": secret, "totp_secret": totp,
+                                  "passkey_enabled": passkey, "google_email": email},
+                                 create=not self.wallet_path.exists())
+        if getattr(self, "_uses_desktop_vault", False):
+            smart_sync_existing_gdrive_keys(self.wallet_path.parent, allow_wallet_pull=False)
 
     def update_security(self, *, passkey_enabled: bool | None = None, google_email: str | None = None) -> None:
+        changes = {}
         if passkey_enabled is not None:
-            self.passkey_enabled = bool(passkey_enabled)
+            changes["passkey_enabled"] = bool(passkey_enabled)
         if google_email is not None:
-            self.google_email = str(google_email).strip()
-        self._save_wallet_fields(self.address, self._secret, self.totp_secret, self.passkey_enabled, self.google_email)
+            changes["google_email"] = str(google_email).strip()
+        data = self._update_wallet_data(changes)
+        self.passkey_enabled = bool(data.get("passkey_enabled", False))
+        self.google_email = str(data.get("google_email") or "")
 
     def export_encrypted_vault(self, passphrase: str) -> str:
+        if getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("Legacy export unavailable in encrypted startup mode.")
         owner_blob = json.loads(self.owner_key_path.read_text(encoding="utf-8")) if (self.is_owner() and self.owner_key_path.is_file()) else None
         blob = encrypt_cloud_vault({"address": self.address, "secret": self._secret, "totp_secret": self.totp_secret, "passkey_enabled": self.passkey_enabled, "google_email": self.google_email, "owner_master": owner_blob, "exported_at": time.time()}, passphrase)
         self.cloud_mirror_path.write_text(blob, encoding="utf-8")
         return blob
 
     def restore_encrypted_vault(self, blob_b64: str, passphrase: str, totp_code: str = "") -> str:
+        if getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("Legacy restore unavailable in encrypted startup mode.")
         data = decrypt_cloud_vault(blob_b64.strip(), passphrase)
-        saved_totp = str(data.get("totp_secret") or "")
-        if saved_totp and totp_code and not verify_totp_code(saved_totp, totp_code):
-            raise ValueError("Invalid Google Authenticator 6-digit code.")
-        self.address, self._secret = str(data["address"]), str(data["secret"])
-        self.totp_secret = saved_totp or generate_totp_secret()
-        self.passkey_enabled = bool(data.get("passkey_enabled", False))
-        self.google_email = str(data.get("google_email") or "")
-        if isinstance(data.get("owner_master"), dict):
-            self.owner_key_path.write_text(json.dumps(data["owner_master"], indent=2), encoding="utf-8")
-        self._save_wallet_fields(self.address, self._secret, self.totp_secret, self.passkey_enabled, self.google_email)
-        return self.address
+        if not isinstance(data, dict):
+            raise ValueError("Invalid legacy backup.")
+        with _KEY_SYNC_LOCK:
+            current = self._read_wallet_data()
+            if any(data.get(k) != current.get(k) for k in ("address", "secret")) or (
+                    current.get("address") != self.address or current.get("secret") != self._secret):
+                raise PermissionError("Backup identity does not match active wallet.")
+            commitment = self.get_onchain_2fa_commitment()
+            saved_totp = str(data.get("totp_secret") or "")
+            if current.get("totp_confirmed") or commitment or saved_totp:
+                active_totp = str(self.totp_secret or "")
+                if not active_totp or not re.fullmatch(r"[0-9]{6}", totp_code or ""):
+                    raise PermissionError("Fresh authenticator verification required.")
+                if not verify_totp_code(active_totp, totp_code):
+                    raise PermissionError("Invalid authenticator verification.")
+                if saved_totp and not hmac.compare_digest(saved_totp, active_totp):
+                    raise PermissionError("Backup authenticator differs from active wallet.")
+                if commitment and not hmac.compare_digest(
+                        commitment, hashlib.sha256(f"CHPOK_2FA_COMMIT:{active_totp}".encode()).hexdigest()):
+                    raise PermissionError("Authenticator does not match ledger commitment.")
+            # Legacy exports omit security metadata. They cannot replace a
+            # running wallet or roll back its settings. Only a missing owner
+            # key may be restored, after canonical verification.
+            owner = data.get("owner_master")
+            if owner is not None:
+                if getattr(self, "_isolated", False) or getattr(self, "_force_non_owner", False):
+                    raise PermissionError("Owner recovery unavailable in this node.")
+                _verified_owner_private_key(owner)
+                mail = str(current.get("google_email") or "").strip().lower()
+                if mail and not hmac.compare_digest(
+                        hashlib.sha256(mail.encode()).hexdigest(), OWNER_EMAIL_HASH):
+                    raise PermissionError("Owner account mismatch.")
+                if self.owner_key_path.exists() or self.owner_key_path.is_symlink():
+                    _, existing = _validated_sync_data(self.owner_key_path, True)
+                    if existing != owner:
+                        raise PermissionError("Existing owner key conflicts with backup.")
+                else:
+                    raw = json.dumps(owner, ensure_ascii=False, indent=2).encode("utf-8")
+                    _write_missing_key(self.owner_key_path, raw)
+                    _validated_sync_data(self.owner_key_path, True)
+            return self.address
 
     @staticmethod
     def _compute_hash(b_idx: int, ts: float, prev: str, snd: str, rcp: str, amt: float, fee: float, burn: float, fp: str, tok: int, sig: str) -> str:
@@ -1475,6 +2448,12 @@ class BlackChpokChain:
         return genesis
 
     def _save_chain(self, blocks: list[ChpokBlock]) -> None:
+        if getattr(self, "_startup_selection_required", False):
+            self._require_configured_ledger(blocks)
+        elif not getattr(self, "_isolated", False):
+            from .device_key_store import legacy_startup_blocked
+            if legacy_startup_blocked(self.chain_path.parent):
+                raise PermissionError("Encrypted startup selected; restart before writing ledger.")
         document = json.dumps([asdict(b) for b in blocks], indent=2, allow_nan=False)
         temporary_path = None
         try:
@@ -1628,6 +2607,7 @@ class BlackChpokChain:
             return False, "Broken cryptographic hash link"
         seen_hashes: set[str] = set()
         bound_2fa: dict[str, str] = {}
+        binding_versions: dict[str, int] = {}
         seen_sigs: set[str] = set()
         balances: dict[str, float] = {}
         total_minted = 0.0
@@ -1685,8 +2665,25 @@ class BlackChpokChain:
             raw_sig_main, _, raw_sig_2fa = b.signature.partition("|2FA:") if isinstance(b.signature, str) else ("", "", "")
             if index and not raw_sig_main.startswith(("ed25519:", "owner_ed25519:")):
                 return False, f"Missing Ed25519 signature at #{b.index}"
-            if b.recipient == "CHPOK_2FA_BIND" and str(b.gpu_fingerprint or "").startswith("2FA_COMMIT:"):
-                bound_2fa[b.sender] = str(b.gpu_fingerprint).split(":", 1)[1].strip()
+            binding_message = None
+            if b.recipient == "CHPOK_2FA_BIND":
+                if (not b.sender.startswith("chpok1") or amt or fee or burn
+                        or b.tokens_computed != 0 or raw_sig_2fa):
+                    return False, f"Invalid authenticator binding fields at #{b.index}"
+                try:
+                    version, commitment = _parse_2fa_binding_payload(str(b.gpu_fingerprint or ""))
+                    binding_message = _2fa_binding_signature_message(
+                        b.index, b.prev_hash, b.sender, b.gpu_fingerprint)
+                except (TypeError, ValueError):
+                    return False, f"Malformed authenticator binding at #{b.index}"
+                previous_version = binding_versions.get(b.sender, 0)
+                previous_commitment = bound_2fa.get(b.sender)
+                if (previous_version == 2 and version != 2
+                        or previous_commitment is not None and version == 2
+                        and commitment != previous_commitment):
+                    return False, f"Authenticator binding downgrade or replacement at #{b.index}"
+                bound_2fa[b.sender] = commitment
+                binding_versions[b.sender] = version
             elif b.sender in bound_2fa and b.recipient not in ("CHPOK_GLOBAL_CHAT", "CHPOK_2FA_BIND"):
                 exp_p2fa = hashlib.sha256(f"{bound_2fa[b.sender]}:{b.prev_hash}:{b.recipient}:{b.amount_chpok}".encode("utf-8")).hexdigest()
                 if not raw_sig_2fa or not hmac.compare_digest(raw_sig_2fa, exp_p2fa):
@@ -1700,13 +2697,18 @@ class BlackChpokChain:
                 except (ValueError, KeyError, TypeError, AttributeError):
                     return False, f"Invalid CHPOK_GOVERNANCE block at #{b.index}"
             elif raw_sig_main.startswith("owner_ed25519:"):
-                _, pubkey, signature = raw_sig_main.split(":", 2)
+                parts = raw_sig_main.split(":", 2)
+                if len(parts) != 3:
+                    return False, f"Malformed Owner Ed25519 signature at #{b.index}"
+                _, pubkey, signature = parts
                 if b.sender == "COINBASE_POI" and b.recipient == OWNER_TREASURY_ADDRESS:
                     message = f"POI:{b.index}:{b.prev_hash}:{b.recipient}:{amt}:{fee}:{burn}:{int(b.tokens_computed)}"
                 elif b.sender in (OWNER_TREASURY_ADDRESS, "OWNER_MINT"):
                     message = f"TX:{b.index}:{b.prev_hash}:{b.sender}:{b.recipient}:{amt}:{fee}:{burn}"
                 else:
                     return False, f"Owner signature used for non-owner address at #{b.index}"
+                if binding_message is not None:
+                    message = binding_message
                 if pubkey != OWNER_PUBLIC_KEY_HEX or not verify_governance_command(message, signature):
                     return False, f"Invalid Owner Ed25519 signature at #{b.index}"
             elif raw_sig_main.startswith("ed25519:"):
@@ -1722,6 +2724,8 @@ class BlackChpokChain:
                     if address_from_pubkey(_pub_h) != b.sender:
                         return False, f"TX pubkey/sender mismatch at #{b.index}"
                     _msg = f"TX:{b.index}:{b.prev_hash}:{b.sender}:{b.recipient}:{amt}:{fee}:{burn}"
+                if binding_message is not None:
+                    _msg = binding_message
                 if not verify_ed25519_signature(_pub_h, _msg, _sig_h):
                     return False, f"Invalid Ed25519 signature at #{b.index}"
 
@@ -1749,6 +2753,40 @@ class BlackChpokChain:
                 return False, f"Unknown block sender '{b.sender}' at #{b.index}"
         return True, "OK"
 
+    def accept_external_chain(self, candidate: list[ChpokBlock]) -> bool:
+        """Adopt a longer audited history without rolling back known v2 bindings.
+
+        Existing locally observed v2 binding blocks are conservative local
+        anchors, not a claim of distributed finality. Validation and adoption
+        share the ledger lock so an intervening append cannot lose its anchor.
+        """
+        with self._lock:
+            try:
+                if not isinstance(candidate, list) or len(candidate) <= len(self.blocks):
+                    return False
+                # Snapshot the supplied list; block values are independently
+                # reconstructed by the network reader.
+                proposed = list(candidate)
+                ok, _ = self.validate_ledger_security(proposed)
+                if not ok:
+                    return False
+                finalized = self.fork_consensus.finalized_hash
+                if finalized and not any(b.block_hash == finalized for b in proposed):
+                    return False
+                # Retaining the latest v2 binding's exact hash and position
+                # retains the preceding history through its hash links.
+                # Check every anchor as well, rather than trusting an index.
+                for index, block in enumerate(self.blocks):
+                    if (block.recipient == "CHPOK_2FA_BIND"
+                            and str(block.gpu_fingerprint or "").startswith("2FA_COMMIT_V2:")):
+                        if proposed[index] != block:
+                            return False
+            except (TypeError, ValueError, OverflowError, AttributeError, IndexError):
+                return False
+            self._save_chain(proposed)
+            self.blocks = proposed
+            return True
+
     def accept_external_block(self, blk_dict: dict[str, Any]) -> bool:
         with self._lock:
             try:
@@ -1757,7 +2795,7 @@ class BlackChpokChain:
                     return True
                 cand = self.blocks + [blk]
                 ok_sec, _ = self.validate_ledger_security(cand)
-            except (TypeError, ValueError, OverflowError):
+            except (TypeError, ValueError, OverflowError, AttributeError, IndexError):
                 return False
             if not ok_sec:
                 return False
@@ -1817,7 +2855,8 @@ class BlackChpokChain:
             self._save_chain(self.blocks)
             return blk
 
-    def transfer(self, *, recipient: str, amount: float, totp_code: str = "") -> ChpokBlock:
+    def transfer(self, *, recipient: str, amount: float, totp_code: str = "",
+                 encrypted_owner: tuple[str, str, str] | None = None) -> ChpokBlock:
         rcp = str(recipient or "").strip()
         if not rcp.startswith("chpok1"):
             raise ValueError("Recipient address must start with 'chpok1'.")
@@ -1832,18 +2871,21 @@ class BlackChpokChain:
         fee = round(amt * (float(self.params.get("treasury_fee_pct", 7.0)) / 100.0), 6)
         burn = round(amt * (float(self.params.get("burn_pct", 3.0)) / 100.0), 6)
         total_need = round(amt + fee + burn, 6)
-        if self.balance() < total_need:
+        if encrypted_owner is None and self.balance() < total_need:
             raise ValueError(f"Insufficient balance ({self.balance()} CHPOK < {total_need} CHPOK).")
         with self._lock:
             prev = self.blocks[-1]
             idx, ts = prev.index + 1, time.time()
-            snd_addr = OWNER_TREASURY_ADDRESS if (self.is_owner() and self.balance(OWNER_TREASURY_ADDRESS) >= total_need) else self.address
+            snd_addr = OWNER_TREASURY_ADDRESS if (encrypted_owner is not None or
+                (self.is_owner() and self.balance(OWNER_TREASURY_ADDRESS) >= total_need)) else self.address
             if rcp == snd_addr:
                 raise ValueError("Cannot transfer $CHPOK to your own active address.")
             if self.balance(snd_addr) + 1e-9 < total_need:
                 raise ValueError(f"Insufficient balance on {snd_addr} (need {total_need} $CHPOK).")
             _tx_msg = f"TX:{idx}:{prev.block_hash}:{snd_addr}:{rcp}:{amt}:{fee}:{burn}"
-            if snd_addr == OWNER_TREASURY_ADDRESS and self.owner_key_path.is_file():
+            if encrypted_owner is not None:
+                sig = self._sign_authorized_owner_operation(_tx_msg, totp_code, encrypted_owner)
+            elif snd_addr == OWNER_TREASURY_ADDRESS and self.owner_key_path.is_file():
                 sig = self._sign_owner_block(_tx_msg)
             else:
                 _tx_ed = sign_ed25519_message(self.private_key_hex, _tx_msg)
@@ -1854,8 +2896,16 @@ class BlackChpokChain:
                 sig = f"{sig}|2FA:{_p2fa}"
             bh = self._compute_hash(idx, ts, prev.block_hash, snd_addr, rcp, amt, fee, burn, "TX", 0, sig)
             blk = ChpokBlock(idx, ts, prev.block_hash, snd_addr, rcp, amt, fee, burn, "TX", 0, sig, bh)
-            self.blocks.append(blk)
-            self._save_chain(self.blocks)
+            if encrypted_owner is not None:
+                candidate = self.blocks + [blk]
+                ok, reason = self.validate_ledger_security(candidate)
+                if not ok:
+                    raise ValueError(reason)
+                self._save_chain(candidate)
+                self.blocks = candidate
+            else:
+                self.blocks.append(blk)
+                self._save_chain(self.blocks)
             return blk
 
 
@@ -1903,9 +2953,10 @@ class BlackChpokChain:
 
 
 class GlobalNeuroMeshNode:
-    def __init__(self, *, max_gpu_share_pct: int = 30) -> None:
+    def __init__(self, *, max_gpu_share_pct: int = 30,
+                 chain: BlackChpokChain | None = None) -> None:
         self.verification = verify_swarm_eligibility()
-        self.chain = BlackChpokChain()
+        self.chain = chain if chain is not None else BlackChpokChain()
         self.max_gpu_share_pct = max(10, min(70, int(max_gpu_share_pct)))
         self._running = False
         self._paused_for_user = False
@@ -1937,17 +2988,10 @@ class GlobalNeuroMeshNode:
             cdir = self.chain.wallet_path.parent
             while getattr(self, "_bg_sync_running", False):
                 try:
-                    vdir = find_desktop_gdrive_vault()
-                    if vdir is not None:
-                        for fname, is_own in (("chpok_wallet.key", False), ("owner_master.key", True)):
-                            loc = cdir / fname
-                            cld = vdir / fname
-                            ok_l, _ = verify_single_key_hashes(loc, is_owner_file=is_own)
-                            ok_c, _ = verify_single_key_hashes(cld, is_owner_file=is_own)
-                            if ok_l and (not ok_c or loc.read_bytes() != cld.read_bytes()):
-                                shutil.copy2(loc, cld)
-                            elif ok_c and not ok_l:
-                                shutil.copy2(cld, loc)
+                    if getattr(self.chain, "_encrypted_wallet_mode", False):
+                        self.chain.sync_wallet_storage()
+                    elif getattr(self.chain, "_uses_desktop_vault", False):
+                        smart_sync_existing_gdrive_keys(cdir, allow_wallet_pull=False)
                 except Exception:
                     pass
                 time.sleep(interval_sec)
@@ -2065,58 +3109,133 @@ def _detect_google_drive_roots() -> list[Path]:
     return roots
 
 
-def smart_sync_existing_gdrive_keys(local_dir: Path) -> dict[str, Any]:
-    """Updates ONLY already-existing wallet/key files in Google Drive if SHA-256 differs. Never creates new files."""
-    import hashlib
+def _validate_key_bytes(raw: bytes, owner: bool) -> dict[str, Any]:
+    """Validate canonical key contents independently of the storage backend."""
+    data = json.loads(raw.decode("utf-8-sig"))
+    if not isinstance(data, dict):
+        raise ValueError("KEY_FORMAT_INVALID")
+    if owner:
+        _verified_owner_private_key(data)
+    else:
+        secret = str(data.get("secret") or "")
+        address = str(data.get("address") or "")
+        if len(secret) < 32:
+            raise ValueError("WALLET_INVALID")
+        legacy = "chpok1" + hashlib.sha256(secret.encode("utf-8")).hexdigest()[:38]
+        _, public = generate_ed25519_keypair(secret)
+        if address not in (legacy, address_from_pubkey(public)):
+            raise ValueError("WALLET_IDENTITY_INVALID")
+    return data
 
-    target_names = ("wallet.json", "chpok_wallet.key", "user_identity.key")
-    vault_folders = ("BlackChpokIDE_Vault", "BlackChpokChain", "BlackChpokIDE", "")
 
-    gd_roots = _detect_google_drive_roots()
-    if not gd_roots:
-        return {"connected": False, "checked": 0, "updated": 0, "dir": ""}
+def _validated_sync_data(path: Path, owner: bool) -> tuple[bytes, dict[str, Any]]:
+    """Validate exactly the bytes to be copied; never report secret values."""
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("KEY_PATH_INVALID")
+    raw = path.read_bytes()
+    return raw, _validate_key_bytes(raw, owner)
 
-    gd_dir: Path | None = None
-    for root in gd_roots:
-        for vf in vault_folders:
-            cand = (root / vf) if vf else root
-            try:
-                if cand.is_dir() and any((cand / fn).is_file() for fn in target_names):
-                    gd_dir = cand
-                    break
-            except Exception:
-                continue
-        if gd_dir is not None:
-            break
 
-    if gd_dir is None:
-        gd_dir = gd_roots[0]
+def _write_missing_key(path: Path, raw: bytes) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                 getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(raw)
+            out.flush()
+            os.fsync(out.fileno())
+    except OSError:
+        # Keep any partial file for explicit recovery rather than deleting
+        # an unexpected replacement created by another process.
+        raise
 
-    checked = 0
-    updated = 0
 
-    def _sha256(fp: Path) -> str:
-        h = hashlib.sha256()
-        with fp.open("rb") as f:
-            for chunk in iter(lambda: f.read(65536), b""):
-                h.update(chunk)
-        return h.hexdigest()
+def _wallet_protection_preserved(source: dict, target: dict) -> bool:
+    if any(source.get(k) != target.get(k) for k in ("address", "secret")):
+        return False
+    for k in ("totp_confirmed", "totp_secret_enc", "onchain_2fa_commitment",
+              "auth_verifier", "auth_salt", "secret_hex", "key_id", "passkey_enabled"):
+        if target.get(k) and source.get(k) != target.get(k):
+            return False
+    if target.get("totp_secret") and source.get("totp_secret") != target.get("totp_secret"):
+        if not (source.get("totp_secret_enc") and source.get("totp_confirmed")
+                and not target.get("totp_secret_enc")):
+            return False
+    return True
 
-    for name in target_names:
-        src = Path(local_dir) / name
-        dst = gd_dir / name
-        # ?????? ???????: ????????? ?????? ???? ???? ??? ????? ?? Google Drive, ????? ?? ?????????
-        if not src.is_file() or not dst.is_file():
-            continue
-        checked += 1
+
+def _reconcile_key_pair(local: Path, cloud: Path, *, owner: bool,
+                        allow_wallet_pull: bool = True) -> tuple[str, bool, bool]:
+    try:
+        has_local, has_cloud = local.exists(), cloud.exists()
+        if not has_local and not has_cloud:
+            return ("ABSENT", False, False)
+        if not has_local:
+            if not owner and not allow_wallet_pull:
+                return ("REOPEN_REQUIRED", False, False)
+            raw, _ = _validated_sync_data(cloud, owner)
+            _write_missing_key(local, raw)
+            return ("SYNCED", True, True)
+        if not has_cloud:
+            raw, _ = _validated_sync_data(local, owner)
+            _write_missing_key(cloud, raw)
+            return ("SYNCED", True, False)
+        local_raw, local_data = _validated_sync_data(local, owner)
+        cloud_raw, cloud_data = _validated_sync_data(cloud, owner)
+        if hmac.compare_digest(hashlib.sha256(local_raw).digest(),
+                               hashlib.sha256(cloud_raw).digest()):
+            return ("SYNCED", False, False)
+        if owner:
+            return ("CONFLICT", False, False)
+        local_safe = _wallet_protection_preserved(local_data, cloud_data)
+        cloud_safe = _wallet_protection_preserved(cloud_data, local_data)
+        if local_safe and (not cloud_safe or local.stat().st_mtime_ns > cloud.stat().st_mtime_ns):
+            raw, target, expected = local_raw, cloud, cloud_raw
+        elif cloud_safe and (not local_safe or cloud.stat().st_mtime_ns > local.stat().st_mtime_ns):
+            if not allow_wallet_pull:
+                return ("REOPEN_REQUIRED", False, False)
+            raw, target, expected = cloud_raw, local, local_raw
+        else:
+            return ("CONFLICT", False, False)
+        tmp = target.with_name("." + target.name + "." + secrets.token_hex(8) + ".tmp")
         try:
-            if _sha256(src) != _sha256(dst) and src.stat().st_mtime >= dst.stat().st_mtime:
-                dst.write_bytes(src.read_bytes())
-                updated += 1
-        except Exception:
-            pass
+            _write_missing_key(tmp, raw)
+            if target.read_bytes() != expected:
+                return ("CONFLICT", False, False)
+            os.replace(tmp, target)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return ("SYNCED", True, target == local)
+    except Exception:
+        return ("INVALID_OR_UNREADABLE", False, False)
 
-    return {"connected": True, "checked": checked, "updated": updated, "dir": str(gd_dir)}
+
+def smart_sync_existing_gdrive_keys(local_dir: Path, *, allow_wallet_pull: bool = True) -> dict[str, Any]:
+    """Reconcile canonical local and mounted Drive files in either direction."""
+    result = {"connected": False, "checked": 0, "updated": 0, "dir": "",
+              "wallet": "DRIVE_OFFLINE", "owner": "DRIVE_OFFLINE",
+              "wallet_local_changed": False}
+    with _KEY_SYNC_LOCK:
+        from .device_key_store import legacy_startup_blocked
+        if legacy_startup_blocked(local_dir):
+            result.update(wallet="ENCRYPTED_MODE_REQUIRED", owner="ENCRYPTED_MODE_REQUIRED")
+            return result
+        vault = find_desktop_gdrive_vault()
+        if vault is None:
+            return result
+        local_dir = Path(local_dir)
+        local_dir.mkdir(parents=True, exist_ok=True)
+        result.update(connected=True, dir=str(vault))
+        for field, name in (("wallet", "chpok_wallet.key"), ("owner", "owner_master.key")):
+            status, updated, changed = _reconcile_key_pair(
+                local_dir / name, vault / name, owner=(field == "owner"),
+                allow_wallet_pull=allow_wallet_pull)
+            result[field] = status
+            result["checked"] += int(status != "ABSENT")
+            result["updated"] += int(updated)
+            if field == "wallet":
+                result["wallet_local_changed"] = changed
+        return result
 
 
 def atomic_safe_write_wallet_json(target_path: Path, new_data: dict[str, Any]) -> None:
@@ -2125,6 +3244,9 @@ def atomic_safe_write_wallet_json(target_path: Path, new_data: dict[str, Any]) -
     import shutil
 
     target_path = Path(target_path)
+    from .device_key_store import legacy_startup_blocked
+    if legacy_startup_blocked(target_path.parent):
+        raise PermissionError("Legacy key writer disabled after encrypted startup selection.")
     target_path.parent.mkdir(parents=True, exist_ok=True)
     merged = dict(new_data)
 
@@ -2170,8 +3292,10 @@ def atomic_safe_write_wallet_json(target_path: Path, new_data: dict[str, Any]) -
 
     # 5. ????????????? ??????? ????? ? Google Drive (?? ????????? ????? ??????????)
     try:
-        if "smart_sync_existing_gdrive_keys" in globals():
-            smart_sync_existing_gdrive_keys(target_path.parent)
+        if (target_path.name == "chpok_wallet.key"
+                and target_path.parent == default_chain_dir()
+                and "smart_sync_existing_gdrive_keys" in globals()):
+            smart_sync_existing_gdrive_keys(target_path.parent, allow_wallet_pull=False)
     except Exception:
         pass
 

@@ -223,6 +223,8 @@ Actual capabilities depend on the selected model and backend. Tool calling, cont
 
 ## Security & Privacy
 
+**Cross-platform requirement:** BLACKCHPOK IDE targets Windows, Linux and macOS. Shared cryptography and wallet recovery must remain OS-independent. See the [mandatory security architecture](docs/SECURITY_ARCHITECTURE.md#english) and [development rules](AGENTS.md) for implemented features, planned protections and migration requirements.
+
 BLACKCHPOK IDE provides configurable agent permissions. The available modes are designed for different levels of access:
 
 - **Read-only:** the agent can inspect files and run supported read operations, but cannot write changes.

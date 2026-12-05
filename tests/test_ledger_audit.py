@@ -1,0 +1,835 @@
+"""Historical ledger audit tests: no production credentials or ledger."""
+from dataclasses import asdict, replace
+import contextlib
+import io
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+import threading
+import unittest
+from unittest.mock import Mock, patch
+
+from blackchpok_ide import ledger_audit as audit
+from blackchpok_ide import ledger_migration as migration
+from blackchpok_ide import swarm_mesh as mesh
+
+
+class LedgerAuditTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "chpok_ledger.json"
+        self.verifier = mesh.BlackChpokChain.__new__(mesh.BlackChpokChain)
+        self.private, self.public = mesh.generate_ed25519_keypair("synthetic audit fixture")
+        self.address = mesh.address_from_pubkey(self.public)
+        self.genesis = self.block(0, "0"*64, "GENESIS", mesh.OWNER_TREASURY_ADDRESS,
+                                  "GENESIS", "fixture-genesis", amount=1_000_000.)
+
+    def block(self, index, prev, sender, recipient, fingerprint, signature, amount=0.0):
+        ts = time.time() - 10
+        digest = self.verifier._compute_hash(index, ts, prev, sender, recipient,
+                                            amount, 0., 0., fingerprint, 0, signature)
+        return mesh.ChpokBlock(index, ts, prev, sender, recipient,
+                               amount, 0., 0., fingerprint, 0, signature, digest)
+
+    def binding(self, version=1):
+        payload = ("2FA_COMMIT:" if version == 1 else "2FA_COMMIT_V2:") + "a"*64
+        message = mesh._2fa_binding_signature_message(1, self.genesis.block_hash, self.address, payload)
+        sig = f"ed25519:{self.public}:{mesh.sign_ed25519_message(self.private, message)}"
+        return self.block(1, self.genesis.block_hash, self.address, "CHPOK_2FA_BIND", payload, sig)
+
+    def write(self, blocks):
+        self.path.write_text(json.dumps([asdict(b) for b in blocks]), encoding="utf-8")
+
+    def test_valid_history_uses_no_wallet_constructor_or_native_store(self):
+        self.write([self.genesis, self.binding(2)])
+        raw = self.path.read_bytes()
+        with patch.object(mesh.BlackChpokChain, "__init__", side_effect=AssertionError("wallet access")), patch.object(
+                mesh, "find_desktop_gdrive_vault", side_effect=AssertionError("vault access")):
+            report = audit.audit_file(self.path)
+        self.assertEqual(report["status"], "PASS")
+        self.assertEqual(report["v2_2fa_bindings"], 1)
+        self.assertEqual(self.path.read_bytes(), raw)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_legacy_binding_is_counted_without_claiming_signed_commitment(self):
+        self.write([self.genesis, self.binding()])
+        report = audit.audit_file(self.path)
+        self.assertEqual(report["status"], "PASS")
+        self.assertEqual(report["legacy_2fa_bindings"], 1)
+
+    def test_old_owner_signature_blocks_activation_and_report_is_redacted(self):
+        marker = "fixture-private-looking-string"
+        old = self.block(1, self.genesis.block_hash, "OWNER_MINT", self.address,
+                         "OWNER_GOVERNANCE", marker, amount=1.)
+        self.write([self.genesis, old])
+        report = audit.audit_file(self.path)
+        self.assertEqual(report["code"], "LEGACY_OR_MISSING_SIGNATURE")
+        self.assertEqual(report["first_block"], 1)
+        self.assertNotIn(marker, json.dumps(report))
+        self.assertNotIn(self.address, json.dumps(report))
+
+    def test_malformed_owner_signature_is_reported_not_raised(self):
+        old = self.block(1, self.genesis.block_hash, "OWNER_MINT", self.address,
+                         "OWNER_GOVERNANCE", "owner_ed25519:bad", amount=1.)
+        self.write([self.genesis, old])
+        report = audit.audit_file(self.path)
+        self.assertEqual(report["code"], "SIGNATURE_FORMAT_INVALID")
+        self.assertEqual(report["first_block"], 1)
+
+    def test_hash_link_failure_reports_position(self):
+        self.write([self.genesis, replace(self.binding(), block_hash="0"*64)])
+        report = audit.audit_file(self.path)
+        self.assertEqual(report["code"], "HASH_LINK_INVALID")
+        self.assertEqual(report["first_block"], 1)
+
+    def test_unknown_or_secret_filename_not_opened(self):
+        forbidden = self.path.parent / "owner_master.key"
+        with patch.object(Path, "open", side_effect=AssertionError("Unexpected read")):
+            self.assertEqual(audit.audit_file(forbidden)["code"], "LEDGER_FILE_UNAVAILABLE")
+
+    def test_malformed_ledger_does_not_echo_contents(self):
+        self.path.write_text('[{"index":"private-looking-fixture"}]', encoding="utf-8")
+        report = audit.audit_file(self.path)
+        self.assertEqual(report["code"], "BLOCK_FORMAT_INVALID")
+        self.assertNotIn("private-looking-fixture", json.dumps(report))
+
+    def test_cli_status_and_output(self):
+        self.write([self.genesis])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(audit.main(["--ledger", str(self.path)]), 0)
+        self.assertEqual(json.loads(out.getvalue())["status"], "PASS")
+        self.path.unlink()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(audit.main(["--ledger", str(self.path)]), 2)
+
+
+    def test_details_distinguish_missing_legacy_and_noncanonical_owner(self):
+        legacy = self.block(1, self.genesis.block_hash, "OWNER_MINT", self.address,
+                            "fixture", "a"*64, amount=1.)
+        message = (f"TX:2:{legacy.block_hash}:OWNER_MINT:"
+                   f"{self.address}:1.0:0.0:0.0")
+        signature = f"owner_ed25519:{self.public}:{mesh.sign_ed25519_message(self.private, message)}"
+        old_owner = self.block(2, legacy.block_hash, "OWNER_MINT", self.address,
+                               "fixture", signature, amount=1.)
+        self.write([self.genesis, legacy, old_owner])
+        before = self.path.read_bytes()
+        original = audit.audit_file(self.path)
+        detailed = audit.audit_file(self.path, details=True)
+        rows = detailed.pop("details")
+        self.assertFalse(detailed.pop("details_truncated"))
+        self.assertEqual(detailed, original)
+        self.assertEqual(original["status"], "BLOCKED")
+        self.assertEqual(rows[1]["signature_format"], "LEGACY_HEX_64")
+        self.assertEqual(rows[2]["owner_key"], "NONCANONICAL")
+        self.assertEqual(rows[2]["embedded_key_verification"], "VALID_WITH_EMBEDDED_KEY")
+        serialized = json.dumps(rows)
+        for value in (self.public, self.private, self.address, signature, legacy.block_hash):
+            self.assertNotIn(value, serialized)
+        self.assertEqual(before, self.path.read_bytes())
+
+    def test_details_malformed_owner_and_binding_are_redacted(self):
+        invalid = self.block(1, self.genesis.block_hash, self.address,
+                             "CHPOK_2FA_BIND", "private-looking-fixture",
+                             "owner_ed25519:private-looking-fixture")
+        self.write([self.genesis, invalid])
+        result = audit.audit_file(self.path, details=True)
+        row = result["details"][1]
+        self.assertEqual(row["binding"], "INVALID")
+        self.assertEqual(row["embedded_key_verification"], "MALFORMED")
+        self.assertNotIn("private-looking-fixture", json.dumps(result))
+
+    def test_details_cli_keeps_exit_status_and_bounded_output(self):
+        invalid = self.block(1, self.genesis.block_hash, "OWNER_MINT",
+                             self.address, "fixture", "", amount=1.)
+        self.write([self.genesis, invalid])
+        out = io.StringIO()
+        with patch.object(audit, "MAX_DETAIL_BLOCKS", 1), contextlib.redirect_stdout(out):
+            self.assertEqual(audit.main(["--ledger", str(self.path), "--details"]), 2)
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["status"], "BLOCKED")
+        self.assertTrue(result["details_truncated"])
+        self.assertEqual(len(result["details"]), 1)
+        self.assertEqual(result["first_block"], 1)
+
+
+    def test_details_check_member_after_earlier_legacy_failure(self):
+        legacy = self.block(1, self.genesis.block_hash, "OWNER_MINT", self.address,
+                            "fixture", "a"*64, amount=1.)
+        payload = "2FA_COMMIT:" + "b"*64
+        message = mesh._2fa_binding_signature_message(2, legacy.block_hash, self.address, payload)
+        sig = f"ed25519:{self.public}:{mesh.sign_ed25519_message(self.private, message)}"
+        binding = self.block(2, legacy.block_hash, self.address, "CHPOK_2FA_BIND", payload, sig)
+        self.write([self.genesis, legacy, binding])
+        report = audit.audit_file(self.path, details=True)
+        self.assertEqual(report["status"], "BLOCKED")
+        self.assertEqual(report["first_block"], 1)
+        row = report["details"][2]
+        self.assertEqual(row["embedded_key_verification"], "VALID_WITH_EMBEDDED_KEY")
+        self.assertEqual(row["member_address"], "MATCH")
+        self.assertNotIn(self.public, json.dumps(report))
+
+    def test_details_distinguish_malformed_owner_key_and_signature(self):
+        bad = self.block(1, self.genesis.block_hash, self.address,
+                         "CHPOK_GOVERNANCE", "GOV:fixture", "owner_ed25519:bad:" + "a"*64)
+        self.write([self.genesis, bad])
+        report = audit.audit_file(self.path, details=True)
+        row = report["details"][1]
+        self.assertEqual(row["owner_key"], "MALFORMED")
+        self.assertEqual(row["public_key_shape"], "OTHER")
+        self.assertEqual(row["signature_shape"], "HEX_64")
+        self.assertEqual(row["embedded_key_verification"], "MALFORMED")
+        self.assertEqual(report["status"], "BLOCKED")
+
+    def test_legacy_governance_message_does_not_grant_authority(self):
+        message = (f"TX:1:{self.genesis.block_hash}:{self.address}:"
+                   "CHPOK_GOVERNANCE:0.0:0.0:0.0")
+        sig = f"owner_ed25519:{self.public}:{mesh.sign_ed25519_message(self.private, message)}"
+        block = self.block(1, self.genesis.block_hash, self.address,
+                           "CHPOK_GOVERNANCE", "GOV:fixture", sig)
+        self.write([self.genesis, block])
+        report = audit.audit_file(self.path, details=True)
+        row = report["details"][1]
+        self.assertEqual(row["embedded_key_verification"], "INVALID_CURRENT_MESSAGE")
+        self.assertEqual(row["historical_governance_message"], "VALID_WITH_EMBEDDED_KEY")
+        self.assertEqual(row["owner_key"], "NONCANONICAL")
+        self.assertEqual(report["status"], "BLOCKED")
+
+
+    def test_archive_review_preserves_blocked_history_without_authorizing(self):
+        legacy = self.block(1, self.genesis.block_hash, "OWNER_MINT",
+                            self.address, "fixture", "a"*64, amount=1.)
+        self.write([self.genesis, legacy])
+        raw = self.path.read_bytes()
+        with patch.object(mesh.BlackChpokChain, "__init__", side_effect=AssertionError("wallet access")):
+            manifest, strict = migration.prepare_archive(raw)
+            review = migration.review_file(self.path)
+        self.assertEqual(strict["code"], "LEGACY_OR_MISSING_SIGNATURE")
+        self.assertEqual(manifest["purpose"], migration.PURPOSE)
+        self.assertEqual(review["status"], "REVIEW_REQUIRED")
+        self.assertFalse(review["activation_authorized"])
+        self.assertFalse(review["attestation_created"])
+        self.assertNotIn(manifest["archive_sha256"], json.dumps(review))
+        self.assertEqual(self.path.read_bytes(), raw)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_archive_attestation_is_exact_and_canonical(self):
+        self.write([self.genesis])
+        raw = self.path.read_bytes()
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            manifest, _ = migration.prepare_archive(raw)
+            sig = mesh.sign_ed25519_message(self.private, migration.archive_message(manifest))
+            self.assertTrue(migration.verify_archive_attestation(raw, manifest, sig))
+            self.assertFalse(migration.verify_archive_attestation(raw + b" ", manifest, sig))
+            self.assertFalse(migration.verify_archive_attestation(
+                raw, dict(manifest, purpose="AUTHORIZE_STATE"), sig))
+            self.assertFalse(migration.verify_archive_attestation(
+                raw, dict(manifest, block_count=True), sig))
+            self.assertFalse(migration.verify_archive_attestation(raw, manifest, "a"*64))
+            other_priv, _ = mesh.generate_ed25519_keypair("untrusted archive signer")
+            other_sig = mesh.sign_ed25519_message(other_priv, migration.archive_message(manifest))
+            self.assertFalse(migration.verify_archive_attestation(raw, manifest, other_sig))
+        self.assertFalse(migration.verify_archive_attestation(raw, manifest, sig))
+
+    def test_archive_rejects_duplicate_json_and_hash_tampering(self):
+        self.write([self.genesis])
+        raw = self.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "ARCHIVE_STRUCTURE_INVALID"):
+            migration.prepare_archive(raw.replace(b'"index": 0', b'"index": 0, "index": 0'))
+        self.write([replace(self.genesis, block_hash="0"*64)])
+        self.assertEqual(migration.review_file(self.path)["status"], "BLOCKED")
+
+    def test_archive_rejects_invalid_position_and_negative_amount(self):
+        wrong = self.block(2, self.genesis.block_hash, "OWNER_MINT",
+                           self.address, "fixture", "a"*64, amount=1.)
+        self.write([self.genesis, wrong])
+        self.assertEqual(migration.review_file(self.path)["code"], "ARCHIVE_STRUCTURE_INVALID")
+        negative = self.block(1, self.genesis.block_hash, "OWNER_MINT",
+                              self.address, "fixture", "a"*64, amount=-1.)
+        self.write([self.genesis, negative])
+        self.assertEqual(migration.review_file(self.path)["code"], "ARCHIVE_STRUCTURE_INVALID")
+
+    def test_archive_cli_is_redacted_and_refuses_other_paths(self):
+        self.write([self.genesis])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(migration.main(["--ledger", str(self.path)]), 0)
+        report = json.loads(out.getvalue())
+        self.assertFalse(report["activation_authorized"])
+        self.assertNotIn(self.genesis.block_hash, out.getvalue())
+        with patch.object(Path, "open", side_effect=AssertionError("Unexpected read")):
+            self.assertEqual(migration.review_file(self.path.with_name("owner_master.key"))["code"],
+                             "ARCHIVE_UNAVAILABLE")
+
+
+    def test_state_review_reconstructs_untrusted_issuance(self):
+        legacy = self.block(1, self.genesis.block_hash, "OWNER_MINT",
+                            self.address, "fixture", "a"*64, amount=1.)
+        self.write([self.genesis, legacy])
+        raw = self.path.read_bytes()
+        report = migration.review_file(self.path, state_review=True)
+        state = report["state_review"]
+        self.assertEqual(state["accounting_status"], "RECONSTRUCTED_UNTRUSTED")
+        self.assertEqual(state["minted_micro_chpok"], 1_000_001_000_000)
+        self.assertEqual(state["treasury_micro_chpok"], 1_000_000_000_000)
+        self.assertTrue(state["balance_conserved"])
+        self.assertFalse(state["state_authorized"])
+        self.assertFalse(report["activation_authorized"])
+        self.assertNotIn(self.address, json.dumps(report))
+        self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_state_review_refuses_insufficient_balance(self):
+        transfer = self.block(1, self.genesis.block_hash, self.address,
+                              mesh.OWNER_TREASURY_ADDRESS, "fixture", "b"*64, amount=1.)
+        self.write([self.genesis, transfer])
+        state = migration.review_historical_state(self.path.read_bytes())
+        self.assertEqual(state["accounting_status"], "BLOCKED")
+        self.assertEqual(state["issues"][0]["code"], "SELF_TRANSFER_OR_INSUFFICIENT_BALANCE")
+        self.assertNotIn("minted_micro_chpok", state)
+
+    def test_state_review_flags_untrusted_governance_and_legacy_binding(self):
+        binding = self.binding(1)
+        governance = self.block(2, binding.block_hash, self.address,
+                                "CHPOK_GOVERNANCE", "GOV:w=90:t=7:b=3:r=0.5",
+                                "owner_ed25519:" + self.public + ":" + "a"*64)
+        self.write([self.genesis, binding, governance])
+        state = migration.review_historical_state(self.path.read_bytes())
+        codes = {item["code"] for item in state["issues"]}
+        self.assertIn("BINDING_V1_COMMITMENT_NOT_SIGNED", codes)
+        self.assertIn("GOVERNANCE_NOT_AUTHENTICATED", codes)
+        self.assertNotIn("GOVERNANCE_PAYLOAD_INVALID", codes)
+        self.assertFalse(state["state_authorized"])
+        self.assertEqual(state["binding_count"], 1)
+        self.assertEqual(state["governance_event_count"], 1)
+
+    def test_state_review_rejects_submicro_precision(self):
+        legacy = self.block(1, self.genesis.block_hash, "OWNER_MINT",
+                            self.address, "fixture", "a"*64, amount=0.0000001)
+        self.write([self.genesis, legacy])
+        state = migration.review_historical_state(self.path.read_bytes())
+        self.assertEqual(state["accounting_status"], "BLOCKED")
+        self.assertEqual(state["issues"][0]["code"], "STATE_AMOUNT_OR_PRECISION_INVALID")
+
+    def test_state_review_checks_supply_cap_and_cli_exit(self):
+        legacy = self.block(1, self.genesis.block_hash, "OWNER_MINT",
+                            self.address, "fixture", "a"*64, amount=21_000_000.)
+        self.write([self.genesis, legacy])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(migration.main(["--ledger", str(self.path), "--state-review"]), 2)
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["state_review"]["issues"][0]["code"], "SUPPLY_CAP_EXCEEDED")
+        self.assertFalse(report["activation_authorized"])
+
+
+    def test_proposal_preserves_exact_accounts_and_blocks_activation(self):
+        legacy = self.block(1, self.genesis.block_hash, "OWNER_MINT",
+                            self.address, "fixture", "a"*64, amount=1.)
+        self.write([self.genesis, legacy])
+        raw = self.path.read_bytes()
+        proposal = migration.prepare_state_proposal(raw)
+        self.assertEqual(proposal["accounts_micro_chpok"], {
+            mesh.OWNER_TREASURY_ADDRESS: 1_000_000_000_000, self.address: 1_000_000})
+        self.assertEqual(proposal["address_policy"], "PRESERVE_NO_AUTOMATIC_REMAP")
+        self.assertFalse(proposal["strict_audit_passed"])
+        self.assertFalse(proposal["activation_authorized"])
+        report = migration.review_file(self.path, proposal_review=True)
+        self.assertEqual(report["proposal_review"]["status"], "PROPOSAL_PREPARED_UNSIGNED")
+        self.assertNotIn(self.address, json.dumps(report))
+        self.assertNotIn("accounts_micro_chpok", json.dumps(report))
+        self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_state_proposal_attestation_is_separate_and_exact(self):
+        self.write([self.genesis])
+        raw = self.path.read_bytes()
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            proposal = migration.prepare_state_proposal(raw)
+            sig = mesh.sign_ed25519_message(self.private, migration.state_proposal_message(proposal))
+            self.assertTrue(migration.verify_state_proposal_attestation(raw, proposal, sig))
+            self.assertFalse(migration.verify_state_proposal_attestation(raw+b" ", proposal, sig))
+            changed = dict(proposal, accounts_micro_chpok={self.address: 1_000_000_000_000})
+            self.assertFalse(migration.verify_state_proposal_attestation(raw, changed, sig))
+            self.assertFalse(migration.verify_state_proposal_attestation(
+                raw, dict(proposal, activation_authorized=True), sig))
+            archive, _ = migration.prepare_archive(raw)
+            self.assertFalse(migration.verify_archive_attestation(raw, archive, sig))
+            archive_sig = mesh.sign_ed25519_message(self.private, migration.archive_message(archive))
+            self.assertFalse(migration.verify_state_proposal_attestation(raw, proposal, archive_sig))
+
+    def test_proposal_refuses_unreconciled_and_truncated_state(self):
+        transfer = self.block(1, self.genesis.block_hash, self.address,
+                              mesh.OWNER_TREASURY_ADDRESS, "fixture", "b"*64, amount=1.)
+        self.write([self.genesis, transfer])
+        with self.assertRaisesRegex(ValueError, "STATE_PROPOSAL_UNAVAILABLE"):
+            migration.prepare_state_proposal(self.path.read_bytes())
+        self.write([self.genesis])
+        raw = self.path.read_bytes()
+        state = migration._reconstruct_historical_state(raw, include_accounts=True)
+        with patch.object(migration, "_reconstruct_historical_state",
+                          return_value=dict(state, issues_truncated=True)):
+            with self.assertRaisesRegex(ValueError, "STATE_PROPOSAL_UNAVAILABLE"):
+                migration.prepare_state_proposal(raw)
+
+    def test_proposal_cli_remains_read_only_and_redacted(self):
+        self.write([self.genesis, self.binding(1)])
+        raw = self.path.read_bytes()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(migration.main(["--ledger", str(self.path), "--proposal-review"]), 0)
+        report = json.loads(out.getvalue())
+        self.assertFalse(report["activation_authorized"])
+        self.assertFalse(report["proposal_review"]["activation_authorized"])
+        self.assertNotIn(self.public, out.getvalue())
+        self.assertNotIn("a"*64, out.getvalue())
+        self.assertEqual(self.path.read_bytes(), raw)
+
+
+    def _review_chain(self, blocks):
+        self.write(blocks)
+        chain = self.verifier
+        chain.chain_path = self.path
+        chain.blocks = blocks
+        chain.address = self.address
+        chain._secret = "synthetic wallet secret"
+        chain._lock = threading.RLock()
+        chain.totp_secret = "synthetic authenticator fixture"
+        chain._read_wallet_data = Mock(return_value={"address": chain.address, "secret": chain._secret})
+        chain._check_lockout = Mock()
+        chain._record_failed_attempt = Mock()
+        chain.verify_authenticator_login = Mock(return_value=True)
+        chain._save_chain = Mock()
+        def sign(message, code, auth):
+            self.assertEqual(auth, ("revision", "checkpoint", "phrase"))
+            return f"owner_ed25519:{self.public}:{mesh.sign_ed25519_message(self.private, message)}"
+        chain._sign_authorized_owner_operation = Mock(side_effect=sign)
+        return chain
+
+    def test_live_review_receipt_checks_consent_and_exact_disk(self):
+        chain = self._review_chain([self.genesis])
+        auth = ("revision", "checkpoint", "phrase")
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            digest, summary = migration.prepare_live_review(chain)
+            self.assertFalse(summary["activation_authorized"])
+            with self.assertRaises(PermissionError):
+                migration.sign_live_review(chain, digest, encrypted_owner=auth)
+            raw = self.path.read_bytes()
+            receipt = migration.sign_live_review(chain, digest, consent=True, encrypted_owner=auth)
+            self.assertTrue(migration.verify_review_receipt(raw, receipt))
+            self.assertFalse(migration.verify_review_receipt(raw+b" ", receipt))
+            self.assertFalse(migration.verify_review_receipt(raw, dict(receipt, activation_authorized=True)))
+            self.assertNotIn("phrase", json.dumps(receipt))
+            self.assertEqual(self.path.read_bytes(), raw)
+            chain._save_chain.assert_not_called()
+
+    def test_live_review_refuses_stale_digest_and_disk_chain(self):
+        chain = self._review_chain([self.genesis])
+        auth = ("revision", "checkpoint", "phrase")
+        digest, _ = migration.prepare_live_review(chain)
+        self.path.write_bytes(self.path.read_bytes()+b" ")
+        with self.assertRaises(PermissionError):
+            migration.sign_live_review(chain, digest, consent=True, encrypted_owner=auth)
+        self.write([self.genesis, self.binding(2)])
+        with self.assertRaises(PermissionError):
+            migration.prepare_live_review(chain)
+        chain._sign_authorized_owner_operation.assert_not_called()
+
+    def test_live_review_refuses_wrong_wallet_password(self):
+        chain = self._review_chain([self.genesis])
+        digest, _ = migration.prepare_live_review(chain)
+        with patch.object(mesh, "_wallet_password_matches", return_value=False):
+            with self.assertRaises(PermissionError):
+                migration.sign_live_review(chain, digest, consent=True,
+                    encrypted_owner=("revision", "checkpoint", "phrase"))
+        chain._record_failed_attempt.assert_called_once()
+        chain._sign_authorized_owner_operation.assert_not_called()
+
+    def test_live_review_checks_historical_binding_even_at_different_address(self):
+        chain = self._review_chain([self.genesis])
+        commitment = mesh.hashlib.sha256(
+            f"CHPOK_2FA_COMMIT:{chain.totp_secret}".encode()).hexdigest()
+        old_address = "chpok1historical_fixture"
+        binding = self.block(1, self.genesis.block_hash, old_address,
+                             "CHPOK_2FA_BIND", "2FA_COMMIT:" + commitment, "legacy")
+        chain.blocks.append(binding)
+        self.write(chain.blocks)
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            digest, _ = migration.prepare_live_review(chain)
+            chain.verify_authenticator_login.return_value = False
+            with self.assertRaises(PermissionError):
+                migration.sign_live_review(chain, digest, consent=True,
+                    encrypted_owner=("revision", "checkpoint", "phrase"))
+            chain._sign_authorized_owner_operation.assert_not_called()
+            chain.verify_authenticator_login.return_value = True
+            receipt = migration.sign_live_review(chain, digest, consent=True,
+                encrypted_owner=("revision", "checkpoint", "phrase"), totp_code="123456")
+            self.assertTrue(migration.verify_review_receipt(self.path.read_bytes(), receipt))
+            chain.totp_secret = "wrong secret"
+            with self.assertRaises(PermissionError):
+                migration.sign_live_review(chain, digest, consent=True,
+                    encrypted_owner=("revision", "checkpoint", "phrase"), totp_code="123456")
+
+    def test_live_review_refuses_isolated_or_forged_signature(self):
+        chain = self._review_chain([self.genesis])
+        digest, _ = migration.prepare_live_review(chain)
+        chain._isolated = True
+        with self.assertRaises(PermissionError):
+            migration.sign_live_review(chain, digest, consent=True,
+                encrypted_owner=("revision", "checkpoint", "phrase"))
+        chain._isolated = False
+        chain._sign_authorized_owner_operation.side_effect = None
+        chain._sign_authorized_owner_operation.return_value = (
+            "owner_ed25519:" + mesh.OWNER_PUBLIC_KEY_HEX + ":" + "a"*128)
+        with self.assertRaises(PermissionError):
+            migration.sign_live_review(chain, digest, consent=True,
+                encrypted_owner=("revision", "checkpoint", "phrase"))
+        chain._save_chain.assert_not_called()
+
+
+    def test_live_review_persistence_and_readiness_keep_activation_disabled(self):
+        from blackchpok_ide import device_key_store as device
+        chain = self._review_chain([self.genesis])
+        chain.public_key_hex = self.public
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            digest, _ = migration.prepare_live_review(chain)
+            receipt = migration.sign_live_review(chain, digest, consent=True,
+                encrypted_owner=("revision", "checkpoint", "phrase"))
+            raw = self.path.read_bytes()
+            with patch.object(device, "pin_review_receipt", return_value=receipt) as pin:
+                with self.assertRaises(PermissionError):
+                    migration.persist_live_review(chain, receipt)
+                pin.assert_not_called()
+                self.assertEqual(migration.persist_live_review(chain, receipt, consent=True), receipt)
+                pin.assert_called_once_with(chain.address, raw, receipt, consent=True)
+            with patch.object(device, "load_review_receipt", return_value=receipt):
+                result = migration.live_migration_readiness(chain)
+                self.assertEqual(result["receipt_status"], "MATCH")
+                self.assertFalse(result["activation_authorized"])
+                self.assertTrue(result["wallet_address_is_canonical"])
+                self.assertEqual(result["accounts_outside_current_wallet_and_treasury"], 0)
+                self.assertNotIn(self.address, json.dumps(result))
+                self.path.write_bytes(raw+b" ")
+                self.assertEqual(migration.live_migration_readiness(chain)["receipt_status"], "MISMATCH")
+        chain._save_chain.assert_not_called()
+
+    def test_readiness_flags_other_accounts_and_historical_binding(self):
+        from blackchpok_ide import device_key_store as device
+        other = "chpok1" + "b"*38
+        mint = self.block(1, self.genesis.block_hash, "OWNER_MINT", other,
+                          "fixture", "a"*64, amount=1.)
+        binding = self.block(2, mint.block_hash, other, "CHPOK_2FA_BIND",
+                             "2FA_COMMIT:"+"b"*64, "legacy")
+        chain = self._review_chain([self.genesis, mint, binding])
+        chain.public_key_hex = self.public
+        with patch.object(device, "load_review_receipt", side_effect=device.DeviceStoreUnavailable()):
+            result = migration.live_migration_readiness(chain)
+        self.assertEqual(result["receipt_status"], "STORE_UNAVAILABLE_OR_INVALID")
+        self.assertEqual(result["accounts_outside_current_wallet_and_treasury"], 1)
+        self.assertEqual(result["bindings_outside_canonical_member_address"], 1)
+        self.assertFalse(result["consensus_transition_implemented"])
+        self.assertNotIn(other, json.dumps(result))
+
+    def test_persist_review_refuses_stale_in_memory_ledger(self):
+        from blackchpok_ide import device_key_store as device
+        chain = self._review_chain([self.genesis])
+        self.write([self.genesis, self.binding(2)])
+        with patch.object(device, "pin_review_receipt") as pin:
+            with self.assertRaises(PermissionError):
+                migration.persist_live_review(chain, {}, consent=True)
+            pin.assert_not_called()
+
+
+    def test_bundle_preserves_exact_bytes_and_rejects_tampering(self):
+        from blackchpok_ide import ledger_review_bundle as bundle
+        chain = self._review_chain([self.genesis])
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            digest, _ = migration.prepare_live_review(chain)
+            receipt = migration.sign_live_review(chain, digest, consent=True,
+                encrypted_owner=("revision", "checkpoint", "phrase"))
+            raw = self.path.read_bytes()
+            data = bundle.encode_bundle(raw, receipt)
+            self.assertEqual(bundle.decode_bundle(data), (raw, receipt))
+            doc = json.loads(data)
+            for altered in (dict(doc, activation_authorized=True),
+                            dict(doc, receipt=dict(receipt, signature="a"*128)),
+                            dict(doc, ledger_base64="!!!!"),
+                            dict(doc, format="unknown")):
+                with self.assertRaises(ValueError):
+                    bundle.decode_bundle(json.dumps(altered).encode())
+            with self.assertRaises(ValueError):
+                bundle.decode_bundle(data.replace(b'"activation_authorized":false',
+                    b'"activation_authorized":false,"activation_authorized":false', 1))
+            with self.assertRaises(PermissionError):
+                bundle.encode_bundle(raw+b" ", receipt)
+
+    def test_export_pinned_bundle_is_no_overwrite_and_offline_verifiable(self):
+        from blackchpok_ide import ledger_review_bundle as bundle, device_key_store as device
+        chain = self._review_chain([self.genesis])
+        raw = self.path.read_bytes()
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            digest, _ = migration.prepare_live_review(chain)
+            receipt = migration.sign_live_review(chain, digest, consent=True,
+                encrypted_owner=("revision", "checkpoint", "phrase"))
+            with patch.object(device, "require_review_receipt", return_value=receipt) as pinned:
+                with self.assertRaises(PermissionError):
+                    bundle.export_pinned_review(chain, self.path.parent)
+                pinned.assert_not_called()
+                target = bundle.export_pinned_review(chain, self.path.parent, consent=True)
+                original = target.read_bytes()
+                with self.assertRaises(FileExistsError):
+                    bundle.export_pinned_review(chain, self.path.parent, consent=True)
+                self.assertEqual(target.read_bytes(), original)
+                self.assertEqual(bundle.decode_bundle(original), (raw, receipt))
+                result = bundle.inspect_bundle(target)
+                self.assertEqual(result["status"], "VERIFIED_REVIEW_ONLY")
+                self.assertFalse(result["activation_authorized"])
+                self.assertNotIn(self.public, json.dumps(result))
+                self.assertEqual(self.path.read_bytes(), raw)
+                self.assertFalse(list(self.path.parent.glob(".chpok-review-*")))
+        chain._save_chain.assert_not_called()
+
+    def test_export_failure_leaves_no_published_bundle(self):
+        from blackchpok_ide import ledger_review_bundle as bundle
+        with patch.object(bundle.os, "link", side_effect=OSError("synthetic failure")):
+            with self.assertRaises(OSError):
+                bundle._publish_new_bundle(self.path.parent, b"fixture")
+        self.assertFalse((self.path.parent / bundle.FILENAME).exists())
+        self.assertFalse(list(self.path.parent.glob(".chpok-review-*")))
+
+    def test_bundle_inspection_rejects_wrong_file_and_oversized_input(self):
+        from blackchpok_ide import ledger_review_bundle as bundle
+        self.write([self.genesis])
+        self.assertEqual(bundle.inspect_bundle(self.path)["status"], "BLOCKED")
+        with patch.object(bundle, "MAX_BUNDLE_BYTES", 3):
+            with self.assertRaisesRegex(ValueError, "BUNDLE_SIZE_INVALID"):
+                bundle.decode_bundle(b"1234")
+
+    def test_identity_evidence_recognizes_old_address_derivation(self):
+        from blackchpok_ide import device_key_store as device
+        import hashlib
+        secret = "synthetic legacy wallet"
+        private, public = mesh.generate_ed25519_keypair(secret)
+        legacy = "chpok1" + hashlib.sha256(secret.encode()).hexdigest()[:38]
+        canonical = mesh.address_from_pubkey(public)
+        mint = self.block(1, self.genesis.block_hash, "OWNER_MINT", legacy,
+                          "fixture", "a"*64, amount=1.)
+        payload = "2FA_COMMIT:" + "b"*64
+        message = mesh._2fa_binding_signature_message(2, mint.block_hash, legacy, payload)
+        sig = f"ed25519:{public}:{mesh.sign_ed25519_message(private, message)}"
+        binding = self.block(2, mint.block_hash, legacy, "CHPOK_2FA_BIND", payload, sig)
+        chain = self._review_chain([self.genesis, mint, binding])
+        chain.address = canonical
+        chain._secret = secret
+        chain.public_key_hex = public
+        chain._read_wallet_data.return_value = {"address": canonical, "secret": secret}
+        with patch.object(device, "load_review_receipt", return_value=None):
+            result = migration.live_migration_readiness(chain)
+        evidence = result["local_identity_evidence"]
+        self.assertTrue(evidence["loaded_member_public_key_matches"])
+        self.assertTrue(evidence["wallet_matches_canonical_derivation"])
+        self.assertEqual(evidence["funded_addresses_outside_documented_derivations"], 0)
+        self.assertEqual(evidence["legacy_bindings_matching_current_member_key"], 1)
+        self.assertFalse(evidence["address_remap_authorized"])
+        for value in (legacy, canonical, secret, public):
+            self.assertNotIn(value, json.dumps(result))
+        chain.public_key_hex = self.public
+        with patch.object(device, "load_review_receipt", return_value=None):
+            evidence = migration.live_migration_readiness(chain)["local_identity_evidence"]
+        self.assertFalse(evidence["loaded_member_public_key_matches"])
+        self.assertIsNone(evidence["funded_addresses_outside_documented_derivations"])
+
+
+    def test_identity_evidence_commitment_is_not_fresh_authenticator_proof(self):
+        from blackchpok_ide import device_key_store as device
+        chain = self._review_chain([self.genesis])
+        chain.public_key_hex = self.public
+        commitment = mesh.hashlib.sha256(
+            f"CHPOK_2FA_COMMIT:{chain.totp_secret}".encode()).hexdigest()
+        binding = self.block(1, self.genesis.block_hash, self.address,
+                             "CHPOK_2FA_BIND", "2FA_COMMIT:" + commitment, "legacy")
+        chain.blocks.append(binding)
+        self.write(chain.blocks)
+        with patch.object(device, "load_review_receipt", return_value=None):
+            evidence = migration.live_migration_readiness(chain)["local_identity_evidence"]
+            self.assertEqual(evidence["historical_authenticator_commitments"], "MATCH")
+            self.assertFalse(evidence["fresh_authenticator_verified"])
+            chain.totp_secret = "different secret"
+            evidence = migration.live_migration_readiness(chain)["local_identity_evidence"]
+            self.assertEqual(evidence["historical_authenticator_commitments"], "MISMATCH")
+            chain.totp_secret = ""
+            evidence = migration.live_migration_readiness(chain)["local_identity_evidence"]
+            self.assertEqual(evidence["historical_authenticator_commitments"], "LOCKED_OR_UNAVAILABLE")
+            self.assertNotIn(commitment, json.dumps(evidence))
+
+
+    def _transition_fixture(self, *, include_other=False, wrong_binding=False):
+        import hashlib
+        secret = "synthetic transition wallet seed"
+        member_private, member_public = mesh.generate_ed25519_keypair(secret)
+        legacy = "chpok1" + hashlib.sha256(secret.encode()).hexdigest()[:38]
+        canonical = mesh.address_from_pubkey(member_public)
+        mint = self.block(1, self.genesis.block_hash, "OWNER_MINT", legacy,
+                          "fixture", "a"*64, amount=1.)
+        reward = self.block(2, mint.block_hash, "OWNER_MINT", canonical,
+                            "fixture", "b"*64, amount=0.000392)
+        totp = "synthetic transition authenticator"
+        commitment = hashlib.sha256(f"CHPOK_2FA_COMMIT:{totp}".encode()).hexdigest()
+        payload = "2FA_COMMIT:" + commitment
+        message = mesh._2fa_binding_signature_message(3, reward.block_hash, legacy, payload)
+        pub, priv = (self.public, self.private) if wrong_binding else (member_public, member_private)
+        sig = f"ed25519:{pub}:{mesh.sign_ed25519_message(priv, message)}"
+        binding = self.block(3, reward.block_hash, legacy, "CHPOK_2FA_BIND", payload, sig)
+        blocks = [self.genesis, mint, reward, binding]
+        if include_other:
+            blocks.append(self.block(4, binding.block_hash, "OWNER_MINT", "chpok1"+"e"*38,
+                                     "fixture", "c"*64, amount=1.))
+        chain = self._review_chain(blocks)
+        chain._secret = secret
+        chain.address = canonical
+        chain.public_key_hex = member_public
+        chain.totp_secret = totp
+        chain._read_wallet_data.return_value = {"address": canonical, "secret": secret}
+        digest, _ = migration.prepare_live_review(chain)
+        receipt = migration.sign_live_review(chain, digest, consent=True,
+            encrypted_owner=("revision", "checkpoint", "phrase"), totp_code="123456")
+        return chain, receipt, legacy, canonical, member_public
+
+    def test_transition_certificate_conserves_supply_and_requires_both_roles(self):
+        from blackchpok_ide import ledger_transition as transition, device_key_store as device
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, legacy, canonical, member = self._transition_fixture()
+            raw = self.path.read_bytes()
+            plan = transition.prepare_transition(raw, receipt, member_public=member, legacy_address=legacy)
+            self.assertEqual(plan["opening_accounts_micro_chpok"], {
+                mesh.OWNER_TREASURY_ADDRESS: 1_000_000_000_000, canonical: 1_000_392})
+            self.assertEqual(plan["minted_micro_chpok"], 1_000_001_000_392)
+            self.assertFalse(plan["activation_authorized"])
+            self.assertFalse(plan["historical_signatures_reauthenticated"])
+            self.assertEqual(plan["governance_policy"], "FRESH_AUTHORIZATION_REQUIRED")
+            with patch.object(device, "require_review_receipt", return_value=receipt):
+                digest, summary = transition.prepare_live_transition_review(chain)
+                self.assertTrue(summary["authenticator_commitment_retained"])
+                self.assertNotIn(legacy, json.dumps(summary))
+                cert = transition.sign_live_transition_review(chain, digest, consent=True,
+                    encrypted_owner=("revision", "checkpoint", "phrase"), totp_code="123456")
+            self.assertTrue(transition.verify_transition_certificate(raw, receipt, cert))
+            self.assertFalse(transition.verify_transition_certificate(raw, receipt,
+                dict(cert, member_signature=cert["owner_signature"])))
+            self.assertFalse(transition.verify_transition_certificate(raw, receipt,
+                dict(cert, owner_signature=cert["member_signature"])))
+            self.assertFalse(transition.verify_transition_certificate(raw, receipt,
+                dict(cert, plan=dict(plan, activation_authorized=True))))
+            self.assertFalse(transition.verify_transition_certificate(raw+b" ", receipt, cert))
+            self.assertEqual(self.path.read_bytes(), raw)
+            chain._save_chain.assert_not_called()
+
+    def test_transition_refuses_other_funded_addresses(self):
+        from blackchpok_ide import ledger_transition as transition
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            _, receipt, legacy, _, member = self._transition_fixture(include_other=True)
+            with self.assertRaisesRegex(PermissionError, "Unattributed funded addresses"):
+                transition.prepare_transition(self.path.read_bytes(), receipt,
+                    member_public=member, legacy_address=legacy)
+
+    def test_transition_refuses_binding_signed_by_other_member(self):
+        from blackchpok_ide import ledger_transition as transition
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            _, receipt, legacy, _, member = self._transition_fixture(wrong_binding=True)
+            with self.assertRaisesRegex(PermissionError, "Historical binding member signature"):
+                transition.prepare_transition(self.path.read_bytes(), receipt,
+                    member_public=member, legacy_address=legacy)
+
+    def test_transition_signing_refuses_unconfirmed_stale_or_wrong_authenticator(self):
+        from blackchpok_ide import ledger_transition as transition, device_key_store as device
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, _, _, _ = self._transition_fixture()
+            chain._sign_authorized_owner_operation.reset_mock()
+            auth = ("revision", "checkpoint", "phrase")
+            with patch.object(device, "require_review_receipt", return_value=receipt):
+                digest, _ = transition.prepare_live_transition_review(chain)
+                with self.assertRaises(PermissionError):
+                    transition.sign_live_transition_review(chain, digest, encrypted_owner=auth)
+                with self.assertRaises(PermissionError):
+                    transition.sign_live_transition_review(chain, "0"*64,
+                        consent=True, encrypted_owner=auth)
+                chain.verify_authenticator_login.return_value = False
+                with self.assertRaises(PermissionError):
+                    transition.sign_live_transition_review(chain, digest,
+                        consent=True, encrypted_owner=auth, totp_code="123456")
+                chain.verify_authenticator_login.return_value = True
+                chain.totp_secret = "wrong"
+                with self.assertRaises(PermissionError):
+                    transition.sign_live_transition_review(chain, digest,
+                        consent=True, encrypted_owner=auth, totp_code="123456")
+            chain._sign_authorized_owner_operation.assert_not_called()
+            chain._save_chain.assert_not_called()
+
+    def test_transition_review_refuses_unrelated_local_wallet_and_missing_receipt(self):
+        from blackchpok_ide import ledger_transition as transition, device_key_store as device
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, _, _, _ = self._transition_fixture()
+            with patch.object(device, "require_review_receipt", side_effect=PermissionError("missing")):
+                with self.assertRaises(PermissionError):
+                    transition.prepare_live_transition_review(chain)
+            chain.public_key_hex = self.public
+            with patch.object(device, "require_review_receipt", return_value=receipt):
+                with self.assertRaisesRegex(PermissionError, "Current wallet derivation mismatch"):
+                    transition.prepare_live_transition_review(chain)
+
+
+    def test_unattributed_balance_provenance_reports_other_verified_poi_key(self):
+        from blackchpok_ide import device_key_store as device
+        secret = "synthetic local member"
+        _, public = mesh.generate_ed25519_keypair(secret)
+        other_private, other_public = mesh.generate_ed25519_keypair("synthetic other member")
+        other = mesh.address_from_pubkey(other_public)
+        message = f"POI:1:{self.genesis.block_hash}:{other}:0.000392:0.0:0.0:100"
+        sig = f"ed25519:{other_public}:{mesh.sign_ed25519_message(other_private, message)}"
+        ts = time.time() - 1
+        fp = "fixture|ALLOC:100%"
+        bh = self.verifier._compute_hash(1, ts, self.genesis.block_hash, "COINBASE_POI",
+                                        other, 0.000392, 0., 0., fp, 100, sig)
+        reward = mesh.ChpokBlock(1, ts, self.genesis.block_hash, "COINBASE_POI",
+                                 other, 0.000392, 0., 0., fp, 100, sig, bh)
+        chain = self._review_chain([self.genesis, reward])
+        chain._secret = secret
+        chain.public_key_hex = public
+        chain.address = mesh.address_from_pubkey(public)
+        chain._read_wallet_data.return_value = {"address": chain.address, "secret": secret}
+        with patch.object(device, "load_review_receipt", return_value=None):
+            report = migration.live_migration_readiness(chain)
+        evidence = report["unattributed_balance_evidence"]
+        self.assertEqual(evidence["account_count"], 1)
+        account = evidence["accounts"][0]
+        self.assertEqual(account["balance_micro_chpok"], 392)
+        self.assertFalse(account["ownership_confirmed"])
+        event = account["events"][0]
+        self.assertEqual(event["kind"], "PROOF_OF_INFERENCE")
+        self.assertEqual(event["signer_relation"], "OTHER_VERIFIED_KEY")
+        self.assertEqual(event["member_address"], "MATCH")
+        self.assertFalse(evidence["remap_authorized"])
+        for value in (other, other_public, other_private, sig, secret, public):
+            self.assertNotIn(value, json.dumps(report))
+
+    def test_legacy_seed_derivation_risk_is_reported_without_exposing_seed(self):
+        from blackchpok_ide import device_key_store as device
+        secret = "synthetic legacy member seed"
+        private, public = mesh.generate_ed25519_keypair(secret)
+        legacy = "chpok1" + mesh.hashlib.sha256(secret.encode()).hexdigest()[:38]
+        chain = self._review_chain([self.genesis])
+        chain.address = legacy
+        chain._secret = secret
+        chain.public_key_hex = public
+        chain._read_wallet_data.return_value = {"address": legacy, "secret": secret}
+        with patch.object(device, "load_review_receipt", return_value=None):
+            report = migration.live_migration_readiness(chain)
+        self.assertTrue(report["member_key_security"]["legacy_address_derivation_exposes_seed_prefix"])
+        self.assertFalse(report["member_key_security"]["key_rotation_authorized"])
+        self.assertEqual(report["unattributed_balance_evidence"]["status"], "NO_UNATTRIBUTED_FUNDS")
+        for value in (legacy, private, secret):
+            self.assertNotIn(value, json.dumps(report))
+
+
+if __name__ == "__main__":
+    unittest.main()

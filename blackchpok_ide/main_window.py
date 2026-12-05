@@ -839,7 +839,7 @@ class BlackChpokIDE(tk.Tk):
         outer = tk.Frame(self, bg=theme.BG, bd=0, highlightthickness=0)
         outer.grid(row=0, column=0, sticky="nsew")
         outer.columnconfigure(1, weight=1)
-        outer.rowconfigure(1, weight=1)
+        outer.rowconfigure(2, weight=1)
         self.outer = outer
 
         # ── нова верхня шапка: швидкий доступ до всього, що робить людина.
@@ -854,7 +854,7 @@ class BlackChpokIDE(tk.Tk):
 
         self._build_activity_rail(outer)
         self.side_split = ttk.PanedWindow(outer, orient="horizontal")
-        self.side_split.grid(row=1, column=1, sticky="nsew")
+        self.side_split.grid(row=2, column=1, sticky="nsew")
         self._build_sidebar(self.side_split)
         self._build_centre(self.side_split)
 
@@ -884,8 +884,8 @@ class BlackChpokIDE(tk.Tk):
 
     def _build_activity_rail(self, parent) -> None:
         """Always-visible navigation; existing panels remain the only instances."""
-        rail = tk.Frame(parent, bg=theme.RAIL_BG, width=156, bd=0)
-        rail.grid(row=1, column=0, sticky="ns")
+        rail = tk.Frame(parent, bg=theme.RAIL_BG, width=104, bd=0)
+        rail.grid(row=2, column=0, sticky="ns")
         rail.pack_propagate(False)
         self.activity_rail = rail
         self._activity_buttons = {}
@@ -904,34 +904,66 @@ class BlackChpokIDE(tk.Tk):
                   "mcp": "MCP", "runtime": "Рушій"}
         for key, icon, tip, action in actions:
             button = widgets.HoverLabel(
-                rail, text=labels[key], icon=icon, icon_size=22, command=action, bg=theme.RAIL_BG,
+                rail, text=labels[key], icon=icon, icon_size=18, command=action, bg=theme.RAIL_BG,
                 fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
                 hover_fg=theme.FG_BRIGHT, active_bg=theme.ACCENT_SOFT,
-                active_fg=theme.ACCENT, font=theme.font(11, "bold"),
-                padx=12, pady=11, anchor="w", takefocus=True)
-            button.configure(compound="left", text="  " + labels[key])
-            button.pack(fill="x", padx=7, pady=3)
+                active_fg=theme.ACCENT, font=theme.font(9),
+                padx=6, pady=9, anchor="w", takefocus=True)
+            button.configure(compound="left", text=" " + labels[key])
+            button.pack(fill="x", padx=4, pady=2)
             widgets.Tip(button, tip)
             self._activity_buttons[key] = button
         settings_button = widgets.HoverLabel(
-            rail, text="Налаштування", icon="settings", icon_size=20, command=self.open_settings, bg=theme.RAIL_BG,
+            rail, text="", icon="settings", icon_size=18, command=self.open_settings, bg=theme.RAIL_BG,
             fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
-            hover_fg=theme.FG_BRIGHT, font=theme.font(10, "bold"), padx=10, pady=10, anchor="w")
-        settings_button.configure(compound="left", text="  Налаштування")
-        settings_button.pack(side="bottom", fill="x", padx=7, pady=8)
+            hover_fg=theme.FG_BRIGHT, font=theme.font(9), padx=6, pady=8, anchor="center", takefocus=True)
+        settings_button.pack(side="bottom", fill="x", padx=4, pady=6)
         widgets.Tip(settings_button, "Налаштування")
         # Derive the width from the actual fonts and DPI instead of clipping
         # localized captions inside a fixed-size icon rail.
         rail.update_idletasks()
-        rail.configure(width=max(156, settings_button.winfo_reqwidth() + 14,
-                                 *(b.winfo_reqwidth() + 14 for b in self._activity_buttons.values())))
+        rail.configure(width=max(104, settings_button.winfo_reqwidth() + 8,
+                                 *(b.winfo_reqwidth() + 8 for b in self._activity_buttons.values())))
 
     def _build_workspace_bar(self) -> None:
-        surface = tk.Frame(self.main_area, bg=theme.BORDER, bd=0)
-        surface.grid(row=0, column=0, sticky="ew")
+        # Keep navigation above both sidebar and editor, independent of pane widths.
+        surface = tk.Frame(self.outer, bg=theme.BORDER, bd=0)
+        surface.grid(row=1, column=0, columnspan=2, sticky="ew")
         bar = tk.Frame(surface, bg=theme.BG_ALT, bd=0)
         bar.pack(fill="x", pady=(0, 1), ipady=3)
         self.workspace_bar = bar
+        head = tk.Frame(bar, bg=theme.BG_ALT)
+        head.pack(side="left", padx=(8, 6))
+        self.nav_head = head
+        self.collapse_btn = widgets.IconButton(
+            head, "«", self.toggle_sidebar, bg=theme.BG_ALT, fg=theme.FG_DIM,
+            font=theme.font(10), tooltip="Згорнути панель (Ctrl+B)")
+        self.collapse_btn.pack(side="left", padx=(0, 2))
+
+        # ── швидке регулювання вигляду просто в панелі ────────────────────
+        # Дрібніше / більше шрифт, масштаб панелей, тема — без походу в
+        # налаштування. Раніше для цього треба було відкрити діалог.
+        view_bar = tk.Frame(head, bg=theme.BG_ALT)
+        view_bar.pack(side="left")
+        self._view_buttons: list[widgets.IconButton] = []
+
+        def quick(icon: str, command, tip: str) -> widgets.IconButton:
+            # ``fg=theme.FG``, а не FG_DIM: це постійно видимі керуючі
+            # кнопки, і приглушений колір робив їх майже невидимими на
+            # темній панелі (перевірено на скріншоті).
+            button = widgets.IconButton(
+                view_bar, icon, command, bg=theme.BG_ALT, fg=theme.FG,
+                font=theme.font(10), tooltip=tip)
+            button.pack(side="left", padx=(0, 1))
+            self._view_buttons.append(button)
+            return button
+
+        self.theme_btn = quick("◐", self.toggle_theme, "Перемкнути тему: темна / світла")
+        self.font_small_btn = quick("A−", self.font_smaller, "Дрібніший шрифт (Ctrl+-)")
+        self.font_big_btn = quick("A+", self.font_bigger, "Більший шрифт (Ctrl+=)")
+        self.scale_btn = quick("⤢", self.cycle_ui_scale,
+                               "Масштаб інтерфейсу: 100 → 110 → 125 → 150 %")
+
         self._workspace_buttons = {}
         for key, label, action, tip in (
             ("code", "Код", lambda: self.apply_profile("code"), "Редактор і файли"),
@@ -949,8 +981,8 @@ class BlackChpokIDE(tk.Tk):
                 icon_size=16, command=action, bg=theme.BG_ALT,
                 fg=theme.FG_DIM, hover_bg=theme.BG_HOVER,
                 hover_fg=theme.FG_BRIGHT, active_bg=theme.ACCENT_SOFT,
-                active_fg=theme.ACCENT, font=theme.font(11, "bold"),
-                padx=12, pady=9, takefocus=True)
+                active_fg=theme.ACCENT, font=theme.font(10),
+                padx=8, pady=7, takefocus=True)
             btn.pack(side="left", padx=(4, 0))
             widgets.Tip(btn, tip)
             self._workspace_buttons[key] = btn
@@ -1351,8 +1383,8 @@ class BlackChpokIDE(tk.Tk):
     #: Зворотна сумісність: раніше це була окрема рейка іконок.
     @property
     def rail(self) -> tk.Widget:
-        """Рейка навігації — тепер це заголовок бічної панелі."""
-        return getattr(self, "nav_head", self.sidebar)
+        """Permanent activity rail (legacy public accessor)."""
+        return self.activity_rail if hasattr(self, "activity_rail") else self.sidebar
 
     # 1. Бічна панель: навігація, проєкт, історія сесій, панелі розділів
     def _build_sidebar(self, outer: tk.Misc) -> None:
@@ -1367,49 +1399,9 @@ class BlackChpokIDE(tk.Tk):
             LOG.debug("Панель не додалась у PanedWindow", exc_info=True)
             self.sidebar.grid(row=0, column=0, sticky="ns")
 
-        # ── бренд + швидкі налаштування + згортання
-        #
-        # Назва «BlackChpok» тут БІЛЬШЕ НЕ МАЛЮЄТЬСЯ. Раніше її показували
-        # два місця — шапка вікна (``header_bar``) і цей рядок, — і в
-        # лівому верхньому куті стояло два логотипи поспіль. Тепер бренд
-        # живе лише в шапці, а цей рядок зайнятий тим, що справді потрібно
-        # під рукою: швидке регулювання вигляду й згортання панелі.
-        head = tk.Frame(self.sidebar, bg=theme.BG_ALT)
-        head.pack(fill="x", padx=theme.SPACE_MD, pady=(theme.SPACE_SM, theme.SPACE_MD))
-        self.nav_head = head
-
-        # Сумісність: частина коду й тестів звертається до цих атрибутів.
+        # View controls live in the shared workspace toolbar, not the chat list.
         self.brand_icon = None
         self.brand_label = None
-
-        self.collapse_btn = widgets.IconButton(
-            head, "«", self.toggle_sidebar, bg=theme.BG_ALT, fg=theme.FG_DIM,
-            font=theme.font(10), tooltip="Згорнути панель (Ctrl+B)")
-        self.collapse_btn.pack(side="left")
-
-        # ── швидке регулювання вигляду просто в панелі ────────────────────
-        # Дрібніше / більше шрифт, масштаб панелей, тема — без походу в
-        # налаштування. Раніше для цього треба було відкрити діалог.
-        view_bar = tk.Frame(head, bg=theme.BG_ALT)
-        view_bar.pack(side="right")
-        self._view_buttons: list[widgets.IconButton] = []
-
-        def quick(icon: str, command, tip: str) -> widgets.IconButton:
-            # ``fg=theme.FG``, а не FG_DIM: це постійно видимі керуючі
-            # кнопки, і приглушений колір робив їх майже невидимими на
-            # темній панелі (перевірено на скріншоті).
-            button = widgets.IconButton(
-                view_bar, icon, command, bg=theme.BG_ALT, fg=theme.FG,
-                font=theme.font(10), tooltip=tip)
-            button.pack(side="left", padx=(0, 1))
-            self._view_buttons.append(button)
-            return button
-
-        self.theme_btn = quick("◐", self.toggle_theme, "Перемкнути тему: темна / світла")
-        self.font_small_btn = quick("A−", self.font_smaller, "Дрібніший шрифт (Ctrl+-)")
-        self.font_big_btn = quick("A+", self.font_bigger, "Більший шрифт (Ctrl+=)")
-        self.scale_btn = quick("⤢", self.cycle_ui_scale,
-                               "Масштаб інтерфейсу: 100 → 110 → 125 → 150 %")
 
         # ── головна дія: новий чат (підпис українською)
         self.chat_section_title = tk.Label(

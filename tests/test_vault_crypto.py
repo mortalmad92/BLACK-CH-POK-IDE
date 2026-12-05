@@ -1,0 +1,295 @@
+"""Test only disposable encrypted payloads; never access a live wallet."""
+import base64
+import hashlib
+import hmac
+import json
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from blackchpok_ide import swarm_mesh as mesh
+from blackchpok_ide.wallet_dialog import WalletCabinetDialog
+
+
+class VaultCryptoTests(unittest.TestCase):
+    def setUp(self):
+        self.payload = {"fixture": "synthetic", "value": 42}
+        self.password = "test-only high entropy fixture password"
+
+    def test_v2_round_trip_and_randomized_ciphertext(self):
+        a = mesh.encrypt_cloud_vault(self.payload, self.password)
+        b = mesh.encrypt_cloud_vault(self.payload, self.password)
+        self.assertNotEqual(a, b)
+        env = json.loads(base64.b64decode(a))
+        self.assertEqual(env["v"], 2)
+        self.assertEqual(len(base64.b64decode(env["nonce"])), 12)
+        self.assertEqual(mesh.decrypt_cloud_vault(a, self.password), self.payload)
+        self.assertEqual(mesh.decrypt_cloud_vault(b, self.password), self.payload)
+
+    def test_wrong_password_and_modified_ciphertext_rejected(self):
+        blob = mesh.encrypt_cloud_vault(self.payload, self.password)
+        with self.assertRaises(ValueError):
+            mesh.decrypt_cloud_vault(blob, "wrong")
+        env = json.loads(base64.b64decode(blob))
+        raw = bytearray(base64.b64decode(env["cipher"]))
+        raw[0] ^= 1
+        env["cipher"] = base64.b64encode(raw).decode()
+        modified = base64.b64encode(json.dumps(env).encode()).decode()
+        with self.assertRaises(ValueError):
+            mesh.decrypt_cloud_vault(modified, self.password)
+
+    def test_legacy_v1_remains_readable(self):
+        salt = b"s" * 16
+        dk = hashlib.pbkdf2_hmac("sha256", self.password.encode(), salt, 200_000, dklen=32)
+        raw = json.dumps(self.payload).encode()
+        stream = b"".join(hashlib.sha256(dk + i.to_bytes(4, "big")).digest()
+                          for i in range((len(raw) // 32) + 1))
+        cipher = bytes(a ^ b for a, b in zip(raw, stream))
+        env = {"v": 1, "salt": base64.b64encode(salt).decode(),
+               "cipher": base64.b64encode(cipher).decode(),
+               "mac": hmac.new(dk, salt + cipher, hashlib.sha256).hexdigest()}
+        blob = base64.b64encode(json.dumps(env).encode()).decode()
+        self.assertEqual(mesh.decrypt_cloud_vault(blob, self.password), self.payload)
+        with self.assertRaises(ValueError):
+            mesh.decrypt_cloud_vault(blob, "wrong")
+
+    def test_unknown_version_and_downgrade_rejected(self):
+        blob = mesh.encrypt_cloud_vault(self.payload, self.password)
+        env = json.loads(base64.b64decode(blob))
+        for v in (1, 99):
+            env["v"] = v
+            with self.assertRaises(ValueError):
+                mesh.decrypt_cloud_vault(base64.b64encode(json.dumps(env).encode()).decode(), self.password)
+
+    def test_member_does_not_display_owner_diagnostics(self):
+        diagnostic = Mock()
+        chain = Mock()
+        ui = SimpleNamespace(_owner_access_allowed=lambda: False, _owner_page=None,
+                             _owner_diagnostic=diagnostic, _role_badge=Mock(),
+                             node=SimpleNamespace(chain=chain))
+        self.assertFalse(WalletCabinetDialog._sync_owner_access(ui))
+        diagnostic.configure.assert_called_once_with(text="")
+        diagnostic.pack_forget.assert_called_once_with()
+        chain.owner_access_status.assert_not_called()
+
+
+class CredentialSafetyTests(unittest.TestCase):
+    def test_windows_hello_accepts_only_successful_verified_result(self):
+        with patch.object(mesh.platform, "system", return_value="Windows"):
+            for status, code, expected in (
+                ("Verified", 0, True), ("Verified", 1, False),
+                ("NotVerified", 0, False), ("DeviceNotPresent", 0, False),
+                ("NotConfiguredForUser", 0, False), ("DisabledByPolicy", 0, False),
+                ("Canceled", 0, False), ("", 0, False),
+            ):
+                with self.subTest(status=status, code=code):
+                    result = SimpleNamespace(stdout=status, returncode=code)
+                    with patch.object(mesh.subprocess, "run", return_value=result):
+                        self.assertIs(mesh.verify_windows_hello_passkey()[0], expected)
+
+    def test_windows_hello_fails_closed_when_unavailable(self):
+        with patch.object(mesh.platform, "system", return_value="Windows"), \
+                patch.object(mesh.subprocess, "run", side_effect=OSError):
+            self.assertFalse(mesh.verify_windows_hello_passkey()[0])
+        with patch.object(mesh.platform, "system", return_value="Linux"):
+            self.assertFalse(mesh.verify_windows_hello_passkey()[0])
+
+    def _chain_fixture(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        chain = mesh.BlackChpokChain.__new__(mesh.BlackChpokChain)
+        chain.wallet_path = Path(temp.name) / "chpok_wallet.key"
+        chain.chain_path = Path(temp.name) / "chpok_ledger.json"
+        chain._save_wallet_fields = Mock()
+        return chain
+
+    def test_corrupt_wallet_is_not_replaced(self):
+        chain = self._chain_fixture()
+        raw = b"invalid wallet fixture"
+        chain.wallet_path.write_bytes(raw)
+        with self.assertRaises(PermissionError):
+            chain._load_wallet()
+        self.assertEqual(chain.wallet_path.read_bytes(), raw)
+        chain._save_wallet_fields.assert_not_called()
+
+    def test_missing_wallet_with_existing_ledger_is_not_recreated(self):
+        chain = self._chain_fixture()
+        chain.chain_path.write_text("[]", encoding="utf-8")
+        with self.assertRaises(PermissionError):
+            chain._load_wallet()
+        self.assertFalse(chain.wallet_path.exists())
+        chain._save_wallet_fields.assert_not_called()
+
+    def test_existing_wallet_and_first_launch_keep_distinct_paths(self):
+        chain = self._chain_fixture()
+        secret = "a" * 64
+        _, pub = mesh.generate_ed25519_keypair(secret)
+        data = {"secret": secret, "address": mesh.address_from_pubkey(pub),
+                "totp_secret": "fixture"}
+        chain.wallet_path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(chain._load_wallet()[:2], (data["address"], secret))
+        chain._save_wallet_fields.assert_not_called()
+        chain.wallet_path.unlink()
+        fresh = chain._load_wallet()
+        self.assertNotEqual(fresh[1], secret)
+        chain._save_wallet_fields.assert_called_once()
+
+
+class WalletStorageBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.chain = mesh.BlackChpokChain.__new__(mesh.BlackChpokChain)
+        self.chain.wallet_path = Path(tmp.name) / "chpok_wallet.key"
+        self.chain._uses_desktop_vault = False
+        secret = "a" * 64
+        _, pub = mesh.generate_ed25519_keypair(secret)
+        self.data = {"secret": secret, "address": mesh.address_from_pubkey(pub),
+                     "totp_secret_enc": "synthetic-encrypted", "totp_confirmed": True,
+                     "auth_salt": "fixture-salt", "auth_verifier": "fixture-verifier",
+                     "key_id": "fixture-id", "secret_hex": "fixture-key",
+                     "gpu_allocation_pct": 75, "unknown_future_field": {"value": 42}}
+        self.chain.address = self.data["address"]
+        self.chain._secret = secret
+        self.chain.totp_secret = ""
+        self.chain.wallet_path.write_text(json.dumps(self.data), encoding="utf-8")
+
+    def test_security_update_preserves_all_other_wallet_metadata(self):
+        self.chain.update_security(google_email="fixture@example.invalid")
+        updated = self.chain._read_wallet_data()
+        self.assertEqual(updated, dict(self.data, google_email="fixture@example.invalid"))
+
+    def test_gpu_and_2fa_preferences_preserve_unrelated_fields(self):
+        self.assertEqual(self.chain.set_gpu_allocation_pct(55), 55)
+        self.chain.save_2fa_settings(auto_lock_minutes=2, chat_require_2fa=True)
+        self.assertEqual(self.chain._read_wallet_data(),
+                         dict(self.data, gpu_allocation_pct=55, auto_lock_minutes=2,
+                              chat_require_2fa=True))
+
+    def test_identity_replacement_and_protection_removal_are_refused(self):
+        before = self.chain.wallet_path.read_bytes()
+        for changes in ({"secret": "b" * 64}, {"address": "different"},
+                        {"totp_confirmed": False}, {"auth_verifier": ""}):
+            with self.assertRaises(PermissionError):
+                self.chain._update_wallet_data(changes)
+        self.assertEqual(self.chain.wallet_path.read_bytes(), before)
+
+    def test_missing_or_invalid_wallet_is_not_overwritten_by_preferences(self):
+        self.chain.wallet_path.unlink()
+        with self.assertRaises(PermissionError):
+            self.chain.set_gpu_allocation_pct(60)
+        self.assertFalse(self.chain.wallet_path.exists())
+        self.chain.wallet_path.write_bytes(b"invalid")
+        with self.assertRaises(ValueError):
+            self.chain.set_gpu_allocation_pct(60)
+        self.assertEqual(self.chain.wallet_path.read_bytes(), b"invalid")
+
+    def test_existing_wallet_cannot_be_recreated(self):
+        before = self.chain.wallet_path.read_bytes()
+        with self.assertRaises(PermissionError):
+            self.chain._update_wallet_data(self.data, create=True)
+        self.assertEqual(self.chain.wallet_path.read_bytes(), before)
+
+    def test_incomplete_password_verifier_does_not_authorize(self):
+        data = dict(self.data)
+        del data["auth_verifier"]
+        self.chain.wallet_path.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaises(PermissionError):
+            self.chain.verify_pin_password("fixture", "1234")
+
+
+class LegacyRecoverySafetyTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.wallet = self.base / "chpok_wallet.key"
+        self.legacy = self.base / "chpok_wallet.json"
+        self.identity = self.base / "user_identity.key"
+        secret = "a" * 64
+        _, pub = mesh.generate_ed25519_keypair(secret)
+        self.data = {"secret": secret, "address": mesh.address_from_pubkey(pub)}
+        self.raw = json.dumps(self.data).encode()
+        self.password = "synthetic recovery passphrase"
+
+    def test_legacy_migration_preserves_original_files(self):
+        self.legacy.write_bytes(self.raw)
+        split = {"wallet": self.data["address"], "key_id": "fixture-id", "secret_hex": "fixture-key"}
+        original = json.dumps(split).encode()
+        self.identity.write_bytes(original)
+        mesh.migrate_legacy_wallet_files(self.base)
+        self.assertEqual(json.loads(self.wallet.read_bytes()), dict(self.data, **split))
+        self.assertEqual(self.legacy.read_bytes(), self.raw)
+        self.assertEqual(self.identity.read_bytes(), original)
+
+    def test_invalid_legacy_and_conflicting_split_do_not_create_wallet(self):
+        self.legacy.write_bytes(b"invalid")
+        with self.assertRaises(PermissionError):
+            mesh.migrate_legacy_wallet_files(self.base)
+        self.assertFalse(self.wallet.exists())
+        self.assertEqual(self.legacy.read_bytes(), b"invalid")
+        self.legacy.write_bytes(self.raw)
+        self.identity.write_text(json.dumps({"wallet": "another", "key_id": "id",
+                                            "secret_hex": "secret"}))
+        with self.assertRaises(PermissionError):
+            mesh.migrate_legacy_wallet_files(self.base)
+        self.assertFalse(self.wallet.exists())
+        self.assertEqual(self.legacy.read_bytes(), self.raw)
+
+    def test_discovery_refuses_invalid_or_conflicting_wallets(self):
+        for name in ("Desktop", "Downloads"):
+            (self.base / name).mkdir()
+        dest = self.base / "chain"
+        dest.mkdir()
+        a = self.base / "Desktop" / "chpok_wallet.key"
+        b = self.base / "Downloads" / "chpok_wallet.key"
+        a.write_bytes(b"invalid")
+        with patch.object(mesh.Path, "home", return_value=self.base):
+            with self.assertRaises(PermissionError):
+                mesh.discover_existing_key_files(dest)
+            self.assertFalse((dest / self.wallet.name).exists())
+            a.write_bytes(self.raw)
+            b.write_text(json.dumps(dict(self.data, gpu_allocation_pct=50)))
+            with self.assertRaises(PermissionError):
+                mesh.discover_existing_key_files(dest)
+            b.unlink()
+            mesh.discover_existing_key_files(dest)
+        self.assertEqual((dest / self.wallet.name).read_bytes(), self.raw)
+
+    def test_legacy_restore_cannot_replace_wallet_or_skip_2fa(self):
+        chain = mesh.BlackChpokChain.__new__(mesh.BlackChpokChain)
+        chain.wallet_path = self.wallet
+        chain.owner_key_path = self.base / "owner_master.key"
+        chain.address, chain._secret = self.data["address"], self.data["secret"]
+        chain.totp_secret = mesh.generate_totp_secret()
+        chain.get_onchain_2fa_commitment = Mock(return_value="")
+        current = dict(self.data, totp_confirmed=True, totp_secret_enc="fixture", gpu_allocation_pct=55)
+        raw = json.dumps(current).encode()
+        self.wallet.write_bytes(raw)
+        backup = mesh.encrypt_cloud_vault(dict(self.data, totp_secret=chain.totp_secret), self.password)
+        with self.assertRaises(PermissionError):
+            chain.restore_encrypted_vault(backup, self.password)
+        code = mesh.compute_totp_code(chain.totp_secret)
+        self.assertEqual(chain.restore_encrypted_vault(backup, self.password, code), chain.address)
+        self.assertEqual(self.wallet.read_bytes(), raw)
+        wrong = mesh.encrypt_cloud_vault(dict(self.data, secret="b"*64), self.password)
+        with self.assertRaises(PermissionError):
+            chain.restore_encrypted_vault(wrong, self.password, code)
+        self.assertEqual(chain._secret, self.data["secret"])
+        self.assertEqual(self.wallet.read_bytes(), raw)
+
+    def test_legacy_restore_rejects_unverified_owner(self):
+        chain = mesh.BlackChpokChain.__new__(mesh.BlackChpokChain)
+        chain.wallet_path = self.wallet
+        chain.owner_key_path = self.base / "owner_master.key"
+        chain.address, chain._secret = self.data["address"], self.data["secret"]
+        chain.totp_secret = ""
+        chain.get_onchain_2fa_commitment = Mock(return_value="")
+        self.wallet.write_bytes(self.raw)
+        backup = mesh.encrypt_cloud_vault(dict(self.data, owner_master={"private_key": "fake"}), self.password)
+        with self.assertRaises(PermissionError):
+            chain.restore_encrypted_vault(backup, self.password)
+        self.assertFalse(chain.owner_key_path.exists())
+        self.assertEqual(self.wallet.read_bytes(), self.raw)

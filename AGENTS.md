@@ -1,0 +1,17 @@
+# BLACKCHPOK IDE — repository development rules
+
+## Mandatory cross-platform architecture
+
+BLACKCHPOK IDE targets Windows, Linux and macOS. Cross-platform compatibility is a design requirement, not an optional extension. Do not introduce Windows-only assumptions into shared application, agent, wallet, blockchain or security code.
+
+- Keep shared cryptography, key formats, ledger validation, consensus, signatures and protocol behavior independent of the operating system.
+- Put platform-specific functionality behind adapters with explicit capability detection and honest unavailable/error results. Never treat an unavailable authentication provider as successful authentication.
+- Use platform-appropriate paths, process launching and permissions. Preserve existing user data and functionality during changes.
+- The target secure storage architecture and migration requirements are specified in [docs/SECURITY_ARCHITECTURE.md](docs/SECURITY_ARCHITECTURE.md).
+- Never read, collect, transmit, commit or log real private keys, wallet seeds, TOTP secrets, recovery credentials or user vault contents during development. Use disposable synthetic fixtures only. Local application operations may access credentials solely for authorized functions; never send them to development agents.
+- Preserve wallet identity, owner privileges, balances, transaction history, existing 2FA and bidirectional backup/recovery. Never replace an existing identity or silently weaken authentication to fix a compatibility issue.
+- Use reviewed standard cryptographic libraries, not custom cryptography. Treat changes to consensus or signing rules as versioned protocol changes with an explicit compatibility and activation plan.
+- Test portable functionality on Windows, Linux and macOS before claiming support. Platform-specific tests must report unavailable capabilities or explicit skips; do not report a skipped test as a verified platform feature.
+- Preserve existing features, avoid unrelated changes, and document limitations and unverified behavior.
+
+These requirements apply to human contributors and all AI coding agents.
