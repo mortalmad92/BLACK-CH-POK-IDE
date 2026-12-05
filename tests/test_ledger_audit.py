@@ -1432,5 +1432,41 @@ class LedgerAuditTests(unittest.TestCase):
                 checkpoint._parse(invalid)
 
 
+    def test_offline_readiness_reports_unknown_funds_without_initializing_node(self):
+        from blackchpok_ide import migration_recovery as cli, device_key_store as device
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, _, _, _ = self._transition_fixture(include_other=True)
+            raw = self.path.read_bytes()
+            wallet = dict(chain._read_wallet_data(), totp_secret=chain.totp_secret)
+            wallet_path = self.path.parent / "chpok_wallet.key"
+            wallet_path.write_text(json.dumps(wallet), encoding="utf-8")
+            original = wallet_path.read_bytes()
+            with patch.object(device, "load_startup_policy", return_value=None), patch.object(
+                    device, "load_review_receipt", return_value=receipt), patch.object(
+                    mesh.BlackChpokChain, "__init__", side_effect=AssertionError("Live node forbidden")) as init:
+                report = cli.readiness(self.path.parent)
+                init.assert_not_called()
+            self.assertEqual(report["receipt_status"], "MATCH")
+            self.assertEqual(report["identity_source"], "DISK_WALLET_DERIVATION_NOT_RUNNING_NODE")
+            self.assertEqual(report["unattributed_balance_evidence"]["account_count"], 1)
+            self.assertFalse(report["activation_authorized"])
+            self.assertFalse(report["local_identity_evidence"]["fresh_authenticator_verified"])
+            encoded = json.dumps(report)
+            for secret in (chain._secret, chain.address, chain.totp_secret, "chpok1"+"e"*38):
+                self.assertNotIn(secret, encoded)
+            self.assertEqual(wallet_path.read_bytes(), original)
+            self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_recovery_prompt_refuses_visible_input_fallback(self):
+        import warnings
+        from blackchpok_ide import migration_recovery as cli
+        def unsafe_prompt(_):
+            warnings.warn("Synthetic no-echo failure", cli.getpass.GetPassWarning)
+            self.fail("Visible recovery input must not be read")
+        with patch.object(cli.getpass, "getpass", side_effect=unsafe_prompt):
+            with self.assertRaises(cli.getpass.GetPassWarning):
+                cli._prompt("Synthetic prompt: ")
+
+
 if __name__ == "__main__":
     unittest.main()
