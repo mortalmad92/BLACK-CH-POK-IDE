@@ -103,6 +103,110 @@ def _t(en_text: str) -> str:
 
 
 
+def ask_owner_credentials(parent, title: str, *, fixed=None):
+    """One form for a trusted checkpoint and an independent recovery phrase."""
+    from . import owner_checkpoint_card as card
+    remembered = fixed or getattr(parent, "_last_owner_backup_checkpoint", None)
+
+    class CredentialsDialog(simpledialog.Dialog):
+        def body(self, master):
+            master.configure(bg=theme.BG)
+            self.revision = tk.StringVar(master=self, value=remembered[0] if remembered else "")
+            self.digest = tk.StringVar(master=self, value=remembered[1] if remembered else "")
+            self.phrase = tk.StringVar(master=self)
+            tk.Label(master, text="Захищена версія OWNER", bg=theme.BG, fg=theme.FG,
+                     font=("Segoe UI", 14, "bold")).pack(anchor="w", pady=5)
+            tk.Label(master, text="Використовуйте контрольний TXT із незалежної копії. "
+                     "Не вибираємо довільну останню версію з Google Drive.",
+                     bg=theme.BG, fg=theme.FG_DIM, wraplength=550,
+                     justify="left").pack(anchor="w", pady=5)
+            if fixed is None:
+                tk.Button(master, text="Відкрити контрольний TXT", command=self.import_card,
+                          padx=10, pady=5).pack(anchor="w", pady=5)
+            for label, var in (("Версія OWNER", self.revision), ("SHA-256 контрольна сума", self.digest),
+                               ("Фраза відновлення OWNER", self.phrase)):
+                tk.Label(master, text=label, bg=theme.BG, fg=theme.FG).pack(anchor="w")
+                secret = var is self.phrase
+                entry = tk.Entry(master, textvariable=var, width=68, show="*" if secret else "",
+                                 font=("Consolas", 10))
+                entry.pack(fill="x", pady=(2, 8))
+                if fixed is not None and not secret:
+                    entry.configure(state="readonly")
+                if secret:
+                    self.phrase_entry = entry
+            tk.Button(master, text="Відкрити TXT з 24 словами OWNER", command=self.import_phrase,
+                      padx=10, pady=5).pack(anchor="w")
+            self.status = tk.Label(master, text="", bg=theme.BG, fg=theme.ERROR,
+                                   wraplength=550, justify="left")
+            self.status.pack(anchor="w", pady=5)
+            return self.phrase_entry
+
+        def import_card(self):
+            filename = filedialog.askopenfilename(parent=self, title="Контрольний TXT OWNER",
+                                                filetypes=[("TXT", "*.txt")])
+            if filename:
+                try:
+                    revision, digest = card.load_card(Path(filename))
+                    self.revision.set(revision)
+                    self.digest.set(digest)
+                    self.status.configure(text="Контрольні дані завантажено.", fg=theme.ACCENT)
+                except (OSError, ValueError):
+                    self.status.configure(text="Неправильний контрольний файл OWNER.", fg=theme.ERROR)
+
+        def import_phrase(self):
+            filename = filedialog.askopenfilename(parent=self, title="Фраза відновлення OWNER",
+                                                filetypes=[("TXT", "*.txt")])
+            if filename:
+                try:
+                    self.phrase.set(card.load_owner_phrase(Path(filename)))
+                    self.status.configure(text="24 слова OWNER завантажено.", fg=theme.ACCENT)
+                except (OSError, ValueError):
+                    self.status.configure(text="Не вдалося прочитати пронумеровані 24 слова OWNER.",
+                                          fg=theme.ERROR)
+
+        def validate(self):
+            try:
+                pair = card.validate_pair(self.revision.get(), self.digest.get())
+                if fixed is not None and pair != tuple(fixed):
+                    raise ValueError("Fixed checkpoint changed.")
+                if not self.phrase.get():
+                    raise ValueError("Recovery phrase required.")
+                return True
+            except (TypeError, ValueError):
+                self.status.configure(text="Перевірте версію, контрольну суму та фразу.", fg=theme.ERROR)
+                return False
+
+        def apply(self):
+            self.result = (*card.validate_pair(self.revision.get(), self.digest.get()), self.phrase.get())
+
+        def destroy(self):
+            if hasattr(self, "phrase"):
+                self.phrase.set("")
+            super().destroy()
+
+    return CredentialsDialog(parent, title=title).result
+
+
+def offer_owner_checkpoint_export(parent, revision: str, digest: str) -> None:
+    from . import owner_checkpoint_card as card
+    title = "BlackChpok · Контрольний файл OWNER"
+    pair = card.validate_pair(revision, digest)
+    parent._last_owner_backup_checkpoint = pair
+    if not messagebox.askyesno(title, "Зберегти контрольний TXT OWNER? "
+            "Файл не містить фрази або приватного ключа. Зберігайте окремо від Google Drive.",
+            parent=parent):
+        return
+    filename = filedialog.asksaveasfilename(parent=parent, title=title, defaultextension=".txt",
+        filetypes=[("TXT", "*.txt")], initialfile=f"BlackChpok-OWNER-{revision}-checkpoint.txt",
+        initialdir=str(Path.home()))
+    if filename:
+        try:
+            card.save_card(Path(filename), *pair)
+        except (OSError, ValueError):
+            messagebox.showwarning(title, "Файл не збережено. Наявні файли не перезаписуються.",
+                                   parent=parent)
+
+
 def ask_generated_recovery_phrase(parent: tk.Misc, role: str) -> str | None:
     """Display a one-time local backup phrase and verify full transcription."""
     from . import recovery_phrase
@@ -703,24 +807,15 @@ class WalletCabinetDialog(tk.Toplevel):
         chain = self.node.chain
         phrase = code = None
         try:
+            fixed = None
             if getattr(chain, "_startup_selection_required", False) is True:
-                pinned = chain.configured_owner_checkpoint()
-                if pinned is None:
+                fixed = chain.configured_owner_checkpoint()
+                if fixed is None:
                     return
-                revision, checkpoint = pinned
-            else:
-                revision = simpledialog.askstring(title, "Ідентифікатор версії (32 hex-символи):", parent=self)
-                if revision is None:
-                    return
-                checkpoint = simpledialog.askstring(title, "Довірена контрольна сума (64 hex-символи):", parent=self)
-                if checkpoint is None:
-                    return
-                revision, checkpoint = revision.strip().lower(), checkpoint.strip().lower()
-            if not re.fullmatch(r"[0-9a-f]{32}", revision) or not re.fullmatch(r"[0-9a-f]{64}", checkpoint):
-                raise ValueError("Invalid checkpoint format.")
-            phrase = simpledialog.askstring(title, "Незалежна фраза відновлення:", show="*", parent=self)
-            if not phrase:
+            credentials = ask_owner_credentials(self, title, fixed=fixed)
+            if credentials is None:
                 return
+            revision, checkpoint, phrase = credentials
             code = ""
             if (chain.is_2fa_confirmed() or chain.get_onchain_2fa_commitment(chain.address)
                     or chain.get_onchain_2fa_commitment(swarm_mesh.OWNER_TREASURY_ADDRESS)):
@@ -790,21 +885,10 @@ class WalletCabinetDialog(tk.Toplevel):
                     + json.dumps(summary, ensure_ascii=False, indent=2), parent=self):
                 return
             session = getattr(self, "_encrypted_owner_session", None)
-            if session is not None:
-                revision, checkpoint = session[:2]
-            else:
-                revision = simpledialog.askstring(title, "Ідентифікатор зашифрованої версії OWNER:", parent=self)
-                if revision is None:
-                    return
-                checkpoint = simpledialog.askstring(title, "Довірена контрольна сума OWNER:", parent=self)
-                if checkpoint is None:
-                    return
-            revision, checkpoint = revision.strip().lower(), checkpoint.strip().lower()
-            if not re.fullmatch(r"[0-9a-f]{32}", revision) or not re.fullmatch(r"[0-9a-f]{64}", checkpoint):
-                raise ValueError("Invalid checkpoint.")
-            phrase = simpledialog.askstring(title, "Незалежна фраза відновлення OWNER:", show="*", parent=self)
-            if not phrase:
+            credentials = ask_owner_credentials(self, title, fixed=session[:2] if session else None)
+            if credentials is None:
                 return
+            revision, checkpoint, phrase = credentials
             password = pin = code = ""
             data = chain._read_wallet_data()
             if data.get("auth_salt") or data.get("auth_verifier"):
@@ -935,16 +1019,10 @@ class WalletCabinetDialog(tk.Toplevel):
             if owner:
                 if not self._require_owner_access() or not chain.is_owner():
                     raise PermissionError("Existing owner authorization required.")
-                revision = simpledialog.askstring(title, "Ідентифікатор незалежної версії OWNER:", parent=self)
-                if revision is None or not re.fullmatch(r"[0-9a-f]{32}", revision.strip().lower()):
+                credentials = ask_owner_credentials(self, title)
+                if credentials is None:
                     return
-                digest = simpledialog.askstring(title, "Довірена контрольна сума OWNER (64 hex):", parent=self)
-                if digest is None or not re.fullmatch(r"[0-9a-f]{64}", digest.strip().lower()):
-                    return
-                phrase = simpledialog.askstring(title, "Незалежна фраза відновлення OWNER:", show="*", parent=self)
-                if not phrase:
-                    return
-                options["owner_authorization"] = (revision.strip().lower(), digest.strip().lower(), phrase)
+                options["owner_authorization"] = credentials
             data = chain._read_wallet_data()
             if data.get("auth_salt") or data.get("auth_verifier"):
                 password = simpledialog.askstring(title, "Чинний майстер-пароль:", show="*", parent=self)
@@ -1217,6 +1295,8 @@ class WalletCabinetDialog(tk.Toplevel):
                 "Перевірте завершення синхронізації у хмарному клієнті. "
                 "Активні ключі не змінено; це резервний знімок, а не активне шифрування.",
                 parent=self)
+            if include_owner and result.get("owner_revision") and result.get("owner_checkpoint"):
+                offer_owner_checkpoint_export(self, result["owner_revision"], result["owner_checkpoint"])
 
     def _execute_owner_action(self, operation: str, **parameters):
         """Select signing backend for one operation; cancellation never falls back."""
@@ -1249,28 +1329,10 @@ class WalletCabinetDialog(tk.Toplevel):
                 if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
                     return None
             if use_encrypted:
-                if session is not None:
-                    revision, checkpoint = session[:2]
-                else:
-                    revision = simpledialog.askstring(
-                        title, "Ідентифікатор версії OWNER (32 hex-символи):", parent=self)
-                    if revision is None:
-                        return None
-                    revision = revision.strip().lower()
-                    checkpoint = simpledialog.askstring(
-                        title, "Довірена контрольна сума OWNER (64 hex-символи, з незалежної копії):",
-                        parent=self)
-                    if checkpoint is None:
-                        return None
-                    checkpoint = checkpoint.strip().lower()
-                if not re.fullmatch(r"[0-9a-f]{32}", revision) or not re.fullmatch(r"[0-9a-f]{64}", checkpoint):
-                    messagebox.showwarning(title, "Неправильний формат версії або контрольної суми.", parent=self)
+                credentials = ask_owner_credentials(self, title, fixed=session[:2] if session else None)
+                if credentials is None:
                     return None
-                phrase = simpledialog.askstring(title, "Незалежна фраза відновлення OWNER:",
-                                                 show="*", parent=self)
-                if not phrase:
-                    return None
-                options["encrypted_owner"] = (revision, checkpoint, phrase)
+                options["encrypted_owner"] = credentials
             # Recheck authorization after modal dialogs; don't rely on a stale tab.
             if not self._require_owner_access():
                 return None
