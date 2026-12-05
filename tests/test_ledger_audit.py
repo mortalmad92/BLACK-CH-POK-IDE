@@ -1578,5 +1578,86 @@ class LedgerAuditTests(unittest.TestCase):
             self.assertTrue(report["balance_conserved"])
 
 
+    def _rehearsal_transfer(self, raw, receipt, staged, *, sender=None, recipient=None,
+                            secret="synthetic opening state independent member",
+                            amount=392, sequence=1, previous=None, treasury=False):
+        from blackchpok_ide import consensus_rehearsal as consensus, opening_state
+        from blackchpok_ide import member_rotation as rotation, ledger_transition as transition
+        candidate = opening_state.prepare(raw, receipt, staged)
+        root = transition._hash(candidate)
+        public = self.public if treasury else rotation._public(secret)
+        event = {"domain": consensus.DOMAIN, "opening_sha256": root,
+                 "sequence": sequence, "previous_sha256": previous or root,
+                 "sender": sender or (mesh.OWNER_TREASURY_ADDRESS if treasury else mesh.address_from_pubkey(public)),
+                 "recipient": recipient or mesh.address_from_pubkey(rotation._public("synthetic destination member")),
+                 "public_key": public, "amount_micro_chpok": amount, "signature": ""}
+        message = consensus.signing_message(event)
+        event["signature"] = (mesh.sign_ed25519_message(self.private, message) if treasury
+                              else rotation._sign(secret, message))
+        return event
+
+    def test_consensus_rehearsal_replays_signed_member_and_treasury_transfers(self):
+        from blackchpok_ide import consensus_rehearsal as consensus
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            raw, receipt, staged = self._opening_fixture()
+            event = self._rehearsal_transfer(raw, receipt, staged)
+            second = self._rehearsal_transfer(raw, receipt, staged, treasury=True, sequence=2,
+                previous=consensus.transfer_digest(event), recipient=event["sender"], amount=100)
+            result = consensus.replay(raw, receipt, staged, [event, second])
+            self.assertEqual(result, consensus.replay(raw, receipt, staged, [event, second]))
+            self.assertEqual(result["sequence"], 2)
+            self.assertEqual(result["available_accounts_micro_chpok"][event["sender"]], 1_000_100)
+            self.assertEqual(result["available_accounts_micro_chpok"][event["recipient"]], 392)
+            self.assertEqual(result["quarantined_accounts_micro_chpok"], {"chpok1"+"e"*38: 1_000_000})
+            self.assertEqual(sum(result["available_accounts_micro_chpok"].values())
+                             + sum(result["quarantined_accounts_micro_chpok"].values()),
+                             result["minted_micro_chpok"] - result["burned_micro_chpok"])
+            self.assertFalse(result["activation_authorized"])
+            self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_consensus_rehearsal_rejects_tampering_replay_and_cross_opening(self):
+        from blackchpok_ide import consensus_rehearsal as consensus
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            raw, receipt, staged = self._opening_fixture()
+            event = self._rehearsal_transfer(raw, receipt, staged)
+            for invalid in (dict(event, signature="f"*128), dict(event, amount_micro_chpok=393),
+                            dict(event, opening_sha256="f"*64), dict(event, previous_sha256="f"*64),
+                            dict(event, sequence=True), dict(event, domain="LEGACY")):
+                with self.assertRaises(PermissionError):
+                    consensus.replay(raw, receipt, staged, [invalid])
+            with self.assertRaises(PermissionError):
+                consensus.replay(raw, receipt, staged, [event, event])
+            with self.assertRaises(PermissionError):
+                consensus.replay(raw+b" ", receipt, staged, [event])
+
+    def test_consensus_rehearsal_rejects_blocked_accounts_and_unverified_treasury(self):
+        from blackchpok_ide import consensus_rehearsal as consensus
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            raw, receipt, staged = self._opening_fixture()
+            plan = staged["certificate"]["plan"]
+            for kwargs in ({"recipient": "chpok1"+"e"*38}, {"sender": "chpok1"+"e"*38},
+                           {"recipient": plan["legacy_address"]}, {"sender": plan["old_canonical_address"]},
+                           {"sender": mesh.OWNER_TREASURY_ADDRESS},
+                           {"recipient": plan["new_canonical_address"]}):
+                event = self._rehearsal_transfer(raw, receipt, staged, **kwargs)
+                with self.assertRaises(PermissionError):
+                    consensus.replay(raw, receipt, staged, [event])
+
+    def test_consensus_rehearsal_rejects_noninteger_and_excessive_amounts(self):
+        from blackchpok_ide import consensus_rehearsal as consensus
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            raw, receipt, staged = self._opening_fixture()
+            for amount in (True, 0, -1, 1.5, 1_000_393):
+                event = self._rehearsal_transfer(raw, receipt, staged, amount=amount)
+                with self.assertRaises((ValueError, PermissionError)):
+                    consensus.replay(raw, receipt, staged, [event])
+            with self.assertRaises(ValueError):
+                consensus.replay(raw, receipt, staged, [None]*(consensus.MAX_TRANSFERS+1))
+            result = consensus.replay(raw, receipt, staged, [])
+            self.assertEqual(result["sequence"], 0)
+            self.assertEqual(result["opening_sha256"], result["last_transfer_sha256"])
+            self.assertFalse(result["consensus_transition_implemented"])
+
+
 if __name__ == "__main__":
     unittest.main()
