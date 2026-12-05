@@ -91,7 +91,7 @@ class CapacityMonitor:
             reason=("owner_busy" if busy else "cpu_pressure"
                     if cpu>self.policy.max_cpu_percent else "memory_pressure"
                     if free<self.policy.min_free_mib else "idle")
-            self._good=self._good+1 if reason=="idle" else 0
+            self._good=min(self._good+1,self.policy.idle_samples) if reason=="idle" else 0
             available=self._good>=self.policy.idle_samples
             report={"available":available,"reason":"idle_grace" if reason=="idle" and not available else reason,
                     "cpu_percent":cpu,"free_mib":free}
@@ -101,7 +101,8 @@ class CapacityMonitor:
         with self._lock:
             if self._stop.is_set():
                 return
-            self.gate.set_spare_capacity(report["available"])
+            self.gate.set_spare_capacity(report["available"],
+                valid_for_s=3*self.policy.interval_ms/1000)
             self._snapshot=report
 
     def _loop(self):
