@@ -394,6 +394,60 @@ def verify_review_receipt(raw: bytes, receipt: dict) -> bool:
         return False
 
 
+
+def persist_live_review(chain, receipt: dict, *, consent: bool = False) -> dict:
+    """Persist a verified receipt for the exact current archive, not an activation."""
+    if (consent is not True or getattr(chain, "_isolated", False)
+            or getattr(chain, "_force_non_owner", False)):
+        raise PermissionError("Explicit live review storage required.")
+    from . import device_key_store as device
+    with chain._lock, mesh._KEY_SYNC_LOCK:
+        raw = _live_archive(chain)
+        wallet = chain._read_wallet_data()
+        if wallet.get("address") != chain.address or wallet.get("secret") != chain._secret:
+            raise PermissionError("Active wallet identity mismatch.")
+        return device.pin_review_receipt(chain.address, raw, receipt, consent=True)
+
+
+def live_migration_readiness(chain) -> dict:
+    """Redacted local readiness checks. Never authorize or change live state."""
+    if getattr(chain, "_isolated", False) or getattr(chain, "_force_non_owner", False):
+        raise PermissionError("Live owner review unavailable.")
+    from . import device_key_store as device
+    with chain._lock, mesh._KEY_SYNC_LOCK:
+        raw = _live_archive(chain)
+        proposal = prepare_state_proposal(raw)
+        wallet = chain._read_wallet_data()
+        if wallet.get("address") != chain.address or wallet.get("secret") != chain._secret:
+            raise PermissionError("Active wallet identity mismatch.")
+        canonical = mesh.address_from_pubkey(chain.public_key_hex)
+        balances = proposal["accounts_micro_chpok"]
+        known = {chain.address, canonical, mesh.OWNER_TREASURY_ADDRESS}
+        unmatched = sum(a not in known for a in balances)
+        bindings = [b for b in chain.blocks if b.recipient == "CHPOK_2FA_BIND"]
+        receipt_status = "MISSING"
+        try:
+            receipt = device.load_review_receipt(chain.address)
+            if receipt is not None:
+                receipt_status = "MATCH" if verify_review_receipt(raw, receipt) else "MISMATCH"
+        except device.DeviceStoreUnavailable:
+            receipt_status = "STORE_UNAVAILABLE_OR_INVALID"
+        return {
+            "status": "REVIEW_REQUIRED",
+            "activation_authorized": False,
+            "receipt_status": receipt_status,
+            "wallet_address_is_canonical": chain.address == canonical,
+            "account_count": len(balances),
+            "accounts_outside_current_wallet_and_treasury": unmatched,
+            "historical_binding_count": len(bindings),
+            "bindings_outside_canonical_member_address": sum(b.sender != canonical for b in bindings),
+            "strict_audit_code": proposal["strict_audit_code"],
+            "governance_policy": proposal["governance_policy"],
+            "authenticator_policy": proposal["authenticator_policy"],
+            "consensus_transition_implemented": False,
+        }
+
+
 def review_file(path: Path, *, state_review: bool = False, proposal_review: bool = False) -> dict:
     """Return only redacted review status; do not expose archive fingerprints."""
     result = {"format": "blackchpok-archive-review-v1", "status": "BLOCKED",
