@@ -159,6 +159,9 @@ class BindingProtocolTests(unittest.TestCase):
         self.assertEqual(mesh.TEST_SIMULATION_CLIENT_ADDRESS,
                          mesh.address_from_pubkey(mesh.TEST_SIMULATION_CLIENT_PUBKEY))
         self.assertEqual(len(mesh.TEST_SIMULATION_CLIENT_ADDRESSES), 3)
+        self.assertEqual(len(mesh.TEST_SIMULATION_ADDRESSES), 6)
+        worker_sig = mesh.sign_ed25519_message(mesh.TEST_SIMULATION_WORKER_PRIVKEY, "worker fixture")
+        self.assertTrue(mesh.verify_ed25519_signature(mesh.TEST_SIMULATION_WORKER_PUBKEY, "worker fixture", worker_sig))
 
     def test_isolated_simulation_poi_is_valid_but_live_import_is_denied(self):
         self.chain.address = mesh.TEST_SIMULATION_CLIENT_ADDRESS
@@ -174,7 +177,7 @@ class BindingProtocolTests(unittest.TestCase):
         private, public = mesh.generate_ed25519_keypair("synthetic owner for reserved-address test")
         genesis = self.chain.blocks[0]
         with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", public):
-            for address in mesh.TEST_SIMULATION_CLIENT_ADDRESSES:
+            for address in mesh.TEST_SIMULATION_ADDRESSES:
                 with self.subTest(address=address):
                     message = f"TX:1:{genesis.block_hash}:OWNER_MINT:{address}:1.0:0.0:0.0"
                     signature = f"owner_ed25519:{public}:{mesh.sign_ed25519_message(private, message)}"
