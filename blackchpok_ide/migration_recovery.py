@@ -6,21 +6,44 @@ Recovery phrases are read with getpass, never passed on the command line.
 from __future__ import annotations
 
 import argparse
-import getpass
 import hashlib
+import getpass
 import json
 from pathlib import Path
+import threading
+from types import SimpleNamespace
+import warnings
 
 from . import device_key_store as device
 from . import history_backup as history
 from . import ledger_disk
 from . import ledger_migration as migration
 from . import migration_checkpoint as checkpoint
+from . import member_rotation as rotation
+from . import portable_key_vault as vault
 from . import swarm_mesh as mesh
 
-MODES = ("status", "backup", "select-backup", "verify", "repair",
+MODES = ("status", "readiness", "backup", "select-backup", "verify", "repair",
          "select-rotation", "verify-rotation", "repair-rotation", "extract")
 MUTATING = {"backup", "select-backup", "repair", "select-rotation", "repair-rotation", "extract"}
+
+
+def _read_wallet(local: Path) -> dict:
+    policy = device.load_startup_policy(local)
+    if policy is not None:
+        cloud = mesh.find_desktop_gdrive_vault()
+        if cloud is None:
+            raise PermissionError("Configured vault unavailable.")
+        return device.open_pinned_wallet_data(policy[0], local, cloud,
+                                             wallet_only=True, require_pair=True)
+    # No discovery, synchronization or wallet initialization.
+    path = local / "chpok_wallet.key"
+    if path.is_symlink() or not path.is_file():
+        raise OSError("Existing wallet unavailable.")
+    with path.open("rb") as stream:
+        raw = stream.read(vault._MAX_KEY_BYTES + 1)
+    vault._validate(raw, "wallet")
+    return mesh._validate_key_bytes(raw, False)
 
 
 def _wallet_address(local: Path, explicit: str | None) -> str:
@@ -28,14 +51,39 @@ def _wallet_address(local: Path, explicit: str | None) -> str:
         device._checkpoint_account(explicit)
         return explicit
     policy = device.load_startup_policy(local)
-    if policy is not None:
-        return policy[0]
-    # Read the existing validated wallet only; do not run wallet discovery,
-    # identity initialization, key synchronization or node startup.
-    _, wallet = mesh._validated_sync_data(local / "chpok_wallet.key", False)
-    address = wallet["address"]
+    address = policy[0] if policy is not None else _read_wallet(local)["address"]
     device._checkpoint_account(address)
     return address
+
+
+def readiness(local: Path) -> dict:
+    """Use a disposable disk-only identity view, never instantiate a live node."""
+    path = local / "chpok_ledger.json"
+    raw = ledger_disk.read_bytes(path)
+    migration.prepare_archive(raw)
+    wallet = _read_wallet(local)
+    public = rotation._public(wallet["secret"])
+    legacy = "chpok1" + hashlib.sha256(wallet["secret"].encode()).hexdigest()[:38]
+    if wallet["address"] not in (legacy, mesh.address_from_pubkey(public)):
+        raise PermissionError("Wallet derivation mismatch.")
+    view = SimpleNamespace(chain_path=path,
+        blocks=[mesh.ChpokBlock(**row) for row in ledger_disk.decode_rows(raw)],
+        address=wallet["address"], _secret=wallet["secret"], public_key_hex=public,
+        totp_secret="" if wallet.get("totp_secret_enc") else str(wallet.get("totp_secret") or ""),
+        _lock=threading.RLock(), _read_wallet_data=lambda: wallet)
+    result = migration.live_migration_readiness(view)
+    if ledger_disk.read_bytes(path) != raw or _read_wallet(local) != wallet:
+        raise PermissionError("Local recovery inputs changed.")
+    result["identity_source"] = "DISK_WALLET_DERIVATION_NOT_RUNNING_NODE"
+    return result
+
+
+def _prompt(label: str) -> str:
+    # getpass can fall back to visible input in a noninteractive terminal.
+    # Refuse that fallback instead of risking an echoed recovery phrase.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        return getpass.getpass(label)
 
 
 def status(local: Path, address: str) -> dict:
@@ -66,6 +114,8 @@ def main(argv=None) -> int:
     parser.add_argument("--destination", type=Path, help="Existing private extraction directory")
     parser.add_argument("--consent", action="store_true", help="Authorize the specified recovery-only operation")
     args = parser.parse_args(argv)
+    if args.mode == "readiness" and args.wallet is not None:
+        parser.error("Readiness uses only the current disk wallet.")
     if args.mode in MUTATING and not args.consent:
         parser.error("Explicit --consent is required for this recovery-only operation.")
     if args.mode == "select-backup" and not args.backup_id:
@@ -76,6 +126,9 @@ def main(argv=None) -> int:
         parser.error("--destination is required; extracted history is plaintext.")
     try:
         local = mesh.default_chain_dir()
+        if args.mode == "readiness":
+            print(json.dumps(readiness(local), indent=2, sort_keys=True))
+            return 0
         address = _wallet_address(local, args.wallet)
         if args.mode == "status":
             result = status(local, address)
@@ -85,9 +138,9 @@ def main(argv=None) -> int:
                 raise PermissionError("Configured vault unavailable.")
             if args.mode == "backup" and checkpoint.load(address) is not None:
                 raise PermissionError("A backup is already selected; verify or repair it.")
-            phrase = getpass.getpass("Historical backup recovery phrase: ")
+            phrase = _prompt("Historical backup recovery phrase: ")
             if args.mode == "backup":
-                if phrase != getpass.getpass("Repeat historical backup recovery phrase: "):
+                if phrase != _prompt("Repeat historical backup recovery phrase: "):
                     raise ValueError("Passphrase confirmation mismatch.")
                 raw = ledger_disk.read_bytes(local / "chpok_ledger.json")
                 receipt = device.require_review_receipt(address, raw)
@@ -113,7 +166,7 @@ def main(argv=None) -> int:
                     args.destination, expected_receipt=receipt, consent=True)
                 result = {"status": "PLAINTEXT_REVIEW_COPY_EXTRACTED"}
             else:
-                rotation_phrase = getpass.getpass("Staged MEMBER recovery phrase: ")
+                rotation_phrase = _prompt("Staged MEMBER recovery phrase: ")
                 if args.mode == "select-rotation":
                     checkpoint.pin_rotation(address, history_passphrase=phrase,
                         rotation_passphrase=rotation_phrase, revision=args.revision,
@@ -125,7 +178,7 @@ def main(argv=None) -> int:
                         repair=args.mode == "repair-rotation")
         print(json.dumps(dict(result, activation_authorized=False), indent=2, sort_keys=True))
         return 0
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, OverflowError, RecursionError, getpass.GetPassWarning, EOFError):
         print(json.dumps({"status": "BLOCKED", "code": "RECOVERY_OPERATION_REFUSED",
                           "activation_authorized": False}))
         return 2
