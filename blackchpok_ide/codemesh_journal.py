@@ -101,6 +101,10 @@ class PieceJournal:
                 return ()
             if db.execute("SELECT 1 FROM meta WHERE key='canceled'").fetchone():
                 return ()
+            active = db.execute("SELECT COUNT(*) FROM pieces WHERE state='leased'").fetchone()[0]
+            limit = min(limit, self.manifest.parallel_limit - active)
+            if limit <= 0:
+                return ()
             rows = db.execute("SELECT id FROM pieces WHERE state='missing' AND count<? ORDER BY id",
                               (self.manifest.attempts,))
             result = []
@@ -122,6 +126,9 @@ class PieceJournal:
             self._expire(db, now)
             if now >= self.manifest.deadline or db.execute(
                     "SELECT 1 FROM meta WHERE key='canceled'").fetchone():
+                return None
+            active = db.execute("SELECT COUNT(*) FROM pieces WHERE state='leased'").fetchone()[0]
+            if active >= self.manifest.parallel_limit:
                 return None
             row = db.execute("SELECT state,count FROM pieces WHERE id=?", (piece_id,)).fetchone()
             if row[0] != "missing" or row[1] >= self.manifest.attempts:
