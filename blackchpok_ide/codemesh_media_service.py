@@ -10,8 +10,7 @@ from __future__ import annotations
 import base64
 from hashlib import sha256
 from threading import Event, Lock, Thread
-from time import time
-from dataclasses import asdict
+from time import time, monotonic
 
 from .codemesh_media_privacy import MediaDisclosure
 from .codemesh_media_backends import VisionAdapter, PipelineAdapter
@@ -40,6 +39,7 @@ class MediaService:
         self._stop=Event()
         self._state="waiting"
         self._output=None
+        self._metadata=None
         self._thread=None
         self._uncertain=None
         self._blobs={b.digest:b for b in policy.grant.blobs}
@@ -80,7 +80,7 @@ class MediaService:
             integer(data["offset"],0,8*1024*1024-1)
         else:
             raise ValueError("Unsupported media command")
-        if header.kind in ("job","blob"):
+        if header.kind in ("job","blob","result"):
             self.policy.authorize(recipient=self.store.recipient)
             if self._stop.is_set():
                 raise PermissionError("Media request stopped")
@@ -97,10 +97,7 @@ class MediaService:
         with self._lock:
             result={"request":self.request.digest,"state":self._state,"spend_authorized":False}
             if self._state=="completed":
-                out=self._output
-                result.update(result=out.digest,
-                    text=bool(out.text),blobs=[{"digest":sha256(b).hexdigest(),"size":len(b)}
-                        for b in ((out.text,) if out.text else out.images)])
+                result.update(self._metadata)
             return canonical(result)
 
     def dispatch(self,header,body):
@@ -159,14 +156,17 @@ class MediaService:
         return body
 
     def _finish(self,state,output=None):
+        metadata=None if output is None else {"result":output.digest,"text":bool(output.text),
+            "blobs":[{"digest":sha256(b).hexdigest(),"size":len(b)}
+                     for b in ((output.text,) if output.text else output.images)]}
         with self._lock:
             if self._stop.is_set():
-                state,output="canceled",None
-            self._state,self._output=state,output
+                state,output,metadata="canceled",None,None
+            self._state,self._output,self._metadata=state,output,metadata
 
     def _run(self):
         lease=None
-        returned=False
+        returned=True  # No backend call until explicitly marked below.
         try:
             self.policy.authorize(recipient=self.store.recipient)
             if self._stop.is_set() or int(self.clock())>=self.request.expires:
@@ -177,12 +177,17 @@ class MediaService:
             if lease is None:
                 self._finish("deferred")
                 return
+            next_consent_check=0.0
             def stop():
+                nonlocal next_consent_check
                 if (self._stop.is_set() or int(self.clock())>=self.request.expires
                         or self.gate.remote_should_stop(lease)):
                     return True
+                if monotonic()<next_consent_check:
+                    return False
                 try:
                     self.policy.authorize(recipient=self.store.recipient)
+                    next_consent_check=monotonic()+0.5
                     return False
                 except Exception:
                     return True
@@ -199,9 +204,14 @@ class MediaService:
                 returned=True
                 self._finish("canceled")
                 return
+            returned=False
             output=self.backend.run(self.request,bodies[0],tuple(bodies[1:]),stop)
             returned=True
-            self._finish("canceled" if stop() else "completed",None if stop() else output)
+            self.policy.authorize(recipient=self.store.recipient)
+            if stop():
+                self._finish("canceled")
+            else:
+                self._finish("completed",output)
         except Exception:
             self._finish("failed")
         finally:
