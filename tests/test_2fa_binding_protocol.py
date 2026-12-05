@@ -314,6 +314,16 @@ class BindingProtocolTests(unittest.TestCase):
             self.assertTrue(engine.start())
             try:
                 self.assertEqual(engine._server.server_address[0], "127.0.0.1")
+                from blackchpok_ide.chain_client import read_chain_health
+                health = read_chain_health(engine.port)
+                self.assertEqual(health["status"], "RUNNING")
+                self.assertEqual(health["mode"], "LOCAL_RELAY")
+                self.assertEqual(health["audit"]["status"], "PASS")
+                self.assertFalse(health["authenticated"])
+                self.chain._ledger_recovery_required = True
+                health = read_chain_health(engine.port)
+                self.assertEqual(health["audit"]["code"], "RECOVERY_REQUIRED")
+                self.chain._ledger_recovery_required = False
                 root = f"http://127.0.0.1:{engine.port}"
                 with urllib.request.urlopen(root + "/swarm/status", timeout=5) as response:
                     status = json.load(response)
