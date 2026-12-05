@@ -12,7 +12,8 @@ from .codemesh_coordinator import MeshCoordinator
 
 class MeshSession:
     def __init__(self, coordinator, *, poll_seconds=1.0):
-        if not isinstance(coordinator,MeshCoordinator):
+        from .codemesh_mixed_coordinator import MixedCoordinator
+        if not isinstance(coordinator,(MeshCoordinator,MixedCoordinator)):
             raise ValueError("Expected configured coordinator")
         if type(poll_seconds) not in (float,int) or not 0.25<=poll_seconds<=30:
             raise ValueError("Invalid polling interval")
@@ -88,7 +89,14 @@ class MeshSession:
                 if report["canceled"]:
                     self._publish("canceled",report)
                     return
-                if counts.get("verified",0)==report["total"]:
+                if "claims_complete" in report:
+                    if report["claims_complete"]:
+                        self._publish("mixed_claims_complete",report)
+                        return
+                    if report["expired"] or counts.get("verified",0)==report["total"]:
+                        self._publish("blocked",report)
+                        return
+                elif counts.get("verified",0)==report["total"]:
                     self._publish("pieces_verified",report)
                     return
                 if self._cancel.is_set() or self._pause.is_set() or self._stop.is_set():
