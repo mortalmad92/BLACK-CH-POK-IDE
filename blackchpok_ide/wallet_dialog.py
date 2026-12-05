@@ -207,15 +207,15 @@ def offer_owner_checkpoint_export(parent, revision: str, digest: str) -> None:
                                    parent=parent)
 
 
-def ask_history_recovery_phrase(parent, title: str) -> str | None:
+def ask_history_recovery_phrase(parent, title: str, *, role: str = "HISTORY") -> str | None:
     """Explicit import of a separate history phrase; manual legacy input remains available."""
     from .owner_checkpoint_card import load_recovery_phrase
     class HistoryDialog(simpledialog.Dialog):
         def body(self, master):
             self.phrase = tk.StringVar(master=self)
-            tk.Label(master, text="Фраза відновлення архіву HISTORY",
+            tk.Label(master, text=f"Фраза відновлення · {role}",
                      font=("Segoe UI", 12, "bold")).pack(anchor="w", pady=5)
-            tk.Button(master, text="Відкрити TXT з 24 словами HISTORY",
+            tk.Button(master, text=f"Відкрити TXT з 24 словами {role}",
                       command=self.import_file, padx=10, pady=5).pack(anchor="w", pady=5)
             entry = tk.Entry(master, textvariable=self.phrase, show="*", width=60)
             entry.pack(fill="x", pady=5)
@@ -227,14 +227,14 @@ def ask_history_recovery_phrase(parent, title: str) -> str | None:
             filename = filedialog.askopenfilename(parent=self, title=title, filetypes=[("TXT", "*.txt")])
             if filename:
                 try:
-                    self.phrase.set(load_recovery_phrase(Path(filename), "HISTORY"))
-                    self.status.configure(text="24 слова HISTORY завантажено.")
+                    self.phrase.set(load_recovery_phrase(Path(filename), role))
+                    self.status.configure(text=f"24 слова {role} завантажено.")
                 except (OSError, ValueError):
-                    self.status.configure(text="Неправильний файл HISTORY.")
+                    self.status.configure(text=f"Неправильний файл {role}.")
 
         def validate(self):
             if not 16 <= len(self.phrase.get()) <= 1024:
-                self.status.configure(text="Потрібна чинна фраза архіву.")
+                self.status.configure(text="Потрібна чинна фраза відновлення.")
                 return False
             return True
 
@@ -252,7 +252,7 @@ def ask_history_recovery_phrase(parent, title: str) -> str | None:
 def ask_generated_recovery_phrase(parent: tk.Misc, role: str) -> str | None:
     """Display a one-time local backup phrase and verify full transcription."""
     from . import recovery_phrase
-    if role not in ("MEMBER", "OWNER", "HISTORY"):
+    if role not in ("MEMBER", "OWNER", "HISTORY", "NEW_MEMBER"):
         raise ValueError("Unknown recovery role.")
     title = f"BlackChpok · Фраза відновлення {role}"
     phrase = recovery_phrase.generate()
@@ -1081,6 +1081,130 @@ class WalletCabinetDialog(tk.Toplevel):
                 "Не видаляйте наявні копії.", parent=self)
         finally:
             phrase = None
+
+    def _member_rotation_action(self, action: str) -> None:
+        """Prepare and verify a new independent member, never activate it."""
+        from . import member_rotation as rotation, migration_checkpoint as checkpoint
+        from . import ledger_migration as migration, history_backup as history
+        title = "BlackChpok · Новий ключ MEMBER"
+        chain = self.node.chain
+        history_phrase = new_phrase = owner = password = pin = code = None
+        try:
+            if not self._require_owner_access():
+                return
+            if action not in ("create", "select", "verify"):
+                raise ValueError("Unknown rotation action.")
+            local = chain.wallet_path.parent
+            cloud = swarm_mesh.find_desktop_gdrive_vault()
+            if cloud is None:
+                raise PermissionError("Cloud vault unavailable.")
+            address = chain.address
+            selected = checkpoint.load(address)
+            if selected is None:
+                messagebox.showinfo(title, "Спочатку створіть і закріпіть архів HISTORY.", parent=self)
+                return
+            if (action != "verify") == (selected["rotation"] is not None):
+                messagebox.showinfo(title, "Стан вибору не відповідає операції. "
+                    "Наявний ключ не замінюється. Скористайтеся перевіркою або підготовкою.", parent=self)
+                return
+            if action == "create" and not messagebox.askyesno(title,
+                    "Підготувати незалежний ключ MEMBER, підписати проєкт старим, новим і OWNER ключами? "
+                    "Це явне погодження атрибуції відомих старих адрес. Невстановлені баланси "
+                    "зберігаються без перепризначення. Активний гаманець, баланс і консенсус не змінюються.",
+                    parent=self):
+                return
+            history_phrase = ask_history_recovery_phrase(self, title)
+            if not history_phrase:
+                return
+            raw, receipt, pinned = checkpoint.recover_pinned(address, history_phrase, local, cloud)
+            if pinned != selected or migration._live_archive(chain) != raw:
+                raise PermissionError("Historical review changed.")
+            for path in history._paths(local, cloud, pinned["backup_id"]):
+                if history._id(history._read(path)) != pinned["backup_id"]:
+                    raise PermissionError("Both historical copies required.")
+            revision = None
+            if action == "create":
+                new_phrase = ask_generated_recovery_phrase(self, "NEW_MEMBER")
+                if not new_phrase:
+                    return
+                session = getattr(self, "_encrypted_owner_session", None)
+                fixed = session[:2] if session else None
+                if getattr(chain, "_startup_selection_required", False) is True:
+                    fixed = chain.configured_owner_checkpoint()
+                    if fixed is None:
+                        return
+                owner = ask_owner_credentials(self, title, fixed=fixed)
+                if owner is None:
+                    return
+                if len({history_phrase, new_phrase, owner[2]}) != 3:
+                    raise PermissionError("Independent phrases required.")
+                data = chain._read_wallet_data()
+                password = pin = code = ""
+                if data.get("auth_salt") or data.get("auth_verifier"):
+                    password = simpledialog.askstring(title, "Чинний майстер-пароль:", show="*", parent=self)
+                    if password is None:
+                        return
+                    pin = simpledialog.askstring(title, "Чинний PIN:", show="*", parent=self)
+                    if pin is None:
+                        return
+                if (chain.is_2fa_confirmed() or data.get("onchain_2fa_commitment")
+                        or any(b.recipient == "CHPOK_2FA_BIND" for b in chain.blocks)):
+                    code = ask_2fa_numpad_dialog(self, chain, title,
+                        "Підтвердьте підготовку нового ключа через Google Authenticator.")
+                    if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
+                        return
+            else:
+                if action == "select":
+                    folder = filedialog.askdirectory(parent=self, mustexist=True,
+                        title="Виберіть теку вже підготовленої версії NEW_MEMBER")
+                    if not folder:
+                        return
+                    revision = Path(folder).name
+                    if not re.fullmatch(r"[0-9a-f]{32}", revision):
+                        raise ValueError("Invalid staged revision.")
+                    if not messagebox.askyesno(title, "Закріпити саме вибрану підготовлену версію після перевірки обох копій?",
+                                              parent=self):
+                        return
+                new_phrase = ask_history_recovery_phrase(self, title, role="NEW_MEMBER")
+                if not new_phrase or new_phrase == history_phrase:
+                    return
+            if not self._require_owner_access():
+                return
+            if (chain.address != address or migration._live_archive(chain) != raw
+                    or checkpoint.load(address) != selected):
+                raise PermissionError("Review changed.")
+            if action == "create":
+                staged = rotation.stage_rotation(chain, encrypted_owner=owner,
+                    recovery_passphrase=new_phrase, current_password=password,
+                    current_pin=pin, totp_code=code, consent=True)
+                revision = staged["revision"]
+            if action != "verify":
+                try:
+                    checkpoint.pin_rotation(address, history_passphrase=history_phrase,
+                        rotation_passphrase=new_phrase, revision=revision, local=local, cloud=cloud, consent=True)
+                except Exception:
+                    self._show_copyable_sim_dialog(title, json.dumps({
+                        "status": "ROTATION_NOT_CONFIRMED_SELECTED", "revision": revision,
+                        "activation_authorized": False}, indent=2), is_error=True)
+                    return
+            report = checkpoint.verify_pinned_rotation(address, history_passphrase=history_phrase,
+                rotation_passphrase=new_phrase, local=local, cloud=cloud, repair=False)
+            current = checkpoint.load(address)
+            staged = rotation.recover_staged_review(raw, receipt, current["rotation"]["revision"],
+                recovery_passphrase=new_phrase, local_dir=local, cloud_dir=cloud)
+            rotation.verify_staged_rotation(raw, receipt, staged, recovery_passphrase=new_phrase,
+                local_dir=local, cloud_dir=cloud, require_both=True, repair=False)
+            if migration._live_archive(chain) != raw or checkpoint.load(address) != current:
+                raise PermissionError("Review changed after verification.")
+            report = dict(report, revision=current["rotation"]["revision"],
+                          verified_copies=2, activation_authorized=False)
+            self._show_copyable_sim_dialog(title, json.dumps(report, indent=2), is_error=False)
+        except Exception:
+            messagebox.showwarning(title, "Підготовку або перевірку нового ключа не підтверджено. "
+                "Перевірте архів HISTORY, OWNER, фрази, пароль та 2FA. Не видаляйте наявні ключі.",
+                parent=self)
+        finally:
+            history_phrase = new_phrase = owner = password = pin = code = None
 
     def _export_signed_history(self) -> None:
         from .ledger_review_bundle import export_pinned_review
@@ -2820,6 +2944,17 @@ class WalletCabinetDialog(tk.Toplevel):
             tk.Button(encrypted_history, text=label, bg=theme.BG_INPUT, fg=theme.FG,
                       relief="flat", padx=10, pady=5, cursor="hand2",
                       command=lambda mode=action: self._history_backup_action(mode)).pack(anchor="w", pady=2)
+
+        rotation_actions = tk.Frame(tab_owner, bg=theme.BG)
+        rotation_actions.pack(fill="x", padx=14, pady=(8, 0))
+        tk.Label(rotation_actions, text="Незалежний ключ · NEW_MEMBER (без активації)",
+                 bg=theme.BG, fg=theme.FG, font=theme.font(10, "bold")).pack(anchor="w")
+        for label, action in (("Підготувати новий ключ MEMBER", "create"),
+                              ("Вибрати підготовлену версію MEMBER", "select"),
+                              ("Перевірити новий ключ MEMBER", "verify")):
+            tk.Button(rotation_actions, text=label, bg=theme.BG_INPUT, fg=theme.FG,
+                      relief="flat", padx=10, pady=5, cursor="hand2",
+                      command=lambda mode=action: self._member_rotation_action(mode)).pack(anchor="w", pady=2)
 
         history_actions = tk.Frame(tab_owner, bg=theme.BG)
         history_actions.pack(fill="x", padx=14, pady=(5, 0))
