@@ -140,6 +140,7 @@ def plan_request(manifest, lease, peer, *, role, blob_digests, input_bytes,
     if (lease["manifest_digest"] != manifest.digest
             or lease["piece_id"] not in {p.piece_id for p in manifest.pieces}
             or not now < lease["expires_at"] <= manifest.deadline
+            or role != "coder" or lease["worker_key"] != peer.key
             or role not in peer.roles or not peer.free_slots
             or peer.max_charge_micro > remaining_micro
             or input_bytes > peer.max_input_bytes):
