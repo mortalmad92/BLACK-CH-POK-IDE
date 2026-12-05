@@ -81,7 +81,7 @@ class MixedJournal:
                 id TEXT PRIMARY KEY, state TEXT NOT NULL, attempts INTEGER NOT NULL,
                 attempt TEXT, worker TEXT, inputs TEXT, deadline INTEGER,
                 receipt BLOB, artifact TEXT, evidence TEXT, expires INTEGER,
-                quoted INTEGER NOT NULL DEFAULT 0, active_quote INTEGER)""")
+                quoted INTEGER NOT NULL DEFAULT 0, active_quote INTEGER, route TEXT)""")
             db.executemany("INSERT OR IGNORE INTO mixed_nodes(id,state,attempts) VALUES (?,'missing',0)",
                            [(k,) for k in self.nodes])
             if {r[0] for r in db.execute("SELECT id FROM mixed_nodes")}!=set(self.nodes):
@@ -120,7 +120,7 @@ class MixedJournal:
         db.executemany("""UPDATE mixed_nodes SET
             state=CASE WHEN attempts>=? THEN 'rejected' ELSE 'missing' END,
             attempt=NULL,worker=NULL,inputs=NULL,deadline=NULL,receipt=NULL,
-            artifact=NULL,evidence=NULL,expires=NULL,active_quote=NULL WHERE id=?""",
+            artifact=NULL,evidence=NULL,expires=NULL,active_quote=NULL,route=NULL WHERE id=?""",
             [(self.plan.attempts,k) for k in affected])
 
     def _refresh(self,db,now):
@@ -149,10 +149,12 @@ class MixedJournal:
             return tuple(k for k in self.plan.order if states[k]=="missing"
                          and all(states[d]=="verified" for d in self.nodes[k].dependencies))[:max(0,slots)]
 
-    def lease(self,node,worker,*,quote_micro,ttl=120):
+    def lease(self,node,worker,*,quote_micro,route_digest,expected_inputs,ttl=120):
         if node not in self.nodes:
             raise ValueError("Unknown mixed node")
         digest_value(worker)
+        digest_value(route_digest)
+        digest_value(expected_inputs)
         integer(ttl,1,600)
         integer(quote_micro,0,self.nodes[node].cap_micro)
         if worker in self.reviewers[node]:
@@ -171,15 +173,15 @@ class MixedJournal:
             if db.execute("SELECT COUNT(*) FROM mixed_nodes WHERE state='leased'").fetchone()[0]>=self.plan.parallel_limit:
                 return None
             inputs=self._inputs(db,node)
-            if inputs is None:
+            if inputs is None or inputs!=expected_inputs:
                 return None
             attempt=uuid4().hex
             deadline=min(now+ttl,self.plan.deadline)
             db.execute("""UPDATE mixed_nodes SET state='leased',attempts=attempts+1,
-                attempt=?,worker=?,inputs=?,deadline=?,quoted=quoted+?,active_quote=? WHERE id=?""",
-                (attempt,worker,inputs,deadline,quote_micro,quote_micro,node))
+                attempt=?,worker=?,inputs=?,deadline=?,quoted=quoted+?,active_quote=?,route=? WHERE id=?""",
+                (attempt,worker,inputs,deadline,quote_micro,quote_micro,route_digest,node))
             return {"plan":self.plan.digest,"node":node,"attempt":attempt,"worker":worker,
-                    "inputs":inputs,"deadline":deadline,"quote_micro":quote_micro}
+                    "inputs":inputs,"deadline":deadline,"quote_micro":quote_micro,"route":route_digest}
 
     def active(self):
         with self._db() as db:
@@ -188,8 +190,8 @@ class MixedJournal:
             if canceled or now>=self.plan.deadline:
                 return ()
             return tuple({"plan":self.plan.digest,"node":k,"attempt":a,"worker":w,
-                          "inputs":i,"deadline":d,"quote_micro":q}
-                         for k,a,w,i,d,q in db.execute("SELECT id,attempt,worker,inputs,deadline,active_quote FROM mixed_nodes WHERE state='leased' ORDER BY id"))
+                          "inputs":i,"deadline":d,"quote_micro":q,"route":r}
+                         for k,a,w,i,d,q,r in db.execute("SELECT id,attempt,worker,inputs,deadline,active_quote,route FROM mixed_nodes WHERE state='leased' ORDER BY id"))
 
     def accept(self,receipt):
         if type(receipt) is not MixedReceipt or receipt.plan!=self.plan.digest or receipt.node not in self.nodes:
@@ -208,6 +210,13 @@ class MixedJournal:
             db.execute("""UPDATE mixed_nodes SET state='verified',receipt=?,artifact=?,evidence=?,expires=? WHERE id=?""",
                        (canonical(asdict(receipt)),receipt.artifact,receipt.digest,receipt.expires,receipt.node))
             return True
+
+    def node_budget(self,node):
+        if node not in self.nodes:
+            raise ValueError("Unknown mixed node")
+        with self._db() as db:
+            quoted=db.execute("SELECT quoted FROM mixed_nodes WHERE id=?",(node,)).fetchone()[0]
+            return self.nodes[node].cap_micro-quoted
 
     def dependency_refs(self,node):
         """Return only current accepted dependency commitments, never payloads."""
@@ -247,6 +256,22 @@ class MixedJournal:
                 counts[state]=counts.get(state,0)+1
             quoted=db.execute("SELECT COALESCE(SUM(quoted),0) FROM mixed_nodes").fetchone()[0]
             complete=(not canceled and now<self.plan.deadline and all(r[1]=="verified" for r in rows))
+            if complete:
+                for key,attempt,worker,inputs,raw,artifact,evidence,expires in db.execute(
+                    "SELECT id,attempt,worker,inputs,receipt,artifact,evidence,expires FROM mixed_nodes"):
+                    try:
+                        receipt=MixedReceipt(**json.loads(raw))
+                        valid=(receipt.plan==self.plan.digest and receipt.node==key
+                               and receipt.attempt==attempt and receipt.inputs==inputs==self._inputs(db,key)
+                               and receipt.artifact==artifact and receipt.digest==evidence
+                               and receipt.expires==expires and now<expires<=self.plan.deadline
+                               and receipt.reviewer!=worker and receipt.reviewer in self.reviewers[key]
+                               and valid_signature(receipt.reviewer,receipt.message(),receipt.signature))
+                    except (ValueError,TypeError,KeyError):
+                        valid=False
+                    if not valid:
+                        complete=False
+                        break
             return {"counts":counts,"total":len(rows),"canceled":canceled,
                     "expired":now>=self.plan.deadline,"claims_complete":complete,
                     "quote_committed_micro":quoted,"quote_remaining_micro":self.plan.cap_micro-quoted,
