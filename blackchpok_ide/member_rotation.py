@@ -7,6 +7,7 @@ of the old and new member keys; it is not transaction authorization.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -20,6 +21,7 @@ from . import swarm_mesh as mesh
 
 DOMAIN = "BLACKCHPOK:MEMBER-ROTATION-REVIEW:v1"
 STAGING = "member_rotation_staging"
+REVIEW_FILE = "rotation.review.enc"
 ROLES = ("OLD_MEMBER", "NEW_MEMBER", "OWNER")
 
 
@@ -215,6 +217,8 @@ def stage_rotation(chain, *, encrypted_owner: tuple[str, str, str],
             updated["wallet"] = updated["address"]
         if commitment:
             updated["onchain_2fa_commitment"] = commitment
+        if len(transition._canonical(certificate).encode()) > 256 * 1024:
+            raise ValueError("Rotation certificate too large for staging.")
         local_dir, cloud_dir = _staging_dirs(chain.wallet_path.parent, cloud, create=True)
         wallet_raw = json.dumps(updated, sort_keys=True, allow_nan=False).encode()
         revision = vault.create_encrypted_revision(wallet_raw, recovery_passphrase, local_dir, cloud_dir)
@@ -227,6 +231,7 @@ def stage_rotation(chain, *, encrypted_owner: tuple[str, str, str],
         staged["recovery_signature"] = _sign(new_secret, backup_message)
         if not verify_recovery_metadata(raw, receipt, staged):
             raise PermissionError("Rotation backup authentication failed.")
+        _store_recovery_metadata(staged, recovery_passphrase, local_dir, cloud_dir)
         return staged
 
 
@@ -276,3 +281,52 @@ def verify_staged_rotation(raw: bytes, receipt: dict, staged: dict, *,
         raise PermissionError("Recovered rotation identity or binding mismatch.")
     return {"status": "STAGED_ROTATION_VERIFIED", "activation_authorized": False,
             "unresolved_account_count": len(plan["unresolved_accounts_micro_chpok"])}
+
+
+def _store_recovery_metadata(staged: dict, passphrase: str, local: Path, cloud: Path) -> None:
+    paths = vault._revision_dirs(local, cloud, staged["revision"])
+    encrypted = mesh.encrypt_cloud_vault(
+        {"format": "blackchpok-rotation-recovery-v1", "staged": staged}, passphrase).encode("ascii")
+    if len(encrypted) > vault._MAX_ENVELOPE_BYTES:
+        raise ValueError("Rotation metadata too large.")
+    for directory in paths:
+        vault._publish(directory / REVIEW_FILE, encrypted)
+    if vault._matching_copy(*paths, REVIEW_FILE) != encrypted:
+        raise ValueError("Rotation metadata publication uncertain.")
+
+
+def recover_staged_review(raw: bytes, receipt: dict, revision: str, *,
+                          recovery_passphrase: str, local_dir: Path,
+                          cloud_dir: Path, repair: bool = False) -> dict:
+    """Read authenticated review metadata; optionally repair missing staging copies.
+
+    An explicit revision is required. Conflicting copies and unknown versions
+    fail closed; nothing is written to the current wallet or live ledger.
+    """
+    local, cloud = _staging_dirs(local_dir, cloud_dir)
+    paths = vault._revision_dirs(local, cloud, revision)
+    encrypted = vault._matching_copy(*paths, REVIEW_FILE)
+    try:
+        encoded = encrypted.decode("ascii")
+        envelope = json.loads(base64.b64decode(encoded, validate=True))
+        if envelope.get("v") != 2:
+            raise ValueError()
+        data = mesh.decrypt_cloud_vault(encoded, recovery_passphrase)
+        if (type(data) is not dict or set(data) != {"format", "staged"}
+                or data["format"] != "blackchpok-rotation-recovery-v1"
+                or data["staged"]["revision"] != revision
+                or not verify_recovery_metadata(raw, receipt, data["staged"])):
+            raise ValueError()
+        staged = data["staged"]
+    except (ValueError, TypeError, KeyError, AttributeError, UnicodeError, RecursionError):
+        raise ValueError("Rotation metadata authentication failed.") from None
+    if repair is True:
+        verify_staged_rotation(raw, receipt, staged, recovery_passphrase=recovery_passphrase,
+                               local_dir=local_dir, cloud_dir=cloud_dir)
+        for path in paths:
+            target = path / REVIEW_FILE
+            if not target.exists() and not target.is_symlink():
+                vault._publish(target, encrypted)
+            if vault._read(target) != encrypted:
+                raise ValueError("Rotation metadata repair uncertain.")
+    return staged
