@@ -975,5 +975,41 @@ class LedgerAuditTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), raw)
 
 
+    def test_standalone_server_refuses_second_process_before_audit(self):
+        from blackchpok_ide import chain_server as server
+        with patch.object(mesh, "default_chain_dir", return_value=self.path.parent), patch.object(
+                server.chain_process, "claim_chain_directory", side_effect=PermissionError("busy")), patch.object(
+                server.ledger_audit, "audit_file") as inspect:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(server.main(["serve"]), 2)
+            self.assertEqual(json.loads(out.getvalue())["code"], "CHAIN_SESSION_UNAVAILABLE")
+            inspect.assert_not_called()
+
+    def test_standalone_server_starts_audited_relay_and_stops_cleanly(self):
+        from blackchpok_ide import chain_server as server, swarm_p2p
+        self.write([self.genesis])
+        chain = Mock()
+        chain.blocks = [self.genesis]
+        chain.validate_ledger_security.return_value = (True, "OK")
+        node, engine = Mock(), Mock()
+        engine.start.return_value = True
+        engine.port = 39930
+        stop = Mock()
+        stop.wait.return_value = True
+        with patch.object(mesh, "default_chain_dir", return_value=self.path.parent), patch.object(
+                server.chain_process, "claim_chain_directory"), patch.object(
+                server.ledger_audit, "audit_file", return_value={"status": "PASS"}), patch.object(
+                mesh, "BlackChpokChain", return_value=chain), patch.object(
+                mesh, "GlobalNeuroMeshNode", return_value=node), patch.object(
+                swarm_p2p, "SwarmP2PEngine", return_value=engine) as build, patch.object(
+                server.threading, "Event", return_value=stop), patch.object(server.signal, "signal"):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(server.main(["serve"]), 0)
+            self.assertEqual(json.loads(out.getvalue())["mode"], "LOCAL_RELAY")
+        build.assert_called_once_with(node, port=39930, relay_only=True)
+        engine.start.assert_called_once()
+        engine.stop.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
