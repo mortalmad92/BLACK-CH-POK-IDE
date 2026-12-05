@@ -280,7 +280,12 @@ class MixedJournal:
                     if not valid:
                         complete=False
                         break
+            numbers={key:i+1 for i,key in enumerate(self.plan.order)}
+            states={key:(state,attempts) for key,state,attempts in db.execute("SELECT id,state,attempts FROM mixed_nodes")}
+            studio_nodes=tuple((numbers[key],self.nodes[key].kind,*states[key],
+                tuple(sorted(numbers[d] for d in self.nodes[key].dependencies))) for key in self.plan.order)
             return {"counts":counts,"total":len(rows),"canceled":canceled,
+                    "studio_nodes":studio_nodes,
                     "expired":now>=self.plan.deadline,"claims_complete":complete,
                     "quote_committed_micro":quoted,"quote_remaining_micro":self.plan.cap_micro-quoted,
                     "root":merkle_root([(k,a,e) for k,_,a,e,_ in rows]) if complete else None,
