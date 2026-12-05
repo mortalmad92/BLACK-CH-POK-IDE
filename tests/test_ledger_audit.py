@@ -263,5 +263,65 @@ class LedgerAuditTests(unittest.TestCase):
                              "ARCHIVE_UNAVAILABLE")
 
 
+    def test_state_review_reconstructs_untrusted_issuance(self):
+        legacy = self.block(1, self.genesis.block_hash, "OWNER_MINT",
+                            self.address, "fixture", "a"*64, amount=1.)
+        self.write([self.genesis, legacy])
+        raw = self.path.read_bytes()
+        report = migration.review_file(self.path, state_review=True)
+        state = report["state_review"]
+        self.assertEqual(state["accounting_status"], "RECONSTRUCTED_UNTRUSTED")
+        self.assertEqual(state["minted_micro_chpok"], 1_000_001_000_000)
+        self.assertEqual(state["treasury_micro_chpok"], 1_000_000_000_000)
+        self.assertTrue(state["balance_conserved"])
+        self.assertFalse(state["state_authorized"])
+        self.assertFalse(report["activation_authorized"])
+        self.assertNotIn(self.address, json.dumps(report))
+        self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_state_review_refuses_insufficient_balance(self):
+        transfer = self.block(1, self.genesis.block_hash, self.address,
+                              mesh.OWNER_TREASURY_ADDRESS, "fixture", "b"*64, amount=1.)
+        self.write([self.genesis, transfer])
+        state = migration.review_historical_state(self.path.read_bytes())
+        self.assertEqual(state["accounting_status"], "BLOCKED")
+        self.assertEqual(state["issues"][0]["code"], "SELF_TRANSFER_OR_INSUFFICIENT_BALANCE")
+        self.assertNotIn("minted_micro_chpok", state)
+
+    def test_state_review_flags_untrusted_governance_and_legacy_binding(self):
+        binding = self.binding(1)
+        governance = self.block(2, binding.block_hash, self.address,
+                                "CHPOK_GOVERNANCE", "GOV:w=90:t=7:b=3:r=0.5",
+                                "owner_ed25519:" + self.public + ":" + "a"*64)
+        self.write([self.genesis, binding, governance])
+        state = migration.review_historical_state(self.path.read_bytes())
+        codes = {item["code"] for item in state["issues"]}
+        self.assertIn("BINDING_V1_COMMITMENT_NOT_SIGNED", codes)
+        self.assertIn("GOVERNANCE_NOT_AUTHENTICATED", codes)
+        self.assertNotIn("GOVERNANCE_PAYLOAD_INVALID", codes)
+        self.assertFalse(state["state_authorized"])
+        self.assertEqual(state["binding_count"], 1)
+        self.assertEqual(state["governance_event_count"], 1)
+
+    def test_state_review_rejects_submicro_precision(self):
+        legacy = self.block(1, self.genesis.block_hash, "OWNER_MINT",
+                            self.address, "fixture", "a"*64, amount=0.0000001)
+        self.write([self.genesis, legacy])
+        state = migration.review_historical_state(self.path.read_bytes())
+        self.assertEqual(state["accounting_status"], "BLOCKED")
+        self.assertEqual(state["issues"][0]["code"], "STATE_AMOUNT_OR_PRECISION_INVALID")
+
+    def test_state_review_checks_supply_cap_and_cli_exit(self):
+        legacy = self.block(1, self.genesis.block_hash, "OWNER_MINT",
+                            self.address, "fixture", "a"*64, amount=21_000_000.)
+        self.write([self.genesis, legacy])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(migration.main(["--ledger", str(self.path), "--state-review"]), 2)
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["state_review"]["issues"][0]["code"], "SUPPLY_CAP_EXCEEDED")
+        self.assertFalse(report["activation_authorized"])
+
+
 if __name__ == "__main__":
     unittest.main()
