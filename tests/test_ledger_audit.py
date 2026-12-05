@@ -6,8 +6,9 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
+import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from blackchpok_ide import ledger_audit as audit
 from blackchpok_ide import ledger_migration as migration
@@ -383,6 +384,107 @@ class LedgerAuditTests(unittest.TestCase):
         self.assertNotIn(self.public, out.getvalue())
         self.assertNotIn("a"*64, out.getvalue())
         self.assertEqual(self.path.read_bytes(), raw)
+
+
+    def _review_chain(self, blocks):
+        self.write(blocks)
+        chain = self.verifier
+        chain.chain_path = self.path
+        chain.blocks = blocks
+        chain.address = self.address
+        chain._secret = "synthetic wallet secret"
+        chain._lock = threading.RLock()
+        chain.totp_secret = "synthetic authenticator fixture"
+        chain._read_wallet_data = Mock(return_value={"address": chain.address, "secret": chain._secret})
+        chain._check_lockout = Mock()
+        chain._record_failed_attempt = Mock()
+        chain.verify_authenticator_login = Mock(return_value=True)
+        chain._save_chain = Mock()
+        def sign(message, code, auth):
+            self.assertEqual(auth, ("revision", "checkpoint", "phrase"))
+            return f"owner_ed25519:{self.public}:{mesh.sign_ed25519_message(self.private, message)}"
+        chain._sign_authorized_owner_operation = Mock(side_effect=sign)
+        return chain
+
+    def test_live_review_receipt_checks_consent_and_exact_disk(self):
+        chain = self._review_chain([self.genesis])
+        auth = ("revision", "checkpoint", "phrase")
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            digest, summary = migration.prepare_live_review(chain)
+            self.assertFalse(summary["activation_authorized"])
+            with self.assertRaises(PermissionError):
+                migration.sign_live_review(chain, digest, encrypted_owner=auth)
+            raw = self.path.read_bytes()
+            receipt = migration.sign_live_review(chain, digest, consent=True, encrypted_owner=auth)
+            self.assertTrue(migration.verify_review_receipt(raw, receipt))
+            self.assertFalse(migration.verify_review_receipt(raw+b" ", receipt))
+            self.assertFalse(migration.verify_review_receipt(raw, dict(receipt, activation_authorized=True)))
+            self.assertNotIn("phrase", json.dumps(receipt))
+            self.assertEqual(self.path.read_bytes(), raw)
+            chain._save_chain.assert_not_called()
+
+    def test_live_review_refuses_stale_digest_and_disk_chain(self):
+        chain = self._review_chain([self.genesis])
+        auth = ("revision", "checkpoint", "phrase")
+        digest, _ = migration.prepare_live_review(chain)
+        self.path.write_bytes(self.path.read_bytes()+b" ")
+        with self.assertRaises(PermissionError):
+            migration.sign_live_review(chain, digest, consent=True, encrypted_owner=auth)
+        self.write([self.genesis, self.binding(2)])
+        with self.assertRaises(PermissionError):
+            migration.prepare_live_review(chain)
+        chain._sign_authorized_owner_operation.assert_not_called()
+
+    def test_live_review_refuses_wrong_wallet_password(self):
+        chain = self._review_chain([self.genesis])
+        digest, _ = migration.prepare_live_review(chain)
+        with patch.object(mesh, "_wallet_password_matches", return_value=False):
+            with self.assertRaises(PermissionError):
+                migration.sign_live_review(chain, digest, consent=True,
+                    encrypted_owner=("revision", "checkpoint", "phrase"))
+        chain._record_failed_attempt.assert_called_once()
+        chain._sign_authorized_owner_operation.assert_not_called()
+
+    def test_live_review_checks_historical_binding_even_at_different_address(self):
+        chain = self._review_chain([self.genesis])
+        commitment = mesh.hashlib.sha256(
+            f"CHPOK_2FA_COMMIT:{chain.totp_secret}".encode()).hexdigest()
+        old_address = "chpok1historical_fixture"
+        binding = self.block(1, self.genesis.block_hash, old_address,
+                             "CHPOK_2FA_BIND", "2FA_COMMIT:" + commitment, "legacy")
+        chain.blocks.append(binding)
+        self.write(chain.blocks)
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            digest, _ = migration.prepare_live_review(chain)
+            chain.verify_authenticator_login.return_value = False
+            with self.assertRaises(PermissionError):
+                migration.sign_live_review(chain, digest, consent=True,
+                    encrypted_owner=("revision", "checkpoint", "phrase"))
+            chain._sign_authorized_owner_operation.assert_not_called()
+            chain.verify_authenticator_login.return_value = True
+            receipt = migration.sign_live_review(chain, digest, consent=True,
+                encrypted_owner=("revision", "checkpoint", "phrase"), totp_code="123456")
+            self.assertTrue(migration.verify_review_receipt(self.path.read_bytes(), receipt))
+            chain.totp_secret = "wrong secret"
+            with self.assertRaises(PermissionError):
+                migration.sign_live_review(chain, digest, consent=True,
+                    encrypted_owner=("revision", "checkpoint", "phrase"), totp_code="123456")
+
+    def test_live_review_refuses_isolated_or_forged_signature(self):
+        chain = self._review_chain([self.genesis])
+        digest, _ = migration.prepare_live_review(chain)
+        chain._isolated = True
+        with self.assertRaises(PermissionError):
+            migration.sign_live_review(chain, digest, consent=True,
+                encrypted_owner=("revision", "checkpoint", "phrase"))
+        chain._isolated = False
+        chain._sign_authorized_owner_operation.side_effect = None
+        chain._sign_authorized_owner_operation.return_value = (
+            "owner_ed25519:" + mesh.OWNER_PUBLIC_KEY_HEX + ":" + "a"*128)
+        with self.assertRaises(PermissionError):
+            migration.sign_live_review(chain, digest, consent=True,
+                encrypted_owner=("revision", "checkpoint", "phrase"))
+        chain._save_chain.assert_not_called()
 
 
 if __name__ == "__main__":
