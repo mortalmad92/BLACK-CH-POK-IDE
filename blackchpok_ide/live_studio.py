@@ -1,4 +1,4 @@
-"""Read-only Live Studio window: actual queue and background session states.
+"""Read-only embedded Live Studio panel: actual queue and background session states.
 
 No fake activity, model execution, DB access, thumbnail decoding or spending
 on the Tk event thread. The graph uses bounded static layout and redraws only
@@ -17,16 +17,17 @@ SESSION_STATES = frozenset(("no_chat","limit","unavailable","observed","paused",
 
 
 class LiveStudio(tk.Frame):
-    def __init__(self,master,*,queue,chat_id_provider,open_tasks):
+    def __init__(self,master,*,queue,chat_id_provider,on_close):
         super().__init__(master,bg=theme.BG)
         self.queue=queue
         self.chat_id_provider=chat_id_provider
         self._session=None
+        self._session_chat=""
         self._timer=None
         self._signature=None
         self._source=tk.StringVar(value="local")
         self._labels={key:tk.StringVar(master=self,value=i18n.tr("studio."+key))
-                      for key in ("title","tasks","chat","network")}
+                      for key in ("title","close","chat","network")}
         self._summary=tk.StringVar()
         self._detail=tk.StringVar()
         self._cost=tk.StringVar()
@@ -34,7 +35,7 @@ class LiveStudio(tk.Frame):
         head.pack(fill="x",padx=20,pady=(18,6))
         tk.Label(head,textvariable=self._labels["title"],font=("TkDefaultFont",19,"bold"),
                  bg=theme.BG,fg=theme.FG).pack(side="left")
-        ttk.Button(head,textvariable=self._labels["tasks"],command=open_tasks).pack(side="right")
+        ttk.Button(head,textvariable=self._labels["close"],command=on_close).pack(side="right")
         modes=tk.Frame(self,bg=theme.BG)
         modes.pack(fill="x",padx=20,pady=4)
         ttk.Radiobutton(modes,textvariable=self._labels["chat"],variable=self._source,
@@ -46,10 +47,13 @@ class LiveStudio(tk.Frame):
                  font=("TkDefaultFont",12,"bold"),anchor="w").pack(fill="x",padx=20,pady=(8,3))
         self._progress=ttk.Progressbar(self,maximum=1,value=0,mode="determinate")
         self._progress.pack(fill="x",padx=20,pady=4)
-        tk.Label(self,textvariable=self._detail,bg=theme.BG,fg=theme.FG_DIM,
-                 anchor="w",justify="left",wraplength=620).pack(fill="x",padx=20,pady=4)
-        tk.Label(self,textvariable=self._cost,bg=theme.BG,fg=theme.FG_DIM,
-                 anchor="w",justify="left",wraplength=620).pack(fill="x",padx=20)
+        self._detail_label=tk.Label(self,textvariable=self._detail,bg=theme.BG,fg=theme.FG_DIM,
+                 anchor="w",justify="left",wraplength=280)
+        self._detail_label.pack(fill="x",padx=20,pady=4)
+        self._cost_label=tk.Label(self,textvariable=self._cost,bg=theme.BG,fg=theme.FG_DIM,
+                 anchor="w",justify="left",wraplength=280)
+        self._cost_label.pack(fill="x",padx=20)
+        self.bind("<Configure>",self._resize,add="+")
         body=tk.Frame(self,bg=theme.BG_CARD)
         body.pack(fill="both",expand=True,padx=20,pady=(8,16))
         body.rowconfigure(0,weight=1)
@@ -70,7 +74,14 @@ class LiveStudio(tk.Frame):
         self.bind("<Map>",self._mapped,add="+")
         self.bind("<Unmap>",self._unmapped,add="+")
         self.bind("<Destroy>",self._destroyed,add="+")
-        self._language_binding=master.bind(i18n.LANGUAGE_CHANGED,self._language_changed,add="+")
+        self._language_root=self.winfo_toplevel()
+        self._language_binding=self._language_root.bind(i18n.LANGUAGE_CHANGED,self._language_changed,add="+")
+
+    def _resize(self,event):
+        if event.widget is self:
+            width=max(80,event.width-40)
+            self._detail_label.configure(wraplength=width)
+            self._cost_label.configure(wraplength=width)
 
     def _language_changed(self,event=None):
         for key,var in self._labels.items():
@@ -78,17 +89,18 @@ class LiveStudio(tk.Frame):
         self._signature=None
         self.refresh()
 
-    def attach_session(self,session):
+    def attach_session(self,session,*,chat_id=""):
         """Explicit local host attachment; never start or stop a session here."""
         if session is not None:
             from .codemesh_session import MeshSession
             from .codemesh_mixed_coordinator import MixedCoordinator
             if not isinstance(session,MeshSession) or not isinstance(session.coordinator,MixedCoordinator):
                 raise ValueError("Expected existing mixed session")
+        if session is not None and (not isinstance(chat_id,str) or not chat_id):
+            raise ValueError("Mixed session requires a chat owner")
         self._session=session
-        self._remote.configure(state="normal" if session is not None else "disabled")
-        if session is None:
-            self._source.set("local")
+        self._session_chat=chat_id if session is not None else ""
+        self._source.set("local")
         self._signature=None
         self.refresh()
 
@@ -105,7 +117,7 @@ class LiveStudio(tk.Frame):
             self._cancel_timer()
             if self._language_binding:
                 try:
-                    self.master.unbind(i18n.LANGUAGE_CHANGED,self._language_binding)
+                    self._language_root.unbind(i18n.LANGUAGE_CHANGED,self._language_binding)
                 except tk.TclError:
                     pass
 
@@ -130,10 +142,15 @@ class LiveStudio(tk.Frame):
         if not self._visible():
             return
         try:
-            if self._source.get()=="mixed" and self._session is not None:
+            owner=self.chat_id_provider()
+            available=self._session is not None and bool(owner) and owner==self._session_chat
+            self._remote.configure(state="normal" if available else "disabled")
+            if not available:
+                self._source.set("local")
+            if self._source.get()=="mixed" and available:
                 snapshot=mixed_snapshot(self._session.snapshot())
             else:
-                snapshot=local_snapshot(self.queue,self.chat_id_provider())
+                snapshot=local_snapshot(self.queue,owner)
         except (ValueError,TypeError,AttributeError,KeyError):
             self._signature=None
             self._summary.set(i18n.tr("studio.error"))
