@@ -898,5 +898,104 @@ class OwnerCredentialFileDialogTests(unittest.TestCase):
                              (*pair, "synthetic phrase"))
 
 
+class EncryptedHistoryCabinetTests(unittest.TestCase):
+    def setUp(self):
+        from contextlib import ExitStack
+        from pathlib import Path
+        from blackchpok_ide import history_backup, migration_checkpoint, ledger_migration, device_key_store
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.chain = Mock(address="fixture", chain_path=Path("fixture-local/chpok_ledger.json"))
+        self.ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain),
+                                  _require_owner_access=Mock(return_value=True),
+                                  _show_copyable_sim_dialog=Mock())
+        self.raw, self.receipt = b"fixture", {"signature": "fixture"}
+        self.backup_id = "a"*64
+        self.pin = {"backup_id": self.backup_id}
+        def mock(obj, name, **kwargs):
+            return self.stack.enter_context(patch.object(obj, name, **kwargs))
+        self.messages = mock(wallet_dialog, "messagebox")
+        self.messages.askyesno.return_value = True
+        self.files = mock(wallet_dialog, "filedialog")
+        self.generate = mock(wallet_dialog, "ask_generated_recovery_phrase", return_value="fixture history phrase")
+        self.prompt = mock(wallet_dialog, "ask_history_recovery_phrase", return_value="fixture history phrase")
+        mock(wallet_dialog.swarm_mesh, "find_desktop_gdrive_vault", return_value=Path("fixture-cloud"))
+        self.live = mock(ledger_migration, "_live_archive", return_value=self.raw)
+        mock(device_key_store, "require_review_receipt", return_value=self.receipt)
+        self.load = mock(migration_checkpoint, "load", return_value=None)
+        self.export = mock(history_backup, "export_live_backup", return_value=self.backup_id)
+        self.select = mock(migration_checkpoint, "pin_backup", return_value=self.pin)
+        self.recover = mock(migration_checkpoint, "recover_pinned", return_value=(self.raw, self.receipt, self.pin))
+        self.restore = mock(history_backup, "recover_backup", return_value=(self.raw, self.receipt))
+        self.copies = [Mock(), Mock()]
+        for path in self.copies:
+            path.is_file.return_value = True
+        mock(history_backup, "_paths", return_value=self.copies)
+        mock(history_backup, "_read", return_value=b"fixture ciphertext")
+        mock(history_backup, "_id", return_value=self.backup_id)
+
+    def invoke(self, action):
+        wallet_dialog.WalletCabinetDialog._history_backup_action(self.ui, action)
+
+    def test_create_requires_consent_and_current_owner_then_verifies_two_copies(self):
+        self.invoke("create")
+        self.generate.assert_called_once_with(self.ui, "HISTORY")
+        self.export.assert_called_once()
+        self.select.assert_called_once()
+        self.recover.assert_called_once()
+        self.assertIn('"verified_copies": 2', self.ui._show_copyable_sim_dialog.call_args.args[1])
+        self.chain._save_chain.assert_not_called()
+
+    def test_cancel_and_owner_revocation_prevent_creation(self):
+        self.messages.askyesno.return_value = False
+        self.invoke("create")
+        self.generate.assert_not_called()
+        self.messages.askyesno.return_value = True
+        self.ui._require_owner_access.side_effect = [True, False]
+        self.invoke("create")
+        self.export.assert_not_called()
+        self.select.assert_not_called()
+
+    def test_existing_selection_never_creates_a_replacement(self):
+        self.load.return_value = self.pin
+        self.invoke("create")
+        self.invoke("select")
+        self.generate.assert_not_called()
+        self.files.askopenfilename.assert_not_called()
+        self.export.assert_not_called()
+
+    def test_missing_copy_is_reported_and_repair_requires_explicit_consent(self):
+        self.load.return_value = self.pin
+        self.copies[1].is_file.return_value = False
+        self.invoke("verify")
+        self.assertIn("BACKUP_COPY_MISSING", self.ui._show_copyable_sim_dialog.call_args.args[1])
+        self.assertFalse(self.recover.call_args.kwargs["repair"])
+        self.messages.askyesno.return_value = False
+        self.recover.reset_mock()
+        self.invoke("repair")
+        self.recover.assert_not_called()
+        self.messages.askyesno.return_value = True
+        self.invoke("repair")
+        self.assertTrue(self.recover.call_args.kwargs["repair"])
+
+    def test_existing_archive_selection_requires_exact_live_bytes(self):
+        self.files.askopenfilename.return_value = self.backup_id + ".chpok-history.enc"
+        self.restore.return_value = (b"wrong", self.receipt)
+        self.invoke("select")
+        self.select.assert_not_called()
+        self.restore.return_value = (self.raw, self.receipt)
+        self.invoke("select")
+        self.select.assert_called_once()
+        self.export.assert_not_called()
+
+    def test_created_archive_id_is_reported_if_native_pin_fails(self):
+        self.select.side_effect = RuntimeError("fixture")
+        self.invoke("create")
+        report = self.ui._show_copyable_sim_dialog.call_args.args[1]
+        self.assertIn("BACKUP_CREATED_NOT_CONFIRMED_SELECTED", report)
+        self.assertIn(self.backup_id, report)
+        self.recover.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
