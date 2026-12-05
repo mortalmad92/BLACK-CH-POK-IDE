@@ -46,7 +46,7 @@
 | LIGHT-05 | Синхронізація, мережеве обслуговування 24/7 | 15% | Reachability prototype; header/finality proofs, обмін блоками, bounded sync, reconnect, relay та фізичний тест |
 | LIGHT-06 | Винагороди за підтверджені хвилини | 15% | Калькулятор бюджету; незалежні докази, унікальність minute receipts, batch settlement відсутні |
 | ECON-01 | Токеноміка 20 років | 45% | Integer budget prototype; simulation, governance approval, fees, інтеграція в консенсус |
-| QA-01 | Тести, аудит, реальний глобальний запуск | 30% | Focused review CI on ebc61b6: compileall, 69 CodeMesh + 7 chat projection tests OK (Ubuntu/Python 3.12, run 47584103183 focused-review); full suite and console selftest added, result pending; GUI, real models, other OS and adversarial WAN/24h unverified |
+| QA-01 | Тести, аудит, реальний глобальний запуск | 30% | Full headless baseline: 652 discovered, 569 passed, 1 manifest error, 82 skips; console selftest passed (47584103183). Manifest fixed, Xvfb and Tk preflight passed; 76 focused tests passed on 53dbb5c, full displayed suite pending (47584348418). Other OS, actual models and WAN unverified |
 
 **Стан mainnet: НЕ ГОТОВИЙ.** Жодна оцінка вище не дозволяє активацію. Загальний відсоток не обчислюється простим середнім: без консенсусу, реального PoI, мережевої безпеки і settlement навіть готовий UI не робить екосистему придатною до production.
 
@@ -622,6 +622,13 @@ Owner delegated prioritization. This is the implementation order inside the inte
 - `tests/test_codemesh_containment.py` (5c4f17d): two additional synthetic regression methods exercise direct mint refusal before ledger access and reward adapter compatibility with isolated fixture.
 - `.github/workflows/codemesh-review.yml` (ebc61b6): added separate full-regression Ubuntu job, temporary profile, no persisted checkout credentials, full unittest discovery followed by console `main.py --selftest`; retains focused checks. [Run 47584103183](https://github.com/mortalmad92/BlackChpokIDE/actions/runs/47584103183), commit ebc61b602082d2e59edb0ca6f3b03094ca4bae46: focused-review **success**, compileall successful; logs show 69 CodeMesh tests (0.739 s) OK and 7 chat projection tests (0.001 s) OK. Full-regression in progress at time of recording; no conclusion claimed for full suite or selftest. No GUI/model/Windows/macOS verification in this run.
 - S0 remains open. Inbound legacy CodeMesh blob grants are sender-scoped without job-specific expiry and still expose an inbound read operation; must be fixed before widening the testnet. Main comparison reported five additional commits and no file differences relative to previous integration head; no merge attempted. Readiness estimates unchanged until full acceptance evidence.
+
+### S0.3 — strict suite manifest and displayed Linux regression
+
+- Completed run 47584103183, commit ebc61b6: full discovery 652 tests, 569 passed, 1 error, 82 skipped (86.192 s); console self-test succeeded. Single error: strict suite manifest omitted 15 new modules. Tk tests skipped without DISPLAY; skipped tests are not verified.
+- `run_tests.py` (ea5de8f): registered all 15 omitted modules, 14 in new codemesh suite (including provider admission), one chat activity module in ui. Retain strict completeness, duplicate/missing checks and existing groups; no test disabled.
+- `.github/workflows/codemesh-review.yml` (53dbb5c): trigger on runner/main changes too; full Linux job installs Xvfb/xauth, validates strict manifest and explicitly opens/destroys Tk before running all tests under virtual display. [Run 47584348418](https://github.com/mortalmad92/BlackChpokIDE/actions/runs/47584348418): focused-review successful, 69 CodeMesh and 7 chat activity tests OK; full job manifest and display preflight successful, full displayed regression still running at recording time. Do not claim GUI acceptance from preflight or focused checks. Existing Tk controller fixtures may require updating for new embedded Studio state (source inspection: mocked _reorder_panes instances omit _studio_shown); inspect actual displayed test results before changing.
+- No activation, ledger changes, main merge, real models or GUI usability sign-off. S0 remains open, readiness unchanged. Continue with confirmed displayed regressions and inbound grant hardening.
 
 ## 9. Правила оновлення документа
 
