@@ -153,5 +153,48 @@ class LedgerAuditTests(unittest.TestCase):
         self.assertEqual(result["first_block"], 1)
 
 
+    def test_details_check_member_after_earlier_legacy_failure(self):
+        legacy = self.block(1, self.genesis.block_hash, "OWNER_MINT", self.address,
+                            "fixture", "a"*64, amount=1.)
+        payload = "2FA_COMMIT:" + "b"*64
+        message = mesh._2fa_binding_signature_message(2, legacy.block_hash, self.address, payload)
+        sig = f"ed25519:{self.public}:{mesh.sign_ed25519_message(self.private, message)}"
+        binding = self.block(2, legacy.block_hash, self.address, "CHPOK_2FA_BIND", payload, sig)
+        self.write([self.genesis, legacy, binding])
+        report = audit.audit_file(self.path, details=True)
+        self.assertEqual(report["status"], "BLOCKED")
+        self.assertEqual(report["first_block"], 1)
+        row = report["details"][2]
+        self.assertEqual(row["embedded_key_verification"], "VALID_WITH_EMBEDDED_KEY")
+        self.assertEqual(row["member_address"], "MATCH")
+        self.assertNotIn(self.public, json.dumps(report))
+
+    def test_details_distinguish_malformed_owner_key_and_signature(self):
+        bad = self.block(1, self.genesis.block_hash, self.address,
+                         "CHPOK_GOVERNANCE", "GOV:fixture", "owner_ed25519:bad:" + "a"*64)
+        self.write([self.genesis, bad])
+        report = audit.audit_file(self.path, details=True)
+        row = report["details"][1]
+        self.assertEqual(row["owner_key"], "MALFORMED")
+        self.assertEqual(row["public_key_shape"], "OTHER")
+        self.assertEqual(row["signature_shape"], "HEX_64")
+        self.assertEqual(row["embedded_key_verification"], "MALFORMED")
+        self.assertEqual(report["status"], "BLOCKED")
+
+    def test_legacy_governance_message_does_not_grant_authority(self):
+        message = (f"TX:1:{self.genesis.block_hash}:{self.address}:"
+                   "CHPOK_GOVERNANCE:0.0:0.0:0.0")
+        sig = f"owner_ed25519:{self.public}:{mesh.sign_ed25519_message(self.private, message)}"
+        block = self.block(1, self.genesis.block_hash, self.address,
+                           "CHPOK_GOVERNANCE", "GOV:fixture", sig)
+        self.write([self.genesis, block])
+        report = audit.audit_file(self.path, details=True)
+        row = report["details"][1]
+        self.assertEqual(row["embedded_key_verification"], "INVALID_CURRENT_MESSAGE")
+        self.assertEqual(row["historical_governance_message"], "VALID_WITH_EMBEDDED_KEY")
+        self.assertEqual(row["owner_key"], "NONCANONICAL")
+        self.assertEqual(report["status"], "BLOCKED")
+
+
 if __name__ == "__main__":
     unittest.main()
