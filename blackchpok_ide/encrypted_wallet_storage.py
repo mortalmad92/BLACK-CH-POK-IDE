@@ -1,6 +1,6 @@
 """Explicit encrypted member-wallet storage session.
 
-No plaintext fallback, identity creation or production startup wiring. Session
+No plaintext fallback or identity creation. Explicit constructor integration only. Session
 operations use the trusted checkpoint and the native credential store.
 """
 from __future__ import annotations

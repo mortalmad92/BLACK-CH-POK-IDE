@@ -1048,12 +1048,25 @@ DEFAULT_NETWORK_PARAMS = {
 
 
 class BlackChpokChain:
-    def __init__(self, data_dir: Path | None = None, *, isolated: bool = False) -> None:
+    def __init__(self, data_dir: Path | None = None, *, isolated: bool = False,
+                 encrypted_wallet_address: str | None = None) -> None:
         base = data_dir or default_chain_dir()
         base.mkdir(parents=True, exist_ok=True)
         self._isolated = bool(isolated)
         self._uses_desktop_vault = data_dir is None and not isolated
-        if not isolated:
+        self._encrypted_wallet_storage = None
+        self._encrypted_wallet_mode = encrypted_wallet_address is not None
+        if self._encrypted_wallet_mode:
+            if isolated:
+                raise PermissionError("Encrypted wallet startup unavailable in isolated mode.")
+            from .encrypted_wallet_storage import EncryptedWalletStorage
+            cloud = find_desktop_gdrive_vault()
+            if cloud is None or not (base / "chpok_ledger.json").is_file():
+                raise PermissionError("Encrypted startup requires synchronized vault and existing ledger.")
+            self.gdrive_vault_dir = str(cloud)
+            self._encrypted_wallet_storage = EncryptedWalletStorage(
+                encrypted_wallet_address, base, cloud, consent=True)
+        elif not isolated:
             if data_dir is None:
                 discover_existing_key_files(base)
             self.gdrive_vault_dir = ""
@@ -1067,7 +1080,8 @@ class BlackChpokChain:
             self.owner_key_path = base / "_isolated_no_owner.key"
         self.wallet_path = base / "chpok_wallet.key"
         self.owner_key_path = base / ("_isolated_no_owner.key" if isolated else "owner_master.key")
-        migrate_legacy_wallet_files(base)
+        if not self._encrypted_wallet_mode:
+            migrate_legacy_wallet_files(base)
         self.chain_path = base / "chpok_ledger.json"
         self.params_path = base / "network_params.json"
         self.cloud_mirror_path = base / "google_drive_vault.enc"
@@ -1080,6 +1094,16 @@ class BlackChpokChain:
         self.replay_guard = BlockhashReplayGuard()
         self.fork_consensus = ForkLockoutConsensus()
         self.blocks: list[ChpokBlock] = self._load_or_init_chain()
+        if self._encrypted_wallet_mode:
+            data = self._read_wallet_data()
+            commitment = self.get_onchain_2fa_commitment()
+            if commitment and not data.get("totp_confirmed"):
+                raise PermissionError("Encrypted snapshot lacks bound authenticator.")
+            if data.get("totp_confirmed") and not (data.get("totp_secret") or data.get("totp_secret_enc")):
+                raise PermissionError("Encrypted snapshot lacks recoverable authenticator.")
+            if commitment and self.totp_secret and not hmac.compare_digest(
+                    commitment, hashlib.sha256(f"CHPOK_2FA_COMMIT:{self.totp_secret}".encode()).hexdigest()):
+                raise PermissionError("Encrypted authenticator commitment mismatch.")
         self.sync_params_from_chain()
         for _blk in self.blocks[-150:]:
             self.replay_guard.register_blockhash(getattr(_blk, "block_hash", ""))
@@ -1096,6 +1120,8 @@ class BlackChpokChain:
     def _require_owner_key(self) -> str:
         if getattr(self, "_force_non_owner", False) or getattr(self, "_isolated", False):
             raise PermissionError("OWNER_NODE_DISABLED")
+        if getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("OWNER_ENCRYPTED_AUTH_REQUIRED")
         try:
             data = json.loads(self.owner_key_path.read_text(encoding="utf-8-sig"))
         except FileNotFoundError:
@@ -1131,6 +1157,8 @@ class BlackChpokChain:
         """Require synchronized wallet copies before granting cabinet access."""
         if getattr(self, "_isolated", False):
             return {"connected": False, "wallet": "ISOLATED", "owner": "ABSENT"}
+        if getattr(self, "_encrypted_wallet_mode", False):
+            return self.sync_wallet_storage()
         result = smart_sync_existing_gdrive_keys(self.wallet_path.parent)
         if result["wallet"] != "SYNCED":
             return result
@@ -1146,11 +1174,33 @@ class BlackChpokChain:
             result["wallet"] = "INVALID_OR_UNREADABLE"
         return result
 
+    def sync_wallet_storage(self) -> dict[str, Any]:
+        """Never send retained plaintext keys through the encrypted startup path."""
+        if not getattr(self, "_encrypted_wallet_mode", False):
+            return smart_sync_existing_gdrive_keys(self.wallet_path.parent, allow_wallet_pull=False)
+        result = {"connected": False, "wallet": "DRIVE_OFFLINE", "owner": "ABSENT",
+                  "dir": "", "checked": 0, "updated": 0, "wallet_local_changed": False}
+        try:
+            cloud = find_desktop_gdrive_vault()
+            storage = self._encrypted_wallet_storage
+            if cloud is None or cloud.resolve() != storage.cloud_dir.resolve():
+                return result
+            result.update(connected=True, dir=str(cloud))
+            current = storage.read()
+            if current.get("address") != self.address or current.get("secret") != self._secret:
+                raise PermissionError("Wallet identity changed.")
+            result.update(wallet="SYNCED", checked=1)
+        except Exception:
+            result["wallet"] = "INVALID_OR_UNREADABLE"
+        return result
+
     def prepare_encrypted_key_backup(self, recovery_passphrase: str, *,
                                      consent: bool = False, include_owner: bool = False,
                                      totp_code: str = "", new_revision: bool = False,
                                      owner_recovery_passphrase: str | None = None) -> dict[str, str]:
         """Opt-in staging only. No automatic login or plaintext deletion."""
+        if getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("Legacy snapshot workflow unavailable in encrypted startup mode.")
         if consent is not True or getattr(self, "_isolated", False):
             raise PermissionError("Explicit live wallet backup consent is required.")
         from .portable_key_vault import create_encrypted_revision, create_owner_revision, stage_encrypted_pair
@@ -1531,6 +1581,8 @@ class BlackChpokChain:
     def enroll_encrypted_wallet_device(self, revision: str, recovery_passphrase: str, *,
                                        consent: bool = False, totp_code: str = "") -> str:
         """Enroll a matching snapshot; do not activate or replace legacy storage."""
+        if getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("Legacy snapshot workflow unavailable in encrypted startup mode.")
         if consent is not True or getattr(self, "_isolated", False):
             raise PermissionError("Explicit live wallet enrollment consent required.")
         from .device_key_store import enroll_current_wallet_revision
@@ -1572,6 +1624,8 @@ class BlackChpokChain:
         equality with the current wallet including its security settings.
         It does not switch the active storage backend or bypass authorization.
         """
+        if getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("Legacy snapshot workflow unavailable in encrypted startup mode.")
         if getattr(self, "_isolated", False):
             raise PermissionError("Encrypted startup is unavailable in isolated mode.")
         from .device_key_store import open_pinned_wallet_data
@@ -1595,6 +1649,8 @@ class BlackChpokChain:
         not installed into the running node: ledger writers, owner separation
         and legacy synchronization still need a coordinated activation path.
         """
+        if getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("Legacy snapshot workflow unavailable in encrypted startup mode.")
         if consent is not True or getattr(self, "_isolated", False) or self.is_owner():
             raise PermissionError("Explicit member-wallet storage preview required.")
         from .encrypted_wallet_storage import EncryptedWalletStorage
@@ -1618,6 +1674,8 @@ class BlackChpokChain:
     def _read_wallet_data(self) -> dict[str, Any]:
         """Central wallet storage reader; malformed or missing keys are errors."""
         with _KEY_SYNC_LOCK:
+            if getattr(self, "_encrypted_wallet_mode", False):
+                return self._encrypted_wallet_storage.read()
             _, data = _validated_sync_data(self.wallet_path, False)
             return data
 
@@ -1629,6 +1687,10 @@ class BlackChpokChain:
         separate from the encrypted snapshot and native credential stores.
         """
         with _KEY_SYNC_LOCK:
+            if getattr(self, "_encrypted_wallet_mode", False):
+                if create:
+                    raise PermissionError("Encrypted identity creation refused.")
+                return self._encrypted_wallet_storage.update_preferences(changes)
             if self.wallet_path.exists():
                 if create:
                     raise PermissionError("Wallet already exists; creation refused.")
@@ -1656,6 +1718,14 @@ class BlackChpokChain:
     def _load_wallet(self) -> tuple[str, str, str, bool, str]:
         # A corrupt, unreadable or locked wallet is not a first launch.
         # Never replace an existing identity with newly generated credentials.
+        if getattr(self, "_encrypted_wallet_mode", False):
+            d = self._read_wallet_data()
+            ts = str(d.get("totp_secret") or "").strip()
+            if not ts and not d.get("totp_secret_enc"):
+                raise PermissionError("Encrypted snapshot lacks authenticator material.")
+            if not d.get("key_id") or not d.get("secret_hex"):
+                raise PermissionError("Encrypted snapshot lacks existing user identity metadata.")
+            return str(d["address"]), str(d["secret"]), ts, bool(d.get("passkey_enabled", False)), str(d.get("google_email") or "")
         if self.wallet_path.exists():
             try:
                 d = self._read_wallet_data()
@@ -1745,6 +1815,9 @@ class BlackChpokChain:
             return kid
 
     def has_physical_key(self) -> bool:
+        if getattr(self, "_encrypted_wallet_mode", False):
+            self._read_wallet_data()
+            return True
         return self.user_key_path().is_file() or self.owner_key_path.is_file()
 
     def verify_authenticator_login(self, code: str) -> bool:
@@ -1759,6 +1832,9 @@ class BlackChpokChain:
 
 
     def get_gpu_allocation_pct(self) -> int:
+        if getattr(self, "_encrypted_wallet_mode", False):
+            d = self._read_wallet_data()
+            return max(10, min(100, int(d.get("gpu_allocation_pct", 100))))
         try:
             if self.wallet_path.is_file():
                 d = self._read_wallet_data()
@@ -1774,6 +1850,10 @@ class BlackChpokChain:
         return clean_pct
 
     def get_2fa_settings(self) -> dict[str, Any]:
+        if getattr(self, "_encrypted_wallet_mode", False):
+            d = self._read_wallet_data()
+            return {"auto_lock_minutes": int(d.get("auto_lock_minutes", 2)),
+                    "chat_require_2fa": bool(d.get("chat_require_2fa", False))}
         try:
             if self.wallet_path.is_file():
                 d = self._read_wallet_data()
@@ -1794,7 +1874,8 @@ class BlackChpokChain:
         with _KEY_SYNC_LOCK:
             d = self._read_wallet_data()
             changes = dict(cfg)
-            if self.totp_secret and not d.get("totp_secret_enc"):
+            if (not getattr(self, "_encrypted_wallet_mode", False)
+                    and self.totp_secret and not d.get("totp_secret_enc")):
                 changes["totp_secret"] = self.totp_secret
             self._update_wallet_data(changes)
         return cfg
@@ -1810,6 +1891,9 @@ class BlackChpokChain:
         return commit
 
     def is_2fa_confirmed(self) -> bool:
+        if getattr(self, "_encrypted_wallet_mode", False):
+            d = self._read_wallet_data()
+            return bool(d.get("totp_confirmed") or self.get_onchain_2fa_commitment())
         try:
             if self.wallet_path.is_file():
                 d = self._read_wallet_data()
@@ -1820,6 +1904,9 @@ class BlackChpokChain:
         return False
 
     def has_recoverable_2fa_secret(self) -> bool:
+        if getattr(self, "_encrypted_wallet_mode", False):
+            d = self._read_wallet_data()
+            return bool(d.get("totp_confirmed") and (d.get("totp_secret") or d.get("totp_secret_enc")))
         try:
             if self.wallet_path.is_file():
                 d = self._read_wallet_data()
@@ -1840,6 +1927,11 @@ class BlackChpokChain:
             dec = decrypt_cloud_vault(enc_b64, str(pin or ""))
             ts = str(dec.get("totp_secret") or "").strip()
             if ts:
+                if getattr(self, "_encrypted_wallet_mode", False):
+                    digest = hashlib.sha256(f"CHPOK_2FA_COMMIT:{ts}".encode()).hexdigest()
+                    for expected in (self.get_onchain_2fa_commitment(), d.get("onchain_2fa_commitment")):
+                        if expected and not hmac.compare_digest(str(expected), digest):
+                            return False
                 self.totp_secret = ts
                 return True
         except Exception:
@@ -1847,6 +1939,8 @@ class BlackChpokChain:
         return False
 
     def confirm_2fa_binding(self, code: str, vault_pin: str = "") -> bool:
+        if getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("Authenticator changes require encrypted credential rotation.")
         if not verify_totp_code(self.totp_secret, code):
             return False
         commit_hex = hashlib.sha256(f"CHPOK_2FA_COMMIT:{self.totp_secret}".encode("utf-8")).hexdigest()
@@ -1922,12 +2016,16 @@ class BlackChpokChain:
         self.google_email = str(data.get("google_email") or "")
 
     def export_encrypted_vault(self, passphrase: str) -> str:
+        if getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("Legacy export unavailable in encrypted startup mode.")
         owner_blob = json.loads(self.owner_key_path.read_text(encoding="utf-8")) if (self.is_owner() and self.owner_key_path.is_file()) else None
         blob = encrypt_cloud_vault({"address": self.address, "secret": self._secret, "totp_secret": self.totp_secret, "passkey_enabled": self.passkey_enabled, "google_email": self.google_email, "owner_master": owner_blob, "exported_at": time.time()}, passphrase)
         self.cloud_mirror_path.write_text(blob, encoding="utf-8")
         return blob
 
     def restore_encrypted_vault(self, blob_b64: str, passphrase: str, totp_code: str = "") -> str:
+        if getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("Legacy restore unavailable in encrypted startup mode.")
         data = decrypt_cloud_vault(blob_b64.strip(), passphrase)
         if not isinstance(data, dict):
             raise ValueError("Invalid legacy backup.")
@@ -2466,7 +2564,9 @@ class GlobalNeuroMeshNode:
             cdir = self.chain.wallet_path.parent
             while getattr(self, "_bg_sync_running", False):
                 try:
-                    if getattr(self.chain, "_uses_desktop_vault", False):
+                    if getattr(self.chain, "_encrypted_wallet_mode", False):
+                        self.chain.sync_wallet_storage()
+                    elif getattr(self.chain, "_uses_desktop_vault", False):
                         smart_sync_existing_gdrive_keys(cdir, allow_wallet_pull=False)
                 except Exception:
                     pass

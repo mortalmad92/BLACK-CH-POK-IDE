@@ -491,6 +491,70 @@ class RecoveryCheckpointTests(unittest.TestCase):
         self.assertEqual((self.cloud / chain.wallet_path.name).read_bytes(), raw)
 
 
+    def _encrypted_startup_fixture(self):
+        # Create a wholly disposable legacy wallet and ledger in the test dir.
+        chain = mesh.BlackChpokChain(data_dir=self.local, isolated=True)
+        raw = chain.wallet_path.read_bytes()
+        data = json.loads(raw)
+        self.address = data["address"]
+        revision = self.revision(raw)
+        device.enroll_current_wallet_revision(self.address, revision, self.password,
+            self.local, self.cloud, expected_wallet=data, consent=True)
+        return chain, raw
+
+    def test_explicit_encrypted_chain_startup_without_plaintext_wallet(self):
+        legacy, raw = self._encrypted_startup_fixture()
+        legacy.wallet_path.unlink()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud), patch.object(
+                mesh, "smart_sync_existing_gdrive_keys") as old_sync:
+            chain = mesh.BlackChpokChain(data_dir=self.local, encrypted_wallet_address=self.address)
+            self.assertEqual(chain.address, legacy.address)
+            self.assertEqual(chain.blocks, legacy.blocks)
+            self.assertTrue(chain.has_physical_key())
+            self.assertEqual(chain._read_wallet_data(), json.loads(raw))
+            self.assertEqual(chain.prepare_wallet_cabinet()["wallet"], "SYNCED")
+            self.assertEqual(chain.set_gpu_allocation_pct(65), 65)
+            self.assertEqual(chain.get_gpu_allocation_pct(), 65)
+            old_sync.assert_not_called()
+            self.assertFalse(chain.wallet_path.exists())
+            self.assertFalse((self.cloud / chain.wallet_path.name).exists())
+
+    def test_encrypted_startup_never_falls_back_to_retained_plaintext(self):
+        legacy, raw = self._encrypted_startup_fixture()
+        checkpoint = device.load_checkpoint(self.address)
+        path = self.cloud / "encrypted_key_revisions" / checkpoint[0] / "chpok_wallet.key.enc"
+        path.unlink()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            with self.assertRaises((PermissionError, FileNotFoundError, ValueError)):
+                mesh.BlackChpokChain(data_dir=self.local, encrypted_wallet_address=self.address)
+        self.assertEqual(legacy.wallet_path.read_bytes(), raw)
+        self.assertFalse(path.exists())
+
+    def test_encrypted_startup_rejects_unsupported_credential_write_before_ledger_change(self):
+        legacy, raw = self._encrypted_startup_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            chain = mesh.BlackChpokChain(data_dir=self.local, encrypted_wallet_address=self.address)
+            before = chain.chain_path.read_bytes()
+            with self.assertRaises(PermissionError):
+                chain.confirm_2fa_binding(mesh.compute_totp_code(chain.totp_secret))
+            with self.assertRaises(PermissionError):
+                chain.set_pin_password("synthetic-password", "1234")
+            self.assertEqual(chain.chain_path.read_bytes(), before)
+        self.assertEqual(legacy.wallet_path.read_bytes(), raw)
+
+    def test_encrypted_startup_requires_existing_ledger_and_disallows_isolated_mode(self):
+        legacy, raw = self._encrypted_startup_fixture()
+        legacy.chain_path.unlink()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            with self.assertRaises(PermissionError):
+                mesh.BlackChpokChain(data_dir=self.local, encrypted_wallet_address=self.address)
+            with self.assertRaises(PermissionError):
+                mesh.BlackChpokChain(data_dir=self.local, isolated=True,
+                                     encrypted_wallet_address=self.address)
+        self.assertFalse(legacy.chain_path.exists())
+        self.assertEqual(legacy.wallet_path.read_bytes(), raw)
+
+
 class WalletProcessLockTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
