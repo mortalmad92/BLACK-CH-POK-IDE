@@ -195,12 +195,11 @@ class HistoricalReviewDialogTests(unittest.TestCase):
         receipt = {"activation_authorized": False}
         for save in (False, True):
             with patch.object(wallet_dialog, "messagebox") as messages, patch.object(
-                    wallet_dialog, "simpledialog") as prompts, patch.object(
+                    wallet_dialog, "ask_owner_credentials", return_value=("b"*32, "c"*64, "synthetic phrase")), patch.object(
                     migration, "prepare_live_review", return_value=("a"*64, {})), patch.object(
                     migration, "sign_live_review", return_value=receipt), patch.object(
                     migration, "persist_live_review") as persist:
                 messages.askyesno.side_effect = [True, save]
-                prompts.askstring.side_effect = ["b"*32, "c"*64, "synthetic phrase"]
                 wallet_dialog.WalletCabinetDialog._sign_historical_state_review(ui)
                 if save:
                     persist.assert_called_once_with(chain, receipt, consent=True)
@@ -279,7 +278,7 @@ class OwnerOperationDialogTests(unittest.TestCase):
         self.chain.get_onchain_2fa_commitment.return_value = ""
         self.ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain),
                                   _require_owner_access=Mock(return_value=True))
-        for name in ("messagebox", "simpledialog", "ask_2fa_numpad_dialog"):
+        for name in ("messagebox", "simpledialog", "ask_2fa_numpad_dialog", "ask_owner_credentials"):
             p = patch.object(wallet_dialog, name)
             setattr(self, name, p.start())
             self.addCleanup(p.stop)
@@ -288,7 +287,7 @@ class OwnerOperationDialogTests(unittest.TestCase):
         self.revision = "a" * 32
         self.digest = "b" * 64
         self.phrase = "synthetic independent owner phrase"
-        self.simpledialog.askstring.side_effect = [self.revision, self.digest, self.phrase]
+        self.ask_owner_credentials.return_value = (self.revision, self.digest, self.phrase)
 
     def invoke(self, operation="mint", **params):
         return wallet_dialog.WalletCabinetDialog._execute_owner_action(
@@ -299,7 +298,7 @@ class OwnerOperationDialogTests(unittest.TestCase):
                 ("mint", self.chain.owner_mint_tokens, {"recipient": "fixture", "amount": 1}),
                 ("governance", self.chain.owner_update_economics, {"worker_pct": 90}),
                 ("transfer", self.chain.transfer, {"recipient": "fixture", "amount": 2})):
-            self.simpledialog.askstring.side_effect = [self.revision, self.digest, self.phrase]
+            self.ask_owner_credentials.return_value = (self.revision, self.digest, self.phrase)
             self.assertIs(self.invoke(operation, **params), method.return_value)
             method.assert_called_once_with(**params, totp_code="123456",
                 encrypted_owner=(self.revision, self.digest, self.phrase))
@@ -308,22 +307,22 @@ class OwnerOperationDialogTests(unittest.TestCase):
         self.messagebox.askyesnocancel.return_value = False
         self.invoke(amount=1)
         self.chain.owner_mint_tokens.assert_called_once_with(amount=1, totp_code="123456")
-        self.simpledialog.askstring.assert_not_called()
+        self.ask_owner_credentials.assert_not_called()
 
     def test_cancelled_owner_operation_never_invokes_core(self):
         self.messagebox.askyesnocancel.return_value = None
         self.assertIsNone(self.invoke())
         self.messagebox.askyesnocancel.return_value = True
-        self.simpledialog.askstring.side_effect = [self.revision, self.digest, None]
+        self.ask_owner_credentials.return_value = None
         self.assertIsNone(self.invoke())
         self.chain.owner_mint_tokens.assert_not_called()
 
     def test_owner_rebind_and_invalid_checkpoint_do_not_execute(self):
         self.ask_2fa_numpad_dialog.return_value = "REBIND_NEEDED"
         self.assertIsNone(self.invoke())
-        self.simpledialog.askstring.assert_not_called()
+        self.ask_owner_credentials.assert_not_called()
         self.ask_2fa_numpad_dialog.return_value = "123456"
-        self.simpledialog.askstring.side_effect = [self.revision, "invalid"]
+        self.ask_owner_credentials.return_value = None
         self.assertIsNone(self.invoke())
         self.chain.owner_mint_tokens.assert_not_called()
 
@@ -341,7 +340,7 @@ class OwnerOperationDialogTests(unittest.TestCase):
 
     def test_encrypted_session_forces_encrypted_operation_without_legacy_choice(self):
         self.ui._encrypted_owner_session = (self.revision, self.digest, "proof")
-        self.simpledialog.askstring.side_effect = [self.phrase]
+        self.ask_owner_credentials.return_value = (self.revision, self.digest, self.phrase)
         self.invoke(amount=1)
         self.messagebox.askyesnocancel.assert_not_called()
         self.chain.owner_mint_tokens.assert_called_once_with(amount=1, totp_code="123456",
@@ -355,7 +354,7 @@ class OwnerOperationDialogTests(unittest.TestCase):
         self.chain.is_owner.assert_not_called()
 
     def test_explicit_encrypted_owner_login_requests_proof(self):
-        self.simpledialog.askstring.side_effect = [self.revision, self.digest, self.phrase]
+        self.ask_owner_credentials.return_value = (self.revision, self.digest, self.phrase)
         self.ui._sync_owner_access = Mock()
         wallet_dialog.WalletCabinetDialog._unlock_encrypted_owner(self.ui)
         self.chain.authorize_encrypted_owner_session.assert_called_once_with(
@@ -559,7 +558,7 @@ class MemberActivationDialogTests(unittest.TestCase):
         self.chain.prepare_encrypted_startup.return_value = "ENCRYPTED_STARTUP_SELECTED_RESTART_REQUIRED"
         self.ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain, stop=Mock()),
                                   master=SimpleNamespace(swarm_p2p=Mock()), _on_close=Mock())
-        for name in ("messagebox", "simpledialog", "ask_2fa_numpad_dialog"):
+        for name in ("messagebox", "simpledialog", "ask_2fa_numpad_dialog", "ask_owner_credentials"):
             p = patch.object(wallet_dialog, name)
             setattr(self, name, p.start())
             self.addCleanup(p.stop)
@@ -603,7 +602,8 @@ class OwnerActivationDialogTests(MemberActivationDialogTests):
         self.chain.is_owner.return_value = True
         self.ui._require_owner_access = Mock(return_value=True)
         revision, digest, phrase = "a"*32, "b"*64, "synthetic independent owner phrase"
-        self.simpledialog.askstring.side_effect = [revision, digest, phrase, "old password", "1234"]
+        self.ask_owner_credentials.return_value = (revision, digest, phrase)
+        self.simpledialog.askstring.side_effect = ["old password", "1234"]
         wallet_dialog.WalletCabinetDialog._activate_owner_encrypted_startup(self.ui)
         self.chain.prepare_encrypted_startup.assert_called_once_with(
             consent=True, current_password="old password", current_pin="1234", totp_code="123456",
@@ -615,7 +615,8 @@ class OwnerActivationDialogTests(MemberActivationDialogTests):
         self.chain._owner_migration_evidence.return_value = True
         self.chain.is_owner.return_value = True
         self.ui._require_owner_access = Mock(side_effect=[True, False])
-        self.simpledialog.askstring.side_effect = ["a"*32, "b"*64, "synthetic phrase", "old password", "1234"]
+        self.ask_owner_credentials.return_value = ("a"*32, "b"*64, "synthetic phrase")
+        self.simpledialog.askstring.side_effect = ["old password", "1234"]
         wallet_dialog.WalletCabinetDialog._activate_owner_encrypted_startup(self.ui)
         self.chain.prepare_encrypted_startup.assert_not_called()
         self.ui.node.stop.assert_not_called()
