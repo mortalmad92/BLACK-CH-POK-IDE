@@ -663,5 +663,120 @@ class LedgerAuditTests(unittest.TestCase):
             self.assertNotIn(commitment, json.dumps(evidence))
 
 
+    def _transition_fixture(self, *, include_other=False, wrong_binding=False):
+        import hashlib
+        secret = "synthetic transition wallet seed"
+        member_private, member_public = mesh.generate_ed25519_keypair(secret)
+        legacy = "chpok1" + hashlib.sha256(secret.encode()).hexdigest()[:38]
+        canonical = mesh.address_from_pubkey(member_public)
+        mint = self.block(1, self.genesis.block_hash, "OWNER_MINT", legacy,
+                          "fixture", "a"*64, amount=1.)
+        reward = self.block(2, mint.block_hash, "OWNER_MINT", canonical,
+                            "fixture", "b"*64, amount=0.000392)
+        totp = "synthetic transition authenticator"
+        commitment = hashlib.sha256(f"CHPOK_2FA_COMMIT:{totp}".encode()).hexdigest()
+        payload = "2FA_COMMIT:" + commitment
+        message = mesh._2fa_binding_signature_message(3, reward.block_hash, legacy, payload)
+        pub, priv = (self.public, self.private) if wrong_binding else (member_public, member_private)
+        sig = f"ed25519:{pub}:{mesh.sign_ed25519_message(priv, message)}"
+        binding = self.block(3, reward.block_hash, legacy, "CHPOK_2FA_BIND", payload, sig)
+        blocks = [self.genesis, mint, reward, binding]
+        if include_other:
+            blocks.append(self.block(4, binding.block_hash, "OWNER_MINT", "chpok1"+"e"*38,
+                                     "fixture", "c"*64, amount=1.))
+        chain = self._review_chain(blocks)
+        chain._secret = secret
+        chain.address = canonical
+        chain.public_key_hex = member_public
+        chain.totp_secret = totp
+        chain._read_wallet_data.return_value = {"address": canonical, "secret": secret}
+        digest, _ = migration.prepare_live_review(chain)
+        receipt = migration.sign_live_review(chain, digest, consent=True,
+            encrypted_owner=("revision", "checkpoint", "phrase"), totp_code="123456")
+        return chain, receipt, legacy, canonical, member_public
+
+    def test_transition_certificate_conserves_supply_and_requires_both_roles(self):
+        from blackchpok_ide import ledger_transition as transition, device_key_store as device
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, legacy, canonical, member = self._transition_fixture()
+            raw = self.path.read_bytes()
+            plan = transition.prepare_transition(raw, receipt, member_public=member, legacy_address=legacy)
+            self.assertEqual(plan["opening_accounts_micro_chpok"], {
+                mesh.OWNER_TREASURY_ADDRESS: 1_000_000_000_000, canonical: 1_000_392})
+            self.assertEqual(plan["minted_micro_chpok"], 1_000_001_000_392)
+            self.assertFalse(plan["activation_authorized"])
+            self.assertFalse(plan["historical_signatures_reauthenticated"])
+            self.assertEqual(plan["governance_policy"], "FRESH_AUTHORIZATION_REQUIRED")
+            with patch.object(device, "require_review_receipt", return_value=receipt):
+                digest, summary = transition.prepare_live_transition_review(chain)
+                self.assertTrue(summary["authenticator_commitment_retained"])
+                self.assertNotIn(legacy, json.dumps(summary))
+                cert = transition.sign_live_transition_review(chain, digest, consent=True,
+                    encrypted_owner=("revision", "checkpoint", "phrase"), totp_code="123456")
+            self.assertTrue(transition.verify_transition_certificate(raw, receipt, cert))
+            self.assertFalse(transition.verify_transition_certificate(raw, receipt,
+                dict(cert, member_signature=cert["owner_signature"])))
+            self.assertFalse(transition.verify_transition_certificate(raw, receipt,
+                dict(cert, owner_signature=cert["member_signature"])))
+            self.assertFalse(transition.verify_transition_certificate(raw, receipt,
+                dict(cert, plan=dict(plan, activation_authorized=True))))
+            self.assertFalse(transition.verify_transition_certificate(raw+b" ", receipt, cert))
+            self.assertEqual(self.path.read_bytes(), raw)
+            chain._save_chain.assert_not_called()
+
+    def test_transition_refuses_other_funded_addresses(self):
+        from blackchpok_ide import ledger_transition as transition
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            _, receipt, legacy, _, member = self._transition_fixture(include_other=True)
+            with self.assertRaisesRegex(PermissionError, "Unattributed funded addresses"):
+                transition.prepare_transition(self.path.read_bytes(), receipt,
+                    member_public=member, legacy_address=legacy)
+
+    def test_transition_refuses_binding_signed_by_other_member(self):
+        from blackchpok_ide import ledger_transition as transition
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            _, receipt, legacy, _, member = self._transition_fixture(wrong_binding=True)
+            with self.assertRaisesRegex(PermissionError, "Historical binding member signature"):
+                transition.prepare_transition(self.path.read_bytes(), receipt,
+                    member_public=member, legacy_address=legacy)
+
+    def test_transition_signing_refuses_unconfirmed_stale_or_wrong_authenticator(self):
+        from blackchpok_ide import ledger_transition as transition, device_key_store as device
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, _, _, _ = self._transition_fixture()
+            chain._sign_authorized_owner_operation.reset_mock()
+            auth = ("revision", "checkpoint", "phrase")
+            with patch.object(device, "require_review_receipt", return_value=receipt):
+                digest, _ = transition.prepare_live_transition_review(chain)
+                with self.assertRaises(PermissionError):
+                    transition.sign_live_transition_review(chain, digest, encrypted_owner=auth)
+                with self.assertRaises(PermissionError):
+                    transition.sign_live_transition_review(chain, "0"*64,
+                        consent=True, encrypted_owner=auth)
+                chain.verify_authenticator_login.return_value = False
+                with self.assertRaises(PermissionError):
+                    transition.sign_live_transition_review(chain, digest,
+                        consent=True, encrypted_owner=auth, totp_code="123456")
+                chain.verify_authenticator_login.return_value = True
+                chain.totp_secret = "wrong"
+                with self.assertRaises(PermissionError):
+                    transition.sign_live_transition_review(chain, digest,
+                        consent=True, encrypted_owner=auth, totp_code="123456")
+            chain._sign_authorized_owner_operation.assert_not_called()
+            chain._save_chain.assert_not_called()
+
+    def test_transition_review_refuses_unrelated_local_wallet_and_missing_receipt(self):
+        from blackchpok_ide import ledger_transition as transition, device_key_store as device
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            chain, receipt, _, _, _ = self._transition_fixture()
+            with patch.object(device, "require_review_receipt", side_effect=PermissionError("missing")):
+                with self.assertRaises(PermissionError):
+                    transition.prepare_live_transition_review(chain)
+            chain.public_key_hex = self.public
+            with patch.object(device, "require_review_receipt", return_value=receipt):
+                with self.assertRaisesRegex(PermissionError, "Current wallet derivation mismatch"):
+                    transition.prepare_live_transition_review(chain)
+
+
 if __name__ == "__main__":
     unittest.main()
