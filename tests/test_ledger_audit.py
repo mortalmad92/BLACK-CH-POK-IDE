@@ -1011,5 +1011,37 @@ class LedgerAuditTests(unittest.TestCase):
         engine.stop.assert_called_once()
 
 
+    def test_historical_review_http_exposes_only_redacted_audit(self):
+        import urllib.request
+        import urllib.error
+        from http.server import ThreadingHTTPServer
+        from blackchpok_ide import chain_server as server
+        self.write([self.genesis, self.block(1, self.genesis.block_hash, "OWNER_MINT",
+                                          self.address, "fixture", "a"*64, amount=1.)])
+        raw = self.path.read_bytes()
+        with ThreadingHTTPServer(("127.0.0.1", 0), server.review_handler(self.path.parent)) as http:
+            thread = threading.Thread(target=http.serve_forever, daemon=True)
+            thread.start()
+            try:
+                root = f"http://127.0.0.1:{http.server_port}"
+                with urllib.request.urlopen(root+"/health", timeout=5) as response:
+                    payload = json.load(response)
+                self.assertEqual(payload["mode"], "HISTORICAL_REVIEW_ONLY")
+                self.assertFalse(payload["activation_authorized"])
+                self.assertEqual(payload["audit"]["code"], "LEGACY_OR_MISSING_SIGNATURE")
+                self.assertNotIn(self.address, json.dumps(payload))
+                for path, method, code in (("/swarm/chain", "GET", 404),
+                                           ("/swarm/tx", "POST", 403)):
+                    request = urllib.request.Request(root+path, method=method,
+                        data=b"{}" if method == "POST" else None)
+                    with self.assertRaises(urllib.error.HTTPError) as err:
+                        urllib.request.urlopen(request, timeout=5)
+                    self.assertEqual(err.exception.code, code)
+            finally:
+                http.shutdown()
+                thread.join(5)
+        self.assertEqual(self.path.read_bytes(), raw)
+
+
 if __name__ == "__main__":
     unittest.main()
