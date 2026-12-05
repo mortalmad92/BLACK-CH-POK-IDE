@@ -1389,6 +1389,24 @@ class BlackChpokChain:
             return device.pin_audited_ledger_anchor(self.address, [b.block_hash for b in self.blocks],
                                                    expected_previous=old, consent=True)
 
+    def repair_encrypted_owner_storage(self, owner_passphrase: str, *,
+                                       consent: bool = False) -> str:
+        if (consent is not True or not getattr(self, "_startup_selection_required", False)
+                or self._configured_owner_pin is None):
+            raise PermissionError("Configured owner recovery consent required.")
+        from . import device_key_store as device
+        cloud = find_desktop_gdrive_vault()
+        if cloud is None or cloud.resolve() != self._encrypted_wallet_storage.cloud_dir.resolve():
+            raise PermissionError("Configured vault unavailable.")
+        with self._lock, _KEY_SYNC_LOCK:
+            if device.load_startup_policy(self.wallet_path.parent) != (self.address, self._configured_owner_pin):
+                raise PermissionError("Native owner policy changed.")
+            if device.repair_configured_owner(self.wallet_path.parent, cloud, owner_passphrase,
+                                               consent=True) != self._configured_owner_pin[:2]:
+                raise PermissionError("Owner recovery not verified.")
+            self.configured_owner_checkpoint()
+            return "ENCRYPTED_OWNER_REPAIRED"
+
     def repair_encrypted_wallet_storage(self, *, consent: bool = False) -> str:
         """Explicitly repair an enrolled encrypted wallet without plaintext writes."""
         if consent is not True or not getattr(self, "_encrypted_wallet_mode", False):
@@ -2932,9 +2950,10 @@ class BlackChpokChain:
 
 
 class GlobalNeuroMeshNode:
-    def __init__(self, *, max_gpu_share_pct: int = 30) -> None:
+    def __init__(self, *, max_gpu_share_pct: int = 30,
+                 chain: BlackChpokChain | None = None) -> None:
         self.verification = verify_swarm_eligibility()
-        self.chain = BlackChpokChain()
+        self.chain = chain if chain is not None else BlackChpokChain()
         self.max_gpu_share_pct = max(10, min(70, int(max_gpu_share_pct)))
         self._running = False
         self._paused_for_user = False

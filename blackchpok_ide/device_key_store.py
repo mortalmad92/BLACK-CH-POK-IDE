@@ -799,3 +799,33 @@ def repair_configured_wallet(local_dir: Path, cloud_dir: Path, *,
     if address is None:
         raise PermissionError("No configured encrypted wallet.")
     return repair_pinned_wallet_copies(address, local_dir, cloud_dir, consent=True)
+
+
+def repair_configured_owner(local_dir: Path, cloud_dir: Path, owner_passphrase: str, *,
+                            consent: bool = False) -> tuple[str, str]:
+    """Repair only the native-pinned owner revision, without granting a session."""
+    if consent is not True:
+        raise PermissionError("Explicit owner recovery consent required.")
+    policy = load_startup_policy(local_dir)
+    if policy is None or policy[1] is None:
+        raise PermissionError("No configured owner revision.")
+    revision, digest, cipher = policy[1]
+    with _LOCK, wallet_process_lock(_checkpoint_lock_path()):
+        backend = _native_backend()
+        account = _startup_account(local_dir)
+        if _parse_startup_policy(_call(backend, "get_password", account)) != policy:
+            raise PermissionError("Native owner policy changed.")
+        local, cloud = vault._revision_dirs(local_dir, cloud_dir, revision, owner=True)
+        _, encrypted, _ = vault._owner_revision_material(revision, owner_passphrase,
+                                                            local, cloud, digest)
+        if not hmac.compare_digest(hashlib.sha256(encrypted).hexdigest(), cipher):
+            raise PermissionError("Owner ciphertext differs from native pin.")
+        vault.recover_owner_revision(revision, owner_passphrase, local_dir, cloud_dir,
+                                      expected_manifest_sha256=digest)
+        from .encrypted_owner_storage import EncryptedOwnerSigner
+        signer = EncryptedOwnerSigner(revision, digest, local_dir, cloud_dir, consent=True)
+        if not hmac.compare_digest(signer.ciphertext_digest(), cipher):
+            raise PermissionError("Owner recovery verification failed.")
+        if _parse_startup_policy(_call(backend, "get_password", account)) != policy:
+            raise PermissionError("Native owner policy changed during recovery.")
+        return revision, digest

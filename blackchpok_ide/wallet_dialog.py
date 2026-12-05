@@ -301,6 +301,23 @@ def offer_configured_wallet_repair(parent) -> bool:
                 "Конфліктні копії не перезаписуються. Після відновлення перезапустіть IDE.",
                 parent=parent):
             device.repair_configured_wallet(local, cloud, consent=True)
+            policy = device.load_startup_policy(local)
+            if policy is not None and policy[1] is not None:
+                from .encrypted_owner_storage import EncryptedOwnerSigner
+                revision, digest, cipher = policy[1]
+                try:
+                    signer = EncryptedOwnerSigner(revision, digest, local, cloud, consent=True)
+                    if signer.ciphertext_digest() != cipher:
+                        raise PermissionError("Owner ciphertext changed.")
+                except Exception:
+                    phrase = simpledialog.askstring(title, "Незалежна фраза відновлення захищеної копії:",
+                                                     show="*", parent=parent)
+                    if not phrase:
+                        return True
+                    try:
+                        device.repair_configured_owner(local, cloud, phrase, consent=True)
+                    finally:
+                        phrase = None
             messagebox.showinfo(title, "Зашифровані копії перевірено. Перезапустіть IDE.", parent=parent)
         return True
     except Exception:
@@ -531,10 +548,14 @@ class WalletCabinetDialog(tk.Toplevel):
         return allowed
 
     def _activate_member_encrypted_startup(self) -> None:
-        """Opt in after backup and enrollment; owner migration is not offered here."""
+        WalletCabinetDialog._activate_encrypted_startup_impl(self, owner=False)
+
+    @staticmethod
+    def _activate_encrypted_startup_impl(self, *, owner: bool = False) -> None:
         title = "BlackChpok · Активація зашифрованого гаманця"
         chain = self.node.chain
-        password = pin = code = ""
+        password = pin = code = phrase = ""
+        options = {}
         try:
             if not messagebox.askyesno(title,
                     "Активувати зашифрований гаманець після перезапуску IDE? "
@@ -543,8 +564,21 @@ class WalletCabinetDialog(tk.Toplevel):
                     parent=self):
                 return
             cloud = swarm_mesh.find_desktop_gdrive_vault()
-            if cloud is None or chain._owner_migration_evidence(cloud):
-                raise PermissionError("Member-only activation unavailable.")
+            if cloud is None or bool(chain._owner_migration_evidence(cloud)) != owner:
+                raise PermissionError("Incorrect activation role.")
+            if owner:
+                if not self._require_owner_access() or not chain.is_owner():
+                    raise PermissionError("Existing owner authorization required.")
+                revision = simpledialog.askstring(title, "Ідентифікатор незалежної версії OWNER:", parent=self)
+                if revision is None or not re.fullmatch(r"[0-9a-f]{32}", revision.strip().lower()):
+                    return
+                digest = simpledialog.askstring(title, "Довірена контрольна сума OWNER (64 hex):", parent=self)
+                if digest is None or not re.fullmatch(r"[0-9a-f]{64}", digest.strip().lower()):
+                    return
+                phrase = simpledialog.askstring(title, "Незалежна фраза відновлення OWNER:", show="*", parent=self)
+                if not phrase:
+                    return
+                options["owner_authorization"] = (revision.strip().lower(), digest.strip().lower(), phrase)
             data = chain._read_wallet_data()
             if data.get("auth_salt") or data.get("auth_verifier"):
                 password = simpledialog.askstring(title, "Чинний майстер-пароль:", show="*", parent=self)
@@ -553,12 +587,15 @@ class WalletCabinetDialog(tk.Toplevel):
                 pin = simpledialog.askstring(title, "Чинний PIN гаманця:", show="*", parent=self)
                 if pin is None:
                     return
-            if chain.is_2fa_confirmed() or chain.get_onchain_2fa_commitment():
+            if (chain.is_2fa_confirmed() or chain.get_onchain_2fa_commitment()
+                    or (owner and chain.get_onchain_2fa_commitment(swarm_mesh.OWNER_TREASURY_ADDRESS))):
                 code = ask_2fa_numpad_dialog(self, chain, title, "Підтвердьте активацію через Google Authenticator.")
                 if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
                     return
+            if owner and not self._require_owner_access():
+                return
             result = chain.prepare_encrypted_startup(consent=True, current_password=password,
-                                                     current_pin=pin, totp_code=code)
+                                                     current_pin=pin, totp_code=code, **options)
             if result != "ENCRYPTED_STARTUP_SELECTED_RESTART_REQUIRED":
                 raise PermissionError("Startup activation not confirmed.")
         except Exception:
@@ -566,7 +603,8 @@ class WalletCabinetDialog(tk.Toplevel):
                 "Не видаляйте ключі.", parent=self)
             return
         finally:
-            password = pin = code = None
+            options.clear()
+            password = pin = code = phrase = None
         self.master._chpok_2fa_verified_until = 0.0
         self._encrypted_owner_session = None
         # Do not leave the legacy worker or network service writing after the
@@ -579,6 +617,30 @@ class WalletCabinetDialog(tk.Toplevel):
                 pass
         messagebox.showinfo(title, "Режим вибрано. Перезапустіть IDE для відкриття зашифрованого гаманця.", parent=self)
         self._on_close()
+
+    def _activate_owner_encrypted_startup(self) -> None:
+        WalletCabinetDialog._activate_encrypted_startup_impl(self, owner=True)
+
+    def _repair_active_encrypted_owner(self) -> None:
+        title = "BlackChpok · Відновлення захищених копій"
+        phrase = None
+        try:
+            if not messagebox.askyesno(title, "Відновити відсутні файли довіреної незалежної версії? "
+                    "Це не надає адміністративних прав.", parent=self):
+                return
+            phrase = simpledialog.askstring(title, "Незалежна фраза відновлення:", show="*", parent=self)
+            if not phrase:
+                return
+            if self.node.chain.repair_encrypted_owner_storage(phrase, consent=True) != "ENCRYPTED_OWNER_REPAIRED":
+                raise PermissionError("Repair not verified.")
+            self._encrypted_owner_session = None
+            self.master._chpok_2fa_verified_until = 0.0
+            messagebox.showinfo(title, "Копії підтверджено. Повторно відкрийте кабінет.", parent=self)
+            self._on_close()
+        except Exception:
+            messagebox.showwarning(title, "Відновлення не підтверджено. Не видаляйте ключі.", parent=self)
+        finally:
+            phrase = None
 
     def _repair_active_encrypted_wallet(self) -> None:
         title = "BlackChpok · Відновлення копій"
@@ -879,7 +941,7 @@ class WalletCabinetDialog(tk.Toplevel):
 
     def _run_owner_gpu_subagent_test(self, status_lbl: tk.Label | None = None) -> None:
         """Runs a realistic Warmup + 3-request heavy load P2P GPU subagent simulation on native://blackchpok."""
-        if not self._require_owner_access() or not self.node.chain.is_owner():
+        if not self._require_owner_access():
             return
         if status_lbl is not None:
             status_lbl.configure(text="\u23f3 \u041f\u0440\u043e\u0433\u0440\u0456\u0432 GPU (Warmup) + 3 \u043d\u0430\u0432\u0430\u043d\u0442\u0430\u0436\u0443\u0432\u0430\u043b\u044c\u043d\u0456 \u0437\u0430\u043f\u0438\u0442\u0438...", fg=theme.WARN)
@@ -892,8 +954,8 @@ class WalletCabinetDialog(tk.Toplevel):
             try:
                 with tempfile.TemporaryDirectory(prefix="chpok_ide_loadtest_") as tmp:
                     t_dir = Path(tmp)
-                    w_node = swarm_mesh.GlobalNeuroMeshNode()
-                    w_node.chain = swarm_mesh.BlackChpokChain(data_dir=t_dir / "w_chain", isolated=True)
+                    w_node = swarm_mesh.GlobalNeuroMeshNode(
+                        chain=swarm_mesh.BlackChpokChain(data_dir=t_dir / "w_chain", isolated=True))
                     _w_priv, _w_pub = swarm_mesh.generate_ed25519_keypair(f"sim_worker_{time.time_ns()}")
                     w_node.chain.private_key_hex = _w_priv
                     w_node.chain.public_key_hex = _w_pub
@@ -904,8 +966,8 @@ class WalletCabinetDialog(tk.Toplevel):
 
                     # ???????? ??????????? ???????? ??????? ?? ??????? Genesis ??? ??????? ?????????? 3 ???????? ?????
                     w_node.chain.blocks = [w_node.chain.blocks[0]]
-                    c_node = swarm_mesh.GlobalNeuroMeshNode()
-                    c_node.chain = swarm_mesh.BlackChpokChain(data_dir=t_dir / "c_chain", isolated=True)
+                    c_node = swarm_mesh.GlobalNeuroMeshNode(
+                        chain=swarm_mesh.BlackChpokChain(data_dir=t_dir / "c_chain", isolated=True))
                     c_node.chain.params = dict(self.node.chain.params)
                     c_node.chain.blocks = [w_node.chain.blocks[0]]
                     # ?????????????? ???????? ?????????? ? ????????? ??????? ?????? (?? ???????? ??? ???? ?? mainnet)
@@ -940,11 +1002,11 @@ class WalletCabinetDialog(tk.Toplevel):
                     p2p_c = swarm_p2p.SwarmP2PEngine(c_node, port=39932)
                     p2p_w.disable_background_discovery = True
                     p2p_c.disable_background_discovery = True
-                    p2p_w.start()
-                    p2p_c.start()
-                    p2p_w.add_peer("http://127.0.0.1:39932")
-                    p2p_c.add_peer("http://127.0.0.1:39931")
                     try:
+                        if not p2p_w.start() or not p2p_c.start():
+                            raise RuntimeError("Isolated loopback P2P startup failed.")
+                        p2p_w.add_peer(f"http://127.0.0.1:{p2p_c.port}")
+                        p2p_c.add_peer(f"http://127.0.0.1:{p2p_w.port}")
                         # 1. Warmup GPU ????? ????????? ????? (??? ??????????? ??????)
                         n_client.chat([{"role": "user", "content": "Warmup GPU."}], max_tokens=10, temperature=0.2)
 
@@ -974,7 +1036,7 @@ class WalletCabinetDialog(tk.Toplevel):
                             total_dt += dt_req
 
                         # 3. ????? ?? (p2p_c) ??????????? ???????? ?? P2P ? ????? ????? (?? fallback ?? ????? ?????????-????????? ?????? ??????)
-                        p2p_c.sync_with_peer("http://127.0.0.1:39931")
+                        p2p_c.sync_with_peer(f"http://127.0.0.1:{p2p_w.port}")
                         time.sleep(0.3)
                         if len(c_node.chain.blocks) < len(w_node.chain.blocks):
                             # ????????? ????????????? ????? ???, ?? ???? ????????? ? JSON-????????? P2P /chain
@@ -1096,7 +1158,7 @@ class WalletCabinetDialog(tk.Toplevel):
                 q = self.exp_search_v.get().strip().lower() if hasattr(self, "exp_search_v") else ""
                 scope = self.exp_scope_v.get() if hasattr(self, "exp_scope_v") else "mine"
                 my_addrs = {self.node.chain.address}
-                if self.node.chain.is_owner():
+                if allowed:
                     my_addrs.add(swarm_mesh.OWNER_TREASURY_ADDRESS)
                 blocks = self.node.chain.blocks
                 page_lim = int(getattr(self, "_exp_page_limit", 250))
@@ -1623,12 +1685,22 @@ class WalletCabinetDialog(tk.Toplevel):
                           command=self._activate_member_encrypted_startup, bg=theme.BG_INPUT,
                           fg=theme.FG, relief="flat", font=theme.font(9),
                           padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=10, pady=(0, 10))
+            elif cloud is not None and self._owner_access_allowed() and self.node.chain.is_owner():
+                tk.Button(backup_card, text="Активувати зашифровані MEMBER та OWNER",
+                          command=self._activate_owner_encrypted_startup, bg=theme.BG_INPUT,
+                          fg=theme.FG, relief="flat", font=theme.font(9),
+                          padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=10, pady=(0, 10))
         else:
             tk.Button(backup_card, text="Відновити відсутні зашифровані копії",
                       command=self._repair_active_encrypted_wallet, bg=theme.BG_INPUT,
                       fg=theme.FG, relief="flat", font=theme.font(9),
                       padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=10, pady=(0, 6))
             if getattr(self.node.chain, "_startup_selection_required", False) is True:
+                if getattr(self.node.chain, "_configured_owner_pin", None) is not None:
+                    tk.Button(backup_card, text="Відновити незалежну захищену копію",
+                              command=self._repair_active_encrypted_owner, bg=theme.BG_INPUT,
+                              fg=theme.FG, relief="flat", font=theme.font(9),
+                              padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=10, pady=(0, 6))
                 tk.Button(backup_card, text="Закріпити контрольну точку блокчейну",
                           command=self._advance_encrypted_ledger_anchor, bg=theme.BG_INPUT,
                           fg=theme.FG, relief="flat", font=theme.font(9),
@@ -2391,7 +2463,7 @@ class WalletCabinetDialog(tk.Toplevel):
 
         tk.Button(
             owner_tools_row, text="\u21bb \u041e\u043f\u0438\u0442\u0430\u0442\u0438 Mainline DHT",
-            command=lambda: self._publish_seed_to_gh(dht_stat_lbl) if self._require_owner_access() and self.node.chain.is_owner() else None,
+            command=lambda: self._publish_seed_to_gh(dht_stat_lbl) if self._require_owner_access() else None,
             bg=theme.BG_INPUT, fg=theme.ACCENT, activebackground=theme.BORDER_SOFT,
             font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=6, cursor="hand2",
         ).grid(row=0, column=0, sticky="ew", padx=(0, 4))

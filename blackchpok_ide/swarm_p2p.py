@@ -179,14 +179,16 @@ class SwarmP2PEngine:
         self.node = node
         self.port = int(port) if int(port) > 0 else random.randint(25000, 62000)
         self.infer_callback = infer_callback
-        self.disable_background_discovery = False
+        self._isolated_node = getattr(node.chain, "_isolated", False) is True
+        self.disable_background_discovery = self._isolated_node
         self.public_url = ""
         self._running = False
         self._server: ThreadingHTTPServer | None = None
         self.peers: dict[str, dict[str, Any]] = {}
-        for bp in BOOTSTRAP_PEERS:
-            self.peers[bp.rstrip("/")] = {"url": bp.rstrip("/"), "last_seen": 0.0}
-        self._load_saved_peers()
+        if not self._isolated_node:
+            for bp in BOOTSTRAP_PEERS:
+                self.peers[bp.rstrip("/")] = {"url": bp.rstrip("/"), "last_seen": 0.0}
+            self._load_saved_peers()
 
     def _peers_file(self) -> Path:
         return self.node.chain.wallet_path.with_name("swarm_peers.json")
@@ -359,7 +361,7 @@ class SwarmP2PEngine:
         for _attempt in range(25):
             cand_port = self.port if _attempt == 0 else random.randint(25000, 62000)
             try:
-                self._server = ThreadingHTTPServer(("0.0.0.0", cand_port), _SwarmHandler)
+                self._server = ThreadingHTTPServer(("127.0.0.1" if self._isolated_node else "0.0.0.0", cand_port), _SwarmHandler)
                 self._server.timeout = 0.15
                 self.port = cand_port
                 if not self.disable_background_discovery:
@@ -374,7 +376,8 @@ class SwarmP2PEngine:
 
         self._running = True
         global ACTIVE_SWARM_ENGINE
-        ACTIVE_SWARM_ENGINE = self
+        if not self._isolated_node:
+            ACTIVE_SWARM_ENGINE = self
 
         def _serve_safe(srv: ThreadingHTTPServer) -> None:
             try:
@@ -415,6 +418,15 @@ class SwarmP2PEngine:
 
     def _allow_peer_subnet(self, peer_url: str) -> bool:
         try:
+            if self._isolated_node:
+                # Restrict isolated simulations to literal IPv4 loopback
+                # URLs; no DNS, userinfo, path, query or external peers.
+                from urllib.parse import urlsplit
+                parsed = urlsplit(peer_url)
+                return (parsed.scheme == "http" and parsed.hostname == "127.0.0.1"
+                        and parsed.netloc == f"127.0.0.1:{parsed.port}"
+                        and 0 < parsed.port <= 65535
+                        and not (parsed.path or parsed.query or parsed.fragment))
             host = peer_url.split("://", 1)[-1].split(":", 1)[0].strip("[]")
             if host in ("127.0.0.1", "localhost", "::1"):
                 return True
@@ -454,6 +466,8 @@ class SwarmP2PEngine:
         return u in self.peers
 
     def sync_with_peer(self, peer_url: str) -> bool:
+        if self._isolated_node and not self._allow_peer_subnet(peer_url):
+            return False
         if not self.disable_background_discovery:
             self.punch_peer_nat(peer_url)
         try:

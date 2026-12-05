@@ -429,6 +429,7 @@ class EncryptedRepairDialogTests(unittest.TestCase):
             self.assertFalse(wallet_dialog.offer_configured_wallet_repair(self.ui))
             repair.assert_not_called()
         with patch.object(device_key_store, "load_startup_selection", return_value="fixture"), patch.object(
+                device_key_store, "load_startup_policy", return_value=("fixture", None)), patch.object(
                 device_key_store, "repair_configured_wallet") as repair, patch.object(
                 wallet_dialog.swarm_mesh, "find_desktop_gdrive_vault", return_value="fixture-cloud"):
             self.assertTrue(wallet_dialog.offer_configured_wallet_repair(self.ui))
@@ -480,6 +481,42 @@ class MemberActivationDialogTests(unittest.TestCase):
         self.ask_2fa_numpad_dialog.return_value = "REBIND_NEEDED"
         self.invoke()
         self.chain.prepare_encrypted_startup.assert_not_called()
+
+
+class OwnerActivationDialogTests(MemberActivationDialogTests):
+    # Inherited tests continue to cover the separate member-only action.
+    def test_owner_activation_forwards_independent_credentials(self):
+        self.chain._owner_migration_evidence.return_value = True
+        self.chain.is_owner.return_value = True
+        self.ui._require_owner_access = Mock(return_value=True)
+        revision, digest, phrase = "a"*32, "b"*64, "synthetic independent owner phrase"
+        self.simpledialog.askstring.side_effect = [revision, digest, phrase, "old password", "1234"]
+        wallet_dialog.WalletCabinetDialog._activate_owner_encrypted_startup(self.ui)
+        self.chain.prepare_encrypted_startup.assert_called_once_with(
+            consent=True, current_password="old password", current_pin="1234", totp_code="123456",
+            owner_authorization=(revision, digest, phrase))
+        self.ui.node.stop.assert_called_once()
+        self.ui._on_close.assert_called_once()
+
+    def test_owner_activation_aborts_if_owner_proof_revoked(self):
+        self.chain._owner_migration_evidence.return_value = True
+        self.chain.is_owner.return_value = True
+        self.ui._require_owner_access = Mock(side_effect=[True, False])
+        self.simpledialog.askstring.side_effect = ["a"*32, "b"*64, "synthetic phrase", "old password", "1234"]
+        wallet_dialog.WalletCabinetDialog._activate_owner_encrypted_startup(self.ui)
+        self.chain.prepare_encrypted_startup.assert_not_called()
+        self.ui.node.stop.assert_not_called()
+
+    def test_owner_repair_requires_independent_phrase_and_does_not_grant_role(self):
+        self.chain.repair_encrypted_owner_storage.return_value = "ENCRYPTED_OWNER_REPAIRED"
+        self.simpledialog.askstring.side_effect = [None, "synthetic independent phrase"]
+        wallet_dialog.WalletCabinetDialog._repair_active_encrypted_owner(self.ui)
+        self.chain.repair_encrypted_owner_storage.assert_not_called()
+        wallet_dialog.WalletCabinetDialog._repair_active_encrypted_owner(self.ui)
+        self.chain.repair_encrypted_owner_storage.assert_called_once_with(
+            "synthetic independent phrase", consent=True)
+        self.assertIsNone(self.ui._encrypted_owner_session)
+        self.ui._on_close.assert_called_once()
 
 
 if __name__ == "__main__":

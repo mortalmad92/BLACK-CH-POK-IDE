@@ -959,6 +959,67 @@ class RecoveryCheckpointTests(unittest.TestCase):
             self.assertTrue(mesh.BlackChpokChain(data_dir=self.local)._encrypted_wallet_mode)
 
 
+    def test_configured_owner_repair_restores_only_missing_ciphertext(self):
+        legacy, raw, owner_raw, auth = self._owner_startup_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            legacy.prepare_encrypted_startup(consent=True, owner_authorization=auth)
+            chain = mesh.BlackChpokChain(data_dir=self.local)
+            local, cloud = vault._revision_dirs(self.local, self.cloud, auth[0], owner=True)
+            encrypted = (local / vault._NAMES["owner"]).read_bytes()
+            (cloud / vault._NAMES["owner"]).unlink()
+            (cloud / vault._MANIFEST).unlink()
+            with self.assertRaises(ValueError):
+                device.repair_configured_owner(self.local, self.cloud, "wrong synthetic phrase", consent=True)
+            self.assertFalse((cloud / vault._NAMES["owner"]).exists())
+            self.assertEqual(chain.repair_encrypted_owner_storage(auth[2], consent=True),
+                             "ENCRYPTED_OWNER_REPAIRED")
+            self.assertEqual((cloud / vault._NAMES["owner"]).read_bytes(), encrypted)
+            self.assertEqual(chain.configured_owner_checkpoint(), auth[:2])
+            self.assertFalse(chain.is_owner())
+            self.assertNotIn(auth[2], repr(self.entries))
+        self.assertEqual(legacy.wallet_path.read_bytes(), raw)
+        self.assertEqual(legacy.owner_key_path.read_bytes(), owner_raw)
+
+    def test_owner_repair_checks_native_cipher_pin_before_writing(self):
+        legacy, _, _, auth = self._owner_startup_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            legacy.prepare_encrypted_startup(consent=True, owner_authorization=auth)
+            _, cloud = vault._revision_dirs(self.local, self.cloud, auth[0], owner=True)
+            path = cloud / vault._NAMES["owner"]
+            path.unlink()
+            account = (device._SERVICE, device._startup_account(self.local))
+            policy = json.loads(self.entries[account])
+            policy["owner"][2] = "0"*64
+            self.entries[account] = json.dumps(policy)
+            with self.assertRaises(PermissionError):
+                device.repair_configured_owner(self.local, self.cloud, auth[2], consent=True)
+            self.assertFalse(path.exists())
+
+    def test_member_policy_does_not_allow_owner_recovery(self):
+        legacy, _ = self._prepare_startup_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            legacy.prepare_encrypted_startup(consent=True)
+            with self.assertRaises(PermissionError):
+                device.repair_configured_owner(self.local, self.cloud, self.password, consent=True)
+
+    def test_simulation_node_uses_injected_chain_without_live_constructor(self):
+        from blackchpok_ide import swarm_p2p
+        chain = mesh.BlackChpokChain(data_dir=self.local, isolated=True)
+        with patch.object(mesh, "verify_swarm_eligibility", return_value=Mock()), patch.object(
+                mesh, "BlackChpokChain", side_effect=AssertionError("Unexpected live chain")) as live:
+            node = mesh.GlobalNeuroMeshNode(chain=chain)
+            self.assertIs(node.chain, chain)
+            live.assert_not_called()
+        engine = swarm_p2p.SwarmP2PEngine(node)
+        self.assertTrue(engine.disable_background_discovery)
+        self.assertEqual(engine.peers, {})
+        self.assertTrue(engine._allow_peer_subnet("http://127.0.0.1:39931"))
+        for peer in ("http://example.invalid:39931", "http://localhost:39931",
+                     "http://127.0.0.1:39931/path", "http://127.0.0.1:39931@evil.invalid"):
+            self.assertFalse(engine._allow_peer_subnet(peer))
+            self.assertFalse(engine.sync_with_peer(peer))
+
+
 class WalletProcessLockTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
