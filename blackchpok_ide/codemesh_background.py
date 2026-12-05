@@ -200,7 +200,7 @@ class BackgroundExecutor:
 
             def should_stop():
                 return (cancel.is_set() or self._stopping.is_set()
-                        or lease.stop_requested or int(self.clock()) >= request.deadline)
+                        or self.gate.remote_should_stop(lease) or int(self.clock()) >= request.deadline)
 
             if should_stop():
                 backend_returned = True  # Never started.
