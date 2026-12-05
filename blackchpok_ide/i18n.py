@@ -1,65 +1,104 @@
 """Professional bilingual engine (UA <-> EN) + crisp flag icons for BlackChpok IDE."""
 from __future__ import annotations
 
+import json
+import logging
+import os
 from pathlib import Path
-import time as _time_i18n
+import re
+import tempfile
 import tkinter as tk
 from tkinter import ttk
+from weakref import WeakSet
 
-_LANG_FILE = Path.home() / ".blackchpok_lang"
-_CURRENT_LANG = "uk"
-_LAST_LANG_READ = float("-inf")
-_FLAG_CACHE: dict[str, tk.PhotoImage] = {}
+from .config import app_data_dir
+
+LOG = logging.getLogger(__name__)
+LANGUAGE_CHANGED = "<<UILanguageChanged>>"
+_CURRENT_LANG: str | None = None
+_FLAG_CACHE: dict[tuple, tk.PhotoImage] = {}
+_OPEN_WINDOWS = WeakSet()
 
 
-def get_lang() -> str:
-    global _CURRENT_LANG, _LAST_LANG_READ
-    now = _time_i18n.monotonic()
-    if now - _LAST_LANG_READ < 1.0:
-        return _CURRENT_LANG
-    _LAST_LANG_READ = now
-    for path in (_APPDATA_LANG_FILE, _LANG_FILE):
+def language_path() -> Path:
+    return app_data_dir() / "lang.txt"
+
+
+def _read_language() -> str:
+    canonical = language_path()
+    legacy = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    for path in dict.fromkeys((canonical, legacy / "BlackChpokIDE" / "lang.txt",
+                               Path.home() / ".blackchpok_lang")):
         try:
             value = path.read_text(encoding="utf-8").strip().lower()
         except (OSError, UnicodeError):
             continue
         if value in ("uk", "en"):
-            _CURRENT_LANG = value
-            break
+            if path != canonical:
+                _persist_language(value)
+            return value
+    return "uk"
+
+
+def get_lang() -> str:
+    global _CURRENT_LANG
+    if _CURRENT_LANG is None:
+        _CURRENT_LANG = _read_language()
     return _CURRENT_LANG
 
 
-def set_lang(lang: str) -> str:
-    global _CURRENT_LANG, _LAST_LANG_READ
-    val = "en" if str(lang or "").strip().lower().startswith("en") else "uk"
-    _CURRENT_LANG = val
-    _LAST_LANG_READ = _time_i18n.monotonic()
+def _persist_language(language: str) -> None:
+    path = language_path()
+    pending = None
     try:
-        _persist_lang_everywhere(val)
-        notify_all_windows(val)
-    except Exception:
-        pass
-    return val
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                         dir=path.parent, delete=False) as output:
+            pending = Path(output.name)
+            output.write(language + "\n")
+        pending.replace(path)
+    except OSError:
+        LOG.warning("Could not save the interface language", exc_info=True)
+    finally:
+        if pending is not None and pending.exists():
+            try:
+                pending.unlink()
+            except OSError:
+                LOG.debug("Could not remove temporary language file", exc_info=True)
 
 
-_LAST_TOGGLE_TS = 0.0
+def set_lang(lang: str) -> str:
+    global _CURRENT_LANG
+    language = "en" if str(lang).strip().lower().startswith("en") else "uk"
+    _CURRENT_LANG = language
+    _persist_language(language)
+    notify_all_windows(language)
+    return language
+
 
 def toggle_lang() -> str:
-    global _LAST_TOGGLE_TS
-    now = _time_i18n.monotonic()
-    if now - _LAST_TOGGLE_TS < 0.25:
-        return get_lang()
-    _LAST_TOGGLE_TS = now
     return set_lang("en" if get_lang() == "uk" else "uk")
 
 
-def get_flag_icon(lang: str) -> tk.PhotoImage | None:
+def get_flag_icon(lang: str, master=None) -> tk.PhotoImage | None:
     code = "en" if str(lang).lower().startswith("en") else "uk"
-    if code in _FLAG_CACHE:
-        return _FLAG_CACHE[code]
+    root = master._root() if master is not None else tk._default_root
+    key = (root, code)
+    if key in _FLAG_CACHE:
+        return _FLAG_CACHE[key]
+    if root is None:
+        return None
+    if not getattr(root, "_language_flags_bound", False):
+        def release_flags(event):
+            if event.widget is root:
+                for flag_key in tuple(_FLAG_CACHE):
+                    if flag_key[0] is root:
+                        del _FLAG_CACHE[flag_key]
+        root.bind("<Destroy>", release_flags, add="+")
+        root._language_flags_bound = True
     try:
         w, h = 18, 12
-        img = tk.PhotoImage(width=w, height=h)
+        img = tk.PhotoImage(width=w, height=h, master=root)
         if code == "uk":
             img.put("#0057B7", to=(0, 0, w, h // 2))
             img.put("#FFD700", to=(0, h // 2, w, h))
@@ -74,7 +113,7 @@ def get_flag_icon(lang: str) -> tk.PhotoImage | None:
             img.put("#FFFFFF", to=(7, 0, 11, h))
             img.put("#C8102E", to=(0, 5, w, 7))
             img.put("#C8102E", to=(8, 0, 10, h))
-        _FLAG_CACHE[code] = img
+        _FLAG_CACHE[key] = img
         return img
     except Exception:
         return None
@@ -155,201 +194,193 @@ _PAIRS: list[tuple[str, str]] = [
     ("\u0423 \u0447\u0435\u0440\u0437\u0456", "Queued"),
 ]
 
-_UK_TO_EN = {u: e for u, e in _PAIRS}
-_EN_TO_UK = {e: u for u, e in reversed(_PAIRS)}
+_UK_TO_EN = dict(_PAIRS)
+try:
+    catalog = json.loads(Path(__file__).with_name("locale_uk_en.json").read_text(encoding="utf-8"))
+    for source, translated in catalog.items():
+        _UK_TO_EN.setdefault(source, translated)
+except (OSError, ValueError, AttributeError):
+    LOG.warning("Could not load the interface translation catalog")
+
+for entry in _STRINGS.values():
+    _UK_TO_EN.setdefault(entry["uk"], entry["en"])
+_EN_TO_UK = {en: uk for uk, en in reversed(tuple(_UK_TO_EN.items()))}
+_CAPTION = re.compile(r"^(?P<leading>[^\w]*)(?P<label>.*?)(?P<trailing>[ ▾▸…:.]*)$", re.DOTALL)
 
 
 def translate_text(text: str, target_lang: str | None = None) -> str:
-    if not text or not isinstance(text, str):
+    if not isinstance(text, str) or not text.strip():
         return text
-    lang = target_lang or get_lang()
-    mapping = _UK_TO_EN if lang == "en" else _EN_TO_UK
+    mapping = _UK_TO_EN if (target_lang or get_lang()) == "en" else _EN_TO_UK
     stripped = text.strip()
-    if stripped in mapping:
-        return text.replace(stripped, mapping[stripped], 1)
-    out = text
-    for src, dst in sorted(mapping.items(), key=lambda kv: -len(kv)):
-        if len(src) >= 6 and src in out:
-            out = out.replace(src, dst)
-    return out
+    translated = mapping.get(stripped)
+    if translated is not None:
+        return text.replace(stripped, translated, 1)
+    match = _CAPTION.fullmatch(text)
+    if match is not None:
+        leading, label, trailing = match.groups()
+        translated = mapping.get(label)
+        if translated is not None:
+            return leading + translated + trailing
+    return text
 
 
 def tr(key: str) -> str:
-    lang = get_lang()
     entry = _STRINGS.get(key)
-    if entry:
-        return entry.get(lang) or entry.get("uk") or key
-    return translate_text(key, lang)
+    return entry[get_lang()] if entry else translate_text(key)
+
+
+_WIDGET_INIT = tk.Widget.__init__
+_WIDGET_CONFIGURE = tk.Widget.configure
+_WM_TITLE = tk.Wm.wm_title
+_MENU_ADD = tk.Menu.add
+_NOTEBOOK_ADD = ttk.Notebook.add
+_NOTEBOOK_TAB = ttk.Notebook.tab
+_TREE_HEADING = ttk.Treeview.heading
+_TOPLEVEL_INIT = tk.Toplevel.__init__
+
+
+def _localized_options(options, widget):
+    if (not isinstance(options, dict) or not isinstance(options.get("text"), str)
+            or getattr(widget, "_ui_preserve_text", False)):
+        return options
+    widget._ui_source_text = options["text"]
+    return {**options, "text": translate_text(options["text"])}
+
+
+def _widget_init(self, master, widgetName, cnf=None, kw=None, extra=()):
+    _WIDGET_INIT(self, master, widgetName, _localized_options(cnf or {}, self),
+                 _localized_options(kw or {}, self), extra)
+
+
+def _widget_configure(self, cnf=None, **kw):
+    return _WIDGET_CONFIGURE(self, _localized_options(cnf, self),
+                             **_localized_options(kw, self))
+
+
+def _wm_title(self, string=None):
+    if not isinstance(string, str):
+        return _WM_TITLE(self, string)
+    self._ui_source_title = string
+    return _WM_TITLE(self, translate_text(string))
+
+
+def _menu_add(self, itemType, cnf=None, **kw):
+    options = {**(cnf or {}), **kw}
+    source = options.get("label")
+    if isinstance(source, str):
+        options["label"] = translate_text(source)
+    result = _MENU_ADD(self, itemType, options)
+    if isinstance(source, str):
+        sources = self.__dict__.setdefault("_ui_menu_sources", {})
+        sources[self.index("end")] = (source, options["label"])
+    return result
+
+
+def _track_column(widget, attr, key, option, options):
+    source = options.get(option)
+    if isinstance(source, str):
+        widget.__dict__.setdefault(attr, {})[key] = source
+        options[option] = translate_text(source)
+
+
+def _notebook_add(self, child, **kw):
+    _track_column(self, "_ui_tabs", str(child), "text", kw)
+    return _NOTEBOOK_ADD(self, child, **kw)
+
+
+def _notebook_tab(self, tab_id, option=None, **kw):
+    if "text" in kw:
+        child = self.tabs()[self.index(tab_id)]
+        _track_column(self, "_ui_tabs", child, "text", kw)
+    return _NOTEBOOK_TAB(self, tab_id, option, **kw)
+
+
+def _tree_heading(self, column, option=None, **kw):
+    _track_column(self, "_ui_headings", column, "text", kw)
+    return _TREE_HEADING(self, column, option, **kw)
 
 
 def apply_to_widget_tree(root: tk.Misc | None, target_lang: str | None = None) -> None:
-    if root is None:
+    if root is None or not root.winfo_exists():
         return
     lang = target_lang or get_lang()
-
-    def _walk(w: tk.Misc) -> None:
-        try:
-            if isinstance(w, tk.Menu):
-                end_idx = w.index("end")
-                if end_idx is not None:
-                    for idx in range(end_idx + 1):
-                        try:
-                            lbl = w.entrycget(idx, "label")
-                            if lbl:
-                                nl = translate_text(lbl, lang)
-                                if nl != lbl:
-                                    w.entryconfigure(idx, label=nl)
-                        except Exception:
-                            pass
-            elif isinstance(w, ttk.Notebook):
-                for tab_id in w.tabs():
-                    try:
-                        tt = w.tab(tab_id, "text")
-                        if isinstance(tt, str) and tt.strip():
-                            nt = translate_text(tt, lang)
-                            if nt != tt:
-                                w.tab(tab_id, text=nt)
-                    except Exception:
-                        pass
-            else:
-                cur_txt = w.cget("text")
-                if isinstance(cur_txt, str) and cur_txt.strip():
-                    new_txt = translate_text(cur_txt, lang)
-                    if new_txt != cur_txt:
-                        w.configure(text=new_txt)
-        except Exception:
-            pass
-        try:
-            for ch in w.winfo_children():
-                _walk(ch)
-        except Exception:
-            pass
-
-    _walk(root)
-
-import weakref as _weakref_i18n
-
-_APPDATA_LANG_FILE = Path.home() / "AppData" / "Roaming" / "BlackChpokIDE" / "lang.txt"
-_OPEN_WINDOWS: list = []
-_LANG_LISTENERS: list = []
-
-
-def _persist_lang_everywhere(val: str) -> None:
-    for fp in (_LANG_FILE, _APPDATA_LANG_FILE):
-        try:
-            fp.parent.mkdir(parents=True, exist_ok=True)
-            fp.write_text(val, encoding="utf-8")
-        except Exception:
-            pass
-
-
-def on_lang_change(callback) -> None:
-    if callback not in _LANG_LISTENERS:
-        _LANG_LISTENERS.append(callback)
+    pending = [root]
+    while pending:
+        widget = pending.pop()
+        pending.extend(child for child in widget.winfo_children()
+                       if not isinstance(child, tk.Toplevel))
+        source = getattr(widget, "_ui_source_text", None)
+        if source is not None:
+            translated = translate_text(source, lang)
+            if widget.cget("text") != translated:
+                _WIDGET_CONFIGURE(widget, text=translated)
+        title = getattr(widget, "_ui_source_title", None)
+        if title is not None:
+            _WM_TITLE(widget, translate_text(title, lang))
+        if isinstance(widget, tk.Menu):
+            sources = getattr(widget, "_ui_menu_sources", {})
+            end = widget.index("end")
+            for index in range((end + 1) if end is not None else 0):
+                if widget.type(index) in ("tearoff", "separator"):
+                    continue
+                current = widget.entrycget(index, "label")
+                source, rendered = sources.get(index, (current, current))
+                if current != rendered:
+                    source = current
+                translated = translate_text(source, lang)
+                if translated != current:
+                    widget.entryconfigure(index, label=translated)
+                sources[index] = (source, translated)
+            widget._ui_menu_sources = sources
+        elif isinstance(widget, ttk.Notebook):
+            for child in widget.tabs():
+                source = getattr(widget, "_ui_tabs", {}).get(child)
+                if source is not None:
+                    _NOTEBOOK_TAB(widget, child, text=translate_text(source, lang))
+        elif isinstance(widget, ttk.Treeview):
+            for column, source in getattr(widget, "_ui_headings", {}).items():
+                try:
+                    _TREE_HEADING(widget, column, text=translate_text(source, lang))
+                except tk.TclError:
+                    pass
 
 
 def register_window(win: tk.Misc | None) -> None:
-    if win is None:
+    if win is None or win in _OPEN_WINDOWS:
         return
-    try:
-        _OPEN_WINDOWS.append(_weakref_i18n.ref(win))
-        lang = get_lang()
-        apply_to_widget_tree(win, lang)
-        win.after(120, lambda w=win, l=lang: apply_to_widget_tree(w, l))
-    except Exception:
-        pass
+    _OPEN_WINDOWS.add(win)
+
+    def unregister(event):
+        if event.widget is win:
+            _OPEN_WINDOWS.discard(win)
+
+    win.bind("<Destroy>", unregister, add="+")
 
 
 def notify_all_windows(target_lang: str | None = None) -> None:
     lang = target_lang or get_lang()
-    alive = []
-    for ref in _OPEN_WINDOWS:
-        w = ref()
-        if w is not None:
-            try:
-                if w.winfo_exists():
-                    alive.append(ref)
-                    apply_to_widget_tree(w, lang)
-            except Exception:
-                pass
-    _OPEN_WINDOWS[:] = alive
-    for cb in list(_LANG_LISTENERS):
+    for window in tuple(_OPEN_WINDOWS):
         try:
-            cb(lang)
-        except Exception:
-            pass
+            if not window.winfo_exists():
+                _OPEN_WINDOWS.discard(window)
+                continue
+            apply_to_widget_tree(window, lang)
+            window.event_generate(LANGUAGE_CHANGED)
+        except tk.TclError:
+            LOG.debug("Could not refresh the interface language for a window", exc_info=True)
 
 
-_ORIG_TOPLEVEL_INIT = tk.Toplevel.__init__
+def _toplevel_init(self, *args, **kwargs):
+    _TOPLEVEL_INIT(self, *args, **kwargs)
+    register_window(self)
 
 
-def _patched_toplevel_init(self, *args, **kwargs):
-    _ORIG_TOPLEVEL_INIT(self, *args, **kwargs)
-    try:
-        register_window(self)
-    except Exception:
-        pass
-
-
-if getattr(tk.Toplevel.__init__, "__name__", "") != "_patched_toplevel_init":
-    tk.Toplevel.__init__ = _patched_toplevel_init
-
-import json as _json_i18n
-
-def _load_full_locale_json() -> None:
-    try:
-        jp = Path(__file__).with_name("locale_uk_en.json")
-        if jp.is_file():
-            raw = _json_i18n.loads(jp.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                for uk, en in raw.items():
-                    if isinstance(uk, str) and isinstance(en, str) and uk and en and uk != en:
-                        _UK_TO_EN.setdefault(uk, en)
-                        _EN_TO_UK.setdefault(en, uk)
-    except Exception:
-        pass
-
-_load_full_locale_json()
-
-_ORIG_WIDGET_INIT = tk.Widget.__init__
-_ORIG_WIDGET_CONF = tk.Widget.configure
-_ORIG_NB_ADD = ttk.Notebook.add
-_ORIG_WM_TITLE = tk.Wm.wm_title
-
-def _tr_kw(kw: dict) -> None:
-    try:
-        if "text" in kw and isinstance(kw["text"], str) and kw["text"].strip():
-            kw["text"] = translate_text(kw["text"])
-    except Exception:
-        pass
-
-def _patched_widget_init(self, master, widgetName, cnf={}, kw={}, extra=()):
-    if isinstance(cnf, dict):
-        _tr_kw(cnf)
-    if isinstance(kw, dict):
-        _tr_kw(kw)
-    _ORIG_WIDGET_INIT(self, master, widgetName, cnf, kw, extra)
-
-def _patched_widget_conf(self, cnf=None, **kw):
-    if isinstance(cnf, dict):
-        _tr_kw(cnf)
-    if kw:
-        _tr_kw(kw)
-    return _ORIG_WIDGET_CONF(self, cnf, **kw)
-
-def _patched_nb_add(self, child, **kw):
-    _tr_kw(kw)
-    return _ORIG_NB_ADD(self, child, **kw)
-
-def _patched_wm_title(self, string=None):
-    if isinstance(string, str) and string.strip():
-        string = translate_text(string)
-    return _ORIG_WM_TITLE(self, string)
-
-if getattr(tk.Widget.__init__, "__name__", "") != "_patched_widget_init":
-    tk.Widget.__init__ = _patched_widget_init
-    tk.Widget.configure = _patched_widget_conf
-    tk.Widget.config = _patched_widget_conf
-    ttk.Notebook.add = _patched_nb_add
-    tk.Wm.wm_title = _patched_wm_title
-    tk.Wm.title = _patched_wm_title
+tk.Widget.__init__ = _widget_init
+tk.Widget.configure = tk.Widget.config = _widget_configure
+tk.Wm.wm_title = tk.Wm.title = _wm_title
+tk.Menu.add = _menu_add
+ttk.Notebook.add = _notebook_add
+ttk.Notebook.tab = _notebook_tab
+ttk.Treeview.heading = _tree_heading
+tk.Toplevel.__init__ = _toplevel_init

@@ -270,11 +270,12 @@ class Tip:
     _ACTIVE_TIP = None
     """Підказка до віджета без зовнішніх бібліотек."""
 
-    def __init__(self, widget: tk.Misc, text: str, delay: int = 450) -> None:
+    def __init__(self, widget: tk.Misc, text: str, delay: int = 450, *, translate: bool = True) -> None:
         self.widget = widget
         self._raw_tip_text = text
+        self._translate = translate
         from . import i18n as _i18n_tip
-        self.text = _i18n_tip.translate_text(text)
+        self.text = _i18n_tip.translate_text(text) if translate else text
         self.delay = delay
         self._after: Optional[str] = None
         self._win: Optional[tk.Toplevel] = None
@@ -316,9 +317,12 @@ class Tip:
         win = tk.Toplevel(self.widget)
         win.wm_overrideredirect(True)
         win.configure(bg=theme.BORDER_SOFT)
-        label = tk.Label(win, text=self.text, bg=theme.BG_ELEVATED, fg=theme.FG_BRIGHT,
-                         font=theme.font(9), padx=10, pady=6, justify="left",
+        from . import i18n
+        label = tk.Label(win, bg=theme.BG_ELEVATED, fg=theme.FG_BRIGHT, font=theme.font(9),
+                         padx=10, pady=6, justify="left",
                          wraplength=min(360, max(80, win.winfo_screenwidth() - 42)))
+        label._ui_preserve_text = not self._translate
+        label.configure(text=i18n.tr(self._raw_tip_text) if self._translate else self._raw_tip_text)
         label.pack(padx=1, pady=1)
         win.update_idletasks()
         tw, th = win.winfo_reqwidth(), win.winfo_reqheight()

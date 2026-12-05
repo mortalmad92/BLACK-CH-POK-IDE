@@ -318,6 +318,65 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertTrue(any(not ok and "non-overlap" in detail
                             for ok, detail in ui_diagnostics.audit_header_geometry(host)))
 
+    def test_language_switch_updates_open_widgets_from_original_captions(self):
+        from unittest.mock import patch
+        from blackchpok_ide import i18n
+
+        with patch.object(i18n, "_CURRENT_LANG", "uk"), patch.object(i18n, "_persist_language"):
+            i18n.register_window(self.root)
+            label = tk.Label(self.root, text="Міркування агента")
+            dialog = tk.Toplevel(self.root)
+            dialog.title("Налаштування · BlackChpok IDE")
+            menu = tk.Menu(dialog, tearoff=False)
+            menu.add_command(label="Зберегти")
+            notebook = ttk.Notebook(dialog)
+            page = ttk.Frame(notebook)
+            notebook.add(page, text="Результати")
+            tree = ttk.Treeview(page, columns=("line",))
+            tree.heading("line", text="Рядок")
+            raw = tk.Label(dialog)
+            raw._ui_preserve_text = True
+            raw.configure(text="Чати")
+
+            i18n.set_lang("en")
+            self.assertEqual(label.cget("text"), "Agent work log")
+            self.assertEqual(dialog.title(), "Settings · BlackChpok IDE")
+            self.assertEqual(menu.entrycget(0, "label"), "Save")
+            self.assertEqual(notebook.tab(page, "text"), "Results")
+            self.assertEqual(tree.heading("line", "text"), "Line")
+            self.assertEqual(raw.cget("text"), "Чати")
+            self.assertEqual(tk.Label(dialog, text="Файли").cget("text"), "Files")
+
+            i18n.set_lang("uk")
+            self.assertEqual(label.cget("text"), "Міркування агента")
+            self.assertEqual(dialog.title(), "Налаштування · BlackChpok IDE")
+            self.assertEqual(menu.entrycget(0, "label"), "Зберегти")
+            self.assertEqual(notebook.tab(page, "text"), "Результати")
+            self.assertEqual(tree.heading("line", "text"), "Рядок")
+
+    def test_interface_language_persists_and_migrates_the_legacy_preference(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from blackchpok_ide import i18n
+
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+            profile = home / "profile"
+            legacy = home / ".blackchpok_lang"
+            legacy.write_text("en", encoding="utf-8")
+            with (patch.object(i18n, "app_data_dir", return_value=profile),
+                  patch.object(Path, "home", return_value=home),
+                  patch.dict(i18n.os.environ, {"APPDATA": str(home)}),
+                  patch.object(i18n, "_CURRENT_LANG", None),
+                  patch.object(i18n, "notify_all_windows")):
+                self.assertEqual(i18n.get_lang(), "en")
+                self.assertEqual((profile / "lang.txt").read_text(encoding="utf-8"), "en\n")
+                i18n.set_lang("uk")
+                i18n._CURRENT_LANG = None
+                self.assertEqual(i18n.get_lang(), "uk")
+                self.assertEqual(legacy.read_text(encoding="utf-8"), "en")
+
     def test_chain_badge_uses_semantic_palette_in_each_theme(self):
         from blackchpok_ide import theme
         from blackchpok_ide.header_bar import HeaderBar

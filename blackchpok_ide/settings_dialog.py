@@ -213,20 +213,15 @@ class SettingsDialog(tk.Toplevel):
                  bg=theme.BG_ALT, fg=theme.FG_DIM, font=theme.font(9),
                  anchor="w").pack(fill="x", pady=(3, 0))
 
-        def _sd_toggle_lang():
-            from . import i18n
-            language = i18n.toggle_lang()
-            lang_btn.configure(text=f"Lang: {language.upper()}")
-            i18n.apply_to_widget_tree(self, language)
-            if self.master is not None:
-                i18n.apply_to_widget_tree(self.master.winfo_toplevel(), language)
-
         from . import i18n
         lang_btn = widgets.HoverLabel(
-            header, text=f"Lang: {i18n.get_lang().upper()}", command=_sd_toggle_lang,
+            header, text=f"{i18n.tr('Мова')}: {i18n.get_lang().upper()}",
+            command=i18n.toggle_lang,
             bg=theme.BG_CARD, fg=theme.ACCENT, hover_bg=theme.BG_HOVER,
             hover_fg=theme.FG_BRIGHT, font=theme.font(9, "bold"), padx=10, pady=6)
         lang_btn.pack(side="right", padx=6)
+        self.bind(i18n.LANGUAGE_CHANGED, lambda _e: lang_btn.configure(
+            text=f"{i18n.tr('Мова')}: {i18n.get_lang().upper()}"), add="+")
 
         content = tk.Frame(self, bg=theme.BG)
         content.pack(fill="both", expand=True, padx=16)

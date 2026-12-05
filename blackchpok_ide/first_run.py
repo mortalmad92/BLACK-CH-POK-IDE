@@ -94,22 +94,16 @@ class FirstRunWizard(tk.Toplevel):
             bg=theme.BG_ELEVATED, fg=theme.ACCENT, font=theme.font(8, "bold"),
         ).pack(side="left", padx=10, pady=6)
 
-        def _fr_lang():
-            from . import i18n as _i18n_fr
-            nl = _i18n_fr.toggle_lang()
-            _fr_btn.configure(text=f"Language: {nl.upper()}")
-            try:
-                _i18n_fr.apply_to_widget_tree(self, nl)
-            except Exception:
-                pass
-
         from . import i18n as _i18n_f0
         _fr_btn = widgets.HoverLabel(
-            top_wiz, text=f"Language: {_i18n_f0.get_lang().upper()}", command=_fr_lang,
+            top_wiz, text=f"{_i18n_f0.tr('Мова')}: {_i18n_f0.get_lang().upper()}",
+            command=_i18n_f0.toggle_lang,
             bg=theme.BG_CARD, fg=theme.FG_BRIGHT, hover_bg=theme.BG_HOVER, hover_fg=theme.ACCENT,
             font=theme.font(8, "bold"), padx=8, pady=3,
         )
         _fr_btn.pack(side="right", padx=8, pady=4)
+        self.bind(_i18n_f0.LANGUAGE_CHANGED, lambda _e: _fr_btn.configure(
+            text=f"{_i18n_f0.tr('Мова')}: {_i18n_f0.get_lang().upper()}"), add="+")
 
         body = ttk.Frame(self, padding=20)
         body.pack(fill="both", expand=True)

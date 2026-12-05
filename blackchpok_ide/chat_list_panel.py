@@ -29,7 +29,7 @@ from tkinter import font as tkfont
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import pulse, theme, widgets
+from . import i18n, pulse, theme, widgets
 from .chat_store import (
     STATUS_DONE,
     STATUS_IDLE,
@@ -123,7 +123,7 @@ class _SessionRow(tk.Frame):
         if chat.pinned:
             title = "\u2605 " + title
         self.title_label = tk.Label(
-            self, text=title, bg=bg,
+            self, bg=bg,
             fg=theme.FG_BRIGHT if active else theme.FG,
             font=theme.font(9 if compact else 10, "bold"),
             width=1, anchor="w", justify="left",
@@ -134,7 +134,7 @@ class _SessionRow(tk.Frame):
 
         preview = chat.preview(46 if narrow else 72) or _ws_name or "Порожня сесія"
         self.preview_label = tk.Label(
-            self, text=preview, bg=bg, fg=theme.FG_DIM,
+            self, bg=bg, fg=theme.FG_DIM,
             font=theme.font(9), width=1, anchor="w", justify="left",
         )
         self.preview_label.grid(row=1, column=1, columnspan=3,
@@ -183,7 +183,9 @@ class _SessionRow(tk.Frame):
     def _fit_label(label: tk.Label, text: str) -> None:
         """Keep the natural text length out of geometry negotiation."""
         font = tkfont.Font(root=label, font=label.cget("font"))
-        tip = widgets.Tip(label, "")
+        label._ui_preserve_text = True
+        label.configure(text=text)
+        tip = widgets.Tip(label, "", translate=False)
 
         def fit(event):
             available = event.width - 2 * int(label.cget("padx"))
@@ -404,6 +406,7 @@ class ChatListPanel(tk.Frame):
         self._search_placeholder = "Пошук у чатах…"
         self._has_placeholder = False
         self._show_search_placeholder(True)
+        self.winfo_toplevel().bind(i18n.LANGUAGE_CHANGED, self._localize_search, add="+")
 
         head = tk.Frame(self, bg=theme.BG_ALT)
         head.grid(row=2, column=0, sticky="ew", padx=(16, 12), pady=(2, 4))
@@ -444,15 +447,20 @@ class ChatListPanel(tk.Frame):
             font=theme.font(9), tooltip="Видалити всі чати")
         self.clear_btn.pack(side="right")
 
+    def _localize_search(self, _event=None) -> None:
+        if self.winfo_exists() and self._has_placeholder:
+            self.search_entry.delete(0, "end")
+            self._show_search_placeholder(True)
+
     def _show_search_placeholder(self, on: bool) -> None:
         if on:
             if not self.search_entry.get().strip():
                 self.search_entry.delete(0, "end")
-                self.search_entry.insert(0, self._search_placeholder)
+                self.search_entry.insert(0, i18n.tr(self._search_placeholder))
                 self.search_entry.configure(fg=theme.FG_FAINT)
                 self._has_placeholder = True
         else:
-            if getattr(self, "_has_placeholder", False) or self.search_entry.get() == self._search_placeholder:
+            if self._has_placeholder:
                 self.search_entry.delete(0, "end")
                 self.search_entry.configure(fg=theme.FG_BRIGHT)
                 self._has_placeholder = False
@@ -481,10 +489,7 @@ class ChatListPanel(tk.Frame):
     def _search_text(self) -> str:
         if getattr(self, "_has_placeholder", False):
             return ""
-        value = self.search_entry.get().strip()
-        if value == self._search_placeholder:
-            return ""
-        return value
+        return self.search_entry.get().strip()
 
     def _notify(self, text: str) -> None:
         if self.on_status:

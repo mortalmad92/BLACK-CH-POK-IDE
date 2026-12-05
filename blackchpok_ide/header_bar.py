@@ -724,30 +724,21 @@ class HeaderBar(tk.Frame):
             hover_fg=theme.FG_BRIGHT, font=(UI_FONT, ICON_SIZE), padx=8, pady=2)
         # Settings is on the persistent activity rail.
 
-        def _switch_ui_lang():
-            _nl = i18n.toggle_lang()
-            _flg = i18n.get_flag_icon(_nl)
-            self.lang_btn.configure(text=f" {_nl.upper()}", image=_flg)
-            self.lang_btn._flag_img = _flg
-            for _k in ("cat_file", "cat_edit", "cat_view", "cat_mode", "cat_tools", "cat_help", "agent", "model"):
-                if _k in self._buttons:
-                    try:
-                        self._buttons[_k].configure(text=i18n.tr(_k))
-                    except Exception:
-                        pass
-            try:
-                i18n.apply_to_widget_tree(self.winfo_toplevel(), _nl)
-            except Exception:
-                pass
+        def sync_language(_event=None):
+            language = i18n.get_lang()
+            flag = i18n.get_flag_icon(language, master=self)
+            self.lang_btn.configure(text=f" {language.upper()}", image=flag)
+            self.lang_btn._flag_img = flag
+            self.after_idle(self._refresh_header_layout)
 
         _init_lang = i18n.get_lang()
-        _init_flag = i18n.get_flag_icon(_init_lang)
+        _init_flag = i18n.get_flag_icon(_init_lang, master=self)
         self.lang_btn = widgets.HoverLabel(
             right,
             text=f" {_init_lang.upper()}",
             image=_init_flag,
             compound="left",
-            command=_switch_ui_lang,
+            command=i18n.toggle_lang,
             bg=theme.BG_CARD,
             fg=theme.FG_BRIGHT,
             hover_bg=theme.BG_HOVER,
@@ -759,7 +750,8 @@ class HeaderBar(tk.Frame):
         )
         self.lang_btn._flag_img = _init_flag
         self.lang_btn.pack(side="right", padx=(8, 4))
-        widgets.Tip(self.lang_btn, "Language / ...? (UA / EN)")
+        self.winfo_toplevel().bind(i18n.LANGUAGE_CHANGED, sync_language, add="+")
+        widgets.Tip(self.lang_btn, "Мова інтерфейсу (UK / EN)")
         self._buttons["lang"] = self.lang_btn
         self.lang_btn.configure(cursor="hand2")
 
