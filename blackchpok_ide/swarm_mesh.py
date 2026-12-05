@@ -1063,14 +1063,28 @@ TEST_SIMULATION_CLIENT_ADDRESSES = frozenset({
     TEST_SIMULATION_CLIENT_LEGACY_ADDRESS,
 })
 
+# The loopback GPU worker also needs an explicitly reserved identity; a
+# randomly derived test address cannot be recognized by live validators.
+TEST_SIMULATION_WORKER_SEED = hashlib.sha256(b"BLACKCHPOK_OFFICIAL_P2P_SIMULATION_WORKER_V1").hexdigest()
+TEST_SIMULATION_WORKER_PRIVKEY, TEST_SIMULATION_WORKER_PUBKEY = generate_ed25519_keypair(TEST_SIMULATION_WORKER_SEED)
+TEST_SIMULATION_WORKER_ADDRESS = address_from_pubkey(TEST_SIMULATION_WORKER_PUBKEY)
+TEST_SIMULATION_ADDRESSES = TEST_SIMULATION_CLIENT_ADDRESSES | frozenset({
+    TEST_SIMULATION_WORKER_ADDRESS,
+    address_from_pubkey(TEST_SIMULATION_WORKER_PRIVKEY),
+    "chpok1" + hashlib.sha256(TEST_SIMULATION_WORKER_SEED.encode("utf-8")).hexdigest()[:38],
+})
+TEST_SIMULATION_PUBLIC_KEYS = frozenset({
+    TEST_SIMULATION_CLIENT_PUBKEY.lower(), TEST_SIMULATION_WORKER_PUBKEY.lower(),
+})
+
 
 def is_simulation_client_block(block: ChpokBlock) -> bool:
     """Recognize the reserved deterministic test identity and its aliases."""
-    if block.sender in TEST_SIMULATION_CLIENT_ADDRESSES or block.recipient in TEST_SIMULATION_CLIENT_ADDRESSES:
+    if block.sender in TEST_SIMULATION_ADDRESSES or block.recipient in TEST_SIMULATION_ADDRESSES:
         return True
     parts = block.signature.partition("|2FA:")[0].split(":", 2)
     return (len(parts) == 3 and parts[0] == "ed25519"
-            and parts[1].lower() == TEST_SIMULATION_CLIENT_PUBKEY.lower())
+            and parts[1].lower() in TEST_SIMULATION_PUBLIC_KEYS)
 
 
 DEFAULT_NETWORK_PARAMS = {
