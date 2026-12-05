@@ -533,10 +533,12 @@ class BlackChpokIDE(tk.Tk):
         self._build_layout()
         self._build_menu()
         self._build_status()
+        self._chain_session_claimed = False
         try:
             from . import swarm_mesh as _sm_init
             from .chain_process import claim_chain_directory
             claim_chain_directory(_sm_init.default_chain_dir())
+            self._chain_session_claimed = True
             self.swarm_node = _sm_init.GlobalNeuroMeshNode(max_gpu_share_pct=30)
             self.swarm_node.start()
             from . import swarm_p2p as _sp2p
@@ -549,7 +551,7 @@ class BlackChpokIDE(tk.Tk):
             self.swarm_p2p.start()
         except Exception:
             self.swarm_node = None
-            self._chain_session_unavailable = True
+            self._chain_session_unavailable = not self._chain_session_claimed
 
         try:
             from . import i18n as _i18n_reg
