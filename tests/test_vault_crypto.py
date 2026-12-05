@@ -430,3 +430,15 @@ class OwnerCheckpointCardTests(unittest.TestCase):
                 path.write_text(bad, encoding="utf-8")
                 with self.assertRaises(ValueError):
                     card.load_owner_phrase(path)
+
+
+    def test_history_recovery_file_is_independent_of_member_and_owner_roles(self):
+        from blackchpok_ide import owner_checkpoint_card as card, recovery_phrase as phrase
+        generated = phrase.encode_entropy(bytes([255])*32)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "history.txt"
+            phrase.save_text(path, generated, role="HISTORY")
+            self.assertEqual(card.load_recovery_phrase(path, "HISTORY"), generated)
+            for role in ("MEMBER", "OWNER"):
+                with self.assertRaises(ValueError):
+                    card.load_recovery_phrase(path, role)
