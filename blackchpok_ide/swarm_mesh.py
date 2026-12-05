@@ -1050,8 +1050,28 @@ class ChpokBlock:
 
 
 TEST_SIMULATION_CLIENT_SEED = hashlib.sha256(b"BLACKCHPOK_OFFICIAL_P2P_SIMULATION_CLIENT_V1").hexdigest()
-TEST_SIMULATION_CLIENT_PUBKEY, TEST_SIMULATION_CLIENT_PRIVKEY = generate_ed25519_keypair(TEST_SIMULATION_CLIENT_SEED)
+TEST_SIMULATION_CLIENT_PRIVKEY, TEST_SIMULATION_CLIENT_PUBKEY = generate_ed25519_keypair(TEST_SIMULATION_CLIENT_SEED)
 TEST_SIMULATION_CLIENT_ADDRESS = address_from_pubkey(TEST_SIMULATION_CLIENT_PUBKEY)
+# The earlier implementation accidentally hashed the private seed as a public
+# key. Keep that old reserved address forbidden as well as the legacy wallet
+# derivation; correcting the fixture must not reopen either historical alias.
+TEST_SIMULATION_CLIENT_MISLABELED_ADDRESS = address_from_pubkey(TEST_SIMULATION_CLIENT_PRIVKEY)
+TEST_SIMULATION_CLIENT_LEGACY_ADDRESS = "chpok1" + hashlib.sha256(
+    TEST_SIMULATION_CLIENT_SEED.encode("utf-8")).hexdigest()[:38]
+TEST_SIMULATION_CLIENT_ADDRESSES = frozenset({
+    TEST_SIMULATION_CLIENT_ADDRESS, TEST_SIMULATION_CLIENT_MISLABELED_ADDRESS,
+    TEST_SIMULATION_CLIENT_LEGACY_ADDRESS,
+})
+
+
+def is_simulation_client_block(block: ChpokBlock) -> bool:
+    """Recognize the reserved deterministic test identity and its aliases."""
+    if block.sender in TEST_SIMULATION_CLIENT_ADDRESSES or block.recipient in TEST_SIMULATION_CLIENT_ADDRESSES:
+        return True
+    parts = block.signature.partition("|2FA:")[0].split(":", 2)
+    return (len(parts) == 3 and parts[0] == "ed25519"
+            and parts[1].lower() == TEST_SIMULATION_CLIENT_PUBKEY.lower())
+
 
 DEFAULT_NETWORK_PARAMS = {
     "worker_share_pct": 90.0, "treasury_fee_pct": 7.0, "burn_pct": 3.0,
@@ -2689,7 +2709,7 @@ class BlackChpokChain:
                 if not raw_sig_2fa or not hmac.compare_digest(raw_sig_2fa, exp_p2fa):
                     return False, f"Consensus 2FA proof missing or forged at #{b.index}"
             if not getattr(self, "_isolated", False):
-                if b.sender == TEST_SIMULATION_CLIENT_ADDRESS or b.recipient == TEST_SIMULATION_CLIENT_ADDRESS:
+                if is_simulation_client_block(b):
                     return False, f"Anti-dupe violation: TEST_SIMULATION_CLIENT_ADDRESS is forbidden on live mainnet ledger at #{b.index}"
             if b.recipient == "CHPOK_GOVERNANCE":
                 try:
@@ -2851,8 +2871,12 @@ class BlackChpokChain:
                 sig = f"ed25519:{self.public_key_hex}:{_poi_ed}"
             bh = self._compute_hash(idx, ts, prev.block_hash, "COINBASE_POI", self.address, net, fee, burn, gpu_fingerprint, int(tokens_computed), sig)
             blk = ChpokBlock(idx, ts, prev.block_hash, "COINBASE_POI", self.address, net, fee, burn, gpu_fingerprint, int(tokens_computed), sig, bh)
-            self.blocks.append(blk)
-            self._save_chain(self.blocks)
+            candidate = self.blocks + [blk]
+            ok, reason = self.validate_ledger_security(candidate)
+            if not ok:
+                raise PermissionError("PoI ledger security audit failed: " + reason)
+            self._save_chain(candidate)
+            self.blocks = candidate
             return blk
 
     def transfer(self, *, recipient: str, amount: float, totp_code: str = "",
