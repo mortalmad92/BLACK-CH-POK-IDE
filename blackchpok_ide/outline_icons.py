@@ -3,11 +3,12 @@
 Pillow rasterizes the paths at high resolution; no downloaded fonts or assets,
 no dependence on emoji rendering or hard-coded panel backgrounds.
 """
+from math import cos, pi, sin
+
 from PIL import Image, ImageDraw
 
 # Paths, ellipses, rounded rectangles and arcs use a shared coordinate system.
 # Each command is (operation, coordinates...). All strokes are 1.7 units.
-_BRAND_TILE = (12, 1.8, 21, 7, 21, 17, 12, 22.2, 3, 17, 3, 7)
 _BRAND_BLACK = "#090B0E"
 
 ICONS = {
@@ -41,9 +42,8 @@ ICONS = {
     "maximize": [("l", 3, 9, 3, 3, 9, 3), ("l", 15, 3, 21, 3, 21, 9), ("l", 21, 15, 21, 21, 15, 21), ("l", 9, 21, 3, 21, 3, 15)],
     "close": [("l", 6, 6, 18, 18), ("l", 18, 6, 6, 18)],
     "brand": [
-        ("l", *_BRAND_TILE, *_BRAND_TILE[:2]),
-        ("l", 8, 6.5, 13, 6.5, 16.2, 9.2, 13, 12, 8, 12),
-        ("l", 13, 12, 16.2, 14.8, 13, 17.5, 8, 17.5, 8, 6.5),
+        ("l", 8.8, 7.4, 12.8, 7.4, 15.4, 9.7, 12.8, 12, 8.8, 12),
+        ("l", 12.8, 12, 15.4, 14.3, 12.8, 16.6, 8.8, 16.6, 8.8, 7.4),
     ],
     "send": [("l", 12, 21, 12, 3), ("l", 5, 10, 12, 3, 19, 10)],
     "copy": [("r", 8, 8, 21, 21, 2), ("l", 5, 16, 3, 16, 3, 3, 16, 3, 16, 5)],
@@ -80,6 +80,21 @@ ICONS = {
 }
 
 
+def _draw_brand_orbits(draw, point, scale, color):
+    """Trace three tilted ellipses around a clear centre for the monogram."""
+    draw.ellipse((*point(1, 1), *point(23, 23)), fill=_BRAND_BLACK)
+    for angle in (0, pi / 3, 2 * pi / 3):
+        orbit = []
+        for step in range(65):
+            phase = step * pi / 32
+            x, y = 10.2 * cos(phase), 4.6 * sin(phase)
+            orbit.append(point(12 + x * cos(angle) - y * sin(angle),
+                               12 + x * sin(angle) + y * cos(angle)))
+        draw.line(orbit, fill=color, width=max(1, round(1.15 * scale)), joint="curve")
+    draw.ellipse((*point(5.7, 5.7), *point(18.3, 18.3)), fill=_BRAND_BLACK)
+    draw.ellipse((*point(21, 10.8), *point(23.4, 13.2)), fill=color)
+
+
 def render_icon(name: str, color: str, size: int) -> Image.Image:
     """Render a transparent, antialiased icon at any supported display size."""
     size = max(8, int(size))
@@ -91,8 +106,7 @@ def render_icon(name: str, color: str, size: int) -> Image.Image:
     def point(x, y):
         return (round(x * factor), round(y * factor))
     if name == "brand" or name not in ICONS:
-        draw.polygon([point(x, y) for x, y in zip(_BRAND_TILE[::2], _BRAND_TILE[1::2])],
-                     fill=_BRAND_BLACK)
+        _draw_brand_orbits(draw, point, factor, color)
     for op, *coords in ICONS.get(name, ICONS["brand"]):
         if op == "l":
             points = [point(x, y) for x, y in zip(coords[::2], coords[1::2])]
