@@ -1,3 +1,4 @@
+#!/usr/local/bin/python3 -I
 """Minimal testnet syntax oracle; never imports or executes candidate code.
 
 This is deliberately NOT a functional/security verification harness.
