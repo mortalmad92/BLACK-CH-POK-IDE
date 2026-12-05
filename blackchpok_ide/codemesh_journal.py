@@ -35,6 +35,10 @@ class PieceJournal:
         if not self.trusted_keys or not self.environments:
             raise ValueError("Missing local trust policy")
         self.clock = clock
+        self.dependents = {key: [] for key in self.specs}
+        for piece in manifest.pieces:
+            for dependency in piece.dependencies:
+                self.dependents[dependency].append(piece.piece_id)
         self.policy = commitment("journal-policy", [sorted(self.trusted_keys),
                                                     sorted(self.environments)])
         # This digest is a prototype policy format; callers must explicitly
@@ -49,6 +53,14 @@ class PieceJournal:
                 content TEXT, evidence TEXT, evidence_digest TEXT, reason TEXT
             )""")
             db.execute("CREATE TABLE IF NOT EXISTS blobs (digest TEXT PRIMARY KEY, body BLOB NOT NULL)")
+            if "evidence_until" not in {row[1] for row in db.execute("PRAGMA table_info(pieces)")}:
+                db.execute("ALTER TABLE pieces ADD COLUMN evidence_until INTEGER")
+                for key, raw in db.execute("SELECT id,evidence FROM pieces WHERE state=\'verified\'").fetchall():
+                    try:
+                        until = integer(json.loads(raw)["expires_at"], 1, manifest.deadline)
+                    except (ValueError, TypeError, KeyError):
+                        until = 0
+                    db.execute("UPDATE pieces SET evidence_until=? WHERE id=?", (until,key))
             row = db.execute("SELECT value FROM meta WHERE key='manifest'").fetchone()
             if row is None:
                 db.execute("INSERT INTO meta VALUES ('manifest', ?)", (self.manifest_digest,))
@@ -80,6 +92,66 @@ class PieceJournal:
         db.execute("""UPDATE pieces SET state=CASE WHEN count>=? THEN 'rejected' ELSE 'missing' END,
             attempt=NULL, worker=NULL, until_ts=NULL, inputs=NULL, reason='lease_expired'
             WHERE state='leased' AND until_ts<=?""", (self.manifest.attempts, now))
+        expired = [row[0] for row in db.execute("SELECT id FROM pieces WHERE state='verified' AND (evidence_until IS NULL OR evidence_until<=?)", (now,))]
+        if expired:
+            self._invalidate(db, expired, "evidence_expired")
+
+    def _invalidate(self, db, roots, reason):
+        """Invalidate affected descendants only; preserve unrelated verified pieces."""
+        affected, queue = set(roots), list(roots)
+        while queue:
+            for child in self.dependents[queue.pop()]:
+                if child not in affected:
+                    affected.add(child)
+                    queue.append(child)
+        db.executemany("""UPDATE pieces SET
+            state=CASE WHEN count>=? THEN 'rejected' ELSE 'missing' END,
+            attempt=NULL,worker=NULL,until_ts=NULL,inputs=NULL,content=NULL,
+            evidence=NULL,evidence_digest=NULL,evidence_until=NULL,reason=? WHERE id=?""",
+            [(self.manifest.attempts,reason,key) for key in sorted(affected)])
+        db.execute("DELETE FROM meta WHERE key='assembly'")
+        db.execute("DELETE FROM blobs WHERE digest NOT IN (SELECT content FROM pieces WHERE content IS NOT NULL)")
+
+    def invalidate(self, piece_ids, reason="dependency_changed"):
+        """Local authorized invalidation within the same immutable contract.
+
+        A new base/contract requires a new manifest, not this operation.
+        """
+        if type(piece_ids) not in (tuple,list) or not piece_ids or len(piece_ids)>len(self.specs):
+            raise ValueError("Invalid invalidation set")
+        identifier(reason)
+        if any(key not in self.specs for key in piece_ids):
+            raise ValueError("Unknown piece")
+        with self._transaction() as db:
+            if db.execute("SELECT 1 FROM meta WHERE key='canceled'").fetchone():
+                return False
+            self._invalidate(db,piece_ids,reason)
+            return True
+
+    def active_leases(self):
+        """Recover current live leases after client restart."""
+        with self._transaction() as db:
+            now = self._now()
+            self._expire(db,now)
+            if now>=self.manifest.deadline or db.execute("SELECT 1 FROM meta WHERE key='canceled'").fetchone():
+                return ()
+            return tuple({"piece_id":key,"attempt_id":attempt,"worker_key":worker,
+                          "expires_at":until,"input_digest":inputs,
+                          "manifest_digest":self.manifest_digest}
+                         for key,attempt,worker,until,inputs in db.execute(
+                             "SELECT id,attempt,worker,until_ts,inputs FROM pieces WHERE state='leased' ORDER BY id"))
+
+    def verified_blob(self, piece_id):
+        """Read one current verified fragment; never treat it as executable."""
+        if piece_id not in self.specs:
+            raise ValueError("Unknown piece")
+        with self._transaction() as db:
+            self._expire(db,self._now())
+            row = db.execute("""SELECT p.content,b.body FROM pieces p JOIN blobs b
+                ON p.content=b.digest WHERE p.id=? AND p.state='verified'""",(piece_id,)).fetchone()
+            if row is None or blob_digest(row[1])!=row[0]:
+                return None
+            return row[1]
 
     def _inputs(self, db, piece_id):
         entries = []
@@ -177,9 +249,9 @@ class PieceJournal:
             elif old[0] != blob:
                 raise ValueError("Corrupt blob store")
             db.execute("""UPDATE pieces SET state='verified',content=?,evidence=?,
-                evidence_digest=?,reason=NULL WHERE id=?""",
+                evidence_digest=?,evidence_until=?,reason=NULL WHERE id=?""",
                        (digest, canonical(asdict(evidence)).decode("ascii"),
-                        evidence.digest, piece_id))
+                        evidence.digest, evidence.expires_at, piece_id))
             return True
 
     def fail(self, piece_id, attempt, reason):
@@ -240,7 +312,9 @@ class PieceJournal:
         """Return a persistent, fenced assembly challenge once all pieces pass."""
         digest_value(assembler_key)
         with self._transaction() as db:
-            verified = self._verified_entries(db, self._now())
+            now = self._now()
+            self._expire(db,now)
+            verified = self._verified_entries(db, now)
             if verified is None:
                 return None
             entries, _ = verified
@@ -266,6 +340,7 @@ class PieceJournal:
         digest_value(final_tree_digest)
         with self._transaction() as db:
             now = self._now()
+            self._expire(db,now)
             verified = self._verified_entries(db, now)
             row = db.execute("SELECT value FROM meta WHERE key='assembly'").fetchone()
             accepted = False
