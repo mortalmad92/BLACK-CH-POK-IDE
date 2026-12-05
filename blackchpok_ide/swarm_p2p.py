@@ -353,7 +353,12 @@ class SwarmP2PEngine:
                         self._send_json(400, {"error": "Invalid peer URL"})
                 elif self.path == "/swarm/tx":
                     blk_data = data.get("block") or {}
-                    if isinstance(blk_data, dict) and engine_ref.node.chain.accept_external_block(blk_data):
+                    try:
+                        accepted = isinstance(blk_data, dict) and engine_ref.node.chain.accept_external_block(blk_data)
+                    except (OSError, RuntimeError, PermissionError):
+                        self._send_json(503, {"error": "Ledger storage unavailable; reconcile before retrying"})
+                        return
+                    if accepted:
                         self._send_json(200, {"ok": True, "height": len(engine_ref.node.chain.blocks)})
                     else:
                         self._send_json(400, {"error": "Invalid block signature or chain mismatch"})
@@ -404,7 +409,10 @@ class SwarmP2PEngine:
         return True
 
     def stop(self) -> None:
+        global ACTIVE_SWARM_ENGINE
         self._running = False
+        if ACTIVE_SWARM_ENGINE is self:
+            ACTIVE_SWARM_ENGINE = None
         server = self._server
         self._server = None
         if server is not None:
