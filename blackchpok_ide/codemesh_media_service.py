@@ -80,9 +80,9 @@ class MediaService:
             integer(data["offset"],0,8*1024*1024-1)
         else:
             raise ValueError("Unsupported media command")
-        if header.kind in ("job","blob","result"):
+        if header.kind in ("job","blob","result","status"):
             self.policy.authorize(recipient=self.store.recipient)
-            if self._stop.is_set():
+            if self._stop.is_set() and header.kind!="status":
                 raise PermissionError("Media request stopped")
         return data
 
@@ -130,6 +130,7 @@ class MediaService:
                 if self._state in ("waiting","completed"):
                     self._state="canceled"
                     self._output=None
+                    self._metadata=None
         elif header.kind=="result":
             with self._lock:
                 if self._state!="completed" or self._stop.is_set():
@@ -180,7 +181,7 @@ class MediaService:
             next_consent_check=0.0
             def stop():
                 nonlocal next_consent_check
-                if (self._stop.is_set() or int(self.clock())>=self.request.expires
+                if (self._stop.is_set() or int(self.clock())>=min(self.request.expires,self.policy.grant.expires)
                         or self.gate.remote_should_stop(lease)):
                     return True
                 if monotonic()<next_consent_check:
