@@ -1925,8 +1925,21 @@ class BlackChpokIDE(tk.Tk):
     def open_wallet_cabinet(self) -> None:
         from . import wallet_dialog
         if getattr(self, "swarm_node", None) is None and getattr(self, "_chain_session_unavailable", False) is True:
-            messagebox.showwarning("BlackChpok Chain",
-                "Локальний вузол недоступний. Якщо запущено окремий сервер, зупиніть його й перезапустіть IDE.", parent=self)
+            from .chain_client import read_chain_health
+            health = read_chain_health()
+            if health["status"] == "RUNNING":
+                audit = health["audit"]
+                messagebox.showinfo("BlackChpok Chain",
+                    "Окремий локальний сервер відповідає.\n"
+                    f"Режим: {health['mode']}\n"
+                    f"Аудит: {audit['status']} ({audit['code']})\n"
+                    f"Кількість блоків: {audit['block_count']}\n\n"
+                    "Це непідтверджена діагностична інформація. "
+                    "Керування гаманцем через сервер ще недоступне. "
+                    "Щоб відкрити локальний гаманець, зупиніть сервер і перезапустіть IDE.", parent=self)
+            else:
+                messagebox.showwarning("BlackChpok Chain",
+                    "Локальний вузол недоступний. Якщо запущено окремий сервер, зупиніть його й перезапустіть IDE.", parent=self)
             return
         wallet_dialog.WalletCabinetDialog(self, getattr(self, "swarm_node", None))
 
