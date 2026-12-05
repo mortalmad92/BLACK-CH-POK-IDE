@@ -25,6 +25,16 @@ def main(argv=None):
     check.add_argument("--port", type=int, default=39931)
     check.add_argument("--public", required=True)
     check.add_argument("--watch", action="store_true", help="Observe reachability every 60 seconds; no rewards")
+    bench = commands.add_parser("benchmark", help="Measure a pinned peer link (not ISP speed)")
+    bench.add_argument("--host", default="127.0.0.1")
+    bench.add_argument("--port", type=int, default=39931)
+    bench.add_argument("--public", required=True)
+    bench.add_argument("--attempts", type=int, default=3)
+    discover = commands.add_parser("discover", help="Scan experimental IPv4 DHT; endpoints are untrusted")
+    discover.add_argument("--port", type=int, default=39931)
+    discover.add_argument("--announce", action="store_true", help="Explicitly publish public endpoint hints")
+    cabinet = commands.add_parser("wallet", help="Open independent review-only wallet cabinet")
+    cabinet.add_argument("--key", type=Path, required=True)
     budget = commands.add_parser("forecast", help="Calculate proposed 20-year reward budgets")
     budget.add_argument("--minted-micro", type=int, required=True)
     budget.add_argument("--nodes", type=int, required=True)
@@ -36,15 +46,29 @@ def main(argv=None):
             from .economics import forecast
             emit(forecast(args.minted_micro, args.nodes))
             return 0
+        if args.command == "discover":
+            from .dht import MainlineDhtClient
+            result = MainlineDhtClient(service_port=args.port).discover_and_announce(max_hops=4, announce=args.announce)
+            emit(dict(result, status="DHT_RESPONSES_RECEIVED" if result["dht_nodes_responded"] else "DHT_UNCONFIRMED",
+                      reward_eligible=False, activation_authorized=False))
+            return 0 if result["dht_nodes_responded"] else 2
+        if args.command == "wallet":
+            from .cabinet import run
+            return run(args.key)
         from cryptography.exceptions import InvalidSignature
         from . import transport
         if args.command == "init":
             emit({"status": "IDENTITY_CREATED", "service_public": transport.init_key(args.key),
                   "reward_eligible": False, "activation_authorized": False})
             return 0
+        if args.command == "benchmark":
+            result = transport.benchmark(args.host, args.port, args.public, args.attempts)
+            emit(result)
+            return 0 if result["samples"] else 2
         if args.command == "serve":
+            from .singleton import host_lease
             key = transport.load_key(args.key)
-            with transport.make_server(args.host, args.port, key) as server:
+            with host_lease(), transport.make_server(args.host, args.port, key) as server:
                 emit({"status": "REACHABILITY_SERVICE_RUNNING", "service_public": transport.public_hex(key),
                       "host": args.host, "port": server.server_address[1],
                       "reward_eligible": False, "activation_authorized": False})
