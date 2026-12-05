@@ -42,8 +42,8 @@ ICONS = {
     "maximize": [("l", 3, 9, 3, 3, 9, 3), ("l", 15, 3, 21, 3, 21, 9), ("l", 21, 15, 21, 21, 15, 21), ("l", 9, 21, 3, 21, 3, 15)],
     "close": [("l", 6, 6, 18, 18), ("l", 18, 6, 6, 18)],
     "brand": [
-        ("l", 8.8, 7.4, 12.8, 7.4, 15.4, 9.7, 12.8, 12, 8.8, 12),
-        ("l", 12.8, 12, 15.4, 14.3, 12.8, 16.6, 8.8, 16.6, 8.8, 7.4),
+        ("l", 9.7, 8.7, 12.4, 8.7, 14.4, 10.35, 12.4, 12, 9.7, 12),
+        ("l", 12.4, 12, 14.4, 13.65, 12.4, 15.3, 9.7, 15.3, 9.7, 8.7),
     ],
     "send": [("l", 12, 21, 12, 3), ("l", 5, 10, 12, 3, 19, 10)],
     "copy": [("r", 8, 8, 21, 21, 2), ("l", 5, 16, 3, 16, 3, 3, 16, 3, 16, 5)],
@@ -83,16 +83,18 @@ ICONS = {
 def _draw_brand_orbits(draw, point, scale, color):
     """Trace three tilted ellipses around a clear centre for the monogram."""
     draw.ellipse((*point(1, 1), *point(23, 23)), fill=_BRAND_BLACK)
-    for angle in (0, pi / 3, 2 * pi / 3):
+    for angle in (pi / 2, pi / 6, 5 * pi / 6):
         orbit = []
         for step in range(65):
             phase = step * pi / 32
-            x, y = 10.2 * cos(phase), 4.6 * sin(phase)
+            x, y = 10.6 * cos(phase), 3.25 * sin(phase)
             orbit.append(point(12 + x * cos(angle) - y * sin(angle),
                                12 + x * sin(angle) + y * cos(angle)))
-        draw.line(orbit, fill=color, width=max(1, round(1.15 * scale)), joint="curve")
-    draw.ellipse((*point(5.7, 5.7), *point(18.3, 18.3)), fill=_BRAND_BLACK)
-    draw.ellipse((*point(21, 10.8), *point(23.4, 13.2)), fill=color)
+        draw.line(orbit, fill=color, width=max(1, round(1.05 * scale)), joint="curve")
+    draw.ellipse((*point(7.7, 7.7), *point(16.3, 16.3)), fill=_BRAND_BLACK)
+    for cx, cy in ((12, 22.6), (21.2, 6.7), (2.8, 6.7)):
+        draw.ellipse((*point(cx - 1.05, cy - 1.05), *point(cx + 1.05, cy + 1.05)),
+                     fill=color)
 
 
 def render_icon(name: str, color: str, size: int) -> Image.Image:
@@ -107,6 +109,7 @@ def render_icon(name: str, color: str, size: int) -> Image.Image:
         return (round(x * factor), round(y * factor))
     if name == "brand" or name not in ICONS:
         _draw_brand_orbits(draw, point, factor, color)
+        stroke = max(1, round(1.4 * factor))
     for op, *coords in ICONS.get(name, ICONS["brand"]):
         if op == "l":
             points = [point(x, y) for x, y in zip(coords[::2], coords[1::2])]
