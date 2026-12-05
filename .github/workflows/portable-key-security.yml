@@ -41,3 +41,5 @@ jobs:
         run: python -m unittest discover -s tests -p test_portable_key_vault.py -v
       - name: Test native credential-store contract (mock providers only)
         run: python -m unittest discover -s tests -p test_device_key_store.py -v
+      - name: Audit historical ledger compatibility (synthetic history only)
+        run: python -m unittest discover -s tests -p test_ledger_audit.py -v

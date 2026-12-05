@@ -2697,7 +2697,10 @@ class BlackChpokChain:
                 except (ValueError, KeyError, TypeError, AttributeError):
                     return False, f"Invalid CHPOK_GOVERNANCE block at #{b.index}"
             elif raw_sig_main.startswith("owner_ed25519:"):
-                _, pubkey, signature = raw_sig_main.split(":", 2)
+                parts = raw_sig_main.split(":", 2)
+                if len(parts) != 3:
+                    return False, f"Malformed Owner Ed25519 signature at #{b.index}"
+                _, pubkey, signature = parts
                 if b.sender == "COINBASE_POI" and b.recipient == OWNER_TREASURY_ADDRESS:
                     message = f"POI:{b.index}:{b.prev_hash}:{b.recipient}:{amt}:{fee}:{burn}:{int(b.tokens_computed)}"
                 elif b.sender in (OWNER_TREASURY_ADDRESS, "OWNER_MINT"):
@@ -2792,7 +2795,7 @@ class BlackChpokChain:
                     return True
                 cand = self.blocks + [blk]
                 ok_sec, _ = self.validate_ledger_security(cand)
-            except (TypeError, ValueError, OverflowError):
+            except (TypeError, ValueError, OverflowError, AttributeError, IndexError):
                 return False
             if not ok_sec:
                 return False

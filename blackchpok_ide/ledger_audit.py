@@ -1,0 +1,136 @@
+"""Read-only, redacted historical ledger diagnostic. No wallet or native store access."""
+from __future__ import annotations
+
+import argparse
+from dataclasses import fields
+import json
+import math
+from pathlib import Path
+import re
+
+from . import swarm_mesh as mesh
+
+MAX_LEDGER_BYTES = 64 * 1024 * 1024
+_FIELD_NAMES = {field.name for field in fields(mesh.ChpokBlock)}
+_TEXT_FIELDS = ("prev_hash", "sender", "recipient", "gpu_fingerprint", "signature", "block_hash")
+_NUMERIC_FIELDS = ("timestamp", "amount_chpok", "fee_treasury", "burned_chpok")
+
+
+def _report(code: str, *, count: int = 0, first: int | None = None, **counts) -> dict:
+    return {"format": "blackchpok-ledger-audit-v1",
+            "status": "PASS" if code == "OK" else "BLOCKED",
+            "code": code, "block_count": count, "first_block": first,
+            **counts}
+
+
+def _valid_shape(item: dict) -> bool:
+    return (isinstance(item, dict) and set(item) == _FIELD_NAMES
+            and type(item["index"]) is int and type(item["tokens_computed"]) is int
+            and all(isinstance(item[k], str) for k in _TEXT_FIELDS)
+            and all(type(item[k]) in (int, float) and math.isfinite(item[k]) for k in _NUMERIC_FIELDS))
+
+
+def _safe_reason(reason: str) -> str:
+    # Never expose validator messages containing arbitrary ledger text.
+    for prefix, code in (
+        ("Missing Ed25519 signature", "LEGACY_OR_MISSING_SIGNATURE"),
+        ("Invalid Owner Ed25519 signature", "OWNER_SIGNATURE_INVALID"),
+        ("Invalid CHPOK_GOVERNANCE", "GOVERNANCE_AUTHORIZATION_INVALID"),
+        ("Malformed Ed25519", "SIGNATURE_FORMAT_INVALID"),
+        ("Malformed Owner Ed25519", "SIGNATURE_FORMAT_INVALID"),
+        ("Invalid Ed25519 signature", "MEMBER_SIGNATURE_INVALID"),
+        ("TX pubkey/sender mismatch", "MEMBER_ADDRESS_MISMATCH"),
+        ("PoI pubkey/recipient mismatch", "POI_ADDRESS_MISMATCH"),
+        ("Owner signature used", "OWNER_ADDRESS_MISMATCH"),
+        ("Missing GPU allocation proof", "LEGACY_POI_ALLOCATION_MISSING"),
+        ("Invalid authenticator binding", "BINDING_FIELDS_INVALID"),
+        ("Malformed authenticator binding", "BINDING_FORMAT_INVALID"),
+        ("Authenticator binding downgrade", "BINDING_DOWNGRADE_OR_REPLACEMENT"),
+        ("Consensus 2FA proof", "TRANSACTION_BINDING_PROOF_INVALID"),
+        ("Double-spend", "BALANCE_AUDIT_FAILED"),
+        ("Hard cap exceeded", "SUPPLY_CAP_EXCEEDED"),
+        ("Invalid genesis", "GENESIS_INVALID"),
+        ("Invalid block position", "BLOCK_POSITION_INVALID"),
+        ("Replay/Duplicate", "REPLAY_OR_DUPLICATE"),
+    ):
+        if reason.startswith(prefix):
+            return code
+    return "LEDGER_SECURITY_REJECTED"
+
+
+def audit_blocks(blocks: list[mesh.ChpokBlock]) -> dict:
+    """Use the actual live-network validator, without constructing a wallet."""
+    if not blocks:
+        return _report("EMPTY_LEDGER")
+    counts = dict(legacy_signatures=0, owner_noncanonical_public_keys=0,
+                  legacy_2fa_bindings=0, v2_2fa_bindings=0,
+                  poi_without_allocation=0)
+    try:
+        for i, b in enumerate(blocks):
+            sig = b.signature.partition("|2FA:")[0]
+            if i and not sig.startswith(("ed25519:", "owner_ed25519:")):
+                counts["legacy_signatures"] += 1
+            if sig.startswith("owner_ed25519:"):
+                parts = sig.split(":", 2)
+                if len(parts) != 3 or parts[1] != mesh.OWNER_PUBLIC_KEY_HEX:
+                    counts["owner_noncanonical_public_keys"] += 1
+            if b.recipient == "CHPOK_2FA_BIND":
+                if b.gpu_fingerprint.startswith("2FA_COMMIT:"):
+                    counts["legacy_2fa_bindings"] += 1
+                elif b.gpu_fingerprint.startswith("2FA_COMMIT_V2:"):
+                    counts["v2_2fa_bindings"] += 1
+            if b.sender == "COINBASE_POI" and not re.search(r"\|ALLOC:(\d{1,3})%", b.gpu_fingerprint):
+                counts["poi_without_allocation"] += 1
+        verifier = mesh.BlackChpokChain.__new__(mesh.BlackChpokChain)
+        verifier._isolated = False
+        # Report a broken hash link by position, without including any hash.
+        for i, b in enumerate(blocks):
+            expected = verifier._compute_hash(b.index, b.timestamp, b.prev_hash, b.sender,
+                b.recipient, b.amount_chpok, b.fee_treasury, b.burned_chpok,
+                b.gpu_fingerprint, b.tokens_computed, b.signature)
+            if b.block_hash != expected or (i and b.prev_hash != blocks[i-1].block_hash):
+                return _report("HASH_LINK_INVALID", count=len(blocks), first=i, **counts)
+        ok, reason = verifier.validate_ledger_security(blocks)
+        if ok:
+            return _report("OK", count=len(blocks), **counts)
+        match = re.search(r" at #(\d+)$", reason)
+        first = int(match.group(1)) if match and int(match.group(1)) < len(blocks) else None
+        return _report(_safe_reason(reason), count=len(blocks), first=first, **counts)
+    except Exception:
+        return _report("LEDGER_VALIDATION_ERROR", count=len(blocks), **counts)
+
+
+def audit_file(path: Path) -> dict:
+    """Read only the canonical ledger filename; never inspect other files."""
+    path = Path(path)
+    if path.name != "chpok_ledger.json" or path.is_symlink() or not path.is_file():
+        return _report("LEDGER_FILE_UNAVAILABLE")
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_LEDGER_BYTES + 1)
+        if len(raw) > MAX_LEDGER_BYTES:
+            return _report("LEDGER_TOO_LARGE")
+        rows = json.loads(raw)
+        if not isinstance(rows, list):
+            return _report("LEDGER_FORMAT_INVALID")
+        for i, item in enumerate(rows):
+            if not _valid_shape(item):
+                return _report("BLOCK_FORMAT_INVALID", count=len(rows), first=i)
+        return audit_blocks([mesh.ChpokBlock(**item) for item in rows])
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        return _report("LEDGER_FORMAT_INVALID")
+    except OSError:
+        return _report("LEDGER_FILE_UNAVAILABLE")
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ledger", type=Path, required=True)
+    args = parser.parse_args(argv)
+    result = audit_file(args.ledger)
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0 if result["status"] == "PASS" else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

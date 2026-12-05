@@ -547,6 +547,14 @@ class WalletCabinetDialog(tk.Toplevel):
                 diagnostic.pack_forget()
         return allowed
 
+    def _show_ledger_activation_audit(self) -> None:
+        from .ledger_audit import audit_file
+        report = audit_file(self.node.chain.chain_path)
+        self._show_copyable_sim_dialog(
+            "BlackChpok · Перевірка історії блокчейну",
+            json.dumps(report, indent=2, ensure_ascii=False),
+            is_error=report["status"] != "PASS")
+
     def _activate_member_encrypted_startup(self) -> None:
         WalletCabinetDialog._activate_encrypted_startup_impl(self, owner=False)
 
@@ -1670,6 +1678,10 @@ class WalletCabinetDialog(tk.Toplevel):
                                    "AES-256-GCM · Argon2id\nРезервний знімок; активні ключі ще не зашифровані."),
                  bg=theme.BG_ALT, fg=theme.FG_DIM, justify="left", wraplength=320,
                  font=theme.font(8)).pack(anchor="w", padx=10, pady=(0, 5))
+        tk.Button(backup_card, text="Перевірити сумісність історії блокчейну",
+                  command=self._show_ledger_activation_audit, bg=theme.BG_INPUT,
+                  fg=theme.FG, relief="flat", font=theme.font(9),
+                  padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=10, pady=(0, 10))
         if not encrypted_mode:
             tk.Button(backup_card, text="Створити нову версію копій",
                       command=self._prepare_encrypted_backup, bg=theme.BTN_BG,
