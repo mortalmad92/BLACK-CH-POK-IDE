@@ -84,6 +84,7 @@ class MeshCoordinator:
         if self.environment not in journal.environments:
             raise ValueError("Unapproved verifier environment")
         self._cursor = 0
+        self._ready_cursor = 0
         from threading import Lock
         self._tick_lock = Lock()
         with self._db() as db:
@@ -284,10 +285,14 @@ class MeshCoordinator:
                                [(key,) for (key,) in rows if key not in live])
             ready = self.journal.ready(limit=16)
             if ready:
-                piece = ready[self._cursor%len(ready)]
-                self._cursor += 1
-                if self._start(piece):
-                    return "planned"
+                piece = ready[self._ready_cursor%len(ready)]
+                self._ready_cursor += 1
+                try:
+                    if self._start(piece):
+                        return "planned"
+                except (ConnectionError,TimeoutError,OSError):
+                    if not leases:
+                        return "network_wait"
             if not leases:
                 return "waiting"
             lease = leases[self._cursor%len(leases)]
