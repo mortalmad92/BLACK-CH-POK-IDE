@@ -192,6 +192,7 @@ class SwarmP2PEngine:
         self.public_url = ""
         self._running = False
         self._server: ThreadingHTTPServer | None = None
+        self._server_thread: threading.Thread | None = None
         self.peers: dict[str, dict[str, Any]] = {}
         if not self._isolated_node and not self.relay_only:
             for bp in BOOTSTRAP_PEERS:
@@ -444,14 +445,29 @@ class SwarmP2PEngine:
                 srv.serve_forever(poll_interval=0.1)
             except Exception:
                 pass
+            finally:
+                self._running = False
 
-        threading.Thread(target=_serve_safe, args=(self._server,), daemon=True, name="BlackChpokSwarmP2P").start()
+        self._server_thread = threading.Thread(target=_serve_safe, args=(self._server,),
+                                               daemon=True, name="BlackChpokSwarmP2P")
+        try:
+            self._server_thread.start()
+        except RuntimeError:
+            self.stop()
+            return False
         if not self.disable_background_discovery:
             threading.Thread(target=self._lan_discovery_loop, daemon=True, name="BlackChpokSwarmLAN").start()
             threading.Thread(target=self._global_wan_discovery_loop, daemon=True, name="BlackChpokSwarmWAN").start()
             threading.Thread(target=self._gossip_sync_loop, daemon=True, name="BlackChpokSwarmGossip").start()
         time.sleep(0.03)
+        if not self.is_running():
+            self.stop()
+            return False
         return True
+
+    def is_running(self) -> bool:
+        return bool(self._running and self._server_thread is not None
+                    and self._server_thread.is_alive())
 
     def _relay_health(self) -> dict:
         from . import ledger_audit
@@ -473,12 +489,16 @@ class SwarmP2PEngine:
             ACTIVE_SWARM_ENGINE = None
         server = self._server
         self._server = None
+        worker = self._server_thread
+        self._server_thread = None
         lease = self._control_lease
         self._control_lease = None
         self._control_session = None
         if server is not None:
             try:
-                server.shutdown()
+                if worker is not None and worker.is_alive():
+                    server.shutdown()
+                    worker.join(timeout=5)
             finally:
                 try:
                     if lease is not None:
