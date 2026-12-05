@@ -640,5 +640,28 @@ class LedgerAuditTests(unittest.TestCase):
         self.assertIsNone(evidence["funded_addresses_outside_documented_derivations"])
 
 
+    def test_identity_evidence_commitment_is_not_fresh_authenticator_proof(self):
+        from blackchpok_ide import device_key_store as device
+        chain = self._review_chain([self.genesis])
+        chain.public_key_hex = self.public
+        commitment = mesh.hashlib.sha256(
+            f"CHPOK_2FA_COMMIT:{chain.totp_secret}".encode()).hexdigest()
+        binding = self.block(1, self.genesis.block_hash, self.address,
+                             "CHPOK_2FA_BIND", "2FA_COMMIT:" + commitment, "legacy")
+        chain.blocks.append(binding)
+        self.write(chain.blocks)
+        with patch.object(device, "load_review_receipt", return_value=None):
+            evidence = migration.live_migration_readiness(chain)["local_identity_evidence"]
+            self.assertEqual(evidence["historical_authenticator_commitments"], "MATCH")
+            self.assertFalse(evidence["fresh_authenticator_verified"])
+            chain.totp_secret = "different secret"
+            evidence = migration.live_migration_readiness(chain)["local_identity_evidence"]
+            self.assertEqual(evidence["historical_authenticator_commitments"], "MISMATCH")
+            chain.totp_secret = ""
+            evidence = migration.live_migration_readiness(chain)["local_identity_evidence"]
+            self.assertEqual(evidence["historical_authenticator_commitments"], "LOCKED_OR_UNAVAILABLE")
+            self.assertNotIn(commitment, json.dumps(evidence))
+
+
 if __name__ == "__main__":
     unittest.main()
