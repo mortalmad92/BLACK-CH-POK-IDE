@@ -88,6 +88,7 @@ class StageStrip(tk.Frame):
         self.detail_btn.grid(row=0, column=3, rowspan=2, sticky="e", padx=(5, 0))
         self.current_label = tk.Label(head, text="", bg=theme.BG_CARD, fg=theme.FG,
             font=theme.font(9), anchor="w", justify="left")
+        self.current_label._ui_preserve_text = True
         self.current_label.grid(row=1, column=1, sticky="ew", pady=(1, 6))
         self.bind("<Configure>", lambda e: self.current_label.configure(
             wraplength=max(55, e.width - 224)), add="+")
@@ -216,6 +217,7 @@ class StageStrip(tk.Frame):
         self._marks.clear()
 
         if not self._stages:
+            self._paint_flow()
             try:
                 self.grid_remove()
             except tk.TclError:
@@ -315,6 +317,7 @@ class StageStrip(tk.Frame):
                          fg=theme.FG if stage.running else (
                              theme.FG_FAINT if stage.settled else theme.FG_DIM),
                          font=theme.font(10), anchor="w", justify="left")
+        label._ui_preserve_text = True
         label.grid(row=0, column=1, sticky="ew")
         row.bind("<Configure>", lambda e: label.configure(wraplength=max(80, e.width - 34)), add="+")
 
