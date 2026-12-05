@@ -1373,6 +1373,15 @@ class LedgerAuditTests(unittest.TestCase):
                 checkpoint.verify_pinned_rotation(chain.address, history_passphrase=hp,
                     rotation_passphrase=rp, local=local, cloud=cloud, repair=True)
                 self.assertEqual(metadata.read_bytes(), original)
+                import shutil
+                shutil.rmtree(cloud / rotation.STAGING)
+                report = checkpoint.verify_pinned_rotation(chain.address, history_passphrase=hp,
+                    rotation_passphrase=rp, local=local, cloud=cloud)
+                self.assertTrue(report["native_checkpoint_verified"])
+                self.assertFalse((cloud / rotation.STAGING).exists())
+                checkpoint.verify_pinned_rotation(chain.address, history_passphrase=hp,
+                    rotation_passphrase=rp, local=local, cloud=cloud, repair=True)
+                self.assertEqual(metadata.read_bytes(), original)
                 right.unlink()
                 restored, _, actual = checkpoint.recover_pinned(chain.address, hp, local, cloud, repair=True)
                 self.assertEqual(restored, raw)
