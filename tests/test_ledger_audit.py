@@ -778,5 +778,58 @@ class LedgerAuditTests(unittest.TestCase):
                     transition.prepare_live_transition_review(chain)
 
 
+    def test_unattributed_balance_provenance_reports_other_verified_poi_key(self):
+        from blackchpok_ide import device_key_store as device
+        secret = "synthetic local member"
+        _, public = mesh.generate_ed25519_keypair(secret)
+        other_private, other_public = mesh.generate_ed25519_keypair("synthetic other member")
+        other = mesh.address_from_pubkey(other_public)
+        message = f"POI:1:{self.genesis.block_hash}:{other}:0.000392:0.0:0.0:100"
+        sig = f"ed25519:{other_public}:{mesh.sign_ed25519_message(other_private, message)}"
+        ts = time.time() - 1
+        fp = "fixture|ALLOC:100%"
+        bh = self.verifier._compute_hash(1, ts, self.genesis.block_hash, "COINBASE_POI",
+                                        other, 0.000392, 0., 0., fp, 100, sig)
+        reward = mesh.ChpokBlock(1, ts, self.genesis.block_hash, "COINBASE_POI",
+                                 other, 0.000392, 0., 0., fp, 100, sig, bh)
+        chain = self._review_chain([self.genesis, reward])
+        chain._secret = secret
+        chain.public_key_hex = public
+        chain.address = mesh.address_from_pubkey(public)
+        chain._read_wallet_data.return_value = {"address": chain.address, "secret": secret}
+        with patch.object(device, "load_review_receipt", return_value=None):
+            report = migration.live_migration_readiness(chain)
+        evidence = report["unattributed_balance_evidence"]
+        self.assertEqual(evidence["account_count"], 1)
+        account = evidence["accounts"][0]
+        self.assertEqual(account["balance_micro_chpok"], 392)
+        self.assertFalse(account["ownership_confirmed"])
+        event = account["events"][0]
+        self.assertEqual(event["kind"], "PROOF_OF_INFERENCE")
+        self.assertEqual(event["signer_relation"], "OTHER_VERIFIED_KEY")
+        self.assertEqual(event["member_address"], "MATCH")
+        self.assertFalse(evidence["remap_authorized"])
+        for value in (other, other_public, other_private, sig, secret, public):
+            self.assertNotIn(value, json.dumps(report))
+
+    def test_legacy_seed_derivation_risk_is_reported_without_exposing_seed(self):
+        from blackchpok_ide import device_key_store as device
+        secret = "synthetic legacy member seed"
+        private, public = mesh.generate_ed25519_keypair(secret)
+        legacy = "chpok1" + mesh.hashlib.sha256(secret.encode()).hexdigest()[:38]
+        chain = self._review_chain([self.genesis])
+        chain.address = legacy
+        chain._secret = secret
+        chain.public_key_hex = public
+        chain._read_wallet_data.return_value = {"address": legacy, "secret": secret}
+        with patch.object(device, "load_review_receipt", return_value=None):
+            report = migration.live_migration_readiness(chain)
+        self.assertTrue(report["member_key_security"]["legacy_address_derivation_exposes_seed_prefix"])
+        self.assertFalse(report["member_key_security"]["key_rotation_authorized"])
+        self.assertEqual(report["unattributed_balance_evidence"]["status"], "NO_UNATTRIBUTED_FUNDS")
+        for value in (legacy, private, secret):
+            self.assertNotIn(value, json.dumps(report))
+
+
 if __name__ == "__main__":
     unittest.main()
