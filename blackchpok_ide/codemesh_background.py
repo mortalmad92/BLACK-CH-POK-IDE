@@ -10,11 +10,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from queue import Full, Queue
 from threading import Event, Lock, Thread
-from time import monotonic
-from typing import Callable
 
 from .codemesh_execution import RemoteRequest
-from .codemesh_protocol import commitment, integer
+from .codemesh_protocol import digest_value, integer
 from .provider_admission import OwnerFirstAdmission
 
 MAX_OUTPUT = 262144
@@ -27,6 +25,7 @@ class Outcome:
     output: bytes = b""
 
     def __post_init__(self):
+        digest_value(self.request_digest)
         if self.status not in ("completed", "canceled", "expired", "failed", "deferred"):
             raise ValueError("Unknown execution state")
         if type(self.output) is not bytes or len(self.output) > MAX_OUTPUT:
@@ -62,6 +61,7 @@ class BackgroundExecutor:
         self._states = {}
         self._cancel = {}
         self._active = None
+        self._uncertain_lease = None
         self._capacity = queue_limit + 1
         self._max_results = self._capacity * 4
         self._acknowledged = set()
@@ -136,6 +136,21 @@ class BackgroundExecutor:
                 event.set()
             self._wake.set()
 
+    def confirm_backend_stopped(self):
+        """Trusted local adapter only, after independently confirming stop.
+
+        No remote route may call this. Sharing remains disabled until explicit
+        local reconfiguration and verified capacity.
+        """
+        with self._lock:
+            lease = self._uncertain_lease
+            if lease is None:
+                return False
+            if not self.gate.finish_remote(lease):
+                return False
+            self._uncertain_lease = None
+            return True
+
     def stopped(self):
         with self._lock:
             return self._thread is not None and not self._thread.is_alive()
@@ -177,6 +192,7 @@ class BackgroundExecutor:
         if lease is None:
             self._finish(key, "deferred")
             return
+        backend_returned = False
         try:
             with self._lock:
                 self._states[key] = "running"
@@ -187,11 +203,13 @@ class BackgroundExecutor:
                         or lease.stop_requested or int(self.clock()) >= request.deadline)
 
             if should_stop():
+                backend_returned = True  # Never started.
                 self._finish(key, "canceled")
                 return
             # Adapter checks this predicate at bounded intervals and MUST
             # wait for real backend termination before returning.
             output = self.execute(request, should_stop)
+            backend_returned = True
             if should_stop():
                 self._finish(key, "expired" if int(self.clock()) >= request.deadline
                              else "canceled")
@@ -200,4 +218,11 @@ class BackgroundExecutor:
             else:
                 self._finish(key, "completed", output)
         finally:
-            self.gate.finish_remote(lease)
+            if backend_returned:
+                self.gate.finish_remote(lease)
+            else:
+                # Exception is not proof that a GPU/subprocess actually stopped.
+                # Fail closed until the trusted local adapter confirms release.
+                self.gate.configure(enabled=False,cancellation_verified=False)
+                with self._lock:
+                    self._uncertain_lease = lease
