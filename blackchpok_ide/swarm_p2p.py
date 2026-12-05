@@ -176,10 +176,16 @@ class SwarmP2PEngine:
         port: int = DEFAULT_SWARM_PORT,
         infer_callback: Callable[[str, int], str] | None = None,
         relay_only: bool = False,
+        authenticated_control: bool = False,
     ) -> None:
         self.node = node
         self.port = int(port) if int(port) > 0 else random.randint(25000, 62000)
         self.relay_only = relay_only is True
+        self.authenticated_control = authenticated_control is True
+        if self.authenticated_control and not self.relay_only:
+            raise ValueError("Authenticated control requires local relay mode.")
+        self._control_lease = None
+        self._control_session = None
         self.infer_callback = None if self.relay_only else infer_callback
         self._isolated_node = getattr(node.chain, "_isolated", False) is True
         self.disable_background_discovery = self._isolated_node or self.relay_only
@@ -258,18 +264,7 @@ class SwarmP2PEngine:
 
             def do_GET(self) -> None:
                 if self.path == "/health" and engine_ref.relay_only:
-                    from . import ledger_audit
-                    from .chain_client import HEALTH_PROTOCOL
-                    chain = engine_ref.node.chain
-                    with chain._lock:
-                        blocks = list(chain.blocks)
-                        recovery = getattr(chain, "_ledger_recovery_required", False) is True
-                    audit = ({"status": "BLOCKED", "code": "RECOVERY_REQUIRED",
-                              "block_count": len(blocks), "first_block": None}
-                             if recovery else ledger_audit.audit_blocks(blocks))
-                    self._send_json(200, {"protocol": HEALTH_PROTOCOL,
-                                          "mode": "LOCAL_RELAY",
-                                          "activation_authorized": False, "audit": audit})
+                    self._send_json(200, engine_ref._relay_health())
                     return
                 if self.path == "/swarm/status":
                     st = dict(engine_ref.node.status_dict())
@@ -304,6 +299,16 @@ class SwarmP2PEngine:
                     self._send_json(404, {"error": "not found"})
 
             def do_POST(self) -> None:
+                if self.path == "/control/v1/status":
+                    from .chain_http import control_response
+                    try:
+                        response = control_response(self, engine_ref._control_session,
+                                                    engine_ref._relay_health)
+                    except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+                        self._send_json(403, {"error": "Control request refused"})
+                        return
+                    self._send_json(200, response)
+                    return
                 client_ip = str(self.client_address[0] if self.client_address else "")
                 if not engine_ref._check_ip_rate_limit(client_ip):
                     self._send_json(429, {"error": "Rate limit exceeded (Anti-Flood)"})
@@ -389,12 +394,18 @@ class SwarmP2PEngine:
             def log_message(self, _fmt: str, *_args: Any) -> None:
                 return
 
-        ThreadingHTTPServer.allow_reuse_address = True
-        ThreadingHTTPServer.daemon_threads = True
+        from .chain_http import LocalChainHTTPServer
+        if self.relay_only:
+            server_type = LocalChainHTTPServer
+        else:
+            class PeerHTTPServer(ThreadingHTTPServer):
+                allow_reuse_address = True
+                daemon_threads = True
+            server_type = PeerHTTPServer
         for _attempt in range(1 if self.relay_only else 25):
             cand_port = self.port if _attempt == 0 else random.randint(25000, 62000)
             try:
-                self._server = ThreadingHTTPServer(("127.0.0.1" if self._isolated_node or self.relay_only else "0.0.0.0", cand_port), _SwarmHandler)
+                self._server = server_type(("127.0.0.1" if self._isolated_node or self.relay_only else "0.0.0.0", cand_port), _SwarmHandler)
                 self._server.timeout = 0.15
                 self.port = cand_port
                 if not self.disable_background_discovery:
@@ -406,6 +417,22 @@ class SwarmP2PEngine:
 
         if self._server is None:
             return False
+
+        if self.authenticated_control:
+            from .chain_control import ControlSession, native_session
+            from contextlib import ExitStack
+            lease = ExitStack()
+            try:
+                key = lease.enter_context(native_session(self.port))
+                self._control_session = ControlSession(key)
+            except (OSError, ValueError, RuntimeError):
+                try:
+                    lease.close()
+                finally:
+                    self._server.server_close()
+                    self._server = None
+                return False
+            self._control_lease = lease
 
         self._running = True
         global ACTIVE_SWARM_ENGINE
@@ -426,6 +453,19 @@ class SwarmP2PEngine:
         time.sleep(0.03)
         return True
 
+    def _relay_health(self) -> dict:
+        from . import ledger_audit
+        from .chain_client import HEALTH_PROTOCOL
+        chain = self.node.chain
+        with chain._lock:
+            blocks = list(chain.blocks)
+            recovery = getattr(chain, "_ledger_recovery_required", False) is True
+        audit = ({"status": "BLOCKED", "code": "RECOVERY_REQUIRED",
+                  "block_count": len(blocks), "first_block": None}
+                 if recovery else ledger_audit.audit_blocks(blocks))
+        return {"protocol": HEALTH_PROTOCOL, "mode": "LOCAL_RELAY",
+                "activation_authorized": False, "audit": audit}
+
     def stop(self) -> None:
         global ACTIVE_SWARM_ENGINE
         self._running = False
@@ -433,11 +473,18 @@ class SwarmP2PEngine:
             ACTIVE_SWARM_ENGINE = None
         server = self._server
         self._server = None
+        lease = self._control_lease
+        self._control_lease = None
+        self._control_session = None
         if server is not None:
             try:
                 server.shutdown()
             finally:
-                server.server_close()
+                try:
+                    if lease is not None:
+                        lease.close()
+                finally:
+                    server.server_close()
 
 
     def punch_peer_nat(self, peer_url: str) -> bool:
