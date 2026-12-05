@@ -44,3 +44,27 @@ jobs:
       - name: Chat activity projection
         if: success() || failure()
         run: python -m unittest discover -s tests -p 'test_chat_activity_view.py' -v
+
+  full-regression:
+    if: github.ref == 'refs/heads/integration/design-and-blockchain'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      BLACKCHPOK_NO_SAVE: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Create isolated regression profile
+        run: echo "BLACKCHPOK_HOME=$RUNNER_TEMP/blackchpok-regression" >> "$GITHUB_ENV"
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Full unittest discovery
+        run: python -m unittest discover -s tests -v
+      - name: Application console self-test
+        if: success() || failure()
+        run: python main.py --selftest
