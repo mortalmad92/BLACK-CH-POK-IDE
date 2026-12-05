@@ -22,6 +22,7 @@ class ActivityRibbon(tk.Frame):
         self._signature=None
         self._summary=tk.StringVar(master=self)
         self._latest=tk.StringVar(master=self)
+        self._outcomes=tk.StringVar(master=self)
         self.columnconfigure(0,weight=1)
         self.summary=tk.Label(self,textvariable=self._summary,bg=theme.BG_CARD,
             fg=theme.FG_BRIGHT,font=theme.font(9,"bold"),anchor="w",justify="left")
@@ -32,6 +33,9 @@ class ActivityRibbon(tk.Frame):
         self.latest=tk.Label(self,textvariable=self._latest,bg=theme.BG_CARD,
             fg=theme.FG_DIM,font=theme.font(8),anchor="w",justify="left")
         self.latest.grid(row=2,column=0,sticky="ew",padx=6,pady=(0,3))
+        self.outcomes=tk.Label(self,textvariable=self._outcomes,bg=theme.BG_CARD,
+            fg=theme.FG_DIM,font=theme.font(8),anchor="w",justify="left")
+        self.outcomes.grid(row=3,column=0,sticky="ew",padx=6,pady=(0,3))
         self.canvas.bind("<Configure>",self._resize,add="+")
         self.bind("<Map>",self._mapped,add="+")
         self.bind("<Destroy>",self._destroyed,add="+")
@@ -47,6 +51,7 @@ class ActivityRibbon(tk.Frame):
             self._signature=None
             self._summary.set("")
             self._latest.set("")
+            self._outcomes.set("")
             self.canvas.delete("all")
             return
         self.grid()
@@ -60,6 +65,7 @@ class ActivityRibbon(tk.Frame):
         width=max(40,event.width)
         self.summary.configure(wraplength=width)
         self.latest.configure(wraplength=width)
+        self.outcomes.configure(wraplength=width)
         self._paint()
 
     def _language_changed(self,event=None):
@@ -85,6 +91,22 @@ class ActivityRibbon(tk.Frame):
         self.configure(bg=theme.BG_CARD)
         self.summary.configure(bg=theme.BG_CARD,fg=theme.FG_BRIGHT)
         self.latest.configure(bg=theme.BG_CARD,fg=theme.FG_DIM)
+        self.outcomes.configure(bg=theme.BG_CARD,fg=theme.FG_DIM)
+        o=view.outcomes
+        parts=[]
+        if o.changed_files:
+            parts.append(i18n.tr("activity.files_count",count=o.changed_files))
+        if o.captures_reported:
+            parts.append(i18n.tr("activity.capture_count",count=o.captures_reported))
+        if o.checks_succeeded or o.checks_failed:
+            parts.append(i18n.tr("activity.check_count",ok=o.checks_succeeded,failed=o.checks_failed))
+        if o.commands_succeeded or o.commands_failed:
+            parts.append(i18n.tr("activity.command_count",ok=o.commands_succeeded,failed=o.commands_failed))
+        self._outcomes.set(" · ".join(parts))
+        if parts:
+            self.outcomes.grid()
+        else:
+            self.outcomes.grid_remove()
         self._summary.set(i18n.tr("activity.summary",total=view.retained,
             success=view.succeeded,failed=view.failed,pending=view.pending))
         last=view.marks[-1]
