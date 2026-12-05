@@ -160,7 +160,7 @@ def ask_generated_recovery_phrase(parent: tk.Misc, role: str) -> str | None:
             if not filename:
                 return
             try:
-                recovery_phrase.save_text(Path(filename), phrase)
+                recovery_phrase.save_text(Path(filename), phrase, role=role)
             except (OSError, ValueError):
                 self.status.configure(text="Не вдалося зберегти. Виберіть новий файл; наявні файли не перезаписуються.")
                 return
@@ -177,18 +177,113 @@ def ask_generated_recovery_phrase(parent: tk.Misc, role: str) -> str | None:
 
     if PhraseDialog(parent, title=title).result is not True:
         return None
-    # The phrase is no longer displayed when the user confirms it.
-    while True:
-        confirmation = simpledialog.askstring(title,
-            "Введіть або вставте усі 24 слова зі збереженої копії у правильному порядку:",
-            show="*", parent=parent)
-        if confirmation is None:
+    return phrase if confirm_recovery_word_order(parent, phrase, role) else None
+
+
+def confirm_recovery_word_order(parent: tk.Misc, phrase: str, role: str) -> bool:
+    """Confirm the original order with shuffled word buttons; no text entry."""
+    from .recovery_phrase import WordOrderConfirmation
+    state = WordOrderConfirmation(phrase)
+
+    class ConfirmDialog(simpledialog.Dialog):
+        def body(self, master):
+            master.configure(bg=theme.BG)
+            self.slots = []
+            self.word_buttons = []
+            tk.Label(master, text=f"Підтвердження 24 слів · {role}",
+                     bg=theme.BG, fg=theme.FG, font=("Segoe UI", 14, "bold"),
+                     pady=6).pack(anchor="w")
+            tk.Label(master, text="Вибирайте слова за номерами зі збереженої копії. "
+                     "Почніть з №1 і завершіть №24.",
+                     bg=theme.BG, fg=theme.FG_DIM, wraplength=510,
+                     justify="left").pack(anchor="w", pady=(0, 8))
+            slots = tk.Frame(master, bg=theme.BG)
+            slots.pack(fill="x")
+            for i in range(24):
+                label = tk.Label(slots, text="", width=15, anchor="w",
+                                 font=("Consolas", 10), padx=5, pady=3)
+                label.grid(row=i // 4, column=i % 4, padx=2, pady=2, sticky="ew")
+                self.slots.append(label)
+            self.progress = tk.Label(master, bg=theme.BG, fg=theme.ACCENT,
+                                     font=("Segoe UI", 10, "bold"))
+            self.progress.pack(anchor="w", pady=(8, 3))
+            choices = tk.Frame(master, bg=theme.BG)
+            choices.pack(fill="x")
+            for i, word in enumerate(state.choices):
+                button = tk.Button(choices, text=word, width=12, pady=4,
+                    font=("Segoe UI", 10), bg=theme.BG_INPUT, fg=theme.FG,
+                    activebackground=theme.BTN_BG, activeforeground=theme.BTN_FG,
+                    relief="flat", cursor="hand2",
+                    command=lambda index=i: self.choose(index))
+                button.grid(row=i // 4, column=i % 4, padx=3, pady=3, sticky="ew")
+                self.word_buttons.append(button)
+            self.status = tk.Label(master, text="", bg=theme.BG, fg=theme.ERROR,
+                                   wraplength=510, justify="left")
+            self.status.pack(anchor="w", pady=(5, 0))
+            actions = tk.Frame(master, bg=theme.BG)
+            actions.pack(fill="x", pady=5)
+            self.undo_button = tk.Button(actions, text="← Видалити останнє",
+                command=self.undo, bg=theme.BG_INPUT, fg=theme.FG, relief="flat", padx=6)
+            self.undo_button.pack(side="left")
+            self.clear_button = tk.Button(actions, text="Очистити все",
+                command=self.clear, bg=theme.BG_INPUT, fg=theme.FG, relief="flat", padx=6)
+            self.clear_button.pack(side="left", padx=6)
+            self.refresh()
             return None
-        if recovery_phrase.matches(phrase, confirmation):
-            return phrase
-        if not messagebox.askretrycancel(title,
-                "Фраза не збігається. Перевірте всі слова та їх порядок.", parent=parent):
-            return None
+
+        def buttonbox(self):
+            bar = tk.Frame(self, bg=theme.BG)
+            bar.pack(fill="x", padx=10, pady=(0, 10))
+            self.confirm_button = tk.Button(bar, text="Підтвердити", command=self.ok,
+                bg=theme.BTN_BG, fg=theme.BTN_FG, relief="flat", padx=14, pady=6)
+            self.confirm_button.pack(side="right")
+            tk.Button(bar, text="Скасувати", command=self.cancel, padx=12, pady=6,
+                bg=theme.BG_INPUT, fg=theme.FG, relief="flat").pack(side="right", padx=6)
+            self.bind("<Escape>", self.cancel)
+            self.refresh()
+
+        def refresh(self):
+            selected = state.selected
+            for i, label in enumerate(self.slots):
+                text = state.choices[selected[i]] if i < len(selected) else "—"
+                label.configure(text=f"{i+1:02d}. {text}",
+                    bg=theme.BG_INPUT if i != len(selected) else theme.BTN_BG,
+                    fg=theme.FG if i != len(selected) else theme.BTN_FG)
+            for i, button in enumerate(self.word_buttons):
+                button.configure(state="disabled" if i in selected else "normal")
+            self.progress.configure(text=f"Підтверджено: {len(selected)} / 24")
+            edit_state = "normal" if selected else "disabled"
+            self.undo_button.configure(state=edit_state)
+            self.clear_button.configure(state=edit_state)
+            if hasattr(self, "confirm_button"):
+                self.confirm_button.configure(state="normal" if state.complete else "disabled")
+
+        def choose(self, index):
+            if state.choose(index):
+                self.status.configure(text=("Усі 24 слова підтверджено." if state.complete else ""),
+                                      fg=theme.ACCENT)
+                self.refresh()
+            else:
+                self.status.configure(text=f"Неправильне слово для позиції {len(state.selected)+1}. "
+                                           "Перевірте збережений список.", fg=theme.ERROR)
+
+        def undo(self):
+            state.undo()
+            self.status.configure(text="")
+            self.refresh()
+
+        def clear(self):
+            state.clear()
+            self.status.configure(text="")
+            self.refresh()
+
+        def validate(self):
+            return state.complete
+
+        def apply(self):
+            self.result = state.complete
+
+    return ConfirmDialog(parent, title=f"BlackChpok · Перевірка {role}").result is True
 
 
 def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str) -> str:
