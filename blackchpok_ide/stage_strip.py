@@ -31,7 +31,7 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Callable, Optional, Sequence
 
-from . import task_plan, theme, widgets
+from . import task_plan, theme, widgets, i18n
 
 #: Період кадру спінера (мс).
 SPIN_MS = 110
@@ -59,8 +59,13 @@ class StageStrip(tk.Frame):
         self._frame = 0
         self._marks: dict[int, tk.Label] = {}
         self.on_open: Optional[Callable[[], None]] = None
+        self.on_studio: Optional[Callable[[], None]] = None
         self._build()
         self.bind("<Destroy>", self._on_destroy, add="+")
+        self.bind("<Map>", lambda e: self._sync_spinner() if e.widget is self else None, add="+")
+        self.bind("<Unmap>", lambda e: self._stop_spinner() if e.widget is self else None, add="+")
+        self._language_root=self.winfo_toplevel()
+        self._language_binding=self._language_root.bind(i18n.LANGUAGE_CHANGED,self._language_changed,add="+")
 
     # ── побудова ───────────────────────────────────────────────────────────
     def _build(self) -> None:
@@ -78,7 +83,7 @@ class StageStrip(tk.Frame):
                                    font=theme.font(8), anchor="w")
         self.goal_label.grid(row=0, column=2, sticky="w", padx=(8, 0))
 
-        self.detail_btn = widgets.HoverLabel(head, "План ▾", self._toggle_details,
+        self.detail_btn = widgets.HoverLabel(head, i18n.tr("chat.flow.collapse"), self._toggle_details,
             bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(9), padx=6, pady=3)
         self.detail_btn.grid(row=0, column=3, rowspan=2, sticky="e", padx=(5, 0))
         self.current_label = tk.Label(head, text="", bg=theme.BG_CARD, fg=theme.FG,
@@ -88,6 +93,17 @@ class StageStrip(tk.Frame):
             wraplength=max(55, e.width - 224)), add="+")
         self.progress = ttk.Progressbar(head, mode="determinate", maximum=100, length=108)
         self.progress.grid(row=1, column=2, sticky="ew", padx=(8, 0), pady=(0, 5))
+        # Compact ordered stage constellation. Lines show ordering, not
+        # inferred dependencies or network transfers.
+        flow=tk.Frame(self,bg=theme.BG_CARD)
+        flow.grid(row=2,column=0,sticky="ew",padx=12,pady=(0,5))
+        flow.columnconfigure(0,weight=1)
+        self._flow=tk.Canvas(flow,height=36,bg=theme.BG_CARD,highlightthickness=0)
+        self._flow.grid(row=0,column=0,sticky="ew")
+        self._flow.bind("<Configure>",lambda e:self._paint_flow(),add="+")
+        self._studio_button=ttk.Button(flow,textvariable=self._studio_caption(),command=self._open_studio)
+        self._studio_button.grid(row=0,column=1,padx=(8,0))
+        self._studio_button.configure(state="disabled")
         self.list_host = tk.Frame(self, bg=theme.BG_CARD)
         self.list_host.grid(row=3, column=0, sticky="ew", padx=12, pady=(2, 8))
         self._show_details(self._expanded)
@@ -99,7 +115,25 @@ class StageStrip(tk.Frame):
             self.list_host.grid()
         else:
             self.list_host.grid_remove()
-        self.detail_btn.configure(text="План ▾" if self._expanded else "План ▸")
+        self.detail_btn.configure(text=i18n.tr("chat.flow.collapse" if self._expanded else "chat.flow.expand"))
+
+    def _studio_caption(self):
+        self._studio_text=tk.StringVar(master=self,value=i18n.tr("chat.flow.open_studio"))
+        return self._studio_text
+
+    def set_studio_command(self,command):
+        self.on_studio=command
+        self._studio_button.configure(state="normal" if callable(command) else "disabled")
+
+    def _open_studio(self):
+        if self.on_studio is not None:
+            self.on_studio()
+
+    def _language_changed(self,event=None):
+        self._studio_text.set(i18n.tr("chat.flow.open_studio"))
+        self._show_details(self._expanded)
+        self._paint()
+        self._sync_spinner()
 
     def _toggle_details(self) -> None:
         self._show_details(not self._expanded)
@@ -192,6 +226,7 @@ class StageStrip(tk.Frame):
         except tk.TclError:
             return
         self._paint_title()
+        self._paint_flow()
 
         hidden = max(0, len(self._stages) - self.VISIBLE)
         # Keep the running stage visible even when it is beyond row six.
@@ -200,7 +235,7 @@ class StageStrip(tk.Frame):
         for stage in self._stages[start:start + self.VISIBLE]:
             self._rows.append(self._row(stage))
         if hidden:
-            more = tk.Label(self.list_host, text=f"Ще етапів: {hidden} · відкрити план" if self.on_open else f"Ще етапів: {hidden}",
+            more = tk.Label(self.list_host, text=i18n.tr("chat.flow.more_open" if self.on_open else "chat.flow.more",count=hidden),
                             bg=theme.BG_CARD, fg=theme.FG_FAINT,
                             font=theme.font(8), anchor="w")
             more.pack(fill="x", padx=(18, 0), pady=(1, 0))
@@ -215,11 +250,11 @@ class StageStrip(tk.Frame):
         done = sum(1 for stage in self._stages if stage.state == task_plan.STAGE_DONE)
         running = next((i for i, stage in enumerate(self._stages, 1) if stage.running), 0)
         if running:
-            head = f"Поточне завдання · {running}/{total}"
+            head = i18n.tr("chat.flow.current",current=running,total=total)
         elif total and done == total:
-            head = f"Готово · усі {total} етапів"
+            head = i18n.tr("chat.flow.complete",total=total)
         else:
-            head = f"Етапи · {done} з {total}"
+            head = i18n.tr("chat.flow.count",done=done,total=total)
         try:
             self.title.configure(text=head)
             current = next((stage for stage in self._stages if stage.running), None)
@@ -228,13 +263,40 @@ class StageStrip(tk.Frame):
             if current is not None:
                 summary = " ".join(str(current.text or "").split())
             else:
-                summary = self._goal or ("Усі етапи виконано" if done == total else "Перевір стан етапів")
+                summary = self._goal or (i18n.tr("chat.flow.complete",total=total) if done == total else i18n.tr("chat.flow.review"))
             self.current_label.configure(text=summary)
             percent = round(100 * done / total) if total else 0
-            self.goal_label.configure(text=f"Виконано {done}/{total} · {percent}%")
+            self.goal_label.configure(text=i18n.tr("chat.flow.progress",done=done,total=total,percent=percent))
             self.progress.configure(value=percent)
         except tk.TclError:
             pass
+
+    def _paint_flow(self):
+        c=self._flow
+        if not c.winfo_exists():
+            return
+        c.delete("all")
+        c.configure(bg=theme.BG_CARD)
+        if not self._stages:
+            return
+        width=max(1,c.winfo_width())
+        visible=min(12,max(1,(width-20)//32),len(self._stages))
+        active=next((i for i,s in enumerate(self._stages) if s.running),0)
+        start=min(max(0,active-visible//2),len(self._stages)-visible)
+        stages=self._stages[start:start+visible]
+        spacing=min(42,max(1,(width-20)//max(1,visible)))
+        xs=[10+spacing//2+i*spacing for i in range(visible)]
+        if len(xs)>1:
+            c.create_line(xs[0],12,xs[-1],12,fill=theme.BORDER,width=2)
+        for x,stage in zip(xs,stages):
+            color=self._colour_for(stage.state)
+            if stage.running:
+                c.create_oval(x-10,2,x+10,22,outline=theme.ACCENT,width=1)
+            c.create_oval(x-7,5,x+7,19,fill=theme.BG_CARD,outline=color,width=2)
+            c.create_text(x,12,text=stage.mark,fill=color,font=theme.font(8))
+            c.create_text(x,28,text=str(stage.index),fill=theme.FG_DIM,font=theme.font(7))
+        # Actual stage indices are shown even in a truncated window.
+        # The existing full plan remains available via the Plan control.
 
     def _row(self, stage: task_plan.Stage) -> tk.Widget:
         row = tk.Frame(self.list_host, bg=theme.BG_CARD, cursor="hand2")
@@ -272,7 +334,7 @@ class StageStrip(tk.Frame):
     def _sync_spinner(self) -> None:
         """Увімкнути обертання, якщо є етап у роботі; інакше зупинити."""
         index = self.running_index()
-        if index < 0:
+        if index < 0 or not self.winfo_viewable():
             self._stop_spinner()
             return
         if self._spin_job is None:
@@ -281,7 +343,7 @@ class StageStrip(tk.Frame):
     def _spin_spin(self) -> None:
         self._spin_job = None
         index = self.running_index()
-        if index < 0:
+        if index < 0 or not self.winfo_viewable():
             return
         self._frame = (self._frame + 1) % len(SPIN_FRAMES)
         mark = self._marks.get(index)
@@ -321,6 +383,11 @@ class StageStrip(tk.Frame):
         if event is not None and getattr(event, "widget", self) is not self:
             return
         self._stop_spinner()
+        if self._language_binding:
+            try:
+                self._language_root.unbind(i18n.LANGUAGE_CHANGED,self._language_binding)
+            except tk.TclError:
+                pass
 
 
 __all__ = ["StageStrip"]
