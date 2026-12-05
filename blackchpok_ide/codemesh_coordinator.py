@@ -314,6 +314,34 @@ class MeshCoordinator:
         finally:
             self._tick_lock.release()
 
+    def cancel(self):
+        """Persist cancellation first; try to stop only known live remote jobs.
+
+        Failed network cancellation leaves leases subject to expiry; local
+        acceptance is already blocked, and no payment can be authorized.
+        """
+        leases = self.journal.active_leases()
+        self.journal.cancel()
+        pending = []
+        with self._db() as db:
+            for lease in leases:
+                row = db.execute("SELECT phase,coder,verify_request FROM attempts WHERE attempt=?",
+                                 (lease["attempt_id"],)).fetchone()
+                if row is not None:
+                    phase,coder,verifier = row
+                    pending.append(verifier if phase.startswith("verify_") and verifier else coder)
+            db.execute("UPDATE attempts SET phase='stale',candidate=NULL,verify_request=NULL WHERE phase NOT IN ('verified','failed','stale')")
+        unconfirmed = 0
+        for raw in pending:
+            try:
+                request = _request(json.loads(raw))
+                report = self.client_for(request).cancel(request.digest)
+                if report.get("state") not in TERMINAL and report.get("state")!="completed":
+                    unconfirmed += 1
+            except Exception:
+                unconfirmed += 1
+        return unconfirmed
+
     def progress(self):
         report = self.journal.progress()
         with self._db() as db:
