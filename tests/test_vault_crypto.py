@@ -293,3 +293,45 @@ class LegacyRecoverySafetyTests(unittest.TestCase):
             chain.restore_encrypted_vault(backup, self.password)
         self.assertFalse(chain.owner_key_path.exists())
         self.assertEqual(self.wallet.read_bytes(), self.raw)
+
+
+class GeneratedRecoveryPhraseTests(unittest.TestCase):
+    def test_bip39_256_bit_zero_entropy_vector(self):
+        from blackchpok_ide import recovery_phrase as phrase
+        self.assertEqual(len(phrase.WORDS), 2048)
+        self.assertEqual(len(set(phrase.WORDS)), 2048)
+        expected = " ".join(["abandon"] * 23 + ["art"])
+        self.assertEqual(phrase.encode_entropy(bytes(32)), expected)
+        with self.assertRaises(ValueError):
+            phrase.encode_entropy(bytes(16))
+
+    def test_generator_uses_fresh_256_bit_entropy_and_confirmation(self):
+        from blackchpok_ide import recovery_phrase as phrase
+        with patch.object(phrase.secrets, "token_bytes", side_effect=[bytes(32), bytes([255])*32]) as rng:
+            first, second = phrase.generate(), phrase.generate()
+        self.assertEqual([call.args for call in rng.call_args_list], [(32,), (32,)])
+        self.assertEqual(len(first.split()), 24)
+        self.assertEqual(len(second.split()), 24)
+        self.assertNotEqual(first, second)
+        self.assertTrue(phrase.matches(first, "  " + first.replace(" ", "\n") + "  "))
+        self.assertFalse(phrase.matches(first, second))
+        self.assertFalse(phrase.matches(first, None))
+
+    def test_plaintext_export_is_explicit_and_never_overwrites(self):
+        from blackchpok_ide import recovery_phrase as phrase
+        with TemporaryDirectory() as folder:
+            target = Path(folder) / "member.txt"
+            generated = phrase.encode_entropy(bytes(32))
+            phrase.save_text(target, generated)
+            self.assertEqual(target.read_bytes(), (generated + "\n").encode("utf-8"))
+            with self.assertRaises(FileExistsError):
+                phrase.save_text(target, phrase.encode_entropy(bytes([255])*32))
+            self.assertEqual(target.read_bytes(), (generated + "\n").encode("utf-8"))
+            with self.assertRaises(ValueError):
+                phrase.save_text(Path(folder) / "member.json", generated)
+
+    def test_generated_phrase_is_compatible_with_existing_encryption(self):
+        from blackchpok_ide import recovery_phrase as phrase
+        generated = phrase.encode_entropy(bytes(32))
+        encrypted = mesh.encrypt_cloud_vault({"fixture": "synthetic"}, generated)
+        self.assertEqual(mesh.decrypt_cloud_vault(encrypted, generated), {"fixture": "synthetic"})
