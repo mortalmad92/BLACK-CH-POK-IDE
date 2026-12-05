@@ -14,6 +14,7 @@ import secrets
 import socket
 import socketserver
 import stat
+import statistics
 import time
 
 from cryptography.hazmat.primitives import serialization
@@ -22,6 +23,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 DOMAIN = b"BLACKCHPOK:LIGHT:REACHABILITY:TEST:v1\x00"
 REQUEST = b"BCL1"
 RESPONSE = b"BCR1"
+BENCH_REQUEST = b"BCB1"
+BENCH_RESPONSE = b"BCB2"
+BENCH_BYTES = 64 * 1024
+BENCH_DOMAIN = b"BLACKCHPOK:LIGHT:LINK-BENCH:TEST:v1\x00"
 TIMEOUT = 3.0
 
 
@@ -96,10 +101,13 @@ def make_server(host: str, port: int, key):
         def handle(self):
             try:
                 request = _read_exact(self.request, 36)
-                if request[:4] != REQUEST:
-                    return
                 self.request.settimeout(TIMEOUT)
-                self.request.sendall(RESPONSE + public + key.sign(DOMAIN + request[4:]))
+                if request[:4] == REQUEST:
+                    self.request.sendall(RESPONSE + public + key.sign(DOMAIN + request[4:]))
+                elif request[:4] == BENCH_REQUEST:
+                    payload = secrets.token_bytes(BENCH_BYTES)
+                    signature = key.sign(BENCH_DOMAIN + request[4:] + hashlib.sha256(payload).digest())
+                    self.request.sendall(BENCH_RESPONSE + public + signature + payload)
             except OSError:
                 return
 
@@ -122,3 +130,39 @@ def probe(host: str, port: int, expected_public: str) -> dict:
             "round_trip_ms": round((time.monotonic() - start) * 1000, 2),
             "observation_sha256": hashlib.sha256(nonce + response).hexdigest(),
             "reward_eligible": False, "activation_authorized": False}
+
+
+def benchmark(host: str, port: int, expected_public: str, attempts: int = 3) -> dict:
+    """Bounded signed 64 KiB download probes, not an ISP speed test or reward proof."""
+    from cryptography.exceptions import InvalidSignature
+    if type(attempts) is not int or not 1 <= attempts <= 5:
+        raise ValueError("Invalid sample count.")
+    if not isinstance(expected_public, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_public):
+        raise ValueError("Pinned peer identity required.")
+    public = bytes.fromhex(expected_public)
+    rtts, rates = [], []
+    for _ in range(attempts):
+        try:
+            observed = probe(host, port, expected_public)
+            nonce = secrets.token_bytes(32)
+            with socket.create_connection((host, port), timeout=TIMEOUT) as sock:
+                start = time.monotonic()
+                sock.sendall(BENCH_REQUEST + nonce)
+                response = _read_exact(sock, 100 + BENCH_BYTES)
+                duration = time.monotonic() - start
+            if response[:4] != BENCH_RESPONSE or not secrets.compare_digest(response[4:36], public):
+                raise PermissionError("Benchmark peer identity mismatch.")
+            Ed25519PublicKey.from_public_bytes(public).verify(response[36:100],
+                BENCH_DOMAIN + nonce + hashlib.sha256(response[100:]).digest())
+            rtts.append(observed["round_trip_ms"])
+            rates.append(BENCH_BYTES * 8 / max(duration, 1e-6) / 1_000_000)
+        except (OSError, ValueError, InvalidSignature):
+            continue
+    return {"status": "LINK_MEASURED" if rtts else "LINK_UNCONFIRMED",
+            "samples": len(rtts), "attempts": attempts,
+            "success_percent": round(100 * len(rtts) / attempts, 2),
+            "median_round_trip_ms": round(statistics.median(rtts), 2) if rtts else None,
+            "round_trip_variation_ms": round(statistics.pstdev(rtts), 2) if rtts else None,
+            "sample_download_mbps": round(statistics.median(rates), 3) if rates else None,
+            "payload_bytes": BENCH_BYTES, "reward_eligible": False,
+            "activation_authorized": False}
