@@ -112,7 +112,9 @@ class GrantedService:
             request = self._job(header,body)
             # Bound testnet inference to the conservative owner-first cap.
             # Real token budget/role capability must be in the lease adapter.
-            if self.executor.state(request.digest) is None:
+            if (self.executor.state(request.digest) is None
+                    and self.store.claim_job(request.digest, request.deadline,
+                                             now=int(self.executor.clock()))):
                 self.executor.submit(request,token_cap=128)
             return self._status(request.digest)
         if header.kind in ("status","cancel","result"):
