@@ -70,7 +70,7 @@
 
 | ID | Напрям | Оцінка | Доказ / що залишилось |
 |---|---|---:|---|
-| GPU-04 | Координатор розподілених AI-субагентів | 25% | Legacy fan-out у swarm_p2p; потрібні DAG залежностей, capability routing, leased jobs, retries, локальна перевірка результатів |
+| GPU-04 | Координатор розподілених AI-субагентів | 30% | CodeMesh coordinator (95604cf), durable coder/verifier phases, budget quote, lease recovery; live peer provisioning, runtime integration, remote assembly and E2E missing |
 | GPU-05 | Пріоритет власника GPU та ізоляція паралельних сесій | 20% | Review-only owner-first admission і bounded background executor (574814d); cooperative stop/fail-closed on uncertain release; реальні backend adapters, OS/GPU limits та заміри відсутні |
 | GPU-06 | Приватний Global Context Mesh на базі NEUROMESH | 10% | Є локальний контекст та P2P-запити; немає scoped context packets, versioned project snapshots, remote patch validation та access control |
 
@@ -123,9 +123,9 @@
 | ID | Напрям | Оцінка | Доказ / що залишилось |
 |---|---|---:|---|
 | GPU-10 | Quality Verification Engine / незалежне рев'ю | 5% | Contract-bound remote verifier adapter (a0c7dac), ordered gates and UNKNOWN on missing checker; реальні independent reviewer, protected functional/security tests, sandbox і operator trust ще відсутні |
-| GPU-11 | Smart Code Integration Engine / транзакційні changesets | 10% | Review-only scoped byte-edit assembly (7a0d785); exact preimage, conflicts, UTF-8; multi-file transaction, scope adapter, editor integration/rollback відсутні |
+| GPU-11 | Smart Code Integration Engine / транзакційні changesets | 15% | Scoped multi-file delivery manifest and immutable text delta assembly (154ddc1), group evidence binding (856afde); no live editor apply, crash-safe workspace transaction or full-tree verification |
 | GPU-12 | Evidence-based model/provider reputation | 0% | Нова вимога; відтворювані benchmarks, історія якості та anti-collusion |
-| GPU-13 | Quality-aware repair, acceptance and settlement | 10% | Durable bounded attempts, lease fencing and group acceptance preview (2997e49); actual repair dispatch, disputes and settlement відсутні |
+| GPU-13 | Quality-aware repair, acceptance and settlement | 15% | Coordinator (95604cf), retry/fencing, evidence expiry and affected descendant invalidation (856afde), cancel; actual remote repair quality, disputes and settlement missing |
 
 #### A. Оркестрація і спільний контекст
 
@@ -260,7 +260,7 @@
 
 | ID | Напрям | Оцінка | Доказ / що залишилось |
 |---|---|---:|---|
-| GPU-16 | CodeMesh / semantic pieces, signed manifest, content-addressed storage, incremental assembly and resume | 25% | Manifest/DAG/Merkle, SQLite piece journal, scoped assembly, authenticated wire and resumable CAS (748d526/ff50801); signed funded offers, live WAN, dependency invalidation, delivery/apply/UI та E2E відсутні |
+| GPU-16 | CodeMesh / semantic pieces, signed manifest, content-addressed storage, incremental assembly and resume | 30% | CodeMesh foundation plus coordinator, worker adapter, invalidation and delivery manifest; testnet-only, actual provider/runtime, encrypted store and E2E missing |
 
 #### 4.7.1. Маніфест замість .torrent
 
@@ -299,7 +299,7 @@
 
 | ID | Напрям | Оцінка | Доказ / що залишилось |
 |---|---|---:|---|
-| GPU-17 | Network Only Thin Client / remote verification, build and assembly fabric | 20% | Thin client, explicit testnet HTTPS, scoped job grants, bounded owner-first background adapter and verifier plan (4889fdc/cb24aa9/574814d/a0c7dac); actual remote inference/build/sandbox, orchestration, IDE integration and measurements відсутні |
+| GPU-17 | Network Only Thin Client / remote verification, build and assembly fabric | 25% | Thin client, coordinator, worker role adapter (34c3e29), background session (e5db2a1), scoped remote verification; no actual model/sandbox/IDE integration or measurements |
 
 #### 4.8.1. Ролі та межі довіри
 
@@ -366,6 +366,37 @@
 
 Усі нові модулі залишаються окремими review/testnet компонентами. Потрібні coordinator integration з PieceJournal (leases, verifier requests, artifact/evidence acceptance, expiry/invalidation), durable result recovery, authenticated provider identity/independent operators, safe sandbox/assembly/apply, NEUROMESH/IDE UI, wallet/escrow/consensus і закриття legacy reward bypass. Немає активації/реальних платежів. Параметри прототипу (128 KiB chunk, 8 MiB input blob, 64 MiB CAS quota, один worker, 128 token cap) — не production SLA. Прогрес підвищено лише за наявністю коду; усі release gates та повний suite залишаються обов'язковими.
 
+**Пакет CodeMesh Integration (review/testnet; запуск тестів відкладено):** journal evidence expiry/affected descendants/lease recovery (856afde), durable coordinator (95604cf), trusted coder/verifier role adapter (34c3e29), scoped multi-file delivery manifest and exact delta preimages (154ddc1), background session/cancel (e5db2a1). Це модулі, не доказ реальної роботи мережі. Немає production provisioning, actual sandbox/model, whole-tree group verification, transactional editor apply, wallet or WAN acceptance. Coordinator currently regenerates affected expired pieces under bounded attempts; future reverify unchanged artifacts without regeneration. Integration test file не завершено в цьому пакеті; existing suites and new privacy tests not run.
+
+### 4.10. Confidential Execution Layer (CEL) — конфіденційність даних замовника і безпека провайдера
+
+**Обов'язкова вимога власника:** приватний код, контекст, prompts, тести, логи, результати, артефакти та індекси клієнта не мають бути доступними сторонньому оператору за замовчуванням. TLS/шифрування диска, звичайні VM/containers, підписи, Merkle/hash і поділ на pieces не захищають plaintext від привілейованого власника host під час виконання. Scope minimization зменшує exposure, не є криптографічним доказом конфіденційності. GPU/CPU peers можуть бути malicious/colluding. Це окремий release gate, не опціональна оптимізація.
+
+| ID | Напрям | Оцінка | Доказ / залишок |
+|---|---|---:|---|
+| GPU-18 | Confidential Execution Layer / data classification, scoped consent, attested processing, encrypted artifacts | 5% | Local disclosure policy (d9efbb3), ThinClient pre-send gate (c879d02), coordinator integration (95604cf), 5 deferred tests (b4c84e7); private execution, attestation, encryption-at-rest, real UI/consent, sandbox and independent audit NOT implemented |
+
+#### 4.10.1. Classification and fail-closed routing
+
+- Classify every input and derived artifact (prompt, source fragment, codegen output, test/log, RAG/NEUROMESH, metadata, embeddings, snapshot, dependency contracts, build results). Unknown defaults to private/blocked. Public or synthetic only with locally authorized exact content; private by default for customer workspaces. Secrets (wallet keys/seeds, TOTP, passwords, tokens, credentials, .env, personal/customer data not required by task) never export to compute peers. No automatic whole-home/repo/chat-history transfer. Local secret filtering is bounded/incremental on selected inputs; cannot prove absence of secrets, explicit local consent plus allowlisted scope mandatory. Never rely on model self-classification or remote assertion.
+- Public/synthetic ordinary nodes: isolated, explicitly approved minimal scope only. Private/confidential: default requires approved confidential execution, not any anonymous consumer GPU. Trusted private operator (user's own node / organization / manually approved service) is a potential separate explicit risk-acceptance profile after secure storage/sandbox implementation: warn operator can see plaintext if no protected compute; never label as confidential. For strict private Network Only, unavailable qualified peers -> blocked/release reservation, no downgrade, no automatic local inference. User may explicitly choose local mode or separately authorize a different risk profile. No claim every consumer GPU supports TEE.
+- Per-project and per-attempt privacy boundary: bind grant to immutable manifest + actual request digest + recipient key + role + exact artifact digests, sizes, expiry, locally approved classification and byte commitments. Before transmitting ANY bytes, recheck grant and hash against approved chunk; reject modified snapshots, stale grants, scope expansion, role changes and failover to unauthorized node. Candidate outputs/diagnostics/metadata inherit highest applicable confidentiality until trusted local reclassification; verifier and assembly nodes also need approval; no implicit forwarding or public seeding. Group assembly often needs broader context; minimize but require equivalent protected trust boundary.
+- Use separate data plane access grants for relays (ciphertext only), coder, verifier, assembler; signed offers do not grant content. DHT/chain never expose source, raw logs, prompts, exact private content hashes susceptible to dictionary/equality attacks, private project identity or raw attestation secrets. Public settlement commitments should use reviewed randomized commitments or project-scoped keyed identifiers as appropriate, while preserving deterministic consensus; do not silently alter existing ledger rules. Traffic size/timing/peer relationships can still leak metadata.
+
+#### 4.10.2. Protected compute and attestation
+
+- Confidential Execution = hardware-backed TEE/CVM where available, measured boot and approved runtime, CPU and GPU protection end-to-end if GPU processes private inputs. Evaluate AMD SEV-SNP / Intel TDX and supported NVIDIA Confidential Computing, not all hardware supports this. CPU-only TEE does not make external unprotected GPU inference confidential. Verify actual hardware capability, firmware/TCB version/revocation, guest image/runtime/model-server/config measurement, no debug/host plaintext logs, secure CPU↔GPU path and output channel. Use vendor attestation SDK and maintained trust roots; don't invent cryptography or accept boolean `attested=True` from peer.
+- Fresh challenge nonce and ephemeral key bound to attested workload, manifest/job scope, intended peer, expected policy, expiration; validate vendor-signed evidence, revocation/collateral, freshness and measured reference values. Release per-job data key only to verified workload endpoint, never host operator, relay or unrelated peer. Key broker under client/user-approved trust policy (small local verification or explicit trusted broker), no wallet spending keys. Re-attest on restart/session rotation/TCB change; fail closed on unknown, revoked, unsupported, unavailable, or insecure path. A signed identity is not hardware attestation; attestation validates measured environment, not arbitrary code correctness or absence of all vulnerabilities.
+- Use standard authenticated encryption (AES-256-GCM or ChaCha20-Poly1305, unique nonce per key, explicit AAD binding project/job/role/blob/chunk, standard authenticated key exchange/HPKE where suitable). Per-job/per-recipient ephemeral keys and key separation; encrypted CAS and transfer chunks, encrypted metadata/journal where sensitive; no cross-project private dedup/equality leaks. Plaintext only inside approved workload; revoke future access and crypto-erase keys at TTL/completion. A hostile host already seeing plaintext may retain it indefinitely; cleanup receipts are claims, not proof of deletion.
+- Protect both sides: untrusted generated code cannot access provider filesystem, SSH/keys, owner IDE, other jobs, host network, GPU context or local model sessions. Isolated approved runner, minimal read-only scoped mounts, bounded RAM/CPU/GPU/time/I/O, egress denied by default except explicitly approved destinations; no arbitrary host shell. Protect prompts from telemetry, crash/core dumps, swap/hibernation where supported, logs, training, persistent chat/KV cache and external tools; clear per-job state and separate tenants. Confidential worker must not leak data through authorized output/log channels; constrain, redact, audit. Residual side channels, hardware bugs and malicious workload/operator collusion remain; no absolute guarantee.
+- FHE/MPC/ZK are research-only alternatives for narrow supported computations; no assumption arbitrary LLM generation/build/test can run efficiently over encrypted data on consumer hardware. Prototype benchmarks before adding cost. No requirement to run expensive crypto/TEE locally on buyer's CPU; heavy execution remote, client minimal bounded verification/key management/hash/checks. Owner-first opt-in applies to all providers.
+
+#### 4.10.3. Current implementation and mandatory gates
+
+- `codemesh_privacy.py`: exact immutable per-request grants and per-chunk commitments. Public/synthetic only on current ordinary testnet nodes; private/confidential/secret/unknown always denied, even with a grant. No fake TEE flag or automatic fallback. `codemesh_client.py` now denies upload and submit without locally supplied matching policy, validates chunks before sending; coordinator forwards request. Locally approved grants must come from future real UI/consent; low-level transport and legacy paths still not globally gated. Treat all current testnet as synthetic/public fixtures only.
+- Existing SQLite stores (PieceJournal, TransferStore, coordinator) contain plaintext bytes/metadata. Do not use actual private source or credentials in them. Encrypted storage/key lifecycle/real attestation/sandbox not implemented; no private production execution. No "secure" UI label for these prototypes. Test file `tests/test_codemesh_privacy.py` has five regression methods, not run. 
+- Acceptance: prove no unapproved byte leaves client on missing/expired grant, classification unknown/secret/private, changed local file/chunk, wrong peer/role/request, failover, unauthorized verifier/assembly, cancellation; adversarial provider root/host memory, disk/cache/dumps/logs, forged/replayed/stale attestation, GPU/CPU mixed trust, malicious output and egress, cross-tenant leakage, relay visibility, revoked keys, cleanup/restart, scoped consent. Real independent hardware-based attestation and controlled security audit, physical CPU-only client benchmarks and provider owner-first latency. All paid paths must enforce privacy before dispatch and PoQ before settlement. Mainnet release blocked until privacy, trust, sandbox, integration and test gates proven. User's request to postpone tests does not authorize production activation.
+
 ## 5. Light Node — вимоги
 
 - Старі ПК без GPU/моделей; CLI + необов'язковий легкий GUI, сервіс Windows/Linux/macOS, запуск разом з ОС, системний трей, робота без монітора, auto-reconnect після IP change, обмеження CPU/RAM/disk/bandwidth, crash restart. Не заявляти конкретні мінімальні ресурси до заміру.
@@ -398,7 +429,7 @@ DHT discovery != reachability != verified identity != finality. Mainline DHT IPv
 
 **P2 — Compute + Light network:** безпечний transport/discovery/relay, реальна локальна генерація і usage receipts, одна нода/eligibility, незалежна перевірка service minutes, економіка та пакетне settlement у тестовій мережі.
 
-**P3 — клієнти:** Distributed Intelligence Engine (GPU-10–17, ECON-04), обов'язкові PoQ quality/payment gates, CodeMesh piece-based assembly/resume, remote execution fabric / thin client, транзакційна інтеграція, bounded repair і Network Only E2E; інтеграція незалежного сервера з IDE, справжні balance/send/receive, Light Node installer/service/tray, UI та підтримка старих ПК і всіх заявлених платформ.
+**P3 — клієнти:** Distributed Intelligence Engine (GPU-10–18, ECON-04), обов'язкові PoQ quality/payment gates, CodeMesh piece-based assembly/resume, remote execution fabric / thin client, транзакційна інтеграція, bounded repair і Network Only E2E; інтеграція незалежного сервера з IDE, справжні balance/send/receive, Light Node installer/service/tray, UI та підтримка старих ПК і всіх заявлених платформ.
 
 **P4 — практичне приймання:** full suite, реальна генерація, дві незалежні мережі та relay, 24h soak, рестарти, recovery, security audit, signed release. Лише після окремої згоди власника й підтвердження усіх воріт — рішення щодо активації та merge у main.
 
