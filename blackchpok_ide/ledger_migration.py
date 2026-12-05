@@ -298,6 +298,100 @@ def verify_state_proposal_attestation(raw: bytes, proposal: dict, signature: str
         return False
 
 
+
+def _live_archive(chain) -> bytes:
+    path = Path(chain.chain_path)
+    if path.name != "chpok_ledger.json" or path.is_symlink() or not path.is_file():
+        raise PermissionError("Live ledger unavailable.")
+    with path.open("rb") as stream:
+        raw = stream.read(audit.MAX_LEDGER_BYTES + 1)
+    prepare_archive(raw)
+    if [mesh.ChpokBlock(**row) for row in json.loads(raw)] != chain.blocks:
+        raise PermissionError("Live ledger differs from disk.")
+    return raw
+
+
+def prepare_live_review(chain) -> tuple[str, dict]:
+    """Capture an exact proposal digest and a redacted summary for local review."""
+    if getattr(chain, "_isolated", False) or getattr(chain, "_force_non_owner", False):
+        raise PermissionError("Live owner review unavailable.")
+    with chain._lock:
+        raw = _live_archive(chain)
+        proposal = prepare_state_proposal(raw)
+        digest = hashlib.sha256(state_proposal_message(proposal).encode()).hexdigest()
+        return digest, {"block_count": proposal["archive"]["block_count"],
+                        "account_count": len(proposal["accounts_micro_chpok"]),
+                        "minted_micro_chpok": proposal["minted_micro_chpok"],
+                        "burned_micro_chpok": proposal["burned_micro_chpok"],
+                        "strict_audit_code": proposal["strict_audit_code"],
+                        "historical_issues": proposal["historical_issues"],
+                        "activation_authorized": False}
+
+
+def sign_live_review(chain, expected_digest: str, *, consent: bool = False,
+                     encrypted_owner: tuple[str, str, str], current_password: str = "",
+                     current_pin: str = "", totp_code: str = "") -> dict:
+    """Create a review-only receipt using the independently encrypted OWNER.
+
+    No receipt is a consensus checkpoint. No ledger writes or key migration
+    take place. Existing lockout bookkeeping may be updated by authentication.
+    """
+    if (consent is not True or getattr(chain, "_isolated", False)
+            or getattr(chain, "_force_non_owner", False)
+            or not isinstance(expected_digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", expected_digest)
+            or not isinstance(encrypted_owner, tuple) or len(encrypted_owner) != 3
+            or not all(isinstance(v, str) and v for v in encrypted_owner)):
+        raise PermissionError("Explicit encrypted owner review required.")
+    with chain._lock, mesh._KEY_SYNC_LOCK:
+        raw = _live_archive(chain)
+        proposal = prepare_state_proposal(raw)
+        message = state_proposal_message(proposal)
+        digest = hashlib.sha256(message.encode()).hexdigest()
+        if not mesh.hmac.compare_digest(expected_digest, digest):
+            raise PermissionError("Reviewed proposal changed.")
+        wallet = chain._read_wallet_data()
+        if wallet.get("address") != chain.address or wallet.get("secret") != chain._secret:
+            raise PermissionError("Active wallet identity mismatch.")
+        if chain.verify_pin_password(current_password, current_pin) is not True:
+            raise PermissionError("Wallet authentication required.")
+        # Historical binding may be under an old address. Never skip TOTP
+        # merely because the current wallet address has no binding.
+        commitments = {mesh._parse_2fa_binding_payload(b.gpu_fingerprint)[1]
+                       for b in chain.blocks if b.recipient == "CHPOK_2FA_BIND"}
+        if commitments or wallet.get("totp_confirmed") or wallet.get("onchain_2fa_commitment"):
+            if chain.verify_authenticator_login(totp_code) is not True:
+                raise PermissionError("Authenticator verification required.")
+            secret = str(chain.totp_secret or "")
+            current = hashlib.sha256(f"CHPOK_2FA_COMMIT:{secret}".encode()).hexdigest()
+            if not secret or any(not mesh.hmac.compare_digest(c, current) for c in commitments):
+                raise PermissionError("Historical authenticator differs; separate review required.")
+        signature = chain._sign_authorized_owner_operation(message, totp_code, encrypted_owner)
+        prefix, public, sig = signature.split(":", 2)
+        if (prefix != "owner_ed25519" or public != mesh.OWNER_PUBLIC_KEY_HEX
+                or not verify_state_proposal_attestation(raw, proposal, sig)
+                or _live_archive(chain) != raw or chain._read_wallet_data() != wallet):
+            raise PermissionError("Review signature or current state changed.")
+        return {"format": "blackchpok-signed-state-review-v1",
+                "proposal_sha256": digest, "signature": sig,
+                "activation_authorized": False}
+
+
+def verify_review_receipt(raw: bytes, receipt: dict) -> bool:
+    """Verify a review receipt without keys or account access."""
+    try:
+        proposal = prepare_state_proposal(raw)
+        expected = hashlib.sha256(state_proposal_message(proposal).encode()).hexdigest()
+        return (type(receipt) is dict
+                and set(receipt) == {"format", "proposal_sha256", "signature", "activation_authorized"}
+                and receipt["format"] == "blackchpok-signed-state-review-v1"
+                and receipt["activation_authorized"] is False
+                and receipt["proposal_sha256"] == expected
+                and verify_state_proposal_attestation(raw, proposal, receipt["signature"]))
+    except (ValueError, TypeError, OverflowError, AttributeError, RecursionError):
+        return False
+
+
 def review_file(path: Path, *, state_review: bool = False, proposal_review: bool = False) -> dict:
     """Return only redacted review status; do not expose archive fingerprints."""
     result = {"format": "blackchpok-archive-review-v1", "status": "BLOCKED",
