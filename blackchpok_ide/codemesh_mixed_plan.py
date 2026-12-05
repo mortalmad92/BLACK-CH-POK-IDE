@@ -84,8 +84,20 @@ class MixedPlan:
             if n.kind in ("image_generate","image_edit","preview"):
                 if not any(q.kind=="visual_qa" and n.piece_id in q.dependencies for q in self.nodes):
                     raise ValueError("Visual artifact requires direct independent QA")
-        if any(n.kind=="code" for n in self.nodes) and not any(n.kind=="assemble" for n in self.nodes):
-            raise ValueError("Code project requires assembly")
+        closure={}
+        for key in order:
+            direct=set(nodes[key].dependencies)
+            closure[key]=direct.union(*(closure[d] for d in direct))
+        code={n.piece_id for n in self.nodes if n.kind=="code"}
+        assets={n.piece_id for n in self.nodes if n.kind in ("image_generate","image_edit")}
+        if code:
+            assemblies={n.piece_id for n in self.nodes if n.kind=="assemble"
+                        and code|assets <= closure[n.piece_id]}
+            if not assemblies:
+                raise ValueError("Integrated assembly must cover all code and generated assets")
+            if assets and not any(n.kind=="preview" and assemblies.intersection(n.dependencies)
+                                  for n in self.nodes):
+                raise ValueError("Mixed code/asset project needs preview of integrated assembly")
 
     @cached_property
     def digest(self):
