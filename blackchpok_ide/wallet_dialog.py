@@ -555,6 +555,68 @@ class WalletCabinetDialog(tk.Toplevel):
             json.dumps(report, indent=2, ensure_ascii=False),
             is_error=report["status"] != "PASS")
 
+
+    def _sign_historical_state_review(self) -> None:
+        """Explicit local review, not a migration or owner privilege grant."""
+        from .ledger_migration import prepare_live_review, sign_live_review
+        title = "BlackChpok · Підпис історичного стану"
+        chain = self.node.chain
+        phrase = password = pin = code = None
+        try:
+            if not self._require_owner_access():
+                return
+            digest, summary = prepare_live_review(chain)
+            if not messagebox.askyesno(title,
+                    "Підписати лише контрольний опис історії? Старі підписи не стають дійсними. "
+                    "Баланси, ключі, 2FA і консенсус не змінюються.\n\n"
+                    + json.dumps(summary, ensure_ascii=False, indent=2), parent=self):
+                return
+            session = getattr(self, "_encrypted_owner_session", None)
+            if session is not None:
+                revision, checkpoint = session[:2]
+            else:
+                revision = simpledialog.askstring(title, "Ідентифікатор зашифрованої версії OWNER:", parent=self)
+                if revision is None:
+                    return
+                checkpoint = simpledialog.askstring(title, "Довірена контрольна сума OWNER:", parent=self)
+                if checkpoint is None:
+                    return
+            revision, checkpoint = revision.strip().lower(), checkpoint.strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{32}", revision) or not re.fullmatch(r"[0-9a-f]{64}", checkpoint):
+                raise ValueError("Invalid checkpoint.")
+            phrase = simpledialog.askstring(title, "Незалежна фраза відновлення OWNER:", show="*", parent=self)
+            if not phrase:
+                return
+            password = pin = code = ""
+            data = chain._read_wallet_data()
+            if data.get("auth_salt") or data.get("auth_verifier"):
+                password = simpledialog.askstring(title, "Чинний майстер-пароль:", show="*", parent=self)
+                if password is None:
+                    return
+                pin = simpledialog.askstring(title, "Чинний PIN:", show="*", parent=self)
+                if pin is None:
+                    return
+            if (chain.is_2fa_confirmed() or data.get("onchain_2fa_commitment")
+                    or any(b.recipient == "CHPOK_2FA_BIND" for b in chain.blocks)):
+                code = ask_2fa_numpad_dialog(self, chain, title, "Підтвердьте історичний стан через Authenticator.")
+                if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
+                    return
+            if not self._require_owner_access():
+                return
+            receipt = sign_live_review(chain, digest, consent=True,
+                encrypted_owner=(revision, checkpoint, phrase),
+                current_password=password, current_pin=pin, totp_code=code)
+            self._show_copyable_sim_dialog(title,
+                "Підпис перевірено. Це локальна квитанція перегляду, НЕ активація.\n"
+                "Збережіть її окремо, якщо потрібно.\n\n" +
+                json.dumps(receipt, indent=2, ensure_ascii=False), is_error=False)
+        except Exception:
+            messagebox.showwarning(title,
+                "Підпис не підтверджено. Перевірте зашифровані копії, пароль, 2FA та незмінність історії. "
+                "Міграцію не активовано.", parent=self)
+        finally:
+            phrase = password = pin = code = None
+
     def _activate_member_encrypted_startup(self) -> None:
         WalletCabinetDialog._activate_encrypted_startup_impl(self, owner=False)
 
@@ -2251,6 +2313,11 @@ class WalletCabinetDialog(tk.Toplevel):
         self._owner_page = owner_page
         tab_owner = owner_page.inner
         nb.add(owner_page, text="  \u265a \u041a\u0435\u0440\u0443\u0432\u0430\u043d\u043d\u044f \u0432\u043b\u0430\u0441\u043d\u0438\u043a\u0430  ")
+
+        tk.Button(tab_owner, text="Підписати контрольний опис історії (без активації)",
+                  command=self._sign_historical_state_review, bg=theme.BG_INPUT,
+                  fg=theme.FG, relief="flat", font=theme.font(9),
+                  padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=14, pady=(10, 0))
 
         kpi_row = tk.Frame(tab_owner, bg=theme.BG)
         kpi_row.pack(fill="x", padx=14, pady=(12, 8))
