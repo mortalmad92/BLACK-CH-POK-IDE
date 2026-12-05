@@ -31,7 +31,8 @@ class MediaClient:
     def _control(self,kind,payload):
         if kind!="cancel":
             self.policy.authorize(recipient=self.transport.peer_key)
-        raw=self.transport.exchange(kind,canonical(dict(payload,request=self.request.digest)))
+        raw=self.transport.exchange(kind,canonical(dict(payload,request=self.request.digest)),
+                                    request=self.request,privacy=self.policy)
         data=_strict_json(raw)
         if type(data) is not dict or canonical(data)!=raw:
             raise ValueError("Invalid signed media response")
@@ -111,7 +112,8 @@ class MediaClient:
                     return None
                 self.policy.authorize(recipient=self.transport.peer_key)
                 raw=self.transport.exchange("result",canonical({
-                    "request":self.request.digest,"index":index,"offset":offset}))
+                    "request":self.request.digest,"index":index,"offset":offset}),
+                    request=self.request,privacy=self.policy)
                 if type(raw) is not bytes or len(raw)!=min(MAX_CHUNK,item["size"]-offset):
                     raise ValueError("Unexpected output chunk")
                 chunks.append(raw)
