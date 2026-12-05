@@ -139,7 +139,8 @@ def verify_rotation(raw: bytes, receipt: dict, certificate: dict) -> bool:
         return False
 
 
-def _staging_dirs(local_dir: Path, cloud_dir: Path, *, create: bool = False):
+def _staging_dirs(local_dir: Path, cloud_dir: Path, *, create: bool = False,
+                  allow_missing: bool = False):
     local, cloud = Path(local_dir), Path(cloud_dir)
     if (not local.is_dir() or not cloud.is_dir() or local.is_symlink() or cloud.is_symlink()
             or local.resolve() == cloud.resolve()):
@@ -150,9 +151,24 @@ def _staging_dirs(local_dir: Path, cloud_dir: Path, *, create: bool = False):
             raise ValueError("Symbolic-link staging directory refused.")
         if create:
             root.mkdir(mode=0o700, exist_ok=True)
-        if not root.is_dir():
+        if not root.is_dir() and (not allow_missing or root.exists()):
             raise ValueError("Rotation staging unavailable.")
     return roots
+
+
+def _review_paths(local: Path, cloud: Path, revision: str):
+    """Resolve an explicit staged revision even if one complete root was lost."""
+    if (not isinstance(revision, str) or len(revision) != 32
+            or any(c not in "0123456789abcdef" for c in revision)):
+        raise ValueError("Invalid staged revision identifier.")
+    # The vault's format is unchanged: derive its exact subdirectory from
+    # the existing private constant, but do not create directories on read.
+    paths = tuple(root / vault._REVISION_ROOT / revision for root in (local, cloud))
+    for path in paths:
+        for part in (path.parent, path):
+            if part.is_symlink() or (part.exists() and not part.is_dir()):
+                raise ValueError("Invalid staged revision path.")
+    return paths
 
 
 def stage_rotation(chain, *, encrypted_owner: tuple[str, str, str],
@@ -271,8 +287,8 @@ def verify_staged_rotation(raw: bytes, receipt: dict, staged: dict, *,
     """Verify staged identity before any optional missing-copy repair."""
     if not verify_recovery_metadata(raw, receipt, staged):
         raise PermissionError("Invalid rotation recovery metadata.")
-    local, cloud = _staging_dirs(local_dir, cloud_dir)
-    left, right = vault._revision_dirs(local, cloud, staged["revision"])
+    local, cloud = _staging_dirs(local_dir, cloud_dir, allow_missing=True)
+    left, right = _review_paths(local, cloud, staged["revision"])
     manifest, encrypted, plaintext = vault._verified_revision(
         left, right, staged["revision"], recovery_passphrase, staged["checkpoint"])
     if set(plaintext) != {"wallet"}:
@@ -295,6 +311,7 @@ def verify_staged_rotation(raw: bytes, receipt: dict, staged: dict, *,
         if confirmed != staged:
             raise PermissionError("Staged metadata differs from verified rotation.")
     if repair is True:
+        local, cloud = _staging_dirs(local_dir, cloud_dir, create=True)
         recovered = vault.recover_encrypted_revision(staged["revision"], "wallet",
             recovery_passphrase, local, cloud, expected_manifest_sha256=staged["checkpoint"])
         if recovered != plaintext["wallet"]:
@@ -323,8 +340,8 @@ def recover_staged_review(raw: bytes, receipt: dict, revision: str, *,
     An explicit revision is required. Conflicting copies and unknown versions
     fail closed; nothing is written to the current wallet or live ledger.
     """
-    local, cloud = _staging_dirs(local_dir, cloud_dir)
-    paths = vault._revision_dirs(local, cloud, revision)
+    local, cloud = _staging_dirs(local_dir, cloud_dir, allow_missing=True)
+    paths = _review_paths(local, cloud, revision)
     encrypted = vault._matching_copy(*paths, REVIEW_FILE)
     try:
         encoded = encrypted.decode("ascii")
