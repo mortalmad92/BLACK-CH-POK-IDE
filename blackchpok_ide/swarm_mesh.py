@@ -1119,10 +1119,12 @@ class BlackChpokChain:
         self._uses_desktop_vault = data_dir is None and not isolated
         self._encrypted_wallet_storage = None
         self._startup_selection_required = False
+        self._configured_owner_pin = None
         if not isolated:
-            from .device_key_store import load_startup_selection
-            selected = load_startup_selection(base)
-            if selected is not None:
+            from .device_key_store import load_startup_policy
+            policy = load_startup_policy(base)
+            if policy is not None:
+                selected, self._configured_owner_pin = policy
                 if encrypted_wallet_address is not None and encrypted_wallet_address != selected:
                     raise PermissionError("Requested wallet differs from native startup selection.")
                 encrypted_wallet_address = selected
@@ -1169,6 +1171,7 @@ class BlackChpokChain:
         if self._encrypted_wallet_mode:
             if self._startup_selection_required:
                 self._require_configured_ledger(self.blocks)
+                self.configured_owner_checkpoint()
             data = self._read_wallet_data()
             commitment = self.get_onchain_2fa_commitment()
             if commitment and not data.get("totp_confirmed"):
@@ -1258,10 +1261,44 @@ class BlackChpokChain:
             raise PermissionError("Configured encrypted ledger failed its security audit: " + reason)
         require_ledger_anchor(self.address, [b.block_hash for b in blocks])
 
+    def _owner_migration_evidence(self, cloud: Path) -> bool:
+        local = self.wallet_path.parent
+        return (self.address == OWNER_TREASURY_ADDRESS or
+                any(path.exists() or path.is_symlink() for path in (
+                    self.owner_key_path, cloud / "owner_master.key",
+                    local / "encrypted_owner_revisions", cloud / "encrypted_owner_revisions")))
+
+    def configured_owner_checkpoint(self) -> tuple[str, str] | None:
+        """Return verified public owner revision metadata, never an owner login."""
+        if not getattr(self, "_startup_selection_required", False):
+            return None
+        from . import device_key_store as device
+        from .encrypted_owner_storage import EncryptedOwnerSigner
+        cloud = find_desktop_gdrive_vault()
+        if cloud is None:
+            raise PermissionError("Configured vault unavailable.")
+        storage = self._encrypted_wallet_storage
+        if cloud.resolve() != storage.cloud_dir.resolve():
+            raise PermissionError("Configured vault changed.")
+        policy = device.load_startup_policy(self.wallet_path.parent)
+        if policy != (self.address, self._configured_owner_pin):
+            raise PermissionError("Native startup policy changed.")
+        pin = self._configured_owner_pin
+        if pin is None:
+            if self._owner_migration_evidence(cloud):
+                raise PermissionError("Owner material present but not configured.")
+            return None
+        revision, digest, cipher = pin
+        signer = EncryptedOwnerSigner(revision, digest, self.wallet_path.parent, cloud, consent=True)
+        if not hmac.compare_digest(signer.ciphertext_digest(), cipher):
+            raise PermissionError("Configured owner ciphertext changed.")
+        return revision, digest
+
     def prepare_encrypted_startup(self, *, consent: bool = False,
                                   current_password: str = "", current_pin: str = "",
-                                  totp_code: str = "") -> str:
-        """Programmatic preflight for a future restart; no GUI activation yet."""
+                                  totp_code: str = "",
+                                  owner_authorization: tuple[str, str, str] | None = None) -> str:
+        """Verify a member or independently authenticated owner for next startup."""
         if consent is not True or getattr(self, "_isolated", False) or getattr(self, "_encrypted_wallet_mode", False):
             raise PermissionError("Explicit legacy-to-encrypted activation required.")
         from . import device_key_store as device
@@ -1270,13 +1307,9 @@ class BlackChpokChain:
             raise PermissionError("Synchronized vault unavailable.")
         with self._lock, _KEY_SYNC_LOCK:
             local = self.wallet_path.parent
-            # OWNER migration remains separate; never silently demote an owner.
-            for owner in (self.owner_key_path, cloud / "owner_master.key",
-                          local / "encrypted_owner_revisions", cloud / "encrypted_owner_revisions"):
-                if owner.exists() or owner.is_symlink():
-                    raise PermissionError("Owner activation requires its separate migration flow.")
-            if self.address == OWNER_TREASURY_ADDRESS:
-                raise PermissionError("Owner activation requires its separate migration flow.")
+            owner_required = self._owner_migration_evidence(cloud)
+            if owner_required != (owner_authorization is not None):
+                raise PermissionError("Owner activation requires independent owner authorization.")
             if device.startup_marker_present(local) or device.load_startup_selection(local) is not None:
                 raise PermissionError("Encrypted startup already selected; restart required.")
             raw, data = _validated_sync_data(self.wallet_path, False)
@@ -1306,10 +1339,32 @@ class BlackChpokChain:
             disk = self._load_or_init_chain() if self.chain_path.is_file() else []
             if disk != self.blocks:
                 raise PermissionError("Ledger differs from the current disk history.")
+            owner_pin = None
+            if owner_required:
+                from .encrypted_owner_storage import EncryptedOwnerSigner
+                self._require_owner_key()
+                local_owner, _ = _validated_sync_data(self.owner_key_path, True)
+                cloud_owner, _ = _validated_sync_data(cloud / "owner_master.key", True)
+                if not hmac.compare_digest(local_owner, cloud_owner):
+                    raise PermissionError("Existing owner copies differ.")
+                if (not isinstance(owner_authorization, tuple) or len(owner_authorization) != 3
+                        or not all(isinstance(value, str) and value for value in owner_authorization)):
+                    raise PermissionError("Independent owner authorization required.")
+                revision, digest, phrase = owner_authorization
+                signer = EncryptedOwnerSigner(revision, digest, local, cloud, consent=True)
+                before = signer.ciphertext_digest()
+                challenge = "BLACKCHPOK:OWNER-STARTUP:v1:" + secrets.token_hex(32)
+                signature = self._sign_authorized_owner_operation(challenge, totp_code, owner_authorization)
+                prefix, public, sig = signature.split(":", 2)
+                if (prefix != "owner_ed25519" or public != OWNER_PUBLIC_KEY_HEX
+                        or not verify_governance_command(challenge, sig)
+                        or signer.ciphertext_digest() != before):
+                    raise PermissionError("Owner startup authorization not verified.")
+                owner_pin = (revision, digest, before)
             old = device.load_ledger_anchor(self.address)
             device.pin_audited_ledger_anchor(self.address, [b.block_hash for b in self.blocks],
                                              expected_previous=old, consent=True)
-            device.publish_startup_selection(self.address, local, consent=True)
+            device.publish_startup_selection(self.address, local, consent=True, owner_pin=owner_pin)
             return "ENCRYPTED_STARTUP_SELECTED_RESTART_REQUIRED"
 
     def advance_encrypted_ledger_anchor(self, *, consent: bool = False,
@@ -1386,7 +1441,14 @@ class BlackChpokChain:
             current = storage.read()
             if current.get("address") != self.address or current.get("secret") != self._secret:
                 raise PermissionError("Wallet identity changed.")
-            result.update(wallet="SYNCED", checked=1)
+            if getattr(self, "_startup_selection_required", False):
+                if self.configured_owner_checkpoint() is not None:
+                    result.update(owner="SYNCED", checked=2)
+                else:
+                    result.update(checked=1)
+            else:
+                result.update(checked=1)
+            result["wallet"] = "SYNCED"
         except Exception:
             result["wallet"] = "INVALID_OR_UNREADABLE"
         return result
@@ -1647,6 +1709,9 @@ class BlackChpokChain:
             with _KEY_SYNC_LOCK:
                 if self._encrypted_owner_session_context() != context:
                     return False
+                if getattr(self, "_startup_selection_required", False):
+                    if self.configured_owner_checkpoint() != (revision, checkpoint):
+                        return False
                 signer = EncryptedOwnerSigner(revision, checkpoint, self.owner_key_path.parent, cloud, consent=True)
                 if signer.ciphertext_digest() != cipher_digest:
                     return False
@@ -1696,6 +1761,9 @@ class BlackChpokChain:
                         str(wallet["totp_secret"]), secret):
                     raise PermissionError("Wallet authenticator mismatch.")
             revision, checkpoint, phrase = encrypted_owner
+            if getattr(self, "_startup_selection_required", False):
+                if self.configured_owner_checkpoint() != (revision, checkpoint):
+                    raise PermissionError("Owner revision not authorized by native startup policy.")
             signer = EncryptedOwnerSigner(revision, checkpoint, self.owner_key_path.parent,
                                           cloud, consent=True)
             return signer.sign(message, phrase, google_email=mail)

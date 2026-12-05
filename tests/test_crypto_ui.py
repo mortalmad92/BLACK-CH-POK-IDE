@@ -436,5 +436,51 @@ class EncryptedRepairDialogTests(unittest.TestCase):
             self.assertEqual(repair.call_args.kwargs, {"consent": True})
 
 
+class MemberActivationDialogTests(unittest.TestCase):
+    def setUp(self):
+        self.chain = Mock()
+        self.chain._owner_migration_evidence.return_value = False
+        self.chain._read_wallet_data.return_value = {"auth_salt": "fixture"}
+        self.chain.is_2fa_confirmed.return_value = True
+        self.chain.prepare_encrypted_startup.return_value = "ENCRYPTED_STARTUP_SELECTED_RESTART_REQUIRED"
+        self.ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain, stop=Mock()),
+                                  master=SimpleNamespace(swarm_p2p=Mock()), _on_close=Mock())
+        for name in ("messagebox", "simpledialog", "ask_2fa_numpad_dialog"):
+            p = patch.object(wallet_dialog, name)
+            setattr(self, name, p.start())
+            self.addCleanup(p.stop)
+        p = patch.object(wallet_dialog.swarm_mesh, "find_desktop_gdrive_vault", return_value="fixture-cloud")
+        p.start()
+        self.addCleanup(p.stop)
+        self.messagebox.askyesno.return_value = True
+        self.simpledialog.askstring.side_effect = ["old password", "1234"]
+        self.ask_2fa_numpad_dialog.return_value = "123456"
+
+    def invoke(self):
+        wallet_dialog.WalletCabinetDialog._activate_member_encrypted_startup(self.ui)
+
+    def test_member_activation_authenticates_and_stops_legacy_services(self):
+        self.invoke()
+        self.chain.prepare_encrypted_startup.assert_called_once_with(
+            consent=True, current_password="old password", current_pin="1234", totp_code="123456")
+        self.ui.node.stop.assert_called_once()
+        self.ui.master.swarm_p2p.stop.assert_called_once()
+        self.ui._on_close.assert_called_once()
+
+    def test_member_activation_does_not_silently_demote_owner(self):
+        self.chain._owner_migration_evidence.return_value = True
+        self.invoke()
+        self.chain.prepare_encrypted_startup.assert_not_called()
+        self.messagebox.showinfo.assert_not_called()
+
+    def test_member_activation_rebind_and_cancel_abort(self):
+        self.messagebox.askyesno.return_value = False
+        self.invoke()
+        self.messagebox.askyesno.return_value = True
+        self.ask_2fa_numpad_dialog.return_value = "REBIND_NEEDED"
+        self.invoke()
+        self.chain.prepare_encrypted_startup.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

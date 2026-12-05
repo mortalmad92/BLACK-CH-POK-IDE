@@ -468,13 +468,19 @@ class WalletCabinetDialog(tk.Toplevel):
         chain = self.node.chain
         phrase = code = None
         try:
-            revision = simpledialog.askstring(title, "Ідентифікатор версії (32 hex-символи):", parent=self)
-            if revision is None:
-                return
-            checkpoint = simpledialog.askstring(title, "Довірена контрольна сума (64 hex-символи):", parent=self)
-            if checkpoint is None:
-                return
-            revision, checkpoint = revision.strip().lower(), checkpoint.strip().lower()
+            if getattr(chain, "_startup_selection_required", False) is True:
+                pinned = chain.configured_owner_checkpoint()
+                if pinned is None:
+                    return
+                revision, checkpoint = pinned
+            else:
+                revision = simpledialog.askstring(title, "Ідентифікатор версії (32 hex-символи):", parent=self)
+                if revision is None:
+                    return
+                checkpoint = simpledialog.askstring(title, "Довірена контрольна сума (64 hex-символи):", parent=self)
+                if checkpoint is None:
+                    return
+                revision, checkpoint = revision.strip().lower(), checkpoint.strip().lower()
             if not re.fullmatch(r"[0-9a-f]{32}", revision) or not re.fullmatch(r"[0-9a-f]{64}", checkpoint):
                 raise ValueError("Invalid checkpoint format.")
             phrase = simpledialog.askstring(title, "Незалежна фраза відновлення:", show="*", parent=self)
@@ -523,6 +529,56 @@ class WalletCabinetDialog(tk.Toplevel):
                 diagnostic.configure(text="")
                 diagnostic.pack_forget()
         return allowed
+
+    def _activate_member_encrypted_startup(self) -> None:
+        """Opt in after backup and enrollment; owner migration is not offered here."""
+        title = "BlackChpok · Активація зашифрованого гаманця"
+        chain = self.node.chain
+        password = pin = code = ""
+        try:
+            if not messagebox.askyesno(title,
+                    "Активувати зашифрований гаманець після перезапуску IDE? "
+                    "Потрібні актуальна зашифрована копія та реєстрація пристрою. "
+                    "Старі файли залишаться, але програма не використовуватиме їх для входу.",
+                    parent=self):
+                return
+            cloud = swarm_mesh.find_desktop_gdrive_vault()
+            if cloud is None or chain._owner_migration_evidence(cloud):
+                raise PermissionError("Member-only activation unavailable.")
+            data = chain._read_wallet_data()
+            if data.get("auth_salt") or data.get("auth_verifier"):
+                password = simpledialog.askstring(title, "Чинний майстер-пароль:", show="*", parent=self)
+                if password is None:
+                    return
+                pin = simpledialog.askstring(title, "Чинний PIN гаманця:", show="*", parent=self)
+                if pin is None:
+                    return
+            if chain.is_2fa_confirmed() or chain.get_onchain_2fa_commitment():
+                code = ask_2fa_numpad_dialog(self, chain, title, "Підтвердьте активацію через Google Authenticator.")
+                if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
+                    return
+            result = chain.prepare_encrypted_startup(consent=True, current_password=password,
+                                                     current_pin=pin, totp_code=code)
+            if result != "ENCRYPTED_STARTUP_SELECTED_RESTART_REQUIRED":
+                raise PermissionError("Startup activation not confirmed.")
+        except Exception:
+            messagebox.showwarning(title, "Активацію не підтверджено. Перевірте стан копій і перезапустіть IDE. "
+                "Не видаляйте ключі.", parent=self)
+            return
+        finally:
+            password = pin = code = None
+        self.master._chpok_2fa_verified_until = 0.0
+        self._encrypted_owner_session = None
+        # Do not leave the legacy worker or network service writing after the
+        # persistent mode selection has been published.
+        for service in (getattr(self.master, "swarm_p2p", None), self.node):
+            try:
+                if service is not None:
+                    service.stop()
+            except Exception:
+                pass
+        messagebox.showinfo(title, "Режим вибрано. Перезапустіть IDE для відкриття зашифрованого гаманця.", parent=self)
+        self._on_close()
 
     def _repair_active_encrypted_wallet(self) -> None:
         title = "BlackChpok · Відновлення копій"
@@ -1561,6 +1617,12 @@ class WalletCabinetDialog(tk.Toplevel):
                       command=self._enroll_encrypted_wallet_device, bg=theme.BG_INPUT,
                       fg=theme.FG, relief="flat", font=theme.font(9),
                       padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=10, pady=(0, 10))
+            cloud = swarm_mesh.find_desktop_gdrive_vault()
+            if cloud is not None and not self.node.chain._owner_migration_evidence(cloud):
+                tk.Button(backup_card, text="Активувати зашифрований гаманець",
+                          command=self._activate_member_encrypted_startup, bg=theme.BG_INPUT,
+                          fg=theme.FG, relief="flat", font=theme.font(9),
+                          padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=10, pady=(0, 10))
         else:
             tk.Button(backup_card, text="Відновити відсутні зашифровані копії",
                       command=self._repair_active_encrypted_wallet, bg=theme.BG_INPUT,

@@ -648,7 +648,36 @@ def _startup_document(path: Path) -> str:
     return address
 
 
+def _validate_owner_startup_pin(pin) -> tuple[str, str, str] | None:
+    if pin is None:
+        return None
+    if (not isinstance(pin, (list, tuple)) or len(pin) != 3
+            or not all(isinstance(value, str) for value in pin)
+            or not re.fullmatch(r"[0-9a-f]{32}", pin[0])
+            or any(not re.fullmatch(r"[0-9a-f]{64}", value) for value in pin[1:])):
+        raise ValueError("Invalid native owner revision pin.")
+    return tuple(pin)
+
+
+def _parse_startup_policy(value):
+    if value is None:
+        return None
+    if isinstance(value, str) and value.startswith("chpok1"):
+        _checkpoint_account(value)
+        return value, None
+    data = json.loads(value)
+    if not isinstance(data, dict) or set(data) != {"format", "address", "owner"} or data["format"] != 2:
+        raise ValueError("Invalid startup policy.")
+    _checkpoint_account(data["address"])
+    return data["address"], _validate_owner_startup_pin(data["owner"])
+
+
 def load_startup_selection(local_dir: Path) -> str | None:
+    policy = load_startup_policy(local_dir)
+    return policy[0] if policy is not None else None
+
+
+def load_startup_policy(local_dir: Path) -> tuple[str, tuple[str, str, str] | None] | None:
     """Verify native startup policy even if local activation markers were lost.
 
     For existing encrypted revisions, absence of both local markers is not
@@ -663,17 +692,20 @@ def load_startup_selection(local_dir: Path) -> str | None:
                      if (local_dir / name).exists() or (local_dir / name).is_symlink()]
         with _LOCK, wallet_process_lock(_checkpoint_lock_path()):
             backend = _native_backend()
-            address = _call(backend, "get_password", _startup_account(local_dir))
-            if address is None and not addresses:
+            policy = _parse_startup_policy(_call(backend, "get_password", _startup_account(local_dir)))
+            if policy is None and not addresses:
                 # Staged encrypted backups are not an activation.
                 return None
+            if policy is None:
+                raise PermissionError("Native startup policy missing.")
+            address, owner_pin = policy
             _checkpoint_account(address)
             if any(value != address for value in addresses):
                 raise PermissionError("Startup selection mismatch.")
             if (_parse_checkpoint(_call(backend, "get_password", _checkpoint_account(address))) is None
                     or _parse_ledger_anchor(_call(backend, "get_password", _ledger_anchor_account(address))) is None):
                 raise PermissionError("Startup checkpoints unavailable.")
-            return address
+            return address, owner_pin
     except Exception:
         raise PermissionError("Encrypted startup selection could not be verified.") from None
 
@@ -696,12 +728,15 @@ def legacy_startup_blocked(local_dir: Path) -> bool:
         return True
 
 
-def publish_startup_selection(address: str, local_dir: Path, *, consent: bool = False) -> None:
+def publish_startup_selection(address: str, local_dir: Path, *, consent: bool = False,
+                              owner_pin: tuple[str, str, str] | None = None) -> None:
     """Publish a nonsecret marker after an authenticated activation preflight."""
     if consent is not True:
         raise PermissionError("Explicit encrypted startup consent required.")
     path = Path(local_dir) / _STARTUP_MARKER
     account = _startup_account(local_dir)
+    policy = (address, _validate_owner_startup_pin(owner_pin))
+    encoded = json.dumps({"format": 2, "address": address, "owner": policy[1]}, sort_keys=True)
     with _LOCK, wallet_process_lock(_checkpoint_lock_path()):
         backend = _native_backend()
         if (_parse_checkpoint(_call(backend, "get_password", _checkpoint_account(address))) is None
@@ -709,12 +744,12 @@ def publish_startup_selection(address: str, local_dir: Path, *, consent: bool = 
             raise PermissionError("Wallet and ledger checkpoints are required.")
         if startup_marker_present(local_dir):
             raise PermissionError("Startup selection already exists; explicit recovery required.")
-        old = _call(backend, "get_password", account)
-        if old is not None and old != address:
+        old = _parse_startup_policy(_call(backend, "get_password", account))
+        if old is not None and old != policy:
             raise PermissionError("Existing native startup selection conflicts.")
         if old is None:
-            _call(backend, "set_password", account, address)
-        if _call(backend, "get_password", account) != address:
+            _call(backend, "set_password", account, encoded)
+        if _parse_startup_policy(_call(backend, "get_password", account)) != policy:
             raise DeviceStoreUnavailable("Native startup selection not verified.")
         raw = json.dumps({"format": "encrypted-wallet-startup-v1", "address": address},
                          sort_keys=True).encode()

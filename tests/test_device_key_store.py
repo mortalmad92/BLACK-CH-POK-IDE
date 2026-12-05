@@ -875,6 +875,90 @@ class RecoveryCheckpointTests(unittest.TestCase):
         self.assertEqual(legacy.wallet_path.read_bytes(), raw)
 
 
+    def _owner_startup_fixture(self):
+        import hashlib
+        credential = "disposable owner startup fixture"
+        _, public = mesh.generate_ed25519_keypair(credential)
+        legacy_hash = hashlib.sha256(("CHPOK_OWNER_PUB:" + credential).encode()).hexdigest()
+        owner_addr = "chpok1owner" + legacy_hash[:32]
+        pins = patch.multiple(mesh, OWNER_PUBLIC_KEY=legacy_hash, OWNER_PUBLIC_KEY_HEX=public,
+                              OWNER_TREASURY_ADDRESS=owner_addr)
+        pins.start()
+        self.addCleanup(pins.stop)
+        legacy, raw = self._prepare_startup_fixture()
+        owner_raw = json.dumps({"private_key": credential, "public_key": legacy_hash,
+                                "treasury_address": owner_addr}).encode()
+        legacy.owner_key_path.write_bytes(owner_raw)
+        (self.cloud / legacy.owner_key_path.name).write_bytes(owner_raw)
+        phrase = "independent synthetic owner phrase for startup"
+        revision, digest = vault.create_owner_revision(owner_raw, phrase, self.local, self.cloud,
+                                                        wallet_passphrase=self.password)
+        return legacy, raw, owner_raw, (revision, digest, phrase)
+
+    def test_owner_startup_pins_independent_revision_without_saving_phrase(self):
+        legacy, raw, owner_raw, auth = self._owner_startup_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            self.assertEqual(legacy.prepare_encrypted_startup(consent=True, owner_authorization=auth),
+                             "ENCRYPTED_STARTUP_SELECTED_RESTART_REQUIRED")
+            selected, owner_pin = device.load_startup_policy(self.local)
+            self.assertEqual(selected, self.address)
+            self.assertEqual(owner_pin[:2], auth[:2])
+            self.assertNotIn(auth[2], repr(self.entries))
+            self.assertEqual(legacy.owner_key_path.read_bytes(), owner_raw)
+            self.assertEqual(legacy.wallet_path.read_bytes(), raw)
+            # Delete only disposable fixture plaintext to prove independence.
+            legacy.owner_key_path.unlink()
+            (self.cloud / legacy.owner_key_path.name).unlink()
+            legacy.wallet_path.unlink()
+            (self.cloud / legacy.wallet_path.name).unlink()
+            chain = mesh.BlackChpokChain(data_dir=self.local)
+            self.assertEqual(chain.configured_owner_checkpoint(), auth[:2])
+            self.assertFalse(chain.is_owner())  # public metadata is not a login
+            session = chain.authorize_encrypted_owner_session(*auth, consent=True)
+            self.assertTrue(chain.encrypted_owner_session_valid(session))
+            chain.owner_mint_tokens(recipient=chain.address, amount=1, encrypted_owner=auth)
+            self.assertEqual(chain.balance(chain.address), 1.0)
+
+    def test_owner_startup_wrong_phrase_and_missing_copy_refused(self):
+        legacy, raw, owner_raw, auth = self._owner_startup_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            with self.assertRaises((ValueError, PermissionError)):
+                legacy.prepare_encrypted_startup(consent=True,
+                    owner_authorization=auth[:2] + ("wrong synthetic phrase",))
+            self.assertIsNone(device.load_startup_policy(self.local))
+            (self.cloud / legacy.owner_key_path.name).unlink()
+            with self.assertRaises((ValueError, PermissionError, FileNotFoundError)):
+                legacy.prepare_encrypted_startup(consent=True, owner_authorization=auth)
+            self.assertIsNone(device.load_startup_policy(self.local))
+        self.assertEqual(legacy.owner_key_path.read_bytes(), owner_raw)
+        self.assertEqual(legacy.wallet_path.read_bytes(), raw)
+
+    def test_configured_owner_cannot_use_unpinned_revision_or_missing_copy(self):
+        legacy, raw, owner_raw, auth = self._owner_startup_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            legacy.prepare_encrypted_startup(consent=True, owner_authorization=auth)
+            chain = mesh.BlackChpokChain(data_dir=self.local)
+            revision, digest = vault.create_owner_revision(owner_raw, auth[2], self.local,
+                self.cloud, wallet_passphrase=self.password)
+            with self.assertRaises(PermissionError):
+                chain.authorize_encrypted_owner_session(revision, digest, auth[2], consent=True)
+            session = chain.authorize_encrypted_owner_session(*auth, consent=True)
+            path = self.cloud / "encrypted_owner_revisions" / auth[0] / "owner_master.key.enc"
+            path.unlink()
+            self.assertFalse(chain.encrypted_owner_session_valid(session))
+            with self.assertRaises((PermissionError, ValueError, FileNotFoundError)):
+                mesh.BlackChpokChain(data_dir=self.local)
+        self.assertEqual(legacy.wallet_path.read_bytes(), raw)
+
+    def test_old_member_native_startup_policy_remains_readable(self):
+        legacy, raw = self._prepare_startup_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            legacy.prepare_encrypted_startup(consent=True)
+            self.entries[device._SERVICE, device._startup_account(self.local)] = self.address
+            self.assertEqual(device.load_startup_policy(self.local), (self.address, None))
+            self.assertTrue(mesh.BlackChpokChain(data_dir=self.local)._encrypted_wallet_mode)
+
+
 class WalletProcessLockTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
