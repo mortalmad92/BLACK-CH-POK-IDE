@@ -1096,5 +1096,48 @@ class MemberRotationCabinetTests(unittest.TestCase):
         self.messages.showwarning.assert_called_once()
 
 
+class OpeningStateCabinetTests(unittest.TestCase):
+    def test_rehearsal_requires_selected_rotation_and_imports_two_distinct_phrases(self):
+        from pathlib import Path
+        from blackchpok_ide import opening_state, migration_checkpoint
+        chain = Mock(address="fixture", wallet_path=Path("local/chpok_wallet.key"))
+        ui = SimpleNamespace(node=SimpleNamespace(chain=chain),
+            _require_owner_access=Mock(return_value=True), _show_copyable_sim_dialog=Mock())
+        with patch.object(wallet_dialog, "messagebox"), patch.object(
+                migration_checkpoint, "load", return_value=None) as selected, patch.object(
+                wallet_dialog.swarm_mesh, "find_desktop_gdrive_vault", return_value=Path("cloud")), patch.object(
+                wallet_dialog, "ask_history_recovery_phrase", side_effect=["history phrase", "new member phrase"]) as phrase, patch.object(
+                opening_state, "review_pinned", return_value={"activation_authorized": False}) as review:
+            wallet_dialog.WalletCabinetDialog._rehearse_opening_state(ui)
+            phrase.assert_not_called()
+            review.assert_not_called()
+            selected.return_value = {"rotation": {"revision": "fixture"}}
+            wallet_dialog.WalletCabinetDialog._rehearse_opening_state(ui)
+            self.assertEqual(phrase.call_args.kwargs, {"role": "NEW_MEMBER"})
+            review.assert_called_once_with(chain, "history phrase", "new member phrase", Path("local"), Path("cloud"))
+            self.assertIn('"activation_authorized": false', ui._show_copyable_sim_dialog.call_args.args[1])
+            chain._save_chain.assert_not_called()
+
+    def test_rehearsal_aborts_on_revoked_access_or_changed_selection(self):
+        from pathlib import Path
+        from blackchpok_ide import opening_state, migration_checkpoint
+        chain = Mock(address="fixture", wallet_path=Path("local/chpok_wallet.key"))
+        ui = SimpleNamespace(node=SimpleNamespace(chain=chain),
+            _require_owner_access=Mock(side_effect=[True, False]), _show_copyable_sim_dialog=Mock())
+        with patch.object(wallet_dialog, "messagebox"), patch.object(
+                migration_checkpoint, "load", return_value={"rotation": {"revision": "fixture"}}) as selected, patch.object(
+                wallet_dialog.swarm_mesh, "find_desktop_gdrive_vault", return_value=Path("cloud")), patch.object(
+                wallet_dialog, "ask_history_recovery_phrase", side_effect=["history phrase", "new member phrase"]*2), patch.object(
+                opening_state, "review_pinned") as review:
+            wallet_dialog.WalletCabinetDialog._rehearse_opening_state(ui)
+            review.assert_not_called()
+            ui._require_owner_access.side_effect = None
+            ui._require_owner_access.return_value = True
+            selected.side_effect = [{"rotation": {"revision": "fixture"}}, {"rotation": {"revision": "changed"}}]
+            wallet_dialog.WalletCabinetDialog._rehearse_opening_state(ui)
+            review.assert_not_called()
+            ui._show_copyable_sim_dialog.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
