@@ -4,7 +4,7 @@ A separate command-line package for a CPU-only computer. No IDE, model
 runtime, CUDA, GPU or wallet software is required. The first implementation
 responds to fresh Ed25519 reachability challenges and measures observed
 round-trip latency. It does **not** join live consensus, relay traffic,
-discover peers over DHT, validate headers, or earn CHPOK yet.
+validate headers or earn CHPOK yet. A bounded IPv4 DHT discovery experiment is available, with a separate test info hash.
 
 ## Local trial
 
@@ -25,6 +25,8 @@ and replace PATH_TO_PRIVATE_KEY below with a new file in that directory:
 In another terminal use the public identity printed by init or serve:
 
     python -m blackchpok_light probe --public SERVICE_PUBLIC_HEX --watch
+
+The service also holds a fixed exclusive loopback port 39932 for its lifetime, blocking cooperating duplicate instances across installation paths and OS users within one network namespace. This is not hardware attestation and cannot prevent modified clients or VMs.
 
 The server binds to loopback unless an explicit LAN interface is selected
 with --host. For a two-PC test use the actual LAN address on serve and probe.
@@ -68,3 +70,43 @@ authorization. No automatic minting after the schedule.
 - Two physically independent machines and distinct networks must demonstrate
   peer discovery, reconnection, useful service, rejection of fake receipts
   and agreement on the resulting finalized balance before public payouts.
+
+
+## Discovery, link diagnostics and wallet cabinet
+
+    python -m blackchpok_light discover
+    python -m blackchpok_light benchmark --host LAN_PEER_IP --public SERVICE_PUBLIC_HEX
+    python -m blackchpok_light wallet --key PATH_TO_PRIVATE_WALLET_PEM
+
+The discovery command queries public Mainline DHT bootstrap routers using a
+distinct experimental Light Node info hash. It correlates get_peers replies
+with source endpoint and transaction ID, limits parser depth and packet count,
+and treats discovered addresses only as untrusted candidate hints.
+Publishing an endpoint requires explicit --announce. It may reveal a public
+IP/port to third parties; this does not establish external TCP reachability.
+No automatically discovered peer is trusted or dialed by the CLI.
+The current implementation is IPv4 only, stateless, not a persistent
+Kademlia routing node; discovery is not a guarantee of worldwide connectivity.
+The prototype still must not be exposed to the public internet. Real global
+deployment needs signed peer records, encrypted transport, authenticated
+relays, NAT traversal, and controlled cross-network testing.
+
+The bounded benchmark measures median round-trip latency, variation, success
+rate and observed throughput for a signed 64 KiB download from a pinned
+peer. It is not a full internet speed test, independent service attestation,
+or proof of relay bandwidth. No reward is authorized.
+
+The optional local Tk cabinet creates an encrypted PKCS#8 Ed25519 spending
+key, opens it with a password, copies the canonical address, and signs a
+review-only transfer intent. Keep the encrypted key file backed up separately
+and protect the containing directory. Tk must be available on the host.
+The separate service key is never used for spending. Neither an actual
+balance nor a broadcast-capable transfer is available before production
+consensus and verified wallet RPC exist. The draft domain is intentionally
+incompatible with live transactions. A password or key file lost without a
+backup cannot be recovered by this prototype.
+
+Host singleton enforcement is cooperative, not Sybil resistance.
+No hardware fingerprint, IP address, or local process count can establish
+unique physical machines on a permissionless network. A separate independently
+audited identity-admission and minute-settlement policy is required.
