@@ -284,6 +284,30 @@ def authorize_wallet_window(parent, chain, title: str) -> bool:
         return False
 
 
+def offer_configured_wallet_repair(parent) -> bool:
+    """Offer explicit ciphertext-only repair after a failed configured startup."""
+    from . import device_key_store as device
+    local = swarm_mesh.default_chain_dir()
+    title = "BlackChpok · Відновлення гаманця"
+    try:
+        if device.load_startup_selection(local) is None:
+            return False
+        cloud = swarm_mesh.find_desktop_gdrive_vault()
+        if cloud is None:
+            messagebox.showwarning(title, "Підключіть синхронізоване сховище. Не видаляйте ключі.", parent=parent)
+            return True
+        if messagebox.askyesno(title,
+                "Відновити лише відсутні файли довіреної зашифрованої версії? "
+                "Конфліктні копії не перезаписуються. Після відновлення перезапустіть IDE.",
+                parent=parent):
+            device.repair_configured_wallet(local, cloud, consent=True)
+            messagebox.showinfo(title, "Зашифровані копії перевірено. Перезапустіть IDE.", parent=parent)
+        return True
+    except Exception:
+        messagebox.showwarning(title, "Відновлення не підтверджено. Збережіть усі наявні копії.", parent=parent)
+        return True
+
+
 class WalletCabinetDialog(tk.Toplevel):
     def __init__(self, master: tk.Misc, node: swarm_mesh.GlobalNeuroMeshNode | None = None) -> None:
         super().__init__(master)
@@ -291,8 +315,9 @@ class WalletCabinetDialog(tk.Toplevel):
         try:
             self.node = node or swarm_mesh.GlobalNeuroMeshNode()
         except Exception:
-            messagebox.showwarning("BlackChpok Wallet",
-                "Не вдалося підготувати гаманець. Перевірте Google Drive і копії ключів; нічого не видаляйте.", parent=master)
+            if not offer_configured_wallet_repair(master):
+                messagebox.showwarning("BlackChpok Wallet",
+                    "Не вдалося підготувати гаманець. Перевірте Google Drive і копії ключів; нічого не видаляйте.", parent=master)
             self.destroy()
             return
         self.title("BlackChpok 3.1.0  CHPOK Wallet & Account")
@@ -498,6 +523,49 @@ class WalletCabinetDialog(tk.Toplevel):
                 diagnostic.configure(text="")
                 diagnostic.pack_forget()
         return allowed
+
+    def _repair_active_encrypted_wallet(self) -> None:
+        title = "BlackChpok · Відновлення копій"
+        try:
+            if not messagebox.askyesno(title, "Відновити лише відсутні зашифровані файли? "
+                    "Наявні копії не перезаписуються.", parent=self):
+                return
+            if self.node.chain.repair_encrypted_wallet_storage(consent=True) != "ENCRYPTED_WALLET_REPAIRED":
+                raise PermissionError("Repair not confirmed.")
+            self.master._chpok_2fa_verified_until = 0.0
+            self._encrypted_owner_session = None
+            messagebox.showinfo(title, "Копії перевірено. Повторно відкрийте кабінет для авторизації.", parent=self)
+            self._on_close()
+        except Exception:
+            messagebox.showwarning(title, "Відновлення не підтверджено. Не видаляйте копії; перезапустіть IDE.", parent=self)
+
+    def _advance_encrypted_ledger_anchor(self) -> None:
+        title = "BlackChpok · Контрольна точка"
+        chain = self.node.chain
+        password = pin = code = ""
+        try:
+            if not messagebox.askyesno(title, "Закріпити поточну перевірену історію блокчейну "
+                    "в системному сховищі? Альтернативні гілки до цієї точки будуть відхилені.", parent=self):
+                return
+            data = chain._read_wallet_data()
+            if data.get("auth_salt") or data.get("auth_verifier"):
+                password = simpledialog.askstring(title, "Чинний майстер-пароль:", show="*", parent=self)
+                if password is None:
+                    return
+                pin = simpledialog.askstring(title, "Чинний PIN:", show="*", parent=self)
+                if pin is None:
+                    return
+            if chain.is_2fa_confirmed() or chain.get_onchain_2fa_commitment():
+                code = ask_2fa_numpad_dialog(self, chain, title, "Підтвердьте закріплення історії.")
+                if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
+                    return
+            height, digest = chain.advance_encrypted_ledger_anchor(consent=True,
+                current_password=password, current_pin=pin, totp_code=code)
+            messagebox.showinfo(title, f"Контрольну точку підтверджено: блок {height}.\n{digest}", parent=self)
+        except Exception:
+            messagebox.showwarning(title, "Контрольну точку не підтверджено.", parent=self)
+        finally:
+            password = pin = code = None
 
     def _change_encrypted_wallet_credentials(self, *, authenticator: bool = False) -> None:
         title = "BlackChpok · Захист гаманця"
@@ -1478,20 +1546,31 @@ class WalletCabinetDialog(tk.Toplevel):
         backup_card.pack(fill="x", padx=14, pady=(0, 12))
         tk.Label(backup_card, text="Зашифровані резервні копії",
                  bg=theme.BG_ALT, fg=theme.FG_BRIGHT, font=theme.font(10, "bold")).pack(anchor="w", padx=10, pady=(8, 3))
-        tk.Label(backup_card, text="AES-256-GCM · Argon2id\nРезервний знімок; активні ключі ще не зашифровані.",
+        encrypted_mode = getattr(self.node.chain, "_encrypted_wallet_mode", False) is True
+        tk.Label(backup_card, text=("AES-256-GCM · Argon2id\nАктивний зашифрований режим; старі копії збережено."
+                                   if encrypted_mode else
+                                   "AES-256-GCM · Argon2id\nРезервний знімок; активні ключі ще не зашифровані."),
                  bg=theme.BG_ALT, fg=theme.FG_DIM, justify="left", wraplength=320,
                  font=theme.font(8)).pack(anchor="w", padx=10, pady=(0, 5))
-        tk.Button(backup_card, text="Створити нову версію копій",
-                  command=self._prepare_encrypted_backup, bg=theme.BTN_BG,
-                  fg=theme.BTN_FG, relief="flat", font=theme.font(9, "bold"),
-                  padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=10, pady=(0, 10))
-
-        tk.Button(backup_card, text="Зареєструвати цей пристрій",
-                  command=self._enroll_encrypted_wallet_device, bg=theme.BG_INPUT,
-                  fg=theme.FG, relief="flat", font=theme.font(9),
-                  padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=10, pady=(0, 10))
-
-        if getattr(self.node.chain, "_encrypted_wallet_mode", False) is True:
+        if not encrypted_mode:
+            tk.Button(backup_card, text="Створити нову версію копій",
+                      command=self._prepare_encrypted_backup, bg=theme.BTN_BG,
+                      fg=theme.BTN_FG, relief="flat", font=theme.font(9, "bold"),
+                      padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=10, pady=(0, 10))
+            tk.Button(backup_card, text="Зареєструвати цей пристрій",
+                      command=self._enroll_encrypted_wallet_device, bg=theme.BG_INPUT,
+                      fg=theme.FG, relief="flat", font=theme.font(9),
+                      padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=10, pady=(0, 10))
+        else:
+            tk.Button(backup_card, text="Відновити відсутні зашифровані копії",
+                      command=self._repair_active_encrypted_wallet, bg=theme.BG_INPUT,
+                      fg=theme.FG, relief="flat", font=theme.font(9),
+                      padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=10, pady=(0, 6))
+            if getattr(self.node.chain, "_startup_selection_required", False) is True:
+                tk.Button(backup_card, text="Закріпити контрольну точку блокчейну",
+                          command=self._advance_encrypted_ledger_anchor, bg=theme.BG_INPUT,
+                          fg=theme.FG, relief="flat", font=theme.font(9),
+                          padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=10, pady=(0, 6))
             tk.Button(backup_card, text="Змінити пароль та PIN гаманця",
                       command=self._change_encrypted_wallet_credentials,
                       bg=theme.BG_INPUT, fg=theme.FG, relief="flat",

@@ -796,6 +796,85 @@ class RecoveryCheckpointTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), b"synthetic conflicting ciphertext")
 
 
+    def test_startup_selection_survives_marker_loss_and_blocks_legacy_paths(self):
+        legacy, raw = self._prepare_startup_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud), patch.object(
+                mesh, "default_chain_dir", return_value=self.local):
+            legacy.prepare_encrypted_startup(consent=True)
+            (self.local / device._STARTUP_MARKER).unlink()
+            self.assertTrue(device.startup_marker_present(self.local))
+            self.assertEqual(device.load_startup_selection(self.local), self.address)
+            (self.local / device._STARTUP_FENCE).unlink()
+            self.assertEqual(device.load_startup_selection(self.local), self.address)
+            self.assertTrue(device.legacy_startup_blocked(self.local))
+            self.assertEqual(mesh.smart_sync_existing_gdrive_keys(self.local)["wallet"],
+                             "ENCRYPTED_MODE_REQUIRED")
+            with self.assertRaises(PermissionError):
+                legacy._read_wallet_data()
+            chain = mesh.BlackChpokChain()
+            self.assertTrue(chain._encrypted_wallet_mode)
+        self.assertEqual(legacy.wallet_path.read_bytes(), raw)
+
+    def test_missing_marker_and_unavailable_native_store_never_select_legacy(self):
+        legacy, raw = self._prepare_startup_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            legacy.prepare_encrypted_startup(consent=True)
+            (self.local / device._STARTUP_MARKER).unlink()
+            with patch.object(device, "_native_backend", side_effect=device.DeviceStoreUnavailable("fixture")):
+                with self.assertRaises(PermissionError):
+                    mesh.BlackChpokChain(data_dir=self.local)
+        self.assertEqual(legacy.wallet_path.read_bytes(), raw)
+
+    def test_staged_backup_without_native_selection_remains_unactivated(self):
+        self.revision()
+        self.assertIsNone(device.load_startup_selection(self.local))
+        self.assertFalse(device.startup_marker_present(self.local))
+
+    def test_native_selection_survives_interrupted_marker_publication(self):
+        legacy, raw = self._prepare_startup_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            with patch.object(vault, "_publish", side_effect=OSError("fixture interrupted marker")):
+                with self.assertRaises(OSError):
+                    legacy.prepare_encrypted_startup(consent=True)
+            self.assertEqual(device.load_startup_selection(self.local), self.address)
+            chain = mesh.BlackChpokChain(data_dir=self.local)
+            self.assertTrue(chain._encrypted_wallet_mode)
+        self.assertEqual(legacy.wallet_path.read_bytes(), raw)
+
+    def test_configured_repair_restores_only_missing_encrypted_copy(self):
+        legacy, raw = self._prepare_startup_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            legacy.prepare_encrypted_startup(consent=True)
+            checkpoint = device.load_checkpoint(self.address)
+            local, cloud = vault._revision_dirs(self.local, self.cloud, checkpoint[0])
+            original = (local / vault._NAMES["wallet"]).read_bytes()
+            (cloud / vault._NAMES["wallet"]).unlink()
+            with self.assertRaises((PermissionError, ValueError)):
+                mesh.BlackChpokChain(data_dir=self.local)
+            device.repair_configured_wallet(self.local, self.cloud, consent=True)
+            self.assertEqual((cloud / vault._NAMES["wallet"]).read_bytes(), original)
+            chain = mesh.BlackChpokChain(data_dir=self.local)
+            self.assertEqual(chain.address, self.address)
+        self.assertEqual(legacy.wallet_path.read_bytes(), raw)
+
+    def test_active_encrypted_repair_reopens_only_same_checkpoint(self):
+        legacy, raw = self._prepare_startup_fixture()
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
+            legacy.prepare_encrypted_startup(consent=True)
+            chain = mesh.BlackChpokChain(data_dir=self.local)
+            old = chain._encrypted_wallet_storage
+            checkpoint = device.load_checkpoint(self.address)
+            _, cloud = vault._revision_dirs(self.local, self.cloud, checkpoint[0])
+            (cloud / vault._MANIFEST).unlink()
+            self.assertNotEqual(chain.sync_wallet_storage()["wallet"], "SYNCED")
+            self.assertEqual(chain.repair_encrypted_wallet_storage(consent=True),
+                             "ENCRYPTED_WALLET_REPAIRED")
+            self.assertEqual(chain.sync_wallet_storage()["wallet"], "SYNCED")
+            self.assertTrue(old._closed)
+            self.assertEqual(device.load_checkpoint(self.address), checkpoint)
+        self.assertEqual(legacy.wallet_path.read_bytes(), raw)
+
+
 class WalletProcessLockTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()

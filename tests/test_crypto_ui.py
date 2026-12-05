@@ -394,5 +394,47 @@ class EncryptedCredentialDialogTests(unittest.TestCase):
         self.messagebox.showinfo.assert_not_called()
 
 
+class EncryptedRepairDialogTests(unittest.TestCase):
+    def setUp(self):
+        self.chain = Mock()
+        self.chain.repair_encrypted_wallet_storage.return_value = "ENCRYPTED_WALLET_REPAIRED"
+        self.ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain),
+                                  master=SimpleNamespace(), _on_close=Mock())
+        self.msg = patch.object(wallet_dialog, "messagebox")
+        self.messagebox = self.msg.start()
+        self.addCleanup(self.msg.stop)
+        self.messagebox.askyesno.return_value = True
+
+    def test_repair_requires_consent_and_closes_old_cabinet(self):
+        self.messagebox.askyesno.return_value = False
+        wallet_dialog.WalletCabinetDialog._repair_active_encrypted_wallet(self.ui)
+        self.chain.repair_encrypted_wallet_storage.assert_not_called()
+        self.messagebox.askyesno.return_value = True
+        wallet_dialog.WalletCabinetDialog._repair_active_encrypted_wallet(self.ui)
+        self.chain.repair_encrypted_wallet_storage.assert_called_once_with(consent=True)
+        self.ui._on_close.assert_called_once()
+        self.assertEqual(self.ui.master._chpok_2fa_verified_until, 0.0)
+
+    def test_repair_error_never_claims_success(self):
+        self.chain.repair_encrypted_wallet_storage.side_effect = PermissionError("synthetic secret")
+        wallet_dialog.WalletCabinetDialog._repair_active_encrypted_wallet(self.ui)
+        self.messagebox.showinfo.assert_not_called()
+        self.ui._on_close.assert_not_called()
+        self.assertNotIn("synthetic secret", str(self.messagebox.showwarning.call_args))
+
+    def test_configured_recovery_offer_only_repairs_selected_wallet(self):
+        from blackchpok_ide import device_key_store
+        with patch.object(device_key_store, "load_startup_selection", return_value=None), patch.object(
+                device_key_store, "repair_configured_wallet") as repair:
+            self.assertFalse(wallet_dialog.offer_configured_wallet_repair(self.ui))
+            repair.assert_not_called()
+        with patch.object(device_key_store, "load_startup_selection", return_value="fixture"), patch.object(
+                device_key_store, "repair_configured_wallet") as repair, patch.object(
+                wallet_dialog.swarm_mesh, "find_desktop_gdrive_vault", return_value="fixture-cloud"):
+            self.assertTrue(wallet_dialog.offer_configured_wallet_repair(self.ui))
+            repair.assert_called_once()
+            self.assertEqual(repair.call_args.kwargs, {"consent": True})
+
+
 if __name__ == "__main__":
     unittest.main()

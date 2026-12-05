@@ -555,6 +555,7 @@ def rotate_pinned_authenticator_protection(address: str, local_dir: Path, cloud_
 # Independent ledger anchors and opt-in startup policy. Only public hashes,
 # addresses and format metadata are stored by these functions.
 _STARTUP_MARKER = ".encrypted_wallet_startup.json"
+_STARTUP_FENCE = ".encrypted_wallet_required"
 
 
 def _ledger_anchor_account(address: str) -> str:
@@ -621,8 +622,9 @@ def pin_audited_ledger_anchor(address: str, hashes: list[str], *,
 
 
 def startup_marker_present(local_dir: Path) -> bool:
-    path = Path(local_dir) / _STARTUP_MARKER
-    return path.exists() or path.is_symlink()
+    """Local activation evidence; either file is enough to fence legacy paths."""
+    return any((Path(local_dir) / name).exists() or (Path(local_dir) / name).is_symlink()
+               for name in (_STARTUP_MARKER, _STARTUP_FENCE))
 
 
 def _startup_account(local_dir: Path) -> str:
@@ -631,33 +633,67 @@ def _startup_account(local_dir: Path) -> str:
     return "startup:" + hashlib.sha256(path.encode("utf-8")).hexdigest()
 
 
-def load_startup_selection(local_dir: Path) -> str | None:
-    """A present marker must match native selection; malformed means locked.
+def _startup_document(path: Path) -> str:
+    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+        raise ValueError("Invalid startup marker.")
+    with path.open("rb") as stream:
+        raw = stream.read(513)
+    if len(raw) > 512:
+        raise ValueError("Invalid startup marker size.")
+    data = json.loads(raw)
+    if set(data) != {"format", "address"} or data["format"] != "encrypted-wallet-startup-v1":
+        raise ValueError("Invalid startup marker format.")
+    address = data["address"]
+    _checkpoint_account(address)
+    return address
 
-    Absence intentionally preserves legacy startup on unenrolled installations.
-    This is not tamper-proof mode selection against deletion of the marker.
+
+def load_startup_selection(local_dir: Path) -> str | None:
+    """Verify native startup policy even if local activation markers were lost.
+
+    For existing encrypted revisions, absence of both local markers is not
+    enough to choose the legacy backend. A native selection is authoritative;
+    an unavailable native provider in this situation fails closed.
     """
-    path = Path(local_dir) / _STARTUP_MARKER
-    if not startup_marker_present(local_dir):
+    local_dir = Path(local_dir)
+    if not startup_marker_present(local_dir) and not vault.has_encrypted_wallet_artifacts(local_dir):
         return None
     try:
-        if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
-            raise ValueError()
-        with path.open("rb") as stream:
-            raw = stream.read(513)
-        if len(raw) > 512:
-            raise ValueError()
-        data = json.loads(raw)
-        if set(data) != {"format", "address"} or data["format"] != "encrypted-wallet-startup-v1":
-            raise ValueError()
-        address = data["address"]
-        _checkpoint_account(address)
+        addresses = [_startup_document(local_dir / name) for name in (_STARTUP_MARKER, _STARTUP_FENCE)
+                     if (local_dir / name).exists() or (local_dir / name).is_symlink()]
         with _LOCK, wallet_process_lock(_checkpoint_lock_path()):
-            if _call(_native_backend(), "get_password", _startup_account(local_dir)) != address:
-                raise PermissionError()
-        return address
+            backend = _native_backend()
+            address = _call(backend, "get_password", _startup_account(local_dir))
+            if address is None and not addresses:
+                # Staged encrypted backups are not an activation.
+                return None
+            _checkpoint_account(address)
+            if any(value != address for value in addresses):
+                raise PermissionError("Startup selection mismatch.")
+            if (_parse_checkpoint(_call(backend, "get_password", _checkpoint_account(address))) is None
+                    or _parse_ledger_anchor(_call(backend, "get_password", _ledger_anchor_account(address))) is None):
+                raise PermissionError("Startup checkpoints unavailable.")
+            return address
     except Exception:
         raise PermissionError("Encrypted startup selection could not be verified.") from None
+
+
+def legacy_startup_blocked(local_dir: Path) -> bool:
+    """Fence legacy entry points, including a missing activation marker.
+
+    A default live directory with encrypted evidence is checked against the
+    native selection. Alternate/test directories use their physical fence;
+    their constructor still validates native selection when opening revisions.
+    """
+    if startup_marker_present(local_dir):
+        return True
+    from .swarm_mesh import default_chain_dir
+    if Path(local_dir).resolve() != default_chain_dir().resolve():
+        return False
+    try:
+        return load_startup_selection(local_dir) is not None
+    except PermissionError:
+        return True
 
 
 def publish_startup_selection(address: str, local_dir: Path, *, consent: bool = False) -> None:
@@ -682,6 +718,10 @@ def publish_startup_selection(address: str, local_dir: Path, *, consent: bool = 
             raise DeviceStoreUnavailable("Native startup selection not verified.")
         raw = json.dumps({"format": "encrypted-wallet-startup-v1", "address": address},
                          sort_keys=True).encode()
+        # The verified native selection is authoritative before either file
+        # is published. The second independent local fence survives ordinary
+        # marker deletion and prevents legacy sync while the provider is down.
+        vault._publish(Path(local_dir) / _STARTUP_FENCE, raw)
         vault._publish(path, raw)
 
 
@@ -709,3 +749,18 @@ def repair_pinned_wallet_copies(address: str, local_dir: Path, cloud_dir: Path, 
         if _parse_checkpoint(_call(backend, "get_password", _checkpoint_account(address))) != checkpoint:
             raise PermissionError("Trusted checkpoint changed during repair.")
         return checkpoint
+
+
+def repair_configured_wallet(local_dir: Path, cloud_dir: Path, *,
+                             consent: bool = False) -> tuple[str, str]:
+    """Recover missing encrypted copies of the configured wallet only.
+
+    Does not unlock a cabinet, modify the ledger, create new identity material,
+    or overwrite malformed local markers. The next startup repeats all checks.
+    """
+    if consent is not True:
+        raise PermissionError("Explicit configured wallet recovery consent required.")
+    address = load_startup_selection(local_dir)
+    if address is None:
+        raise PermissionError("No configured encrypted wallet.")
+    return repair_pinned_wallet_copies(address, local_dir, cloud_dir, consent=True)

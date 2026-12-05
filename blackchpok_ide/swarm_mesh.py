@@ -700,8 +700,8 @@ def restore_missing_owner_key(chain_dir: Path, vault_dir: Path) -> bool:
     Exclusive creation prevents racing a pre-existing key. No key contents,
     hashes or signatures are returned, logged or sent over the network.
     """
-    from .device_key_store import startup_marker_present
-    if startup_marker_present(chain_dir):
+    from .device_key_store import legacy_startup_blocked
+    if legacy_startup_blocked(chain_dir):
         return False
     local = Path(chain_dir) / "owner_master.key"
     source = Path(vault_dir) / "owner_master.key"
@@ -749,8 +749,8 @@ def verify_single_key_hashes(key_path: Path, is_owner_file: bool = False) -> tup
 
 def verify_dual_keys_and_hashes(chain_dir: Path) -> tuple[bool, str]:
     """Verifies BOTH local PC key copy and Google Drive key copy + their internal SHA-256 hashes."""
-    from .device_key_store import startup_marker_present
-    if startup_marker_present(chain_dir):
+    from .device_key_store import legacy_startup_blocked
+    if legacy_startup_blocked(chain_dir):
         return False, "Use the encrypted wallet storage verifier."
     vdir = find_desktop_gdrive_vault()
     if vdir is None:
@@ -781,8 +781,8 @@ def verify_dual_keys_and_hashes(chain_dir: Path) -> tuple[bool, str]:
 
 def discover_existing_key_files(chain_dir: Path) -> None:
     """Restore only validated, unambiguous legacy candidates without overwriting."""
-    from .device_key_store import startup_marker_present
-    if startup_marker_present(chain_dir):
+    from .device_key_store import legacy_startup_blocked
+    if legacy_startup_blocked(chain_dir):
         raise PermissionError("Legacy discovery disabled after encrypted startup selection.")
     search_dirs = [Path.home() / name for name in
                    ("Desktop", "Downloads", "Documents", "Google Drive", "OneDrive")]
@@ -819,8 +819,8 @@ def migrate_legacy_wallet_files(chain_dir: Path) -> None:
     Preserve all source files even on success. Unknown or conflicting split
     identity formats require explicit recovery rather than a replacement.
     """
-    from .device_key_store import startup_marker_present
-    if startup_marker_present(chain_dir):
+    from .device_key_store import legacy_startup_blocked
+    if legacy_startup_blocked(chain_dir):
         raise PermissionError("Legacy migration disabled after encrypted startup selection.")
     wallet = chain_dir / "chpok_wallet.key"
     legacy = chain_dir / "chpok_wallet.json"
@@ -1196,6 +1196,9 @@ class BlackChpokChain:
             raise PermissionError("OWNER_NODE_DISABLED")
         if getattr(self, "_encrypted_wallet_mode", False):
             raise PermissionError("OWNER_ENCRYPTED_AUTH_REQUIRED")
+        from .device_key_store import legacy_startup_blocked
+        if legacy_startup_blocked(self.owner_key_path.parent):
+            raise PermissionError("OWNER_ENCRYPTED_AUTH_REQUIRED")
         try:
             data = json.loads(self.owner_key_path.read_text(encoding="utf-8-sig"))
         except FileNotFoundError:
@@ -1274,7 +1277,7 @@ class BlackChpokChain:
                     raise PermissionError("Owner activation requires its separate migration flow.")
             if self.address == OWNER_TREASURY_ADDRESS:
                 raise PermissionError("Owner activation requires its separate migration flow.")
-            if device.startup_marker_present(local):
+            if device.startup_marker_present(local) or device.load_startup_selection(local) is not None:
                 raise PermissionError("Encrypted startup already selected; restart required.")
             raw, data = _validated_sync_data(self.wallet_path, False)
             cloud_raw, _ = _validated_sync_data(cloud / self.wallet_path.name, False)
@@ -1330,6 +1333,43 @@ class BlackChpokChain:
             old = device.load_ledger_anchor(self.address)
             return device.pin_audited_ledger_anchor(self.address, [b.block_hash for b in self.blocks],
                                                    expected_previous=old, consent=True)
+
+    def repair_encrypted_wallet_storage(self, *, consent: bool = False) -> str:
+        """Explicitly repair an enrolled encrypted wallet without plaintext writes."""
+        if consent is not True or not getattr(self, "_encrypted_wallet_mode", False):
+            raise PermissionError("Explicit encrypted wallet repair required.")
+        from . import device_key_store as device
+        from .encrypted_wallet_storage import EncryptedWalletStorage
+        cloud = find_desktop_gdrive_vault()
+        if cloud is None:
+            raise PermissionError("Synchronized vault unavailable.")
+        with self._lock, _KEY_SYNC_LOCK:
+            old = self._encrypted_wallet_storage
+            if cloud.resolve() != old.cloud_dir.resolve():
+                raise PermissionError("Configured vault path changed.")
+            if device.load_checkpoint(self.address) != old._checkpoint:
+                raise PermissionError("Trusted wallet revision changed; restart required.")
+            device.repair_pinned_wallet_copies(self.address, self.wallet_path.parent, cloud,
+                                               consent=True)
+            replacement = EncryptedWalletStorage(self.address, self.wallet_path.parent, cloud,
+                                                 consent=True)
+            try:
+                data = replacement.read()
+                if replacement._checkpoint != old._checkpoint:
+                    raise PermissionError("Trusted wallet revision changed; restart required.")
+                if data.get("address") != self.address or data.get("secret") != self._secret:
+                    raise PermissionError("Recovered wallet identity mismatch.")
+                if getattr(self, "_startup_selection_required", False):
+                    self._require_configured_ledger(self.blocks)
+            except Exception:
+                replacement.close()
+                raise
+            old.close()
+            self._encrypted_wallet_storage = replacement
+            # Do not carry forward an unlocked nested authenticator from a
+            # storage session that was previously unavailable.
+            self.totp_secret = str(data.get("totp_secret") or "")
+            return "ENCRYPTED_WALLET_REPAIRED"
 
     def sync_wallet_storage(self) -> dict[str, Any]:
         """Never send retained plaintext keys through the encrypted startup path."""
@@ -1833,6 +1873,9 @@ class BlackChpokChain:
         with _KEY_SYNC_LOCK:
             if getattr(self, "_encrypted_wallet_mode", False):
                 return self._encrypted_wallet_storage.read()
+            from .device_key_store import legacy_startup_blocked
+            if legacy_startup_blocked(self.wallet_path.parent):
+                raise PermissionError("Encrypted startup selected; restart required.")
             _, data = _validated_sync_data(self.wallet_path, False)
             return data
 
@@ -1848,8 +1891,8 @@ class BlackChpokChain:
                 if create:
                     raise PermissionError("Encrypted identity creation refused.")
                 return self._encrypted_wallet_storage.update_preferences(changes)
-            from .device_key_store import startup_marker_present
-            if startup_marker_present(self.wallet_path.parent):
+            from .device_key_store import legacy_startup_blocked
+            if legacy_startup_blocked(self.wallet_path.parent):
                 raise PermissionError("Encrypted startup selected; restart required.")
             if self.wallet_path.exists():
                 if create:
@@ -2322,8 +2365,8 @@ class BlackChpokChain:
         if getattr(self, "_startup_selection_required", False):
             self._require_configured_ledger(blocks)
         elif not getattr(self, "_isolated", False):
-            from .device_key_store import startup_marker_present
-            if startup_marker_present(self.chain_path.parent):
+            from .device_key_store import legacy_startup_blocked
+            if legacy_startup_blocked(self.chain_path.parent):
                 raise PermissionError("Encrypted startup selected; restart before writing ledger.")
         document = json.dumps([asdict(b) for b in blocks], indent=2, allow_nan=False)
         temporary_path = None
@@ -3083,8 +3126,8 @@ def smart_sync_existing_gdrive_keys(local_dir: Path, *, allow_wallet_pull: bool 
               "wallet": "DRIVE_OFFLINE", "owner": "DRIVE_OFFLINE",
               "wallet_local_changed": False}
     with _KEY_SYNC_LOCK:
-        from .device_key_store import startup_marker_present
-        if startup_marker_present(local_dir):
+        from .device_key_store import legacy_startup_blocked
+        if legacy_startup_blocked(local_dir):
             result.update(wallet="ENCRYPTED_MODE_REQUIRED", owner="ENCRYPTED_MODE_REQUIRED")
             return result
         vault = find_desktop_gdrive_vault()
@@ -3111,8 +3154,8 @@ def atomic_safe_write_wallet_json(target_path: Path, new_data: dict[str, Any]) -
     import shutil
 
     target_path = Path(target_path)
-    from .device_key_store import startup_marker_present
-    if startup_marker_present(target_path.parent):
+    from .device_key_store import legacy_startup_blocked
+    if legacy_startup_blocked(target_path.parent):
         raise PermissionError("Legacy key writer disabled after encrypted startup selection.")
     target_path.parent.mkdir(parents=True, exist_ok=True)
     merged = dict(new_data)
