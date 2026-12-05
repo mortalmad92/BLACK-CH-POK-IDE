@@ -57,7 +57,8 @@ def replay(raw: bytes, receipt: dict, staged: dict, events: list[dict]) -> dict:
                 or event["previous_sha256"] != previous):
             raise PermissionError("Transfer chain, domain or sequence mismatch.")
         sender, recipient, public = event["sender"], event["recipient"], event["public_key"]
-        if (not _hex(sender, transition.ADDRESS) or not _hex(recipient, transition.ADDRESS)
+        if ((sender != treasury and not _hex(sender, transition.ADDRESS))
+                or (recipient != treasury and not _hex(recipient, transition.ADDRESS))
                 or not _hex(public, transition.HEX64) or not _hex(event["signature"], transition.HEX128)
                 or sender == recipient or sender in forbidden or recipient in forbidden):
             raise PermissionError("Invalid or blocked transfer identity.")
