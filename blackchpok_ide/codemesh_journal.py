@@ -1,0 +1,279 @@
+"""Durable, bounded CodeMesh staging journal; review-only.
+
+Stores opaque candidate bytes, not executable files. No sandbox, transport,
+wallet, workspace write, or production acceptance authority. Use one database
+per locally approved job in a private directory (not inside a Git workspace).
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from dataclasses import asdict
+import json
+import sqlite3
+from time import time
+from uuid import uuid4
+
+from .codemesh_protocol import (
+    Evidence, Manifest, blob_digest, canonical, commitment, digest_value,
+    identifier, integer, merkle_root, payment_preview, verify_evidence,
+)
+
+MAX_STORAGE = 64 * 1024 * 1024
+
+
+class PieceJournal:
+    def __init__(self, path, manifest: Manifest, *, trusted_keys,
+                 allowed_environments, clock=time):
+        if type(manifest) is not Manifest:
+            raise ValueError("Expected approved manifest")
+        self.path = str(path)
+        self.manifest = manifest
+        self.manifest_digest = manifest.digest
+        self.specs = {p.piece_id: p for p in manifest.pieces}
+        self.trusted_keys = frozenset(digest_value(key) for key in trusted_keys)
+        self.environments = frozenset(digest_value(key) for key in allowed_environments)
+        if not self.trusted_keys or not self.environments:
+            raise ValueError("Missing local trust policy")
+        self.clock = clock
+        self.policy = commitment("journal-policy", [sorted(self.trusted_keys),
+                                                    sorted(self.environments)])
+        # This digest is a prototype policy format; callers must explicitly
+        # freeze it in the approved manifest rather than let peers supply it.
+        if manifest.policy_digest != self.policy:
+            raise ValueError("Trust policy differs from frozen manifest")
+        with self._transaction() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            db.execute("""CREATE TABLE IF NOT EXISTS pieces (
+                id TEXT PRIMARY KEY, state TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0,
+                attempt TEXT, worker TEXT, until_ts INTEGER, inputs TEXT,
+                content TEXT, evidence TEXT, evidence_digest TEXT, reason TEXT
+            )""")
+            db.execute("CREATE TABLE IF NOT EXISTS blobs (digest TEXT PRIMARY KEY, body BLOB NOT NULL)")
+            row = db.execute("SELECT value FROM meta WHERE key='manifest'").fetchone()
+            if row is None:
+                db.execute("INSERT INTO meta VALUES ('manifest', ?)", (self.manifest_digest,))
+                db.executemany("INSERT INTO pieces(id,state) VALUES (?, 'missing')",
+                               [(key,) for key in self.specs])
+            elif row[0] != self.manifest_digest:
+                raise ValueError("Journal is bound to another manifest")
+            if {r[0] for r in db.execute("SELECT id FROM pieces")} != set(self.specs):
+                raise ValueError("Journal piece set mismatch")
+
+    @contextmanager
+    def _transaction(self):
+        db = sqlite3.connect(self.path, timeout=2.0, isolation_level=None)
+        try:
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def _now(self):
+        return integer(int(self.clock()), 0, 2**63 - 1)
+
+    def _expire(self, db, now):
+        db.execute("""UPDATE pieces SET state=CASE WHEN count>=? THEN 'rejected' ELSE 'missing' END,
+            attempt=NULL, worker=NULL, until_ts=NULL, inputs=NULL, reason='lease_expired'
+            WHERE state='leased' AND until_ts<=?""", (self.manifest.attempts, now))
+
+    def _inputs(self, db, piece_id):
+        entries = []
+        for dep in sorted(self.specs[piece_id].dependencies):
+            row = db.execute("SELECT state,content,evidence_digest FROM pieces WHERE id=?",
+                             (dep,)).fetchone()
+            if row is None or row[0] != "verified":
+                return None
+            entries.append([dep, digest_value(row[1]), digest_value(row[2])])
+        return commitment("inputs", [self.manifest_digest, piece_id,
+                                     self.specs[piece_id].spec_digest, entries])
+
+    def ready(self, limit=16):
+        integer(limit, 1, 64)
+        with self._transaction() as db:
+            now = self._now()
+            self._expire(db, now)
+            if now >= self.manifest.deadline:
+                return ()
+            if db.execute("SELECT 1 FROM meta WHERE key='canceled'").fetchone():
+                return ()
+            rows = db.execute("SELECT id FROM pieces WHERE state='missing' AND count<? ORDER BY id",
+                              (self.manifest.attempts,))
+            result = []
+            for (key,) in rows:
+                if self._inputs(db, key) is not None:
+                    result.append(key)
+                    if len(result) >= limit:
+                        break
+            return tuple(result)
+
+    def lease(self, piece_id, worker_key, *, ttl=120):
+        identifier(piece_id)
+        digest_value(worker_key)
+        integer(ttl, 1, 3600)
+        if piece_id not in self.specs:
+            raise ValueError("Unknown piece")
+        with self._transaction() as db:
+            now = self._now()
+            self._expire(db, now)
+            if now >= self.manifest.deadline or db.execute(
+                    "SELECT 1 FROM meta WHERE key='canceled'").fetchone():
+                return None
+            row = db.execute("SELECT state,count FROM pieces WHERE id=?", (piece_id,)).fetchone()
+            if row[0] != "missing" or row[1] >= self.manifest.attempts:
+                return None
+            inputs = self._inputs(db, piece_id)
+            if inputs is None:
+                return None
+            attempt = uuid4().hex
+            expiry = min(now + ttl, self.manifest.deadline)
+            db.execute("""UPDATE pieces SET state='leased',count=count+1,
+                attempt=?,worker=?,until_ts=?,inputs=?,reason=NULL WHERE id=?""",
+                       (attempt, worker_key, expiry, inputs, piece_id))
+            return {"piece_id": piece_id, "attempt_id": attempt,
+                    "input_digest": inputs, "expires_at": expiry,
+                    "manifest_digest": self.manifest_digest}
+
+    def accept(self, piece_id, attempt, blob, evidence: Evidence):
+        """Accept only verified bytes for the live attempt; never execute them."""
+        identifier(piece_id)
+        identifier(attempt)
+        spec = self.specs[piece_id]
+        digest = blob_digest(blob)
+        if len(blob) > spec.max_bytes:
+            return False
+        with self._transaction() as db:
+            now = self._now()
+            self._expire(db, now)
+            row = db.execute("""SELECT state,attempt,worker,until_ts,inputs
+                                FROM pieces WHERE id=?""", (piece_id,)).fetchone()
+            if (row[0] != "leased" or row[1] != attempt or now >= row[3]
+                    or row[4] != self._inputs(db, piece_id)
+                    or type(evidence) is not Evidence
+                    or evidence.environment_digest not in self.environments):
+                return False
+            if not verify_evidence(evidence, manifest=self.manifest, subject=piece_id,
+                                   attempt=attempt, artifact=digest, inputs=row[4],
+                                   required_gates=spec.required_gates,
+                                   trusted_keys=self.trusted_keys, excluded_keys={row[2]}, now=now):
+                return False
+            old = db.execute("SELECT body FROM blobs WHERE digest=?", (digest,)).fetchone()
+            if old is None:
+                size = db.execute("SELECT COALESCE(SUM(length(body)),0) FROM blobs").fetchone()[0]
+                if size + len(blob) > MAX_STORAGE:
+                    return False
+                db.execute("INSERT INTO blobs VALUES (?,?)", (digest, blob))
+            elif old[0] != blob:
+                raise ValueError("Corrupt blob store")
+            db.execute("""UPDATE pieces SET state='verified',content=?,evidence=?,
+                evidence_digest=?,reason=NULL WHERE id=?""",
+                       (digest, canonical(asdict(evidence)).decode("ascii"),
+                        evidence.digest, piece_id))
+            return True
+
+    def fail(self, piece_id, attempt, reason):
+        identifier(piece_id)
+        identifier(attempt)
+        identifier(reason)
+        with self._transaction() as db:
+            self._expire(db, self._now())
+            result = db.execute("""UPDATE pieces SET
+                state=CASE WHEN count>=? THEN 'rejected' ELSE 'missing' END,
+                attempt=NULL,worker=NULL,until_ts=NULL,inputs=NULL,reason=?
+                WHERE id=? AND state='leased' AND attempt=?""",
+                                (self.manifest.attempts, reason, piece_id, attempt))
+            return result.rowcount == 1
+
+    def cancel(self):
+        with self._transaction() as db:
+            db.execute("INSERT OR IGNORE INTO meta VALUES ('canceled','1')")
+            db.execute("UPDATE pieces SET state='rejected',reason='canceled' WHERE state!='verified'")
+
+    def progress(self):
+        with self._transaction() as db:
+            self._expire(db, self._now())
+            counts = dict(db.execute("SELECT state,COUNT(*) FROM pieces GROUP BY state"))
+            return {"total": len(self.specs), "counts": counts,
+                    "canceled": bool(db.execute(
+                        "SELECT 1 FROM meta WHERE key='canceled'").fetchone()),
+                    "spend_authorized": False}
+
+    def _verified_entries(self, db, now):
+        if now >= self.manifest.deadline or db.execute(
+                "SELECT 1 FROM meta WHERE key='canceled'").fetchone():
+            return None
+        rows = db.execute("""SELECT id,state,attempt,worker,inputs,content,evidence,evidence_digest
+                             FROM pieces ORDER BY id""").fetchall()
+        entries, workers = [], set()
+        for key, state, attempt, worker, inputs, digest, raw, evidence_digest in rows:
+            if state != "verified" or inputs != self._inputs(db, key):
+                return None
+            body = db.execute("SELECT body FROM blobs WHERE digest=?", (digest,)).fetchone()
+            if body is None or blob_digest(body[0]) != digest:
+                return None
+            data = json.loads(raw)
+            data["outcomes"] = tuple(tuple(item) for item in data["outcomes"])
+            evidence = Evidence(**data)
+            if (evidence.digest != evidence_digest
+                    or evidence.environment_digest not in self.environments
+                    or not verify_evidence(evidence, manifest=self.manifest,
+                            subject=key, attempt=attempt, artifact=digest, inputs=inputs,
+                            required_gates=self.specs[key].required_gates,
+                            trusted_keys=self.trusted_keys, excluded_keys={worker}, now=now)):
+                return None
+            entries.append((key, digest, evidence_digest))
+            workers.add(worker)
+        return entries, workers
+
+    def assembly_request(self, assembler_key):
+        """Return a persistent, fenced assembly challenge once all pieces pass."""
+        digest_value(assembler_key)
+        with self._transaction() as db:
+            verified = self._verified_entries(db, self._now())
+            if verified is None:
+                return None
+            entries, _ = verified
+            root = merkle_root(entries)
+            row = db.execute("SELECT value FROM meta WHERE key='assembly'").fetchone()
+            if row:
+                existing = json.loads(row[0])
+                if existing["piece_root"] == root and existing["assembler_key"] == assembler_key:
+                    return existing
+            request = {"attempt_id": uuid4().hex, "piece_root": root,
+                       "assembler_key": assembler_key,
+                       "manifest_digest": self.manifest_digest}
+            db.execute("INSERT OR REPLACE INTO meta VALUES ('assembly',?)",
+                       (canonical(request).decode("ascii"),))
+            return request
+
+    def group_preview(self, final_tree_digest, evidence, agreed_micro):
+        """Check integrated-tree attestation; return NO actual spending authority.
+
+        Delivery/preimage reconciliation and real escrow/finality are not yet
+        implemented. Even a positive preview must not trigger a payment.
+        """
+        digest_value(final_tree_digest)
+        with self._transaction() as db:
+            now = self._now()
+            verified = self._verified_entries(db, now)
+            row = db.execute("SELECT value FROM meta WHERE key='assembly'").fetchone()
+            accepted = False
+            if verified is not None and row and type(evidence) is Evidence:
+                entries, workers = verified
+                request = json.loads(row[0])
+                root = merkle_root(entries)
+                accepted = (request["piece_root"] == root
+                    and evidence.environment_digest in self.environments
+                    and verify_evidence(evidence, manifest=self.manifest,
+                        subject="group", attempt=request["attempt_id"],
+                        artifact=final_tree_digest, inputs=root,
+                        required_gates=self.manifest.group_gates,
+                        trusted_keys=self.trusted_keys,
+                        excluded_keys=workers | {request["assembler_key"]}, now=now))
+            report = payment_preview(self.manifest, accepted=accepted, agreed_micro=agreed_micro)
+            report["evidence_accepted"] = accepted
+            return report
