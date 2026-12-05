@@ -72,7 +72,7 @@ class MeshCoordinator:
     not a wallet reservation. Failed attempts never authorize payment.
     """
     def __init__(self, path, journal, *, inputs, peers, client_for,
-                 allowed_keys, environment, clock=time, storage_key=None):
+                 allowed_keys, environment, clock=time, storage_key=None, reputation=None):
         if not isinstance(journal,PieceJournal) or journal.manifest.network!="testnet":
             raise ValueError("Only approved testnet journal supported")
         if not all(callable(x) for x in (inputs,peers,client_for,clock)):
@@ -84,6 +84,10 @@ class MeshCoordinator:
         if self._codec.encrypted != journal._codec.encrypted:
             raise ValueError("Coordinator and journal protection must match")
         self.inputs,self.peers,self.client_for,self.clock = inputs,peers,client_for,clock
+        from .codemesh_reputation_router import ReputationRouter
+        if reputation is not None and type(reputation) is not ReputationRouter:
+            raise ValueError("Expected explicit local reputation router")
+        self.reputation = reputation
         self.allowed = frozenset(digest_value(key) for key in allowed_keys)
         self.environment = digest_value(environment)
         if self.environment not in journal.environments:
@@ -98,6 +102,8 @@ class MeshCoordinator:
             row = db.execute("SELECT digest FROM scope WHERE id=1").fetchone()
             from .codemesh_protocol import commitment
             scope = commitment("coordinator-scope",[self.manifest.digest,self.environment,sorted(self.allowed)])
+            if self.reputation is not None:
+                scope = commitment("coordinator-ranked-scope",[scope,self.reputation.digest])
             if row is None:
                 db.execute("INSERT INTO scope VALUES (1,?)",(scope,))
             elif row[0]!=scope:
@@ -149,6 +155,11 @@ class MeshCoordinator:
         self.journal.fail(lease["piece_id"],lease["attempt_id"],reason)
         self._set(lease["attempt_id"],"failed")
 
+    def _ranked(self,observations,role):
+        # Unranked compatibility is synthetic review-only. An enabled
+        # router never falls back to advertised scores on failure.
+        return observations if self.reputation is None else self.reputation.ranked(observations,role)
+
     def _start(self,piece):
         raw = self.inputs(piece)
         if type(raw) is not tuple or len(raw)>MAX_INPUTS:
@@ -160,7 +171,7 @@ class MeshCoordinator:
         retained = self.journal.refresh_candidate(piece)
         if retained is not None and self._start_refresh(piece,retained,raw,blobs,size,observations,remaining):
             return True
-        coder = select_peer(observations,role="coder",environment=self.environment,
+        coder = select_peer(self._ranked(observations,"coder"),role="coder",environment=self.environment,
             input_bytes=size,remaining_micro=remaining,allowed_keys=self.allowed)
         if coder is None:
             return False
@@ -168,7 +179,7 @@ class MeshCoordinator:
         maximum = size+self.journal.specs[piece].max_bytes+32768
         if maximum>MAX_BLOB:
             return False
-        verifier = select_peer(observations,role="verifier",environment=self.environment,
+        verifier = select_peer(self._ranked(observations,"verifier"),role="verifier",environment=self.environment,
             input_bytes=maximum,remaining_micro=remaining-coder.max_charge_micro,
             excluded_operators=(coder.operator_id,),
             allowed_keys=(self.allowed & self.journal.trusted_keys)-{coder.key})
@@ -207,10 +218,13 @@ class MeshCoordinator:
         author=next((p for p in observations if p.key==coder.peer_key),None)
         if author is None or coder.peer_key not in self.allowed:
             return False  # No reliable current operator identity.
+        if self.reputation is not None and self.reputation.operator(
+                coder.peer_key,"coder",coder.environment)!=author.operator_id:
+            return False
         maximum=size+len(retained["body"])+32768
         if maximum>MAX_BLOB:
             return False
-        verifier=select_peer(observations,role="verifier",environment=self.environment,
+        verifier=select_peer(self._ranked(observations,"verifier"),role="verifier",environment=self.environment,
             input_bytes=maximum,remaining_micro=remaining,excluded_operators=(author.operator_id,),
             allowed_keys=(self.allowed & self.journal.trusted_keys)-{coder.peer_key})
         if verifier is None:
