@@ -1206,6 +1206,40 @@ class WalletCabinetDialog(tk.Toplevel):
         finally:
             history_phrase = new_phrase = owner = password = pin = code = None
 
+    def _rehearse_opening_state(self) -> None:
+        """Review the exact proposed opening balances without writing active state."""
+        from . import opening_state, migration_checkpoint as checkpoint
+        title = "BlackChpok · Репетиція переходу"
+        history_phrase = new_phrase = None
+        try:
+            if not self._require_owner_access():
+                return
+            chain = self.node.chain
+            selected = checkpoint.load(chain.address)
+            if selected is None or selected["rotation"] is None:
+                messagebox.showinfo(title, "Потрібні закріплені HISTORY та NEW_MEMBER.", parent=self)
+                return
+            cloud = swarm_mesh.find_desktop_gdrive_vault()
+            if cloud is None:
+                raise PermissionError("Cloud vault unavailable.")
+            history_phrase = ask_history_recovery_phrase(self, title)
+            if not history_phrase:
+                return
+            new_phrase = ask_history_recovery_phrase(self, title, role="NEW_MEMBER")
+            if not new_phrase or new_phrase == history_phrase or not self._require_owner_access():
+                return
+            if checkpoint.load(chain.address) != selected:
+                raise PermissionError("Selection changed.")
+            report = opening_state.review_pinned(chain, history_phrase, new_phrase,
+                chain.wallet_path.parent, cloud)
+            self._show_copyable_sim_dialog(title, json.dumps(report, indent=2), is_error=False)
+        except Exception:
+            messagebox.showwarning(title, "Репетицію переходу не підтверджено. "
+                "Перевірте обидві копії HISTORY та NEW_MEMBER. Активні дані не змінено.",
+                parent=self)
+        finally:
+            history_phrase = new_phrase = None
+
     def _export_signed_history(self) -> None:
         from .ledger_review_bundle import export_pinned_review
         title = "BlackChpok · Архів історії"
@@ -2955,6 +2989,10 @@ class WalletCabinetDialog(tk.Toplevel):
             tk.Button(rotation_actions, text=label, bg=theme.BG_INPUT, fg=theme.FG,
                       relief="flat", padx=10, pady=5, cursor="hand2",
                       command=lambda mode=action: self._member_rotation_action(mode)).pack(anchor="w", pady=2)
+
+        tk.Button(rotation_actions, text="Репетиція перенесення балансів (без активації)",
+                  command=self._rehearse_opening_state, bg=theme.BG_INPUT, fg=theme.FG,
+                  relief="flat", padx=10, pady=6, cursor="hand2").pack(anchor="w", pady=5)
 
         history_actions = tk.Frame(tab_owner, bg=theme.BG)
         history_actions.pack(fill="x", padx=14, pady=(5, 0))
