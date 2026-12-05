@@ -1026,7 +1026,7 @@ class WalletCabinetDialog(tk.Toplevel):
                         filetypes=[("Encrypted history", "*.chpok-history.enc")])
                     if not filename:
                         return
-                    match = re.fullmatch(r"([0-9a-f]{64})\\.chpok-history\\.enc", Path(filename).name)
+                    match = re.fullmatch(r"([0-9a-f]{64})\.chpok-history\.enc", Path(filename).name)
                     if match is None:
                         raise ValueError("Invalid archive filename.")
                     backup_id = match[1]
