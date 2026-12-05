@@ -146,7 +146,10 @@ class PieceJournal:
         if piece_id not in self.specs:
             raise ValueError("Unknown piece")
         with self._transaction() as db:
-            self._expire(db,self._now())
+            now = self._now()
+            self._expire(db,now)
+            if now>=self.manifest.deadline or db.execute("SELECT 1 FROM meta WHERE key='canceled'").fetchone():
+                return None
             row = db.execute("""SELECT p.content,b.body FROM pieces p JOIN blobs b
                 ON p.content=b.digest WHERE p.id=? AND p.state='verified'""",(piece_id,)).fetchone()
             if row is None or blob_digest(row[1])!=row[0]:
@@ -330,6 +333,24 @@ class PieceJournal:
             db.execute("INSERT OR REPLACE INTO meta VALUES ('assembly',?)",
                        (canonical(request).decode("ascii"),))
             return request
+
+    def delivery_preview(self, delivery, final_tree_digest, evidence, agreed_micro):
+        """Bind both exact changed-file delivery and full remote tree to evidence.
+
+        Still a preview, not actual delivery, wallet authority or finality.
+        """
+        from .codemesh_delivery import DeliveryManifest, group_delivery_digest
+        if (type(delivery) is not DeliveryManifest
+                or delivery.job_digest != self.manifest_digest
+                or delivery.base_digest != self.manifest.base_digest):
+            raise ValueError("Delivery scope mismatch")
+        with self._transaction() as db:
+            self._expire(db,self._now())
+            verified = self._verified_entries(db,self._now())
+            if verified is None or merkle_root(verified[0])!=delivery.piece_root:
+                return payment_preview(self.manifest,accepted=False,agreed_micro=agreed_micro)
+        return self.group_preview(group_delivery_digest(delivery,final_tree_digest),
+                                  evidence,agreed_micro)
 
     def group_preview(self, final_tree_digest, evidence, agreed_micro):
         """Check integrated-tree attestation; return NO actual spending authority.
