@@ -181,6 +181,7 @@ _STRINGS.update({
     "activity.kind.network": {"uk": "Мережевий інструмент", "en": "Network tool"},
     "activity.kind.other": {"uk": "Інструмент", "en": "Tool"},
     "activity.details": {"uk": "Журнал дій", "en": "Action log"},
+    "swarm.legacy_blocked": {"uk": "Стара мережева обробка заблокована до інтеграції перевірки якості.", "en": "Legacy network execution is blocked pending quality verification integration."},
     "studio.title": {"uk": "Live Studio", "en": "Live Studio"},
     "studio.tasks": {"uk": "Центр завдань", "en": "Task Center"},
     "studio.chat": {"uk": "Поточний чат", "en": "Current chat"},
