@@ -769,5 +769,91 @@ class AuthenticatorKeypadTests(unittest.TestCase):
         chain.verify_authenticator_login.assert_called_once_with("654321")
 
 
+class RecoveryOrderDialogTests(unittest.TestCase):
+    def test_word_buttons_require_complete_order_before_accepting(self):
+        from blackchpok_ide import recovery_phrase
+        from types import SimpleNamespace
+        generated = recovery_phrase.encode_entropy(bytes(32))
+        buttons = []
+        labels = []
+        fake = Mock()
+
+        def widget(*args, **kwargs):
+            result = Mock()
+            result.options = dict(kwargs)
+            result.configure.side_effect = lambda **opts: result.options.update(opts)
+            return result
+
+        def button(*args, **kwargs):
+            result = widget(*args, **kwargs)
+            buttons.append(result)
+            return result
+
+        def label(*args, **kwargs):
+            result = widget(*args, **kwargs)
+            labels.append(result)
+            return result
+
+        fake.Button.side_effect = button
+        fake.Label.side_effect = label
+
+        class Dialog:
+            def __init__(self, parent, title):
+                self.result = None
+                self.body(Mock())
+                self.buttonbox()
+                self_test.assertFalse(self.validate())
+                self_test.assertEqual(self.confirm_button.options["state"], "disabled")
+                wrong = next(b for b in self.word_buttons if b.options["text"] == "art")
+                wrong.options["command"]()
+                self_test.assertIn("позиції 1", self.status.options["text"])
+                self_test.assertEqual(self.progress.options["text"], "Підтверджено: 0 / 24")
+                first = next(b for b in self.word_buttons if b.options["text"] == "abandon")
+                first.options["command"]()
+                self_test.assertEqual(first.options["state"], "disabled")
+                self.undo_button.options["command"]()
+                self_test.assertEqual(first.options["state"], "normal")
+                first.options["command"]()
+                self.clear_button.options["command"]()
+                self_test.assertEqual(self.progress.options["text"], "Підтверджено: 0 / 24")
+                for word in generated.split():
+                    next(b for b in self.word_buttons if b.options["text"] == word
+                         and b.options["state"] == "normal").options["command"]()
+                self_test.assertEqual(self.progress.options["text"], "Підтверджено: 24 / 24")
+                self_test.assertEqual(self.confirm_button.options["state"], "normal")
+                self.confirm_button.options["command"]()
+
+            def bind(self, *args):
+                pass
+
+            def ok(self):
+                if self.validate():
+                    self.apply()
+
+            def cancel(self, *_args):
+                self.result = None
+
+        self_test = self
+        with patch.object(wallet_dialog, "tk", fake), patch.object(
+                wallet_dialog.simpledialog, "Dialog", Dialog):
+            self.assertTrue(wallet_dialog.confirm_recovery_word_order(None, generated, "OWNER"))
+
+    def test_generated_phrase_uses_order_dialog_instead_of_text_input(self):
+        from blackchpok_ide import recovery_phrase
+        generated = recovery_phrase.encode_entropy(bytes(32))
+        for accepted in (True, False):
+            with self.subTest(accepted=accepted), patch.object(
+                    recovery_phrase, "generate", return_value=generated), patch.object(
+                    wallet_dialog.simpledialog, "Dialog", type("AcceptedDialog", (), {
+                        "__init__": lambda self, *args, **kwargs: setattr(self, "result", True)
+                    })), patch.object(wallet_dialog, "confirm_recovery_word_order",
+                        return_value=accepted) as confirm, patch.object(
+                    wallet_dialog.simpledialog, "askstring") as text_input:
+                result = wallet_dialog.ask_generated_recovery_phrase(None, "MEMBER")
+                self.assertEqual(result, generated if accepted else None)
+                confirm.assert_called_once_with(None, generated, "MEMBER")
+                text_input.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
