@@ -175,17 +175,19 @@ class SwarmP2PEngine:
         *,
         port: int = DEFAULT_SWARM_PORT,
         infer_callback: Callable[[str, int], str] | None = None,
+        relay_only: bool = False,
     ) -> None:
         self.node = node
         self.port = int(port) if int(port) > 0 else random.randint(25000, 62000)
-        self.infer_callback = infer_callback
+        self.relay_only = relay_only is True
+        self.infer_callback = None if self.relay_only else infer_callback
         self._isolated_node = getattr(node.chain, "_isolated", False) is True
-        self.disable_background_discovery = self._isolated_node
+        self.disable_background_discovery = self._isolated_node or self.relay_only
         self.public_url = ""
         self._running = False
         self._server: ThreadingHTTPServer | None = None
         self.peers: dict[str, dict[str, Any]] = {}
-        if not self._isolated_node:
+        if not self._isolated_node and not self.relay_only:
             for bp in BOOTSTRAP_PEERS:
                 self.peers[bp.rstrip("/")] = {"url": bp.rstrip("/"), "last_seen": 0.0}
             self._load_saved_peers()
@@ -237,7 +239,7 @@ class SwarmP2PEngine:
             return "127.0.0.1"
 
     def start(self) -> bool:
-        if self._running or not self.node.verification.eligible:
+        if self._running or (not self.relay_only and not self.node.verification.eligible):
             return False
         engine_ref = self
 
@@ -255,6 +257,11 @@ class SwarmP2PEngine:
                     st = dict(engine_ref.node.status_dict())
                     st.pop("totp_secret", None)
                     st.pop("totp_uri", None)
+                    st.pop("google_email", None)
+                    if engine_ref.relay_only:
+                        st["eligible"] = False
+                        st["running"] = False
+                        st["relay_only"] = True
                     ch = engine_ref.node.chain
                     st["peers_count"] = len(engine_ref.peers)
                     st["wallet"] = ch.address
@@ -332,6 +339,9 @@ class SwarmP2PEngine:
                     except Exception as exc:
                         self._send_json(500, {"error": str(exc)})
                 elif self.path == "/swarm/announce":
+                    if engine_ref.relay_only:
+                        self._send_json(403, {"error": "Peer registration disabled in local relay mode"})
+                        return
                     peer_url = str(data.get("url") or "").strip().rstrip("/")
                     wallet_addr = str(data.get("wallet") or "").strip()
                     if peer_url.startswith("http://") and ":" in peer_url[7:] and engine_ref._allow_peer_subnet(peer_url):
@@ -358,10 +368,10 @@ class SwarmP2PEngine:
 
         ThreadingHTTPServer.allow_reuse_address = True
         ThreadingHTTPServer.daemon_threads = True
-        for _attempt in range(25):
+        for _attempt in range(1 if self.relay_only else 25):
             cand_port = self.port if _attempt == 0 else random.randint(25000, 62000)
             try:
-                self._server = ThreadingHTTPServer(("127.0.0.1" if self._isolated_node else "0.0.0.0", cand_port), _SwarmHandler)
+                self._server = ThreadingHTTPServer(("127.0.0.1" if self._isolated_node or self.relay_only else "0.0.0.0", cand_port), _SwarmHandler)
                 self._server.timeout = 0.15
                 self.port = cand_port
                 if not self.disable_background_discovery:
@@ -457,6 +467,8 @@ class SwarmP2PEngine:
             return True
 
     def add_peer(self, url: str) -> bool:
+        if self.relay_only:
+            return False
         u = str(url or "").strip().rstrip("/")
         if not u.startswith("http") or not self._allow_peer_subnet(u):
             return False
@@ -466,6 +478,8 @@ class SwarmP2PEngine:
         return u in self.peers
 
     def sync_with_peer(self, peer_url: str) -> bool:
+        if self.relay_only:
+            return False
         if self._isolated_node and not self._allow_peer_subnet(peer_url):
             return False
         if not self.disable_background_discovery:
