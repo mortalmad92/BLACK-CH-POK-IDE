@@ -89,11 +89,11 @@ def migrate_shell_layout(saved) -> bool:
     for key, default, maximum in (
         ("sidebar_width", 250, 300),
         ("context_width", 230, 280),
-        ("composer_height", 216, 240),
         ("bottom_height", 220, 280),
     ):
         saved.set(key, min(saved.get(key, default) or default, maximum))
-    if saved.get("chat_split") > 0:
-        saved.set("chat_split", min(saved.get("chat_split"), 480))
+    for key, maximum in (("chat_split", 480), ("composer_height", 240)):
+        if saved.get(key) > 0:
+            saved.set(key, min(saved.get(key), maximum))
     saved.set_visible("shell_v2_migrated", True)
     return True

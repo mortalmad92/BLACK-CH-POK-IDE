@@ -348,8 +348,6 @@ class HeaderBar(tk.Frame):
         # ── праворуч: палітра команд, налаштування, «⋯»
         right = tk.Frame(self, bg=theme.BG_ALT)
         git.grid(row=0, column=4, sticky="w", padx=4)
-        _spacer = tk.Frame(self, bg=theme.BG_ALT)
-        _spacer.grid(row=0, column=5, sticky="ew")
         right.grid(row=0, column=6, sticky="e", padx=(6, 10))
         self._header_groups = brand, menu_group, run, git, right
         self._header_divider = divider

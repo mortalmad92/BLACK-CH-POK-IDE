@@ -1662,18 +1662,18 @@ class BlackChpokIDE(tk.Tk):
         self.conversation_host.rowconfigure(1, weight=1)
         self.chat_column = self.conversation_host
         agent_header = tk.Frame(self.conversation_host, bg=theme.BG)
-        agent_header.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 4))
+        agent_header.grid(row=0, column=0, sticky="ew", padx=14, pady=(6, 4))
         identity_icon = tk.Label(agent_header, bg=theme.BG, bd=0)
-        identity_icon._image = icons.get_icon("agent", color=theme.ACCENT, size=36,
+        identity_icon._image = icons.get_icon("agent", color=theme.ACCENT, size=30,
                                               master=identity_icon)
         identity_icon.configure(image=identity_icon._image)
-        identity_icon.pack(side="left", padx=(0, 12), pady=10)
+        identity_icon.pack(side="left", padx=(0, 10), pady=5)
         agent_identity = tk.Frame(agent_header, bg=theme.BG)
-        agent_identity.pack(side="left", fill="x", expand=True, pady=8)
+        agent_identity.pack(side="left", fill="x", expand=True, pady=4)
         tk.Label(agent_identity, text="AI АГЕНТ", bg=theme.BG, fg=theme.FG_BRIGHT,
-                 font=theme.font(16, "bold"), anchor="w").pack(fill="x")
+                 font=theme.font(13, "bold"), anchor="w").pack(fill="x")
         self.agent_chat_title = tk.Label(agent_identity, text="Локальний агент розробки", bg=theme.BG,
-                                         fg=theme.FG_DIM, font=theme.font(10), anchor="w")
+                                         fg=theme.FG_DIM, font=theme.font(9), anchor="w")
         self.agent_chat_title.pack(fill="x", pady=(2, 0))
         self.agent_header_state = tk.Label(agent_header, text="Очікує", bg=theme.ACCENT_SOFT,
                                           fg=theme.FG_DIM, font=theme.font(10, "bold"),
@@ -2266,7 +2266,7 @@ class BlackChpokIDE(tk.Tk):
                 # відновлювалась — межа «сповзала» на 508 замість 480.
                 # Тепер обмеження абсолютне, а не пропорційне: вибір
                 # користувача переживає перезапуск.
-                low = theme.COMPOSER_HEIGHT
+                low = self.chat.minimum_composer_height()
                 high = max(low, height - 200)
                 row = layout.clamp(row, low, high)
                 target = max(0, height - row)
