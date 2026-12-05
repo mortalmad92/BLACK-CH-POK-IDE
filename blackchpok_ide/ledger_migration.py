@@ -272,7 +272,7 @@ def prepare_state_proposal(raw: bytes) -> dict:
         "burned_micro_chpok": state["burned_micro_chpok"],
         "strict_audit_code": strict["code"],
         "historical_issues": state["issues"],
-        "historical_signatures_authenticated": strict["status"] == "PASS",
+        "strict_audit_passed": strict["status"] == "PASS",
         "address_policy": "PRESERVE_NO_AUTOMATIC_REMAP",
         "governance_policy": "REAUTHORIZE_SEPARATELY",
         "authenticator_policy": "PRESERVE_ACCESS_REQUIRE_SEPARATE_PROOF",
@@ -324,7 +324,7 @@ def review_file(path: Path, *, state_review: bool = False, proposal_review: bool
             "address_policy": proposal["address_policy"],
             "governance_policy": proposal["governance_policy"],
             "authenticator_policy": proposal["authenticator_policy"],
-            "historical_signatures_authenticated": proposal["historical_signatures_authenticated"],
+            "strict_audit_passed": proposal["strict_audit_passed"],
             "activation_authorized": False,
         }
     return {**result, "status": "REVIEW_REQUIRED", "code": "ARCHIVE_PREPARED",
