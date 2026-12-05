@@ -323,5 +323,67 @@ class LedgerAuditTests(unittest.TestCase):
         self.assertFalse(report["activation_authorized"])
 
 
+    def test_proposal_preserves_exact_accounts_and_blocks_activation(self):
+        legacy = self.block(1, self.genesis.block_hash, "OWNER_MINT",
+                            self.address, "fixture", "a"*64, amount=1.)
+        self.write([self.genesis, legacy])
+        raw = self.path.read_bytes()
+        proposal = migration.prepare_state_proposal(raw)
+        self.assertEqual(proposal["accounts_micro_chpok"], {
+            mesh.OWNER_TREASURY_ADDRESS: 1_000_000_000_000, self.address: 1_000_000})
+        self.assertEqual(proposal["address_policy"], "PRESERVE_NO_AUTOMATIC_REMAP")
+        self.assertFalse(proposal["strict_audit_passed"])
+        self.assertFalse(proposal["activation_authorized"])
+        report = migration.review_file(self.path, proposal_review=True)
+        self.assertEqual(report["proposal_review"]["status"], "PROPOSAL_PREPARED_UNSIGNED")
+        self.assertNotIn(self.address, json.dumps(report))
+        self.assertNotIn("accounts_micro_chpok", json.dumps(report))
+        self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_state_proposal_attestation_is_separate_and_exact(self):
+        self.write([self.genesis])
+        raw = self.path.read_bytes()
+        with patch.object(mesh, "OWNER_PUBLIC_KEY_HEX", self.public):
+            proposal = migration.prepare_state_proposal(raw)
+            sig = mesh.sign_ed25519_message(self.private, migration.state_proposal_message(proposal))
+            self.assertTrue(migration.verify_state_proposal_attestation(raw, proposal, sig))
+            self.assertFalse(migration.verify_state_proposal_attestation(raw+b" ", proposal, sig))
+            changed = dict(proposal, accounts_micro_chpok={self.address: 1_000_000_000_000})
+            self.assertFalse(migration.verify_state_proposal_attestation(raw, changed, sig))
+            self.assertFalse(migration.verify_state_proposal_attestation(
+                raw, dict(proposal, activation_authorized=True), sig))
+            archive, _ = migration.prepare_archive(raw)
+            self.assertFalse(migration.verify_archive_attestation(raw, archive, sig))
+            archive_sig = mesh.sign_ed25519_message(self.private, migration.archive_message(archive))
+            self.assertFalse(migration.verify_state_proposal_attestation(raw, proposal, archive_sig))
+
+    def test_proposal_refuses_unreconciled_and_truncated_state(self):
+        transfer = self.block(1, self.genesis.block_hash, self.address,
+                              mesh.OWNER_TREASURY_ADDRESS, "fixture", "b"*64, amount=1.)
+        self.write([self.genesis, transfer])
+        with self.assertRaisesRegex(ValueError, "STATE_PROPOSAL_UNAVAILABLE"):
+            migration.prepare_state_proposal(self.path.read_bytes())
+        self.write([self.genesis])
+        raw = self.path.read_bytes()
+        state = migration._reconstruct_historical_state(raw, include_accounts=True)
+        with patch.object(migration, "_reconstruct_historical_state",
+                          return_value=dict(state, issues_truncated=True)):
+            with self.assertRaisesRegex(ValueError, "STATE_PROPOSAL_UNAVAILABLE"):
+                migration.prepare_state_proposal(raw)
+
+    def test_proposal_cli_remains_read_only_and_redacted(self):
+        self.write([self.genesis, self.binding(1)])
+        raw = self.path.read_bytes()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(migration.main(["--ledger", str(self.path), "--proposal-review"]), 0)
+        report = json.loads(out.getvalue())
+        self.assertFalse(report["activation_authorized"])
+        self.assertFalse(report["proposal_review"]["activation_authorized"])
+        self.assertNotIn(self.public, out.getvalue())
+        self.assertNotIn("a"*64, out.getvalue())
+        self.assertEqual(self.path.read_bytes(), raw)
+
+
 if __name__ == "__main__":
     unittest.main()
