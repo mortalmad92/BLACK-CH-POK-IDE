@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from decimal import Decimal, InvalidOperation
+import math
 import json
 from pathlib import Path
 import re
@@ -99,7 +101,144 @@ def verify_archive_attestation(raw: bytes, manifest: dict, signature: str) -> bo
         return False
 
 
-def review_file(path: Path) -> dict:
+
+def _units(value) -> int:
+    """Exact six-decimal accounting; do not round an unsupported legacy value."""
+    # Bound before conversion to avoid enormous integer operations.
+    amount = Decimal(str(value))
+    if not amount.is_finite() or amount < 0 or amount > Decimal(str(mesh.MAX_SUPPLY_CHPOK)):
+        raise ValueError("STATE_AMOUNT_INVALID")
+    scaled = amount * 1_000_000
+    if scaled != scaled.to_integral_value():
+        raise ValueError("STATE_PRECISION_UNSUPPORTED")
+    return int(scaled)
+
+
+def _legacy_governance_shape(block: mesh.ChpokBlock) -> bool:
+    """Syntax/range review only. Never apply unauthenticated parameters."""
+    try:
+        if not block.gpu_fingerprint.startswith("GOV:"):
+            return False
+        pairs = [part.split("=", 1) for part in block.gpu_fingerprint[4:].split(":")]
+        fields = dict(pairs)
+        if len(fields) != len(pairs) or not {"w", "t", "b"} <= fields.keys():
+            return False
+        if not fields.keys() <= {"w", "t", "b", "r", "v", "cf"}:
+            return False
+        values = {k: float(v) for k, v in fields.items()}
+        if not all(math.isfinite(v) for v in values.values()):
+            return False
+        if not all(0 <= values[k] <= 100 for k in ("w", "t", "b")):
+            return False
+        if abs(sum(values[k] for k in ("w", "t", "b")) - 100) > 0.05:
+            return False
+        return (0.0001 <= values.get("r", 0.5) <= 5
+                and values.get("v", 6) >= 6 and values.get("cf", 0.0000034) >= 0.0000001)
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def review_historical_state(raw: bytes) -> dict:
+    """Reconstruct untrusted accounting; never grant authority or import state."""
+    manifest, strict = prepare_archive(raw)
+    rows = json.loads(raw)
+    blocks = [mesh.ChpokBlock(**row) for row in rows]
+    balances: dict[str, int] = {}
+    minted = burned = 0
+    bindings: dict[str, tuple[int, str]] = {}
+    issues = []
+    issue_count = 0
+    governance = 0
+
+    def issue(position, code):
+        nonlocal issue_count
+        issue_count += 1
+        if len(issues) < 256:
+            issues.append({"position": position, "code": code})
+
+    def credit(address, amount):
+        if amount:
+            balances[address] = balances.get(address, 0) + amount
+
+    for i, b in enumerate(blocks):
+        try:
+            amt, fee, burn = (_units(v) for v in (b.amount_chpok, b.fee_treasury, b.burned_chpok))
+        except (ValueError, InvalidOperation):
+            issue(i, "STATE_AMOUNT_OR_PRECISION_INVALID")
+            break
+        gross = amt + fee + burn
+        if b.sender in (mesh.TEST_SIMULATION_CLIENT_ADDRESS,) or b.recipient == mesh.TEST_SIMULATION_CLIENT_ADDRESS:
+            issue(i, "SIMULATION_ADDRESS")
+            break
+        if b.recipient in ("CHPOK_GOVERNANCE", "CHPOK_2FA_BIND", "CHPOK_GLOBAL_CHAT"):
+            # Control events must never carry monetary credits into pseudo-addresses.
+            if amt or (b.recipient != "CHPOK_GLOBAL_CHAT" and (fee or burn or b.tokens_computed)):
+                issue(i, "CONTROL_EVENT_VALUE_INVALID")
+                break
+            if not b.sender.startswith("chpok1"):
+                issue(i, "CONTROL_EVENT_SENDER_INVALID")
+                break
+            if b.recipient == "CHPOK_GOVERNANCE":
+                governance += 1
+                if not _legacy_governance_shape(b):
+                    issue(i, "GOVERNANCE_PAYLOAD_INVALID")
+                try:
+                    mesh.BlackChpokChain._governance_params(b)
+                except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+                    issue(i, "GOVERNANCE_NOT_AUTHENTICATED")
+            elif b.recipient == "CHPOK_2FA_BIND":
+                try:
+                    version, commitment = mesh._parse_2fa_binding_payload(b.gpu_fingerprint)
+                    old = bindings.get(b.sender)
+                    if old and (old[0] == 2 and version != 2 or old[1] != commitment):
+                        issue(i, "BINDING_CONFLICT")
+                    bindings[b.sender] = (version, commitment)
+                    detail = audit._block_detail(i, b)
+                    if version == 1:
+                        issue(i, "BINDING_V1_COMMITMENT_NOT_SIGNED")
+                    if (detail["embedded_key_verification"] != "VALID_WITH_EMBEDDED_KEY"
+                            or detail["member_address"] != "MATCH"):
+                        issue(i, "BINDING_IDENTITY_UNVERIFIED")
+                except (ValueError, TypeError):
+                    issue(i, "BINDING_INVALID")
+        elif not b.recipient.startswith("chpok1"):
+            issue(i, "RECIPIENT_UNSUPPORTED")
+            break
+        if b.sender in ("GENESIS", "OWNER_MINT", "COINBASE_POI"):
+            minted += gross
+            if minted > _units(mesh.MAX_SUPPLY_CHPOK):
+                issue(i, "SUPPLY_CAP_EXCEEDED")
+                break
+            credit(b.recipient, amt)
+        elif b.sender.startswith("chpok1"):
+            if b.sender == b.recipient or balances.get(b.sender, 0) < gross:
+                issue(i, "SELF_TRANSFER_OR_INSUFFICIENT_BALANCE")
+                break
+            credit(b.sender, -gross)
+            credit(b.recipient, amt)
+        else:
+            issue(i, "SENDER_UNSUPPORTED")
+            break
+        credit(mesh.OWNER_TREASURY_ADDRESS, fee)
+        burned += burn
+    else:
+        # Complete arithmetic, not a determination of historical legitimacy.
+        conserved = sum(balances.values()) == minted - burned
+        return {"accounting_status": "RECONSTRUCTED_UNTRUSTED" if conserved else "BLOCKED",
+                "minted_micro_chpok": minted, "burned_micro_chpok": burned,
+                "circulating_micro_chpok": sum(balances.values()),
+                "treasury_micro_chpok": balances.get(mesh.OWNER_TREASURY_ADDRESS, 0),
+                "balance_conserved": conserved,
+                "nonzero_balance_count": sum(v != 0 for v in balances.values()),
+                "governance_event_count": governance, "binding_count": len(bindings),
+                "issues": issues, "issues_truncated": issue_count > len(issues),
+                "strict_audit_status": strict["status"], "state_authorized": False}
+    return {"accounting_status": "BLOCKED", "issues": issues,
+            "issues_truncated": issue_count > len(issues), "strict_audit_status": strict["status"],
+            "state_authorized": False}
+
+
+def review_file(path: Path, *, state_review: bool = False) -> dict:
     """Return only redacted review status; do not expose archive fingerprints."""
     result = {"format": "blackchpok-archive-review-v1", "status": "BLOCKED",
               "activation_authorized": False, "attestation_created": False}
@@ -110,10 +249,13 @@ def review_file(path: Path) -> dict:
         with path.open("rb") as stream:
             raw = stream.read(audit.MAX_LEDGER_BYTES + 1)
         manifest, report = prepare_archive(raw)
+        state = review_historical_state(raw) if state_review else None
     except OSError:
         return {**result, "code": "ARCHIVE_UNAVAILABLE"}
     except ValueError as exc:
         return {**result, "code": str(exc)}
+    if state is not None:
+        result["state_review"] = state
     return {**result, "status": "REVIEW_REQUIRED", "code": "ARCHIVE_PREPARED",
             "block_count": manifest["block_count"], "strict_audit_code": report["code"],
             "strict_audit_status": report["status"],
@@ -123,10 +265,13 @@ def review_file(path: Path) -> dict:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ledger", type=Path, required=True)
-    result = review_file(parser.parse_args(argv).ledger)
+    parser.add_argument("--state-review", action="store_true", help="Reconstruct untrusted historical accounting")
+    args = parser.parse_args(argv)
+    result = review_file(args.ledger, state_review=args.state_review)
     print(json.dumps(result, indent=2, sort_keys=True))
     # No preparation is an activation approval.
-    return 0 if result["status"] == "REVIEW_REQUIRED" else 2
+    return 0 if (result["status"] == "REVIEW_REQUIRED" and
+                 result.get("state_review", {}).get("accounting_status") != "BLOCKED") else 2
 
 
 if __name__ == "__main__":
