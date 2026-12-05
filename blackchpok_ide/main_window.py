@@ -6506,7 +6506,8 @@ class BlackChpokIDE(tk.Tk):
     def _auto_dispatch_plan_to_swarm(self, steps: list[Any]) -> bool:
         """Automatically runs multi-step plans via P2P Swarm subagents when online peers are available."""
         p2p = getattr(self, "swarm_p2p", None)
-        if p2p is None or not steps or len(steps) < 2:
+        if (p2p is None or not steps or len(steps) < 2
+                or not p2p.legacy_fixture_inference_available()):
             return False
         online_peers = p2p.rank_best_peers()
         if not online_peers:
@@ -6527,7 +6528,7 @@ class BlackChpokIDE(tk.Tk):
     def _enrich_with_blockchain_subagents(self, user_text: str) -> str:
         """Automatically delegates sub-tasks to online BlackChpok Chain ($CHPOK) peers and injects results for the local agent."""
         p2p = getattr(self, "swarm_p2p", None)
-        if p2p is None:
+        if p2p is None or not p2p.legacy_fixture_inference_available():
             return user_text
         peers = p2p.rank_best_peers()
         if not peers:
@@ -6556,6 +6557,11 @@ class BlackChpokIDE(tk.Tk):
         clean = str(user_text or "").strip()
         if not clean.lower().startswith("/swarm_plan"):
             return False
+        from . import i18n
+        p2p = getattr(self, "swarm_p2p", None)
+        if p2p is None or not p2p.legacy_fixture_inference_available():
+            self.set_status(i18n.tr("swarm.legacy_blocked"))
+            return True
         goal = clean[len("/swarm_plan"):].strip()
         if not goal:
             self.set_status("Вкажіть задачу після /swarm_plan")
@@ -6578,12 +6584,14 @@ class BlackChpokIDE(tk.Tk):
     def run_planned_steps_with_swarm(self, steps: list[Any], project_context: str = "") -> str:
         """Executes planned task steps in parallel across P2P Swarm subagents (Fan-out / Map-Reduce)."""
         p2p = getattr(self, "swarm_p2p", None)
-        if p2p is None or not steps:
+        if p2p is None or not steps or not p2p.legacy_fixture_inference_available():
             return ""
         results = p2p.execute_plan_parallel(steps, project_context=project_context, max_workers=4)
         blocks: list[str] = []
         for item in results:
-            node_lbl = item.get("node", "local-gpu")
+            if not str(item.get("text") or "").strip():
+                continue
+            node_lbl = item.get("node", "unknown")
             ping = item.get("ping_ms", 0.0)
             role = item.get("role", "subagent")
             txt = str(item.get("text") or "").strip()
@@ -6602,10 +6610,12 @@ class BlackChpokIDE(tk.Tk):
         def _bg() -> None:
             try:
                 node = getattr(self, "swarm_node", None)
-                if node is not None and getattr(node, "verification", None) and node.verification.eligible:
+                if node is None:
+                    node = getattr(getattr(self, "swarm_p2p", None), "node", None)
+                if node is not None and getattr(getattr(node, "chain", None), "_isolated", False) is True:
                     node.reward_local_gpu_work(tokens_computed=est_tokens, elapsed_sec=dt, model_name=model_nm)
-                elif getattr(self, "swarm_p2p", None) is not None and getattr(self.swarm_p2p, "node", None) is not None:
-                    self.swarm_p2p.node.reward_local_gpu_work(tokens_computed=est_tokens, elapsed_sec=dt, model_name=model_nm)
+                # Ordinary chat token estimates are not accepted work. Do not
+                # mint rewards on a non-isolated ledger from chat telemetry.
             except Exception:
                 pass
         threading.Thread(target=_bg, daemon=True, name="ChatGpuTelemetryBg").start()
