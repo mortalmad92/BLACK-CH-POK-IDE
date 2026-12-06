@@ -343,5 +343,82 @@ class MediaStoredInputTests(unittest.TestCase):
         self.assertEqual(self.service._read(self.blob,lambda:False),self.body)
 
 
+
+    def abrupt_transfer(self,phase):
+        import subprocess
+        import sys
+
+        fixture=self.path.with_suffix(".png")
+        fixture.write_bytes(self.body)
+        # The child imports the actual repository store. os._exit bypasses
+        # Python cleanup, including contextmanager rollback/close handlers.
+        child = '''
+import os, sys
+from contextlib import contextmanager
+from hashlib import sha256
+from pathlib import Path
+from blackchpok_ide.codemesh_transfer import TransferStore, MAX_CHUNK
+
+path, fixture, phase = sys.argv[1:]
+body = Path(fixture).read_bytes()
+digest = sha256(body).hexdigest()
+allowed = {digest}
+store = TransferStore(path, manifest="a"*64, recipient="b"*64, storage_key=b"k"*32)
+assert store.begin(digest,len(body),authorized=allowed)==0
+first = body[:MAX_CHUNK]
+assert store.put(digest,0,first,sha256(first).hexdigest(),authorized=allowed)==(MAX_CHUNK,False)
+if phase == "first_committed":
+    os._exit(73)
+if phase == "final_uncommitted":
+    original = store._db
+    @contextmanager
+    def interrupt_commit():
+        with original() as db:
+            yield db
+            os._exit(73)
+    store._db = interrupt_commit
+elif phase != "final_committed":
+    raise ValueError("Unknown fixture phase")
+tail = body[MAX_CHUNK:]
+assert store.put(digest,MAX_CHUNK,tail,sha256(tail).hexdigest(),authorized=allowed)==(len(body),True)
+if phase == "final_uncommitted":
+    raise AssertionError("Expected abrupt termination inside transaction")
+os._exit(73)
+'''
+        result=subprocess.run(
+            [sys.executable,"-c",child,str(self.path),str(fixture),phase],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,timeout=30,
+        )
+        self.assertEqual(result.returncode,73,result.stderr.decode(errors="replace"))
+
+    def recover_partial_after_exit(self,phase):
+        self.abrupt_transfer(phase)
+        store=self.reopen()
+        self.assertEqual(store.begin(self.blob.digest,len(self.body),authorized=self.scope),
+                         self.chunk_size)
+        with self.assertRaises(ValueError):
+            self.service._read(self.blob,lambda:False)
+        self.assertEqual(self.put(self.chunk_size,self.body[self.chunk_size:]),
+                         (len(self.body),True))
+        self.reopen()
+        self.assertEqual(self.service._read(self.blob,lambda:False),self.body)
+
+    def test_abrupt_exit_after_first_commit(self):
+        self.recover_partial_after_exit("first_committed")
+
+    def test_abrupt_exit_before_final_commit(self):
+        self.recover_partial_after_exit("final_uncommitted")
+
+    def test_abrupt_exit_after_final_commit(self):
+        self.abrupt_transfer("final_committed")
+        store=self.reopen()
+        self.assertEqual(store.begin(self.blob.digest,len(self.body),authorized=self.scope),
+                         len(self.body))
+        self.assertEqual(self.service._read(self.blob,lambda:False),self.body)
+        self.assertEqual(self.put(self.chunk_size,self.body[self.chunk_size:]),
+                         (len(self.body),True))
+
+
 if __name__=="__main__":
     unittest.main()
