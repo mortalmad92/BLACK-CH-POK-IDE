@@ -1,117 +1,179 @@
 # BLACKCHPOK IDE
 
-### Autonomous AI Development Environment
+### Autonomous AI Development Environment & Distributed Intelligence Platform
+
+**CH·POK — Context Hub & Peer-to-Peer Orchestration Kernel**
 
 **Think. Plan. Build. Test. Evolve.**
 
 [English](README.md) · [Українська](README_UA.md)
 
-**[Master roadmap, implementation estimates and release gates (UA)](docs/MASTER_ROADMAP.md)** · [Light Node prototype](light_node/README.md)
+[Master roadmap and release gates (UA)](https://github.com/mortalmad92/BlackChpokIDE/blob/integration/design-and-blockchain/docs/MASTER_ROADMAP.md) · [Light Node prototype](light_node/README.md) · [Security architecture](docs/SECURITY_ARCHITECTURE.md)
 
-One repository, independently installable clients, shared chain protocol. The production consensus, global relay and reward settlement are not yet ready.
+BLACKCHPOK IDE is an autonomous, local-first AI development environment designed to evolve into a unified platform for building software with collaborating AI agents and distributed computing. Its goal is to take a developer from an idea to a working, tested and reviewed product inside a single workspace — with control over code, context, permissions, computing resources and cost.
 
-BLACKCHPOK IDE is an AI-powered development environment built around an autonomous coding agent, local-first model support, project-aware context, and a practical set of tools for software development.
-
-It is designed to help an AI agent work with real codebases rather than only generate isolated snippets. The agent can inspect a workspace, retrieve relevant project context, plan multi-step work, use development tools, make code changes, and review the results. The developer remains in control of the workspace, model configuration, and permission level.
-
----
+**Development status:** this README describes the target product vision as well as existing capabilities. The local IDE and several experimental components exist; full remote agent workflows, confidential distributed computing, public network deployment, finalized settlement and production CHPOK functionality are not yet released. Features below labeled *Target* are requirements, not promises of current availability. The linked integration-branch roadmap is the authoritative development register; the default branch can lag behind it.
 
 ## Contents
 
-- [Key Features](#key-features)
-- [Architecture Overview](#architecture-overview)
-- [System Requirements](#system-requirements)
-- [Installation and Quick Start](#installation--quick-start)
-- [AI Models and Providers](#ai-models-and-providers)
-- [Security and Privacy](#security--privacy)
-- [BlackChpok Chain](#blackchpok-chain)
-- [Roadmap and Project Status](#roadmap--project-status)
+- [Meaning behind the name](#meaning-behind-the-name)
+- [One ecosystem, three products](#one-ecosystem-three-products)
+- [Execution modes](#execution-modes)
+- [The development experience](#the-development-experience)
+- [Target architecture](#target-architecture)
+- [Distributed intelligence and quality](#distributed-intelligence-and-quality)
+- [Security and privacy](#security--privacy)
+- [BlackChpok Chain and CHPOK](#blackchpok-chain-and-chpok)
+- [Light Node](#light-node)
+- [Current capabilities](#current-capabilities)
+- [System requirements](#system-requirements)
+- [Installation and quick start](#installation--quick-start)
+- [AI models and providers](#ai-models-and-providers)
+- [Roadmap and release status](#roadmap-and-release-status)
 - [Contributing](#contributing)
 
-## Key Features
+## Meaning behind the name
 
-### Autonomous AI Agent
+**BLACK CH·POK IDE** combines the BLACK brand identity with an architectural name for an Integrated Development Environment.
 
-- Inspects project files and source code before making changes.
-- Plans and executes multi-step development tasks.
-- Uses tools to read, search, create, and edit project files.
-- Can run development commands and inspect their output.
-- Supports task queues and specialized agent workflows.
-- Keeps the developer in control through configurable permissions.
+| Component | Meaning |
+| --- | --- |
+| BLACK | Brand identity |
+| C — Context | Project-aware knowledge and relevant working context |
+| H — Hub | Unified context management, local RAG and NEUROMESH memory |
+| P — Peer-to-Peer | Optional distributed compute across authorized network participants |
+| O — Orchestration | Coordination of models, agents, tools, tasks and resources |
+| K — Kernel | The logical orchestration core, not an operating-system kernel |
+| IDE | Integrated Development Environment |
 
-### Local-First AI
+CH·POK is the architectural identity shared by the IDE and the proposed $CHPOK utility-token ecosystem. It is not the name of an implemented consensus or cryptographic proof algorithm.
 
-- Includes a managed llama.cpp runtime that can download a compatible runtime build and launch llama-server.
-- Supports CPU execution and compatible GPU backends, including CUDA and Vulkan builds where available.
-- Works with local GGUF models.
-- Provides integrations for Ollama, LM Studio, llama.cpp, vLLM, and custom OpenAI-compatible local endpoints.
-- Allows optional connection to external AI providers.
-- Includes a model hub for discovering and downloading models from supported sources.
-- Supports vision workflows when the selected model and inference backend accept the required image inputs.
+## One ecosystem, three products
 
-**Local inference is the default direction of the project, while cloud providers remain an optional choice.**
+*Target — independently installable products in one repository with shared, versioned protocols.*
 
-### Project Intelligence & Context
+| Product | Purpose |
+| --- | --- |
+| **BLACKCHPOK IDE** | Developer workspace, autonomous AI agents, local inference, optional network-based AI execution and opt-in compute provision |
+| **BlackChpok Chain** | Independent headless network/ledger service, wallet RPC, consensus and settlement; no IDE or GPU required |
+| **BlackChpok Light Node** | Lightweight CPU-only network service and optional wallet cabinet, independently installable without the IDE or model runtime |
 
-- Workspace-aware file and source-code inspection.
-- Local RAG for retrieving relevant information from project files.
-- Text retrieval based on SQLite FTS5/BM25, with optional vector-based retrieval.
-- Project structure and code navigation support.
-- Persistent chat and project context features.
-- PDF and DOCX document processing.
+The architecture targets Windows, Linux and macOS. Common protocol, wallet and cryptographic logic must remain interoperable across operating systems. Support for older hardware and architectures depends on practical validation.
 
-### Browser, Preview & Vision
+## Execution modes
 
-- Integrated browser and live web preview.
-- Browser and page inspection, including DOM-related tooling.
-- Screenshot capture and image-based context.
-- Vision features for compatible multimodal models.
-- Desktop interaction capabilities where supported by the current configuration.
+*Target — the user selects the execution mode independently of whether they provide compute to others.*
 
-### Developer Workspace
+| Mode | How AI work is performed |
+| --- | --- |
+| Local Only | AI inference runs on the user's configured local models; no network compute purchases |
+| Hybrid | Local inference with explicitly authorized network assistance for suitable tasks |
+| Network Only | Main agent and specialized subagents run through the BlackChpok network; no mandatory local model, GPU, CUDA or local inference runtime |
 
-- Integrated code editor with syntax highlighting.
-- Terminal and command execution tools.
-- Git status and change inspection.
-- File-change tracking and backup-oriented editing workflows.
-- Live preview and hot-reload support for compatible projects.
-- MCP integration and a configurable tool layer.
-- Ukrainian and English interface localization.
+Network Only is intended to make AI-assisted software development accessible on supported CPU-only computers. Users may obtain CHPOK through a future supported transfer or external deposit, agree to a bounded quote and request AI work without having to share hardware or earn tokens themselves. Exchange integration, deposits and real payments require separate release approval and are not currently offered.
 
-## Architecture Overview
+A separate opt-in **Compute Provider** mode will let owners offer spare compatible resources. Local work always has priority: sharing stops or yields when the owner needs the hardware, and a slot is not treated as released until the backend actually stops. Network Only never silently falls back to local inference; unavailable peers or insufficient budget must produce an honest waiting or blocked state while the editor remains available.
 
-The diagram below illustrates the main logical workflow. It is a high-level guide, not a complete low-level dependency diagram.
+## The development experience
+
+*Target — a complete, intuitive, futuristic workspace, not a separate dashboard.*
+
+### Autonomous agent workflow
+
+Describe a goal in chat. The agent inspects the workspace, retrieves relevant context, plans numbered tasks, selects tools and compatible models, edits permitted files, runs checks, evaluates failures, repairs candidates and presents evidence for review. Long-running work should support pause, resume, cancellation and recovery without losing the user's changes.
+
+### BlackChpok Live Studio
+
+The creation process is visualized directly inside the main IDE and chat. An embedded, collapsible Studio will show:
+
+- A living dependency graph of the planner, coding, reasoning, vision, image-generation, builder and verification agents.
+- A real event timeline, live file changes, scoped diffs, previews, visual defects and authorized image assets.
+- Actual states for waiting, execution, review, verification, delivery, failure and cancellation, with no fabricated thinking or progress.
+- Transparent model selection, privacy and consent, effort, budgets and resource measurements when available.
+- Integrated review, approval and recovery controls with real actions behind every enabled control.
+
+The left-hand chat list and main editor remain accessible. Model Hub, Terminal, Tasks and Search retain independently manageable panels or windows; Live Studio itself never becomes a separate floating window. Layout, geometry and preferences persist. The target is responsive, accessible rendering, optional reduced motion, and full Ukrainian/English localization with extensible language catalogs.
+
+### Multimodal creation
+
+The intended agent team can combine software engineering, image generation and editing, vision-based inspection and visual QA. A web project can be built with generated assets, previewed at different viewport sizes, independently inspected and repaired where necessary. Outputs are bound to the exact candidate revision and approved before integration. Model capabilities, provenance, privacy and quality checks matter more than catalog labels.
+
+## Target architecture
+
+The following conceptual diagram includes components that are not yet fully integrated or production-ready.
 
 ~~~mermaid
 flowchart TD
-    DEV[Developer] --> UI[BLACKCHPOK IDE Workspace]
-    UI --> AGENT[AI Agent and Task Orchestration]
-
-    AGENT <--> CTX[Workspace Context and Local RAG]
-    AGENT <--> PROVIDERS[Model Provider Layer]
-
-    PROVIDERS --> LOCAL[Local Models and Managed llama.cpp Runtime]
-    PROVIDERS --> CLOUD[Optional External AI Providers]
-
-    AGENT --> ROUTER[Tool Routing and Permission Checks]
-    ROUTER --> FILES[Files and Project Tools]
-    ROUTER --> DEVTOOLS[Terminal, Git and Developer Tools]
-    ROUTER --> WEB[Browser, DOM and Live Preview]
-    ROUTER --> VISION[Vision and Screenshot Tools]
-    ROUTER --> MCP[MCP Integrations]
-
-    FILES --> RESULTS[Tool Results and Verification]
-    DEVTOOLS --> RESULTS
-    WEB --> RESULTS
-    VISION --> RESULTS
-    MCP --> RESULTS
-    RESULTS --> AGENT
-    AGENT --> UI
+    U[Developer] --> W[IDE workspace and embedded Live Studio]
+    W --> A[Agent and task orchestration]
+    A <--> C[Context Hub: NEUROMESH and Local RAG]
+    A --> T[Permission-aware tools and MCP]
+    A --> M{Execution mode}
+    M --> L[Local models]
+    M --> N[Authorized network execution]
+    N --> D[CodeMesh: scoped task and artifact transfer]
+    D --> P[Compatible compute providers]
+    P --> V[Independent code and visual verification]
+    L --> V
+    T --> V
+    V --> I[Staged integration and user review]
+    I --> W
+    V --> S[Accepted-work settlement gate]
+    S --> B[BlackChpok Chain and wallet RPC]
+    H[Light Node service] --> B
 ~~~
 
-The actual execution path depends on the task, selected model, enabled integrations, and permission settings.
+### Context Hub
 
-## System Requirements
+NEUROMESH persistent memory, local RAG, workspace indexing, code navigation, contextual retrieval and lazy tool-schema routing form the foundation for handling large projects. The goal is bounded, relevant context and crash-safe continuity rather than a claim of an unlimited model context window. Model context capacity and actual retrieval quality depend on the configured backend and validation.
+
+## Distributed intelligence and quality
+
+*Target — reliable coordination and verified results rather than a collection of independent AI responses.*
+
+**CodeMesh (BCMP)** will decompose complex goals into a dependency graph of bounded, versioned work units, route approved context to suitable agents, transfer content-addressed artifacts with integrity checks, resume interrupted transfers and assemble the accepted result transactionally. Heavy builds, tests and integration may run remotely on authorized workers to keep a thin client responsive.
+
+The proposed Compute Marketplace uses discovery hints from DHT, signed capabilities, measured network latency, inference throughput, queue availability, task quality and quoted cost to select compatible providers. DHT proximity alone is not a reliable performance measure. User-selected effort (Local Only, Low, Medium, High, Maximum) controls the allowed degree of parallel assistance together with the actual dependency graph and budget; no fixed number of agents is guaranteed.
+
+**Proof of Quality (PoQ)** is a proposed acceptance and payment gate, not an implemented consensus algorithm. Acceptance criteria are defined before execution. Independent verification should establish functional, integrity, security and, when relevant, visual requirements. The Incremental Quality Engine (IQE) prioritizes affected tests and dependencies, escalates when evidence is incomplete, and reuses trustworthy evidence only for matching inputs and revisions. A matching hash or a successful tool call alone is not proof of correctness.
+
+Candidate generation, verification, accepted delivery and settlement are distinct states. Failed or rejected work must not be charged as accepted work; unused reservations are released under the agreed rules. A bounded repair loop can retry without exceeding the approved aggregate budget. Independent verification and explicit acceptance are required before production settlement.
+
+## Security & Privacy
+
+*Existing foundations and mandatory target safeguards.*
+
+Local-first processing does not mean that every operation is offline. Users choose models and integrations; external providers, downloads, browsing and network tools may communicate outside the machine. Configurable tool permissions and confirmation boundaries remain essential.
+
+The distributed design requires explicit disclosure of exact job scope, authorized recipients, data classification, deadlines and revocable consent. Remote workers must not gain unrestricted access to the user's workspace, shell, credentials or wallet. Transport uses authenticated signed messages and encrypted channels; storage, keys, logs and artifacts require bounded access and lifecycle controls.
+
+TLS and ordinary containers do not protect plaintext against a privileged remote host. Private distributed execution must remain blocked until a separately audited confidential execution layer, compatible hardware-backed attestation, verified key release and provider isolation satisfy the roadmap. No silent privacy downgrade. Current CodeMesh review/testnet work is limited to public or synthetic fixtures.
+
+The chain and wallet design requires standard cryptography, protected keys, authenticated recovery, explicit owner/member authorization and preservation of existing balances, history and 2FA. No automatic migration or mainnet activation is authorized. See [Security architecture](docs/SECURITY_ARCHITECTURE.md) and [development rules](AGENTS.md).
+
+## BlackChpok Chain and CHPOK
+
+*Target — utility-based economic coordination; no live market or production settlement is claimed.*
+
+The independent BlackChpok Chain is intended to support shared wallet identity, finalized state, authenticated RPC and verifiable service settlement across the ecosystem. **CHPOK** is designed as a utility unit for obtaining authorized computing services, not a promise of investment returns.
+
+The user will see available and reserved balance, signed cost estimates, aggregate spending limits, accepted usage, released reservations and transaction receipts. Compute providers may receive payment for independently verified, accepted work. User-funded payments transfer existing units rather than creating new issuance. Separately proposed protocol incentives require independent service evidence and a bounded issuance policy.
+
+The roadmap proposes a lifetime cap of 21 million CHPOK, inclusive of historical issuance, and a 20-protocol-year allocation framework for compute and light-network incentives. The proposed economics, fee structure, consensus rules and activation remain subject to simulation, audit and explicit governance approval. No guaranteed rewards, price, exchange listing or deposit availability.
+
+## Light Node
+
+*Target — network participation without a powerful GPU or installed IDE.*
+
+A lightweight client is intended to support authenticated reachability, bounded synchronization, independently verified useful network service, reconnection and an optional wallet cabinet. The design aims to let supported low-resource computers contribute useful services without inference. Rewards, where approved, must depend on verified qualifying service and protocol-wide budgets, not merely uptime or a local timer.
+
+The [current Light Node prototype](light_node/README.md) provides a separate CLI and experimental signed reachability, diagnostics, discovery and wallet-draft features. It is not a live consensus participant or reward-earning client.
+
+## Current capabilities
+
+The existing IDE provides a workspace editor, AI agent and task workflows, configurable tools and permissions, local-model management, RAG, persistent context, browser and live preview, compatible Vision workflows, terminal, Git and MCP integrations. Actual behavior depends on the checked-out revision, model and system. See the roadmap for evidence and integration progress; experimental code is not equivalent to a complete released workflow.
+
+## System requirements
 
 | Component | Requirement or guidance |
 | --- | --- |
@@ -208,7 +270,7 @@ The script runs the self-test and uses PyInstaller. The packaged application is 
 dist/BlackChpok/BlackChpok.exe
 ~~~
 
-## AI Models and Providers
+## AI models and providers
 
 BLACKCHPOK IDE separates the agent workflow from the inference provider, so the model backend can be changed without changing the overall development workflow.
 
@@ -225,52 +287,15 @@ The integrated model hub includes discovery and download workflows for supported
 
 Actual capabilities depend on the selected model and backend. Tool calling, context limits, structured output, and image understanding are not universal model features. Vision workflows may also require a compatible multimodal model and its supporting projector file.
 
-## Security & Privacy
+## Roadmap and release status
 
-**Cross-platform requirement:** BLACKCHPOK IDE targets Windows, Linux and macOS. Shared cryptography and wallet recovery must remain OS-independent. See the [mandatory security architecture](docs/SECURITY_ARCHITECTURE.md#english) and [development rules](AGENTS.md) for implemented features, planned protections and migration requirements.
+The [Master Roadmap](https://github.com/mortalmad92/BlackChpokIDE/blob/integration/design-and-blockchain/docs/MASTER_ROADMAP.md) defines implementation evidence and release gates. The engineering sequence is S0 baseline and containment; S1 local agent and integrated UX; S2 complete remote code workflow; S3 multimodal execution; S4 distributed scale; S5 confidential execution; S6 chain, wallets and Light Node; S7 final integrated acceptance. Release requires real-model, platform, network, resource, recovery and security evidence — not simply more tests or a larger codebase.
 
-BLACKCHPOK IDE provides configurable agent permissions. The available modes are designed for different levels of access:
-
-- **Read-only:** the agent can inspect files and run supported read operations, but cannot write changes.
-- **Workspace:** file changes are restricted to the selected project workspace.
-- **Full access:** grants broader access; potentially destructive operations should be reviewed carefully.
-
-Certain actions, including publishing changes through Git, are designed to require explicit confirmation.
-
-A local model can process prompts on the local machine, but this does not automatically make every IDE operation offline. External model providers, model downloads, browser access, and other network-enabled tools may communicate with third-party services.
-
-For sensitive work:
-
-- Prefer a local inference provider when appropriate.
-- Review the active permission mode before starting an agent task.
-- Check commands before allowing potentially destructive operations.
-- Keep API keys, passwords, and access tokens out of source code and public repository files.
-- Review the privacy terms of any external provider or service you connect.
-
-## BlackChpok Chain
-
-The project also explores a separate P2P and distributed-infrastructure direction under the name **BlackChpok Chain ($CHPOK)**. This work is associated with peer-to-peer communication, cryptographic security, and distributed computing concepts.
-
-This part of the project should be treated as experimental and evolving. Its inclusion here describes the project's direction and should not be interpreted as a claim that every planned network or token-related capability is already available as a production service.
-
-## Roadmap & Project Status
-
-BLACKCHPOK IDE is an evolving project. Areas for continued development include:
-
-- Improving agent reliability on long-running and multi-step tasks.
-- Strengthening context selection and retrieval for large codebases.
-- Expanding real-application and browser-based verification workflows.
-- Improving tool execution traces, diagnostics, and error reporting.
-- Refining the user interface, accessibility, and onboarding experience.
-- Maintaining clearer documentation for model compatibility, platform support, and security boundaries.
-
-These are development directions, not guarantees about delivery dates. Check the repository's issues, commits, and release information for the latest implementation status.
-
-The project metadata currently identifies the codebase as version **3.1.0**. Features and stability may vary by configuration, model backend, and operating environment.
+**Mainnet, real rewards, public relay, live transfers and migration are not authorized.** The final product vision does not establish current production readiness or a release date.
 
 ## Contributing
 
-Bug reports, reproducible test cases, and improvement suggestions are welcome. Please review [CONTRIBUTING.md](CONTRIBUTING.md) before submitting a contribution.
+Bug reports, reproducible test cases, and improvement suggestions are welcome. Review [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) before contributing. Use synthetic fixtures; never commit private keys, credentials, personal data or model weights.
 
 ---
 
