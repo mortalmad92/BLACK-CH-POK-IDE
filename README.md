@@ -6,6 +6,8 @@
 
 **Think. Plan. Build. Test. Evolve.**
 
+[![Python 3.11 or newer](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](#system-requirements) [![Target platforms](https://img.shields.io/badge/Target-Windows%20%7C%20Linux%20%7C%20macOS-5865F2)](#system-requirements) [![Active development](https://img.shields.io/badge/Status-Active%20development-E59E36)](#roadmap-and-release-status) ![License not published](https://img.shields.io/badge/License-Not%20published-6B7280)
+
 [English](README.md) · [Українська](README_UA.md)
 
 [Master roadmap and release gates (UA)](https://github.com/mortalmad92/BlackChpokIDE/blob/integration/design-and-blockchain/docs/MASTER_ROADMAP.md) · [Light Node prototype](light_node/README.md) · [Security architecture](docs/SECURITY_ARCHITECTURE.md)
@@ -292,6 +294,10 @@ Actual capabilities depend on the selected model and backend. Tool calling, cont
 The [Master Roadmap](https://github.com/mortalmad92/BlackChpokIDE/blob/integration/design-and-blockchain/docs/MASTER_ROADMAP.md) defines implementation evidence and release gates. The engineering sequence is S0 baseline and containment; S1 local agent and integrated UX; S2 complete remote code workflow; S3 multimodal execution; S4 distributed scale; S5 confidential execution; S6 chain, wallets and Light Node; S7 final integrated acceptance. Release requires real-model, platform, network, resource, recovery and security evidence — not simply more tests or a larger codebase.
 
 **Mainnet, real rewards, public relay, live transfers and migration are not authorized.** The final product vision does not establish current production readiness or a release date.
+
+### Licensing and pre-releases
+
+Package metadata (`pyproject.toml`) declares `Proprietary`. A standalone LICENSE file and public licensing terms have not been published; source availability does not grant an open-source license. Usage and distribution terms require the owner's decision. The first public pre-release should identify its exact commit, verified capabilities, setup steps and known limitations. Publishing a pre-release does not authorize network activation or real settlement.
 
 ## Contributing
 
