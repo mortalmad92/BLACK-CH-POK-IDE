@@ -128,5 +128,51 @@ class OutlineTreeTests(unittest.TestCase):
             self.assertEqual(tree_rows(tree, limit=0), [])
 
 
+class OutlineCacheTests(unittest.TestCase):
+    def setUp(self):
+        from blackchpok_ide import ast_index
+        self.index = ast_index
+        self.index.clear_cache()
+        self.addCleanup(self.index.clear_cache)
+
+    def test_hot_entry_survives_eviction(self):
+        index = self.index
+        for i in range(index._CACHE_LIMIT):
+            index._remember(str(i), index.Analysis(digest=str(i)))
+        hot = index._cache_get("0")
+        index._remember("new", index.Analysis(digest="new"))
+        self.assertIs(index._cache_get("0"), hot)
+        self.assertIsNone(index._cache_get("1"))
+        self.assertEqual(len(index._CACHE), index._CACHE_LIMIT)
+
+    def test_replacing_entry_at_capacity_does_not_evict_other_entry(self):
+        index = self.index
+        for i in range(index._CACHE_LIMIT):
+            index._remember(str(i), index.Analysis(digest=str(i)))
+        replacement = index.Analysis(digest="replacement")
+        index._remember("5", replacement)
+        self.assertIs(index._cache_get("5"), replacement)
+        self.assertIsNotNone(index._cache_get("0"))
+        self.assertEqual(len(index._CACHE), index._CACHE_LIMIT)
+
+    def test_clear_and_missing_lookup(self):
+        index = self.index
+        index._remember("one", index.Analysis(digest="one"))
+        self.assertIsNone(index._cache_get("missing"))
+        index.clear_cache()
+        self.assertIsNone(index._cache_get("one"))
+        self.assertEqual(len(index._CACHE), 0)
+
+    def test_analyse_refreshes_recency_and_bypass_does_not(self):
+        index = self.index
+        texts = [f"value = {i}" for i in range(index._CACHE_LIMIT)]
+        results = [index.analyse(source) for source in texts]
+        self.assertIs(index.analyse(texts[0]), results[0])
+        self.assertIsNot(index.analyse(texts[1], use_cache=False), results[1])
+        index.analyse("new_value = 999")
+        self.assertIs(index.analyse(texts[0]), results[0])
+        self.assertIsNot(index.analyse(texts[1]), results[1])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -16,6 +16,8 @@ from __future__ import annotations
 import ast
 import hashlib
 import time
+from collections import OrderedDict
+from threading import Lock
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 
@@ -187,8 +189,9 @@ class Analysis:
 
 # ───────────────────────────────────────────────────────────────────────────────
 
-_CACHE: dict[str, Analysis] = {}
+_CACHE: OrderedDict[str, Analysis] = OrderedDict()
 _CACHE_LIMIT = 24
+_CACHE_LOCK = Lock()
 
 
 def digest(text: str) -> str:
@@ -364,8 +367,8 @@ def analyse(text: str, *, use_cache: bool = True) -> Analysis:
     """Розібрати Python-текст. Ніколи не кидає винятків."""
     started = time.perf_counter()
     key = digest(text)
-    if use_cache and key in _CACHE:
-        cached = _CACHE[key]
+    cached = _cache_get(key) if use_cache else None
+    if cached is not None:
         cached.elapsed = (time.perf_counter() - started) * 1000
         return cached
 
@@ -406,18 +409,26 @@ def analyse(text: str, *, use_cache: bool = True) -> Analysis:
     return result
 
 
+def _cache_get(key: str) -> Optional[Analysis]:
+    with _CACHE_LOCK:
+        cached = _CACHE.get(key)
+        if cached is not None:
+            _CACHE.move_to_end(key)
+        return cached
+
+
 def _remember(key: str, result: Analysis) -> None:
-    """Покласти в кеш, прибравши найстаріший."""
-    if len(_CACHE) >= _CACHE_LIMIT:
-        try:
-            _CACHE.pop(next(iter(_CACHE)))
-        except StopIteration:
-            pass
-    _CACHE[key] = result
+    """Retain recently used analyses without exceeding the entry limit."""
+    with _CACHE_LOCK:
+        _CACHE[key] = result
+        _CACHE.move_to_end(key)
+        if len(_CACHE) > _CACHE_LIMIT:
+            _CACHE.popitem(last=False)
 
 
 def clear_cache() -> None:
-    _CACHE.clear()
+    with _CACHE_LOCK:
+        _CACHE.clear()
 
 
 def describe_line(text: str, line: int) -> str:
