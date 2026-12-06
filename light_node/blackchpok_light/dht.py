@@ -1,4 +1,6 @@
-"""Zero-Server Decentralized Peer Discovery via BitTorrent Mainline DHT (Kademlia UDP, BEP-5).
+"""Zero-Server Decentralized Peer Discovery via BitTorrent Mainline DHT.
+
+Kademlia UDP (BEP-5) with dual-stack IPv4 + IPv6 compact format (BEP-32).
 Public DHT endpoints are untrusted discovery hints, not authenticated peers.
 The network info hash is public; remote routers may retain announced endpoints.
 """
@@ -22,6 +24,12 @@ DHT_BOOTSTRAP_ROUTERS = (
 )
 
 BLACKCHPOK_NETWORK_INFO_HASH = hashlib.sha1(b"blackchpok-light-reachability-test-v1").digest()
+
+# Compact node sizes (BEP-5 / BEP-32)
+NODE_V4 = 26   # 20 id + 4 ip + 2 port
+NODE_V6 = 38   # 20 id + 16 ip + 2 port
+PEER_V4 = 6    # 4 ip + 2 port
+PEER_V6 = 18   # 16 ip + 2 port
 
 
 def bencode(val: Any) -> bytes:
@@ -75,70 +83,170 @@ def bdecode(data: bytes, idx: int = 0, depth: int = 0) -> tuple[Any, int]:
     raise ValueError(f"Invalid bencode token at {idx}: {ch!r}")
 
 
-def parse_compact_nodes(compact: bytes) -> list[tuple[str, int]]:
+def _is_global(ip: str) -> bool:
+    try:
+        return ipaddress.ip_address(ip).is_global
+    except ValueError:
+        return False
+
+
+def parse_compact_nodes_v4(compact: bytes) -> list[tuple[str, int]]:
+    """Parse BEP-5 IPv4 compact node info (26 bytes each)."""
     nodes: list[tuple[str, int]] = []
-    for off in range(0, len(compact) - 25, 26):
-        ip = socket.inet_ntoa(compact[off + 20 : off + 24])
-        port = struct.unpack("!H", compact[off + 24 : off + 26])[0]
-        if port > 0 and ipaddress.ip_address(ip).is_global:
-            nodes.append((ip, port))
+    if len(compact) % NODE_V4 != 0:
+        return nodes
+    for off in range(0, len(compact), NODE_V4):
+        try:
+            ip = socket.inet_ntoa(compact[off + 20 : off + 24])
+            port = struct.unpack("!H", compact[off + 24 : off + 26])[0]
+            if port > 0 and _is_global(ip):
+                nodes.append((ip, port))
+        except (OSError, struct.error, ValueError):
+            continue
+    return nodes
+
+
+def parse_compact_nodes_v6(compact: bytes) -> list[tuple[str, int]]:
+    """Parse BEP-32 IPv6 compact node info (38 bytes each)."""
+    nodes: list[tuple[str, int]] = []
+    if len(compact) % NODE_V6 != 0:
+        return nodes
+    for off in range(0, len(compact), NODE_V6):
+        try:
+            ip = socket.inet_ntop(socket.AF_INET6, compact[off + 20 : off + 36])
+            port = struct.unpack("!H", compact[off + 36 : off + 38])[0]
+            if port > 0 and _is_global(ip):
+                nodes.append((ip, port))
+        except (OSError, struct.error, ValueError):
+            continue
     return nodes
 
 
 def parse_compact_peers(values: list[bytes]) -> list[str]:
+    """Parse mixed IPv4 (6-byte) and IPv6 (18-byte) compact peer values."""
     peers: list[str] = []
     for entry in values:
-        if isinstance(entry, bytes) and len(entry) == 6:
-            ip = socket.inet_ntoa(entry[:4])
-            port = struct.unpack("!H", entry[4:6])[0]
-            if port > 0 and ipaddress.ip_address(ip).is_global:
-                peers.append(f"http://{ip}:{port}")
+        if not isinstance(entry, bytes):
+            continue
+        try:
+            if len(entry) == PEER_V4:
+                ip = socket.inet_ntoa(entry[:4])
+                port = struct.unpack("!H", entry[4:6])[0]
+                if port > 0 and _is_global(ip):
+                    peers.append(f"{ip}:{port}")
+            elif len(entry) == PEER_V6:
+                ip = socket.inet_ntop(socket.AF_INET6, entry[:16])
+                port = struct.unpack("!H", entry[16:18])[0]
+                if port > 0 and _is_global(ip):
+                    # Bracket IPv6 for unambiguous host:port form
+                    peers.append(f"[{ip}]:{port}")
+        except (OSError, struct.error, ValueError):
+            continue
     return peers
 
 
-class MainlineDhtClient:
-    """Stateless UDP Kademlia DHT client for discovering & announcing BlackChpok Chain nodes."""
+def _resolve_bootstrap(family: int) -> list[tuple[str, int]]:
+    """Resolve bootstrap hostnames for the requested address family."""
+    endpoints: list[tuple[str, int]] = []
+    seen: set[tuple[str, int]] = set()
+    for host, port in DHT_BOOTSTRAP_ROUTERS:
+        try:
+            infos = socket.getaddrinfo(host, port, family, socket.SOCK_DGRAM)
+        except OSError:
+            continue
+        for info in infos:
+            sockaddr = info[4]
+            ip = sockaddr[0]
+            # getaddrinfo may return scoped IPv6; strip zone id for global check
+            if "%" in ip:
+                ip = ip.split("%", 1)[0]
+            if not _is_global(ip):
+                continue
+            ep = (ip, port)
+            if ep not in seen:
+                seen.add(ep)
+                endpoints.append(ep)
+    return endpoints
 
-    def __init__(self, service_port: int = 38901, info_hash: bytes = BLACKCHPOK_NETWORK_INFO_HASH) -> None:
+
+def _normalize_addr(addr: tuple) -> tuple[str, int]:
+    """Normalize recvfrom address to (ip, port), stripping IPv6 scope."""
+    ip = addr[0]
+    port = addr[1]
+    if "%" in ip:
+        ip = ip.split("%", 1)[0]
+    return (ip, port)
+
+
+class MainlineDhtClient:
+    """Stateless dual-stack UDP Kademlia DHT client for BlackChpok Light Node."""
+
+    def __init__(
+        self,
+        service_port: int = 38901,
+        info_hash: bytes = BLACKCHPOK_NETWORK_INFO_HASH,
+    ) -> None:
         self.service_port = int(service_port)
         self.info_hash = info_hash
         self.node_id = os.urandom(20)
 
-    def discover_and_announce(self, timeout: float = 2.5, max_hops: int = 2,
-                              *, announce: bool = True) -> dict[str, Any]:
-        """Bounded IPv4 discovery. Returned endpoints are untrusted candidates."""
-        if not 1 <= self.service_port <= 65535 or len(self.info_hash) != 20:
-            raise ValueError("Invalid DHT parameters")
-        if not 0.1 <= timeout <= 10 or not 1 <= max_hops <= 8:
-            raise ValueError("Invalid DHT scan bounds")
-        peers = set()
-        contacted = set()
-        responded = set()
-        frontier = []
-        for host, port in DHT_BOOTSTRAP_ROUTERS:
-            try:
-                ip = socket.gethostbyname(host)
-                if ipaddress.ip_address(ip).is_global:
-                    frontier.append((ip, port))
-            except OSError:
-                continue
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    def _scan_family(
+        self,
+        family: int,
+        timeout: float,
+        max_hops: int,
+        announce: bool,
+    ) -> dict[str, Any]:
+        """Bounded discovery for a single address family."""
+        peers: set[str] = set()
+        contacted: set[tuple[str, int]] = set()
+        responded: set[tuple[str, int]] = set()
+        frontier = _resolve_bootstrap(family)
+
+        try:
+            sock = socket.socket(family, socket.SOCK_DGRAM)
+        except OSError:
+            return {
+                "nodes_queried": 0,
+                "dht_nodes_responded": 0,
+                "peers": [],
+                "family": "ipv6" if family == socket.AF_INET6 else "ipv4",
+            }
+
+        try:
+            # Prefer dual-stack behaviour where the OS supports it; ignore failures.
+            if family == socket.AF_INET6 and hasattr(socket, "IPV6_V6ONLY"):
+                try:
+                    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                except OSError:
+                    pass
+
             for _ in range(max_hops):
-                batch = list(dict.fromkeys(ep for ep in frontier if ep not in contacted))[:16]
+                batch = list(
+                    dict.fromkeys(ep for ep in frontier if ep not in contacted)
+                )[:16]
                 if not batch:
                     break
                 frontier = []
-                pending = {}
+                pending: dict[tuple[tuple[str, int], bytes], bool] = {}
+
                 for ep in batch:
                     contacted.add(ep)
                     tid = os.urandom(8)
-                    query = bencode({"t": tid, "y": b"q", "q": b"get_peers",
-                        "a": {"id": self.node_id, "info_hash": self.info_hash}})
+                    query = bencode(
+                        {
+                            "t": tid,
+                            "y": b"q",
+                            "q": b"get_peers",
+                            "a": {"id": self.node_id, "info_hash": self.info_hash},
+                        }
+                    )
                     try:
                         sock.sendto(query, ep)
                         pending[(ep, tid)] = True
                     except OSError:
                         continue
+
                 deadline = time.monotonic() + timeout
                 packets = 0
                 while pending and packets < 128:
@@ -153,30 +261,116 @@ class MainlineDhtClient:
                     except OSError:
                         break
                     packets += 1
+
                     try:
                         msg, end = bdecode(pkt)
-                        if (end != len(pkt) or not isinstance(msg, dict) or msg.get(b"y") != b"r"
-                                or not isinstance(msg.get(b"t"), bytes)
-                                or (addr, msg[b"t"]) not in pending):
+                        norm = _normalize_addr(addr)
+                        if (
+                            end != len(pkt)
+                            or not isinstance(msg, dict)
+                            or msg.get(b"y") != b"r"
+                            or not isinstance(msg.get(b"t"), bytes)
+                            or (norm, msg[b"t"]) not in pending
+                        ):
                             continue
                         result = msg.get(b"r")
-                        if not isinstance(result, dict) or not isinstance(result.get(b"id"), bytes) or len(result[b"id"]) != 20:
+                        if (
+                            not isinstance(result, dict)
+                            or not isinstance(result.get(b"id"), bytes)
+                            or len(result[b"id"]) != 20
+                        ):
                             continue
-                        del pending[(addr, msg[b"t"])]
-                        responded.add(addr)
+                        del pending[(norm, msg[b"t"])]
+                        responded.add(norm)
+
                         values = result.get(b"values")
                         if isinstance(values, list):
                             peers.update(parse_compact_peers(values[:128]))
+
+                        # IPv4 nodes (BEP-5)
                         nodes = result.get(b"nodes")
-                        if isinstance(nodes, bytes) and len(nodes) % 26 == 0:
-                            frontier.extend(ep for ep in parse_compact_nodes(nodes) if ep not in contacted)
+                        if isinstance(nodes, bytes) and len(nodes) % NODE_V4 == 0:
+                            frontier.extend(
+                                ep
+                                for ep in parse_compact_nodes_v4(nodes)
+                                if ep not in contacted
+                            )
+
+                        # IPv6 nodes (BEP-32)
+                        nodes6 = result.get(b"nodes6")
+                        if isinstance(nodes6, bytes) and len(nodes6) % NODE_V6 == 0:
+                            frontier.extend(
+                                ep
+                                for ep in parse_compact_nodes_v6(nodes6)
+                                if ep not in contacted
+                            )
+
                         token = result.get(b"token")
-                        if announce and isinstance(token, bytes) and 0 < len(token) <= 256:
-                            sock.sendto(bencode({"t": os.urandom(8), "y": b"q",
-                                "q": b"announce_peer", "a": {"id": self.node_id,
-                                "implied_port": 0, "info_hash": self.info_hash,
-                                "port": self.service_port, "token": token}}), addr)
+                        if (
+                            announce
+                            and isinstance(token, bytes)
+                            and 0 < len(token) <= 256
+                        ):
+                            announce_msg = bencode(
+                                {
+                                    "t": os.urandom(8),
+                                    "y": b"q",
+                                    "q": b"announce_peer",
+                                    "a": {
+                                        "id": self.node_id,
+                                        "implied_port": 0,
+                                        "info_hash": self.info_hash,
+                                        "port": self.service_port,
+                                        "token": token,
+                                    },
+                                }
+                            )
+                            try:
+                                sock.sendto(announce_msg, norm)
+                            except OSError:
+                                pass
                     except (ValueError, TypeError, OSError, RecursionError):
                         continue
-        return {"nodes_queried": len(contacted), "dht_nodes_responded": len(responded),
-                "peers": sorted(peers)[:512], "reachability_verified": False}
+        finally:
+            sock.close()
+
+        return {
+            "nodes_queried": len(contacted),
+            "dht_nodes_responded": len(responded),
+            "peers": sorted(peers)[:512],
+            "family": "ipv6" if family == socket.AF_INET6 else "ipv4",
+        }
+
+    def discover_and_announce(
+        self,
+        timeout: float = 2.5,
+        max_hops: int = 2,
+        *,
+        announce: bool = True,
+    ) -> dict[str, Any]:
+        """Bounded dual-stack discovery. Returned endpoints are untrusted candidates."""
+        if not 1 <= self.service_port <= 65535 or len(self.info_hash) != 20:
+            raise ValueError("Invalid DHT parameters")
+        if not 0.1 <= timeout <= 10 or not 1 <= max_hops <= 8:
+            raise ValueError("Invalid DHT scan bounds")
+
+        v4 = self._scan_family(socket.AF_INET, timeout, max_hops, announce)
+        v6 = self._scan_family(socket.AF_INET6, timeout, max_hops, announce)
+
+        all_peers = sorted(set(v4["peers"]) | set(v6["peers"]))[:512]
+        total_queried = v4["nodes_queried"] + v6["nodes_queried"]
+        total_responded = v4["dht_nodes_responded"] + v6["dht_nodes_responded"]
+
+        return {
+            "nodes_queried": total_queried,
+            "dht_nodes_responded": total_responded,
+            "nodes_queried_ipv4": v4["nodes_queried"],
+            "nodes_responded_ipv4": v4["dht_nodes_responded"],
+            "nodes_queried_ipv6": v6["nodes_queried"],
+            "nodes_responded_ipv6": v6["dht_nodes_responded"],
+            "peers": all_peers,
+            "peers_ipv4": v4["peers"],
+            "peers_ipv6": v6["peers"],
+            "reachability_verified": False,
+            "address_families": ["ipv4", "ipv6"],
+        }

@@ -6,7 +6,8 @@ A separate command-line package for a CPU-only computer. No IDE, model
 runtime, CUDA, GPU or wallet software is required. The first implementation
 responds to fresh Ed25519 reachability challenges and measures observed
 round-trip latency. It does **not** join live consensus, relay traffic,
-validate headers or earn CHPOK yet. A bounded IPv4 DHT discovery experiment is available, with a separate test info hash.
+validate headers or earn CHPOK yet. A bounded dual-stack (IPv4 + IPv6) DHT
+discovery experiment is available, with a separate test info hash.
 
 ## Local trial
 
@@ -82,14 +83,15 @@ authorization. No automatic minting after the schedule.
     python -m blackchpok_light status
 
 The discovery command queries public Mainline DHT bootstrap routers using a
-distinct experimental Light Node info hash. It correlates get_peers replies
-with source endpoint and transaction ID, limits parser depth and packet count,
-and treats discovered addresses only as untrusted candidate hints.
+distinct experimental Light Node info hash. It runs independent bounded scans
+over IPv4 and IPv6 (BEP-5 + BEP-32), correlates get_peers replies with source
+endpoint and transaction ID, limits parser depth and packet count, and treats
+discovered addresses only as untrusted candidate hints.
 Publishing an endpoint requires explicit --announce. It may reveal a public
 IP/port to third parties; this does not establish external TCP reachability.
 No automatically discovered peer is trusted or dialed by the CLI.
-The current implementation is IPv4 only, stateless, not a persistent
-Kademlia routing node; discovery is not a guarantee of worldwide connectivity.
+The implementation is dual-stack, stateless, not a persistent Kademlia routing
+node; discovery is not a guarantee of worldwide connectivity.
 The prototype still must not be exposed to the public internet. Real global
 deployment needs signed peer records, encrypted transport, authenticated
 relays, NAT traversal, and controlled cross-network testing.
@@ -121,4 +123,5 @@ audited identity-admission and minute-settlement policy is required.
 - Stronger singleton error message; cooperative single-instance behaviour unchanged.
 - Wallet cabinet: bilingual UA/EN labels, clearer password rules, explicit backup warning after create.
 - Version flag and richer structured JSON status emission.
+- **Dual-stack DHT (IPv4 + IPv6)**: BEP-32 `nodes6` / 18-byte peer values, separate family counters, `getaddrinfo` bootstrap resolution.
 - All reward / activation flags remain false. No consensus or spending authority added.
