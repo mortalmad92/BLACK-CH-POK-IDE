@@ -157,6 +157,79 @@ class WorkspaceDockTests(unittest.TestCase):
             self.assertIn("Помилки: 1", panel._summary.get())
         panel.destroy()
 
+    def test_live_studio_viewport_is_scoped_to_current_chat(self):
+        from blackchpok_ide import theme, queue_engine as q
+        from blackchpok_ide.live_studio import LiveStudio
+        theme.Theme(self.root)
+        active = ["fixture-a"]
+        queue = SimpleNamespace(tasks=[
+            SimpleNamespace(id=f"{chat}-{i}", chat_id=chat, status=q.DONE,
+                            depends_on=[], attempts=1)
+            for chat in ("fixture-a", "fixture-b") for i in range(24)
+        ], paused=False)
+        panel = LiveStudio(self.root, queue=queue,
+            chat_id_provider=lambda: active[0], on_close=Mock())
+        panel.pack(fill="both", expand=True)
+        self.root.geometry("700x420")
+        self.root.deiconify()
+        self.root.update()
+        panel.canvas.yview_moveto(0.8)
+        self.assertGreater(panel.canvas.yview()[0], 0)
+        before = panel.canvas.yview()[0]
+        panel.refresh()
+        self.assertEqual(panel.canvas.yview()[0], before)
+        active[0] = "fixture-b"  # identical projection, different owner
+        panel.refresh()
+        self.assertEqual(panel.canvas.yview()[0], 0)
+        panel.destroy()
+
+    def test_live_studio_empty_reason_and_owner_failure_are_honest(self):
+        from blackchpok_ide import theme, i18n
+        from blackchpok_ide.live_studio import LiveStudio
+        from blackchpok_ide.live_studio_state import MAX_SCAN
+        from unittest.mock import patch
+        theme.Theme(self.root)
+        owner = Mock(return_value="")
+        queue = SimpleNamespace(tasks=[], paused=False)
+        panel = LiveStudio(self.root, queue=queue,
+            chat_id_provider=owner, on_close=Mock())
+        panel.pack(fill="both", expand=True)
+        self.root.geometry("700x420")
+        self.root.deiconify()
+        self.root.update()
+        def graph_text():
+            items = panel.canvas.find_all()
+            self.assertEqual(len(items), 1)
+            return panel.canvas.itemcget(items[0], "text")
+        for lang in ("uk", "en"):
+            with patch.object(i18n, "_CURRENT_LANG", lang):
+                owner.return_value = ""
+                panel._language_changed()
+                self.assertEqual(graph_text(), i18n.tr("studio.session.no_chat"))
+                owner.return_value = "fixture-a"
+                queue.tasks = []
+                panel.refresh()
+                self.assertEqual(graph_text(), i18n.tr("studio.empty"))
+                queue.tasks = [None] * (MAX_SCAN + 1)
+                panel.refresh()
+                self.assertEqual(graph_text(), i18n.tr("studio.session.limit"))
+                self.assertEqual(panel._summary.get(), i18n.tr("studio.unknown_total"))
+        # Simulate an owner lookup failure after a previously available selector.
+        panel._remote.configure(state="normal")
+        panel._source.set("mixed")
+        panel._cost.set("stale fixture")
+        owner.side_effect = ValueError("synthetic owner unavailable")
+        panel.refresh()
+        self.assertEqual(graph_text(), i18n.tr("studio.error_detail"))
+        self.assertEqual(panel._cost.get(), "")
+        self.assertEqual(str(panel._remote.cget("state")), "disabled")
+        self.assertEqual(panel._source.get(), "local")
+        owner.side_effect = None
+        queue.tasks = []
+        panel.refresh()
+        self.assertEqual(graph_text(), i18n.tr("studio.empty"))
+        panel.destroy()
+
     def test_preview_presets_use_real_cdp_and_do_not_fake_success(self):
         from blackchpok_ide.live_preview import LivePreviewPanel
         session = Mock()
