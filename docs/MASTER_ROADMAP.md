@@ -727,11 +727,6 @@ Owner delegated prioritization. This is the implementation order inside the inte
 - Exclude duplicate observations from changed-path/automatic-preview events too. Preserve original observed changes and source-check history.
 - Add two synthetic regressions: scripted model with real registry read failure, file creation and successful exact read retry; denial/cancellation refuses recovery. Real local model and production readiness not claimed. S1.02 CI 47631796913 was still in progress at inspection; no cancellation requested. New CI pending. S0 release blockers remain; no main merge or live network.
 
-### S1 / IDE-08 — truthful embedded Studio session outcomes (review branch)
-
-- Branch `automation/live-studio`, based on integration `985a68313a46af5a5df11903b55f94546673cb94`; includes viewport isolation commit `9e03f5481857dba79828b73398298d825e93309c` and follow-up session outcome projection. See [review evidence](reviews/live-studio.md).
-- Preserve negative session state without a graph, explicitly distinguish local cancellation from remote confirmation, and never infer verified work or released resources. UK/EN rendering; no new window, no dispatch or settlement change. Four new headless tests and one displayed regression for the follow-up; manifest updated. Follow-up CI and physical acceptance pending. IDE-08 remains 25%; S0 and S1 gates remain open.
-
 ## 9. Правила оновлення документа
 
 Після кожного пакета змін оновлювати відповідні ID, оцінку, SHA, конкретний доказ (назва тесту/результат практичного запуску) і залишок робіт. Не зберігати приватні адреси користувача, ключі, recovery phrases, TOTP, локальні шляхи чи персональні дані. Не вигадувати пройдені тести. Не називати прототип mainnet-ready. Групувати сумісні зміни, не вимагати повторного створення перевірених резервних копій. Зміни відсотків — з обґрунтуванням, не механічно. Документ є українським master roadmap; англійський README посилається на нього.

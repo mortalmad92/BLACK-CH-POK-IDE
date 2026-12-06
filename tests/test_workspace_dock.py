@@ -267,6 +267,60 @@ class WorkspaceDockTests(unittest.TestCase):
                 self.assertIn(i18n.tr("studio.remote_cancel_unknown"), panel._detail.get())
         panel.destroy()
 
+    def test_live_studio_projection_failure_keeps_polling_and_recovers(self):
+        from blackchpok_ide import theme, i18n
+        from blackchpok_ide.live_studio import LiveStudio
+        from blackchpok_ide.codemesh_session import MeshSession
+        from blackchpok_ide.codemesh_mixed_coordinator import MixedCoordinator
+        from unittest.mock import patch
+        theme.Theme(self.root)
+        owner = Mock(return_value="fixture")
+        panel = LiveStudio(self.root,
+            queue=SimpleNamespace(tasks=[], paused=False),
+            chat_id_provider=owner, on_close=Mock())
+        panel.pack(fill="both", expand=True)
+        self.root.deiconify()
+        self.root.update()
+        session = MeshSession(object.__new__(MixedCoordinator))
+        session._publish("waiting", {
+            "studio_nodes": ((1, "code", "leased", 1, ()),),
+            "quote_committed_micro": 100, "quote_remaining_micro": 200,
+        })
+        panel.attach_session(session, chat_id="fixture")
+        panel._source.set("mixed")
+        panel.refresh()
+        self.assertTrue(panel._cost.get())
+        with patch.object(i18n, "_CURRENT_LANG", "en"), \
+                patch.object(session, "snapshot", side_effect=RuntimeError("synthetic private failure")), \
+                patch.object(panel, "_draw", wraps=panel._draw) as draw:
+            panel._schedule()
+            self.assertIsNotNone(panel._timer)
+            self.assertEqual(panel._summary.get(), i18n.tr("studio.error"))
+            self.assertEqual(panel._cost.get(), "")
+            self.assertEqual(panel._source.get(), "mixed")
+            self.assertEqual(len(panel.canvas.find_all()), 1)
+            panel._schedule()
+            draw.assert_called_once()
+            with patch.object(i18n, "_CURRENT_LANG", "uk"):
+                panel._language_changed()
+                self.assertEqual(panel._summary.get(), i18n.tr("studio.error"))
+                self.assertEqual(draw.call_count, 2)
+        panel._schedule()
+        self.assertTrue(panel._cost.get())
+        self.assertEqual(panel._source.get(), "mixed")
+        owner.side_effect = RuntimeError("synthetic owner failure")
+        panel._schedule()
+        self.assertIsNotNone(panel._timer)
+        self.assertEqual(panel._cost.get(), "")
+        self.assertEqual(str(panel._remote.cget("state")), "disabled")
+        self.assertEqual(panel._source.get(), "local")
+        owner.side_effect = None
+        panel._schedule()
+        self.assertEqual(str(panel._remote.cget("state")), "normal")
+        self.assertEqual(panel._summary.get(), i18n.tr("studio.summary",
+            label=i18n.tr("studio.status.done"), done=0, total=0, active=0, failed=0))
+        panel.destroy()
+
     def test_preview_presets_use_real_cdp_and_do_not_fake_success(self):
         from blackchpok_ide.live_preview import LivePreviewPanel
         session = Mock()

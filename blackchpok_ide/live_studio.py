@@ -153,18 +153,23 @@ class LiveStudio(tk.Frame):
                 snapshot=mixed_snapshot(self._session.snapshot())
             else:
                 snapshot=local_snapshot(self.queue,owner)
-        except (ValueError,TypeError,AttributeError,KeyError):
-            self._signature=None
+        except (ValueError,TypeError,AttributeError,KeyError,RuntimeError):
             self._graph_scope=None
             if not available:
                 self._remote.configure(state="disabled")
                 self._source.set("local")
+            # An unavailable snapshot must clear stale evidence, but repeated
+            # failures need not rebuild the identical graph every poll.
+            signature=("projection_error",theme.current_mode(),i18n.get_lang())
+            if signature==self._signature:
+                return
             self._summary.set(i18n.tr("studio.error"))
             self._detail.set(i18n.tr("studio.error_detail"))
             self._cost.set("")
             self._progress.configure(value=0,maximum=1)
             self._draw((),empty_message=i18n.tr("studio.error_detail"))
             self._reset_viewport()
+            self._signature=signature
             return
         scope=(owner,snapshot.source)
         signature=(scope,snapshot,theme.current_mode(),i18n.get_lang())
