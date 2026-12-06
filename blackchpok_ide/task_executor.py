@@ -355,7 +355,7 @@ class QueueExecutor:
             started = self.on_run_step(task, prompt)
         except Exception as exc:  # noqa: BLE001 - збій запуску не має губити крок
             LOG.exception("Не вдалось запустити крок %s", task.id)
-            self.finish(ok=False, answer=f"{type(exc).__name__}: {exc}")
+            self._pause_uncertain_dispatch(task)
             return None
         # ``on_run_step`` повертає False, якщо запит НЕ пішов агенту (він ще
         # зайнятий, теки проєкту немає тощо). ``retry()`` тут не годиться:
@@ -367,6 +367,15 @@ class QueueExecutor:
             self._notify("Крок не запустився — повернуто в чергу.")
             return None
         return task
+
+    def _pause_uncertain_dispatch(self, task: queue_engine.QueueTask) -> None:
+        # A callback may have produced effects, or even settled this attempt,
+        # before raising. Only pause the attempt we still own.
+        if self.current_id == task.id and task.active:
+            self.current_id = ""
+            task.recovery_required = True
+            self.queue.mark_paused(task.id)
+            self._changed()
 
     def _release_unstarted(self, task: queue_engine.QueueTask) -> None:
         """Повернути крок у «очікує», якщо агент його не прийняв.
@@ -498,10 +507,7 @@ class QueueExecutor:
             started = self.on_run_step(task, prompt)
         except Exception as exc:  # noqa: BLE001
             LOG.exception("Повтор кроку %s не запустився", task.id)
-            self.current_id = ""
-            task.recovery_required = True
-            self.queue.mark_paused(task.id)
-            self._changed()
+            self._pause_uncertain_dispatch(task)
             return True
         if started is False:
             # Агент зайнятий або теки немає. Це не провал кроку: інакше

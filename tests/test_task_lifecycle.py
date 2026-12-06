@@ -135,6 +135,32 @@ class QueueRecoveryTests(unittest.TestCase):
             self.assertFalse(task.recovery_required)
             self.assertEqual(recovered.next_pending(chat_id="one").id, second.id)
 
+    def test_dispatch_exception_after_side_effect_preserves_dependency(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import queue_engine as q, task_executor
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            queue = q.TaskQueue(root / "queue.json")
+            task = queue.add("Record operation")
+            dependent = queue.add("Verify operation", depends_on=[task.id])
+            receipt = root / "operations.txt"
+
+            def dispatch(task, prompt):
+                with receipt.open("a", encoding="utf-8") as stream:
+                    stream.write("executed\n")
+                raise RuntimeError("Lost callback after write")
+
+            executor = task_executor.QueueExecutor(queue, on_run_step=dispatch)
+            self.assertIsNone(executor.start(task))
+            restored = q.TaskQueue(queue.path)
+            self.assertTrue(restored.get(task.id).recovery_required)
+            self.assertEqual(restored.get(task.id).status, q.PAUSED)
+            self.assertEqual(restored.get(dependent.id).status, q.PENDING)
+            self.assertIsNone(executor.next_task())
+            self.assertEqual(receipt.read_text(encoding="utf-8"), "executed\n")
+
     def test_uncertain_stale_step_pauses_but_confirmed_nonstart_requeues(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path
