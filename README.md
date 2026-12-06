@@ -4,6 +4,8 @@
 
 **Think. Plan. Build. Test. Evolve.**
 
+**CH·POK — Context Hub & Peer-to-Peer Orchestration Kernel**
+
 [English](README.md) · [Українська](README_UA.md)
 
 **[Master roadmap, implementation estimates and release gates (UA)](docs/MASTER_ROADMAP.md)** · [Light Node prototype](light_node/README.md)
@@ -14,10 +16,20 @@ BLACKCHPOK IDE is an AI-powered development environment built around an autonomo
 
 It is designed to help an AI agent work with real codebases rather than only generate isolated snippets. The agent can inspect a workspace, retrieve relevant project context, plan multi-step work, use development tools, make code changes, and review the results. The developer remains in control of the workspace, model configuration, and permission level.
 
+## Meaning behind the name
+
+**BLACK CH·POK IDE** combines the BLACK brand identity with an architectural name for an Integrated Development Environment (IDE):
+
+- **CH — Context Hub:** project intelligence, local RAG, persistent NEUROMESH memory and context selection for AI agents working with real codebases.
+- **POK — Peer-to-Peer Orchestration Kernel:** the architectural direction for coordinating local AI execution, specialized agents, tools, and authorized distributed computing through CodeMesh and the BlackChpok Chain ecosystem.
+
+The name expresses a local-first, developer-controlled vision: context-aware AI development with optional distributed execution, explicit disclosure permissions, independently verifiable results and owner-first resource scheduling. Distributed execution and settlement remain under development; see the [Master Roadmap](docs/MASTER_ROADMAP.md) for verified capabilities and release gates.
+
 ---
 
 ## Contents
 
+- [Meaning behind the name](#meaning-behind-the-name)
 - [Key Features](#key-features)
 - [Architecture Overview](#architecture-overview)
 - [System Requirements](#system-requirements)
@@ -250,6 +262,8 @@ For sensitive work:
 ## BlackChpok Chain
 
 The project also explores a separate P2P and distributed-infrastructure direction under the name **BlackChpok Chain ($CHPOK)**. This work is associated with peer-to-peer communication, cryptographic security, and distributed computing concepts.
+
+The **$CHPOK** ticker shares the CH·POK architectural identity of the IDE. It is not the name of an implemented consensus algorithm or proof-of-work mechanism.
 
 This part of the project should be treated as experimental and evolving. Its inclusion here describes the project's direction and should not be interpreted as a claim that every planned network or token-related capability is already available as a production service.
 
