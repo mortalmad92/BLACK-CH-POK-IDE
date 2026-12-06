@@ -172,6 +172,42 @@ class QueueRecoveryTests(unittest.TestCase):
             self.assertFalse(task.recovery_required)
             self.assertEqual(recovered.next_pending(chat_id="one").id, second.id)
 
+    def test_resume_in_one_chat_preserves_other_interrupted_tasks(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import queue_engine as q, task_executor
+
+        with TemporaryDirectory() as folder:
+            queue = q.TaskQueue(Path(folder) / "queue.json")
+            tasks = [queue.add("Inspect output", chat_id=chat) for chat in ("one", "two")]
+            for task in tasks:
+                task.recovery_required = True
+                queue.mark_paused(task.id)
+            executor = task_executor.QueueExecutor(queue, chat_id_provider=lambda: "one")
+            self.assertTrue(executor.resume())
+            self.assertEqual(tasks[0].status, q.PENDING)
+            self.assertEqual(tasks[1].status, q.PAUSED)
+            self.assertIsNone(q.TaskQueue(queue.path).next_pending(chat_id="two"))
+
+    def test_inconclusive_recovery_keeps_dependents_for_manual_retry(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import queue_engine as q, task_executor
+
+        with TemporaryDirectory() as folder:
+            queue = q.TaskQueue(Path(folder) / "queue.json")
+            task = queue.add("Create missing.js")
+            dependent = queue.add("Check result", depends_on=[task.id])
+            task.recovery_required = True
+            executor = task_executor.QueueExecutor(queue, on_run_step=lambda *_: True)
+            executor.start(task)
+            executor.finish(True, "Done")
+            restored = q.TaskQueue(queue.path)
+            self.assertEqual(restored.get(task.id).status, q.FAILED)
+            self.assertTrue(restored.get(task.id).recovery_required)
+            self.assertEqual(restored.get(dependent.id).status, q.PENDING)
+            self.assertIsNone(restored.next_pending())
+
     def test_retry_attempt_is_persisted_before_agent_dispatch(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

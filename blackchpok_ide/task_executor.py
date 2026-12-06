@@ -492,7 +492,7 @@ class QueueExecutor:
             # «відповідають словами» замість виклику інструмента, і друга
             # спроба з поясненням зазвичай виправляє це. Якщо спроби
             # вичерпано — це справжня невдача з каскадом.
-            if self._retry_with_hint(task, verdict.reason):
+            if not task.recovery_required and self._retry_with_hint(task, verdict.reason):
                 self._changed()
                 return
             self._fail(task, verdict.reason, prefix="не підтверджено: ")
@@ -541,7 +541,9 @@ class QueueExecutor:
               prefix: str = "") -> None:
         """Єдиний шлях невдачі кроку: статус, каскад залежних, повідомлення."""
         self.queue.mark_failed(task.id, message)
-        killed = self.queue.cascade_failure(task.id)
+        # An inconclusive recovery leaves prior effects unknown. A later
+        # explicit retry can still verify them and release these dependents.
+        killed = [] if task.recovery_required else self.queue.cascade_failure(task.id)
         if killed:
             LOG.info("Після збою кроку %s знято %d залежних", task.id, len(killed))
         extra = f" Знято залежних кроків: {len(killed)}." if killed else ""
@@ -582,7 +584,10 @@ class QueueExecutor:
             changed = True
         # Призупинені кроки повертаємо в чергу: користувач натиснув
         # «Продовжити» — це і є згода виконувати їх далі.
+        chat = self.chat_id()
         for task in self.queue.tasks:
+            if self.chat_id_provider is not None and (not chat or task.chat_id != chat):
+                continue
             if task.status == queue_engine.PAUSED:
                 self.queue.retry(task.id)
                 changed = True
