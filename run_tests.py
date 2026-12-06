@@ -40,6 +40,7 @@ GROUPS = {
     ),
     "ui": (
         "test_chat_activity_view.py",
+        "test_live_studio_state.py",
         "test_crypto_ui.py",
         "test_outline_icons.py",
         "test_workspace_dock.py",

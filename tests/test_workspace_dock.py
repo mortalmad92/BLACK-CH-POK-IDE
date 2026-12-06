@@ -230,6 +230,43 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertEqual(graph_text(), i18n.tr("studio.empty"))
         panel.destroy()
 
+    def test_live_studio_reports_session_error_and_cancel_confirmation(self):
+        from blackchpok_ide import theme, i18n
+        from blackchpok_ide.live_studio import LiveStudio
+        from blackchpok_ide.codemesh_session import MeshSession
+        from blackchpok_ide.codemesh_mixed_coordinator import MixedCoordinator
+        from unittest.mock import patch
+        theme.Theme(self.root)
+        panel = LiveStudio(self.root,
+            queue=SimpleNamespace(tasks=[], paused=False),
+            chat_id_provider=lambda: "fixture", on_close=Mock())
+        panel.pack(fill="both", expand=True)
+        self.root.deiconify()
+        self.root.update()
+        session = MeshSession(object.__new__(MixedCoordinator))
+        panel.attach_session(session, chat_id="fixture")
+        panel._source.set("mixed")
+        for lang in ("uk", "en"):
+            with patch.object(i18n, "_CURRENT_LANG", lang):
+                session._publish("error")
+                panel._language_changed()
+                self.assertIn(i18n.tr("studio.session.error"), panel._detail.get())
+                self.assertEqual(panel._summary.get(), i18n.tr("studio.unknown_total"))
+                self.assertEqual(panel._cost.get(), "")
+                session._publish("canceled", {
+                    "studio_nodes": ((1, "code", "canceled", 1, ()),),
+                    "remote_cancel_unconfirmed": 2,
+                })
+                panel.refresh()
+                self.assertIn(i18n.tr("studio.remote_cancel_count", count=2),
+                              panel._detail.get())
+                session._publish("canceled", {
+                    "studio_nodes": ((1, "code", "canceled", 1, ()),),
+                })
+                panel.refresh()
+                self.assertIn(i18n.tr("studio.remote_cancel_unknown"), panel._detail.get())
+        panel.destroy()
+
     def test_preview_presets_use_real_cdp_and_do_not_fake_success(self):
         from blackchpok_ide.live_preview import LivePreviewPanel
         session = Mock()

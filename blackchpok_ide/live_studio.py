@@ -13,7 +13,7 @@ from .live_studio_state import local_snapshot, mixed_snapshot
 
 SESSION_STATES = frozenset(("no_chat","limit","unavailable","observed","paused",
     "blocked","error","canceled","mixed_claims_complete","network_wait",
-    "stopped","terminal","waiting"))
+    "stopped","terminal","waiting","rejected"))
 
 
 class LiveStudio(tk.Frame):
@@ -178,6 +178,11 @@ class LiveStudio(tk.Frame):
         self._progress.configure(maximum=max(1,snapshot.total or 0),value=snapshot.done)
         detail=i18n.tr("studio.session."+(snapshot.state if snapshot.state in SESSION_STATES else "default"))
         if snapshot.source=="mixed":
+            if snapshot.state=="canceled":
+                detail+=" "+(i18n.tr("studio.remote_cancel_unknown")
+                    if snapshot.remote_cancel_unconfirmed is None else
+                    i18n.tr("studio.remote_cancel_count",
+                            count=snapshot.remote_cancel_unconfirmed))
             detail=i18n.tr("studio.testnet_detail",detail=detail)
         if snapshot.truncated:
             detail+=" "+i18n.tr("studio.truncated")

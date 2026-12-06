@@ -15,3 +15,9 @@ Base integration: `985a68313a46af5a5df11903b55f94546673cb94`. Owner branch: `aut
 
 ## Next
 Coordinator: review this small UI delta against Codex #16 and queue recovery changes; verify actual workspace tests under full Tk environment and run current commit-specific CI. Continue accessible static graph/list presentation and real language/theme switching, measured event-loop lag and embedded lifecycle. Mixed network/asset rendering waits for authoritative stable contracts. No main/integration writes or CI cancellations.
+
+## Follow-up — truthful session failure and cancellation status
+
+- Preserve actual negative/stop session outcomes when the background session has no graph (including its real exception path). Never infer verified work from missing rows. Reject invalid node field types with an explicit projection error.
+- Distinguish local cancellation from remote confirmation; project only the bounded local count of unconfirmed remote cancellations, or an explicit unknown. Do not claim released resources or payment. UK/EN detail text; embedded only.
+- Four headless tests and one actual Tk regression added; strict suite manifest updated. CI and full application validation pending. No private data, remote dispatch, protocol, settlement or production changes.
