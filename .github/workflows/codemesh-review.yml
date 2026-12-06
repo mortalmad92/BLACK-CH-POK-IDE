@@ -19,7 +19,7 @@ permissions:
 
 concurrency:
   group: codemesh-review-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   focused-review:
@@ -80,3 +80,37 @@ jobs:
       - name: Application console self-test
         if: success() || failure()
         run: python main.py --selftest
+
+  platform-runtime:
+    if: github.ref == 'refs/heads/integration/design-and-blockchain'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      BLACKCHPOK_NO_SAVE: '1'
+      PYTHONUTF8: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Create isolated runtime profile
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          profile = Path(os.environ["RUNNER_TEMP"]) / "blackchpok-runtime"
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
+              stream.write(f"BLACKCHPOK_HOME={profile}\n")
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Native IDE ownership and crash recovery
+        run: python -m unittest discover -s tests -p test_ide_process_lock.py -v
+      - name: Independent synthetic telemetry storage
+        run: python -m unittest discover -s tests -p test_tps_telemetry.py -v

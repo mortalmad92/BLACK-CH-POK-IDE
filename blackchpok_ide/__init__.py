@@ -33,7 +33,12 @@ def run(workspace: str = "") -> int:
         detail = other.describe() if other is not None else lock.error
         print(f"{APP_NAME}: {detail}", file=sys.stderr)
         return 2
+    from contextlib import ExitStack
+    resources = ExitStack()
     try:
+        from .telemetry_store import telemetry_session
+        from .swarm_mesh import GLOBAL_TPS_TELEMETRY
+        resources.enter_context(telemetry_session(lock.profile_directory, GLOBAL_TPS_TELEMETRY))
         from .main_window import launch
         from pathlib import Path
         from .chat_store import ChatStore
@@ -59,7 +64,10 @@ def run(workspace: str = "") -> int:
             settings.remember_workspace(str(folder))
         return launch(settings)
     finally:
-        lock.release()
+        try:
+            resources.close()
+        finally:
+            lock.release()
 
 from .self_diagnostics import start_background_diagnostics
 start_background_diagnostics()

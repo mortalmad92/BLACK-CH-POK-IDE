@@ -218,6 +218,12 @@ class Lock:
             self._guard = None
             guard.__exit__(None, None, None)
 
+    @property
+    def profile_directory(self) -> Path:
+        if self._guard is None or self._path is None:
+            raise RuntimeError("IDE profile not acquired")
+        return self._path.parent
+
     def __bool__(self) -> bool:
         return self._guard is not None
 

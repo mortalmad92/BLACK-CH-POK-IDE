@@ -6539,7 +6539,7 @@ class BlackChpokIDE(tk.Tk):
         steps_preview = "\n".join(f"   **Підзадача #{i+1}**: {s[:90]}" for i, s in enumerate(steps[:4]))
         self.chat.transcript.add(
             f"\n **BlackChpok Chain ($CHPOK) — делегування складної задачі на {len(plan_items)} P2P-субагентів** "
-            f"(активних вузлів: {len(peers)} · медіанна швидкість мережі: {f'{swarm_mesh.GLOBAL_TPS_TELEMETRY.median_tps(12.0):.1f} tok/s' if swarm_mesh.GLOBAL_TPS_TELEMETRY.median_tps(12.0) is not None else 'no samples'}):\n{steps_preview}\n"
+            f"(активних вузлів: {len(peers)} · медіана за неперевіреними звітами вузлів: {f'{swarm_mesh.GLOBAL_TPS_TELEMETRY.peer_reported_median_tps(12.0):.1f} tok/s' if swarm_mesh.GLOBAL_TPS_TELEMETRY.peer_reported_median_tps(12.0) is not None else 'no samples'}):\n{steps_preview}\n"
         )
         self.set_status(f"BlackChpok Chain ($CHPOK): залучено {len(peers)} вузлів мережі для {len(plan_items)} підзадач...")
         sub_report = self.run_planned_steps_with_swarm(plan_items, project_context=str(getattr(self.settings, "workspace", "")))
