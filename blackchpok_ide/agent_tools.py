@@ -28,6 +28,7 @@ from .tool_protocol import Code
 from . import workspace as ws
 
 LOG = logging.getLogger("blackchpok.tools")
+_READ_FILE_HINT = "Для змін використовуй edit_file(path, start_line, end_line, new_string)"
 
 
 @dataclass(frozen=True)
@@ -662,11 +663,17 @@ class ToolRegistry:
         if end < len(lines):
             body += f"\n… (файл має {len(lines)} рядків, показано до {end})"
         self._show_in_editor(target, content, "open")
-        return f"# {rel} ({len(lines)} рядків) | Для змін використовуй edit_file(path, start_line, end_line, new_string)\n{body}"
+        return f"# {rel} ({len(lines)} рядків) | {_READ_FILE_HINT}\n{body}"
 
     def write_file(self, path: str, content: str) -> str:
         target = self.resolve(path)
         body = content or ""
+        rel = ws.relative_to_root(self.root, target)
+        if body.startswith(f"# {rel} ("):
+            header, _, lines = body.partition("\n")
+            if header.rstrip().endswith(" | " + _READ_FILE_HINT) and re.match(r" *\d+ \| ", lines):
+                from .i18n import tr
+                raise ToolError(tr("tool.numbered_listing"), code=Code.INVALID_ARGUMENTS.value)
         issue = _syntax_issue(target, body) or _json_issue(target, body)
         # ── Захист від втрати наявного вмісту ──────────────────────────────
         # Локальна модель часто перезаписує файл, коли просили ДОПИСАТИ:
@@ -687,7 +694,6 @@ class ToolRegistry:
                         "Якщо просили ДОПИСАТИ — прочитай файл і допиши "
                         "загублене через edit_file.")
         ws.write_text_file(target, body)
-        rel = ws.relative_to_root(self.root, target)
         message = (f"Записано {rel} ({len(body)} символів, "
                    f"{len(body.splitlines())} рядків).")
         if lost:

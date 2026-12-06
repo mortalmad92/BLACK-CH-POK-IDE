@@ -120,6 +120,10 @@ def get_flag_icon(lang: str, master=None) -> tk.PhotoImage | None:
 
 
 _STRINGS: dict[str, dict[str, str]] = {
+    "tool.numbered_listing": {
+        "uk": "Файл містить заголовок і номери рядків із read_file. Прочитай файл із raw=true і передай лише вихідний текст.",
+        "en": "The file contains a read_file heading and line numbers. Read it with raw=true and submit only the source text.",
+    },
     "cat_file": {"uk": "\u0424\u0430\u0439\u043b \u25be", "en": "File \u25be"},
     "cat_edit": {"uk": "\u041f\u0440\u0430\u0432\u043a\u0430 \u25be", "en": "Edit \u25be"},
     "cat_view": {"uk": "\u0412\u0438\u0433\u043b\u044f\u0434 \u25be", "en": "View \u25be"},

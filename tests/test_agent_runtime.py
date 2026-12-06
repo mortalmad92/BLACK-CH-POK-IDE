@@ -20,6 +20,21 @@ class AgentRuntimeTests(unittest.TestCase):
     def write(self, name, source):
         (self.root / name).write_text(source, encoding="utf-8")
 
+    def test_numbered_tool_listing_cannot_overwrite_its_source(self):
+        from blackchpok_ide.agent_tools import ToolError, ToolRegistry
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            target = root / "app.js"
+            source = "const answer = 42;\n"
+            target.write_text(source, encoding="utf-8")
+            registry = ToolRegistry(root)
+            listing = registry.read_file("app.js")
+            with self.assertRaises(ToolError):
+                registry.write_file("app.js", listing)
+            self.assertEqual(target.read_text(encoding="utf-8"), source)
+            self.assertFalse((root / "app.js.bak").exists())
+            registry.write_file("app.js", registry.read_file("app.js", raw=True))
+
     def test_valid_sources_in_multiple_languages(self):
         self.write("main.py", "print('Привіт, 世界')\n")
         self.write("data.json", '{"message":"こんにちは"}')
