@@ -727,6 +727,10 @@ Owner delegated prioritization. This is the implementation order inside the inte
 - Exclude duplicate observations from changed-path/automatic-preview events too. Preserve original observed changes and source-check history.
 - Add two synthetic regressions: scripted model with real registry read failure, file creation and successful exact read retry; denial/cancellation refuses recovery. Real local model and production readiness not claimed. S1.02 CI 47631796913 was still in progress at inspection; no cancellation requested. New CI pending. S0 release blockers remain; no main merge or live network.
 
+### S0 — portable security CI dependency correction (review)
+
+- Run [47632091914](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/47632091914) failed on Windows, Linux and macOS during historical ledger audit; Linux job 146026742730 reports two startup diagnostic import failures for `wallet_dialog`. Static import chain `wallet_dialog -> widgets -> icons -> PIL.ImageTk` and the installed package list identify missing Pillow as a concrete candidate. The workflow now installs the existing project Pillow requirement and explicitly imports the wallet UI before tests. No wallet construction, key access, crypto change, skipped assertion or weakened diagnostic. Cross-platform CI still required to confirm root cause and detect any additional dependency failures. Isolated fix branch from 985a683; integration and S1.04 remain unchanged. Readiness estimates unchanged; no release activation.
+
 ## 9. Правила оновлення документа
 
 Після кожного пакета змін оновлювати відповідні ID, оцінку, SHA, конкретний доказ (назва тесту/результат практичного запуску) і залишок робіт. Не зберігати приватні адреси користувача, ключі, recovery phrases, TOTP, локальні шляхи чи персональні дані. Не вигадувати пройдені тести. Не називати прототип mainnet-ready. Групувати сумісні зміни, не вимагати повторного створення перевірених резервних копій. Зміни відсотків — з обґрунтуванням, не механічно. Документ є українським master roadmap; англійський README посилається на нього.
