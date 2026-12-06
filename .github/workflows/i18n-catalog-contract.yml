@@ -1,0 +1,38 @@
+name: Bilingual UI catalog contract
+
+on:
+  push:
+    branches:
+      - automation/plus-platform-i18n
+  pull_request:
+    branches:
+      - integration/design-and-blockchain
+    paths:
+      - 'blackchpok_ide/i18n.py'
+      - 'blackchpok_ide/locale_uk_en.json'
+      - 'tests/test_i18n_catalog_contract.py'
+      - '.github/workflows/i18n-catalog-contract.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  catalog-contract:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    env:
+      PYTHONUTF8: "1"
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate bilingual catalogs (no GUI or external dependencies)
+        run: python -m unittest discover -s tests -p test_i18n_catalog_contract.py -v
