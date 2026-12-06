@@ -7,6 +7,7 @@ on:
       - 'refactor/**'
       - 'fix/**'
       - 'redesign/**'
+      - automation/ci-audit
   pull_request:
     branches:
       - main
@@ -17,13 +18,14 @@ permissions:
 
 concurrency:
   group: agent-runtime-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   runtime:
     runs-on: windows-latest
     timeout-minutes: 20
     env:
+      BLACKCHPOK_NO_SAVE: "1"
       PYTHONUTF8: "1"
       PYTHONUNBUFFERED: "1"
     steps:
@@ -33,17 +35,27 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Create disposable test profile
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          profile = Path(os.environ["RUNNER_TEMP"]) / "blackchpok-agent-runtime"
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
+              stream.write(f"BLACKCHPOK_HOME={profile}\n")
       - name: Install project requirements
         run: python -m pip install -r requirements.txt
       - name: Compile Python source
         run: python -m compileall -q blackchpok_ide tests
       - name: Validate test suite classification
         run: python run_tests.py --list
+      - name: Verify test watchdog contract
+        run: python -m unittest discover -s tests -p test_suite_runner.py -k WatchdogTests -v
       - name: Blockchain and security regressions
-        run: python run_tests.py blockchain
+        run: python -m tools.ci_test_watchdog blockchain -v
       - name: UI and visual contracts
-        run: python run_tests.py ui
+        run: python -m tools.ci_test_watchdog ui -v
       - name: IDE runtime regressions
-        run: python run_tests.py runtime
+        run: python -m tools.ci_test_watchdog runtime -v
       - name: Full discovered unittest suite
-        run: python -m unittest discover -s tests -v
+        run: python -m tools.ci_test_watchdog all -v
