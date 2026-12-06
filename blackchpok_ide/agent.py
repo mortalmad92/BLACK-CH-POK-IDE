@@ -4631,7 +4631,7 @@ class AgentRunner:
             else:
                 event["source_check"] = "not_checked"
         path = str(details.get("changed_path") or "")
-        if not path or not observation.ok:
+        if not path or not observation.ok or observation.duplicate:
             return event
         restrictions = self._active_restrictions()
         allowed = (
@@ -7324,7 +7324,7 @@ class AgentRunner:
         return bool(diagnostics)
 
     def _retry_missing_evidence(self, step: int, budget: int) -> bool:
-        """One bounded model-led recovery for missing explicit evidence."""
+        """One bounded model-led recovery for missing evidence or unresolved calls."""
         semantic = getattr(self, "semantic_decision", None)
         if (semantic is None or not self.tools_enabled or self._cancel.is_set()
                 or getattr(self, "_evidence_retry_used", False) or step >= budget - 1
@@ -7335,14 +7335,18 @@ class AgentRunner:
         if semantic.needs_tools:
             required.add(task_lifecycle.Requirement.TOOL_RESULT)
         missing = task_lifecycle.missing_evidence(evidence, required)
-        if not missing or evidence.blocked:
+        if evidence.blocked or (not missing and not evidence.unresolved):
             return False
         self._evidence_retry_used = True
         self.session.runtime_notice = json.dumps({
             "event": "missing_completion_evidence",
             "missing": list(missing),
-            "instruction": ("If still needed and authorized, obtain the missing evidence using tools. "
-                            "If already satisfied, not applicable, or blocked, explain why. "
+            "unresolved_calls": evidence.unresolved,
+            "instruction": ("Review the recorded tool failures and missing evidence. "
+                            "If still needed and authorized, resolve the failed operation or obtain "
+                            "the missing evidence using tools. Verify current state before retrying "
+                            "a mutation; a failed call may have changed files. Do not repeat successful "
+                            "mutations or bypass permissions. If blocked or not applicable, explain why. "
                             "Do not manufacture changes or run unrelated commands."),
         }, ensure_ascii=False)
         self.lifecycle.advance(task_lifecycle.Phase.RECOVERING)

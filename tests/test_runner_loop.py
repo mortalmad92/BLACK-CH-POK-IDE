@@ -161,6 +161,37 @@ class RunnerLoopTests(unittest.TestCase):
         self.assertEqual(self.runner.lifecycle.model_steps, 3)
         self.assertTrue((self.runner.workspace / "main.py").is_file())
 
+    def test_unresolved_read_recovered_after_file_requirement_met(self):
+        self.require_file()
+        self.run_script(
+            ChatResult("", [call("read-before", "read_file", path="main.py")],
+                       finish_reason="tool_calls"),
+            ChatResult("", [call("write", "write_file", path="main.py", content="pass\n")],
+                       finish_reason="tool_calls"),
+            ChatResult("Created the file.", [], finish_reason="stop"),
+            ChatResult("", [call("read-after", "read_file", path="main.py")],
+                       finish_reason="tool_calls"),
+            ChatResult("Created and read the file.", [], finish_reason="stop"))
+        self.assertTrue(self.runner._evidence_retry_used)
+        evidence = task_lifecycle.collect(self.runner._observations)
+        self.assertEqual(evidence.unresolved, 0)
+        self.assertEqual(evidence.changed_paths, ("main.py",))
+        self.assertEqual(self.runner.lifecycle.model_steps, 5)
+        self.assertEqual(self.runner._error, "")
+        self.assertEqual((self.runner.workspace / "main.py").read_text(), "pass\n")
+
+    def test_recovery_does_not_override_denial_or_cancellation(self):
+        self.require_file()
+        self.runner._observations = [
+            SimpleNamespace(name="write_file", arguments={"path": "main.py"},
+                            ok=False, code="permission_denied", details={},
+                            duplicate=False)]
+        self.assertFalse(self.runner._retry_missing_evidence(0, 5))
+        self.runner._observations = []
+        self.runner._cancel.set()
+        self.assertFalse(self.runner._retry_missing_evidence(0, 5))
+        self.assertFalse(self.runner._evidence_retry_used)
+
     def test_incomplete_provider_response_does_not_write(self):
         self.run_script(ChatResult("", [
             call("incomplete", "write_file", path="main.py", content="pass")],

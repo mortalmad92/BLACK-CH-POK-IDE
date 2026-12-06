@@ -721,6 +721,12 @@ Owner delegated prioritization. This is the implementation order inside the inte
 - Emit bounded source-check categories from actual local validation observations (excluding duplicate calls): failure, unavailable, skipped and successful syntax checks. A successful write is not automatically a successful syntax check. Carry only the category into the local ActivityLedger and bounded bilingual ribbon projection. Historical attempt counts are not current revision status or project acceptance. No new window or remote privileges.
 - Add one focused ledger-to-projection test; extend existing real scripted AgentRunner repair/size-limit tests and displayed language-switch ribbon regression. New CI pending. Actual local model inference and full target-OS GUI acceptance remain open. S0 release blockers remain. No main merge or production activation.
 
+### S1.03 — bounded recovery of unresolved operations
+
+- Extend the existing single model-led completion-evidence recovery to unresolved calls even when required file/tool evidence is already present. Preserve recorded observations, disclose unresolved count to the model, require checking current state before retrying mutations and never bypass permission denial. No automatic execution, no extra recovery budget, no recovery on cancellation or clarification.
+- Exclude duplicate observations from changed-path/automatic-preview events too. Preserve original observed changes and source-check history.
+- Add two synthetic regressions: scripted model with real registry read failure, file creation and successful exact read retry; denial/cancellation refuses recovery. Real local model and production readiness not claimed. S1.02 CI 47631796913 was still in progress at inspection; no cancellation requested. New CI pending. S0 release blockers remain; no main merge or live network.
+
 ## 9. Правила оновлення документа
 
 Після кожного пакета змін оновлювати відповідні ID, оцінку, SHA, конкретний доказ (назва тесту/результат практичного запуску) і залишок робіт. Не зберігати приватні адреси користувача, ключі, recovery phrases, TOTP, локальні шляхи чи персональні дані. Не вигадувати пройдені тести. Не називати прототип mainnet-ready. Групувати сумісні зміни, не вимагати повторного створення перевірених резервних копій. Зміни відсотків — з обґрунтуванням, не механічно. Документ є українським master roadmap; англійський README посилається на нього.
