@@ -493,8 +493,12 @@ def tree_rows(tree: Optional[ast.AST], *, limit: int = 400) -> list[tuple[int, s
         elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.Return, ast.Call)):
             snippet = unparse(node)[:60]
         rows.append((depth, name, snippet))
+        if len(rows) >= limit:
+            return
         for child in ast.iter_child_nodes(node):
             walk(child, depth + 1)
+            if len(rows) >= limit:
+                break
 
     walk(tree, 0)
     return rows

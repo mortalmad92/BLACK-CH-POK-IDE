@@ -82,5 +82,51 @@ class IconWidgetTests(unittest.TestCase):
         self.assertEqual(button.cget("foreground"), "#83DFC7")
 
 
+class OutlineTreeTests(unittest.TestCase):
+    def test_wide_tree_stops_consuming_children_at_limit(self):
+        import ast
+        from unittest.mock import patch
+        from blackchpok_ide.ast_index import tree_rows
+
+        tree = ast.Module(body=[ast.Pass() for _ in range(10000)], type_ignores=[])
+        original = ast.iter_child_nodes
+        consumed = []
+
+        def tracked(node):
+            for child in original(node):
+                consumed.append(child)
+                yield child
+
+        with patch.object(ast, "iter_child_nodes", tracked):
+            rows = tree_rows(tree, limit=3)
+        self.assertEqual(rows, [(0, "Module", ""), (1, "Pass", ""),
+                                (1, "Pass", "")])
+        self.assertEqual(len(consumed), 2)
+
+    def test_nested_prefix_and_empty_limits(self):
+        import ast
+        from blackchpok_ide.ast_index import tree_rows
+
+        tree = ast.parse("if True:\n    pass\npass\n")
+        full = tree_rows(tree, limit=100)
+        self.assertEqual(full, [(0, "Module", ""), (1, "If", ""),
+                                (2, "Constant", ""), (2, "Pass", ""),
+                                (1, "Pass", "")])
+        for limit in range(-1, len(full) + 2):
+            with self.subTest(limit=limit):
+                self.assertEqual(tree_rows(tree, limit=limit), full[:max(0, limit)])
+        self.assertEqual(tree_rows(None), [])
+
+    def test_root_only_never_enumerates_children(self):
+        import ast
+        from unittest.mock import patch
+        from blackchpok_ide.ast_index import tree_rows
+
+        tree = ast.Module(body=[ast.Pass()], type_ignores=[])
+        with patch.object(ast, "iter_child_nodes", side_effect=AssertionError):
+            self.assertEqual(tree_rows(tree, limit=1), [(0, "Module", "")])
+            self.assertEqual(tree_rows(tree, limit=0), [])
+
+
 if __name__ == "__main__":
     unittest.main()
