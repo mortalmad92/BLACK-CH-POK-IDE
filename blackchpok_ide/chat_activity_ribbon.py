@@ -39,8 +39,9 @@ class ActivityRibbon(tk.Frame):
         self.canvas.bind("<Configure>",self._resize,add="+")
         self.bind("<Map>",self._mapped,add="+")
         self.bind("<Destroy>",self._destroyed,add="+")
-        self._root=self.winfo_toplevel()
-        self._lang_binding=self._root.bind(i18n.LANGUAGE_CHANGED,self._language_changed,add="+")
+        # Never shadow tkinter.Misc._root(), used by widget lookup and events.
+        self._language_root=self.winfo_toplevel()
+        self._lang_binding=self._language_root.bind(i18n.LANGUAGE_CHANGED,self._language_changed,add="+")
 
     def show_view(self,view):
         if not isinstance(view,ActivityView):
@@ -75,9 +76,11 @@ class ActivityRibbon(tk.Frame):
     def _destroyed(self,event):
         if event.widget is self and self._lang_binding:
             try:
-                self._root.unbind(i18n.LANGUAGE_CHANGED,self._lang_binding)
+                self._language_root.unbind(i18n.LANGUAGE_CHANGED,self._lang_binding)
             except tk.TclError:
                 pass
+            finally:
+                self._lang_binding=None
 
     def _paint(self):
         view=self._view

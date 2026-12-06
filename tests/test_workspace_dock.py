@@ -399,6 +399,37 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertTrue(any(not ok and "non-overlap" in detail
                             for ok, detail in ui_diagnostics.audit_header_geometry(host)))
 
+    def test_activity_ribbon_preserves_tk_root_lookup_and_language_events(self):
+        from unittest.mock import patch
+        from blackchpok_ide import i18n, theme
+        from blackchpok_ide.chat_activity_ribbon import ActivityRibbon
+        from blackchpok_ide.chat_activity_view import project_activity
+
+        theme.Theme(self.root)
+        host = tk.Frame(self.root)
+        host.pack()
+        ribbon = ActivityRibbon(host)
+        ribbon.grid()
+        self.root.deiconify()
+        with patch.object(i18n, "_CURRENT_LANG", "uk"), patch.object(i18n, "_persist_language"):
+            i18n.register_window(self.root)
+            ribbon.show_view(project_activity([{"name": "read_file", "ok": True}]))
+            self.root.update()
+            self.assertIs(ribbon._root(), self.root)
+            self.assertIs(ribbon.nametowidget(str(ribbon.canvas)), ribbon.canvas)
+            self.assertIn(ribbon.canvas, ribbon.winfo_children())
+            for lang in ("en", "uk"):
+                i18n.set_lang(lang)
+                self.root.update()
+                expected = i18n.tr("activity.summary", total=1, success=1, failed=0, pending=0)
+                self.assertEqual(ribbon._summary.get(), expected)
+            binding = ribbon._lang_binding
+            ribbon.destroy()
+            self.assertIsNone(ribbon._lang_binding)
+            self.assertNotIn(binding, self.root.bind(i18n.LANGUAGE_CHANGED) or "")
+            i18n.set_lang("en")
+            self.root.update()
+
     def test_language_switch_updates_open_widgets_from_original_captions(self):
         from unittest.mock import patch
         from blackchpok_ide import i18n
