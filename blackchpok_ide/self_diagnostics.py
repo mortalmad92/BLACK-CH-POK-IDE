@@ -1,5 +1,5 @@
 """Silent startup self-diagnostics for BlackChpok IDE 3.1.0.
-Prints ONLY errors to stdout/stderr and writes full tracebacks to diagnostic_report.log.
+Prints errors to stderr and records a bounded ledger audit in the application profile.
 """
 
 from __future__ import annotations
@@ -25,8 +25,9 @@ def run_startup_diagnostics(log_path: Path | None = None) -> list[str]:
     """Runs fast syntax, module import, and blockchain integrity checks at startup."""
     errors: list[str] = []
     pkg_dir = Path(__file__).resolve().parent
-    root_dir = pkg_dir.parent
-    report_file = log_path or (root_dir / "diagnostic_report.log")
+    from .config import app_data_dir
+    report_file = log_path or (app_data_dir() / "diagnostic_report.log")
+    ledger_status = "NOT_CHECKED"
 
     # 1. Bytecode compile check across all .py files in blackchpok_ide
     for py_file in sorted(pkg_dir.glob("*.py")):
@@ -49,16 +50,25 @@ def run_startup_diagnostics(log_path: Path | None = None) -> list[str]:
         sig = swarm_mesh.sign_ed25519_message(priv, "ping")
         if not swarm_mesh.verify_ed25519_signature(pub, "ping", sig):
             errors.append("[CRYPTO] Ed25519 signature self-check failed.")
-        chain = swarm_mesh.BlackChpokChain()
-        if not chain.verify_chain(chain.blocks):
-            errors.append(f"[BLOCKCHAIN] Chain verification failed (height={len(chain.blocks)}).")
+        # Do not construct a live chain: its constructor can migrate keys,
+        # synchronize Drive and publish ledger state before the process lock.
+        from .ledger_audit import audit_file
+        ledger = swarm_mesh.default_chain_dir() / "chpok_ledger.json"
+        if ledger.exists() or ledger.is_symlink():
+            report = audit_file(ledger)
+            ledger_status = str(report["code"])
+            if report["status"] != "PASS":
+                errors.append(f"[BLOCKCHAIN] Read-only audit blocked ({ledger_status}).")
+        else:
+            ledger_status = "NOT_CHECKED_NO_LEDGER"
     except Exception:
-        errors.append(f"[BLOCKCHAIN] Exception during chain check:\n{traceback.format_exc().strip()}")
+        ledger_status = "AUDIT_UNAVAILABLE"
+        errors.append("[BLOCKCHAIN] Read-only startup audit unavailable.")
 
     ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     if errors:
         header = f"=== BlackChpok IDE 3.1.0 DIAGNOSTIC ERRORS ({ts}) ===\n"
-        body = header + "\n\n".join(errors) + "\n"
+        body = header + f"Ledger audit: {ledger_status}\n" + "\n\n".join(errors) + "\n"
         try:
             report_file.write_text(body, encoding="utf-8")
         except Exception:
@@ -66,7 +76,7 @@ def run_startup_diagnostics(log_path: Path | None = None) -> list[str]:
         print(body, file=sys.stderr, flush=True)
     else:
         try:
-            report_file.write_text(f"[{ts}] OK: 0 errors detected.\n", encoding="utf-8")
+            report_file.write_text(f"[{ts}] 0 diagnostic errors; ledger audit: {ledger_status}.\n", encoding="utf-8")
         except Exception:
             pass
     return errors

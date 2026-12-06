@@ -175,7 +175,9 @@ def setup_clean_terminal_logging(level: int = logging.INFO) -> None:
         lg.addHandler(handler)
 
 
-def print_startup_banner(chain_address: str = "", measured_tps: float | None = None, samples: int = 0) -> None:
+def print_startup_banner(chain_address: str = "", measured_tps: float | None = None,
+                         samples: int = 0, *, chain_height: int | None = None) -> None:
+    """Render caller-supplied chain state, never instantiate a live wallet."""
     use_color = _enable_win_vt()
     c1 = "\033[96m" if use_color else ""
     c2 = "\033[92m" if use_color else ""
@@ -195,13 +197,11 @@ def print_startup_banner(chain_address: str = "", measured_tps: float | None = N
         cnt_live = samples if samples > 0 else swarm_mesh.GLOBAL_TPS_TELEMETRY.sample_count(v_gb or 12.0)
         if med_live is not None and cnt_live > 0:
             live_parts.append(f"Speed: {med_live:.1f} tok/s ({cnt_live} runs)")
-        ch = swarm_mesh.BlackChpokChain()
-        blk_height = max(0, len(ch.blocks) - 1)
-        if blk_height > 0 or addr_short:
-            live_parts.append(f"Chain Height: #{blk_height}")
     except Exception:
         if measured_tps is not None:
             live_parts.append(f"Speed: {measured_tps:.1f} tok/s ({samples} runs)")
+    if type(chain_height) is int and chain_height >= 0:
+        live_parts.append(f"Chain Height: #{chain_height}")
     print(f"{c1}===================================================================={rst}")
     print(f"{c1}  {APP_NAME} {APP_VERSION}{rst}  |  {c2}BlackChpok Chain ($CHPOK){rst}")
     if live_parts:

@@ -67,6 +67,19 @@ class RuntimeLoggingTests(unittest.TestCase):
                    and not isinstance(h, logging.FileHandler)]
         self.assertEqual(len(console), 1)
 
+    def test_startup_banner_never_constructs_live_chain(self):
+        import contextlib
+        import io
+        from blackchpok_ide import swarm_mesh
+        output = io.StringIO()
+        with patch.object(swarm_mesh.BlackChpokChain, "__init__",
+                          side_effect=AssertionError("wallet constructor")) as constructor, \
+             patch.object(swarm_mesh, "verify_swarm_eligibility"), \
+             contextlib.redirect_stdout(output):
+            cli_logger.print_startup_banner(chain_height=7)
+        constructor.assert_not_called()
+        self.assertIn("Chain Height: #7", output.getvalue())
+
     def test_console_and_file_have_redaction_filters(self):
         cli_logger.setup_clean_terminal_logging()
         config.setup_logging()
