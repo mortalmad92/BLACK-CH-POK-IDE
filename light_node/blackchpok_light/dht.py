@@ -21,7 +21,14 @@ DHT_BOOTSTRAP_ROUTERS = (
     (".".join(["dht", "transmissionbt", "com"]), 6881),
     (".".join(["router", "utorrent", "com"]), 6881),
     (".".join(["dht", "aelitis", "com"]), 6881),
+    (".".join(["dht", "libtorrent", "org"]), 6881),
+    (".".join(["dht", "libtorrent", "org"]), 25401),
 )
+
+# Optional static seeds (host, port). Host may be a literal IPv6 address.
+# Left empty by default — public dual-stack bootstrap AAAA records are rare.
+# Operators with known good IPv6 DHT nodes may extend this list locally.
+DHT_STATIC_BOOTSTRAP_V6: tuple[tuple[str, int], ...] = ()
 
 BLACKCHPOK_NETWORK_INFO_HASH = hashlib.sha1(b"blackchpok-light-reachability-test-v1").digest()
 
@@ -75,8 +82,7 @@ def bdecode(data: bytes, idx: int = 0, depth: int = 0) -> tuple[Any, int]:
     if ch.isdigit():
         colon = data.index(b":", idx)
         length = int(data[idx:colon])
-        start = colon + 1
-        end = start + length
+        start = colon + 1\n        end = start + length
         if end > len(data):
             raise ValueError("Truncated bencode string")
         return data[start:end], end
@@ -138,35 +144,71 @@ def parse_compact_peers(values: list[bytes]) -> list[str]:
                 ip = socket.inet_ntop(socket.AF_INET6, entry[:16])
                 port = struct.unpack("!H", entry[16:18])[0]
                 if port > 0 and _is_global(ip):
-                    # Bracket IPv6 for unambiguous host:port form
                     peers.append(f"[{ip}]:{port}")
         except (OSError, struct.error, ValueError):
             continue
     return peers
 
 
-def _resolve_bootstrap(family: int) -> list[tuple[str, int]]:
-    """Resolve bootstrap hostnames for the requested address family."""
+def _resolve_bootstrap(family: int) -> tuple[list[tuple[str, int]], str]:
+    """Resolve bootstrap hostnames for the requested address family.
+
+    Returns (endpoints, status) where status is one of:
+      resolved | empty_dns | socket_unsupported
+    """
     endpoints: list[tuple[str, int]] = []
     seen: set[tuple[str, int]] = set()
+
+    # Static seeds first (useful for IPv6 when public AAAA is missing).
+    static = DHT_STATIC_BOOTSTRAP_V6 if family == socket.AF_INET6 else ()
+    for host, port in static:
+        try:
+            if family == socket.AF_INET6:
+                # Accept literal IPv6 or hostname.
+                try:
+                    ipaddress.IPv6Address(host.split("%")[0])
+                    ip = host.split("%")[0]
+                    if _is_global(ip):
+                        ep = (ip, int(port))
+                        if ep not in seen:
+                            seen.add(ep)
+                            endpoints.append(ep)
+                        continue
+                except ValueError:
+                    pass
+            infos = socket.getaddrinfo(host, port, family, socket.SOCK_DGRAM)
+            for info in infos:
+                ip = info[4][0]
+                if "%" in ip:
+                    ip = ip.split("%", 1)[0]
+                if not _is_global(ip):
+                    continue
+                ep = (ip, int(port))
+                if ep not in seen:
+                    seen.add(ep)
+                    endpoints.append(ep)
+        except OSError:
+            continue
+
     for host, port in DHT_BOOTSTRAP_ROUTERS:
         try:
             infos = socket.getaddrinfo(host, port, family, socket.SOCK_DGRAM)
         except OSError:
             continue
         for info in infos:
-            sockaddr = info[4]
-            ip = sockaddr[0]
-            # getaddrinfo may return scoped IPv6; strip zone id for global check
+            ip = info[4][0]
             if "%" in ip:
                 ip = ip.split("%", 1)[0]
             if not _is_global(ip):
                 continue
-            ep = (ip, port)
+            ep = (ip, int(port))
             if ep not in seen:
                 seen.add(ep)
                 endpoints.append(ep)
-    return endpoints
+
+    if endpoints:
+        return endpoints, "resolved"
+    return [], "empty_dns"
 
 
 def _normalize_addr(addr: tuple) -> tuple[str, int]:
@@ -198,10 +240,12 @@ class MainlineDhtClient:
         announce: bool,
     ) -> dict[str, Any]:
         """Bounded discovery for a single address family."""
+        family_name = "ipv6" if family == socket.AF_INET6 else "ipv4"
         peers: set[str] = set()
         contacted: set[tuple[str, int]] = set()
         responded: set[tuple[str, int]] = set()
-        frontier = _resolve_bootstrap(family)
+        frontier, bootstrap_status = _resolve_bootstrap(family)
+        bootstrap_count = len(frontier)
 
         try:
             sock = socket.socket(family, socket.SOCK_DGRAM)
@@ -210,16 +254,20 @@ class MainlineDhtClient:
                 "nodes_queried": 0,
                 "dht_nodes_responded": 0,
                 "peers": [],
-                "family": "ipv6" if family == socket.AF_INET6 else "ipv4",
+                "family": family_name,
+                "bootstrap_status": "socket_unsupported",
+                "bootstrap_endpoints": 0,
             }
 
         try:
-            # Prefer dual-stack behaviour where the OS supports it; ignore failures.
             if family == socket.AF_INET6 and hasattr(socket, "IPV6_V6ONLY"):
                 try:
                     sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
                 except OSError:
                     pass
+
+            # BEP-32: request both compact forms when speaking to dual-stack nodes.
+            want = [b"n4", b"n6"]
 
             for _ in range(max_hops):
                 batch = list(
@@ -238,7 +286,11 @@ class MainlineDhtClient:
                             "t": tid,
                             "y": b"q",
                             "q": b"get_peers",
-                            "a": {"id": self.node_id, "info_hash": self.info_hash},
+                            "a": {
+                                "id": self.node_id,
+                                "info_hash": self.info_hash,
+                                "want": want,
+                            },
                         }
                     )
                     try:
@@ -287,7 +339,6 @@ class MainlineDhtClient:
                         if isinstance(values, list):
                             peers.update(parse_compact_peers(values[:128]))
 
-                        # IPv4 nodes (BEP-5)
                         nodes = result.get(b"nodes")
                         if isinstance(nodes, bytes) and len(nodes) % NODE_V4 == 0:
                             frontier.extend(
@@ -296,7 +347,6 @@ class MainlineDhtClient:
                                 if ep not in contacted
                             )
 
-                        # IPv6 nodes (BEP-32)
                         nodes6 = result.get(b"nodes6")
                         if isinstance(nodes6, bytes) and len(nodes6) % NODE_V6 == 0:
                             frontier.extend(
@@ -338,7 +388,9 @@ class MainlineDhtClient:
             "nodes_queried": len(contacted),
             "dht_nodes_responded": len(responded),
             "peers": sorted(peers)[:512],
-            "family": "ipv6" if family == socket.AF_INET6 else "ipv4",
+            "family": family_name,
+            "bootstrap_status": bootstrap_status,
+            "bootstrap_endpoints": bootstrap_count,
         }
 
     def discover_and_announce(
@@ -368,6 +420,10 @@ class MainlineDhtClient:
             "nodes_responded_ipv4": v4["dht_nodes_responded"],
             "nodes_queried_ipv6": v6["nodes_queried"],
             "nodes_responded_ipv6": v6["dht_nodes_responded"],
+            "bootstrap_status_ipv4": v4.get("bootstrap_status", "unknown"),
+            "bootstrap_endpoints_ipv4": v4.get("bootstrap_endpoints", 0),
+            "bootstrap_status_ipv6": v6.get("bootstrap_status", "unknown"),
+            "bootstrap_endpoints_ipv6": v6.get("bootstrap_endpoints", 0),
             "peers": all_peers,
             "peers_ipv4": v4["peers"],
             "peers_ipv6": v6["peers"],
