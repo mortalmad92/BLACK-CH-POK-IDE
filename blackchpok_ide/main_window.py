@@ -4442,10 +4442,8 @@ class BlackChpokIDE(tk.Tk):
         self._close_project_gate()
         self._hide_welcome()
         self.chat.reset()
-        try:
-            self.agent.session.reset()
-        except AttributeError:
-            LOG.debug("Сесія агента ще не створена", exc_info=True)
+        # Restore the new chat's own empty history, constraints and digest.
+        self._load_chat_context(chat.id)
         self.chat_list.refresh()
         self._sync_chat_title()
         self._sync_chat_model()
