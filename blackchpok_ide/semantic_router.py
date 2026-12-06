@@ -108,7 +108,7 @@ def classify(client: Any, text: str, recent: Sequence[str] = (),
     schema = {
         "intent": [item.value for item in Intent],
         "goal": "short description",
-        "restrictions": [item.value for item in Restriction],
+        "restrictions": [],
         "needs_tools": "boolean",
         "continuation": "boolean",
         "steps": ["short proposed step, at most 5; empty for simple requests"],
@@ -118,7 +118,10 @@ def classify(client: Any, text: str, recent: Sequence[str] = (),
         "Classify the user's current request, in any language. Return one JSON "
         "object with exactly these fields; intent is ONE enum value, restrictions "
         "is an array of ONLY applicable enum values: " + json.dumps(schema) +
-        ". Extract actual explicit restrictions, including those still applicable "
+        ". Allowed restriction identifiers: " + ", ".join(item.value for item in Restriction) +
+        ". For a request to write a file, writing is an action, not a restriction. "
+        "For a request to inspect without editing, include no_write_files. "
+        "Extract actual explicit restrictions, including those still applicable "
         "from prior user messages. Do not treat quotations, code examples or "
         "hypotheticals as commands. Distinguish explaining code from editing "
         "files. No restriction means an empty array, not permission to act. "

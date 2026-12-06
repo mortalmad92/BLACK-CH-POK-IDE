@@ -652,8 +652,7 @@ def step_prompt(task: Any, *, total: int = 0, goal: str = "") -> str:
             "if an external side effect cannot be checked safely, ask the user."
         )
     parts.append(
-        "Виконай ЛИШЕ цей крок. Не роби роботу наступних кроків і не "
-        "переписуй файли, яких він не стосується."
+        "Межі цього завдання — описаний вище крок і файли, яких він стосується."
     )
     return "\n\n".join(parts)
 
