@@ -21,7 +21,7 @@ MODULES_TO_CHECK = (
 )
 
 
-def run_startup_diagnostics(log_path: Path | None = None) -> list[str]:
+def run_startup_diagnostics(log_path: Path | None = None, *, publish=None) -> list[str]:
     """Runs fast syntax, module import, and blockchain integrity checks at startup."""
     errors: list[str] = []
     pkg_dir = Path(__file__).resolve().parent
@@ -67,29 +67,48 @@ def run_startup_diagnostics(log_path: Path | None = None) -> list[str]:
 
     ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     if errors:
-        header = f"=== BlackChpok IDE 3.1.0 DIAGNOSTIC ERRORS ({ts}) ===\n"
-        body = header + f"Ledger audit: {ledger_status}\n" + "\n\n".join(errors) + "\n"
+        body = (f"=== BlackChpok IDE 3.1.0 DIAGNOSTIC ERRORS ({ts}) ===\n"
+                f"Ledger audit: {ledger_status}\n" + "\n\n".join(errors) + "\n")
+    else:
+        body = f"[{ts}] 0 diagnostic errors; ledger audit: {ledger_status}.\n"
+
+    def write_report():
         try:
             write_text_atomic(report_file, body)
         except Exception:
             pass
-        print(body, file=sys.stderr, flush=True)
+        if errors:
+            print(body, file=sys.stderr, flush=True)
+
+    if publish is None:
+        write_report()
     else:
-        try:
-            write_text_atomic(report_file, f"[{ts}] 0 diagnostic errors; ledger audit: {ledger_status}.\n")
-        except Exception:
-            pass
+        publish(write_report)
     return errors
 
 
+class DiagnosticWorker(threading.Thread):
+    """Cancellation fences publication, not ongoing read-only computation."""
+    def __init__(self, log_path: Path | None):
+        super().__init__(target=run_startup_diagnostics, args=(log_path,),
+                         kwargs={"publish": self._publish}, daemon=True,
+                         name="BlackChpokSelfDiag")
+        self._publication_lock = threading.Lock()
+        self._cancelled = False
 
-def start_background_diagnostics(log_path: Path | None = None) -> threading.Thread:
+    def _publish(self, writer):
+        with self._publication_lock:
+            if not self._cancelled:
+                writer()
+
+    def cancel_publication(self) -> None:
+        """After return, this worker cannot write a late diagnostic report."""
+        with self._publication_lock:
+            self._cancelled = True
+
+
+def start_background_diagnostics(log_path: Path | None = None) -> DiagnosticWorker:
     """Start explicitly requested read-only diagnostics, not an import hook."""
-    worker = threading.Thread(
-        target=run_startup_diagnostics,
-        args=(log_path,),
-        daemon=True,
-        name="BlackChpokSelfDiag",
-    )
+    worker = DiagnosticWorker(log_path)
     worker.start()
     return worker

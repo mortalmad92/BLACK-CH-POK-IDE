@@ -136,9 +136,11 @@ class IDEProcessLockTests(unittest.TestCase):
         from blackchpok_ide import run, self_diagnostics
         with lockfile.Lock("fixture") as owner:
             self.assertTrue(owner)
-            with patch.object(self_diagnostics, "start_background_diagnostics") as start:
+            with patch.object(self_diagnostics, "start_background_diagnostics") as start, \
+                 patch("blackchpok_ide.setup_logging") as setup:
                 self.assertEqual(run("fixture"), 2)
                 start.assert_not_called()
+                setup.assert_not_called()
 
     def test_diagnostics_started_only_under_owned_profile(self):
         from contextlib import nullcontext
@@ -149,11 +151,20 @@ class IDEProcessLockTests(unittest.TestCase):
         settings = Settings()
         settings.remember_workspace(str(workspace))
 
+        from unittest.mock import Mock
+        worker = Mock()
+
         def check_owned(path):
             self.assertEqual(path, self.profile / "diagnostic_report.log")
             with lockfile.Lock() as contender:
                 self.assertFalse(contender)
+            return worker
 
+        def check_cancel():
+            with lockfile.Lock() as contender:
+                self.assertFalse(contender)
+
+        worker.cancel_publication.side_effect = check_cancel
         with patch.dict(os.environ, {"BLACKCHPOK_NO_SAVE": "0"}), \
              patch.object(Settings, "load", return_value=settings), \
              patch.object(telemetry_store, "telemetry_session", return_value=nullcontext(False)), \
@@ -161,6 +172,7 @@ class IDEProcessLockTests(unittest.TestCase):
              patch.object(main_window, "launch", return_value=0):
             self.assertEqual(run(str(workspace)), 0)
             start.assert_called_once()
+            worker.cancel_publication.assert_called_once()
         with lockfile.Lock() as reopened:
             self.assertTrue(reopened)
 

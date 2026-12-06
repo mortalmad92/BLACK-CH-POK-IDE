@@ -24,7 +24,6 @@ def run(workspace: str = "") -> int:
     # Ідемпотентно: main.py уже міг викликати, але шлях через ``.exe``
     # і прямі виклики ``run()`` теж мають отримати чіткий рендер.
     hidpi.enable()
-    setup_logging()
 
     from . import lockfile
 
@@ -37,6 +36,7 @@ def run(workspace: str = "") -> int:
     from contextlib import ExitStack
     resources = ExitStack()
     try:
+        setup_logging()
         from .telemetry_store import telemetry_session
         from .swarm_mesh import GLOBAL_TPS_TELEMETRY
         resources.enter_context(telemetry_session(lock.profile_directory, GLOBAL_TPS_TELEMETRY))
@@ -67,7 +67,8 @@ def run(workspace: str = "") -> int:
         # startup diagnostics against a profile owned by another instance.
         if os.environ.get("BLACKCHPOK_NO_SAVE", "").strip().lower() not in {"1", "true", "yes"}:
             from .self_diagnostics import start_background_diagnostics
-            start_background_diagnostics(lock.profile_directory / "diagnostic_report.log")
+            diagnostics = start_background_diagnostics(lock.profile_directory / "diagnostic_report.log")
+            resources.callback(diagnostics.cancel_publication)
         return launch(settings)
     finally:
         try:

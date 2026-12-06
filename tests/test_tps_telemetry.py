@@ -141,11 +141,13 @@ class TelemetryTests(unittest.TestCase):
 
     def test_disabled_session_does_not_create_files(self):
         from blackchpok_ide import telemetry_store
-        with TemporaryDirectory() as folder, patch.dict("os.environ", {"BLACKCHPOK_NO_SAVE": "1"}):
-            profile = Path(folder)
-            with telemetry_store.telemetry_session(profile, swarm_mesh.AdaptiveTpsTelemetry()) as active:
-                self.assertFalse(active)
-            self.assertEqual(list(profile.iterdir()), [])
+        for value in ("1", "true", "yes", " TRUE "):
+            with self.subTest(value=value), TemporaryDirectory() as folder, \
+                 patch.dict("os.environ", {"BLACKCHPOK_NO_SAVE": value}):
+                profile = Path(folder)
+                with telemetry_store.telemetry_session(profile, swarm_mesh.AdaptiveTpsTelemetry()) as active:
+                    self.assertFalse(active)
+                self.assertEqual(list(profile.iterdir()), [])
 
 
 if __name__ == "__main__":

@@ -96,7 +96,7 @@ def telemetry_session(profile: Path, tracker, *, enabled: bool | None = None):
     to tracker.enable_persistence still require external serialization.
     """
     if enabled is None:
-        enabled = os.environ.get("BLACKCHPOK_NO_SAVE") != "1"
+        enabled = os.environ.get("BLACKCHPOK_NO_SAVE", "").strip().lower() not in {"1", "true", "yes"}
     if not enabled:
         yield False
         return

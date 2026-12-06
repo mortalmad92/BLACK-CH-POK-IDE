@@ -1,7 +1,8 @@
 """Clean, colorized, deduplicated terminal output formatter for BlackChpok IDE 3.1.0."""
 
 from __future__ import annotations
-import re
+import hashlib
+from collections import OrderedDict
 
 import os as _os, sys as _sys
 if _os.name == "nt":
@@ -86,50 +87,10 @@ class CleanCliFormatter(logging.Formatter):
         elif record.levelno == logging.WARNING:
             tag, color = "WARN", "\033[93m"
 
-        raw_msg = record.getMessage().replace("......:", "").strip()
-        msg = raw_msg
-        if "mmproj" in msg:
-            msg = "Vision support: " + ("enabled (mmproj attached)" if "True" in msg else "disabled (no mmproj file)")
-        elif "Embeddings" in msg:
-            msg = "Embeddings: native engine mode"
-        elif "Q4_K" in msg or "Q5_K" in msg or "Q8_0" in msg or "GGUF" in msg:
-            m_sec = re.search(r"(\d+\.\d+)", msg)
-            sec_s = f" in {m_sec.group(1)}s" if m_sec else ""
-            tail_m = msg.split(":", 1)[1].strip() if ":" in msg else msg
-            msg = f"Model loaded{sec_s}: {tail_m}"
-        elif "32768" in msg and "65536" in msg and record.levelno == logging.WARNING:
-            msg = "Context window expanded: 65536 tokens active (history cap 32768)"
-        elif ("65 536" in msg or "65536" in msg) and "|" in msg:
-            nums = re.findall(r"\d[\d ]*\d|\d+", msg)
-            msg = f"Context budget: window {nums[0].replace(' ', '') if nums else '65536'} tokens"
-        elif "Замок IDE взято:" in msg:
-            msg = "IDE lock acquired: " + msg.split(":", 1)[1].strip()
-        elif "Замок IDE відпущено" in msg:
-            msg = "IDE lock released"
-        elif "NEUROMESH" in msg:
-            n_t = re.search(r"(\d+)", msg)
-            msg = f"NEUROMESH memory attached: {n_t.group(1) if n_t else 12} tools"
-        elif "RAM" in msg and "GPU" in msg:
-            msg = msg.replace("ГБ", "GB").replace("до ", "up to ").replace("під модель", "model budget")
-        elif "CUDA" in msg and ":" in msg:
-            msg = "Active backends: " + msg.split(":", 1)[1].strip()
-        elif "Відновлено контекст чату" in msg:
-            msg = "Restored chat context: " + msg.split(":", 1)[1].replace("повідомлень", "messages").strip()
-        elif "@ native://" in msg or "@ http" in msg:
-            msg = "Endpoint ready: " + msg.split(":", 1)[1].strip()
-        elif "ctx " in msg and "GPU-layers" in msg:
-            msg = "Inference runtime ready: " + msg.split(":", 1)[1].strip()
-        elif msg.startswith("Модель онлайн:"):
-            msg = "Local model online: " + msg.split(":", 1)[1].strip()
-        elif "інструмент" in msg and ":" in msg:
-            msg = "Agent tools bound to: " + msg.split(":", 1)[1].strip()
-        elif ":" in msg and not any(ch in msg for ch in "АБВГДЕЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЬЮЯ"):
-            pass
-        else:
-            tail = msg.split(":", 1)[1].strip() if ":" in msg else ""
-            tail_asc = tail.encode("ascii", "ignore").decode("ascii").strip()
-            msg = f"Active model: {tail_asc}" if len(tail_asc) >= 4 else "Runtime state updated"
-        msg = msg.replace("·", "|").encode("ascii", "ignore").decode("ascii").strip()
+        # Keep actual diagnostic text and Unicode. Strip terminal control
+        # characters, including escape sequences, instead of fabricating status.
+        msg = record.getMessage().strip()
+        msg = "".join(ch if ch.isprintable() else " " for ch in msg)
         if self.use_color:
             dim = "\033[90m"
             rst = "\033[0m"
@@ -144,15 +105,24 @@ class DeduplicatingStreamHandler(logging.StreamHandler):
     def __init__(self, stream=None, cooldown_sec: float = 5.0) -> None:
         super().__init__(stream or sys.stdout)
         self.cooldown_sec = cooldown_sec
-        self._recent: Dict[Tuple[str, str], float] = {}
+        self._recent = OrderedDict()
+        self._recent_limit = 1024
 
     def emit(self, record: logging.LogRecord) -> None:
-        key = (record.name, record.getMessage())
-        now = time.time()
-        last = self._recent.get(key, 0.0)
-        if record.levelno < logging.ERROR and (now - last) < self.cooldown_sec:
+        # Do not retain unbounded raw messages or suppress errors.
+        if record.levelno >= logging.ERROR:
+            super().emit(record)
+            return
+        digest = hashlib.sha256(record.getMessage().encode("utf-8", errors="replace")).digest()
+        key = (record.name, record.levelno, digest)
+        now = time.monotonic()
+        last = self._recent.get(key)
+        if last is not None and (now - last) < self.cooldown_sec:
             return
         self._recent[key] = now
+        self._recent.move_to_end(key)
+        while len(self._recent) > self._recent_limit:
+            self._recent.popitem(last=False)
         super().emit(record)
 
 
