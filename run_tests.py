@@ -16,6 +16,7 @@ GROUPS = {
         "test_2fa_binding_protocol.py",
         "test_device_key_store.py",
         "test_ledger_audit.py",
+        "test_tps_telemetry.py",
         "test_light_node.py",
         "test_owner_authorization.py",
         "test_portable_key_vault.py",

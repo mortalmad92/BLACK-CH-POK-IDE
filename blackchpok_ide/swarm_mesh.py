@@ -59,56 +59,80 @@ class AdaptiveTpsTelemetry:
         self.max_samples = int(max_samples)
         self._samples: dict[str, list[float]] = {}
         self._gpu_model_samples: dict[str, list[float]] = {}
+        # No wallet, filesystem or credential access at import/construction.
         self._storage_path: Path | None = None
-        try:
-            self._storage_path = default_chain_dir() / "tps_telemetry.json"
-            if self._storage_path.is_file():
-                raw = json.loads(self._storage_path.read_text(encoding="utf-8"))
-                if isinstance(raw, dict) and isinstance(raw.get("samples"), dict):
-                    sig_in = str(raw.get("hmac") or "")
-                    exp_sig = self._sign_samples(raw["samples"])
-                    if exp_sig and hmac.compare_digest(sig_in, exp_sig):
-                        for k_tier, arr_v in raw["samples"].items():
-                            if isinstance(arr_v, list):
-                                self._samples[str(k_tier)] = [round(float(x), 2) for x in arr_v if 0.5 < float(x) <= MAX_PHYSICAL_TPS][-self.max_samples:]
-                        if isinstance(raw.get("gpu_models"), dict):
-                            for k_gm, arr_gm in raw["gpu_models"].items():
-                                if isinstance(arr_gm, list):
-                                    self._gpu_model_samples[str(k_gm)[:96]] = [round(float(x), 2) for x in arr_gm if 0.5 < float(x) <= MAX_PHYSICAL_TPS][-self.max_samples:]
-                    else:
-                        # ?????? ????????? (???? ??????? ??????)  ???????? ??????? ????
-                        self._samples = {}
-        except Exception:
-            self._samples = {}
+        self._storage_key: bytes | None = None
 
-    def _sign_samples(self, samples_dict: dict[str, list[float]]) -> str:
-        try:
-            kp = default_chain_dir() / "chpok_wallet.key"
-            if not kp.is_file():
-                return ""
-            kd = json.loads(kp.read_text(encoding="utf-8"))
-            sec = str(kd.get("secret_hex") or kd.get("secret") or "").strip()
-            if not sec:
-                return ""
-            canon = json.dumps(samples_dict, sort_keys=True, separators=(",", ":"))
-            return hmac.new(sec.encode("utf-8"), f"TPS_TELEMETRY:{canon}".encode("utf-8"), hashlib.sha256).hexdigest()
-        except Exception:
+    def _sign_samples(self, payload: dict) -> str:
+        if self._storage_key is None:
             return ""
+        canon = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        return hmac.new(self._storage_key, b"TPS_TELEMETRY_V2:" + canon.encode("utf-8"),
+                        hashlib.sha256).hexdigest()
+
+    def enable_persistence(self, directory: Path, key: bytes) -> None:
+        """Attach an explicit local telemetry store with an independent 256-bit key.
+
+        The caller owns key provisioning and directory access. No implicit
+        wallet lookup, migration, key creation or fallback is permitted.
+        """
+        if not isinstance(key, bytes) or len(key) != 32:
+            raise ValueError("Expected independent 256-bit telemetry key")
+        path = Path(directory) / "tps_telemetry_v2.json"
+        with self._lock:
+            if self._storage_path is not None:
+                raise RuntimeError("Telemetry storage already attached")
+            if self._samples or self._gpu_model_samples:
+                raise RuntimeError("Attach telemetry storage before recording samples")
+            self._storage_key = key
+            try:
+                if path.is_symlink():
+                    raise ValueError("Invalid telemetry path")
+                if path.exists():
+                    with path.open("rb") as stream:
+                        raw = stream.read(2_000_001)
+                    if len(raw) > 2_000_000:
+                        raise ValueError("Telemetry record too large")
+                    envelope = json.loads(raw)
+                    payload = envelope["payload"]
+                    if (set(envelope) != {"payload", "hmac"}
+                            or set(payload) != {"version", "samples", "gpu_models"}
+                            or payload["version"] != 2
+                            or not hmac.compare_digest(envelope["hmac"],
+                                                       self._sign_samples(payload))):
+                        raise ValueError("Invalid telemetry authentication")
+                    def validated(mapping):
+                        if not isinstance(mapping, dict) or len(mapping) > 1024:
+                            raise ValueError("Invalid telemetry samples")
+                        result = {}
+                        for name, values in mapping.items():
+                            if (not isinstance(name, str) or len(name) > 96
+                                    or not isinstance(values, list)
+                                    or len(values) > 10000
+                                    or any(type(v) not in (int, float)
+                                           or not 0.5 < v <= MAX_PHYSICAL_TPS for v in values)):
+                                raise ValueError("Invalid telemetry sample")
+                            result[name] = values[-self.max_samples:]
+                        return result
+                    samples = validated(payload["samples"])
+                    models = validated(payload["gpu_models"])
+                    self._samples, self._gpu_model_samples = samples, models
+                self._storage_path = path
+            except Exception:
+                self._storage_key = None
+                raise ValueError("Telemetry storage unavailable or unauthenticated") from None
 
     def _persist_unlocked(self) -> None:
         if self._storage_path is None:
             return
+        from .config import write_json_atomic
+        payload = {"version": 2, "samples": self._samples,
+                   "gpu_models": self._gpu_model_samples}
         try:
-            sig = self._sign_samples(self._samples)
-            if not sig:
-                return
-            self._storage_path.parent.mkdir(parents=True, exist_ok=True)
-            payload = {"samples": self._samples, "gpu_models": self._gpu_model_samples, "hmac": sig, "updated_at": round(time.time(), 2)}
-            tmp_f = self._storage_path.with_name(".tps_telemetry.json.tmp")
-            tmp_f.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-            os.replace(tmp_f, self._storage_path)
-        except Exception:
-            pass
+            write_json_atomic(self._storage_path,
+                              {"payload": payload, "hmac": self._sign_samples(payload)})
+        except (OSError, ValueError):
+            logging.getLogger(__name__).warning("Local telemetry persistence failed")
 
     def sample_count(self, vram_gb: float | None = None) -> int:
         with self._lock:
@@ -118,7 +142,7 @@ class AdaptiveTpsTelemetry:
 
     def record_sample(self, vram_gb: float, tps: float) -> None:
         val = float(tps or 0.0)
-        if val <= 0.5 or val > MAX_PHYSICAL_TPS:
+        if not 0.5 < val <= MAX_PHYSICAL_TPS:
             return
         tier = gpu_vram_tier(vram_gb)
         with self._lock:
@@ -164,7 +188,7 @@ class AdaptiveTpsTelemetry:
 
     def record_gpu_model_sample(self, gpu_name: str, vram_gb: float, model_name: str, tps: float) -> None:
         val = float(tps or 0.0)
-        if val <= 0.5 or val > MAX_PHYSICAL_TPS:
+        if not 0.5 < val <= MAX_PHYSICAL_TPS:
             return
         self.record_sample(vram_gb, val)
         clean_gpu = re.sub(r"\s+", " ", str(gpu_name or "Discrete GPU")).strip()[:48] or "Discrete GPU"
