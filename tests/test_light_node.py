@@ -162,23 +162,26 @@ class LightDhtTests(unittest.TestCase):
 
     def test_bencode_roundtrip_and_reject_malformed(self):
         from light_node.blackchpok_light import dht
+        # Note: str is encoded as utf-8 bytes; decode returns bytes keys/values for strings.
         samples = [
             0,
             -7,
             b"id20",
-            "text",
-            [1, b"x", {"a": 2}],
-            {"t": b"aa", "y": b"q", "q": b"ping", "a": {"id": b"n" * 20}},
+            [1, b"x", {b"a": 2}],
+            {b"t": b"aa", b"y": b"q", b"q": b"ping", b"a": {b"id": b"n" * 20}},
         ]
         for sample in samples:
             encoded = dht.bencode(sample)
             decoded, end = dht.bdecode(encoded)
             self.assertEqual(end, len(encoded))
             self.assertEqual(decoded, sample)
+        encoded = dht.bencode("text")
+        decoded, end = dht.bdecode(encoded)
+        self.assertEqual(decoded, b"text")
         with self.assertRaises(ValueError):
-            dht.bdecode(b"d1:ai1e1:ai2ee")  # duplicate key
+            dht.bdecode(b"d1:ai1e1:ai2ee")
         with self.assertRaises(ValueError):
-            dht.bdecode(b"l" * 30 + b"e" * 30)  # depth limit
+            dht.bdecode(b"l" * 30 + b"e" * 30)
 
     def test_parse_compact_ipv4_and_reject_private(self):
         from light_node.blackchpok_light import dht
@@ -201,7 +204,6 @@ class LightDhtTests(unittest.TestCase):
         nodes = dht.parse_compact_nodes_v6(compact)
         self.assertEqual(nodes, [("2001:4860:4860::8888", 6881)])
 
-        # ULA / link-local must be rejected
         ula = socket.inet_pton(socket.AF_INET6, "fd00::1")
         self.assertEqual(dht.parse_compact_nodes_v6(nid + ula + struct.pack("!H", 1)), [])
 
@@ -238,9 +240,8 @@ class LightDhtTests(unittest.TestCase):
                 query, _ = dht.bdecode(payload)
                 if query.get(b"q") != b"get_peers":
                     return
-                # BEP-32 want may be present
                 args = query.get(b"a") or {}
-                self.assertIn(b"info_hash", args)
+                assert b"info_hash" in args
                 packet = {
                     "y": b"r",
                     "t": query[b"t"],
@@ -252,7 +253,6 @@ class LightDhtTests(unittest.TestCase):
                         ],
                     },
                 }
-                # wrong source, wrong tid, then correct
                 self.responses.extend(
                     [
                         (dht.bencode(packet), ("1.1.1.1", 6881)),
@@ -286,7 +286,6 @@ class LightDhtTests(unittest.TestCase):
         self.assertEqual(result["peers"], ["8.8.4.4:39931"])
         self.assertFalse(result["reachability_verified"])
         self.assertEqual(len(fake.sent), 1)
-        # want parameter present (BEP-32)
         query, _ = dht.bdecode(fake.sent[0][0])
         self.assertEqual(query[b"a"][b"want"], [b"n4", b"n6"])
 
