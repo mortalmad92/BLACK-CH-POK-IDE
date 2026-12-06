@@ -1,0 +1,89 @@
+name: Multimodal synthetic regression contract
+
+on:
+  push:
+    branches:
+      - automation/plus-multimodal
+    paths:
+      - 'blackchpok_ide/**'
+      - 'tests/**'
+      - 'tools/local_agent_probe.py'
+      - 'requirements.txt'
+      - '.github/workflows/multimodal-synthetic.yml'
+  pull_request:
+    branches:
+      - integration/design-and-blockchain
+    paths:
+      - 'blackchpok_ide/codemesh_media*.py'
+      - 'blackchpok_ide/codemesh_mixed*.py'
+      - 'blackchpok_ide/native/**'
+      - 'tests/test_codemesh_media*.py'
+      - 'tests/test_codemesh_mixed.py'
+      - 'tests/test_native_library_discovery.py'
+      - 'tests/test_native_memory_prediction.py'
+      - 'tests/test_local_agent_probe.py'
+      - 'tools/local_agent_probe.py'
+      - 'requirements.txt'
+      - '.github/workflows/multimodal-synthetic.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-regressions:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      BLACKCHPOK_NO_SAVE: '1'
+      PYTHONUTF8: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Create disposable profile
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          profile = Path(os.environ["RUNNER_TEMP"]) / "blackchpok-multimodal"
+          profile.mkdir()
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
+              stream.write(f"BLACKCHPOK_HOME={profile}\n")
+      - name: Install project dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run six explicit synthetic test modules (no model loading)
+        shell: python
+        run: |
+          import sys
+          import unittest
+          modules = (
+              "test_codemesh_media.py",
+              "test_codemesh_media_runtime.py",
+              "test_codemesh_mixed.py",
+              "test_native_library_discovery.py",
+              "test_native_memory_prediction.py",
+              "test_local_agent_probe.py",
+          )
+          ok = True
+          for pattern in modules:
+              suite = unittest.TestLoader().discover("tests", pattern=pattern)
+              count = suite.countTestCases()
+              if not count:
+                  print(f"{pattern}: no tests discovered", flush=True)
+                  ok = False
+                  continue
+              print(f"{pattern}: {count} discovered", flush=True)
+              result = unittest.TextTestRunner(verbosity=2).run(suite)
+              print(f"{pattern}: run={result.testsRun} skipped={len(result.skipped)} "
+                    f"failures={len(result.failures)} errors={len(result.errors)}", flush=True)
+              ok = result.wasSuccessful() and not result.skipped and ok
+          sys.exit(0 if ok else 1)
