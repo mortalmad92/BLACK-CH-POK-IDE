@@ -51,6 +51,7 @@ from . import context_flow, context_policy
 from . import web_learning
 from .agent_tools import TOOL_SCHEMAS, ToolError, ToolRegistry, ToolResult
 from .config import (
+    shared_memory_dir,
     DEFAULT_SYSTEM_PROMPT,
     COMPACT_SYSTEM_PROMPT,
     AgentSettings,
@@ -2924,7 +2925,7 @@ class AgentRunner:
             return False
         try:
             import rag_engine as _re_glob
-            _g_root = Path(__file__).resolve().parent.parent / "userdata" / "global_rag"
+            _g_root = shared_memory_dir() / "global_rag"
             _g_root.mkdir(parents=True, exist_ok=True)
             _g_eng = _re_glob.RagEngine(_g_root)
             _g_eng.remember(text, kind="chat")

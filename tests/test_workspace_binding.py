@@ -2,7 +2,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from blackchpok_ide.chat_store import ChatStore
 from blackchpok_ide.workspace_binding import (
@@ -23,6 +23,14 @@ class WorkspaceBindingTests(unittest.TestCase):
             path.mkdir()
         self.store = ChatStore(self.root / "chats.json")
         self.store.save = Mock()
+
+    def test_explicit_profile_isolates_shared_memory_from_portable_data(self):
+        from blackchpok_ide.config import shared_memory_dir
+        with patch.dict("os.environ", {"BLACKCHPOK_HOME": str(self.a)}):
+            self.assertEqual(shared_memory_dir(), self.a)
+        with patch.dict("os.environ", {"BLACKCHPOK_HOME": ""}), patch(
+                "blackchpok_ide.config.resource_dir", return_value=self.install):
+            self.assertEqual(shared_memory_dir(), self.install / "userdata")
 
     def test_no_argument_restores_active_project_not_stale_setting(self):
         self.assertEqual(startup_workspace(saved=self.b, chosen=True,
