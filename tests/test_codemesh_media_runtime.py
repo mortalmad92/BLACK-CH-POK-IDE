@@ -1,4 +1,5 @@
 """Deferred multimodal runtime regression fixtures; no live models or TLS."""
+from contextlib import closing
 import io
 import tempfile
 import unittest
@@ -382,7 +383,7 @@ class MediaStoredInputTests(unittest.TestCase):
     def test_corrupt_encrypted_chunk_after_reopen(self):
         import sqlite3
         self.complete()
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             raw=db.execute("SELECT data FROM chunks WHERE offset=?",
                            (self.chunk_size,)).fetchone()[0]
             db.execute("UPDATE chunks SET data=? WHERE offset=?",
@@ -396,7 +397,7 @@ class MediaStoredInputTests(unittest.TestCase):
         self.key=None
         self.complete()
         tail=self.body[self.chunk_size:]
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("UPDATE chunks SET data=? WHERE offset=?",
                        (tail[:-1]+bytes([tail[-1]^1]),self.chunk_size))
         self.reopen()
