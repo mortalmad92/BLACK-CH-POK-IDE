@@ -1,7 +1,7 @@
 """Synthetic checks for legacy route containment. No network or wallets."""
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from blackchpok_ide.swarm_p2p import SwarmP2PEngine
 from blackchpok_ide.swarm_mesh import BlackChpokChain, GlobalNeuroMeshNode
@@ -50,6 +50,34 @@ class LegacyContainmentTests(unittest.TestCase):
         node.chain._isolated=True
         self.assertIs(node.reward_local_gpu_work(1000),node.chain.mint_inference_block.return_value)
         node.chain.mint_inference_block.assert_called_once_with(gpu_fingerprint="fixture",tokens_computed=1000)
+
+    def test_ordinary_legacy_peer_cannot_start_or_contact_network(self):
+        engine=self.fixture(False)
+        engine._running=False
+        with patch("blackchpok_ide.swarm_p2p.ThreadingHTTPServer") as server, \
+             patch("blackchpok_ide.swarm_p2p.urllib.request.urlopen") as urlopen, \
+             patch("blackchpok_ide.swarm_p2p.subprocess.run") as subprocess_run:
+            self.assertFalse(engine.start())
+            self.assertFalse(engine.add_peer("http://127.0.0.1:9999"))
+            self.assertFalse(engine.sync_with_peer("http://127.0.0.1:9999"))
+            self.assertFalse(engine.punch_peer_nat("http://127.0.0.1:9999"))
+            self.assertEqual(engine.broadcast_block(object()),0)
+            self.assertEqual(SwarmP2PEngine.rank_best_peers(engine),[])
+            engine._register_via_github_issue("http://192.0.2.1:9999")
+            engine._sync_dynamic_seed_to_github()
+            server.assert_not_called()
+            urlopen.assert_not_called()
+            subprocess_run.assert_not_called()
+
+    def test_fixture_outbound_peer_checks_are_loopback_only(self):
+        engine=self.fixture(True)
+        engine.peers={"http://192.0.2.1:9999":{}}
+        with patch("blackchpok_ide.swarm_p2p.urllib.request.urlopen") as urlopen:
+            self.assertFalse(engine.add_peer("http://192.0.2.1:9999"))
+            self.assertFalse(engine.sync_with_peer("http://192.0.2.1:9999"))
+            self.assertFalse(engine.punch_peer_nat("http://192.0.2.1:9999"))
+            self.assertEqual(SwarmP2PEngine.rank_best_peers(engine),[])
+            urlopen.assert_not_called()
 
     def test_isolation_must_remain_true(self):
         engine=self.fixture(True)

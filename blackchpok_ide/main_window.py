@@ -541,15 +541,11 @@ class BlackChpokIDE(tk.Tk):
             claim_chain_directory(_sm_init.default_chain_dir())
             self._chain_session_claimed = True
             self.swarm_node = _sm_init.GlobalNeuroMeshNode(max_gpu_share_pct=30)
-            self.swarm_node.start()
-            from . import swarm_p2p as _sp2p
-            def _swarm_local_infer(prompt: str, max_tok: int) -> str:
-                srv = getattr(self, "_native_srv", None) or getattr(self, "server", None)
-                if srv is not None and hasattr(srv, "complete_simple"):
-                    return str(srv.complete_simple(prompt, max_tokens=max_tok))
-                return f"[Swarm Node {self.swarm_node.verification.gpu_name}] Processed: {prompt[:120]}"
-            self.swarm_p2p = _sp2p.SwarmP2PEngine(self.swarm_node, infer_callback=_swarm_local_infer)
-            self.swarm_p2p.start()
+            # Keep existing eligible-node wallet synchronization, not
+            # automatic compute sharing or public legacy discovery.
+            if self.swarm_node.verification.eligible:
+                self.swarm_node.start_background_sync(10.0)
+            self.swarm_p2p = None
         except Exception:
             self.swarm_node = None
             self._chain_session_unavailable = not self._chain_session_claimed
