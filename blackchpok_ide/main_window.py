@@ -6323,7 +6323,7 @@ class BlackChpokIDE(tk.Tk):
         wanted = task_executor.TaskValidator.paths_in_task_text(step_text)
         if wanted:
             missing_steps = [name for name in sorted(wanted)
-                             if not self._file_exists_anywhere(root, name)]
+                             if not task_executor.TaskValidator.workspace_file(root, name)]
             if missing_steps:
                 return (False, "крок просив створити файли, яких немає на "
                                "диску: " + ", ".join(missing_steps[:3]))

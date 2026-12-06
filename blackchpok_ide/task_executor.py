@@ -120,13 +120,14 @@ class TaskValidator:
         # файлу, то файл мусить існувати — інакше крок провалено чесно.
         wanted = self._paths_in_task(task)
         if wanted:
-            missing = [name for name in sorted(wanted) if not self._existing([name], root)]
+            missing = [name for name in sorted(wanted) if not self.workspace_file(root, name)]
             if missing:
                 return ValidationResult(
                     False, "крок просив створити файли, яких немає на диску: "
                     + ", ".join(missing[:4]),
                 )
-            return ValidationResult(True, "файли кроку на диску", self._existing(wanted, root))
+            return ValidationResult(True, "файли кроку на диску",
+                                    [str(Path(root) / name) for name in sorted(wanted)])
         if existing:
             return ValidationResult(True, "файли змінено", existing)
         if not mentioned:
@@ -187,6 +188,18 @@ class TaskValidator:
         return TaskValidator._mentioned_paths(" ".join(targets)) if creating else set()
 
     @staticmethod
+    def workspace_file(root: Optional[Path], name: str) -> bool:
+        """Check the specified file against the resolved workspace boundary."""
+        if root is None:
+            return False
+        try:
+            base = Path(root).resolve()
+            target = (base / name).resolve()
+            return target.is_relative_to(base) and target.is_file()
+        except (OSError, ValueError, RuntimeError):
+            return False
+
+    @staticmethod
     def _existing(paths: Iterable[str], root: Optional[Path]) -> list[str]:
         """Які з переданих шляхів справді існують у проєкті."""
         if root is None:
@@ -222,13 +235,12 @@ class TaskValidator:
     @staticmethod
     def _mentioned_paths(text: str) -> set[str]:
         """Витягти з відповіді шляхи з розширеннями файлів."""
-        pattern = r"[\w./\\-]+\.(?:" + "|".join(
+        pattern = r"(?:[A-Za-z]:)?[\w./\\-]+\.(?:" + "|".join(
             suffix.lstrip(".") for suffix in CODE_SUFFIXES) + r")\b"
         found: set[str] = set()
         for match in re.finditer(pattern, text or "", re.IGNORECASE):
-            name = match.group(0).replace("/", "\\").lstrip(".\\")
-            if len(name) > 3:
-                found.add(name)
+            name = match.group(0).replace("\\", "/")
+            found.add(name)
         return found
 
     @staticmethod
@@ -499,9 +511,8 @@ class QueueExecutor:
             return False
         task.attempts = int(task.attempts or 0) + 1
         task.add_history("retry", f"повтор {task.attempts} із підказкою: {reason[:120]}")
-        task.status = queue_engine.RUNNING
-        task.current_step = "повторюю з підказкою"
         self.current_id = task.id
+        self.queue.set_stage(task.id, queue_engine.RUNNING, step="повторюю з підказкою")
         total = len([t for t in self.queue.tasks if t.number])
         prompt = task_planner.step_prompt(task, total=total)
         prompt += (

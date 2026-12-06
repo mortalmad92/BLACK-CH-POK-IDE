@@ -117,6 +117,29 @@ class QueueRecoveryTests(unittest.TestCase):
             task.text = "Create index.html and app.js."
             self.assertFalse(validator.validate(task, "Done", changed=["index.html"]).ok)
 
+    def test_required_output_uses_exact_workspace_path_in_both_validators(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide.main_window import BlackChpokIDE
+        from blackchpok_ide.queue_engine import QueueTask
+        from blackchpok_ide.task_executor import TaskValidator
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "app.js").touch()
+            task = QueueTask(text="Create assets/app.js")
+            window = SimpleNamespace(settings=SimpleNamespace(workspace=folder),
+                                     task_queue={task.id: task},
+                                     _file_exists_anywhere=BlackChpokIDE._file_exists_anywhere)
+            validator = TaskValidator(lambda: root)
+            for expected in (False, True):
+                self.assertEqual(validator.validate(task, "Done").ok, expected)
+                self.assertEqual(BlackChpokIDE._verify_task_result(
+                    window, "Done", task_id=task.id)[0], expected)
+                if not expected:
+                    (root / "assets").mkdir()
+                    (root / "assets" / "app.js").touch()
+
     def test_restart_preserves_interrupted_task_and_blocks_dependents(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path
@@ -148,6 +171,31 @@ class QueueRecoveryTests(unittest.TestCase):
             recovered.mark_done(task.id)
             self.assertFalse(task.recovery_required)
             self.assertEqual(recovered.next_pending(chat_id="one").id, second.id)
+
+    def test_retry_attempt_is_persisted_before_agent_dispatch(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import queue_engine as q, task_executor
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            queue = q.TaskQueue(root / "queue.json")
+            task = queue.add("Create missing.js")
+            attempts = []
+
+            def dispatch(task, prompt):
+                # Read a crash snapshot before any agent events are delivered.
+                snapshot = root / "snapshot.json"
+                snapshot.write_bytes(queue.path.read_bytes())
+                restored = q.TaskQueue(snapshot).get(task.id)
+                attempts.append((restored.attempts, restored.recovery_required))
+                return True
+
+            executor = task_executor.QueueExecutor(
+                queue, on_run_step=dispatch, validator=task_executor.TaskValidator(lambda: root))
+            executor.start(task)
+            executor.finish(True, "Done")
+            self.assertEqual(attempts, [(1, True), (2, True)])
 
     def test_dispatch_exception_after_side_effect_preserves_dependency(self):
         from pathlib import Path
