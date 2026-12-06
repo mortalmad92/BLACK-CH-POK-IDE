@@ -69,6 +69,20 @@ class ChatActivityViewTests(unittest.TestCase):
         self.assertEqual(view.outcomes.changed_files,0)
         self.assertNotIn(secret,repr(asdict(view)))
 
+    def test_source_checks_are_separate_from_tool_success(self):
+        from blackchpok_ide.agent import AgentEvent
+        from blackchpok_ide.work_log import ActivityLedger
+        ledger = ActivityLedger()
+        for status in ("failed", "passed", "unavailable", "not_checked"):
+            ledger.record(AgentEvent("tool_result", "fixture", {"name":"write_file",
+                          "ok":True,"source_check":status}))
+        view=project_activity(ledger.rows)
+        self.assertEqual(view.succeeded,4)
+        o=view.outcomes
+        self.assertEqual((o.source_passed,o.source_failed,o.source_unavailable,
+                          o.source_not_checked),(1,1,1,1))
+        self.assertEqual(o.checks_succeeded,0)
+
     def test_invalid_outcome_is_not_success(self):
         with self.assertRaises(ValueError):
             project_activity([{"name":"run_command","ok":1}])

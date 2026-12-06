@@ -4615,9 +4615,24 @@ class AgentRunner:
 
     def _preview_event(self, observation: tool_orchestrator.Observation) -> dict[str, Any]:
         """Publish an exact changed path and a conservative auto-run decision."""
-        path = str(observation.details.get("changed_path") or "")
+        details = observation.details
+        event = {}
+        validation = details.get("validation")
+        if isinstance(validation, dict) and not observation.duplicate:
+            if validation.get("ok") is False:
+                diagnostics = validation.get("diagnostics", [])
+                if diagnostics and all(isinstance(item, dict) and item.get("code") in
+                                       {"PYTHON_SYNTAX", "JSON_SYNTAX"} for item in diagnostics):
+                    event["source_check"] = "failed"
+                else:
+                    event["source_check"] = "unavailable"
+            elif validation.get("ok") is True and validation.get("checked") is True:
+                event["source_check"] = "passed"
+            else:
+                event["source_check"] = "not_checked"
+        path = str(details.get("changed_path") or "")
         if not path or not observation.ok:
-            return {}
+            return event
         restrictions = self._active_restrictions()
         allowed = (
             self.tools_enabled and not self._cancel.is_set()
@@ -4629,7 +4644,7 @@ class AgentRunner:
             and observation.details.get("validation", {}).get("ok", True)
             and observation.details.get("after_state") == "present"
         )
-        event = {"changed_path": path, "auto_preview_allowed": bool(allowed)}
+        event.update(changed_path=path, auto_preview_allowed=bool(allowed))
         # Local observed revisions, not raw model output, authorize a diff.
         details = observation.details
         if (details.get("change_verified") is True and details.get("changed") is True

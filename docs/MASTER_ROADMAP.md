@@ -46,7 +46,7 @@
 | LIGHT-05 | Синхронізація, мережеве обслуговування 24/7 | 15% | Reachability prototype; header/finality proofs, обмін блоками, bounded sync, reconnect, relay та фізичний тест |
 | LIGHT-06 | Винагороди за підтверджені хвилини | 15% | Калькулятор бюджету; незалежні докази, унікальність minute receipts, batch settlement відсутні |
 | ECON-01 | Токеноміка 20 років | 45% | Integer budget prototype; simulation, governance approval, fees, інтеграція в консенсус |
-| QA-01 | Тести, аудит, реальний глобальний запуск | 30% | 47630712551: 687 Linux/Xvfb tests, actual IDE/Studio startup and normal close, Windows/macOS each 15 targeted tests, focused CodeMesh passed. Full target-OS GUI, real local model/GPU, WAN and independent audit remain open. |
+| QA-01 | Тести, аудит, реальний глобальний запуск | 30% | 47631273825: 691 Linux/Xvfb tests, actual IDE/Studio startup and normal close; all CI jobs passed. Full target-OS GUI, real local model/GPU, WAN and independent audit remain open. |
 
 **Стан mainnet: НЕ ГОТОВИЙ.** Жодна оцінка вище не дозволяє активацію. Загальний відсоток не обчислюється простим середнім: без консенсусу, реального PoI, мережевої безпеки і settlement навіть готовий UI не робить екосистему придатною до production.
 
@@ -714,6 +714,12 @@ Owner delegated prioritization. This is the implementation order inside the inte
 - Verified [run 47630712551](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/47630712551), 24178df86c5f82eb2a0488b903488739af8df951: 687 full Linux/Xvfb tests in 86.318s, actual embedded Studio smoke and normal close, 76 CodeMesh and 7 chat projection tests; Windows/macOS each 15 targeted checks; all jobs passed.
 - Begin local-only S1 work while remaining S0 acceptance blockers stay open. Replace chat diff's filename regex and recursive fallback with exact AgentRunner file-change event and observed before/after digests. A new file can be shown against empty content; an existing file requires a matching backup. Refuse stale revision, ambiguous/missing backup, outside-workspace target and non-UTF8/binary or oversized preview. No automatic edit, execution or new window. Existing activity ledger remains unchanged; no claim of full project acceptance from a diff.
 - Four regressions: actual scripted model -> real registry mutation -> local inline diff event, stale/guessed/outside path refusal, creation/edit revision matching and bounded reads. Real model and physical target OS acceptance remain pending. New CI pending; readiness estimates unchanged; no main merge or network activation.
+
+### S1.02 — observable source-check outcomes in embedded chat
+
+- Verified [run 47631273825](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/47631273825), 3e2eb26f5d55aa70e9107598388301d92c188d58: all jobs successful, 691 full Linux/Xvfb tests in 86.366s, full-window smoke 2.650s and normal close successful.
+- Emit bounded source-check categories from actual local validation observations (excluding duplicate calls): failure, unavailable, skipped and successful syntax checks. A successful write is not automatically a successful syntax check. Carry only the category into the local ActivityLedger and bounded bilingual ribbon projection. Historical attempt counts are not current revision status or project acceptance. No new window or remote privileges.
+- Add one focused ledger-to-projection test; extend existing real scripted AgentRunner repair/size-limit tests and displayed language-switch ribbon regression. New CI pending. Actual local model inference and full target-OS GUI acceptance remain open. S0 release blockers remain. No main merge or production activation.
 
 ## 9. Правила оновлення документа
 

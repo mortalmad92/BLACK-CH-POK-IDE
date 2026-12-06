@@ -413,7 +413,8 @@ class WorkspaceDockTests(unittest.TestCase):
         self.root.deiconify()
         with patch.object(i18n, "_CURRENT_LANG", "uk"), patch.object(i18n, "_persist_language"):
             i18n.register_window(self.root)
-            ribbon.show_view(project_activity([{"name": "read_file", "ok": True}]))
+            ribbon.show_view(project_activity([{"name": "write_file", "ok": True,
+                                                "source_check": "failed"}]))
             self.root.update()
             self.assertIs(ribbon._root(), self.root)
             self.assertIs(ribbon.nametowidget(str(ribbon.canvas)), ribbon.canvas)
@@ -423,6 +424,8 @@ class WorkspaceDockTests(unittest.TestCase):
                 self.root.update()
                 expected = i18n.tr("activity.summary", total=1, success=1, failed=0, pending=0)
                 self.assertEqual(ribbon._summary.get(), expected)
+                self.assertIn(i18n.tr("activity.source_checks",ok=0,failed=1,
+                                      unavailable=0,unchecked=0), ribbon._outcomes.get())
             binding = ribbon._lang_binding
             ribbon.destroy()
             self.assertIsNone(ribbon._lang_binding)

@@ -123,6 +123,15 @@ class RunnerLoopTests(unittest.TestCase):
         self.assertEqual(self.runner.lifecycle.model_steps, 3)
         self.assertFalse(self.runner._observations[0].details["validation"]["ok"])
         self.assertTrue(self.runner._observations[1].details["validation"]["ok"])
+        from blackchpok_ide.agent import AgentEvent
+        from blackchpok_ide.work_log import ActivityLedger
+        from blackchpok_ide.chat_activity_view import project_activity
+        ledger = ActivityLedger()
+        for item in self.runner._emit.call_args_list:
+            if item.args and item.args[0] == "tool_result":
+                ledger.record(AgentEvent("tool_result", item.args[1], item.kwargs))
+        summary = project_activity(ledger.rows).outcomes
+        self.assertEqual((summary.source_failed, summary.source_passed), (1, 1))
 
     def test_unvalidated_large_source_cannot_complete_as_verified(self):
         self.require_file()
@@ -137,6 +146,9 @@ class RunnerLoopTests(unittest.TestCase):
         self.assertFalse(self.runner._observations[0].details["validation"]["ok"])
         self.assertEqual(self.runner._observations[0].details["validation"]["diagnostics"][0]["code"],
                          "VALIDATION_LIMIT")
+        events = [c.kwargs for c in self.runner._emit.call_args_list
+                  if c.args and c.args[0] == "tool_result"]
+        self.assertEqual(events[0]["source_check"], "unavailable")
 
     def test_missing_evidence_recovers_without_automatic_write(self):
         self.require_file()

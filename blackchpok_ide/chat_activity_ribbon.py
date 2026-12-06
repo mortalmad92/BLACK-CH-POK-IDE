@@ -105,6 +105,9 @@ class ActivityRibbon(tk.Frame):
             parts.append(i18n.tr("activity.check_count",ok=o.checks_succeeded,failed=o.checks_failed))
         if o.commands_succeeded or o.commands_failed:
             parts.append(i18n.tr("activity.command_count",ok=o.commands_succeeded,failed=o.commands_failed))
+        if o.source_passed or o.source_failed or o.source_unavailable or o.source_not_checked:
+            parts.append(i18n.tr("activity.source_checks",ok=o.source_passed,
+                failed=o.source_failed,unavailable=o.source_unavailable,unchecked=o.source_not_checked))
         self._outcomes.set(" · ".join(parts))
         if parts:
             self.outcomes.grid()

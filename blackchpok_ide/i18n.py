@@ -152,6 +152,7 @@ _STRINGS.update({
     "activity.outputs": {"uk": "Результати інструментів", "en": "Tool outcomes"},
     "activity.files_count": {"uk": "Змінені шляхи: {count}", "en": "Changed paths: {count}"},
     "activity.capture_count": {"uk": "Звіти про знімки: {count}", "en": "Capture reports: {count}"},
+    "activity.source_checks": {"uk": "Синтаксис (спроби): ✓ {ok} / ! {failed} / недоступно {unavailable} / не перевірено {unchecked}", "en": "Syntax checks (attempts): ✓ {ok} / ! {failed} / unavailable {unavailable} / not checked {unchecked}"},
     "activity.check_count": {"uk": "Перевірки: ✓ {ok} / ! {failed}", "en": "Checks: ✓ {ok} / ! {failed}"},
     "activity.command_count": {"uk": "Команди: ✓ {ok} / ! {failed}", "en": "Commands: ✓ {ok} / ! {failed}"},
     "activity.group.files": {"uk": "Зміни файлів", "en": "File changes"},
