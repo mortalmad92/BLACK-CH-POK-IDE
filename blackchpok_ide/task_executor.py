@@ -106,8 +106,6 @@ class TaskValidator:
         root = self.root_provider()
         # 1. Файли, які агент реально змінив (з журналу виконаних дій).
         existing = self._existing(files, root)
-        if files and existing:
-            return ValidationResult(True, "файли змінено", existing)
         # 2. Шляхи, які модель згадала у відповіді.
         mentioned = self._mentioned_paths(text)
         # ── 2а. Крок, який ЗОБОВ'ЯЗАНИЙ створити файл ─────────────────────
@@ -122,14 +120,15 @@ class TaskValidator:
         # файлу, то файл мусить існувати — інакше крок провалено чесно.
         wanted = self._paths_in_task(task)
         if wanted:
-            done = self._existing(wanted, root)
-            if done:
-                return ValidationResult(True, "файли кроку на диску", done)
-            return ValidationResult(
-                False,
-                "крок просив створити файли, яких немає на диску: "
-                + ", ".join(sorted(wanted)[:4]),
-            )
+            missing = [name for name in sorted(wanted) if not self._existing([name], root)]
+            if missing:
+                return ValidationResult(
+                    False, "крок просив створити файли, яких немає на диску: "
+                    + ", ".join(missing[:4]),
+                )
+            return ValidationResult(True, "файли кроку на диску", self._existing(wanted, root))
+        if existing:
+            return ValidationResult(True, "файли змінено", existing)
         if not mentioned:
             # Крок не про файли (аналіз, читання, перевірка) — самих слів
             # достатньо, якщо це не порожня обіцянка.
@@ -168,14 +167,24 @@ class TaskValidator:
         body = " ".join(str(text or "").split())
         if not body:
             return set()
-        low = body.lower()
-        creating = any(marker in low for marker in (
+        creation_markers = (
             "створити", "створи", "створе", "написати", "напиши", "згенеру",
             "додати файл", "додай файл", "новий файл", "write_file", "create",
-        ))
-        if not creating:
-            return set()
-        return TaskValidator._mentioned_paths(body)
+        )
+        # A separate instruction to read or link inputs does not declare them
+        # as outputs. Preserve bare lists and any additional creation clauses.
+        sentences = re.split(r"(?<=[.!?])\s+", body)
+        targets = []
+        creating = False
+        for sentence in sentences:
+            low = sentence.lower()
+            if any(marker in low for marker in creation_markers) or re.match(r"write\s", low):
+                creating = True
+            elif re.match(r"(?:read|прочитай|прочитати|link|підключи|"
+                          r"(?:the )?html should link)\s", low):
+                continue
+            targets.append(sentence)
+        return TaskValidator._mentioned_paths(" ".join(targets)) if creating else set()
 
     @staticmethod
     def _existing(paths: Iterable[str], root: Optional[Path]) -> list[str]:

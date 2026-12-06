@@ -103,6 +103,20 @@ class LifecycleTests(unittest.TestCase):
 
 
 class QueueRecoveryTests(unittest.TestCase):
+    def test_recovered_step_checks_all_outputs_but_not_a_later_reference(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide.queue_engine import QueueTask
+        from blackchpok_ide.task_executor import TaskValidator
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "index.html").write_text("synthetic", encoding="utf-8")
+            validator = TaskValidator(lambda: root)
+            task = QueueTask(text="Create index.html. The HTML should link app.js.")
+            self.assertTrue(validator.validate(task, "Already exists").ok)
+            task.text = "Create index.html and app.js."
+            self.assertFalse(validator.validate(task, "Done", changed=["index.html"]).ok)
+
     def test_restart_preserves_interrupted_task_and_blocks_dependents(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path
