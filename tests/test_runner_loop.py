@@ -102,6 +102,20 @@ class RunnerLoopTests(unittest.TestCase):
         self.assertFalse(self.runner._observations[0].details["validation"]["ok"])
         self.assertTrue(self.runner._observations[1].details["validation"]["ok"])
 
+    def test_unvalidated_large_source_cannot_complete_as_verified(self):
+        self.require_file()
+        with patch("blackchpok_ide.agent_runtime.MAX_VALIDATION_BYTES", 8):
+            self.run_script(
+                ChatResult("", [call("write", "write_file", path="main.py",
+                                     content="print(123456789)\n")], finish_reason="tool_calls"),
+                ChatResult("Done.", [], finish_reason="stop"),
+                ChatResult("Done.", [], finish_reason="stop"))
+        self.assertTrue(self.runner._error)
+        self.assertTrue((self.runner.workspace / "main.py").is_file())
+        self.assertFalse(self.runner._observations[0].details["validation"]["ok"])
+        self.assertEqual(self.runner._observations[0].details["validation"]["diagnostics"][0]["code"],
+                         "VALIDATION_LIMIT")
+
     def test_missing_evidence_recovers_without_automatic_write(self):
         self.require_file()
         self.run_script(

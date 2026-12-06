@@ -62,6 +62,29 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertEqual(payload["diagnostics"][0]["code"], "PYTHON_SYNTAX")
         self.assertTrue(json.loads(validation_feedback([]))["ok"])
 
+    def test_python_encoding_declaration(self):
+        (self.root / "encoded.py").write_bytes(
+            b"# coding: latin-1\nvalue = '\xe9'\n")
+        self.assertEqual(workspace_diagnostics(self.root, ["encoded.py"]), [])
+
+    def test_large_file_and_directory_are_not_reported_as_valid(self):
+        from unittest.mock import patch
+        self.write("large.py", "pass\n" * 10)
+        (self.root / "directory.py").mkdir()
+        with patch("blackchpok_ide.agent_runtime.MAX_VALIDATION_BYTES", 16):
+            errors = workspace_diagnostics(self.root, ["large.py", "directory.py"])
+        self.assertEqual([e.code for e in errors],
+                         ["VALIDATION_LIMIT", "VALIDATION_UNAVAILABLE"])
+
+    def test_validation_path_limit_is_explicit(self):
+        from unittest.mock import patch
+        self.write("first.py", "pass")
+        self.write("second.py", "pass")
+        with patch("blackchpok_ide.agent_runtime.MAX_VALIDATION_PATHS", 1):
+            errors = workspace_diagnostics(self.root, ["first.py", "first.py", "second.py"])
+        self.assertEqual([e.code for e in errors], ["VALIDATION_LIMIT"])
+        self.assertFalse(json.loads(validation_feedback(errors))["ok"])
+
     def test_provider_stop_reasons(self):
         for reason in ("length", "max_tokens", "MAX_OUTPUT_TOKENS",
                        "content_filter", "SAFETY", "cancelled", "error",

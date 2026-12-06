@@ -1,6 +1,6 @@
 # BLACKCHPOK — єдина дорожня карта / Master roadmap
 
-**Зріз: 2026-12-05.** Гілка інтеграції: `integration/design-and-blockchain`. Документ є єдиним реєстром вимог, а не оголошенням готового mainnet.
+**Зріз: 2026-12-06.** Гілка інтеграції: `integration/design-and-blockchain`. Документ є єдиним реєстром вимог, а не оголошенням готового mainnet.
 
 ## Як читати відсотки
 
@@ -46,7 +46,7 @@
 | LIGHT-05 | Синхронізація, мережеве обслуговування 24/7 | 15% | Reachability prototype; header/finality proofs, обмін блоками, bounded sync, reconnect, relay та фізичний тест |
 | LIGHT-06 | Винагороди за підтверджені хвилини | 15% | Калькулятор бюджету; незалежні докази, унікальність minute receipts, batch settlement відсутні |
 | ECON-01 | Токеноміка 20 років | 45% | Integer budget prototype; simulation, governance approval, fees, інтеграція в консенсус |
-| QA-01 | Тести, аудит, реальний глобальний запуск | 30% | Displayed Linux run 47584348418: 652 tests, 648 passed, 1 failure + 3 errors, no skips; console selftest passed. Updated workspace fixture and localized expectations; two new embedded Studio GUI regressions (50ba3a0), run 47584701011 pending. Windows/macOS, real models and WAN unverified |
+| QA-01 | Тести, аудит, реальний глобальний запуск | 30% | 47629655778: 683 Linux/Xvfb tests, actual IDE/Studio startup and normal close, Windows/macOS each 15 targeted tests, focused CodeMesh and console selftest passed. Full Windows/macOS GUI, actual model/GPU, WAN, independent security review remain open; estimate unchanged. |
 
 **Стан mainnet: НЕ ГОТОВИЙ.** Жодна оцінка вище не дозволяє активацію. Загальний відсоток не обчислюється простим середнім: без консенсусу, реального PoI, мережевої безпеки і settlement навіть готовий UI не робить екосистему придатною до production.
 
@@ -701,6 +701,13 @@ Owner delegated prioritization. This is the implementation order inside the inte
 - Move IDE run's file logger setup after native ownership. Fence asynchronous diagnostics publication under a dedicated synchronization gate; cancellation before releasing IDE ownership prevents stale writes, without waiting for read-only audit computation. Explicit diagnostic calls remain supported. An in-flight report write must finish before the gate releases. CLI selftest and frozen-console fallback retain their independent logging behavior.
 - Preserve actual Unicode messages rather than guessing successful model or NEUROMESH status from keywords. Strip terminal control characters from console message, bound dedup cache to 1024 hashed keys with monotonic clock and severity separation, never suppress errors. Existing redaction remains; this is not a comprehensive secret leakage guarantee. Align telemetry no-save checks with startup diagnostics.
 - Add three synthetic regressions for console truthfulness, cache bounds/control characters and canceled publication. Strengthen duplicate/owner startup tests and no-save cases. New CI pending. S0 remains open; no physical GPU, live network, full GUI Windows/macOS, or production readiness claim. No main merge or activation.
+
+### S0.16 / S1 preparation — bounded local agent validation
+
+- Verified [run 47629655778](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/47629655778), c54f6f9a2ffe6d3f2fa670b9adad3255488341ea: 683 full Linux/Xvfb tests in 99.604s, actual IDE/Studio smoke in 2.533s and normal close, 76 focused CodeMesh and 7 chat activity tests, console selftest; Windows/macOS each 7 native lock and 8 telemetry tests; all jobs passed. Refresh QA-01 evidence; no numerical readiness increase.
+- S0 containment progress is sufficient to prepare local-only S1 work without broadening remote privileges. S0 is not formally closed: remaining legacy path inventory and independent security review, full target-OS GUI/startup, physical GPU/model, and real end-to-end acceptance remain outstanding. Continue critical containment work without polishing unrelated components indefinitely. No live network or production release.
+- Bound deterministic changed-source checks to 4 MiB per Python/JSON file and 256 distinct paths; reject nonregular files, detect observed change during validation, preserve Python encoding declarations. Explicit unavailable/limit diagnostics flow through existing AgentRunner validation/repair loop and observed tool result UI; not a sandbox against concurrent adversarial workspace changes, not a comprehensive language or semantic validator. Unsupported suffixes still require separate appropriate checks. No change to project content by validator.
+- Three source-level regressions and one real AgentRunner loop regression with scripted model verify fail-closed budget handling and preservation of work. Real local model not exercised. New CI pending. Prepare next S1 end-to-end scenario with actual local model, bounded task, observed file changes, command evidence and embedded Studio; no fabricated acceptance.
 
 ## 9. Правила оновлення документа
 
