@@ -120,5 +120,108 @@ class MediaRuntimeTests(unittest.TestCase):
         self.assertIsNone(chat.call_args.kwargs["tools"])
 
 
+class MediaTransferAcknowledgementTests(unittest.TestCase):
+    """Synthetic control replies; no network or actual provider storage."""
+
+    def fixture(self, body=b"synthetic", received=0):
+        import base64
+        import json
+        from types import SimpleNamespace as NS
+        from unittest.mock import Mock
+        from blackchpok_ide.codemesh_protocol import canonical
+        from blackchpok_ide.codemesh_privacy import BlobDisclosure
+
+        blob=BlobDisclosure.from_approved_bytes(body,classification="synthetic")
+        state=NS(revoked=False,canceled=False,received=received,
+                 after_begin=lambda reply:reply,after_put=lambda reply:reply)
+        client=object.__new__(MediaClient)
+        client.request=NS(digest=D)
+        client.transport=NS(peer_key="b"*64)
+
+        def authorize(*,recipient):
+            if state.revoked or recipient!=client.transport.peer_key:
+                raise PermissionError("Fixture consent withdrawn")
+            return NS(blobs=(blob,))
+
+        def authorize_chunk(*,recipient,digest,offset,body):
+            authorize(recipient=recipient)
+            if digest!=blob.digest or not blob.verify_chunk(offset,body):
+                raise PermissionError("Fixture chunk outside approved bytes")
+
+        def exchange(kind,raw,*,request,privacy):
+            if kind=="cancel":
+                return canonical({"state":"canceled"})
+            data=json.loads(raw)
+            if data["op"]=="begin":
+                return canonical(state.after_begin({"received":state.received}))
+            self.assertEqual(data["offset"],state.received)
+            state.received+=len(base64.b64decode(data["data"],validate=True))
+            return canonical(state.after_put({"received":state.received,
+                                               "complete":state.received==len(body)}))
+
+        client.policy=NS(authorize=authorize,authorize_chunk=authorize_chunk)
+        client.transport.exchange=Mock(side_effect=exchange)
+        state.client=client
+        state.upload=lambda:client.upload(io.BytesIO(body),blob.digest,
+                                          stop=lambda:state.canceled)
+        def change(key,value):
+            def callback(reply):
+                setattr(state,key,value)
+                return reply
+            return callback
+        state.change=change
+        return state
+
+    def test_complete_resume_revoked(self):
+        state=self.fixture(received=len(b"synthetic"))
+        state.after_begin=state.change("revoked",True)
+        with self.assertRaises(PermissionError):
+            state.upload()
+
+    def test_complete_resume_canceled(self):
+        state=self.fixture(received=len(b"synthetic"))
+        state.after_begin=state.change("canceled",True)
+        self.assertFalse(state.upload())
+
+    def test_last_put_revoked(self):
+        state=self.fixture()
+        state.after_put=state.change("revoked",True)
+        with self.assertRaises(PermissionError):
+            state.upload()
+
+    def test_last_put_canceled(self):
+        state=self.fixture()
+        state.after_put=state.change("canceled",True)
+        self.assertFalse(state.upload())
+
+    def test_boolean_offset_rejected(self):
+        state=self.fixture(body=b"x")
+        state.after_put=lambda reply:dict(reply,received=True)
+        with self.assertRaises(ValueError):
+            state.upload()
+
+    def test_cancel_after_revocation(self):
+        state=self.fixture()
+        state.revoked=True
+        self.assertEqual(state.client._control("cancel",{}),{"state":"canceled"})
+
+    def test_resume_from_partial(self):
+        from blackchpok_ide.codemesh_transfer import MAX_CHUNK
+        state=self.fixture(body=b"x"*MAX_CHUNK+b"y",received=MAX_CHUNK)
+        self.assertTrue(state.upload())
+        self.assertEqual(state.received,MAX_CHUNK+1)
+        self.assertEqual(state.client.transport.exchange.call_count,2)
+
+    def test_normal_upload(self):
+        state=self.fixture()
+        self.assertTrue(state.upload())
+        self.assertEqual(state.received,len(b"synthetic"))
+
+    def test_completed_resume_no_put(self):
+        state=self.fixture(received=len(b"synthetic"))
+        self.assertTrue(state.upload())
+        self.assertEqual(state.client.transport.exchange.call_count,1)
+
+
 if __name__=="__main__":
     unittest.main()
