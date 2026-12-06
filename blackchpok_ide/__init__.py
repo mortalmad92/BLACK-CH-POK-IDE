@@ -19,7 +19,6 @@ def run(workspace: str = "") -> int:
     (:mod:`blackchpok_ide.lockfile`) не дає двом копіям ділити VRAM.
     """
     from . import hidpi
-    from .main_window import launch
 
     # Ідемпотентно: main.py уже міг викликати, але шлях через ``.exe``
     # і прямі виклики ``run()`` теж мають отримати чіткий рендер.
@@ -31,14 +30,11 @@ def run(workspace: str = "") -> int:
     lock = lockfile.Lock(workspace)
     if not lock.acquire():
         other = lock.other
-        detail = other.describe() if other is not None else "інший процес"
-        print(
-            f"{APP_NAME}: уже запущено ({detail}). "
-            "Закрий попереднє вікно — друга копія забрала б VRAM у першої.",
-            file=sys.stderr,
-        )
+        detail = other.describe() if other is not None else lock.error
+        print(f"{APP_NAME}: {detail}", file=sys.stderr)
         return 2
     try:
+        from .main_window import launch
         from pathlib import Path
         from .chat_store import ChatStore
         from .workspace_binding import startup_workspace

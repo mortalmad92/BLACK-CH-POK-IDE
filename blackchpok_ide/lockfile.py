@@ -1,26 +1,7 @@
-"""Захист від двох копій IDE (файл-замок).
+"""OS-managed single-instance guard for the IDE profile.
 
-``AUTOMATIC_RUNTIME.md`` §7: «Захист від двох копій IDE. Немає файлу-замка:
-два запуски можуть підняти два сервери на різних портах».
-
-Навіщо це критично саме тут: кожен запуск піднімає ``llama-server`` і бере
-під модель кілька гігабайт VRAM. На RTX 3060 (12 ГБ) друга копія або не
-стартує взагалі, або вибиває першу — і користувач бачить «модель зникла»
-без причини.
-
-Як працює:
-
-* ``acquire()`` створює ``<app_data_dir>/ide.lock`` і пише туди PID, час і
-  робочу теку.
-* Якщо файл уже є, перевіряємо, чи живий записаний процес. Мертвий PID —
-  це залишок після аварійного закриття, такий замок перебираємо на себе.
-* ``release()`` прибирає файл, але **лише якщо він наш** (той самий PID).
-  Інакше можна знести замок живої копії.
-
-Свідомо НЕ використовуємо ``msvcrt.locking``/``fcntl.flock``: на Windows
-ексклюзивне блокування файлу лишається за процесом навіть після падіння
-інтерпретатора, і «вічно зайнятий» замок довелося б прибирати вручну.
-Перевірка живого PID простіша й самолікується.
+The stable .guard inode is never removed; OS releases its lock on process
+exit. ide.lock is informational legacy-compatible PID metadata only.
 """
 
 from __future__ import annotations
@@ -29,10 +10,13 @@ import json
 import logging
 import os
 import sys
+import stat
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
+
+from .wallet_process_lock import WalletProcessLockError, wallet_process_lock
 
 LOG = logging.getLogger("blackchpok.lockfile")
 
@@ -63,6 +47,12 @@ def _pid_alive(pid: int) -> bool:
         PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
         STILL_ACTIVE = 259
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        kernel32.CloseHandle.restype = wintypes.BOOL
         handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
         if not handle:
             # Доступу немає — найчастіше це чужий процес, який ЖИВИЙ.
@@ -109,10 +99,19 @@ class LockInfo:
 
 def read() -> Optional[LockInfo]:
     """Прочитати замок (``None``, якщо файлу немає або він зіпсований)."""
-    path = lock_path()
+    return _read_path(lock_path())
+
+
+def _read_path(path: Path) -> Optional[LockInfo]:
     try:
-        raw = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return None
+        with path.open("rb") as stream:
+            raw = stream.read(65537)
+        if len(raw) > 65536:
+            return None
+        raw = raw.decode("utf-8")
+    except (OSError, UnicodeError):
         return None
     try:
         data = json.loads(raw)
@@ -127,7 +126,7 @@ def read() -> Optional[LockInfo]:
             workspace=str(data.get("workspace") or ""),
             exe=str(data.get("exe") or ""),
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -156,61 +155,72 @@ class Lock:
         self.info: Optional[LockInfo] = None
         self.other: Optional[LockInfo] = None
         self.error = ""
+        self._guard = None
+        self._path: Optional[Path] = None
 
-    # ── дії ──────────────────────────────────────────────────────────────
     def acquire(self) -> bool:
-        """Взяти замок. ``False`` — його тримає інша жива копія."""
-        path = lock_path()
-        other = is_held_by_other()
-        if other is not None:
-            self.other = other
-            self.error = (
-                f"IDE уже запущено (PID {other.pid}"
-                + (f", тека {other.workspace}" if other.workspace else "")
-                + "). Друга копія підняла б другий рушій і забрала VRAM."
-            )
+        """Acquire the stable native guard before reading or writing metadata."""
+        if self._guard is not None:
+            return True
+        self.other = None
+        self.error = ""
+        try:
+            path = lock_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            guard = wallet_process_lock(path.with_name(path.name + ".guard"))
+            guard.__enter__()
+        except (OSError, WalletProcessLockError):
+            self.error = "IDE instance lock busy or unavailable."
             LOG.warning("%s", self.error)
             return False
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            info = LockInfo(
-                pid=os.getpid(),
-                started=time.time(),
-                workspace=str(self.workspace or ""),
-                exe=str(sys.executable or ""),
-            )
-            path.write_text(
-                json.dumps(
-                    {"pid": info.pid, "started": info.started,
-                     "workspace": info.workspace, "exe": info.exe},
-                    ensure_ascii=False, indent=2,
-                ),
-                encoding="utf-8",
-            )
-        except OSError as exc:
-            # Немає доступу до теки даних — це не причина не запускати IDE.
-            self.error = f"Замок не створено ({exc}); працюю без захисту."
-            LOG.warning("%s", self.error)
-            self.info = None
+            # Older IDE releases only use PID metadata. Refuse a known live
+            # legacy process, but do not claim mixed-version race safety.
+            if path.is_symlink():
+                raise OSError("Invalid IDE lock metadata path.")
+            other = _read_path(path)
+            if other and other.pid != os.getpid() and _pid_alive(other.pid):
+                self.other = other
+                self.error = "IDE instance already running."
+                return False
+            info = LockInfo(pid=os.getpid(), started=time.time(),
+                            workspace=str(self.workspace or ""),
+                            exe=str(sys.executable or ""))
+            from .config import write_json_atomic
+            write_json_atomic(path, {"pid": info.pid, "started": info.started,
+                                     "workspace": info.workspace, "exe": info.exe})
+            self.info = info
+            self._path = path
+            self._guard = guard
+            LOG.info("IDE lock acquired: %s", path)
             return True
-        self.info = info
-        LOG.info("Замок IDE взято: %s", path)
-        return True
+        except (OSError, ValueError):
+            self.error = "IDE instance lock metadata unavailable."
+            LOG.warning("%s", self.error)
+            return False
+        finally:
+            if self._guard is None:
+                guard.__exit__(None, None, None)
 
     def release(self) -> None:
-        """Відпустити замок, якщо він наш."""
-        path = lock_path()
-        info = read()
-        if info is None or info.pid != os.getpid():
-            return                 # чужий або вже прибраний — не чіпаємо
+        """Remove only this instance's metadata while still holding the guard."""
+        guard = self._guard
+        if guard is None:
+            return
         try:
-            path.unlink()
-            LOG.info("Замок IDE відпущено")
+            if self._path is not None and _read_path(self._path) == self.info:
+                self._path.unlink(missing_ok=True)
         except OSError:
-            LOG.debug("Замок не прибрано", exc_info=True)
-        self.info = None
+            LOG.debug("IDE lock metadata cleanup failed", exc_info=True)
+        finally:
+            self.info = None
+            self._path = None
+            self._guard = None
+            guard.__exit__(None, None, None)
 
-    # ── контекстний менеджер ─────────────────────────────────────────────
+    def __bool__(self) -> bool:
+        return self._guard is not None
+
     def __enter__(self) -> "Lock":
         self.acquire()
         return self
@@ -220,22 +230,22 @@ class Lock:
 
 
 def clear_stale(on_status: Optional[Callable[[str], None]] = None) -> bool:
-    """Прибрати замок мертвого процесу. ``True`` — щось прибрали."""
-    info = read()
-    if info is None:
-        return False
-    if info.pid > 0 and _pid_alive(info.pid) and info.pid != os.getpid():
-        return False
+    """Clean stale legacy metadata only while holding the native guard."""
     try:
-        lock_path().unlink()
-    except OSError:
+        path = lock_path()
+        with wallet_process_lock(path.with_name(path.name + ".guard")):
+            info = _read_path(path)
+            if info is None or _pid_alive(info.pid):
+                return False
+            path.unlink()
+    except (OSError, WalletProcessLockError):
         return False
     text = f"Прибрано залишок замка від PID {info.pid}"
     LOG.info("%s", text)
     if on_status:
         try:
             on_status(text)
-        except Exception:  # noqa: BLE001 - звіт не має ламати запуск
+        except Exception:  # noqa: BLE001
             LOG.debug("on_status впав", exc_info=True)
     return True
 

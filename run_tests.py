@@ -53,6 +53,7 @@ GROUPS = {
         "test_runner_dispatch.py",
         "test_runner_loop.py",
         "test_runtime_logging.py",
+        "test_ide_process_lock.py",
         "test_semantic_router.py",
         "test_structured_orchestrator.py",
         "test_task_lifecycle.py",

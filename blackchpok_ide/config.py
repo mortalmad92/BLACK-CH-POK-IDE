@@ -66,9 +66,11 @@ def app_data_dir() -> Path:
     for target in candidates:
         try:
             target.mkdir(parents=True, exist_ok=True)
-            probe = target / ".write-test"
-            probe.write_text("ok", encoding="utf-8")
-            probe.unlink(missing_ok=True)
+            # Each process owns its probe; a shared filename can race on
+            # Windows or accidentally follow a pre-existing symlink.
+            with tempfile.NamedTemporaryFile(dir=target, prefix=".write-test-") as probe:
+                probe.write(b"ok")
+                probe.flush()
             return target
         except OSError:
             continue
