@@ -203,6 +203,7 @@ _STRINGS.update({
     "studio.status.checking": {"uk": "Перевірка", "en": "Checking"},
     "studio.status.done": {"uk": "Завершено в черзі", "en": "Completed in queue"},
     "studio.status.failed": {"uk": "Помилка", "en": "Failed"},
+    "studio.status.interrupted": {"uk": "Перервано · потрібна перевірка", "en": "Interrupted · review required"},
     "studio.status.paused": {"uk": "Пауза", "en": "Paused"},
     "studio.status.canceled": {"uk": "Скасовано", "en": "Canceled"},
     "studio.status.unknown": {"uk": "Невідомо", "en": "Unknown"},

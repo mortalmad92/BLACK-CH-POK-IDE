@@ -212,7 +212,7 @@ class LiveStudio(tk.Frame):
             x,y=positions[node.number]
             color=(theme.SUCCESS if node.state in ("done","verified") else
                    theme.ERROR if node.state=="failed" else
-                   theme.WARN if node.state=="paused" else
+                   theme.WARN if node.state in ("paused","interrupted") else
                    theme.ACCENT if node.state in ("running","analyzing","checking","assigned") else theme.FG_DIM)
             c.create_rectangle(x,y,x+192,y+64,fill=theme.BG_ELEVATED,
                                outline=color,width=2)
