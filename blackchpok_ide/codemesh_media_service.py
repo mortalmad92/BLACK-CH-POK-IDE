@@ -205,6 +205,12 @@ class MediaService:
                 returned=True
                 self._finish("canceled")
                 return
+            # Stored input recovery may finish inside the cached consent
+            # interval. Check the durable grant directly before inference.
+            self.policy.authorize(recipient=self.store.recipient)
+            if stop():
+                self._finish("canceled")
+                return
             returned=False
             output=self.backend.run(self.request,bodies[0],tuple(bodies[1:]),stop)
             returned=True

@@ -100,6 +100,27 @@ class MediaRuntimeTests(unittest.TestCase):
         self.assertTrue(gate.local_ready(ticket))
         gate.finish_local(ticket)
 
+    def test_revocation_during_storage_read_blocks_backend(self):
+        service,_,_=self.service()
+        digest=sha256(PROMPT).hexdigest()
+        service.store.begin(digest,len(PROMPT),authorized=service._blobs)
+        service.store.put(digest,0,PROMPT,digest,authorized=service._blobs)
+        read=service._read
+
+        def read_revoke(blob,stop):
+            body=read(blob,stop)
+            service.policy.revoke()
+            return body
+
+        with patch.object(service,"_read",side_effect=read_revoke), \
+                patch.object(service.backend,"run") as run, \
+                patch("blackchpok_ide.codemesh_media_service.monotonic",return_value=100.0):
+            service._run()
+        run.assert_not_called()
+        self.assertEqual(service._state,"failed")
+        self.assertIsNone(service._output)
+        self.assertIsNone(service._uncertain)
+
     def test_native_vision_requires_loaded_model(self):
         from dataclasses import replace
         from PIL import Image
@@ -221,6 +242,105 @@ class MediaTransferAcknowledgementTests(unittest.TestCase):
         state=self.fixture(received=len(b"synthetic"))
         self.assertTrue(state.upload())
         self.assertEqual(state.client.transport.exchange.call_count,1)
+
+
+class MediaStoredInputTests(unittest.TestCase):
+    """Actual SQLite/AES-GCM storage with synthetic multi-chunk PNG data."""
+
+    def setUp(self):
+        import random
+        import struct
+        import zlib
+        from blackchpok_ide.codemesh_privacy import BlobDisclosure
+        from blackchpok_ide.codemesh_transfer import MAX_CHUNK
+        from blackchpok_ide.codemesh_media_artifacts import SIGNATURE
+
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path=Path(tmp.name)/"media.sqlite"
+        self.chunk_size=MAX_CHUNK
+        self.key=b"k"*32
+
+        def chunk(kind,body):
+            return (struct.pack(">I",len(body))+kind+body
+                    +struct.pack(">I",zlib.crc32(kind+body)&0xffffffff))
+
+        rng=random.Random(123)
+        pixels=b"".join(b"\x00"+rng.randbytes(256*3) for _ in range(256))
+        self.body=(SIGNATURE+chunk(b"IHDR",struct.pack(">IIBBBBB",256,256,8,2,0,0,0))
+                   +chunk(b"IDAT",zlib.compress(pixels))+chunk(b"IEND",b""))
+        self.assertEqual(inspect_png(self.body).width,256)
+        self.assertTrue(MAX_CHUNK<len(self.body)<=2*MAX_CHUNK)
+        self.blob=BlobDisclosure.from_approved_bytes(self.body,classification="synthetic")
+        self.scope={self.blob.digest:self.blob}
+        self.service=object.__new__(MediaService)
+        self.service._blobs=self.scope
+
+    def reopen(self):
+        self.service.store=TransferStore(self.path,manifest=D,recipient="b"*64,
+                                         storage_key=self.key)
+        return self.service.store
+
+    def put(self,offset,body):
+        return self.service.store.put(self.blob.digest,offset,body,sha256(body).hexdigest(),
+                                      authorized=self.scope)
+
+    def begin_partial(self):
+        store=self.reopen()
+        self.assertEqual(store.begin(self.blob.digest,len(self.body),authorized=self.scope),0)
+        self.put(0,self.body[:self.chunk_size])
+
+    def complete(self):
+        self.begin_partial()
+        self.put(self.chunk_size,self.body[self.chunk_size:])
+        self.reopen()
+
+    def test_reopen_and_resume_verified_png(self):
+        self.begin_partial()
+        store=self.reopen()
+        self.assertEqual(store.begin(self.blob.digest,len(self.body),authorized=self.scope),
+                         self.chunk_size)
+        with self.assertRaises(ValueError):
+            self.service._read(self.blob,lambda:False)
+        self.assertEqual(self.put(self.chunk_size,self.body[self.chunk_size:]),
+                         (len(self.body),True))
+        self.reopen()
+        self.assertEqual(self.service._read(self.blob,lambda:False),self.body)
+
+    def test_corrupt_encrypted_chunk_after_reopen(self):
+        import sqlite3
+        self.complete()
+        with sqlite3.connect(self.path) as db:
+            raw=db.execute("SELECT data FROM chunks WHERE offset=?",
+                           (self.chunk_size,)).fetchone()[0]
+            db.execute("UPDATE chunks SET data=? WHERE offset=?",
+                       (raw[:-1]+bytes([raw[-1]^1]),self.chunk_size))
+        self.reopen()
+        with self.assertRaises(ValueError):
+            self.service._read(self.blob,lambda:False)
+
+    def test_plaintext_fixture_tamper_fails_original_commitment(self):
+        import sqlite3
+        self.key=None
+        self.complete()
+        tail=self.body[self.chunk_size:]
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE chunks SET data=? WHERE offset=?",
+                       (tail[:-1]+bytes([tail[-1]^1]),self.chunk_size))
+        self.reopen()
+        with self.assertRaisesRegex(ValueError,"Stored media differs from consent"):
+            self.service._read(self.blob,lambda:False)
+
+    def test_wrong_final_chunk_rolls_back_and_allows_verified_resume(self):
+        self.begin_partial()
+        tail=self.body[self.chunk_size:]
+        with self.assertRaises(ValueError):
+            self.put(self.chunk_size,tail[:-1]+bytes([tail[-1]^1]))
+        store=self.reopen()
+        self.assertEqual(store.begin(self.blob.digest,len(self.body),authorized=self.scope),
+                         self.chunk_size)
+        self.assertEqual(self.put(self.chunk_size,tail),(len(self.body),True))
+        self.assertEqual(self.service._read(self.blob,lambda:False),self.body)
 
 
 if __name__=="__main__":
