@@ -102,5 +102,56 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(result.evidence.changed_paths, ("main.py",))
 
 
+class QueueRecoveryTests(unittest.TestCase):
+    def test_restart_preserves_interrupted_task_and_blocks_dependents(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from blackchpok_ide import queue_engine as q, task_executor, task_planner
+        from blackchpok_ide.live_studio_state import local_snapshot
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "queue.json"
+            queue = q.TaskQueue(path)
+            first = queue.add("Create main.py", chat_id="one")
+            second = queue.add("Verify", chat_id="one")
+            second.depends_on = [first.id]
+            queue.mark_running(first.id)
+            first.files_changed = ["main.py"]
+            queue.save()
+            recovered = q.TaskQueue(path)
+            task = recovered.get(first.id)
+            self.assertEqual(task.status, q.PAUSED)
+            self.assertTrue(task.recovery_required)
+            self.assertEqual(task.attempts, 1)
+            self.assertEqual(task.files_changed, ["main.py"])
+            self.assertIsNone(recovered.next_pending(chat_id="one"))
+            self.assertEqual(local_snapshot(recovered, "one").nodes[0].state, "interrupted")
+            executor = task_executor.QueueExecutor(recovered)
+            self.assertIsNone(executor.start(task))
+            self.assertTrue(recovered.retry(task.id))
+            self.assertIn("Do not blindly repeat", task_planner.step_prompt(task))
+            self.assertEqual(recovered.next_pending(chat_id="one").id, task.id)
+            recovered.mark_running(task.id)
+            recovered.mark_done(task.id)
+            self.assertFalse(task.recovery_required)
+            self.assertEqual(recovered.next_pending(chat_id="one").id, second.id)
+
+    def test_uncertain_stale_step_pauses_but_confirmed_nonstart_requeues(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from blackchpok_ide import queue_engine as q
+        with TemporaryDirectory() as folder:
+            queue = q.TaskQueue(Path(folder) / "queue.json")
+            task = queue.add("Work")
+            queue.mark_running(task.id)
+            queue.requeue_running(confirmed_unstarted=True)
+            self.assertEqual(task.status, q.PENDING)
+            self.assertFalse(task.recovery_required)
+            queue.mark_running(task.id)
+            queue.requeue_running()
+            self.assertEqual(task.status, q.PAUSED)
+            self.assertTrue(task.recovery_required)
+            self.assertIsNone(queue.next_pending())
+
+
 if __name__ == "__main__":
     unittest.main()

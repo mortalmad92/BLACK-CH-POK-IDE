@@ -727,6 +727,12 @@ Owner delegated prioritization. This is the implementation order inside the inte
 - Exclude duplicate observations from changed-path/automatic-preview events too. Preserve original observed changes and source-check history.
 - Add two synthetic regressions: scripted model with real registry read failure, file creation and successful exact read retry; denial/cancellation refuses recovery. Real local model and production readiness not claimed. S1.02 CI 47631796913 was still in progress at inspection; no cancellation requested. New CI pending. S0 release blockers remain; no main merge or live network.
 
+### S1.04 — interrupted queue review checkpoint
+
+- Staged on an independent review branch while S1.02/S1.03 integration CI runs are still active/pending. Do not integrate until previous CI is checked; no main merge.
+- Restore interrupted active tasks as paused with a persisted recovery marker, preserve attempts and prior file observations, and prevent automatic replay or dependent execution. Explicit retry/resume supplies a model recovery instruction to inspect current evidence before further side effects; this is a prompt, not an exactly-once transaction protocol. Confirmed non-start may still auto-requeue; uncertain stale execution pauses. Clear recovery marker only on recorded successful completion. Existing task controls remain the owner of resume.
+- Embedded Studio shows a distinct bilingual interrupted state. Two synthetic queue regressions exercise persistent recovery, dependency gating, explicit retry and confirmed-nonstart distinction. New CI not yet run. No real model, private workspace, or network activation. Remaining concerns: durable per-operation receipts, cross-process queue writers, resume scope, executor callback fencing and actual physical acceptance.
+
 ## 9. Правила оновлення документа
 
 Після кожного пакета змін оновлювати відповідні ID, оцінку, SHA, конкретний доказ (назва тесту/результат практичного запуску) і залишок робіт. Не зберігати приватні адреси користувача, ключі, recovery phrases, TOTP, локальні шляхи чи персональні дані. Не вигадувати пройдені тести. Не називати прототип mainnet-ready. Групувати сумісні зміни, не вимагати повторного створення перевірених резервних копій. Зміни відсотків — з обґрунтуванням, не механічно. Документ є українським master roadmap; англійський README посилається на нього.

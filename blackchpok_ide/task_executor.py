@@ -320,6 +320,8 @@ class QueueExecutor:
 
     def start(self, task: queue_engine.QueueTask) -> Optional[queue_engine.QueueTask]:
         """Почати конкретний крок (він уже обраний викликом)."""
+        if task.recovery_required and task.status != queue_engine.PENDING:
+            return None
         if self.busy:
             self._notify("Агент зайнятий — дочекаюсь завершення поточного кроку.")
             return None
@@ -377,7 +379,7 @@ class QueueExecutor:
         self.current_id = ""
         task.attempts = max(0, int(getattr(task, "attempts", 0) or 0) - 1)
         if self.queue.running_id == task.id:
-            self.queue.requeue_running()
+            self.queue.requeue_running(confirmed_unstarted=True)
         elif task.active:
             task.status = queue_engine.PENDING
             task.current_step = ""
@@ -496,7 +498,10 @@ class QueueExecutor:
             started = self.on_run_step(task, prompt)
         except Exception as exc:  # noqa: BLE001
             LOG.exception("Повтор кроку %s не запустився", task.id)
-            self._release_unstarted(task)
+            self.current_id = ""
+            task.recovery_required = True
+            self.queue.mark_paused(task.id)
+            self._changed()
             return True
         if started is False:
             # Агент зайнятий або теки немає. Це не провал кроку: інакше

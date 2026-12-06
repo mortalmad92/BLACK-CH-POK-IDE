@@ -57,7 +57,8 @@ def local_snapshot(queue, chat_id):
     rows=[]
     done=active=failed=0
     for i,t in enumerate(mine):
-        state=LOCAL_STATES.get(t.status,"unknown")
+        state=("interrupted" if t.status==q.PAUSED and getattr(t,"recovery_required",False)
+               else LOCAL_STATES.get(t.status,"unknown"))
         done+=state=="done"
         active+=state in ("running","analyzing","checking")
         failed+=state=="failed"
