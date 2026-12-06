@@ -42,9 +42,18 @@ def main() -> int:
         settings.first_run_done = True
         settings.engine.auto_start = False
         settings.mcp.enabled = False
-        settings.cloud.enabled = False
+        # enabled is a derived read-only property, not a setting.
+        settings.cloud.api_key = ""
+        settings.cloud.base_url = ""
+        settings.cloud.provider = ""
+        assert not settings.cloud.enabled
         settings.ui.restore_session = False
         settings.save(path=config.settings_path())
+        persisted = config.Settings.load()
+        assert persisted.first_run_done and not persisted.engine.auto_start
+        assert not persisted.mcp.enabled and not persisted.cloud.enabled
+        assert not persisted.ui.restore_session
+        assert Path(persisted.workspace).resolve() == workspace.resolve()
         window_type = main_window.BlackChpokIDE
         errors = []
         completed = []
