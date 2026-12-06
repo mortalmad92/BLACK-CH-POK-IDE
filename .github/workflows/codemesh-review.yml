@@ -14,6 +14,18 @@ on:
       - 'tools/ide_startup_smoke.py'
       - '.github/workflows/codemesh-review.yml'
 
+  pull_request:
+    branches:
+      - integration/design-and-blockchain
+    paths:
+      - 'blackchpok_ide/**'
+      - 'tests/**'
+      - 'requirements.txt'
+      - 'run_tests.py'
+      - 'main.py'
+      - 'tools/**'
+      - '.github/workflows/**'
+
 permissions:
   contents: read
 
@@ -23,7 +35,11 @@ concurrency:
 
 jobs:
   focused-review:
-    if: github.ref == 'refs/heads/integration/design-and-blockchain'
+    if: >-
+      github.ref == 'refs/heads/integration/design-and-blockchain' ||
+      (github.event_name == 'pull_request' &&
+       github.base_ref == 'integration/design-and-blockchain' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -49,7 +65,11 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_chat_activity_view.py' -v
 
   full-regression:
-    if: github.ref == 'refs/heads/integration/design-and-blockchain'
+    if: >-
+      github.ref == 'refs/heads/integration/design-and-blockchain' ||
+      (github.event_name == 'pull_request' &&
+       github.base_ref == 'integration/design-and-blockchain' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -82,7 +102,11 @@ jobs:
         run: python main.py --selftest
 
   platform-runtime:
-    if: github.ref == 'refs/heads/integration/design-and-blockchain'
+    if: >-
+      github.ref == 'refs/heads/integration/design-and-blockchain' ||
+      (github.event_name == 'pull_request' &&
+       github.base_ref == 'integration/design-and-blockchain' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
     strategy:
       fail-fast: false
       matrix:
