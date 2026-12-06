@@ -63,8 +63,13 @@ jobs:
       - name: Run six explicit synthetic test modules (no model loading)
         shell: python
         run: |
+          import os
           import sys
           import unittest
+          from pathlib import Path
+          root = Path(os.environ['GITHUB_WORKSPACE']).resolve()
+          os.chdir(root)
+          sys.path.insert(0, str(root))
           modules = (
               "test_codemesh_media.py",
               "test_codemesh_media_runtime.py",
