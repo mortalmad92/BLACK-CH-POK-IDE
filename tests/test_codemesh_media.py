@@ -116,5 +116,51 @@ class MultimodalTests(unittest.TestCase):
         self.assertEqual(preview(sig,result=P)["estimated_accepted_micro"],0)
 
 
+class PNGWorkerRegressions(unittest.TestCase):
+    @staticmethod
+    def image(parts, *, color=2, height=1):
+        return (SIGNATURE+chunk(b"IHDR",struct.pack(">IIBBBBB",1,height,8,color,0,0,0))
+                +b"".join(chunk(b"IDAT",part) for part in parts)+chunk(b"IEND",b""))
+
+    def test_valid_rgb_rgba_split_stream(self):
+        for color, channels in ((2,3),(6,4)):
+            data=zlib.compress((b"\x00"+b"\xff"*channels)*2)
+            for split in range(1,len(data)):
+                with self.subTest(color=color,split=split):
+                    raw=self.image((data[:split],data[split:]),color=color,height=2)
+                    ref=inspect_png(raw)
+                    self.assertEqual(decode_png_worker(raw,ref),ref)
+
+    def test_bad_compressed_streams_with_valid_crc(self):
+        valid=zlib.compress(b"\x00\xff\x00\x00")
+        cases=((valid[:-1],),(valid+b"x",),(valid+valid,),
+               (zlib.compress(b"\x00\xff\x00"),),
+               (zlib.compress(b"\x00"*100000),),
+               (zlib.compress(b"\x05\xff\x00\x00"),),
+               (b"invalid",),(valid,b"x"))
+        for parts in cases:
+            with self.subTest(parts=parts):
+                raw=self.image(parts)
+                ref=inspect_png(raw)
+                with self.assertRaises(ValueError):
+                    decode_png_worker(raw,ref)
+
+    def test_invalid_filter_across_chunk_boundaries(self):
+        data=zlib.compress(b"\x00\xff\x00\x00\x05\x00\x00\x00")
+        for split in range(1,len(data)):
+            raw=self.image((data[:split],data[split:]),height=2)
+            with self.assertRaises(ValueError):
+                decode_png_worker(raw,inspect_png(raw))
+
+    def test_permissive_pillow_setting_does_not_allow_truncation(self):
+        from PIL import ImageFile
+        from unittest.mock import patch
+        data=zlib.compress(b"\x00\xff\x00\x00")
+        raw=self.image((data[:-1],))
+        with patch.object(ImageFile,"LOAD_TRUNCATED_IMAGES",True):
+            with self.assertRaises(ValueError):
+                decode_png_worker(raw,inspect_png(raw))
+
+
 if __name__=="__main__":
     unittest.main()
