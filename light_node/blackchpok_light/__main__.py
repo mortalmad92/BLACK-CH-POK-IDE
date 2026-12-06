@@ -41,7 +41,10 @@ def main(argv=None):
     bench.add_argument("--public", required=True)
     bench.add_argument("--attempts", type=int, default=3)
 
-    discover = commands.add_parser("discover", help="Scan experimental IPv4 DHT; endpoints are untrusted")
+    discover = commands.add_parser(
+        "discover",
+        help="Bounded dual-stack (IPv4+IPv6) DHT scan; endpoints are untrusted hints",
+    )
     discover.add_argument("--port", type=int, default=39931)
     discover.add_argument("--announce", action="store_true", help="Explicitly publish public endpoint hints")
 
