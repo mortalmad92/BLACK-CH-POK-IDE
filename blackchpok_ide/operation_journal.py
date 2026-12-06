@@ -1,0 +1,178 @@
+"""Local, review-only operation receipt primitive for agent recovery.
+
+One database per stable local task scope, outside the Git workspace.
+The trusted caller must retain operation IDs and bind them to exact approved
+operations. No prompts, arguments, paths, output, or credentials are stored.
+A receipt is evidence of a recorded outcome, not proof of current file state
+or exactly-once effects in an external system.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+import re
+import sqlite3
+from uuid import uuid4
+
+MAX_OPERATIONS = 4096
+_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def _opaque(value: str) -> str:
+    if not isinstance(value, str) or not _ID.fullmatch(value):
+        raise ValueError("Expected opaque local operation identifier")
+    return value
+
+
+@dataclass(frozen=True)
+class Claim:
+    state: str
+    token: str | None = None
+
+    @property
+    def acquired(self) -> bool:
+        return self.token is not None
+
+
+@dataclass(frozen=True)
+class Receipt:
+    """Recorded state only; never a dispatch claim or current postcondition."""
+    state: str
+    evidence_id: str | None = None
+
+
+@dataclass(frozen=True)
+class Summary:
+    pending: int = 0
+    confirmed: int = 0
+    uncertain: int = 0
+
+
+class OperationJournal:
+    """Explicit creation/open; durable claim before a side effect.
+
+    Reopening never grants another claim to a previously claimed operation.
+    A pending row may represent a running operation OR an interrupted one.
+    Only the original claim holder can record its outcome. A caller must
+    reconcile uncertain effects separately; this class never retries them.
+    """
+
+    def __init__(self, path: Path, scope: str, *, create: bool = False):
+        self.path = Path(path).absolute()
+        self.scope = _opaque(scope)
+        if create:
+            # Never replace an old journal or silently recreate a lost one.
+            with self.path.open("xb"):
+                pass
+        with self._transaction() as db:
+            if create:
+                db.execute("CREATE TABLE metadata (version INTEGER NOT NULL, scope TEXT NOT NULL)")
+                db.execute("INSERT INTO metadata VALUES (1, ?)", (self.scope,))
+                db.execute("""CREATE TABLE operations (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    binding TEXT NOT NULL,
+                    claim TEXT NOT NULL UNIQUE,
+                    state TEXT NOT NULL CHECK(state IN ('pending','confirmed','uncertain')),
+                    evidence TEXT,
+                    CHECK((state='confirmed' AND evidence IS NOT NULL) OR
+                          (state!='confirmed' AND evidence IS NULL))
+                )""")
+            self._check_scope(db)
+            # Fail closed if an expected table is absent.
+            db.execute("SELECT id, binding, claim, state, evidence FROM operations LIMIT 0")
+
+    @contextmanager
+    def _transaction(self):
+        # rw forbids accidental creation if the receipt file disappears.
+        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True,
+                             timeout=2.0, isolation_level=None)
+        try:
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.commit()
+        except BaseException:
+            if db.in_transaction:
+                db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def _check_scope(self, db):
+        if db.execute("SELECT version, scope FROM metadata").fetchall() != [(1, self.scope)]:
+            raise ValueError("Journal version or scope mismatch")
+
+    @staticmethod
+    def _receipt(db, operation_id: str, binding: str) -> Receipt | None:
+        row = db.execute("SELECT binding,state,evidence FROM operations WHERE id=?",
+                         (operation_id,)).fetchone()
+        if row is None:
+            return None
+        stored_binding, state, evidence = row
+        if stored_binding != binding:
+            raise ValueError("Operation identity conflict")
+        if state not in ("pending", "confirmed", "uncertain"):
+            raise ValueError("Invalid receipt state")
+        if state == "confirmed":
+            _opaque(evidence)
+        elif evidence is not None:
+            raise ValueError("Unexpected receipt evidence")
+        return Receipt(state, evidence)
+
+    def read_receipt(self, operation_id: str, binding: str) -> Receipt | None:
+        """Look up recorded evidence without claiming, retrying or changing state.
+
+        None means no record, not permission to execute. A confirmed receipt
+        only identifies the stored local evidence: the caller must retrieve it
+        and verify the current postcondition independently before resuming.
+        Claim tokens are deliberately not returned, even for pending records.
+        """
+        operation_id, binding = _opaque(operation_id), _opaque(binding)
+        with self._transaction() as db:
+            self._check_scope(db)
+            return self._receipt(db, operation_id, binding)
+
+    def begin(self, operation_id: str, binding: str) -> Claim:
+        """Claim a stable ID once, before dispatch; duplicates never own it.
+
+        binding is an opaque locally retained identity for the exact approved
+        call, not a user path, raw argument or model-generated identifier.
+        The caller must enforce that mapping and permissions.
+        """
+        operation_id, binding = _opaque(operation_id), _opaque(binding)
+        with self._transaction() as db:
+            self._check_scope(db)
+            receipt = self._receipt(db, operation_id, binding)
+            if receipt is not None:
+                return Claim(receipt.state)
+            if db.execute("SELECT COUNT(*) FROM operations").fetchone()[0] >= MAX_OPERATIONS:
+                raise RuntimeError("Operation journal capacity reached")
+            token = uuid4().hex
+            db.execute("INSERT INTO operations VALUES (?, ?, ?, 'pending', NULL)",
+                       (operation_id, binding, token))
+            return Claim("pending", token)
+
+    def finish(self, operation_id: str, token: str, *, evidence_id: str | None = None) -> bool:
+        """Record a trusted outcome once; no evidence means uncertain.
+
+        Evidence ID refers to locally verified executor evidence; it is not
+        generated by the model and must not be treated as project acceptance.
+        """
+        operation_id, token = _opaque(operation_id), _opaque(token)
+        if evidence_id is not None:
+            evidence_id = _opaque(evidence_id)
+        state = "confirmed" if evidence_id is not None else "uncertain"
+        with self._transaction() as db:
+            self._check_scope(db)
+            return db.execute(
+                "UPDATE operations SET state=?, evidence=? WHERE id=? AND claim=? AND state='pending'",
+                (state, evidence_id, operation_id, token)).rowcount == 1
+
+    def summary(self) -> Summary:
+        """Bounded aggregate for a future trusted Studio snapshot adapter."""
+        with self._transaction() as db:
+            self._check_scope(db)
+            counts = dict(db.execute("SELECT state,COUNT(*) FROM operations GROUP BY state"))
+            return Summary(counts.get("pending", 0), counts.get("confirmed", 0),
+                           counts.get("uncertain", 0))
