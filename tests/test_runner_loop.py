@@ -89,6 +89,28 @@ class RunnerLoopTests(unittest.TestCase):
         self.assertEqual([m["tool_call_id"] for m in tools], ["write-1"])
         self.assertTrue(tool_protocol.decode(tools[0]["content"])["details"]["changed"])
 
+    def test_actual_mutation_event_drives_inline_diff(self):
+        from blackchpok_ide.chat_panel import ChatPanel
+        self.require_file()
+        self.run_script(
+            ChatResult("", [call("write", "write_file", path="main.py", content="pass\n")],
+                       finish_reason="tool_calls"),
+            ChatResult("Created.", [], finish_reason="stop"))
+        events = [c.kwargs for c in self.runner._emit.call_args_list
+                  if c.args and c.args[0] == "tool_result"]
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertEqual(event["changed_path"], "main.py")
+        self.assertEqual(event["diff_evidence"]["before_state"], "missing")
+        ui = SimpleNamespace(_workspace_root=self.runner.workspace, _show_diff=Mock())
+        ChatPanel._maybe_show_diff(ui, event)
+        ui._show_diff.assert_called_once_with("main.py", "", "pass\n")
+        ui._show_diff.reset_mock()
+        ChatPanel._maybe_show_diff(ui, {"changed_path": "main.py"})
+        (self.runner.workspace / "main.py").write_text("changed", encoding="utf-8")
+        ChatPanel._maybe_show_diff(ui, event)
+        ui._show_diff.assert_not_called()
+
     def test_validation_repair_before_completion(self):
         self.require_file()
         self.run_script(

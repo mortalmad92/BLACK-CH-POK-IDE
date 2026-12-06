@@ -26,7 +26,7 @@ from . import (autonomy, command_menu, deep_mode, deep_view, effort, markdown_vi
 from .agent import AgentEvent, AgentRunner
 from .agent_tools import ToolRegistry
 from .config import Settings
-from . import i18n, icons
+from . import i18n, icons, file_evidence
 from .chat_activity_view import project_activity, result_group
 from .chat_activity_ribbon import ActivityRibbon
 
@@ -4961,8 +4961,8 @@ class ChatPanel(tk.Frame):
                 }
                 self._show_screenshot(match.group(1), captions.get(name, "Знімок"))
         # ── diff після правки файлу: картка +зелені/−червоні
-        if name in ("edit_file", "write_file") and ok:
-            self._maybe_show_diff(name, body)
+        if ok and event.data.get("effective_tool", name) in ("edit_file", "write_file", "append_file"):
+            self._maybe_show_diff(event.data)
         quiet = name in QUIET_RESULT_TOOLS and not self._show_file_content
         if quiet:
             # ── Вміст прочитаного файлу в чат НЕ виводимо ─────────────────
@@ -5003,44 +5003,21 @@ class ChatPanel(tk.Frame):
         self.transcript.add(("✓ " if ok else "✗ ") + body + "\n")
         self._scroll_to_end()
 
-    def _maybe_show_diff(self, tool: str, body: str) -> None:
-        """Показати diff файлу після write_file / edit_file.
-
-        Береться попередня версія з ``.bak`` (її кладе ``write_text_file``)
-        проти поточного вмісту. Якщо ``.bak`` немає або файл не існує —
-        нічого не малюємо.
-        """
-        match = re.search(r"([A-Za-z0-9_.\-\\/]+\.(?:py|js|ts|tsx|jsx|html|css|md|json|txt|bat|cmd))",
-                          body)
-        if not match:
+    def _maybe_show_diff(self, data: dict) -> None:
+        """Show only a bounded diff tied to observed local file revisions."""
+        root = getattr(self, "_workspace_root", None)
+        relative = data.get("changed_path")
+        evidence = data.get("diff_evidence")
+        if root is None or not isinstance(relative, str) or not isinstance(evidence, dict):
             return
-        root = getattr(self, "_workspace_root", None) or Path.cwd()
-        relative = match.group(1).replace("\\", "/").lstrip("./")
-        target = Path(root) / relative
-        if not target.exists():
-            for candidate in Path(root).rglob(Path(relative).name):
-                target = candidate
-                break
-        if not target.exists():
+        before = evidence.get("before_state")
+        if before not in ("present", "missing"):
             return
-        try:
-            new_text = target.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return
-        backup = Path(str(target) + ".bak")
-        if not backup.exists():
-            return
-        try:
-            old_text = backup.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return
-        if old_text == new_text:
-            return
-        try:
-            rel = target.relative_to(root)
-        except ValueError:
-            rel = target
-        self._show_diff(str(rel), old_text, new_text)
+        diff = file_evidence.verified_diff(
+            Path(root), relative, evidence.get("before_sha256", ""),
+            evidence.get("after_sha256", ""), created=before == "missing")
+        if diff is not None:
+            self._show_diff(relative, *diff)
 
     def _copy_inline_result(self) -> None:
         if self._inline_result is not None:

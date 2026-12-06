@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -59,3 +60,46 @@ def describe_change(before: FileState, after: FileState) -> dict[str, object]:
         result["after_sha256"] = after.digest
         result["after_size"] = after.size
     return result
+
+
+MAX_DIFF_BYTES = 128 * 1024
+
+
+def verified_diff(root: Path, relative: str, before_sha256: str,
+                  after_sha256: str, *, created: bool = False) -> tuple[str, str] | None:
+    """Read only the exact observed revision and its matching local backup.
+
+    A stale/missing backup or changed target is not evidence for a diff.
+    Do not search by filename, parse tool prose, or follow external paths.
+    This is a bounded local preview, not a concurrent-adversary sandbox.
+    """
+    if not relative or not after_sha256 or (not created and not before_sha256):
+        return None
+    try:
+        root = Path(root).resolve()
+        target = (root / relative).resolve()
+        if not target.is_relative_to(root):
+            return None
+
+        def read_exact(path: Path, expected: str) -> str | None:
+            path = path.resolve()
+            if not path.is_relative_to(root):
+                return None
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_DIFF_BYTES:
+                return None
+            with path.open("rb") as stream:
+                data = stream.read(MAX_DIFF_BYTES + 1)
+            if len(data) > MAX_DIFF_BYTES or hashlib.sha256(data).hexdigest() != expected:
+                return None
+            if b"\x00" in data:
+                return None
+            return data.decode("utf-8")
+
+        new = read_exact(target, after_sha256)
+        old = "" if created else read_exact(Path(str(target) + ".bak"), before_sha256)
+        if old is None or new is None or old == new:
+            return None
+        return old, new
+    except (OSError, ValueError, RuntimeError):
+        return None

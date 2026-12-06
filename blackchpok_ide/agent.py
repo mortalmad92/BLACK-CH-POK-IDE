@@ -4629,7 +4629,17 @@ class AgentRunner:
             and observation.details.get("validation", {}).get("ok", True)
             and observation.details.get("after_state") == "present"
         )
-        return {"changed_path": path, "auto_preview_allowed": bool(allowed)}
+        event = {"changed_path": path, "auto_preview_allowed": bool(allowed)}
+        # Local observed revisions, not raw model output, authorize a diff.
+        details = observation.details
+        if (details.get("change_verified") is True and details.get("changed") is True
+                and details.get("after_state") == "present"):
+            event["diff_evidence"] = {
+                "before_state": details.get("before_state"),
+                "before_sha256": details.get("before_sha256", ""),
+                "after_sha256": details.get("after_sha256", ""),
+            }
+        return event
 
     def _note_observation(self, observation: "tool_orchestrator.Observation") -> None:
         """Запам'ятати спостереження для фінальної відповіді й traces."""

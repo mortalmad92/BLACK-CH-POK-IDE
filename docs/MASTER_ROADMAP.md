@@ -46,7 +46,7 @@
 | LIGHT-05 | Синхронізація, мережеве обслуговування 24/7 | 15% | Reachability prototype; header/finality proofs, обмін блоками, bounded sync, reconnect, relay та фізичний тест |
 | LIGHT-06 | Винагороди за підтверджені хвилини | 15% | Калькулятор бюджету; незалежні докази, унікальність minute receipts, batch settlement відсутні |
 | ECON-01 | Токеноміка 20 років | 45% | Integer budget prototype; simulation, governance approval, fees, інтеграція в консенсус |
-| QA-01 | Тести, аудит, реальний глобальний запуск | 30% | 47629655778: 683 Linux/Xvfb tests, actual IDE/Studio startup and normal close, Windows/macOS each 15 targeted tests, focused CodeMesh and console selftest passed. Full Windows/macOS GUI, actual model/GPU, WAN, independent security review remain open; estimate unchanged. |
+| QA-01 | Тести, аудит, реальний глобальний запуск | 30% | 47630712551: 687 Linux/Xvfb tests, actual IDE/Studio startup and normal close, Windows/macOS each 15 targeted tests, focused CodeMesh passed. Full target-OS GUI, real local model/GPU, WAN and independent audit remain open. |
 
 **Стан mainnet: НЕ ГОТОВИЙ.** Жодна оцінка вище не дозволяє активацію. Загальний відсоток не обчислюється простим середнім: без консенсусу, реального PoI, мережевої безпеки і settlement навіть готовий UI не робить екосистему придатною до production.
 
@@ -708,6 +708,12 @@ Owner delegated prioritization. This is the implementation order inside the inte
 - S0 containment progress is sufficient to prepare local-only S1 work without broadening remote privileges. S0 is not formally closed: remaining legacy path inventory and independent security review, full target-OS GUI/startup, physical GPU/model, and real end-to-end acceptance remain outstanding. Continue critical containment work without polishing unrelated components indefinitely. No live network or production release.
 - Bound deterministic changed-source checks to 4 MiB per Python/JSON file and 256 distinct paths; reject nonregular files, detect observed change during validation, preserve Python encoding declarations. Explicit unavailable/limit diagnostics flow through existing AgentRunner validation/repair loop and observed tool result UI; not a sandbox against concurrent adversarial workspace changes, not a comprehensive language or semantic validator. Unsupported suffixes still require separate appropriate checks. No change to project content by validator.
 - Three source-level regressions and one real AgentRunner loop regression with scripted model verify fail-closed budget handling and preservation of work. Real local model not exercised. New CI pending. Prepare next S1 end-to-end scenario with actual local model, bounded task, observed file changes, command evidence and embedded Studio; no fabricated acceptance.
+
+### S1.01 — evidence-bound inline file preview
+
+- Verified [run 47630712551](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/47630712551), 24178df86c5f82eb2a0488b903488739af8df951: 687 full Linux/Xvfb tests in 86.318s, actual embedded Studio smoke and normal close, 76 CodeMesh and 7 chat projection tests; Windows/macOS each 15 targeted checks; all jobs passed.
+- Begin local-only S1 work while remaining S0 acceptance blockers stay open. Replace chat diff's filename regex and recursive fallback with exact AgentRunner file-change event and observed before/after digests. A new file can be shown against empty content; an existing file requires a matching backup. Refuse stale revision, ambiguous/missing backup, outside-workspace target and non-UTF8/binary or oversized preview. No automatic edit, execution or new window. Existing activity ledger remains unchanged; no claim of full project acceptance from a diff.
+- Four regressions: actual scripted model -> real registry mutation -> local inline diff event, stale/guessed/outside path refusal, creation/edit revision matching and bounded reads. Real model and physical target OS acceptance remain pending. New CI pending; readiness estimates unchanged; no main merge or network activation.
 
 ## 9. Правила оновлення документа
 
