@@ -116,6 +116,62 @@ class MultimodalTests(unittest.TestCase):
         self.assertEqual(preview(sig,result=P)["estimated_accepted_micro"],0)
 
 
+    def test_reviewer_enrollment_must_identify_independent_operator(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        reviewer=Ed25519PrivateKey.generate()
+        buyer=Ed25519PrivateKey.generate()
+        key,buyer_key=public_key_hex(reviewer),public_key_hex(buyer)
+        evidence=MediaEvidence(self.request.digest,D,self.task.rubric_digest,key,D,190,
+                               tuple(sorted((g,"PASS") for g in IMAGE_GATES)))
+        evidence=replace(evidence,signature=reviewer.sign(evidence.message()).hex())
+        approval=buyer.sign(approval_message(self.request,evidence,buyer_key)).hex()
+
+        def preview(entry):
+            return acceptance_preview(self.request,evidence,result_digest=D,
+                reviewers={key:entry},buyer=buyer_key,now=100,approval_signature=approval)
+
+        for entry in ((None,D),("",D),(" ",D),(False,D),(1,D),("operator ",D),
+                      ("x"*129,D),("operator",D),("independent",P),
+                      ["independent",D],None):
+            with self.subTest(entry=entry):
+                result=preview(entry)
+                self.assertFalse(result["evidence_accepted"])
+                self.assertEqual(result["estimated_accepted_micro"],0)
+                self.assertFalse(result["spend_authorized"])
+                self.assertFalse(result["activation_authorized"])
+        self.assertTrue(preview(("independent",D))["evidence_accepted"])
+
+    def test_visual_evidence_and_approval_cannot_be_replayed(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        reviewer=Ed25519PrivateKey.generate()
+        buyer=Ed25519PrivateKey.generate()
+        key,buyer_key=public_key_hex(reviewer),public_key_hex(buyer)
+        evidence=MediaEvidence(self.request.digest,D,self.task.rubric_digest,key,D,190,
+                               tuple(sorted((g,"PASS") for g in IMAGE_GATES)))
+        def sign(value):
+            return replace(value,signature=reviewer.sign(value.message()).hex())
+        evidence=sign(evidence)
+        approval=buyer.sign(approval_message(self.request,evidence,buyer_key)).hex()
+        def preview(request,value,signature,now=100):
+            return acceptance_preview(request,value,result_digest=D,
+                reviewers={key:("independent",D)},buyer=buyer_key,now=now,
+                approval_signature=signature)
+        self.assertTrue(preview(self.request,evidence,approval)["evidence_accepted"])
+        self.assertFalse(preview(self.request,evidence,approval,now=190)["evidence_accepted"])
+        retry=replace(self.request,attempt="retry")
+        self.assertFalse(preview(retry,evidence,approval)["evidence_accepted"])
+        fresh=sign(replace(evidence,request=retry.digest))
+        self.assertFalse(preview(retry,fresh,approval)["evidence_accepted"])
+        for outcome in ("FAIL","UNKNOWN"):
+            failed=sign(replace(evidence,outcomes=tuple(
+                (gate,outcome if gate=="visual_rubric" else verdict)
+                for gate,verdict in evidence.outcomes)))
+            signed=buyer.sign(approval_message(self.request,failed,buyer_key)).hex()
+            result=preview(self.request,failed,signed)
+            self.assertFalse(result["evidence_accepted"])
+            self.assertEqual(result["estimated_accepted_micro"],0)
+
+
 class PNGWorkerRegressions(unittest.TestCase):
     @staticmethod
     def image(parts, *, color=2, height=1):
