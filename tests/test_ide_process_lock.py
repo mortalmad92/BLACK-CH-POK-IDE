@@ -114,5 +114,63 @@ class IDEProcessLockTests(unittest.TestCase):
         self.assertFalse(path.exists())
 
 
+    def test_import_does_not_start_diagnostics_or_create_chain_directory(self):
+        home = self.profile / "isolated-home"
+        home.mkdir()
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home),
+                   APPDATA=str(home), BLACKCHPOK_HOME=str(home / "profile"),
+                   BLACKCHPOK_NO_SAVE="1")
+        script = (
+            "import threading; import blackchpok_ide; "
+            "assert not any(t.name == 'BlackChpokSelfDiag' "
+            "for t in threading.enumerate()); "
+            "from blackchpok_ide.swarm_mesh import default_chain_dir; "
+            "assert not default_chain_dir(create=False).exists()"
+        )
+        result = subprocess.run([sys.executable, "-c", script],
+                                cwd=Path(lockfile.__file__).resolve().parents[1],
+                                env=env, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_duplicate_run_does_not_start_diagnostics(self):
+        from blackchpok_ide import run, self_diagnostics
+        with lockfile.Lock("fixture") as owner:
+            self.assertTrue(owner)
+            with patch.object(self_diagnostics, "start_background_diagnostics") as start:
+                self.assertEqual(run("fixture"), 2)
+                start.assert_not_called()
+
+    def test_diagnostics_started_only_under_owned_profile(self):
+        from contextlib import nullcontext
+        from blackchpok_ide import run, self_diagnostics, telemetry_store, main_window
+        from blackchpok_ide.config import Settings
+        workspace = self.profile / "project"
+        workspace.mkdir()
+        settings = Settings()
+        settings.remember_workspace(str(workspace))
+
+        def check_owned(path):
+            self.assertEqual(path, self.profile / "diagnostic_report.log")
+            with lockfile.Lock() as contender:
+                self.assertFalse(contender)
+
+        with patch.dict(os.environ, {"BLACKCHPOK_NO_SAVE": "0"}), \
+             patch.object(Settings, "load", return_value=settings), \
+             patch.object(telemetry_store, "telemetry_session", return_value=nullcontext(False)), \
+             patch.object(self_diagnostics, "start_background_diagnostics", side_effect=check_owned) as start, \
+             patch.object(main_window, "launch", return_value=0):
+            self.assertEqual(run(str(workspace)), 0)
+            start.assert_called_once()
+        with lockfile.Lock() as reopened:
+            self.assertTrue(reopened)
+
+        with patch.dict(os.environ, {"BLACKCHPOK_NO_SAVE": "yes"}), \
+             patch.object(Settings, "load", return_value=settings), \
+             patch.object(telemetry_store, "telemetry_session", return_value=nullcontext(False)), \
+             patch.object(self_diagnostics, "start_background_diagnostics") as start, \
+             patch.object(main_window, "launch", return_value=0):
+            self.assertEqual(run(str(workspace)), 0)
+            start.assert_not_called()
+
 if __name__ == '__main__':
     unittest.main()

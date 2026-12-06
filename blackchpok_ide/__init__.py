@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 
 from .config import APP_NAME, APP_VERSION, Settings, setup_logging
@@ -62,15 +63,17 @@ def run(workspace: str = "") -> int:
             settings.project_chosen = False
         else:
             settings.remember_workspace(str(folder))
+        # Importing the package or refusing a duplicate IDE must not run
+        # startup diagnostics against a profile owned by another instance.
+        if os.environ.get("BLACKCHPOK_NO_SAVE", "").strip().lower() not in {"1", "true", "yes"}:
+            from .self_diagnostics import start_background_diagnostics
+            start_background_diagnostics(lock.profile_directory / "diagnostic_report.log")
         return launch(settings)
     finally:
         try:
             resources.close()
         finally:
             lock.release()
-
-from .self_diagnostics import start_background_diagnostics
-start_background_diagnostics()
 
 try:
     from .cli_logger import setup_clean_terminal_logging

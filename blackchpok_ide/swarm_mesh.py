@@ -579,12 +579,14 @@ def verify_ed25519_signature(pub_hex: str, message: str, sig_hex: str) -> bool:
         return False
 
 
-def default_chain_dir() -> Path:
+def default_chain_dir(*, create: bool = True) -> Path:
+    """Resolve the legacy chain location without creating it for read-only callers."""
     if platform.system() == "Windows":
         base = Path.home() / "AppData" / "Roaming" / "BlackChpokIDE" / "chain"
     else:
         base = Path.home() / ".local" / "share" / "BlackChpokIDE" / "chain"
-    base.mkdir(parents=True, exist_ok=True)
+    if create:
+        base.mkdir(parents=True, exist_ok=True)
     return base
 
 

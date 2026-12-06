@@ -36,7 +36,7 @@ def main() -> int:
         os.environ["BLACKCHPOK_NO_SAVE"] = "1"
 
         from blackchpok_ide import config, i18n, main_window, run
-        from blackchpok_ide import swarm_mesh
+        from blackchpok_ide import lockfile
         settings = config.Settings()
         settings.remember_workspace(str(workspace))
         settings.first_run_done = True
@@ -76,6 +76,8 @@ def main() -> int:
                     assert self.has_project(), "Fixture project not selected"
                     assert self._project_root() == workspace.resolve()
                     assert self.swarm_p2p is None, "Legacy network activated"
+                    with lockfile.Lock() as contender:
+                        assert not contender, "Second instance acquired running IDE profile"
                     self.hide_welcome()
                     self.set_view("workspace")
                     self.open_live_studio()
@@ -114,6 +116,9 @@ def main() -> int:
             result = run(str(workspace))
         if result or errors or not completed:
             raise RuntimeError(f"IDE smoke failed: exit={result}, errors={errors}")
+        assert not lockfile.lock_path().exists(), "IDE metadata was not released"
+        with lockfile.Lock() as reopened:
+            assert reopened, "IDE native guard was not released"
         print("IDE_SMOKE_NORMAL_CLOSE_OK", flush=True)
     return 0
 
