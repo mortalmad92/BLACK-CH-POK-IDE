@@ -46,6 +46,22 @@ class WorkspaceDockTests(unittest.TestCase):
             self.root.tk.call("after", "cancel", job)
         self.root.destroy()
 
+    def test_slow_chat_events_yield_to_tk_and_preserve_fifo(self):
+        import queue
+        from unittest.mock import patch
+        from blackchpok_ide.chat_panel import ChatPanel
+
+        panel = Mock()
+        events = queue.Queue()
+        for value in (1, 2):
+            events.put(value)
+        panel.runner.events = events
+        with patch("blackchpok_ide.chat_panel.time.monotonic", side_effect=[0, 0.015]):
+            ChatPanel._poll_events(panel)
+        panel._handle_event.assert_called_once_with(1)
+        panel.after.assert_called_once_with(1, panel._poll_events)
+        self.assertEqual(events.get_nowait(), 2)
+
     def test_timer_cleanup_preserves_child_owned_tcl_commands(self):
         child = tk.Toplevel(self.root)
         job = child.after(60000, lambda: self.fail("Unexpected timer execution"))

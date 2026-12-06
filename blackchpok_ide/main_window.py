@@ -7267,7 +7267,8 @@ class BlackChpokIDE(tk.Tk):
                 # перше речення, обрізане до 90 символів.
                 first = " ".join(text.split()).split(". ")[0][:90]
                 self.executor.note_step(f"міркую: {first}", status=queue_engine.RUNNING)
-            self.task_center.refresh()
+            if self.task_center.winfo_viewable():
+                self.task_center.refresh()
         except Exception:  # noqa: BLE001 - журнал кроку не має ламати агента
             LOG.debug("Журнал кроку не оновився", exc_info=True)
 

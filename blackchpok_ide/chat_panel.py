@@ -3790,20 +3790,25 @@ class ChatPanel(tk.Frame):
             return False
 
     def _poll_events(self) -> None:
+        next_poll_ms = 90
         if self.runner:
+            deadline = time.monotonic() + 0.012
             try:
                 # Стрімінг сипле багато дрібних подій — обробляємо з запасом,
                 # інакше черга росте швидше, ніж ми її читаємо.
                 for _ in range(400):
                     event = self.runner.events.get_nowait()
                     self._handle_event(event)
+                    if time.monotonic() >= deadline:
+                        next_poll_ms = 1
+                        break
             except queue.Empty:
                 pass
         self._flush_stream()
         self._flush_activity_visual()
         try:
             if self._timer_alive():
-                self._events_after = self.after(90, self._poll_events)
+                self._events_after = self.after(next_poll_ms, self._poll_events)
         except tk.TclError:
             self._events_after = None
 
