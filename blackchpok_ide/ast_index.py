@@ -189,8 +189,11 @@ class Analysis:
 
 # ───────────────────────────────────────────────────────────────────────────────
 
-_CACHE: OrderedDict[str, Analysis] = OrderedDict()
+_CACHE: OrderedDict[str, tuple[Analysis, int]] = OrderedDict()
 _CACHE_LIMIT = 24
+# Source characters are a cheap retention proxy, not measured heap bytes.
+_CACHE_MAX_SOURCE_CHARS = 256 * 1024
+_CACHE_TOTAL_SOURCE_CHARS = 1024 * 1024
 _CACHE_LOCK = Lock()
 
 
@@ -367,7 +370,10 @@ def analyse(text: str, *, use_cache: bool = True) -> Analysis:
     """Розібрати Python-текст. Ніколи не кидає винятків."""
     started = time.perf_counter()
     key = digest(text)
-    cached = _cache_get(key) if use_cache else None
+    source_chars = len(text or "")
+    cacheable = use_cache and source_chars <= min(
+        _CACHE_MAX_SOURCE_CHARS, _CACHE_TOTAL_SOURCE_CHARS)
+    cached = _cache_get(key) if cacheable else None
     if cached is not None:
         cached.elapsed = (time.perf_counter() - started) * 1000
         return cached
@@ -387,8 +393,8 @@ def analyse(text: str, *, use_cache: bool = True) -> Analysis:
             text=(exc.text or "").rstrip(),
         )
         result.elapsed = (time.perf_counter() - started) * 1000
-        if use_cache:
-            _remember(key, result)
+        if cacheable:
+            _remember(key, result, source_chars=source_chars)
         return result
     except (ValueError, MemoryError, RecursionError) as exc:
         result.problem = SyntaxProblem(message=str(exc)[:160])
@@ -404,26 +410,32 @@ def analyse(text: str, *, use_cache: bool = True) -> Analysis:
     result.variables = [sym for sym in result.symbols if sym.kind == VARIABLE]
     result.metrics.imports = len(result.imports)
     result.elapsed = (time.perf_counter() - started) * 1000
-    if use_cache:
-        _remember(key, result)
+    if cacheable:
+        _remember(key, result, source_chars=source_chars)
     return result
 
 
 def _cache_get(key: str) -> Optional[Analysis]:
     with _CACHE_LOCK:
-        cached = _CACHE.get(key)
-        if cached is not None:
+        entry = _CACHE.get(key)
+        if entry is not None:
             _CACHE.move_to_end(key)
-        return cached
+            return entry[0]
+        return None
 
 
-def _remember(key: str, result: Analysis) -> None:
-    """Retain recently used analyses without exceeding the entry limit."""
+def _remember(key: str, result: Analysis, *, source_chars: int = 0) -> None:
+    """Bound retained source weight, not the process's actual RAM usage."""
+    weight = max(1, source_chars)
+    if weight > min(_CACHE_MAX_SOURCE_CHARS, _CACHE_TOTAL_SOURCE_CHARS):
+        return
     with _CACHE_LOCK:
-        _CACHE[key] = result
+        _CACHE[key] = (result, weight)
         _CACHE.move_to_end(key)
-        if len(_CACHE) > _CACHE_LIMIT:
-            _CACHE.popitem(last=False)
+        total = sum(entry[1] for entry in _CACHE.values())
+        while len(_CACHE) > _CACHE_LIMIT or total > _CACHE_TOTAL_SOURCE_CHARS:
+            _, (_, evicted_weight) = _CACHE.popitem(last=False)
+            total -= evicted_weight
 
 
 def clear_cache() -> None:

@@ -174,5 +174,85 @@ class OutlineCacheTests(unittest.TestCase):
         self.assertIsNot(index.analyse(texts[1]), results[1])
 
 
+class OutlineCacheWeightTests(unittest.TestCase):
+    def setUp(self):
+        from blackchpok_ide import ast_index
+        self.index = ast_index
+        self.index.clear_cache()
+        self.addCleanup(self.index.clear_cache)
+
+    def test_weight_budget_evicts_least_recently_used(self):
+        from unittest.mock import patch
+        index = self.index
+        with patch.multiple(index, _CACHE_MAX_SOURCE_CHARS=8,
+                            _CACHE_TOTAL_SOURCE_CHARS=10):
+            a, b, c = (index.Analysis(digest=k) for k in ("a", "b", "c"))
+            index._remember("a", a, source_chars=4)
+            index._remember("b", b, source_chars=4)
+            self.assertIs(index._cache_get("a"), a)
+            index._remember("c", c, source_chars=4)
+            self.assertIsNone(index._cache_get("b"))
+            self.assertIs(index._cache_get("a"), a)
+            self.assertIs(index._cache_get("c"), c)
+            self.assertEqual(sum(entry[1] for entry in index._CACHE.values()), 8)
+
+    def test_oversized_entry_does_not_evict_hot_entry(self):
+        from unittest.mock import patch
+        index = self.index
+        with patch.multiple(index, _CACHE_MAX_SOURCE_CHARS=4,
+                            _CACHE_TOTAL_SOURCE_CHARS=8):
+            a = index.Analysis(digest="a")
+            index._remember("a", a, source_chars=4)
+            index._remember("large", index.Analysis(digest="large"), source_chars=5)
+            self.assertIs(index._cache_get("a"), a)
+            self.assertIsNone(index._cache_get("large"))
+
+    def test_replacement_and_clear_accounting(self):
+        from unittest.mock import patch
+        index = self.index
+        with patch.multiple(index, _CACHE_MAX_SOURCE_CHARS=8,
+                            _CACHE_TOTAL_SOURCE_CHARS=10):
+            index._remember("a", index.Analysis(digest="a"), source_chars=6)
+            index._remember("b", index.Analysis(digest="b"), source_chars=4)
+            new = index.Analysis(digest="new")
+            index._remember("a", new, source_chars=2)
+            self.assertIs(index._cache_get("a"), new)
+            self.assertIsNotNone(index._cache_get("b"))
+            self.assertEqual(sum(entry[1] for entry in index._CACHE.values()), 6)
+            index.clear_cache()
+            self.assertEqual(sum(entry[1] for entry in index._CACHE.values()), 0)
+
+    def test_entry_limit_still_applies(self):
+        index = self.index
+        for i in range(index._CACHE_LIMIT + 1):
+            index._remember(str(i), index.Analysis(digest=str(i)), source_chars=1)
+        self.assertEqual(len(index._CACHE), index._CACHE_LIMIT)
+        self.assertIsNone(index._cache_get("0"))
+
+    def test_large_valid_source_is_analyzed_but_not_cached(self):
+        from unittest.mock import patch
+        index = self.index
+        source = "value = 1234567890\n"
+        with patch.object(index, "_CACHE_MAX_SOURCE_CHARS", 16):
+            result = index.analyse(source)
+            self.assertTrue(result.ok)
+            self.assertIsNotNone(result.tree)
+            self.assertEqual([symbol.name for symbol in result.variables], ["value"])
+            self.assertIsNone(index._cache_get(index.digest(source)))
+            self.assertIsNot(index.analyse(source), result)
+
+    def test_large_invalid_source_preserves_diagnostics_without_caching(self):
+        from unittest.mock import patch
+        index = self.index
+        source = "value = (\n" + " " * 30
+        with patch.object(index, "_CACHE_MAX_SOURCE_CHARS", 16):
+            result = index.analyse(source)
+            self.assertFalse(result.ok)
+            self.assertIsNotNone(result.problem)
+            self.assertEqual(result.problem.line, 1)
+            self.assertIsNone(index._cache_get(index.digest(source)))
+            self.assertIsNot(index.analyse(source), result)
+
+
 if __name__ == "__main__":
     unittest.main()
