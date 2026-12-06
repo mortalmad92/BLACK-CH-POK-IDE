@@ -258,6 +258,13 @@ class MixedMediaAdapter:
                 raise ValueError("Vision candidate outside contract")
             output.text.decode("utf-8",errors="strict")
             bundle=None
+        # Recovery may have taken long enough for the original grant to expire
+        # or be withdrawn. Never hand such a candidate to the reviewer.
+        if stop():
+            return None
+        client.policy.authorize(recipient=request.capability.peer)
+        if stop():
+            return None
         reviewed=self.review(request,output)
         if reviewed is None or stop():
             return None
@@ -276,6 +283,15 @@ class MixedMediaAdapter:
         artifact=output.digest if bundle is None else bundle.digest
         if self.publish(request,output,bundle,evidence) is not True:
             return None
+        # Persistence is not acceptance: do not sign a receipt after a
+        # callback has crossed a cancellation, consent or evidence boundary.
+        if stop():
+            return None
+        client.policy.authorize(recipient=request.capability.peer)
+        if stop():
+            return None
+        if int(self.clock())>=min(evidence.expires,request.expires):
+            raise PermissionError("Media acceptance expired during publication")
         receipt=MixedReceipt(self.plan.digest,node.piece_id,lease["attempt"],lease["inputs"],
             artifact,evidence.digest,self.acceptor,lease["worker"],lease["route"],
             lease["quote_micro"],min(evidence.expires,request.expires))
