@@ -1,5 +1,7 @@
 """Synthetic regressions for durable local operation receipts."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -102,11 +104,58 @@ class OperationJournalTests(unittest.TestCase):
         self.assertEqual(self.reopen().read_receipt(self.op, self.binding), Receipt("confirmed", evidence))
         self.assertFalse(self.reopen().begin(self.op, self.binding).acquired)
         # A locally damaged evidence reference must not look confirmed.
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("UPDATE operations SET evidence=? WHERE id=?", ("invalid", self.op))
         for method in (self.reopen().read_receipt, self.reopen().begin):
             with self.assertRaises(ValueError):
                 method(self.op, self.binding)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX mode bits; Windows ACLs are caller-owned")
+    def test_new_journal_private_and_permissive_existing_file_refused(self):
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        self.path.chmod(0o644)
+        with self.assertRaises(PermissionError):
+            self.reopen()
+        with self.assertRaises(PermissionError):
+            self.journal.begin(self.op, self.binding)
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o644)
+
+    def test_hard_link_refused_without_changing_original(self):
+        alias = self.path.with_name("alias.sqlite")
+        try:
+            os.link(self.path, alias)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"Hard links unavailable: {type(exc).__name__}")
+        with self.assertRaises(PermissionError):
+            OperationJournal(alias, self.scope)
+        with self.assertRaises(PermissionError):
+            self.journal.begin(self.op, self.binding)
+        alias.unlink()
+        self.assertEqual(self.reopen().summary(), Summary())
+
+    def test_symlink_and_directory_refused(self):
+        with self.assertRaises(PermissionError):
+            OperationJournal(self.path.parent, self.scope)
+        alias = self.path.with_name("symlink.sqlite")
+        try:
+            alias.symlink_to(self.path)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"Symlinks unavailable: {type(exc).__name__}")
+        with self.assertRaises(PermissionError):
+            OperationJournal(alias, self.scope)
+        self.assertEqual(self.reopen().summary(), Summary())
+
+    def test_existing_instance_refuses_replaced_same_scope_database(self):
+        self.assertTrue(self.journal.begin(self.op, self.binding).acquired)
+        replacement = self.path.with_name("replacement.sqlite")
+        OperationJournal(replacement, self.scope, create=True)
+        os.replace(replacement, self.path)
+        for method in (self.journal.begin, self.journal.read_receipt):
+            with self.assertRaises(PermissionError):
+                method(self.op, self.binding)
+        # A new instance cannot detect rollback without a separately pinned
+        # identity. This test checks containment of the existing instance only.
+        self.assertEqual(self.reopen().summary(), Summary())
 
     def test_process_exit_preserves_claim_and_recorded_evidence(self):
         script = """

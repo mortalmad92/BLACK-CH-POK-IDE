@@ -11,8 +11,10 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+import os
 import re
 import sqlite3
+import stat
 from uuid import uuid4
 
 MAX_OPERATIONS = 4096
@@ -56,6 +58,10 @@ class OperationJournal:
     A pending row may represent a running operation OR an interrupted one.
     Only the original claim holder can record its outcome. A caller must
     reconcile uncertain effects separately; this class never retries them.
+
+    The caller must supply a trusted private local profile directory (including
+    Windows ACLs). File identity checks detect ordinary replacement during this
+    instance, not hostile same-user races or rollback across process restarts.
     """
 
     def __init__(self, path: Path, scope: str, *, create: bool = False):
@@ -63,8 +69,14 @@ class OperationJournal:
         self.scope = _opaque(scope)
         if create:
             # Never replace an old journal or silently recreate a lost one.
-            with self.path.open("xb"):
-                pass
+            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                info = os.fstat(fd)
+                self._identity = (info.st_dev, info.st_ino)
+            finally:
+                os.close(fd)
+        else:
+            self._identity = self._file_identity()
         with self._transaction() as db:
             if create:
                 db.execute("CREATE TABLE metadata (version INTEGER NOT NULL, scope TEXT NOT NULL)")
@@ -82,16 +94,39 @@ class OperationJournal:
             # Fail closed if an expected table is absent.
             db.execute("SELECT id, binding, claim, state, evidence FROM operations LIMIT 0")
 
+    def _file_identity(self) -> tuple[int, int]:
+        try:
+            info = self.path.lstat()
+        except FileNotFoundError as exc:
+            raise sqlite3.OperationalError("Operation journal missing") from exc
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or getattr(info, "st_file_attributes", 0)
+                & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)):
+            raise PermissionError("Operation journal must be a regular unaliased file")
+        if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+            raise PermissionError("Operation journal requires owner-only permissions")
+        if not info.st_ino:
+            raise PermissionError("Operation journal file identity unavailable")
+        return info.st_dev, info.st_ino
+
+    def _check_file(self):
+        if self._file_identity() != self._identity:
+            raise PermissionError("Operation journal replaced; recovery required")
+
     @contextmanager
     def _transaction(self):
         # rw forbids accidental creation if the receipt file disappears.
+        self._check_file()
         db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True,
                              timeout=2.0, isolation_level=None)
         try:
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
+            self._check_file()
             yield db
+            self._check_file()
             db.commit()
+            self._check_file()
         except BaseException:
             if db.in_transaction:
                 db.rollback()
