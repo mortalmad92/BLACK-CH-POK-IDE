@@ -1,4 +1,4 @@
-# BlackChpok Light Node 0.1 — independent prototype
+# BlackChpok Light Node 0.1.1 — independent prototype
 
 [Master roadmap and readiness register (UA)](../docs/MASTER_ROADMAP.md).
 
@@ -17,6 +17,7 @@ Create a dedicated virtual environment if desired. From this directory:
 
     python -m pip install .
     python -m blackchpok_light forecast --minted-micro 1000001000560 --nodes 1000
+    python -m blackchpok_light status
 
 For a LAN trial, create a private local directory outside the repository,
 and replace PATH_TO_PRIVATE_KEY below with a new file in that directory:
@@ -73,12 +74,12 @@ authorization. No automatic minting after the schedule.
   peer discovery, reconnection, useful service, rejection of fake receipts
   and agreement on the resulting finalized balance before public payouts.
 
-
 ## Discovery, link diagnostics and wallet cabinet
 
     python -m blackchpok_light discover
     python -m blackchpok_light benchmark --host LAN_PEER_IP --public SERVICE_PUBLIC_HEX
     python -m blackchpok_light wallet --key PATH_TO_PRIVATE_WALLET_PEM
+    python -m blackchpok_light status
 
 The discovery command queries public Mainline DHT bootstrap routers using a
 distinct experimental Light Node info hash. It correlates get_peers replies
@@ -112,3 +113,12 @@ Host singleton enforcement is cooperative, not Sybil resistance.
 No hardware fingerprint, IP address, or local process count can establish
 unique physical machines on a permissionless network. A separate independently
 audited identity-admission and minute-settlement policy is required.
+
+## Changes in 0.1.1 (this branch)
+
+- `status` command: local process/host diagnostics (stdlib only).
+- `serve` now emits version, process sample and host load at startup.
+- Stronger singleton error message; cooperative single-instance behaviour unchanged.
+- Wallet cabinet: bilingual UA/EN labels, clearer password rules, explicit backup warning after create.
+- Version flag and richer structured JSON status emission.
+- All reward / activation flags remain false. No consensus or spending authority added.

@@ -6,92 +6,165 @@ import json
 from pathlib import Path
 import time
 
+__version__ = "0.1.1"
+
 
 def emit(result):
-    print(json.dumps(result, sort_keys=True), flush=True)
+    print(json.dumps(result, sort_keys=True, ensure_ascii=False), flush=True)
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="blackchpok-light")
+    parser = argparse.ArgumentParser(
+        prog="blackchpok-light",
+        description="BlackChpok Light Node — independent CPU-only reachability prototype",
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
+
     init = commands.add_parser("init", help="Create a separate service identity")
     init.add_argument("--key", type=Path, required=True)
+
     serve = commands.add_parser("serve", help="Serve signed reachability challenges only")
     serve.add_argument("--key", type=Path, required=True)
     serve.add_argument("--host", default="127.0.0.1", help="Explicit bind address; loopback by default")
     serve.add_argument("--port", type=int, default=39931)
+
     check = commands.add_parser("probe", help="Verify a pinned peer's fresh signed response")
     check.add_argument("--host", default="127.0.0.1")
     check.add_argument("--port", type=int, default=39931)
     check.add_argument("--public", required=True)
     check.add_argument("--watch", action="store_true", help="Observe reachability every 60 seconds; no rewards")
+
     bench = commands.add_parser("benchmark", help="Measure a pinned peer link (not ISP speed)")
     bench.add_argument("--host", default="127.0.0.1")
     bench.add_argument("--port", type=int, default=39931)
     bench.add_argument("--public", required=True)
     bench.add_argument("--attempts", type=int, default=3)
+
     discover = commands.add_parser("discover", help="Scan experimental IPv4 DHT; endpoints are untrusted")
     discover.add_argument("--port", type=int, default=39931)
     discover.add_argument("--announce", action="store_true", help="Explicitly publish public endpoint hints")
+
     cabinet = commands.add_parser("wallet", help="Open independent review-only wallet cabinet")
     cabinet.add_argument("--key", type=Path, required=True)
+
     budget = commands.add_parser("forecast", help="Calculate proposed 20-year reward budgets")
     budget.add_argument("--minted-micro", type=int, required=True)
     budget.add_argument("--nodes", type=int, required=True)
+
+    status = commands.add_parser("status", help="Emit local diagnostics (no network, no rewards)")
+
     args = parser.parse_args(argv)
     if hasattr(args, "port") and not 1 <= args.port <= 65535:
         parser.error("Port must be between 1 and 65535.")
+
     try:
         if args.command == "forecast":
             from .economics import forecast
             emit(forecast(args.minted_micro, args.nodes))
             return 0
+
+        if args.command == "status":
+            from . import metrics
+            from .singleton import LOCK_PORT
+            payload = {
+                "status": "LIGHT_NODE_STATUS",
+                "version": __version__,
+                "singleton_lock_port": LOCK_PORT,
+                "process": metrics.sample_process(),
+                "host": metrics.sample_host_load(),
+                "reward_eligible": False,
+                "activation_authorized": False,
+            }
+            emit(payload)
+            return 0
+
         if args.command == "discover":
             from .dht import MainlineDhtClient
-            result = MainlineDhtClient(service_port=args.port).discover_and_announce(max_hops=4, announce=args.announce)
-            emit(dict(result, status="DHT_RESPONSES_RECEIVED" if result["dht_nodes_responded"] else "DHT_UNCONFIRMED",
-                      reward_eligible=False, activation_authorized=False))
+            result = MainlineDhtClient(service_port=args.port).discover_and_announce(
+                max_hops=4, announce=args.announce
+            )
+            emit(
+                dict(
+                    result,
+                    status="DHT_RESPONSES_RECEIVED" if result["dht_nodes_responded"] else "DHT_UNCONFIRMED",
+                    reward_eligible=False,
+                    activation_authorized=False,
+                )
+            )
             return 0 if result["dht_nodes_responded"] else 2
+
         if args.command == "wallet":
             from .cabinet import run
             return run(args.key)
+
         from cryptography.exceptions import InvalidSignature
         from . import transport
+
         if args.command == "init":
-            emit({"status": "IDENTITY_CREATED", "service_public": transport.init_key(args.key),
-                  "reward_eligible": False, "activation_authorized": False})
+            emit(
+                {
+                    "status": "IDENTITY_CREATED",
+                    "service_public": transport.init_key(args.key),
+                    "reward_eligible": False,
+                    "activation_authorized": False,
+                }
+            )
             return 0
+
         if args.command == "benchmark":
             result = transport.benchmark(args.host, args.port, args.public, args.attempts)
             emit(result)
             return 0 if result["samples"] else 2
+
         if args.command == "serve":
             from .singleton import host_lease
+            from . import metrics
+
             key = transport.load_key(args.key)
             with host_lease(), transport.make_server(args.host, args.port, key) as server:
-                emit({"status": "REACHABILITY_SERVICE_RUNNING", "service_public": transport.public_hex(key),
-                      "host": args.host, "port": server.server_address[1],
-                      "reward_eligible": False, "activation_authorized": False})
+                bound_port = server.server_address[1]
+                emit(
+                    {
+                        "status": "REACHABILITY_SERVICE_RUNNING",
+                        "version": __version__,
+                        "service_public": transport.public_hex(key),
+                        "host": args.host,
+                        "port": bound_port,
+                        "process": metrics.sample_process(),
+                        "host_load": metrics.sample_host_load(),
+                        "reward_eligible": False,
+                        "activation_authorized": False,
+                    }
+                )
                 server.serve_forever(poll_interval=0.5)
             return 0
+
+        # probe (default path)
         while True:
             start = time.monotonic()
             try:
                 emit(transport.probe(args.host, args.port, args.public))
             except (OSError, ValueError, InvalidSignature):
-                emit({"status": "REACHABILITY_UNCONFIRMED", "reward_eligible": False,
-                      "activation_authorized": False})
+                emit(
+                    {
+                        "status": "REACHABILITY_UNCONFIRMED",
+                        "reward_eligible": False,
+                        "activation_authorized": False,
+                    }
+                )
                 if not args.watch:
                     return 2
             if not args.watch:
                 return 0
             time.sleep(max(0, 60 - (time.monotonic() - start)))
+
     except KeyboardInterrupt:
         return 0
     except ImportError:
         emit({"status": "DEPENDENCY_UNAVAILABLE", "activation_authorized": False})
         return 2
-    except (OSError, ValueError, RuntimeError):
+    except (OSError, ValueError, RuntimeError, PermissionError):
         emit({"status": "OPERATION_REFUSED", "activation_authorized": False})
         return 2
 
