@@ -150,6 +150,21 @@ class RunnerLoopTests(unittest.TestCase):
                   if c.args and c.args[0] == "tool_result"]
         self.assertEqual(events[0]["source_check"], "unavailable")
 
+    def test_repair_request_does_not_end_in_assistant_prefill(self):
+        self.runner.agent_settings.stream = False
+        self.runner.model_caps = None
+        self.runner.tools_enabled = False
+        self.runner.session.runtime_notice = "Missing evidence."
+        history = [{"role": "user", "content": "Inspect the result."},
+                   {"role": "assistant", "content": "Done."},
+                   {"role": "system", "content": "Missing evidence."}]
+        client = Mock()
+        self.runner._ask(client, history, [])
+        sent = client.chat.call_args.args[0]
+        self.assertEqual([m["role"] for m in sent], ["system", "user", "assistant", "user"])
+        self.assertEqual(sent[0]["content"], "Missing evidence.")
+        self.assertEqual(len(history), 3)
+
     def test_missing_evidence_recovers_without_automatic_write(self):
         self.require_file()
         self.run_script(

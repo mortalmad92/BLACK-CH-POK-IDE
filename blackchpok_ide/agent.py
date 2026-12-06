@@ -6242,6 +6242,13 @@ class AgentRunner:
                                       if m.get("role") == "system")
             messages = [{"role": "system", "content": system_text},
                         *(m for m in messages if m.get("role") != "system")]
+        # A bounded repair follows a completed assistant answer. The merged
+        # system feedback alone leaves that answer in the prefill position.
+        if (messages and messages[-1].get("role") == "assistant"
+                and not messages[-1].get("tool_calls")
+                and (self.session.runtime_notice or self.session.runtime_feedback)):
+            messages = [*messages, {"role": "user", "content":
+                        "Continue the original request using the runtime feedback."}]
         tools_arg = schemas
         caps = self.model_caps
         if tools_arg and caps is not None and not caps.native_tools:
