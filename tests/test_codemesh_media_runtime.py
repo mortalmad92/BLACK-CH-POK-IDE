@@ -121,6 +121,78 @@ class MediaRuntimeTests(unittest.TestCase):
         self.assertIsNone(service._output)
         self.assertIsNone(service._uncertain)
 
+    def test_restart_after_admission_before_backend_launch(self):
+        service,client,_=self.service()
+        self.assertTrue(client.upload(io.BytesIO(PROMPT),sha256(PROMPT).hexdigest()))
+        # Simulate the durable admission/launch gap without starting a model.
+        self.assertTrue(service.store.claim_job(self.request.digest,
+                                               self.request.expires,now=100))
+        restarted,client,_=self.service()
+        with patch.object(restarted.backend,"run") as run:
+            report=client.submit()
+            self.assertEqual(report["state"],"deferred")
+            self.assertIs(report["spend_authorized"],False)
+            self.assertIsNone(restarted._thread)
+            self.assertIsNone(client.result())
+            run.assert_not_called()
+
+    def test_completed_attempt_is_not_rerun_after_restart(self):
+        service,client,_=self.service()
+        self.assertTrue(client.upload(io.BytesIO(PROMPT),sha256(PROMPT).hexdigest()))
+        client.submit()
+        service._thread.join(timeout=3)
+        self.assertFalse(service._thread.is_alive())
+        self.assertEqual(client.status()["state"],"completed")
+        restarted,client,_=self.service()
+        with patch.object(restarted.backend,"run") as run:
+            report=client.submit()
+            self.assertEqual(report["state"],"deferred")
+            self.assertNotIn("result",report)
+            self.assertIs(report["spend_authorized"],False)
+            self.assertIsNone(client.result())
+            self.assertIsNone(restarted._thread)
+            run.assert_not_called()
+
+    def test_revoked_grant_blocks_reopened_client_and_provider(self):
+        from blackchpok_ide.codemesh_protocol import canonical
+
+        service,client,_=self.service()
+        self.assertTrue(client.upload(io.BytesIO(PROMPT),sha256(PROMPT).hexdigest()))
+        service.policy.revoke()
+        restarted,client,_=self.service()
+        with patch.object(restarted.backend,"run") as run:
+            with self.assertRaises(PermissionError):
+                client.submit()
+            with self.assertRaises(PermissionError):
+                client.result()
+            # Test provider enforcement independently of the local client gate
+            # using the synthetic signed in-process fixture only.
+            with self.assertRaises(PermissionError):
+                client.transport._exchange("job",canonical({"request":self.request.digest}),
+                                           self.request,client.policy)
+            self.assertIsNone(restarted._thread)
+            run.assert_not_called()
+            self.assertEqual(client.cancel()["state"],"canceled")
+
+    def test_fresh_attempt_with_separate_grant_after_interruption(self):
+        from dataclasses import replace
+
+        service,client,_=self.service()
+        self.assertTrue(client.upload(io.BytesIO(PROMPT),sha256(PROMPT).hexdigest()))
+        self.assertTrue(service.store.claim_job(self.request.digest,
+                                               self.request.expires,now=100))
+        old_digest=self.request.digest
+        # service() provisions explicit synthetic consent for this new attempt.
+        self.request=replace(self.request,attempt="retry-attempt")
+        self.assertNotEqual(self.request.digest,old_digest)
+        restarted,client,_=self.service()
+        client.submit()
+        restarted._thread.join(timeout=3)
+        self.assertFalse(restarted._thread.is_alive())
+        self.assertEqual(client.status()["state"],"completed")
+        self.assertIsNotNone(client.result())
+        self.assertFalse(restarted.store.claim_job(old_digest,200,now=100))
+
     def test_native_vision_requires_loaded_model(self):
         from dataclasses import replace
         from PIL import Image
