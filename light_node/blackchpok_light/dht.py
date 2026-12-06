@@ -82,7 +82,8 @@ def bdecode(data: bytes, idx: int = 0, depth: int = 0) -> tuple[Any, int]:
     if ch.isdigit():
         colon = data.index(b":", idx)
         length = int(data[idx:colon])
-        start = colon + 1\n        end = start + length
+        start = colon + 1
+        end = start + length
         if end > len(data):
             raise ValueError("Truncated bencode string")
         return data[start:end], end
