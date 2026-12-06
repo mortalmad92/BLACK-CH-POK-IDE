@@ -33,8 +33,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install cryptographic dependencies
-        run: python -m pip install "cryptography>=42.0.0" "argon2-cffi>=23.1.0" "keyring>=25,<26"
+      - name: Install cryptographic and wallet import dependencies
+        run: python -m pip install "cryptography>=42.0.0" "argon2-cffi>=23.1.0" "keyring>=25,<26" "pillow>=10.0.0"
+      - name: Verify wallet UI imports without opening a wallet
+        run: python -c "import blackchpok_ide.wallet_dialog"
       - name: Compile portable key code
         run: python -m compileall -q blackchpok_ide/portable_key_vault.py blackchpok_ide/swarm_mesh.py tests/test_portable_key_vault.py
       - name: Run portable security tests (synthetic keys only)
