@@ -652,6 +652,24 @@ class WorkspaceDockTests(unittest.TestCase):
         action.assert_called_once_with()
         card.destroy()
 
+    def test_consecutive_model_writes_cannot_save_partial_animation_frames(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import config, theme
+        from blackchpok_ide.tabs import EditorTabs
+
+        tabs = EditorTabs(self.root, theme.Theme(self.root), config.Settings())
+        with TemporaryDirectory() as folder:
+            for name in ("index.html", "styles.css"):
+                path = Path(folder) / name
+                source = name * 50
+                path.write_text(source, encoding="utf-8")
+                tabs.show_model_text(path, source, typewrite=True)
+            tabs.flush_modified()
+            for path in (Path(folder) / "index.html", Path(folder) / "styles.css"):
+                self.assertEqual(path.read_text(encoding="utf-8"), path.name * 50)
+                self.assertEqual(tabs.by_path(path).get_text(), path.name * 50)
+
     def test_workspace_dashboard_and_message_cards_use_readable_spacing(self):
         from blackchpok_ide import theme
         from blackchpok_ide.tabs import EditorTabs
