@@ -26,7 +26,8 @@ from __future__ import annotations
 import tkinter as tk
 from typing import Callable, Optional
 
-from . import pulse, queue_engine, task_executor, theme, widgets
+from . import i18n, pulse, queue_engine, task_executor, theme, widgets
+from .live_studio_state import operation_snapshot
 
 #: Кольори статусів: читаються одним поглядом.
 STATUS_COLOURS = {
@@ -99,7 +100,24 @@ class TaskCenter(tk.Frame):
         self._last_selected: str = ""
         self._detail_signature: tuple = ()
         self._build()
+        self._language_root = self.winfo_toplevel()
+        self._language_binding = self._language_root.bind(
+            i18n.LANGUAGE_CHANGED, self._language_changed, add="+")
+        self.bind("<Destroy>", self._destroyed, add="+")
         self.refresh()
+
+    def _language_changed(self, event=None) -> None:
+        self._signature = ()
+        self._detail_signature = ()
+        self.refresh()
+
+    def _destroyed(self, event) -> None:
+        if event.widget is self and self._language_binding:
+            try:
+                self._language_root.unbind(i18n.LANGUAGE_CHANGED, self._language_binding)
+            except tk.TclError:
+                pass
+            self._language_binding = None
 
     # ── побудова ───────────────────────────────────────────────────────────
     def _build(self) -> None:
@@ -512,9 +530,9 @@ class TaskCenter(tk.Frame):
     def _paint_rows(self) -> None:
         """Перемалювати список кроків (лише коли вміст справді змінився)."""
         tasks = self._visible_tasks()
-        signature = (self._chat_id(), tuple(
+        signature = (self._chat_id(), i18n.get_lang(), tuple(
             (task.id, task.status, task.number, task.current_step,
-             task.title, len(task.history))
+             task.title, len(task.history), task.recovery_required is True)
             for task in tasks
         ))
         selected = self.selected_id
@@ -599,9 +617,12 @@ class TaskCenter(tk.Frame):
 
         # Другий рядок: поточна операція або причина помилки.
         subtitle = task_executor.describe_status(task)
+        if task.recovery_required is True:
+            subtitle = "\n".join(filter(None, (subtitle, i18n.tr("operations.recovery_required"))))
         if subtitle and subtitle != task.status_label:
             sub = tk.Label(row, text=subtitle, bg=bg,
-                           fg=(theme.ERROR if status == queue_engine.FAILED
+                           fg=(theme.WARN if task.recovery_required is True
+                               else theme.ERROR if status == queue_engine.FAILED
                                else theme.FG_FAINT),
                            font=theme.font(8), justify="left", anchor="w",
                            wraplength=wrap)
@@ -668,10 +689,13 @@ class TaskCenter(tk.Frame):
     # ── деталі ─────────────────────────────────────────────────────────────
     def _paint_details(self) -> None:
         task = self._selected()
+        operations = operation_snapshot(getattr(task, "operation_summary", {}))
+        recovery_required = getattr(task, "recovery_required", False) is True
         signature = (
             task.id if task is not None else "",
             task.status if task is not None else "",
             len(task.history) if task is not None else 0,
+            operations, recovery_required, i18n.get_lang(),
         )
         if signature == self._detail_signature:
             return
@@ -730,6 +754,17 @@ class TaskCenter(tk.Frame):
                   colour=colour)
         if task.current_step:
             paragraph(task.current_step, colour=theme.ACCENT)
+
+        section(i18n.tr("operations.title"))
+        if recovery_required:
+            paragraph(i18n.tr("operations.recovery_detail"), colour=theme.WARN)
+        message = "operations.summary" if operations.status == "available" else "operations." + operations.status
+        paragraph(i18n.tr(message, pending=operations.pending,
+                          confirmed=operations.confirmed, uncertain=operations.uncertain),
+                  colour=(theme.WARN if operations.status == "unavailable"
+                          or operations.pending or operations.uncertain else theme.FG_DIM))
+        if operations.status == "available":
+            paragraph(i18n.tr("operations.recorded_note"))
 
         if task.depends_on:
             section("ЗАЛЕЖНОСТІ")

@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass
 from functools import cached_property
 import re
 
-from .codemesh_protocol import commitment, digest_value, integer
+from .codemesh_protocol import commitment, digest_value, identifier, integer
 from .codemesh_media_protocol import MediaRequest, IMAGE_OUTPUT
 
 IMAGE_GATES=frozenset(("integrity","scope","decode","dimensions","visual_rubric"))
@@ -68,6 +68,19 @@ def approval_message(request,evidence,buyer):
                                     [request.digest,evidence.digest,buyer]))
 
 
+def _independent_reviewer(trusted,request,evidence):
+    """Reject malformed local enrollment, not just matching operator names."""
+    if type(trusted) is not tuple or len(trusted)!=2:
+        return False
+    operator,environment=trusted
+    try:
+        identifier(operator)
+        digest_value(environment)
+    except ValueError:
+        return False
+    return operator!=request.capability.operator and environment==evidence.environment
+
+
 def acceptance_preview(request,evidence,*,result_digest,reviewers,buyer,now,
                        approval_signature=""):
     """Trusted caller supplies the result digest and enrolled reviewer map.
@@ -90,8 +103,7 @@ def acceptance_preview(request,evidence,*,result_digest,reviewers,buyer,now,
         and now<min(request.expires,evidence.expires,request.task.deadline)
         and evidence.expires<=request.task.deadline
         and evidence.reviewer not in (buyer,request.capability.peer)
-        and type(trusted) is tuple and len(trusted)==2
-        and trusted[0]!=request.capability.operator and trusted[1]==evidence.environment
+        and _independent_reviewer(trusted,request,evidence)
         and required.issubset(dict(evidence.outcomes))
         and all(v=="PASS" for _,v in evidence.outcomes)
         and _signature(evidence.reviewer,evidence.message(),evidence.signature))

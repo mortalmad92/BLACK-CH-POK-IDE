@@ -1,4 +1,4 @@
-# BLACKCHPOK IDE
+# BLACK·CH·POK IDE
 
 ### Autonomous AI Development Environment & Distributed Intelligence Platform
 

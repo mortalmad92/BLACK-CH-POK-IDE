@@ -48,6 +48,7 @@ from . import (
     diff_stats,
     header_bar,
     icons,
+    i18n,
     layout_profiles,
     workspace_geometry,
     longchat,
@@ -448,6 +449,7 @@ class BlackChpokIDE(tk.Tk):
         self._resize_after: Optional[str] = None
         self._ui_queue: "queue.Queue[tuple[object, tuple[object, ...]]]" = queue.Queue()
         self._running_task_id = ""
+        self._running_operation_dispatch_id = ""
         self._setup_busy = False
         self._welcome_shown = False
         self._setup_note = ""
@@ -587,6 +589,8 @@ class BlackChpokIDE(tk.Tk):
         self.agent.skill_book = self.skill_book
         self.agent.mcp_manager = self.mcp_manager
         self.agent.on_finished = self._on_agent_finished
+        self.agent.on_operation_finished = self._on_operation_finished
+        self.agent.on_operation_update = self._on_operation_update
         self.agent.settings_ref = self.settings
         # «Що в цьому файлі» — роутер не бачить вікна, тож активний файл
         # редактора підставляє агент через цей провайдер.
@@ -3901,6 +3905,8 @@ class BlackChpokIDE(tk.Tk):
         Так старт ніколи не блокується мережею.
         """
         limit = int(getattr(self, "_context_limit", 0) or 0)
+        if runtime.embedded_url(str(getattr(self.settings.llm, "base_url", "") or "")):
+            limit = self._native_context_limit() or limit
         # ── Хмара: вікно задає провайдер, а не локальні налаштування ───────
         # ``engine.ctx_size`` — це скільки контексту ми ПОПРОСИЛИ у власного
         # рушія (типово 16384). До хмари воно не має жодного стосунку, але
@@ -4052,6 +4058,10 @@ class BlackChpokIDE(tk.Tk):
             return 0
         if not getattr(engine, "loaded", False):
             return 0
+        context = getattr(engine, "context", None)
+        actual = int(getattr(context, "n_ctx", 0) or 0)
+        if actual > 0:
+            return actual
         model = getattr(engine, "model", None)
         if model is None:
             return 0
@@ -4059,12 +4069,8 @@ class BlackChpokIDE(tk.Tk):
             described = model.describe()
         except Exception:                            # noqa: BLE001
             return 0
-        # ``describe()`` віддає словник із фактичними числами рушія.
-        if isinstance(described, dict):
-            return int(described.get("context_actual")
-                       or described.get("context") or 0)
-        context = getattr(engine, "context", None)
-        return int(getattr(context, "n_ctx", 0) or 0)
+        # Do not substitute training capacity for an allocated context.
+        return int(described.get("context_actual") or 0) if isinstance(described, dict) else 0
 
     def _apply_code_from_chat(self, code: str, key: str) -> None:
         editor = self.tabs.current()
@@ -4442,10 +4448,8 @@ class BlackChpokIDE(tk.Tk):
         self._close_project_gate()
         self._hide_welcome()
         self.chat.reset()
-        try:
-            self.agent.session.reset()
-        except AttributeError:
-            LOG.debug("Сесія агента ще не створена", exc_info=True)
+        # Restore the new chat's own empty history, constraints and digest.
+        self._load_chat_context(chat.id)
         self.chat_list.refresh()
         self._sync_chat_title()
         self._sync_chat_model()
@@ -5910,6 +5914,19 @@ class BlackChpokIDE(tk.Tk):
         if (owner and owner != self._active_chat_id()) or not self._chat_folder_ready():
             self.set_status("Крок черги не належить поточному робочому проєкту.")
             return False
+        if self.agent.busy:
+            return False
+        if task.recovery_required and not task.operation_scope:
+            self._pause_operation_task(task, i18n.tr("operation.legacy_recovery_unavailable"))
+            return False
+        try:
+            operation_context = self.task_queue.prepare_operation_context(
+                task.id, Path(self.workspace), chat_id=owner or self._active_chat_id())
+        except Exception as exc:
+            message = i18n.tr("operation.binding_mismatch" if isinstance(exc, ValueError)
+                              else "operation.storage_unavailable")
+            self._pause_operation_task(task, message)
+            return False
         # Крок зі скіла виконує саме скіл: його інструкція важливіша за
         # загальний текст кроку.
         if task.skill:
@@ -5918,6 +5935,7 @@ class BlackChpokIDE(tk.Tk):
                 prompt = self._skill_prompt(skill)
         self._plan_step_active = True
         self._running_task_id = task.id
+        self._running_operation_dispatch_id = operation_context.dispatch_id
         self.show_chat(True)
         self._set_agent_state("працює")
         label = f"{task.number:02d}" if task.number else "—"
@@ -5930,10 +5948,25 @@ class BlackChpokIDE(tk.Tk):
         # ``plan_step=True``: це готовий крок плану. Розбивати його вдруге
         # не можна — інакше замість виконання запускалось нове планування
         # (рекурсія, у якій агент не робив жодної файлової дії).
-        started = self.chat._send(prompt, deep=False, plan_step=True)
+        try:
+            started = self.chat._send(prompt, deep=False, plan_step=True,
+                                      operation_context=operation_context)
+        except Exception:
+            # A callback may have launched the worker before raising. Preserve
+            # its scope; the executor will pause rather than replay this attempt.
+            self._plan_step_active = False
+            self._running_task_id = ""
+            self._running_operation_dispatch_id = ""
+            raise
         if not started:
             self._plan_step_active = False
             self._running_task_id = ""
+            self._running_operation_dispatch_id = ""
+            try:
+                self.task_queue.release_unstarted_operation(operation_context)
+            except Exception:
+                self._pause_operation_task(task, i18n.tr("operation.storage_unavailable"))
+                return False
             self._set_agent_state("очікує")
             if chat is not None:
                 waiting = any(
@@ -6325,7 +6358,7 @@ class BlackChpokIDE(tk.Tk):
         wanted = task_executor.TaskValidator.paths_in_task_text(step_text)
         if wanted:
             missing_steps = [name for name in sorted(wanted)
-                             if not self._file_exists_anywhere(root, name)]
+                             if not task_executor.TaskValidator.workspace_file(root, name)]
             if missing_steps:
                 return (False, "крок просив створити файли, яких немає на "
                                "диску: " + ", ".join(missing_steps[:3]))
@@ -6616,7 +6649,63 @@ class BlackChpokIDE(tk.Tk):
                 pass
         threading.Thread(target=_bg, daemon=True, name="ChatGpuTelemetryBg").start()
 
-    def _on_agent_finished(self, ok: bool, text: str) -> None:
+    def _pause_operation_task(self, task, message: str, *, unavailable: bool = True) -> None:
+        """Pause without invoking Tk callbacks from an operation worker."""
+        task.recovery_required = True
+        if unavailable:
+            task.operation_summary = queue_engine.sanitize_operation_summary(
+                {"status": "unavailable"})
+        saved = self.task_queue.on_change
+        self.task_queue.on_change = None
+        try:
+            self.task_queue.mark_paused(task.id, message)
+        finally:
+            self.task_queue.on_change = saved
+        if self.executor.current_id == task.id:
+            self.executor.current_id = ""
+        if getattr(self, "_running_task_id", "") == task.id:
+            self._running_task_id = ""
+            self._running_operation_dispatch_id = ""
+            self._plan_step_active = False
+        self._ui_call(self.set_status, message)
+        self._ui_call(self._update_queue_badge)
+
+    def _on_operation_update(self, context, summary: dict) -> bool:
+        recorded = self.task_queue.record_operation_summary(context, summary)
+        if self.task_queue.operation_task(context) is not None:
+            self._ui_call(self._update_queue_badge)
+        return recorded
+
+    def _on_operation_finished(self, context, ok: bool, text: str, summary: dict) -> None:
+        with self.task_queue._save_lock:
+            task = self.task_queue.operation_task(context)
+            if task is None:
+                return
+            recorded = self._on_operation_update(context, summary)
+            if (getattr(self, "_running_task_id", "") != task.id
+                    or getattr(self, "_running_operation_dispatch_id", "") != context.dispatch_id
+                    or self.executor.current_id != task.id or not task.active):
+                return
+            clean = queue_engine.sanitize_operation_summary(task.operation_summary)
+            if not recorded or clean["status"] != "available":
+                self._pause_operation_task(task, i18n.tr("operation.storage_unavailable"))
+                return
+            try:
+                bound = (Path(self.workspace).resolve() == Path(context.workspace).resolve()
+                         and self._active_chat_id() == context.chat_id)
+            except (OSError, ValueError, RuntimeError):
+                bound = False
+            if not bound:
+                self._pause_operation_task(task, i18n.tr("operation.binding_mismatch"),
+                                           unavailable=False)
+                return
+            if clean["pending"] or clean["uncertain"]:
+                self._pause_operation_task(task, text or i18n.tr("operation.storage_unavailable"),
+                                           unavailable=False)
+                return
+            self._on_agent_finished(ok, text, operation_context=context)
+
+    def _on_agent_finished(self, ok: bool, text: str, *, operation_context=None) -> None:
         """Агент завершив роботу — закриваємо поточний крок плану.
 
         Викликається з ПОТОКУ агента. ``TaskQueue._changed`` кличе
@@ -6632,7 +6721,15 @@ class BlackChpokIDE(tk.Tk):
         task_id = getattr(self, "_running_task_id", "")
         if not task_id:
             return
+        dispatch_id = getattr(self, "_running_operation_dispatch_id", "")
+        if dispatch_id:
+            if (operation_context is None or operation_context.dispatch_id != dispatch_id
+                    or self.task_queue.operation_task(operation_context) is None):
+                return
+        elif operation_context is not None:
+            return
         self._running_task_id = ""
+        self._running_operation_dispatch_id = ""
         # Задачу про файли не зараховуємо без файлу на диску — інакше черга
         # показує «готово» там, де роботи не сталося.
         verified, reason = self._verify_task_result(text, task_id)
@@ -6978,13 +7075,8 @@ class BlackChpokIDE(tk.Tk):
             return
         if Path(text).suffix.lower() not in self._SITE_SUFFIXES:
             return
-        # Панель показуємо одразу: це дешево й дає людині сигнал, що робота
-        # йде. Повторні виклики в межах пів секунди нічого не додають.
-        now = time.monotonic()
-        if now - float(getattr(self, "_site_auto_at", 0.0)) < 0.5:
-            return
-        self._site_auto_at = now
-        self._ui_call(self._open_site_for_agent)
+        root = Path(self.workspace).resolve()
+        self._ui_call(self._open_site_for_agent, text, root)
 
     #: Розширення, які означають «це файл сайту».
     _SITE_SUFFIXES: tuple[str, ...] = (
@@ -7018,22 +7110,17 @@ class BlackChpokIDE(tk.Tk):
             r"[\w./\\-]+\.(?:" + suffixes + r")\b", re.IGNORECASE)
         return bool(pattern.search(body))
 
-    def _open_site_for_agent(self) -> None:
-        """Показати сайт у колонці Live Preview (виконується в UI-потоці)."""
-        try:
-            self.toggle_preview(True)
-        except (tk.TclError, AttributeError):
-            LOG.debug("Колонку прев'ю не показано", exc_info=True)
+    def _open_site_for_agent(self, changed_path: str, root: Path) -> None:
+        """Open the changed page, not an unrelated workspace index."""
+        if Path(self.workspace).resolve() != root:
             return
         controller = getattr(self, "app", None)
         if controller is None:
             return
+        self._site_pending = (changed_path, root)
         if controller.running:
-            self._adopt_and_show_site()
+            self._show_changed_site(controller, changed_path)
             return
-        # Стеку ще може не бути (агент написав лише частину файлів). Тоді
-        # ``start`` швидко поверне причину — і ми її покажемо, не ламаючи
-        # подальшу роботу агента.
         if getattr(self, "_site_start_busy", False):
             return
         self._site_start_busy = True
@@ -7041,15 +7128,32 @@ class BlackChpokIDE(tk.Tk):
         def work() -> None:
             try:
                 ok, detail = controller.start()
-            except Exception as exc:                 # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
                 ok, detail = False, f"{type(exc).__name__}: {exc}"
-            self._site_start_busy = False
-            if ok:
-                self._ui_call(self._adopt_and_show_site)
-            else:
-                self._ui_call(self._report_site_not_ready, str(detail))
+            self._ui_call(self._finish_changed_site_start, controller, root, ok, detail)
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _finish_changed_site_start(self, controller, root: Path,
+                                   ok: bool, detail: str) -> None:
+        self._site_start_busy = False
+        pending = getattr(self, "_site_pending", None)
+        if (controller is not self.app or Path(self.workspace).resolve() != root
+                or pending is None or pending[1] != root):
+            return
+        if ok:
+            self._show_changed_site(controller, pending[0])
+        else:
+            self._report_site_not_ready(str(detail))
+
+    def _show_changed_site(self, controller, changed_path: str) -> None:
+        # Dynamic frameworks retain their explicit app_start preview path;
+        # a static page not served by this controller must not be labelled ready.
+        if not controller.select_preview(changed_path):
+            self._report_site_not_ready("Не визначено адресу зміненого файла: " + changed_path)
+            return
+        self._adopt_and_show_site()
+        safe.call_quiet(self.live_preview.on_file_saved, where="live webapp stream")
 
     def _report_site_not_ready(self, detail: str) -> None:
         """Сайт ще не запускається — сказати причину, не ламаючи роботу."""
@@ -7193,9 +7297,6 @@ class BlackChpokIDE(tk.Tk):
                             if suffix in self._SITE_SUFFIXES:
                                 def _stream_whole_webapp():
                                     self.file_tree.refresh()
-                                    self._auto_show_preview()
-                                    safe.call_quiet(self.live_preview.on_file_saved,
-                                                    where="live webapp stream")
                                 self._ui_call(_stream_whole_webapp)
                             elif suffix in {".py", ".cpp", ".cc", ".c", ".rs", ".go",
                                             ".ps1", ".bat", ".sh"}:
@@ -7269,7 +7370,8 @@ class BlackChpokIDE(tk.Tk):
                 # перше речення, обрізане до 90 символів.
                 first = " ".join(text.split()).split(". ")[0][:90]
                 self.executor.note_step(f"міркую: {first}", status=queue_engine.RUNNING)
-            self.task_center.refresh()
+            if self.task_center.winfo_viewable():
+                self.task_center.refresh()
         except Exception:  # noqa: BLE001 - журнал кроку не має ламати агента
             LOG.debug("Журнал кроку не оновився", exc_info=True)
 

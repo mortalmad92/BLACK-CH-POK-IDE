@@ -15,7 +15,7 @@ class FileState:
     size: int = 0
 
 
-def snapshot(root: Path, relative: str) -> FileState:
+def snapshot(root: Path, relative: str, *, max_bytes: int | None = None) -> FileState:
     """Hash regular files within the workspace, never follow an external target."""
     root = Path(root).resolve()
     try:
@@ -28,9 +28,15 @@ def snapshot(root: Path, relative: str) -> FileState:
         if not target.is_file():
             return FileState(path, "unavailable")
         before = target.stat()
+        if max_bytes is not None and before.st_size > max_bytes:
+            return FileState(path, "unavailable")
         digest = hashlib.sha256()
+        total = 0
         with target.open("rb") as stream:
             for block in iter(lambda: stream.read(1024 * 1024), b""):
+                total += len(block)
+                if max_bytes is not None and total > max_bytes:
+                    return FileState(path, "unavailable")
                 digest.update(block)
         after = target.stat()
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):

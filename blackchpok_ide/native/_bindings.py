@@ -83,13 +83,22 @@ def runtime_dir() -> Path:
 
 
 def find_library(root: Path | None = None) -> Path | None:
-    """Знайти ``llama.dll`` у теці рушія."""
-    base = Path(root) if root else runtime_dir()
-    candidate = base / LLAMA_DLL
-    if candidate.exists():
-        return candidate
-    for hit in base.rglob(LLAMA_DLL):
-        return hit
+    """Find the native library, not merely a populated server directory."""
+    if root is not None:
+        bases = [Path(root)]
+    else:
+        from ..config import data_roots
+
+        # Preserve the selected runtime's priority. A directory containing
+        # only server files must not hide an installed portable native DLL.
+        bases = [runtime_dir(), *(folder / "runtime" for folder in data_roots())]
+    for base in dict.fromkeys(bases):
+        candidate = base / LLAMA_DLL
+        if candidate.is_file():
+            return candidate
+        for hit in base.rglob(LLAMA_DLL):
+            if hit.is_file():
+                return hit
     return None
 
 

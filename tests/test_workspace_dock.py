@@ -46,6 +46,22 @@ class WorkspaceDockTests(unittest.TestCase):
             self.root.tk.call("after", "cancel", job)
         self.root.destroy()
 
+    def test_slow_chat_events_yield_to_tk_and_preserve_fifo(self):
+        import queue
+        from unittest.mock import patch
+        from blackchpok_ide.chat_panel import ChatPanel
+
+        panel = Mock()
+        events = queue.Queue()
+        for value in (1, 2):
+            events.put(value)
+        panel.runner.events = events
+        with patch("blackchpok_ide.chat_panel.time.monotonic", side_effect=[0, 0.015]):
+            ChatPanel._poll_events(panel)
+        panel._handle_event.assert_called_once_with(1)
+        panel.after.assert_called_once_with(1, panel._poll_events)
+        self.assertEqual(events.get_nowait(), 2)
+
     def test_timer_cleanup_preserves_child_owned_tcl_commands(self):
         child = tk.Toplevel(self.root)
         job = child.after(60000, lambda: self.fail("Unexpected timer execution"))
@@ -155,6 +171,225 @@ class WorkspaceDockTests(unittest.TestCase):
             panel._language_changed()
             self.assertEqual(panel._labels["close"].get(), "Згорнути")
             self.assertIn("Помилки: 1", panel._summary.get())
+        panel.destroy()
+
+    def test_live_studio_cached_recovery_survives_retry_and_language_switch(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from blackchpok_ide import theme, i18n, queue_engine as q
+        from blackchpok_ide.live_studio import LiveStudio
+
+        theme.Theme(self.root)
+        with TemporaryDirectory() as temp:
+            queue = q.TaskQueue(Path(temp) / "queue.json")
+            task = queue.add("private fixture", chat_id="one")
+            task.status = q.PAUSED
+            task.recovery_required = True
+            task.operation_summary = {"status": "available", "pending": 1, "confirmed": 3, "uncertain": 2}
+            other = queue.add("other fixture", chat_id="two")
+            active = ["one"]
+            self.assertTrue(queue.retry(task.id))
+            panel = LiveStudio(self.root, queue=queue, chat_id_provider=lambda: active[0], on_close=Mock())
+            panel.pack(fill="both", expand=True)
+            self.root.deiconify()
+            self.root.update()
+
+            def graph_text():
+                return "\n".join(panel.canvas.itemcget(item, "text")
+                                 for item in panel.canvas.find_all() if panel.canvas.type(item) == "text")
+
+            with patch.object(i18n, "_CURRENT_LANG", "uk"), patch.object(i18n, "_persist_language"):
+                i18n.register_window(self.root)
+                for lang in ("en", "uk"):
+                    i18n.set_lang(lang)
+                    self.root.update()
+                    with patch("sqlite3.connect", side_effect=AssertionError("UI must not open SQLite")):
+                        panel.refresh()
+                    text = graph_text()
+                    self.assertIn(i18n.tr("operations.recovery_required"), text)
+                    self.assertIn(i18n.tr("operations.compact", pending=1, confirmed=3, uncertain=2), text)
+                    self.assertEqual(float(panel._progress.cget("value")), 0)
+                    self.assertIs(panel.winfo_toplevel(), self.root)
+                    rectangles = [panel.canvas.coords(item) for item in panel.canvas.find_all()
+                                  if panel.canvas.type(item) == "rectangle"]
+                    for item in panel.canvas.find_all():
+                        if panel.canvas.type(item) == "text":
+                            x1, y1, x2, y2 = panel.canvas.bbox(item)
+                            self.assertTrue(any(left <= x1 and top <= y1 and right >= x2 and bottom >= y2
+                                                for left, top, right, bottom in rectangles))
+                task.operation_summary = {"status": "unavailable", "confirmed": 3}
+                panel.refresh()
+                self.assertIn(i18n.tr("operations.unavailable"), graph_text())
+                self.assertNotIn(i18n.tr("operations.compact", pending=1, confirmed=3, uncertain=2), graph_text())
+                active[0] = other.chat_id
+                panel.refresh()
+                self.assertNotIn(i18n.tr("operations.recovery_required"), graph_text())
+                self.assertNotIn(i18n.tr("operations.unavailable"), graph_text())
+            panel.destroy()
+
+    def test_live_studio_viewport_is_scoped_to_current_chat(self):
+        from blackchpok_ide import theme, queue_engine as q
+        from blackchpok_ide.live_studio import LiveStudio
+        theme.Theme(self.root)
+        active = ["fixture-a"]
+        queue = SimpleNamespace(tasks=[
+            SimpleNamespace(id=f"{chat}-{i}", chat_id=chat, status=q.DONE,
+                            depends_on=[], attempts=1)
+            for chat in ("fixture-a", "fixture-b") for i in range(24)
+        ], paused=False)
+        panel = LiveStudio(self.root, queue=queue,
+            chat_id_provider=lambda: active[0], on_close=Mock())
+        panel.pack(fill="both", expand=True)
+        self.root.geometry("700x420")
+        self.root.deiconify()
+        self.root.update()
+        panel.canvas.yview_moveto(0.8)
+        self.assertGreater(panel.canvas.yview()[0], 0)
+        before = panel.canvas.yview()[0]
+        panel.refresh()
+        self.assertEqual(panel.canvas.yview()[0], before)
+        active[0] = "fixture-b"  # identical projection, different owner
+        panel.refresh()
+        self.assertEqual(panel.canvas.yview()[0], 0)
+        panel.destroy()
+
+    def test_live_studio_empty_reason_and_owner_failure_are_honest(self):
+        from blackchpok_ide import theme, i18n
+        from blackchpok_ide.live_studio import LiveStudio
+        from blackchpok_ide.live_studio_state import MAX_SCAN
+        from unittest.mock import patch
+        theme.Theme(self.root)
+        owner = Mock(return_value="")
+        queue = SimpleNamespace(tasks=[], paused=False)
+        panel = LiveStudio(self.root, queue=queue,
+            chat_id_provider=owner, on_close=Mock())
+        panel.pack(fill="both", expand=True)
+        self.root.geometry("700x420")
+        self.root.deiconify()
+        self.root.update()
+        def graph_text():
+            items = panel.canvas.find_all()
+            self.assertEqual(len(items), 1)
+            return panel.canvas.itemcget(items[0], "text")
+        for lang in ("uk", "en"):
+            with patch.object(i18n, "_CURRENT_LANG", lang):
+                owner.return_value = ""
+                panel._language_changed()
+                self.assertEqual(graph_text(), i18n.tr("studio.session.no_chat"))
+                owner.return_value = "fixture-a"
+                queue.tasks = []
+                panel.refresh()
+                self.assertEqual(graph_text(), i18n.tr("studio.empty"))
+                queue.tasks = [None] * (MAX_SCAN + 1)
+                panel.refresh()
+                self.assertEqual(graph_text(), i18n.tr("studio.session.limit"))
+                self.assertEqual(panel._summary.get(), i18n.tr("studio.unknown_total"))
+        # Simulate an owner lookup failure after a previously available selector.
+        panel._remote.configure(state="normal")
+        panel._source.set("mixed")
+        panel._cost.set("stale fixture")
+        owner.side_effect = ValueError("synthetic owner unavailable")
+        panel.refresh()
+        self.assertEqual(graph_text(), i18n.tr("studio.error_detail"))
+        self.assertEqual(panel._cost.get(), "")
+        self.assertEqual(str(panel._remote.cget("state")), "disabled")
+        self.assertEqual(panel._source.get(), "local")
+        owner.side_effect = None
+        queue.tasks = []
+        panel.refresh()
+        self.assertEqual(graph_text(), i18n.tr("studio.empty"))
+        panel.destroy()
+
+    def test_live_studio_reports_session_error_and_cancel_confirmation(self):
+        from blackchpok_ide import theme, i18n
+        from blackchpok_ide.live_studio import LiveStudio
+        from blackchpok_ide.codemesh_session import MeshSession
+        from blackchpok_ide.codemesh_mixed_coordinator import MixedCoordinator
+        from unittest.mock import patch
+        theme.Theme(self.root)
+        panel = LiveStudio(self.root,
+            queue=SimpleNamespace(tasks=[], paused=False),
+            chat_id_provider=lambda: "fixture", on_close=Mock())
+        panel.pack(fill="both", expand=True)
+        self.root.deiconify()
+        self.root.update()
+        session = MeshSession(object.__new__(MixedCoordinator))
+        panel.attach_session(session, chat_id="fixture")
+        panel._source.set("mixed")
+        for lang in ("uk", "en"):
+            with patch.object(i18n, "_CURRENT_LANG", lang):
+                session._publish("error")
+                panel._language_changed()
+                self.assertIn(i18n.tr("studio.session.error"), panel._detail.get())
+                self.assertEqual(panel._summary.get(), i18n.tr("studio.unknown_total"))
+                self.assertEqual(panel._cost.get(), "")
+                session._publish("canceled", {
+                    "studio_nodes": ((1, "code", "canceled", 1, ()),),
+                    "remote_cancel_unconfirmed": 2,
+                })
+                panel.refresh()
+                self.assertIn(i18n.tr("studio.remote_cancel_count", count=2),
+                              panel._detail.get())
+                session._publish("canceled", {
+                    "studio_nodes": ((1, "code", "canceled", 1, ()),),
+                })
+                panel.refresh()
+                self.assertIn(i18n.tr("studio.remote_cancel_unknown"), panel._detail.get())
+        panel.destroy()
+
+    def test_live_studio_projection_failure_keeps_polling_and_recovers(self):
+        from blackchpok_ide import theme, i18n
+        from blackchpok_ide.live_studio import LiveStudio
+        from blackchpok_ide.codemesh_session import MeshSession
+        from blackchpok_ide.codemesh_mixed_coordinator import MixedCoordinator
+        from unittest.mock import patch
+        theme.Theme(self.root)
+        owner = Mock(return_value="fixture")
+        panel = LiveStudio(self.root,
+            queue=SimpleNamespace(tasks=[], paused=False),
+            chat_id_provider=owner, on_close=Mock())
+        panel.pack(fill="both", expand=True)
+        self.root.deiconify()
+        self.root.update()
+        session = MeshSession(object.__new__(MixedCoordinator))
+        session._publish("waiting", {
+            "studio_nodes": ((1, "code", "leased", 1, ()),),
+            "quote_committed_micro": 100, "quote_remaining_micro": 200,
+        })
+        panel.attach_session(session, chat_id="fixture")
+        panel._source.set("mixed")
+        panel.refresh()
+        self.assertTrue(panel._cost.get())
+        with patch.object(i18n, "_CURRENT_LANG", "en"), \
+                patch.object(session, "snapshot", side_effect=RuntimeError("synthetic private failure")), \
+                patch.object(panel, "_draw", wraps=panel._draw) as draw:
+            panel._schedule()
+            self.assertIsNotNone(panel._timer)
+            self.assertEqual(panel._summary.get(), i18n.tr("studio.error"))
+            self.assertEqual(panel._cost.get(), "")
+            self.assertEqual(panel._source.get(), "mixed")
+            self.assertEqual(len(panel.canvas.find_all()), 1)
+            panel._schedule()
+            draw.assert_called_once()
+            with patch.object(i18n, "_CURRENT_LANG", "uk"):
+                panel._language_changed()
+                self.assertEqual(panel._summary.get(), i18n.tr("studio.error"))
+                self.assertEqual(draw.call_count, 2)
+        panel._schedule()
+        self.assertTrue(panel._cost.get())
+        self.assertEqual(panel._source.get(), "mixed")
+        owner.side_effect = RuntimeError("synthetic owner failure")
+        panel._schedule()
+        self.assertIsNotNone(panel._timer)
+        self.assertEqual(panel._cost.get(), "")
+        self.assertEqual(str(panel._remote.cget("state")), "disabled")
+        self.assertEqual(panel._source.get(), "local")
+        owner.side_effect = None
+        panel._schedule()
+        self.assertEqual(str(panel._remote.cget("state")), "normal")
+        self.assertEqual(panel._summary.get(), i18n.tr("studio.summary",
+            label=i18n.tr("studio.status.done"), done=0, total=0, active=0, failed=0))
         panel.destroy()
 
     def test_preview_presets_use_real_cdp_and_do_not_fake_success(self):
@@ -635,6 +870,24 @@ class WorkspaceDockTests(unittest.TestCase):
         button.invoke()
         action.assert_called_once_with()
         card.destroy()
+
+    def test_consecutive_model_writes_cannot_save_partial_animation_frames(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import config, theme
+        from blackchpok_ide.tabs import EditorTabs
+
+        tabs = EditorTabs(self.root, theme.Theme(self.root), config.Settings())
+        with TemporaryDirectory() as folder:
+            for name in ("index.html", "styles.css"):
+                path = Path(folder) / name
+                source = name * 50
+                path.write_text(source, encoding="utf-8")
+                tabs.show_model_text(path, source, typewrite=True)
+            tabs.flush_modified()
+            for path in (Path(folder) / "index.html", Path(folder) / "styles.css"):
+                self.assertEqual(path.read_text(encoding="utf-8"), path.name * 50)
+                self.assertEqual(tabs.by_path(path).get_text(), path.name * 50)
 
     def test_workspace_dashboard_and_message_cards_use_readable_spacing(self):
         from blackchpok_ide import theme
@@ -1590,6 +1843,52 @@ class WorkspaceDockTests(unittest.TestCase):
             self.assertEqual(panel.count_labels["total"].cget("text"), "1")
             self.assertEqual(panel.count_labels["errors"].cget("text"), "0")
             panel.destroy()
+
+    def test_task_center_receipt_details_refresh_without_new_history(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from blackchpok_ide import queue_engine, theme, i18n
+        from blackchpok_ide.task_center import TaskCenter
+
+        with TemporaryDirectory() as temp:
+            queue = queue_engine.TaskQueue(Path(temp) / "queue.json")
+            task = queue.add("Inspect existing result", chat_id="one")
+            task.recovery_required = True
+            task.operation_summary = {"status": "available", "pending": 1, "confirmed": 0, "uncertain": 0}
+            panel = TaskCenter(self.root, theme.Theme(self.root), queue, chat_id_provider=lambda: "one")
+            panel.pack(fill="both", expand=True)
+            self.root.deiconify()
+            self.root.update()
+            panel.select(task.id)
+
+            def detail_text():
+                return "\n".join(str(child.cget("text")) for child in panel.detail_body.winfo_children()
+                                 if isinstance(child, tk.Label))
+
+            history_length = len(task.history)
+            with patch.object(i18n, "_CURRENT_LANG", "uk"), patch.object(i18n, "_persist_language"):
+                i18n.register_window(self.root)
+                for lang in ("en", "uk"):
+                    i18n.set_lang(lang)
+                    self.root.update()
+                    self.assertIn(i18n.tr("operations.recovery_detail"), detail_text())
+                    self.assertIn(i18n.tr("operations.summary", pending=1, confirmed=0, uncertain=0), detail_text())
+                task.operation_summary.update(pending=0, confirmed=1)
+                with patch("sqlite3.connect", side_effect=AssertionError("UI must not open SQLite")):
+                    panel.refresh()
+                self.assertIn(i18n.tr("operations.summary", pending=0, confirmed=1, uncertain=0), detail_text())
+                self.assertIn(i18n.tr("operations.recorded_note"), detail_text())
+                self.assertEqual(len(task.history), history_length)
+                self.assertEqual(panel.count_labels["done"].cget("text"), "0")
+                task.operation_summary = {"status": "unavailable"}
+                panel.refresh()
+                self.assertIn(i18n.tr("operations.unavailable"), detail_text())
+                self.assertNotIn(i18n.tr("operations.summary", pending=0, confirmed=1, uncertain=0), detail_text())
+                binding = panel._language_binding
+                panel.destroy()
+                self.assertIsNone(panel._language_binding)
+                self.assertNotIn(binding, self.root.bind(i18n.LANGUAGE_CHANGED) or "")
 
     def test_single_pause_resume_control_dispatches_correctly(self):
         from blackchpok_ide.task_center import TaskCenter

@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
+      - main
       - integration/design-and-blockchain
     paths:
       - 'blackchpok_ide/**'
@@ -16,6 +17,7 @@ on:
 
   pull_request:
     branches:
+      - main
       - integration/design-and-blockchain
     paths:
       - 'blackchpok_ide/**'
@@ -36,10 +38,11 @@ concurrency:
 jobs:
   focused-review:
     if: >-
-      github.ref == 'refs/heads/integration/design-and-blockchain' ||
       (github.event_name == 'pull_request' &&
-       github.base_ref == 'integration/design-and-blockchain' &&
-       github.event.pull_request.head.repo.full_name == github.repository)
+       (github.base_ref == 'main' || github.base_ref == 'integration/design-and-blockchain') &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/design-and-blockchain'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -66,10 +69,11 @@ jobs:
 
   full-regression:
     if: >-
-      github.ref == 'refs/heads/integration/design-and-blockchain' ||
       (github.event_name == 'pull_request' &&
-       github.base_ref == 'integration/design-and-blockchain' &&
-       github.event.pull_request.head.repo.full_name == github.repository)
+       (github.base_ref == 'main' || github.base_ref == 'integration/design-and-blockchain') &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/design-and-blockchain'))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -105,10 +109,11 @@ jobs:
 
   platform-runtime:
     if: >-
-      github.ref == 'refs/heads/integration/design-and-blockchain' ||
       (github.event_name == 'pull_request' &&
-       github.base_ref == 'integration/design-and-blockchain' &&
-       github.event.pull_request.head.repo.full_name == github.repository)
+       (github.base_ref == 'main' || github.base_ref == 'integration/design-and-blockchain') &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/design-and-blockchain'))
     strategy:
       fail-fast: false
       matrix:
@@ -136,7 +141,12 @@ jobs:
               stream.write(f"BLACKCHPOK_HOME={profile}\n")
       - name: Install Python dependencies
         run: python -m pip install -r requirements.txt
+      - name: Isolated Windows IDE window and workspace tools smoke
+        if: matrix.os == 'windows-latest'
+        run: python tools/ide_startup_smoke.py --windows-isolated
       - name: Native IDE ownership and crash recovery
+        if: success() || failure()
         run: python -m unittest discover -s tests -p test_ide_process_lock.py -v
       - name: Independent synthetic telemetry storage
+        if: success() || failure()
         run: python -m unittest discover -s tests -p test_tps_telemetry.py -v

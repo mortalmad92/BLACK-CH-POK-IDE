@@ -106,8 +106,6 @@ class TaskValidator:
         root = self.root_provider()
         # 1. Файли, які агент реально змінив (з журналу виконаних дій).
         existing = self._existing(files, root)
-        if files and existing:
-            return ValidationResult(True, "файли змінено", existing)
         # 2. Шляхи, які модель згадала у відповіді.
         mentioned = self._mentioned_paths(text)
         # ── 2а. Крок, який ЗОБОВ'ЯЗАНИЙ створити файл ─────────────────────
@@ -122,14 +120,16 @@ class TaskValidator:
         # файлу, то файл мусить існувати — інакше крок провалено чесно.
         wanted = self._paths_in_task(task)
         if wanted:
-            done = self._existing(wanted, root)
-            if done:
-                return ValidationResult(True, "файли кроку на диску", done)
-            return ValidationResult(
-                False,
-                "крок просив створити файли, яких немає на диску: "
-                + ", ".join(sorted(wanted)[:4]),
-            )
+            missing = [name for name in sorted(wanted) if not self.workspace_file(root, name)]
+            if missing:
+                return ValidationResult(
+                    False, "крок просив створити файли, яких немає на диску: "
+                    + ", ".join(missing[:4]),
+                )
+            return ValidationResult(True, "файли кроку на диску",
+                                    [str(Path(root) / name) for name in sorted(wanted)])
+        if existing:
+            return ValidationResult(True, "файли змінено", existing)
         if not mentioned:
             # Крок не про файли (аналіз, читання, перевірка) — самих слів
             # достатньо, якщо це не порожня обіцянка.
@@ -168,14 +168,36 @@ class TaskValidator:
         body = " ".join(str(text or "").split())
         if not body:
             return set()
-        low = body.lower()
-        creating = any(marker in low for marker in (
+        creation_markers = (
             "створити", "створи", "створе", "написати", "напиши", "згенеру",
             "додати файл", "додай файл", "новий файл", "write_file", "create",
-        ))
-        if not creating:
-            return set()
-        return TaskValidator._mentioned_paths(body)
+        )
+        # A separate instruction to read or link inputs does not declare them
+        # as outputs. Preserve bare lists and any additional creation clauses.
+        sentences = re.split(r"(?<=[.!?])\s+", body)
+        targets = []
+        creating = False
+        for sentence in sentences:
+            low = sentence.lower()
+            if any(marker in low for marker in creation_markers) or re.match(r"write\s", low):
+                creating = True
+            elif re.match(r"(?:read|прочитай|прочитати|link|підключи|"
+                          r"(?:the )?html should link)\s", low):
+                continue
+            targets.append(sentence)
+        return TaskValidator._mentioned_paths(" ".join(targets)) if creating else set()
+
+    @staticmethod
+    def workspace_file(root: Optional[Path], name: str) -> bool:
+        """Check the specified file against the resolved workspace boundary."""
+        if root is None:
+            return False
+        try:
+            base = Path(root).resolve()
+            target = (base / name).resolve()
+            return target.is_relative_to(base) and target.is_file()
+        except (OSError, ValueError, RuntimeError):
+            return False
 
     @staticmethod
     def _existing(paths: Iterable[str], root: Optional[Path]) -> list[str]:
@@ -213,13 +235,12 @@ class TaskValidator:
     @staticmethod
     def _mentioned_paths(text: str) -> set[str]:
         """Витягти з відповіді шляхи з розширеннями файлів."""
-        pattern = r"[\w./\\-]+\.(?:" + "|".join(
+        pattern = r"(?:[A-Za-z]:)?[\w./\\-]+\.(?:" + "|".join(
             suffix.lstrip(".") for suffix in CODE_SUFFIXES) + r")\b"
         found: set[str] = set()
         for match in re.finditer(pattern, text or "", re.IGNORECASE):
-            name = match.group(0).replace("/", "\\").lstrip(".\\")
-            if len(name) > 3:
-                found.add(name)
+            name = match.group(0).replace("\\", "/")
+            found.add(name)
         return found
 
     @staticmethod
@@ -320,6 +341,8 @@ class QueueExecutor:
 
     def start(self, task: queue_engine.QueueTask) -> Optional[queue_engine.QueueTask]:
         """Почати конкретний крок (він уже обраний викликом)."""
+        if task.recovery_required and task.status != queue_engine.PENDING:
+            return None
         if self.busy:
             self._notify("Агент зайнятий — дочекаюсь завершення поточного кроку.")
             return None
@@ -353,7 +376,7 @@ class QueueExecutor:
             started = self.on_run_step(task, prompt)
         except Exception as exc:  # noqa: BLE001 - збій запуску не має губити крок
             LOG.exception("Не вдалось запустити крок %s", task.id)
-            self.finish(ok=False, answer=f"{type(exc).__name__}: {exc}")
+            self._pause_uncertain_dispatch(task)
             return None
         # ``on_run_step`` повертає False, якщо запит НЕ пішов агенту (він ще
         # зайнятий, теки проєкту немає тощо). ``retry()`` тут не годиться:
@@ -361,10 +384,26 @@ class QueueExecutor:
         # ``running_id`` лишався зайнятим, ``next_task()`` вічно повертав
         # None, і решта плану стояла в «очікує», поки агент був зайнятий.
         if started is False:
+            if not task.active:
+                # The host may have deliberately paused an unavailable journal.
+                # Do not undo that decision or advertise an automatic retry.
+                if self.current_id == task.id:
+                    self.current_id = ""
+                self._changed()
+                return None
             self._release_unstarted(task)
             self._notify("Крок не запустився — повернуто в чергу.")
             return None
         return task
+
+    def _pause_uncertain_dispatch(self, task: queue_engine.QueueTask) -> None:
+        # A callback may have produced effects, or even settled this attempt,
+        # before raising. Only pause the attempt we still own.
+        if self.current_id == task.id and task.active:
+            self.current_id = ""
+            task.recovery_required = True
+            self.queue.mark_paused(task.id)
+            self._changed()
 
     def _release_unstarted(self, task: queue_engine.QueueTask) -> None:
         """Повернути крок у «очікує», якщо агент його не прийняв.
@@ -377,7 +416,7 @@ class QueueExecutor:
         self.current_id = ""
         task.attempts = max(0, int(getattr(task, "attempts", 0) or 0) - 1)
         if self.queue.running_id == task.id:
-            self.queue.requeue_running()
+            self.queue.requeue_running(confirmed_unstarted=True)
         elif task.active:
             task.status = queue_engine.PENDING
             task.current_step = ""
@@ -460,7 +499,7 @@ class QueueExecutor:
             # «відповідають словами» замість виклику інструмента, і друга
             # спроба з поясненням зазвичай виправляє це. Якщо спроби
             # вичерпано — це справжня невдача з каскадом.
-            if self._retry_with_hint(task, verdict.reason):
+            if not task.recovery_required and self._retry_with_hint(task, verdict.reason):
                 self._changed()
                 return
             self._fail(task, verdict.reason, prefix="не підтверджено: ")
@@ -479,9 +518,8 @@ class QueueExecutor:
             return False
         task.attempts = int(task.attempts or 0) + 1
         task.add_history("retry", f"повтор {task.attempts} із підказкою: {reason[:120]}")
-        task.status = queue_engine.RUNNING
-        task.current_step = "повторюю з підказкою"
         self.current_id = task.id
+        self.queue.set_stage(task.id, queue_engine.RUNNING, step="повторюю з підказкою")
         total = len([t for t in self.queue.tasks if t.number])
         prompt = task_planner.step_prompt(task, total=total)
         prompt += (
@@ -496,9 +534,14 @@ class QueueExecutor:
             started = self.on_run_step(task, prompt)
         except Exception as exc:  # noqa: BLE001
             LOG.exception("Повтор кроку %s не запустився", task.id)
-            self._release_unstarted(task)
+            self._pause_uncertain_dispatch(task)
             return True
         if started is False:
+            if not task.active:
+                if self.current_id == task.id:
+                    self.current_id = ""
+                self._changed()
+                return True
             # Агент зайнятий або теки немає. Це не провал кроку: інакше
             # ``finish`` зняв би крок і всі залежні, хоч модель його не бачила.
             self._release_unstarted(task)
@@ -510,7 +553,9 @@ class QueueExecutor:
               prefix: str = "") -> None:
         """Єдиний шлях невдачі кроку: статус, каскад залежних, повідомлення."""
         self.queue.mark_failed(task.id, message)
-        killed = self.queue.cascade_failure(task.id)
+        # An inconclusive recovery leaves prior effects unknown. A later
+        # explicit retry can still verify them and release these dependents.
+        killed = [] if task.recovery_required else self.queue.cascade_failure(task.id)
         if killed:
             LOG.info("Після збою кроку %s знято %d залежних", task.id, len(killed))
         extra = f" Знято залежних кроків: {len(killed)}." if killed else ""
@@ -551,7 +596,10 @@ class QueueExecutor:
             changed = True
         # Призупинені кроки повертаємо в чергу: користувач натиснув
         # «Продовжити» — це і є згода виконувати їх далі.
+        chat = self.chat_id()
         for task in self.queue.tasks:
+            if self.chat_id_provider is not None and (not chat or task.chat_id != chat):
+                continue
             if task.status == queue_engine.PAUSED:
                 self.queue.retry(task.id)
                 changed = True

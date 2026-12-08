@@ -77,6 +77,12 @@ def app_data_dir() -> Path:
     return resource_dir()
 
 
+def shared_memory_dir() -> Path:
+    """Keep portable chat memory in the selected profile when one is explicit."""
+    override = os.environ.get("BLACKCHPOK_HOME", "").strip()
+    return Path(override).resolve() if override else resource_dir() / "userdata"
+
+
 def data_roots() -> list[Path]:
     """Усі теки, де можуть лежати моделі й рушій.
 

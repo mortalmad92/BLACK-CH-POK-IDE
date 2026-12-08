@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-from . import agent_runtime, file_evidence, task_lifecycle
+from . import agent_runtime, file_evidence, task_lifecycle, task_operations
 from . import context_budget
 from . import context_stats
 from . import conversation
@@ -51,6 +51,7 @@ from . import context_flow, context_policy
 from . import web_learning
 from .agent_tools import TOOL_SCHEMAS, ToolError, ToolRegistry, ToolResult
 from .config import (
+    shared_memory_dir,
     DEFAULT_SYSTEM_PROMPT,
     COMPACT_SYSTEM_PROMPT,
     AgentSettings,
@@ -58,6 +59,7 @@ from .config import (
 )
 from .llm_client import ChatResult, LLMClient, LLMError
 from .offline import OfflinePlanner
+from .i18n import tr
 
 LOG = logging.getLogger("blackchpok.agent")
 
@@ -1749,6 +1751,11 @@ class AgentRunner:
     traces: Any = None
     _observations: Any = None
     _specs: Any = None
+    _operation_context: task_operations.OperationContext | None = None
+    _operation_session: task_operations.TaskOperationSession | None = None
+    _operation_storage_failed: bool = False
+    on_operation_finished: Any = None
+    on_operation_update: Any = None
     #: Міст до NEUROMESH (пам'ять бере участь у розумінні запиту).
     memory_bridge: Any = None
     #: Що пам'ять дала для цього ходу й план кроків.
@@ -2153,6 +2160,7 @@ class AgentRunner:
             tools_tokens=tools_tokens,
         )
         self._context_budget = budget
+        self.session._context_budget = budget
         LOG.info("Вікно контексту: %s; бюджет: %s",
                  window.text(), budget.text())
         for note in budget.notes:
@@ -2302,6 +2310,7 @@ class AgentRunner:
             margin_share=margin,
         )
         self._context_budget = budget
+        self.session._context_budget = budget
         LOG.info("Бюджет під запит: потреба %s → %s", needed, budget.text())
         return budget
 
@@ -2488,6 +2497,7 @@ class AgentRunner:
         self._token_counter = counter
         # Похідні величини залежали від оцінки — нехай перерахуються.
         self._context_budget = None
+        self.session._context_budget = None
         if counter is None:
             # Лічильник зник (модель вивантажено) — вікно лишаємо, воно від
             # лічильника не залежить, але бюджет перерахується при потребі.
@@ -2530,7 +2540,8 @@ class AgentRunner:
         self.planner.registry = self.registry
 
     def start(self, text: str, *, extra_prompt: str = "",
-              fresh: bool = False) -> bool:
+              fresh: bool = False,
+              operation_context: task_operations.OperationContext | None = None) -> bool:
         """Запустити цикл агента. Повертає ``True``, якщо робота почалася.
 
         Значення, що повертається, потрібне черзі кроків: якщо агент ще
@@ -2550,6 +2561,11 @@ class AgentRunner:
             return False
         if fresh:
             self.session.reset()
+        self._operation_context = operation_context
+        self._operation_session = None
+        self._operation_storage_failed = False
+        self._operation_summary = {"status": "not_started", "pending": 0,
+                                   "confirmed": 0, "uncertain": 0}
         self._cancel.clear()
         self.lifecycle = task_lifecycle.TurnLifecycle()
         self._needs_input = False
@@ -2601,7 +2617,8 @@ class AgentRunner:
         self._specs = {}
         self._observations = []
         # ── Профіль моделі ─────────────────────────────────────────────────
-        self._thread = threading.Thread(target=self._run, args=(text,), daemon=True)
+        self._thread = threading.Thread(target=self._run,
+                                        args=(text, operation_context), daemon=True)
         self._thread.start()
         return True
 
@@ -2924,7 +2941,7 @@ class AgentRunner:
             return False
         try:
             import rag_engine as _re_glob
-            _g_root = Path(__file__).resolve().parent.parent / "userdata" / "global_rag"
+            _g_root = shared_memory_dir() / "global_rag"
             _g_root.mkdir(parents=True, exist_ok=True)
             _g_eng = _re_glob.RagEngine(_g_root)
             _g_eng.remember(text, kind="chat")
@@ -3589,9 +3606,10 @@ class AgentRunner:
         budget_model = getattr(self, "_context_budget", None)
         if budget_model is None or not budget_model.window:
             return max(1024, int(limit * HISTORY_FLOOR_SHARE))
-        room = (budget_model.window - budget_model.answer
+        effective = min(limit, int(budget_model.effective))
+        room = (effective - budget_model.answer
                 - budget_model.safety - budget_model.system)
-        share = max(1024, int(budget_model.window * HISTORY_FLOOR_SHARE))
+        share = max(1024, int(effective * HISTORY_FLOOR_SHARE))
         # Не більше половини того, що лишилось: інакше історія з'їдає місце,
         # призначене інструментам, і модель втрачає можливості.
         return max(0, min(share, int(room * 0.5)))
@@ -4112,19 +4130,149 @@ class AgentRunner:
             return ToolResult(False, f"Користувач заборонив цю дію: {blocked}",
                               tool_protocol.Code.PERMISSION_DENIED.value)
         registry_confirms = name in permissions.EXEC_TOOLS and self.registry.confirm_commands
-        if decision.needs_confirmation:
+        operation_context = getattr(self, "_operation_context", None)
+        approved_command = None
+        if decision.needs_confirmation or (operation_context is not None and registry_confirms):
             guard = self.registry.command_guard
             # A model-provided confirm flag is not a human approval.
             if not callable(guard):
                 return ToolResult(False, "Підтвердження користувача недоступне.",
                                   tool_protocol.Code.PERMISSION_DENIED.value)
-            if not registry_confirms:
+            if not registry_confirms or operation_context is not None:
                 description = str(data.get("command") or "") or (
                     name + ": " + str(data.get("path") or data.get("network") or
                                        data.get("message") or "")[:300])
                 if not guard(description):
                     return ToolResult(False, "Користувач відхилив виконання дії.",
                                       tool_protocol.Code.PERMISSION_DENIED.value)
+                if operation_context is not None and name in permissions.EXEC_TOOLS:
+                    approved_command = str(data.get("command") or "")
+        # A confirmation dialog may outlive a cancellation request. Do not
+        # claim or dispatch an effect after the user has stopped the turn.
+        if self._cancel.is_set():
+            return ToolResult(False, "Скасовано.", tool_protocol.Code.CANCELLED.value)
+        # Lazy wrappers and offline router aliases recurse into this gate with
+        # the effective tool. They must not claim an outer and an inner action.
+        journalled = (operation_context is not None
+                      and self._operation_has_effects(name))
+        if not journalled:
+            return self._dispatch_tool(name, data, approved_command=approved_command)
+        operations = getattr(self, "_operation_session", None)
+        if operations is None or getattr(self, "_operation_storage_failed", False):
+            return self._operation_blocked("storage_unavailable")
+        try:
+            if (Path(self.workspace).resolve() != operation_context.workspace.resolve()
+                    or Path(self.registry.root).resolve() != operation_context.workspace.resolve()):
+                return self._operation_blocked("scope_mismatch")
+            permit = operations.begin(name, data)
+        except task_operations.OperationBlocked as exc:
+            self._publish_operation_summary(unavailable=exc.reason == "storage_unavailable")
+            return self._operation_blocked(exc.reason)
+        except Exception:  # storage errors must never bypass a claimed action
+            self._publish_operation_summary(unavailable=True)
+            return self._operation_blocked("storage_unavailable")
+        if self._publish_operation_summary().get("status") != "available":
+            return self._operation_blocked("storage_unavailable")
+        if permit.replayed:
+            # This is a fresh postcondition check, never reconstructed output
+            # or evidence that a new mutation/command was performed.
+            details = dict(permit.details)
+            recorded_ok = details.get("operation_recorded_ok", True) is True
+            restored = details.get("file_path")
+            if (recorded_ok and details.get("operation_recorded_changed") is True
+                    and isinstance(restored, str) and restored not in self._touched_files):
+                self._touched_files.append(restored)
+            return ToolResult(recorded_ok, tr("operations.replayed" if recorded_ok
+                                              else "operations.replayed_failure"),
+                              str(details.get("operation_recorded_code") or ""),
+                              details=details)
+        try:
+            result = self._dispatch_tool(name, data, approved_command=approved_command)
+        except Exception:  # a handler may have changed state before raising
+            result = ToolResult(False, tr("operations.blocked.unresolved_operation"),
+                                tool_protocol.Code.EXECUTION_FAILED.value,
+                                details={"operation_exception": True})
+        try:
+            operations.finish(permit, result)
+        except task_operations.OperationBlocked as exc:
+            self._publish_operation_summary(unavailable=exc.reason == "storage_unavailable")
+            return self._operation_blocked(exc.reason, not_executed=False,
+                                           observed=result.details)
+        except Exception:
+            self._publish_operation_summary(unavailable=True)
+            return self._operation_blocked("storage_unavailable", not_executed=False,
+                                           observed=result.details)
+        if self._publish_operation_summary().get("status") != "available":
+            return self._operation_blocked("storage_unavailable", not_executed=False,
+                                           observed=result.details)
+        return result
+
+    def _operation_has_effects(self, name: str) -> bool:
+        if tool_lazy.is_control_tool(name) or name in permissions.READ_TOOLS:
+            return False
+        if name.startswith("router:") and self.mcp_manager is None:
+            return False
+        known = (name in self.registry.handled_names()
+                 or name in extensions_module.EXTENSION_TOOLS
+                 or name.startswith(extensions_module.CUSTOM_PREFIX)
+                 or name in {"publish_social", SELF_REPAIR_TOOL}
+                 or (self.mcp_manager is not None
+                     and name.startswith(("mcp__", "router:"))))
+        if not known:
+            return False
+        # Only local, trusted specification metadata classifies reads. An MCP
+        # advertisement or a model-provided flag cannot exempt an external call.
+        spec = tool_specs.spec_for({"function": {"name": name}})
+        return spec.risk != tool_specs.RISK_READ_ONLY
+
+    @staticmethod
+    def _operation_blocked(reason: str, *, not_executed: bool = True,
+                           observed: dict | None = None) -> ToolResult:
+        if reason not in {"scope_mismatch", "storage_unavailable", "unresolved_operation",
+                          "stale_evidence", "unverifiable_replay", "invalid_operation"}:
+            reason = "storage_unavailable"
+        details = dict(observed or {})
+        details["operation_blocked"] = reason
+        if not_executed:
+            details["not_executed"] = True
+        else:
+            details.pop("not_executed", None)
+            details["operation_outcome_unconfirmed"] = True
+        return ToolResult(False, tr("operations.blocked." + reason),
+                          tool_protocol.Code.PERMISSION_DENIED.value if not_executed
+                          else tool_protocol.Code.EXECUTION_FAILED.value,
+                          details=details)
+
+    def _publish_operation_summary(self, *, unavailable: bool = False) -> dict:
+        context = getattr(self, "_operation_context", None)
+        operations = getattr(self, "_operation_session", None)
+        summary = dict(getattr(self, "_operation_summary", None) or {
+            "status": "not_started", "pending": 0, "confirmed": 0, "uncertain": 0})
+        unavailable = unavailable or getattr(self, "_operation_storage_failed", False)
+        if operations is not None and not unavailable:
+            try:
+                summary = operations.summary()
+            except Exception:
+                unavailable = True
+        if unavailable:
+            summary["status"] = "unavailable"
+            self._operation_storage_failed = True
+        self._operation_summary = summary
+        callback = getattr(self, "on_operation_update", None)
+        if context is not None and callback is not None:
+            try:
+                if callback(context, dict(summary)) is False:
+                    self._operation_storage_failed = True
+                    summary["status"] = "unavailable"
+            except Exception:
+                self._operation_storage_failed = True
+                summary["status"] = "unavailable"
+                LOG.debug("Operation summary listener failed", exc_info=True)
+        return summary
+
+    def _dispatch_tool(self, name: str, data: dict[str, Any], *,
+                       approved_command: str | None = None) -> ToolResult:
+        """Dispatch an already permission-checked and, when needed, claimed action."""
         if name == "publish_social":
             return self._publish_social(data)
         if name == "list_skills":
@@ -4179,7 +4327,26 @@ class AgentRunner:
         path = (str(data.get("path") or "").strip()
                 if name in {"write_file", "edit_file", "append_file", "delete_file"} else "")
         before = file_evidence.snapshot(self.workspace, path) if path else None
-        result = self.registry.call(name, data)
+        # Only readback turns need extra hashing. Bound overhead and attach
+        # revision evidence only to a real successful read of a stable file.
+        read_path = str(data.get("path") or "").strip() if name == "read_file" else ""
+        read_before = None
+        if (read_path and task_lifecycle.Requirement.FILE_READBACK
+                in self._completion_requirements()):
+            read_before = file_evidence.snapshot(
+                self.workspace, read_path, max_bytes=agent_runtime.MAX_VALIDATION_BYTES)
+        if approved_command is None:
+            result = self.registry.call(name, data)
+        else:
+            result = self.registry.call(name, data, approved_command=approved_command)
+        if read_before is not None and result.ok and read_before.state == "present":
+            read_after = file_evidence.snapshot(
+                self.workspace, read_path, max_bytes=agent_runtime.MAX_VALIDATION_BYTES)
+            if read_before == read_after:
+                details = dict(result.details or {})
+                details.update(read_path=read_after.path, read_sha256=read_after.digest)
+                result = ToolResult(result.ok, result.output, result.code,
+                                    result.retryable, details)
         if before is not None:
             after = file_evidence.snapshot(self.workspace, path)
             details = dict(result.details or {})
@@ -4192,7 +4359,7 @@ class AgentRunner:
                 validation = json.loads(agent_runtime.validation_feedback(diagnostics))
                 validation["checked"] = (
                     after.state == "present" and
-                    Path(actual).suffix.lower() in {".py", ".pyw", ".pyi", ".json"})
+                    Path(actual).suffix.lower() in agent_runtime.VALIDATED_SUFFIXES)
                 details["validation"] = validation
             result = ToolResult(result.ok, result.output, result.code,
                                 result.retryable, details)
@@ -4622,7 +4789,7 @@ class AgentRunner:
             if validation.get("ok") is False:
                 diagnostics = validation.get("diagnostics", [])
                 if diagnostics and all(isinstance(item, dict) and item.get("code") in
-                                       {"PYTHON_SYNTAX", "JSON_SYNTAX"} for item in diagnostics):
+                                       {"PYTHON_SYNTAX", "JSON_SYNTAX", "JAVASCRIPT_SYNTAX"} for item in diagnostics):
                     event["source_check"] = "failed"
                 else:
                     event["source_check"] = "unavailable"
@@ -5056,6 +5223,37 @@ class AgentRunner:
             return max(256, int(window * 0.5))
         return _DEFAULT_ANSWER_BUDGET * 4
 
+    def _route_conversation(self, client: LLMClient) -> bool:
+        """Keep a no-action turn out of the executable agent loop.
+
+        Do not switch global permissions or disable tools for later turns.
+        No tool dispatch (including textual calls) or fallback to an action
+        loop is allowed for this turn. Images retain the normal vision route.
+        """
+        if (getattr(self.session, "pending_images", ())
+                or not semantic_router.conversational(self.semantic_decision)):
+            return False
+        self.session._schemas_cache = []
+        self._schemas_cache = []
+        self.session.action_prompt = ""
+        self.session.hint_prompt = ""
+        self.session.context_tail_text = ""
+        self.session.skill_prompt = ""
+        self.session._tail_message = None
+        # Preserve conversational state/preferences, including privacy flags.
+        self._prepare_understanding(self._turn_user_text)
+        LOG.info("Маршрут розмови: без інструментів")
+        self.session.runtime_notice = (
+            "Answer the current user request in ordinary text. No tools or "
+            "project actions are authorized for this turn. If a bare test "
+            "message is ambiguous, ask what should be tested.")
+        try:
+            self._chat_only(client)
+        except LLMError as exc:
+            self._error = str(exc)
+            self._emit("error", self._error)
+        return True
+
     def _chat_only(self, client: LLMClient) -> None:
         """Один хід без інструментів: звичайна відповідь на репліку.
 
@@ -5071,6 +5269,9 @@ class AgentRunner:
         Тепер повідомлення будує :meth:`AgentSession.build`, який приєднує
         зображення до останнього повідомлення користувача.
         """
+        if self._cancel.is_set():
+            return
+        self._prepare_native_context(client)
         # Хроніка потрібна й у звичайній розмові: довгий чат без інструментів
         # теж впирається у вікно.
         self._render_digest()
@@ -5083,6 +5284,11 @@ class AgentRunner:
         except Exception:  # noqa: BLE001 - бюджет не має ламати розмову
             LOG.debug("Бюджет розмови не перераховано", exc_info=True)
         messages = self.session.build()
+        # Qwen accepts one leading system message, not a trailing system turn.
+        if any(m.get("role") == "system" for m in messages[1:]):
+            messages = [{"role": "system", "content": "\n\n".join(
+                str(m.get("content") or "") for m in messages if m.get("role") == "system")},
+                *(m for m in messages if m.get("role") != "system")]
         started = time.perf_counter()
         # ── Бюджет відповіді: не «min(700)», а стільки, скільки дає модель ──
         # Раніше тут стояло ``min(700, ...)``. Для reasoning-моделей це
@@ -5098,6 +5304,9 @@ class AgentRunner:
         answer_budget = self._answer_budget()
         result = None
         for attempt in range(_EMPTY_CHAT_ATTEMPTS):
+            if self._cancel.is_set():
+                return
+            self.lifecycle.model_request()
             try:
                 result = client.chat(messages, tools=None, temperature=0.6,
                                      max_tokens=answer_budget)
@@ -5122,6 +5331,10 @@ class AgentRunner:
                     "звичайними словами, без розгорнутих міркувань.")
                 messages = self.session.build()
                 self.session.messages.pop()   # підказку в історію не лишаємо
+                if any(m.get("role") == "system" for m in messages[1:]):
+                    messages = [{"role": "system", "content": "\n\n".join(
+                        str(m.get("content") or "") for m in messages if m.get("role") == "system")},
+                        *(m for m in messages if m.get("role") != "system")]
         # ── СТАТИСТИКА Й У РОЗМОВІ ────────────────────────────────────────
         # Раніше цей шлях НЕ емітував ``stats`` узагалі, тому на «привіт»,
         # «дякую» чи будь-яку розмову шкала контексту лишалась «0 / 32.8K»,
@@ -5362,10 +5575,32 @@ class AgentRunner:
             LOG.debug("Semantic routing unavailable", exc_info=True)
             self._emit("status", "Модель не повернула валідний намір; використовую сумісний контекст.")
 
-    def _run(self, text: str) -> None:
+    def _run(self, text: str,
+             operation_context: task_operations.OperationContext | None = None) -> None:
         ok = False
         client = None
         try:
+            if operation_context is not None:
+                self._operation_context = operation_context
+                try:
+                    if (self.workspace.resolve() != operation_context.workspace.resolve()
+                            or self.registry.root.resolve() != operation_context.workspace.resolve()):
+                        self._error = tr("operations.blocked.scope_mismatch")
+                        self._publish_operation_summary(unavailable=True)
+                        self._emit("error", self._error)
+                        return
+                    self._operation_session = task_operations.TaskOperationSession(operation_context)
+                except Exception:
+                    self._error = tr("operations.blocked.storage_unavailable")
+                    self._publish_operation_summary(unavailable=True)
+                    self._emit("error", self._error)
+                    return
+                if self._publish_operation_summary().get("status") != "available":
+                    self._error = tr("operations.blocked.storage_unavailable")
+                    self._emit("error", self._error)
+                    return
+                if operation_context.recovering or not operation_context.create:
+                    self.session.extra_prompt += "\n\n" + tr("operations.recovery_hint")
             self.session.workspace = self.workspace
             self.session.add_user(text)
             # ── Поправка користувача — сигнал навчання ────────────────────────
@@ -5438,14 +5673,25 @@ class AgentRunner:
             #
             # Тепер вікно визначається з фактичних джерел, а історія
             # стискається до бюджету ЗАЗДАЛЕГІДЬ.
-            try:
-                budget = self.probe_context_window()
-                if budget and budget.window:
-                    self._emit("status", f"Контекст: {budget.text()}")
-            except Exception:  # noqa: BLE001 - бюджет не має ламати хід
-                LOG.debug("Вікно контексту не визначено", exc_info=True)
-            self._route_semantically(client, text)
+            if not getattr(self.session, "pending_images", ()):
+                self.semantic_decision = semantic_router.standalone_probe(text)
+            # Native bare probes use the conversation path immediately.
+            # Its own context preparation catches load errors without ever
+            # falling back to executable tools.
+            if (_is_embedded_base(str(getattr(client, "base_url", "") or ""))
+                    and semantic_router.conversational(self.semantic_decision)):
+                if self._route_conversation(client):
+                    ok = not self._error
+                    return
+            self._prepare_turn_context(client)
             if self._cancel.is_set():
+                return
+            if self.semantic_decision is None:
+                self._route_semantically(client, text)
+            if self._cancel.is_set():
+                return
+            if self._route_conversation(client):
+                ok = not self._error
                 return
             try:
                 self._build_action_prompt(text)
@@ -5659,11 +5905,24 @@ class AgentRunner:
             self._error = f"{type(exc).__name__}: {exc}"
             self._emit("error", self._error)
         finally:
-            self._finish_turn(ok)
+            try:
+                self._finish_turn(ok, operation_context=operation_context)
+            finally:
+                operations = getattr(self, "_operation_session", None)
+                if operation_context is not None and operations is not None:
+                    operations.close()
 
-    def _finish_turn(self, returned: bool) -> None:
+    def _finish_turn(self, returned: bool, *,
+                     operation_context: task_operations.OperationContext | None = None) -> None:
         """Derive one terminal outcome before memory, UI and queue callbacks."""
         self._pending_hint = []
+        operation_summary = None
+        if operation_context is not None:
+            operation_summary = self._publish_operation_summary()
+            if operation_summary.get("status") != "available":
+                self._error = tr("operations.blocked.storage_unavailable")
+            elif operation_summary.get("pending") or operation_summary.get("uncertain"):
+                self._error = tr("operations.blocked.unresolved_operation")
         semantic = getattr(self, "semantic_decision", None)
         needs_input = self._needs_input or (
             semantic is not None and semantic.intent == semantic_router.Intent.CLARIFY
@@ -5672,9 +5931,9 @@ class AgentRunner:
             self._observations or [], returned=returned,
             cancelled=self._cancel.is_set(), error=bool(self._error),
             degraded=self._degraded, needs_input=needs_input,
-            needs_tools=bool(semantic is not None and semantic.needs_tools),
+            needs_tools=task_lifecycle.Requirement.TOOL_RESULT in self._completion_requirements(),
             has_answer=bool(self._last_answer),
-            requirements=semantic.requirements if semantic is not None else ())
+            requirements=self._completion_requirements())
         if not outcome.ok and outcome.status not in {
                 task_lifecycle.Status.NEEDS_INPUT, task_lifecycle.Status.DEGRADED}:
             if not self._error:
@@ -5702,7 +5961,17 @@ class AgentRunner:
                 LOG.debug("Turn finalization hook failed", exc_info=True)
         self._emit("done", ok=outcome.ok, degraded=self._degraded,
                    outcome=outcome.as_dict())
-        if self.on_finished:
+        if operation_context is not None:
+            callback = getattr(self, "on_operation_finished", None)
+            if callback is not None:
+                try:
+                    detail = (self._last_answer if outcome.ok else
+                              self._error or self._last_answer)
+                    callback(operation_context, outcome.ok, detail,
+                             dict(operation_summary or {}))
+                except Exception:
+                    LOG.debug("on_operation_finished failed", exc_info=True)
+        elif self.on_finished:
             try:
                 detail = (self._last_answer if outcome.ok else
                           self._error or self._last_answer)
@@ -6241,6 +6510,13 @@ class AgentRunner:
                                       if m.get("role") == "system")
             messages = [{"role": "system", "content": system_text},
                         *(m for m in messages if m.get("role") != "system")]
+        # A bounded repair follows a completed assistant answer. The merged
+        # system feedback alone leaves that answer in the prefill position.
+        if (messages and messages[-1].get("role") == "assistant"
+                and not messages[-1].get("tool_calls")
+                and (self.session.runtime_notice or self.session.runtime_feedback)):
+            messages = [*messages, {"role": "user", "content":
+                        "Continue the original request using the runtime feedback."}]
         tools_arg = schemas
         caps = self.model_caps
         if tools_arg and caps is not None and not caps.native_tools:
@@ -6432,7 +6708,60 @@ class AgentRunner:
                 return False
         return True
 
+    def _prepare_turn_context(self, client: LLMClient) -> None:
+        """Resolve the real native window before classification or tool selection."""
+        if _is_embedded_base(str(getattr(client, "base_url", "") or "")):
+            self._prepare_native_context(client)
+            budget = getattr(self, "_context_budget", None)
+        else:
+            try:
+                budget = self.probe_context_window()
+            except Exception:  # noqa: BLE001 - remote probe is advisory
+                LOG.debug("Вікно контексту не визначено", exc_info=True)
+                return
+        if budget and budget.window:
+            self._emit("status", f"Контекст: {budget.text()}")
+
+    def _prepare_native_context(self, client: LLMClient) -> bool:
+        """Before generation, negotiate with the loaded native context, not settings.
+
+        The bridge's lazy load can choose a smaller context than requested.
+        Use the same selected-model load path as generation, only in the
+        worker, before building schemas and messages. HTTP providers are
+        unaffected. No extra generation or external request is performed.
+        """
+        if not _is_embedded_base(str(getattr(client, "base_url", "") or "")):
+            return False
+        from .native import bridge
+
+        model = str(getattr(client, "model", "") or "")
+        try:
+            actual = bridge.prepare_context(model)
+        except Exception as exc:  # noqa: BLE001 - preserve the LLM error contract
+            raise LLMError(f"Вбудований рушій: {exc}") from exc
+        source = "вбудований рушій (контекст у пам'яті)"
+        current = getattr(self, "_context_window", None)
+        def matches(limit: int) -> bool:
+            return (current is not None and current.usable == limit
+                    and current.source == source
+                    and self.session.context_limit == limit
+                    and self.stats.context_limit == limit)
+        if matches(actual):
+            return False
+        gguf_ctx = _gguf_context(model)
+        negotiated = context_budget.resolve_window(
+            props_ctx=actual, gguf_ctx=gguf_ctx, source=source)
+        if matches(negotiated.usable):
+            return False
+        self.adopt_context_window(props_ctx=actual, gguf_ctx=gguf_ctx,
+                                  counter=getattr(self, "_token_counter", None),
+                                  source=source)
+        return True
+
     def _loop(self, client: LLMClient) -> None:
+        if self._cancel.is_set():
+            return
+        self._prepare_native_context(client)
         schemas = self.tool_schemas()
         # ── Бюджет під ЦЕЙ хід: зі схемами, бо вони справді підуть ─────────
         # Схеми вже вибрані під вікно, тож потреба вимірюється РАЗОМ із ними
@@ -6474,6 +6803,8 @@ class AgentRunner:
             # тоді повний набір схем змінився, і наступний запит мусить піти
             # вже з ним. Без цього «завантажено» означало б «нічого не
             # змінилось», і модель повторювала б той самий виклик.
+            if step > 0 and self._prepare_native_context(client):
+                self._schemas_dirty = True
             if getattr(self, "_schemas_dirty", False):
                 self._schemas_dirty = False
                 try:
@@ -6604,6 +6935,15 @@ class AgentRunner:
                     if visible:
                         self._emit("assistant", visible, step=step, final=False)
                     continue
+                missing = task_lifecycle.missing_evidence(
+                    task_lifecycle.collect(self._observations or []),
+                    self._completion_requirements())
+                if missing:
+                    self._error = ("Завдання не підтверджено: відсутні докази "
+                                   + ", ".join(missing) + ".")
+                    self._last_answer = self._error
+                    self._emit("assistant", self._last_answer, step=step, final=True)
+                    return
             # ── Текст моделі НЕ замовчуємо (21.11.2026) ────────────────────
             # Раніше тут стояло: якщо текст схожий на обіцянку дії
             # (``promises_action``), він ПРОСТО ВИКИДАВСЯ (``visible = ""``).
@@ -6724,7 +7064,7 @@ class AgentRunner:
                              "content": f"Збережено файлів: {saved}."})
                         self.session.add_user(
                             "Твої файли збережено на диску. Продовжуй роботу: "
-                            "перевір синтаксис (python_check) і додай те, чого "
+                            "перевір синтаксис за мовою файла (python_check підтримує Python, JSON та JavaScript) і додай те, чого "
                             "ще бракує, викликаючи інструменти. Не повторюй "
                             "уже збережений код у чаті."
                         )
@@ -7323,17 +7663,47 @@ class AgentRunner:
             self._emit("status", "Валідація змінених файлів виявила помилки.")
         return bool(diagnostics)
 
+    def _completion_requirements(self) -> frozenset[task_lifecycle.Requirement]:
+        """Use one conservative evidence contract for recovery and final status.
+
+        A successful read is not completion of a requested edit. Inherited
+        action intent is used when the semantic classifier is unavailable.
+        Requirements never authorize a tool or override a restriction.
+        """
+        semantic = getattr(self, "semantic_decision", None)
+        intent = getattr(self, "intent", None)
+        required = set(semantic.requirements) if semantic is not None else set()
+        if semantic_router.conversational(semantic):
+            return frozenset(required)
+        kind = str(getattr(intent, "intent_type", "") or "")
+        if semantic is not None:
+            if semantic.intent not in {semantic_router.Intent.CONTINUE,
+                                       semantic_router.Intent.REVISE}:
+                kind = semantic.intent.value
+            elif not kind:
+                kind = semantic.intent.value
+        if ((semantic is not None and semantic.needs_tools)
+                or kind in {"create", "edit", "debug", "run", "test", "inspect", "research"}):
+            required.add(task_lifecycle.Requirement.TOOL_RESULT)
+        restrictions = self._active_restrictions()
+        if (kind in {"create", "edit", "debug", "revise"}
+                and semantic_router.Restriction.NO_WRITE_FILES not in restrictions
+                and (kind == "create" or
+                     semantic_router.Restriction.NO_MODIFY_EXISTING not in restrictions)):
+            required.add(task_lifecycle.Requirement.FILE_CHANGE)
+        return frozenset(required)
+
     def _retry_missing_evidence(self, step: int, budget: int) -> bool:
         """One bounded model-led recovery for missing evidence or unresolved calls."""
         semantic = getattr(self, "semantic_decision", None)
-        if (semantic is None or not self.tools_enabled or self._cancel.is_set()
+        if (not self.tools_enabled or self._cancel.is_set()
                 or getattr(self, "_evidence_retry_used", False) or step >= budget - 1
-                or semantic.intent == semantic_router.Intent.CLARIFY):
+                or (semantic is not None and semantic.intent == semantic_router.Intent.CLARIFY)):
+            return False
+        required = self._completion_requirements()
+        if semantic is None and not required:
             return False
         evidence = task_lifecycle.collect(self._observations or [])
-        required = set(semantic.requirements)
-        if semantic.needs_tools:
-            required.add(task_lifecycle.Requirement.TOOL_RESULT)
         missing = task_lifecycle.missing_evidence(evidence, required)
         if evidence.blocked or (not missing and not evidence.unresolved):
             return False
@@ -7347,7 +7717,14 @@ class AgentRunner:
                             "the missing evidence using tools. Verify current state before retrying "
                             "a mutation; a failed call may have changed files. Do not repeat successful "
                             "mutations or bypass permissions. If blocked or not applicable, explain why. "
-                            "Do not manufacture changes or run unrelated commands."),
+                            "For file_readback, read the changed file ranges again after the "
+                            "last write; a prior read or syntax check does not count. "
+                            "For command_success combined with file_change, run the relevant "
+                            "authorized verification command after the last observed mutation; "
+                            "an earlier command does not count. "
+                            "Do not manufacture changes or run unrelated commands. "
+                            "If inspection shows no modification is needed, explain that "
+                            "with the observed evidence rather than making a dummy edit."),
         }, ensure_ascii=False)
         self.lifecycle.advance(task_lifecycle.Phase.RECOVERING)
         self._emit("status", "Модель перевіряє відсутні підтвердження результату.")
