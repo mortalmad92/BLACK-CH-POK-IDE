@@ -159,7 +159,7 @@ class QueueTask:
     history: list[dict[str, Any]] = field(default_factory=list)
     #: Поточна операція (короткий підпис для активної задачі).
     current_step: str = ""
-    # A previous process stopped before confirming the outcome. Never auto-replay.
+    # A previous execution stopped before confirming the outcome. Never auto-replay.
     recovery_required: bool = False
 
     @property
@@ -867,6 +867,9 @@ class TaskQueue:
         task = self.get(task_id)
         if task is None:
             return False
+        if task.active:
+            # A stopped worker may already have produced an unconfirmed effect.
+            task.recovery_required = True
         task.status = PAUSED
         task.finished_at = time.time()
         task.current_step = ""
@@ -888,6 +891,9 @@ class TaskQueue:
         # «виконується» назавжди, а користувач не міг її прибрати.
         # Зупиняти сам потік агента — справа вікна (``agent.cancel``);
         # тут ми лише знімаємо задачу з виконання.
+        if task.active:
+            # A stopped worker may already have produced an unconfirmed effect.
+            task.recovery_required = True
         task.status = CANCELLED
         task.finished_at = time.time()
         task.current_step = ""

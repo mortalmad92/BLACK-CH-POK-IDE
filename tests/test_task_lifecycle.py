@@ -259,6 +259,60 @@ class QueueRecoveryTests(unittest.TestCase):
             self.assertIsNone(executor.next_task())
             self.assertEqual(receipt.read_text(encoding="utf-8"), "executed\n")
 
+    def test_manual_stop_requires_recovery_before_resume(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from blackchpok_ide import queue_engine as q, task_executor, task_planner
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            queue = q.TaskQueue(root / "queue.json")
+            task = queue.add("Record operation", chat_id="one")
+            dependent = queue.add("Verify operation", chat_id="one", depends_on=[task.id])
+            receipt = root / "operations.txt"
+            def dispatch(task, prompt):
+                receipt.write_text("synthetic effect", encoding="utf-8")
+                return True
+
+            executor = task_executor.QueueExecutor(queue, on_run_step=dispatch,
+                                                   chat_id_provider=lambda: "one")
+            self.assertIsNotNone(executor.start(task))
+            self.assertTrue(executor.stop())
+            restored = q.TaskQueue(queue.path)
+            paused = restored.get(task.id)
+            self.assertEqual(paused.status, q.PAUSED)
+            self.assertTrue(paused.recovery_required)
+            self.assertEqual(paused.attempts, 1)
+            self.assertIsNone(restored.next_pending(chat_id="one"))
+            resumed = task_executor.QueueExecutor(restored, chat_id_provider=lambda: "one")
+            self.assertTrue(resumed.resume())
+            self.assertIn("Do not blindly repeat", task_planner.step_prompt(paused))
+            self.assertEqual(restored.next_pending(chat_id="one").id, task.id)
+            self.assertFalse(restored.is_ready(restored.get(dependent.id)))
+            self.assertEqual(receipt.read_text(encoding="utf-8"), "synthetic effect")
+
+    def test_cancelled_active_task_requires_recovery_on_explicit_retry(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from blackchpok_ide import queue_engine as q, task_planner
+
+        with TemporaryDirectory() as folder:
+            queue = q.TaskQueue(Path(folder) / "queue.json")
+            task = queue.add("Record operation")
+            untouched = queue.add("Not started")
+            self.assertTrue(queue.cancel(untouched.id))
+            self.assertFalse(untouched.recovery_required)
+            queue.mark_running(task.id)
+            self.assertTrue(queue.cancel(task.id))
+            restored = q.TaskQueue(queue.path)
+            cancelled = restored.get(task.id)
+            self.assertEqual(cancelled.status, q.CANCELLED)
+            self.assertTrue(cancelled.recovery_required)
+            self.assertIsNone(restored.next_pending())
+            self.assertTrue(restored.retry(cancelled.id))
+            self.assertIn("Do not blindly repeat", task_planner.step_prompt(cancelled))
+            self.assertEqual(restored.next_pending().id, cancelled.id)
+
     def test_uncertain_stale_step_pauses_but_confirmed_nonstart_requeues(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path
