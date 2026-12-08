@@ -32,6 +32,7 @@ class Requirement(str, Enum):
     TOOL_RESULT = "tool_result"
     FILE_CHANGE = "file_change"
     COMMAND_SUCCESS = "command_success"
+    FILE_READBACK = "file_readback"
 
 
 # Discovery/context tools do not themselves prove the requested work was done.
@@ -46,6 +47,7 @@ class Evidence:
     blocked: int = 0
     changed_paths: tuple[str, ...] = ()
     successful_commands: int = 0
+    readback_paths: tuple[str, ...] = ()
 
 
 def collect(observations: Iterable[Any]) -> Evidence:
@@ -54,6 +56,8 @@ def collect(observations: Iterable[Any]) -> Evidence:
     successful = 0
     commands = 0
     paths = set()
+    revisions: dict[str, str] = {}
+    readbacks: dict[str, str] = {}
     for item in observations:
         if item is None or getattr(item, "duplicate", False):
             continue
@@ -65,9 +69,18 @@ def collect(observations: Iterable[Any]) -> Evidence:
         path = details.get("changed_path")
         if isinstance(path, str) and path:
             paths.add(path)
+            readbacks.pop(path, None)
+            # Deletion or unknown revision cannot be read back as a file.
+            revisions[path] = str(details.get("after_sha256") or "")
         if getattr(item, "ok", False):
             pending.pop(key, None)
-            if name not in _SUPPORT_TOOLS:
+            effective = str(details.get("effective_tool") or name)
+            if effective == "read_file":
+                read_path = details.get("read_path")
+                digest = details.get("read_sha256")
+                if isinstance(read_path, str) and digest and revisions.get(read_path) == digest:
+                    readbacks[read_path] = digest
+            if effective not in _SUPPORT_TOOLS:
                 successful += 1
             if type(details.get("exit_code")) is int and details["exit_code"] == 0:
                 commands += 1
@@ -75,7 +88,7 @@ def collect(observations: Iterable[Any]) -> Evidence:
             pending[key] = str(getattr(item, "code", ""))
     return Evidence(successful, len(pending),
                     sum(code in _BLOCKED_CODES for code in pending.values()),
-                    tuple(sorted(paths)), commands)
+                    tuple(sorted(paths)), commands, tuple(sorted(readbacks)))
 
 
 def missing_evidence(evidence: Evidence, requirements: Iterable[Requirement]) -> tuple[str, ...]:
@@ -83,6 +96,8 @@ def missing_evidence(evidence: Evidence, requirements: Iterable[Requirement]) ->
         Requirement.TOOL_RESULT: evidence.successful > 0,
         Requirement.FILE_CHANGE: bool(evidence.changed_paths),
         Requirement.COMMAND_SUCCESS: evidence.successful_commands > 0,
+        Requirement.FILE_READBACK: bool(evidence.changed_paths) and (
+            set(evidence.changed_paths) <= set(evidence.readback_paths)),
     }
     return tuple(sorted({requirement.value for requirement in requirements
                          if not checks[requirement]}))
@@ -108,6 +123,7 @@ class Outcome:
                 "blocked_calls": self.evidence.blocked,
                 "changed_paths": list(self.evidence.changed_paths),
                 "successful_commands": self.evidence.successful_commands,
+                "readback_paths": list(self.evidence.readback_paths),
                 "missing_requirements": list(self.missing_requirements)}
 
 

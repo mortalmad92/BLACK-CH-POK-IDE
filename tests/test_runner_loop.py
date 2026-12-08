@@ -216,6 +216,39 @@ class RunnerLoopTests(unittest.TestCase):
         self.assertEqual(self.runner._error, "")
         self.assertEqual((self.runner.workspace / "main.py").read_text(), "value = 2\n")
 
+    def test_requested_readback_retries_after_write_and_matches_revision(self):
+        self.runner.semantic_decision = semantic_router.Decision(
+            semantic_router.Intent.CREATE, "Create and read back main.py",
+            frozenset(), True, False, requirements=frozenset({
+                task_lifecycle.Requirement.FILE_CHANGE,
+                task_lifecycle.Requirement.FILE_READBACK}))
+        self.run_script(
+            ChatResult("", [call("write", "write_file", path="main.py", content="pass\n")],
+                       finish_reason="tool_calls"),
+            ChatResult("Done.", [], finish_reason="stop"),
+            ChatResult("", [call("read", "read_file", path="main.py")],
+                       finish_reason="tool_calls"),
+            ChatResult("Read back.", [], finish_reason="stop"))
+        self.assertTrue(self.runner._evidence_retry_used)
+        self.assertEqual(self.runner._error, "")
+        write, read = self.runner._observations
+        self.assertEqual(write.details["after_sha256"], read.details["read_sha256"])
+        self.assertEqual(task_lifecycle.collect([write, read]).readback_paths, ("main.py",))
+
+    def test_readback_not_claimed_when_model_stops_after_write(self):
+        self.runner.semantic_decision = semantic_router.Decision(
+            semantic_router.Intent.CREATE, "Create and read back main.py",
+            frozenset(), True, False, requirements=frozenset({
+                task_lifecycle.Requirement.FILE_CHANGE,
+                task_lifecycle.Requirement.FILE_READBACK}))
+        self.run_script(
+            ChatResult("", [call("write", "write_file", path="main.py", content="pass\n")],
+                       finish_reason="tool_calls"),
+            ChatResult("Done.", [], finish_reason="stop"),
+            ChatResult("Done.", [], finish_reason="stop"))
+        self.assertIn("file_readback", self.runner._error)
+        self.assertEqual(task_lifecycle.collect(self.runner._observations).readback_paths, ())
+
     def test_missing_evidence_recovers_without_automatic_write(self):
         self.require_file()
         self.run_script(

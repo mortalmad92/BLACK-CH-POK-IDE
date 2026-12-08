@@ -4184,7 +4184,23 @@ class AgentRunner:
         path = (str(data.get("path") or "").strip()
                 if name in {"write_file", "edit_file", "append_file", "delete_file"} else "")
         before = file_evidence.snapshot(self.workspace, path) if path else None
+        # Only readback turns need extra hashing. Bound overhead and attach
+        # revision evidence only to a real successful read of a stable file.
+        read_path = str(data.get("path") or "").strip() if name == "read_file" else ""
+        read_before = None
+        if (read_path and task_lifecycle.Requirement.FILE_READBACK
+                in self._completion_requirements()):
+            read_before = file_evidence.snapshot(
+                self.workspace, read_path, max_bytes=agent_runtime.MAX_VALIDATION_BYTES)
         result = self.registry.call(name, data)
+        if read_before is not None and result.ok and read_before.state == "present":
+            read_after = file_evidence.snapshot(
+                self.workspace, read_path, max_bytes=agent_runtime.MAX_VALIDATION_BYTES)
+            if read_before == read_after:
+                details = dict(result.details or {})
+                details.update(read_path=read_after.path, read_sha256=read_after.digest)
+                result = ToolResult(result.ok, result.output, result.code,
+                                    result.retryable, details)
         if before is not None:
             after = file_evidence.snapshot(self.workspace, path)
             details = dict(result.details or {})
@@ -7510,6 +7526,8 @@ class AgentRunner:
                             "the missing evidence using tools. Verify current state before retrying "
                             "a mutation; a failed call may have changed files. Do not repeat successful "
                             "mutations or bypass permissions. If blocked or not applicable, explain why. "
+                            "For file_readback, read the changed file ranges again after the "
+                            "last write; a prior read or syntax check does not count. "
                             "Do not manufacture changes or run unrelated commands. "
                             "If inspection shows no modification is needed, explain that "
                             "with the observed evidence rather than making a dummy edit."),

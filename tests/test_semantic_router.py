@@ -144,6 +144,8 @@ class SemanticRouterTests(unittest.TestCase):
         decision = parse_decision(payload(requirements=["file_change", "command_success"]))
         self.assertEqual(decision.requirements,
                          {Requirement.FILE_CHANGE, Requirement.COMMAND_SUCCESS})
+        decision = parse_decision(payload(requirements=["file_change", "file_readback"]))
+        self.assertIn(Requirement.FILE_READBACK, decision.requirements)
         with self.assertRaises(ValueError):
             parse_decision(payload(requirements=["pretend_success"]))
         with self.assertRaises(ValueError):

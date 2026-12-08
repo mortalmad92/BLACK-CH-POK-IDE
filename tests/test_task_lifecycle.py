@@ -88,11 +88,28 @@ class LifecycleTests(unittest.TestCase):
         from blackchpok_ide.task_lifecycle import Requirement
 
         result = TurnLifecycle().finish([
-            obs("write_file", changed_path="main.py"),
+            obs("write_file", changed_path="main.py", after_sha256="revision-a"),
+            obs("read_file", read_path="main.py", read_sha256="revision-a"),
             obs("run_command", exit_code=0),
         ], returned=True, requirements=set(Requirement))
         self.assertEqual(result.status, Status.RESULT_READY)
         self.assertEqual(result.missing_requirements, ())
+
+    def test_readback_must_follow_latest_revision_and_cover_every_changed_file(self):
+        from blackchpok_ide.task_lifecycle import Requirement, missing_evidence
+        req = {Requirement.FILE_READBACK}
+        read = obs("read_file", read_path="main.py", read_sha256="a")
+        write = obs("write_file", changed_path="main.py", after_sha256="a")
+        self.assertEqual(missing_evidence(collect([read, write]), req), ("file_readback",))
+        self.assertFalse(missing_evidence(collect([write, read]), req))
+        stale = obs("read_file", read_path="main.py", read_sha256="a", duplicate=True)
+        self.assertTrue(missing_evidence(collect([write, stale]), req))
+        self.assertTrue(missing_evidence(collect([write, read,
+            obs("edit_file", changed_path="main.py", after_sha256="b")]), req))
+        self.assertTrue(missing_evidence(collect([write, read,
+            obs("write_file", changed_path="other.py", after_sha256="c")]), req))
+        wrapped = obs("run_tool", effective_tool="read_file", read_path="main.py", read_sha256="a")
+        self.assertFalse(missing_evidence(collect([write, wrapped]), req))
 
     def test_failed_write_with_effect_is_partial(self):
         result = TurnLifecycle().finish([
