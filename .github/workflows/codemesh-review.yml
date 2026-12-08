@@ -11,8 +11,20 @@ on:
       - 'requirements.txt'
       - 'run_tests.py'
       - 'main.py'
-      - 'tools/ide_startup_smoke.py'
+      - 'tools/**'
       - '.github/workflows/codemesh-review.yml'
+
+  pull_request:
+    branches:
+      - integration/design-and-blockchain
+    paths:
+      - 'blackchpok_ide/**'
+      - 'tests/**'
+      - 'requirements.txt'
+      - 'run_tests.py'
+      - 'main.py'
+      - 'tools/**'
+      - '.github/workflows/**'
 
 permissions:
   contents: read
@@ -23,7 +35,11 @@ concurrency:
 
 jobs:
   focused-review:
-    if: github.ref == 'refs/heads/integration/design-and-blockchain'
+    if: >-
+      github.ref == 'refs/heads/integration/design-and-blockchain' ||
+      (github.event_name == 'pull_request' &&
+       github.base_ref == 'integration/design-and-blockchain' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -49,7 +65,11 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_chat_activity_view.py' -v
 
   full-regression:
-    if: github.ref == 'refs/heads/integration/design-and-blockchain'
+    if: >-
+      github.ref == 'refs/heads/integration/design-and-blockchain' ||
+      (github.event_name == 'pull_request' &&
+       github.base_ref == 'integration/design-and-blockchain' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -74,15 +94,21 @@ jobs:
         run: xvfb-run -a python -c 'import tkinter as tk; root=tk.Tk(); root.update(); root.destroy()'
       - name: Full IDE window startup and embedded Studio smoke
         run: xvfb-run -a python tools/ide_startup_smoke.py
+      - name: Verify test watchdog contract
+        run: python -m unittest discover -s tests -p test_suite_runner.py -k WatchdogTests -v
       - name: Full unittest discovery with Tk display
         if: success() || failure()
-        run: xvfb-run -a python run_tests.py all -v
+        run: xvfb-run -a python -m tools.ci_test_watchdog all -v
       - name: Application console self-test
         if: success() || failure()
         run: python main.py --selftest
 
   platform-runtime:
-    if: github.ref == 'refs/heads/integration/design-and-blockchain'
+    if: >-
+      github.ref == 'refs/heads/integration/design-and-blockchain' ||
+      (github.event_name == 'pull_request' &&
+       github.base_ref == 'integration/design-and-blockchain' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
     strategy:
       fail-fast: false
       matrix:
@@ -110,7 +136,12 @@ jobs:
               stream.write(f"BLACKCHPOK_HOME={profile}\n")
       - name: Install Python dependencies
         run: python -m pip install -r requirements.txt
+      - name: Isolated Windows IDE window and workspace tools smoke
+        if: matrix.os == 'windows-latest'
+        run: python tools/ide_startup_smoke.py --windows-isolated
       - name: Native IDE ownership and crash recovery
+        if: success() || failure()
         run: python -m unittest discover -s tests -p test_ide_process_lock.py -v
       - name: Independent synthetic telemetry storage
+        if: success() || failure()
         run: python -m unittest discover -s tests -p test_tps_telemetry.py -v

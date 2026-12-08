@@ -1,6 +1,6 @@
 """Deferred CodeMesh incremental verification regressions; synthetic only."""
-from contextlib import closing
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from dataclasses import replace

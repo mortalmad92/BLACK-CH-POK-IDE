@@ -1,6 +1,6 @@
 """Deferred storage and consent regressions. Synthetic data only."""
-from contextlib import closing
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from hashlib import sha256
