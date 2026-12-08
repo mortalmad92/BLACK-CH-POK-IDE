@@ -150,6 +150,25 @@ class RunnerDispatchTests(unittest.TestCase):
         self.assertFalse(runner._route_conversation(Mock()))
         runner._chat_only.assert_not_called()
 
+    def test_fallback_and_inherited_edit_require_real_change(self):
+        runner = self.runner
+        runner.intent = SimpleNamespace(intent_type="edit", constraints=[])
+        expected = {task_lifecycle.Requirement.FILE_CHANGE, task_lifecycle.Requirement.TOOL_RESULT}
+        self.assertEqual(runner._completion_requirements(), expected)
+        runner.semantic_decision = semantic_router.Decision(
+            semantic_router.Intent.CONTINUE, "Resume repair", frozenset(), True, True)
+        self.assertEqual(runner._completion_requirements(), expected)
+
+    def test_read_only_debug_never_demands_a_mutation(self):
+        runner = self.runner
+        runner.semantic_decision = semantic_router.Decision(
+            semantic_router.Intent.DEBUG, "Diagnose only",
+            frozenset({semantic_router.Restriction.NO_WRITE_FILES}), True, False)
+        self.assertEqual(runner._completion_requirements(),
+                         {task_lifecycle.Requirement.TOOL_RESULT})
+        runner.semantic_decision = semantic_router.standalone_probe("тест")
+        self.assertFalse(runner._completion_requirements())
+
     def test_one_evidence_recovery_then_stop(self):
         self.runner.semantic_decision = semantic_router.Decision(
             semantic_router.Intent.EDIT, "Modify a file", frozenset(), True, False,

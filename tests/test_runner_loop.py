@@ -186,6 +186,36 @@ class RunnerLoopTests(unittest.TestCase):
         self.assertEqual(sent[0]["content"], "Missing evidence.")
         self.assertEqual(len(history), 3)
 
+    def test_debug_read_then_number_cannot_complete_as_a_fix(self):
+        self.runner.semantic_decision = semantic_router.Decision(
+            semantic_router.Intent.DEBUG, "Fix script.js", frozenset(), True, False)
+        (self.runner.workspace / "script.js").write_text("broken", encoding="utf-8")
+        self.run_script(
+            ChatResult("", [call("read", "read_file", path="script.js")],
+                       finish_reason="tool_calls"),
+            ChatResult("2", [], finish_reason="stop"),
+            ChatResult("2", [], finish_reason="stop"))
+        self.assertTrue(self.runner._evidence_retry_used)
+        self.assertIn("file_change", self.runner._error)
+        self.assertNotEqual(self.runner._last_answer, "2")
+        self.assertEqual((self.runner.workspace / "script.js").read_text(), "broken")
+        self.assertEqual(len(self.runner._observations), 1)
+
+    def test_edit_recovers_with_observed_mutation_when_classifier_omits_requirement(self):
+        self.runner.semantic_decision = semantic_router.Decision(
+            semantic_router.Intent.EDIT, "Fix main.py", frozenset(), True, False)
+        (self.runner.workspace / "main.py").write_text("value = 1\n", encoding="utf-8")
+        self.run_script(
+            ChatResult("", [call("read", "read_file", path="main.py")],
+                       finish_reason="tool_calls"),
+            ChatResult("2", [], finish_reason="stop"),
+            ChatResult("", [call("fix", "write_file", path="main.py", content="value = 2\n")],
+                       finish_reason="tool_calls"),
+            ChatResult("Fixed.", [], finish_reason="stop"))
+        self.assertTrue(self.runner._evidence_retry_used)
+        self.assertEqual(self.runner._error, "")
+        self.assertEqual((self.runner.workspace / "main.py").read_text(), "value = 2\n")
+
     def test_missing_evidence_recovers_without_automatic_write(self):
         self.require_file()
         self.run_script(

@@ -5734,9 +5734,9 @@ class AgentRunner:
             self._observations or [], returned=returned,
             cancelled=self._cancel.is_set(), error=bool(self._error),
             degraded=self._degraded, needs_input=needs_input,
-            needs_tools=bool(semantic is not None and semantic.needs_tools),
+            needs_tools=task_lifecycle.Requirement.TOOL_RESULT in self._completion_requirements(),
             has_answer=bool(self._last_answer),
-            requirements=semantic.requirements if semantic is not None else ())
+            requirements=self._completion_requirements())
         if not outcome.ok and outcome.status not in {
                 task_lifecycle.Status.NEEDS_INPUT, task_lifecycle.Status.DEGRADED}:
             if not self._error:
@@ -6728,6 +6728,15 @@ class AgentRunner:
                     if visible:
                         self._emit("assistant", visible, step=step, final=False)
                     continue
+                missing = task_lifecycle.missing_evidence(
+                    task_lifecycle.collect(self._observations or []),
+                    self._completion_requirements())
+                if missing:
+                    self._error = ("Завдання не підтверджено: відсутні докази "
+                                   + ", ".join(missing) + ".")
+                    self._last_answer = self._error
+                    self._emit("assistant", self._last_answer, step=step, final=True)
+                    return
             # ── Текст моделі НЕ замовчуємо (21.11.2026) ────────────────────
             # Раніше тут стояло: якщо текст схожий на обіцянку дії
             # (``promises_action``), він ПРОСТО ВИКИДАВСЯ (``visible = ""``).
@@ -7447,17 +7456,47 @@ class AgentRunner:
             self._emit("status", "Валідація змінених файлів виявила помилки.")
         return bool(diagnostics)
 
+    def _completion_requirements(self) -> frozenset[task_lifecycle.Requirement]:
+        """Use one conservative evidence contract for recovery and final status.
+
+        A successful read is not completion of a requested edit. Inherited
+        action intent is used when the semantic classifier is unavailable.
+        Requirements never authorize a tool or override a restriction.
+        """
+        semantic = getattr(self, "semantic_decision", None)
+        intent = getattr(self, "intent", None)
+        required = set(semantic.requirements) if semantic is not None else set()
+        if semantic_router.conversational(semantic):
+            return frozenset(required)
+        kind = str(getattr(intent, "intent_type", "") or "")
+        if semantic is not None:
+            if semantic.intent not in {semantic_router.Intent.CONTINUE,
+                                       semantic_router.Intent.REVISE}:
+                kind = semantic.intent.value
+            elif not kind:
+                kind = semantic.intent.value
+        if ((semantic is not None and semantic.needs_tools)
+                or kind in {"create", "edit", "debug", "run", "test", "inspect", "research"}):
+            required.add(task_lifecycle.Requirement.TOOL_RESULT)
+        restrictions = self._active_restrictions()
+        if (kind in {"create", "edit", "debug", "revise"}
+                and semantic_router.Restriction.NO_WRITE_FILES not in restrictions
+                and (kind == "create" or
+                     semantic_router.Restriction.NO_MODIFY_EXISTING not in restrictions)):
+            required.add(task_lifecycle.Requirement.FILE_CHANGE)
+        return frozenset(required)
+
     def _retry_missing_evidence(self, step: int, budget: int) -> bool:
         """One bounded model-led recovery for missing evidence or unresolved calls."""
         semantic = getattr(self, "semantic_decision", None)
-        if (semantic is None or not self.tools_enabled or self._cancel.is_set()
+        if (not self.tools_enabled or self._cancel.is_set()
                 or getattr(self, "_evidence_retry_used", False) or step >= budget - 1
-                or semantic.intent == semantic_router.Intent.CLARIFY):
+                or (semantic is not None and semantic.intent == semantic_router.Intent.CLARIFY)):
+            return False
+        required = self._completion_requirements()
+        if semantic is None and not required:
             return False
         evidence = task_lifecycle.collect(self._observations or [])
-        required = set(semantic.requirements)
-        if semantic.needs_tools:
-            required.add(task_lifecycle.Requirement.TOOL_RESULT)
         missing = task_lifecycle.missing_evidence(evidence, required)
         if evidence.blocked or (not missing and not evidence.unresolved):
             return False
@@ -7471,7 +7510,9 @@ class AgentRunner:
                             "the missing evidence using tools. Verify current state before retrying "
                             "a mutation; a failed call may have changed files. Do not repeat successful "
                             "mutations or bypass permissions. If blocked or not applicable, explain why. "
-                            "Do not manufacture changes or run unrelated commands."),
+                            "Do not manufacture changes or run unrelated commands. "
+                            "If inspection shows no modification is needed, explain that "
+                            "with the observed evidence rather than making a dummy edit."),
         }, ensure_ascii=False)
         self.lifecycle.advance(task_lifecycle.Phase.RECOVERING)
         self._emit("status", "Модель перевіряє відсутні підтвердження результату.")
