@@ -3288,7 +3288,7 @@ class ChatPanel(tk.Frame):
         return bool(self._send(text, hot=True))
 
     def _send(self, text: str, *, deep: Optional[bool] = None,
-              plan_step: bool = False, hot: bool = False) -> bool:
+              plan_step: bool = False, hot: bool = False, operation_context=None) -> bool:
         """Надіслати запит агенту. Повертає ``True``, якщо робота СПРАВДІ почалась.
 
         ``deep`` керує режимом глибокого аналізу: ``None`` — вирішити
@@ -3307,6 +3307,11 @@ class ChatPanel(tk.Frame):
         повернути крок у чергу. Інакше крок «висів» би в стані «аналіз»
         назавжди — саме це й виглядало як зависання моделі.
         """
+        # The task executor owns refused queue attempts. Never duplicate one
+        # in the ordinary hot queue, where its recovery context would be lost.
+        runner = getattr(self, "runner", None)
+        if (plan_step or operation_context is not None) and runner is not None and runner.busy:
+            return False
         # BlackChpok IDE 3.0.0
         self._post_answer_quiet = False
         try:
@@ -3342,7 +3347,8 @@ class ChatPanel(tk.Frame):
             # чергу й стартує САМ, щойно поточний хід завершиться. Модель
             # бачить його наступним кроком — тобто можна додавати
             # уточнення, не зупиняючи роботу.
-            self._queue_hot(text)
+            if not plan_step and operation_context is None:
+                self._queue_hot(text)
             return False
         if not self._project_ok(text):
             return False
@@ -3369,7 +3375,7 @@ class ChatPanel(tk.Frame):
         # команд. Користувач просто пише, чого хоче, як замовник.
         # Готовий крок плану НЕ розбиваємо: його вже виділила модель, і
         # повторне планування перетворювалось би на нескінченну рекурсію.
-        if (not plan_step) and self.auto_split and planner.is_big_task(text):
+        if (not plan_step and operation_context is None) and self.auto_split and planner.is_big_task(text):
             if self.on_split_task:
                 card = self._new_card(ROLE_USER, accent=theme.CHAT_USER, bg=theme.BG_CARD)
                 self._body_text(card, text, tag_colour=theme.FG_BRIGHT)
@@ -3423,7 +3429,7 @@ class ChatPanel(tk.Frame):
         # Для готового кроку плану глибокий аналіз ВИМКНЕНО завжди: крок
         # уже виділений моделлю, і повторне планування всередині кроку
         # давало рекурсію замість роботи.
-        want_deep = False if plan_step else (
+        want_deep = False if plan_step or operation_context is not None else (
             self._deep_wanted(text) if deep is None else bool(deep))
         if want_deep:
             self.begin_deep(text)
@@ -3431,7 +3437,10 @@ class ChatPanel(tk.Frame):
         if want_deep:
             self._plan_deep(text)
             return True
-        started = self._start_with_stages(text, fresh=plan_step)
+        started = (self._start_with_stages(text, fresh=plan_step,
+                                          operation_context=operation_context)
+                   if operation_context is not None else
+                   self._start_with_stages(text, fresh=plan_step))
         # ``set_busy(True)`` уже стоїть вище. Якщо агент запит не прийняв і
         # потоку немає, індикатор «працює» лишався назавжди: події ``done``
         # не буде, бо хід не починався.
@@ -3595,7 +3604,8 @@ class ChatPanel(tk.Frame):
             self.stage_strip.set_stages(stages, goal=text)
         return stages
 
-    def _start_with_stages(self, text: str, *, fresh: bool = False) -> bool:
+    def _start_with_stages(self, text: str, *, fresh: bool = False,
+                           operation_context=None) -> bool:
         """Почати роботу з підказкою про доречні інструменти.
 
         Навіщо: агент бере не той інструмент, коли бачить усі 19 одразу.
@@ -3614,6 +3624,9 @@ class ChatPanel(tk.Frame):
         if stages:
             self.stage_strip.update_stage(stages[0].index,
                                           task_plan.STAGE_RUNNING)
+        if operation_context is not None:
+            return bool(self.runner.start(prompt, fresh=fresh,
+                                          operation_context=operation_context))
         return bool(self.runner.start(prompt, fresh=fresh))
 
     def advance_stage(self, *, ok: bool = True) -> None:

@@ -48,6 +48,7 @@ from . import (
     diff_stats,
     header_bar,
     icons,
+    i18n,
     layout_profiles,
     workspace_geometry,
     longchat,
@@ -448,6 +449,7 @@ class BlackChpokIDE(tk.Tk):
         self._resize_after: Optional[str] = None
         self._ui_queue: "queue.Queue[tuple[object, tuple[object, ...]]]" = queue.Queue()
         self._running_task_id = ""
+        self._running_operation_dispatch_id = ""
         self._setup_busy = False
         self._welcome_shown = False
         self._setup_note = ""
@@ -587,6 +589,8 @@ class BlackChpokIDE(tk.Tk):
         self.agent.skill_book = self.skill_book
         self.agent.mcp_manager = self.mcp_manager
         self.agent.on_finished = self._on_agent_finished
+        self.agent.on_operation_finished = self._on_operation_finished
+        self.agent.on_operation_update = self._on_operation_update
         self.agent.settings_ref = self.settings
         # «Що в цьому файлі» — роутер не бачить вікна, тож активний файл
         # редактора підставляє агент через цей провайдер.
@@ -5910,6 +5914,19 @@ class BlackChpokIDE(tk.Tk):
         if (owner and owner != self._active_chat_id()) or not self._chat_folder_ready():
             self.set_status("Крок черги не належить поточному робочому проєкту.")
             return False
+        if self.agent.busy:
+            return False
+        if task.recovery_required and not task.operation_scope:
+            self._pause_operation_task(task, i18n.tr("operation.legacy_recovery_unavailable"))
+            return False
+        try:
+            operation_context = self.task_queue.prepare_operation_context(
+                task.id, Path(self.workspace), chat_id=owner or self._active_chat_id())
+        except Exception as exc:
+            message = i18n.tr("operation.binding_mismatch" if isinstance(exc, ValueError)
+                              else "operation.storage_unavailable")
+            self._pause_operation_task(task, message)
+            return False
         # Крок зі скіла виконує саме скіл: його інструкція важливіша за
         # загальний текст кроку.
         if task.skill:
@@ -5918,6 +5935,7 @@ class BlackChpokIDE(tk.Tk):
                 prompt = self._skill_prompt(skill)
         self._plan_step_active = True
         self._running_task_id = task.id
+        self._running_operation_dispatch_id = operation_context.dispatch_id
         self.show_chat(True)
         self._set_agent_state("працює")
         label = f"{task.number:02d}" if task.number else "—"
@@ -5930,10 +5948,25 @@ class BlackChpokIDE(tk.Tk):
         # ``plan_step=True``: це готовий крок плану. Розбивати його вдруге
         # не можна — інакше замість виконання запускалось нове планування
         # (рекурсія, у якій агент не робив жодної файлової дії).
-        started = self.chat._send(prompt, deep=False, plan_step=True)
+        try:
+            started = self.chat._send(prompt, deep=False, plan_step=True,
+                                      operation_context=operation_context)
+        except Exception:
+            # A callback may have launched the worker before raising. Preserve
+            # its scope; the executor will pause rather than replay this attempt.
+            self._plan_step_active = False
+            self._running_task_id = ""
+            self._running_operation_dispatch_id = ""
+            raise
         if not started:
             self._plan_step_active = False
             self._running_task_id = ""
+            self._running_operation_dispatch_id = ""
+            try:
+                self.task_queue.release_unstarted_operation(operation_context)
+            except Exception:
+                self._pause_operation_task(task, i18n.tr("operation.storage_unavailable"))
+                return False
             self._set_agent_state("очікує")
             if chat is not None:
                 waiting = any(
@@ -6616,7 +6649,63 @@ class BlackChpokIDE(tk.Tk):
                 pass
         threading.Thread(target=_bg, daemon=True, name="ChatGpuTelemetryBg").start()
 
-    def _on_agent_finished(self, ok: bool, text: str) -> None:
+    def _pause_operation_task(self, task, message: str, *, unavailable: bool = True) -> None:
+        """Pause without invoking Tk callbacks from an operation worker."""
+        task.recovery_required = True
+        if unavailable:
+            task.operation_summary = queue_engine.sanitize_operation_summary(
+                {"status": "unavailable"})
+        saved = self.task_queue.on_change
+        self.task_queue.on_change = None
+        try:
+            self.task_queue.mark_paused(task.id, message)
+        finally:
+            self.task_queue.on_change = saved
+        if self.executor.current_id == task.id:
+            self.executor.current_id = ""
+        if getattr(self, "_running_task_id", "") == task.id:
+            self._running_task_id = ""
+            self._running_operation_dispatch_id = ""
+            self._plan_step_active = False
+        self._ui_call(self.set_status, message)
+        self._ui_call(self._update_queue_badge)
+
+    def _on_operation_update(self, context, summary: dict) -> bool:
+        recorded = self.task_queue.record_operation_summary(context, summary)
+        if self.task_queue.operation_task(context) is not None:
+            self._ui_call(self._update_queue_badge)
+        return recorded
+
+    def _on_operation_finished(self, context, ok: bool, text: str, summary: dict) -> None:
+        with self.task_queue._save_lock:
+            task = self.task_queue.operation_task(context)
+            if task is None:
+                return
+            recorded = self._on_operation_update(context, summary)
+            if (getattr(self, "_running_task_id", "") != task.id
+                    or getattr(self, "_running_operation_dispatch_id", "") != context.dispatch_id
+                    or self.executor.current_id != task.id or not task.active):
+                return
+            clean = queue_engine.sanitize_operation_summary(task.operation_summary)
+            if not recorded or clean["status"] != "available":
+                self._pause_operation_task(task, i18n.tr("operation.storage_unavailable"))
+                return
+            try:
+                bound = (Path(self.workspace).resolve() == Path(context.workspace).resolve()
+                         and self._active_chat_id() == context.chat_id)
+            except (OSError, ValueError, RuntimeError):
+                bound = False
+            if not bound:
+                self._pause_operation_task(task, i18n.tr("operation.binding_mismatch"),
+                                           unavailable=False)
+                return
+            if clean["pending"] or clean["uncertain"]:
+                self._pause_operation_task(task, text or i18n.tr("operation.storage_unavailable"),
+                                           unavailable=False)
+                return
+            self._on_agent_finished(ok, text, operation_context=context)
+
+    def _on_agent_finished(self, ok: bool, text: str, *, operation_context=None) -> None:
         """Агент завершив роботу — закриваємо поточний крок плану.
 
         Викликається з ПОТОКУ агента. ``TaskQueue._changed`` кличе
@@ -6632,7 +6721,15 @@ class BlackChpokIDE(tk.Tk):
         task_id = getattr(self, "_running_task_id", "")
         if not task_id:
             return
+        dispatch_id = getattr(self, "_running_operation_dispatch_id", "")
+        if dispatch_id:
+            if (operation_context is None or operation_context.dispatch_id != dispatch_id
+                    or self.task_queue.operation_task(operation_context) is None):
+                return
+        elif operation_context is not None:
+            return
         self._running_task_id = ""
+        self._running_operation_dispatch_id = ""
         # Задачу про файли не зараховуємо без файлу на диску — інакше черга
         # показує «готово» там, де роботи не сталося.
         verified, reason = self._verify_task_result(text, task_id)

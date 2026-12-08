@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -303,6 +304,7 @@ class ToolRegistry:
         self.root = Path(root).resolve()
         self.confirm_commands = confirm_commands
         self.command_guard: Callable[[str], bool] | None = None
+        self._command_approval = threading.local()
         #: Вікно редактора: ``(шлях, текст, "open"|"write")``.
         #: Модель пише на диск, а цей гачок показує той самий текст у
         #: правій панелі, не ховаючи чат.
@@ -983,8 +985,13 @@ class ToolRegistry:
 
     def run_command(self, command: str, timeout: int = 120, cwd: str = "") -> str:
         if not (command or "").strip():
-            raise ToolError("Порожня команда.")
-        workdir = self.resolve(cwd or ".")
+            raise ToolError("Порожня команда.", code=Code.INVALID_ARGUMENTS.value,
+                            details={"not_executed": True})
+        try:
+            workdir = self.resolve(cwd or ".")
+        except ws.WorkspaceError as exc:
+            raise ToolError(str(exc), code=Code.INVALID_ARGUMENTS.value,
+                            details={"not_executed": True}) from exc
         if (getattr(self, "app_controller", None) is not None
                 and command_guard.foreground_server(unwrap_shell_prefix(command))):
             raise ToolError(
@@ -1004,14 +1011,19 @@ class ToolRegistry:
         # робити замість неї.
         problem = command_guard.input_hint(unwrap_shell_prefix(command))
         if problem:
-            raise ToolError(problem)
+            raise ToolError(problem, code=Code.INVALID_ARGUMENTS.value,
+                            details={"not_executed": True})
         # ── ЗАПОБІЖНИК 2: перенаправлення у файл, що вже завеликий ─────────
         risk = command_guard.redirect_risk(unwrap_shell_prefix(command), workdir)
         if risk is not None and risk.oversized():
-            raise ToolError(command_guard.redirect_hint(risk))
-        if self.confirm_commands and self.command_guard and not self.command_guard(command):
+            raise ToolError(command_guard.redirect_hint(risk), code=Code.INVALID_ARGUMENTS.value,
+                            details={"not_executed": True})
+        approved = getattr(self._command_approval, "command", None) == command
+        if (self.confirm_commands and self.command_guard and not approved
+                and not self.command_guard(command)):
             raise ToolError("Користувач відхилив виконання команди.",
-                            code=Code.PERMISSION_DENIED.value)
+                            code=Code.PERMISSION_DENIED.value,
+                            details={"not_executed": True})
         timeout = max(5, min(int(timeout or 120), 900))
         try:
             # ``Popen`` замість ``run``: потрібен PID, щоб при таймауті
@@ -2065,7 +2077,33 @@ class ToolRegistry:
         """Назви інструментів, які реєстр справді вміє виконувати."""
         return set(self._handlers)
 
-    def call(self, name: str, arguments: str | dict[str, Any]) -> ToolResult:
+    def call(self, name: str, arguments: str | dict[str, Any], *,
+             approved_command: str | None = None) -> ToolResult:
+        """Run a handler; an approval is a host-only, exact, one-call capability.
+
+        Queued tasks obtain human confirmation before claiming an operation.
+        This keyword carries that decision through the registry without a
+        second dialog. Tool JSON cannot set it, and other threads/calls cannot
+        inherit it. Existing callers continue to use the normal command guard.
+        """
+        if approved_command is None:
+            return self._call(name, arguments)
+        if (name not in {"run_command", "terminal_run"}
+                or not isinstance(arguments, dict)
+                or arguments.get("command") != approved_command):
+            from .i18n import tr
+
+            return ToolResult(False, tr("operations.blocked.approval_mismatch"),
+                              Code.PERMISSION_DENIED.value,
+                              details={"not_executed": True})
+        previous = getattr(self._command_approval, "command", None)
+        self._command_approval.command = approved_command
+        try:
+            return self._call(name, arguments)
+        finally:
+            self._command_approval.command = previous
+
+    def _call(self, name: str, arguments: str | dict[str, Any]) -> ToolResult:
         handler = self._handlers.get(name)
         if handler is None:
             return ToolResult(False, f"Невідомий інструмент: {name}", Code.UNKNOWN_TOOL.value)

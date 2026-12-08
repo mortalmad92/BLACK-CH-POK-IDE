@@ -445,5 +445,113 @@ class QueueRecoveryTests(unittest.TestCase):
             self.assertIsNone(queue.next_pending())
 
 
+class QueueOperationContextTests(unittest.TestCase):
+    def setUp(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import queue_engine
+
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.workspace = self.root / "project"
+        self.workspace.mkdir()
+        self.queue = queue_engine.TaskQueue(self.root / "profile" / "queue.json")
+        self.task = self.queue.add("Inspect project", chat_id="one")
+
+    def prepare(self):
+        return self.queue.prepare_operation_context(
+            self.task.id, self.workspace, chat_id="one")
+
+    def test_binding_is_durable_before_dispatch_and_reused_after_restart(self):
+        import json
+        from blackchpok_ide import queue_engine as q
+
+        self.queue.mark_running(self.task.id)
+        first = self.prepare()
+        persisted = json.loads(self.queue.path.read_text(encoding="utf-8"))["tasks"][0]
+        self.assertEqual(persisted["operation_scope"], first.scope)
+        self.assertEqual(persisted["operation_dispatch_id"], first.dispatch_id)
+        self.assertEqual(persisted["operation_workspace"], str(self.workspace))
+        self.assertTrue(first.create)
+        self.assertFalse(first.recovering)
+        self.assertFalse((first.profile / "task-operations-v1").exists())
+
+        self.queue = q.TaskQueue(self.queue.path)
+        self.task = self.queue.get(self.task.id)
+        self.assertEqual(self.task.status, q.PAUSED)
+        self.assertTrue(self.queue.retry(self.task.id))
+        self.queue.mark_running(self.task.id)
+        second = self.prepare()
+        self.assertEqual(second.scope, first.scope)
+        self.assertNotEqual(second.dispatch_id, first.dispatch_id)
+        self.assertFalse(second.create)
+        self.assertTrue(second.recovering)
+        self.assertFalse(self.queue.record_operation_summary(
+            first, {"status": "available", "confirmed": 99}))
+        self.assertTrue(self.queue.record_operation_summary(
+            second, {"status": "available", "confirmed": 1}))
+        self.assertEqual(self.task.operation_summary["confirmed"], 1)
+
+    def test_foreign_chat_and_workspace_cannot_rekey_existing_receipts(self):
+        first = self.prepare()
+        other = self.root / "other"
+        other.mkdir()
+        for workspace, chat_id in ((other, "one"), (self.workspace, "two")):
+            with self.subTest(workspace=workspace, chat=chat_id):
+                with self.assertRaises(ValueError):
+                    self.queue.prepare_operation_context(
+                        self.task.id, workspace, chat_id=chat_id)
+                self.assertEqual(self.task.operation_scope, first.scope)
+                self.assertEqual(self.task.operation_dispatch_id, first.dispatch_id)
+
+    def test_missing_journal_for_legacy_interruption_cannot_create_empty_history(self):
+        self.task.recovery_required = True
+        with self.assertRaises(RuntimeError):
+            self.prepare()
+        self.assertEqual(self.task.operation_scope, "")
+        self.assertFalse((self.queue.path.parent / "task-operations-v1").exists())
+
+    def test_explicit_nonstart_can_release_new_scope_but_live_summary_cannot(self):
+        from blackchpok_ide import queue_engine as q
+
+        first = self.prepare()
+        self.queue.release_unstarted_operation(first)
+        self.assertEqual(q.TaskQueue(self.queue.path).get(self.task.id).operation_scope, "")
+        second = self.prepare()
+        self.assertTrue(second.create)
+        self.assertNotEqual(first.scope, second.scope)
+        self.queue.record_operation_summary(second, {"status": "available"})
+        with self.assertRaises(ValueError):
+            self.queue.release_unstarted_operation(second)
+        self.assertEqual(self.task.operation_scope, second.scope)
+
+    def test_failed_persistence_preserves_original_identity(self):
+        from unittest.mock import patch
+
+        first = self.prepare()
+        with patch("blackchpok_ide.config.write_json_atomic", side_effect=OSError("disk unavailable")):
+            with self.assertRaises(OSError):
+                self.prepare()
+        self.assertEqual(self.task.operation_scope, first.scope)
+        self.assertEqual(self.task.operation_dispatch_id, first.dispatch_id)
+
+    def test_summary_is_bounded_and_never_persists_tool_arguments(self):
+        import json
+
+        context = self.prepare()
+        self.queue.record_operation_summary(context, {
+            "status": "available", "confirmed": 2, "pending": 1,
+            "arguments": {"path": "private-fixture.py"}, "text": "private-fixture"})
+        self.assertEqual(self.task.operation_summary,
+                         dict(status="available", confirmed=2, pending=1, uncertain=0))
+        persisted = json.loads(self.queue.path.read_text(encoding="utf-8"))["tasks"][0]
+        self.assertEqual(persisted["operation_summary"], self.task.operation_summary)
+        self.queue.record_operation_summary(context, {"status": "available", "uncertain": 4097})
+        self.assertEqual(self.task.operation_summary,
+                         dict(status="unavailable", confirmed=0, pending=0, uncertain=0))
+        self.assertTrue(self.task.recovery_required)
+
+
 if __name__ == "__main__":
     unittest.main()

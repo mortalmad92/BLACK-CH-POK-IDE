@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field, asdict
@@ -19,6 +22,23 @@ from typing import Any, Callable, Iterable, Optional
 from .config import app_data_dir
 
 LOG = logging.getLogger("blackchpok.queue")
+
+
+def sanitize_operation_summary(value: Any) -> dict[str, Any]:
+    """Copy bounded worker evidence only; never persist raw operation details."""
+    status = "not_started" if not value else "unavailable"
+    if isinstance(value, dict):
+        candidate = value.get("status", status)
+        counts = [value.get(key, 0) for key in ("pending", "confirmed", "uncertain")]
+        if (isinstance(candidate, str)
+                and candidate in {"available", "unavailable", "not_started"}
+                and all(type(count) is int and 0 <= count <= 4096 for count in counts)
+                and sum(counts) <= 4096):
+            status = candidate
+            if status == "available":
+                return dict(status=status, pending=counts[0], confirmed=counts[1],
+                            uncertain=counts[2])
+    return dict(status=status, pending=0, confirmed=0, uncertain=0)
 
 PENDING = "очікує"
 ANALYZING = "аналіз"
@@ -161,6 +181,12 @@ class QueueTask:
     current_step: str = ""
     # A previous execution stopped before confirming the outcome. Never auto-replay.
     recovery_required: bool = False
+    # Stable recovery identity; retries must not create a fresh receipt history.
+    operation_scope: str = ""
+    operation_workspace: str = ""
+    operation_chat_id: str = ""
+    operation_dispatch_id: str = ""
+    operation_summary: dict[str, Any] = field(default_factory=dict)
 
     @property
     def elapsed(self) -> float:
@@ -246,6 +272,13 @@ class QueueTask:
             clean["number"] = 0
         task = cls(**clean)
         task.recovery_required = task.recovery_required is True
+        for name in ("operation_scope", "operation_workspace", "operation_chat_id",
+                     "operation_dispatch_id"):
+            if not isinstance(getattr(task, name), str):
+                # Keep a malformed identity blocked instead of silently rekeying.
+                setattr(task, name, "invalid")
+                task.recovery_required = True
+        task.operation_summary = sanitize_operation_summary(task.operation_summary)
         if task.status in ACTIVE_STATUSES:
             # A crash may have occurred after a side effect and before its receipt.
             # Preserve prior attempts and evidence; require explicit resume.
@@ -266,6 +299,7 @@ class TaskQueue:
         self.running_id: str = ""
         self.paused: bool = False
         self.on_change: Optional[Callable[[], None]] = None
+        self._save_lock = threading.RLock()
         self._load()
 
     # ── збереження ─────────────────────────────────────────────────────────
@@ -315,19 +349,130 @@ class TaskQueue:
         if isinstance(data, dict):
             self.paused = bool(data.get("paused"))
 
-    def save(self) -> None:
-        payload = {
-            "tasks": [task.to_dict() for task in self.tasks],
-            "paused": self.paused,
-        }
-        try:
-            # Атомарний запис: черга — це незавершена робота користувача.
-            # Обірваний файл означав би втрату всіх завдань.
-            from .config import write_json_atomic
+    def save(self, *, strict: bool = False) -> bool:
+        with self._save_lock:
+            payload = {
+                "tasks": [task.to_dict() for task in self.tasks],
+                "paused": self.paused,
+            }
+            try:
+                from .config import write_json_atomic
 
-            write_json_atomic(self.path, payload)
-        except OSError as exc:
-            LOG.warning("Не вдалось зберегти чергу: %s", exc)
+                write_json_atomic(self.path, payload)
+                if strict:
+                    # Dispatch depends on this identity surviving a crash.
+                    with self.path.open("r+b") as stream:
+                        os.fsync(stream.fileno())
+                    if os.name == "posix":
+                        fd = os.open(self.path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                        try:
+                            os.fsync(fd)
+                        finally:
+                            os.close(fd)
+                self._mark_own_disk_write()
+                return True
+            except OSError as exc:
+                LOG.warning("Не вдалось зберегти чергу: %s", exc)
+                if strict:
+                    raise
+                return False
+
+    def prepare_operation_context(self, task_id: str, workspace: Path, *, chat_id: str):
+        """Persist an exact task binding before any worker can claim an effect."""
+        with self._save_lock:
+            from .task_operations import OperationContext
+
+            task = self.get(task_id)
+            root = Path(workspace).resolve(strict=True)
+            if task is None or not root.is_dir() or not isinstance(chat_id, str):
+                raise ValueError("Invalid operation task binding")
+            if task.chat_id and task.chat_id != chat_id:
+                raise ValueError("Operation task belongs to another chat")
+            create = not task.operation_scope
+            if create and task.recovery_required:
+                raise RuntimeError("Interrupted task has no prior operation journal")
+            if not create:
+                if (re.fullmatch(r"[0-9a-f]{32}", task.operation_scope) is None
+                        or task.operation_workspace != str(root)
+                        or task.operation_chat_id != chat_id):
+                    raise ValueError("Operation task binding changed")
+            elif task.operation_workspace or task.operation_chat_id:
+                raise ValueError("Operation task scope is missing")
+            previous = (task.operation_scope, task.operation_workspace, task.operation_chat_id,
+                        task.operation_dispatch_id, task.operation_summary)
+            if create:
+                task.operation_scope = uuid.uuid4().hex
+                task.operation_workspace = str(root)
+                task.operation_chat_id = chat_id
+                task.operation_summary = sanitize_operation_summary(None)
+            task.chat_id = chat_id
+            task.operation_dispatch_id = uuid.uuid4().hex
+            try:
+                self.save(strict=True)
+            except Exception:
+                # No worker exists yet: restore the last known identity, never
+                # abandon an existing task's receipts after a persistence failure.
+                (task.operation_scope, task.operation_workspace, task.operation_chat_id,
+                 task.operation_dispatch_id, task.operation_summary) = previous
+                raise
+            return OperationContext(task.operation_scope, task.id, chat_id, root,
+                                    task.operation_dispatch_id, create=create,
+                                    recovering=task.recovery_required,
+                                    profile=self.path.parent.resolve())
+
+    def operation_task(self, context) -> Optional[QueueTask]:
+        """Reject callbacks from a different task, workspace or older attempt."""
+        with self._save_lock:
+            task = self.get(getattr(context, "task_id", ""))
+            if task is None:
+                return None
+            try:
+                matches = (task.operation_scope == context.scope
+                           and task.operation_dispatch_id == context.dispatch_id
+                           and task.operation_chat_id == context.chat_id == task.chat_id
+                           and task.operation_workspace == str(Path(context.workspace).resolve()))
+            except (AttributeError, OSError, ValueError, RuntimeError):
+                return None
+            return task if matches else None
+
+    def release_unstarted_operation(self, context) -> None:
+        """Undo a new scope only after the runner explicitly refused to start."""
+        with self._save_lock:
+            task = self.operation_task(context)
+            if task is None or not context.create:
+                return
+            if sanitize_operation_summary(task.operation_summary)["status"] != "not_started":
+                raise ValueError("Operation worker may already have started")
+            previous = (task.operation_scope, task.operation_workspace, task.operation_chat_id,
+                        task.operation_dispatch_id, task.operation_summary)
+            task.operation_scope = task.operation_workspace = task.operation_chat_id = ""
+            task.operation_dispatch_id = ""
+            task.operation_summary = sanitize_operation_summary(None)
+            try:
+                self.save(strict=True)
+            except Exception:
+                (task.operation_scope, task.operation_workspace, task.operation_chat_id,
+                 task.operation_dispatch_id, task.operation_summary) = previous
+                raise
+
+    def record_operation_summary(self, context, summary) -> bool:
+        with self._save_lock:
+            task = self.operation_task(context)
+            if task is None:
+                return False
+            clean = sanitize_operation_summary(summary)
+            if clean == task.operation_summary:
+                return True
+            task.operation_summary = clean
+            if clean["status"] == "unavailable" or clean["uncertain"]:
+                task.recovery_required = True
+            try:
+                self.save(strict=True)
+            except OSError:
+                task.operation_summary = sanitize_operation_summary({"status": "unavailable"})
+                task.recovery_required = True
+                return False
+            return True
 
     def _mark_own_disk_write(self) -> None:
         try:

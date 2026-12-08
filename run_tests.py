@@ -63,6 +63,8 @@ GROUPS = {
         "test_structured_orchestrator.py",
         "test_task_lifecycle.py",
         "test_operation_journal.py",
+        "test_task_operations.py",
+        "test_operation_dispatch.py",
         "test_tool_protocol.py",
         "test_tool_registry_budget.py",
         "test_workspace_binding.py",

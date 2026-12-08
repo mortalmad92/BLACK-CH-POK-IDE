@@ -50,6 +50,7 @@ class Evidence:
     readback_paths: tuple[str, ...] = ()
     commands_after_change: int = 0
     deleted_paths: tuple[str, ...] = ()
+    restored_paths: tuple[str, ...] = ()
 
 
 def collect(observations: Iterable[Any]) -> Evidence:
@@ -60,6 +61,7 @@ def collect(observations: Iterable[Any]) -> Evidence:
     commands_after_change = 0
     paths = set()
     deleted_paths = set()
+    restored_paths = set()
     revisions: dict[str, str] = {}
     readbacks: dict[str, str] = {}
     for item in observations:
@@ -72,6 +74,17 @@ def collect(observations: Iterable[Any]) -> Evidence:
         details = getattr(item, "details", None) or {}
         effective = str(details.get("effective_tool") or name)
         path = details.get("changed_path")
+        restored = (
+            effective in {"write_file", "edit_file", "append_file", "delete_file"}
+            and getattr(item, "ok", False)
+            and details.get("operation_replayed") is True
+            and details.get("operation_postcondition_verified") is True
+            and details.get("operation_recorded_ok") is True
+            and details.get("operation_recorded_changed") is True)
+        if restored:
+            path = details.get("file_path")
+            if isinstance(path, str) and path:
+                restored_paths.add(path)
         if isinstance(path, str) and path:
             paths.add(path)
             commands_after_change = 0
@@ -81,8 +94,12 @@ def collect(observations: Iterable[Any]) -> Evidence:
             deleted_paths.discard(path)
             # Exempt only a verified present-to-missing transition, never a
             # deletion request, tool success, or unavailable file observation.
-            if (details.get("change_verified") is True and details.get("changed") is True
-                    and details.get("before_state") == "present"
+            observed_deletion = (
+                details.get("change_verified") is True and details.get("changed") is True
+                and details.get("before_state") == "present")
+            restored_deletion = (restored
+                                 and details.get("operation_recorded_before_state") == "present")
+            if ((observed_deletion or restored_deletion)
                     and details.get("after_state") == "missing"):
                 deleted_paths.add(path)
                 revisions[path] = ""
@@ -115,7 +132,8 @@ def collect(observations: Iterable[Any]) -> Evidence:
     return Evidence(successful, len(pending),
                     sum(code in _BLOCKED_CODES for code in pending.values()),
                     tuple(sorted(paths)), commands, tuple(sorted(readbacks)),
-                    commands_after_change, tuple(sorted(deleted_paths)))
+                    commands_after_change, tuple(sorted(deleted_paths)),
+                    tuple(sorted(restored_paths)))
 
 
 def missing_evidence(evidence: Evidence, requirements: Iterable[Requirement]) -> tuple[str, ...]:
@@ -160,6 +178,7 @@ class Outcome:
                 "commands_after_change": self.evidence.commands_after_change,
                 "readback_paths": list(self.evidence.readback_paths),
                 "deleted_paths": list(self.evidence.deleted_paths),
+                "restored_paths": list(self.evidence.restored_paths),
                 "missing_requirements": list(self.missing_requirements)}
 
 

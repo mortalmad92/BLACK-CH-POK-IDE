@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-from . import agent_runtime, file_evidence, task_lifecycle
+from . import agent_runtime, file_evidence, task_lifecycle, task_operations
 from . import context_budget
 from . import context_stats
 from . import conversation
@@ -59,6 +59,7 @@ from .config import (
 )
 from .llm_client import ChatResult, LLMClient, LLMError
 from .offline import OfflinePlanner
+from .i18n import tr
 
 LOG = logging.getLogger("blackchpok.agent")
 
@@ -1750,6 +1751,11 @@ class AgentRunner:
     traces: Any = None
     _observations: Any = None
     _specs: Any = None
+    _operation_context: task_operations.OperationContext | None = None
+    _operation_session: task_operations.TaskOperationSession | None = None
+    _operation_storage_failed: bool = False
+    on_operation_finished: Any = None
+    on_operation_update: Any = None
     #: Міст до NEUROMESH (пам'ять бере участь у розумінні запиту).
     memory_bridge: Any = None
     #: Що пам'ять дала для цього ходу й план кроків.
@@ -2534,7 +2540,8 @@ class AgentRunner:
         self.planner.registry = self.registry
 
     def start(self, text: str, *, extra_prompt: str = "",
-              fresh: bool = False) -> bool:
+              fresh: bool = False,
+              operation_context: task_operations.OperationContext | None = None) -> bool:
         """Запустити цикл агента. Повертає ``True``, якщо робота почалася.
 
         Значення, що повертається, потрібне черзі кроків: якщо агент ще
@@ -2554,6 +2561,11 @@ class AgentRunner:
             return False
         if fresh:
             self.session.reset()
+        self._operation_context = operation_context
+        self._operation_session = None
+        self._operation_storage_failed = False
+        self._operation_summary = {"status": "not_started", "pending": 0,
+                                   "confirmed": 0, "uncertain": 0}
         self._cancel.clear()
         self.lifecycle = task_lifecycle.TurnLifecycle()
         self._needs_input = False
@@ -2605,7 +2617,8 @@ class AgentRunner:
         self._specs = {}
         self._observations = []
         # ── Профіль моделі ─────────────────────────────────────────────────
-        self._thread = threading.Thread(target=self._run, args=(text,), daemon=True)
+        self._thread = threading.Thread(target=self._run,
+                                        args=(text, operation_context), daemon=True)
         self._thread.start()
         return True
 
@@ -4117,19 +4130,149 @@ class AgentRunner:
             return ToolResult(False, f"Користувач заборонив цю дію: {blocked}",
                               tool_protocol.Code.PERMISSION_DENIED.value)
         registry_confirms = name in permissions.EXEC_TOOLS and self.registry.confirm_commands
-        if decision.needs_confirmation:
+        operation_context = getattr(self, "_operation_context", None)
+        approved_command = None
+        if decision.needs_confirmation or (operation_context is not None and registry_confirms):
             guard = self.registry.command_guard
             # A model-provided confirm flag is not a human approval.
             if not callable(guard):
                 return ToolResult(False, "Підтвердження користувача недоступне.",
                                   tool_protocol.Code.PERMISSION_DENIED.value)
-            if not registry_confirms:
+            if not registry_confirms or operation_context is not None:
                 description = str(data.get("command") or "") or (
                     name + ": " + str(data.get("path") or data.get("network") or
                                        data.get("message") or "")[:300])
                 if not guard(description):
                     return ToolResult(False, "Користувач відхилив виконання дії.",
                                       tool_protocol.Code.PERMISSION_DENIED.value)
+                if operation_context is not None and name in permissions.EXEC_TOOLS:
+                    approved_command = str(data.get("command") or "")
+        # A confirmation dialog may outlive a cancellation request. Do not
+        # claim or dispatch an effect after the user has stopped the turn.
+        if self._cancel.is_set():
+            return ToolResult(False, "Скасовано.", tool_protocol.Code.CANCELLED.value)
+        # Lazy wrappers and offline router aliases recurse into this gate with
+        # the effective tool. They must not claim an outer and an inner action.
+        journalled = (operation_context is not None
+                      and self._operation_has_effects(name))
+        if not journalled:
+            return self._dispatch_tool(name, data, approved_command=approved_command)
+        operations = getattr(self, "_operation_session", None)
+        if operations is None or getattr(self, "_operation_storage_failed", False):
+            return self._operation_blocked("storage_unavailable")
+        try:
+            if (Path(self.workspace).resolve() != operation_context.workspace.resolve()
+                    or Path(self.registry.root).resolve() != operation_context.workspace.resolve()):
+                return self._operation_blocked("scope_mismatch")
+            permit = operations.begin(name, data)
+        except task_operations.OperationBlocked as exc:
+            self._publish_operation_summary(unavailable=exc.reason == "storage_unavailable")
+            return self._operation_blocked(exc.reason)
+        except Exception:  # storage errors must never bypass a claimed action
+            self._publish_operation_summary(unavailable=True)
+            return self._operation_blocked("storage_unavailable")
+        if self._publish_operation_summary().get("status") != "available":
+            return self._operation_blocked("storage_unavailable")
+        if permit.replayed:
+            # This is a fresh postcondition check, never reconstructed output
+            # or evidence that a new mutation/command was performed.
+            details = dict(permit.details)
+            recorded_ok = details.get("operation_recorded_ok", True) is True
+            restored = details.get("file_path")
+            if (recorded_ok and details.get("operation_recorded_changed") is True
+                    and isinstance(restored, str) and restored not in self._touched_files):
+                self._touched_files.append(restored)
+            return ToolResult(recorded_ok, tr("operations.replayed" if recorded_ok
+                                              else "operations.replayed_failure"),
+                              str(details.get("operation_recorded_code") or ""),
+                              details=details)
+        try:
+            result = self._dispatch_tool(name, data, approved_command=approved_command)
+        except Exception:  # a handler may have changed state before raising
+            result = ToolResult(False, tr("operations.blocked.unresolved_operation"),
+                                tool_protocol.Code.EXECUTION_FAILED.value,
+                                details={"operation_exception": True})
+        try:
+            operations.finish(permit, result)
+        except task_operations.OperationBlocked as exc:
+            self._publish_operation_summary(unavailable=exc.reason == "storage_unavailable")
+            return self._operation_blocked(exc.reason, not_executed=False,
+                                           observed=result.details)
+        except Exception:
+            self._publish_operation_summary(unavailable=True)
+            return self._operation_blocked("storage_unavailable", not_executed=False,
+                                           observed=result.details)
+        if self._publish_operation_summary().get("status") != "available":
+            return self._operation_blocked("storage_unavailable", not_executed=False,
+                                           observed=result.details)
+        return result
+
+    def _operation_has_effects(self, name: str) -> bool:
+        if tool_lazy.is_control_tool(name) or name in permissions.READ_TOOLS:
+            return False
+        if name.startswith("router:") and self.mcp_manager is None:
+            return False
+        known = (name in self.registry.handled_names()
+                 or name in extensions_module.EXTENSION_TOOLS
+                 or name.startswith(extensions_module.CUSTOM_PREFIX)
+                 or name in {"publish_social", SELF_REPAIR_TOOL}
+                 or (self.mcp_manager is not None
+                     and name.startswith(("mcp__", "router:"))))
+        if not known:
+            return False
+        # Only local, trusted specification metadata classifies reads. An MCP
+        # advertisement or a model-provided flag cannot exempt an external call.
+        spec = tool_specs.spec_for({"function": {"name": name}})
+        return spec.risk != tool_specs.RISK_READ_ONLY
+
+    @staticmethod
+    def _operation_blocked(reason: str, *, not_executed: bool = True,
+                           observed: dict | None = None) -> ToolResult:
+        if reason not in {"scope_mismatch", "storage_unavailable", "unresolved_operation",
+                          "stale_evidence", "unverifiable_replay", "invalid_operation"}:
+            reason = "storage_unavailable"
+        details = dict(observed or {})
+        details["operation_blocked"] = reason
+        if not_executed:
+            details["not_executed"] = True
+        else:
+            details.pop("not_executed", None)
+            details["operation_outcome_unconfirmed"] = True
+        return ToolResult(False, tr("operations.blocked." + reason),
+                          tool_protocol.Code.PERMISSION_DENIED.value if not_executed
+                          else tool_protocol.Code.EXECUTION_FAILED.value,
+                          details=details)
+
+    def _publish_operation_summary(self, *, unavailable: bool = False) -> dict:
+        context = getattr(self, "_operation_context", None)
+        operations = getattr(self, "_operation_session", None)
+        summary = dict(getattr(self, "_operation_summary", None) or {
+            "status": "not_started", "pending": 0, "confirmed": 0, "uncertain": 0})
+        unavailable = unavailable or getattr(self, "_operation_storage_failed", False)
+        if operations is not None and not unavailable:
+            try:
+                summary = operations.summary()
+            except Exception:
+                unavailable = True
+        if unavailable:
+            summary["status"] = "unavailable"
+            self._operation_storage_failed = True
+        self._operation_summary = summary
+        callback = getattr(self, "on_operation_update", None)
+        if context is not None and callback is not None:
+            try:
+                if callback(context, dict(summary)) is False:
+                    self._operation_storage_failed = True
+                    summary["status"] = "unavailable"
+            except Exception:
+                self._operation_storage_failed = True
+                summary["status"] = "unavailable"
+                LOG.debug("Operation summary listener failed", exc_info=True)
+        return summary
+
+    def _dispatch_tool(self, name: str, data: dict[str, Any], *,
+                       approved_command: str | None = None) -> ToolResult:
+        """Dispatch an already permission-checked and, when needed, claimed action."""
         if name == "publish_social":
             return self._publish_social(data)
         if name == "list_skills":
@@ -4192,7 +4335,10 @@ class AgentRunner:
                 in self._completion_requirements()):
             read_before = file_evidence.snapshot(
                 self.workspace, read_path, max_bytes=agent_runtime.MAX_VALIDATION_BYTES)
-        result = self.registry.call(name, data)
+        if approved_command is None:
+            result = self.registry.call(name, data)
+        else:
+            result = self.registry.call(name, data, approved_command=approved_command)
         if read_before is not None and result.ok and read_before.state == "present":
             read_after = file_evidence.snapshot(
                 self.workspace, read_path, max_bytes=agent_runtime.MAX_VALIDATION_BYTES)
@@ -5429,10 +5575,32 @@ class AgentRunner:
             LOG.debug("Semantic routing unavailable", exc_info=True)
             self._emit("status", "Модель не повернула валідний намір; використовую сумісний контекст.")
 
-    def _run(self, text: str) -> None:
+    def _run(self, text: str,
+             operation_context: task_operations.OperationContext | None = None) -> None:
         ok = False
         client = None
         try:
+            if operation_context is not None:
+                self._operation_context = operation_context
+                try:
+                    if (self.workspace.resolve() != operation_context.workspace.resolve()
+                            or self.registry.root.resolve() != operation_context.workspace.resolve()):
+                        self._error = tr("operations.blocked.scope_mismatch")
+                        self._publish_operation_summary(unavailable=True)
+                        self._emit("error", self._error)
+                        return
+                    self._operation_session = task_operations.TaskOperationSession(operation_context)
+                except Exception:
+                    self._error = tr("operations.blocked.storage_unavailable")
+                    self._publish_operation_summary(unavailable=True)
+                    self._emit("error", self._error)
+                    return
+                if self._publish_operation_summary().get("status") != "available":
+                    self._error = tr("operations.blocked.storage_unavailable")
+                    self._emit("error", self._error)
+                    return
+                if operation_context.recovering or not operation_context.create:
+                    self.session.extra_prompt += "\n\n" + tr("operations.recovery_hint")
             self.session.workspace = self.workspace
             self.session.add_user(text)
             # ── Поправка користувача — сигнал навчання ────────────────────────
@@ -5737,11 +5905,24 @@ class AgentRunner:
             self._error = f"{type(exc).__name__}: {exc}"
             self._emit("error", self._error)
         finally:
-            self._finish_turn(ok)
+            try:
+                self._finish_turn(ok, operation_context=operation_context)
+            finally:
+                operations = getattr(self, "_operation_session", None)
+                if operation_context is not None and operations is not None:
+                    operations.close()
 
-    def _finish_turn(self, returned: bool) -> None:
+    def _finish_turn(self, returned: bool, *,
+                     operation_context: task_operations.OperationContext | None = None) -> None:
         """Derive one terminal outcome before memory, UI and queue callbacks."""
         self._pending_hint = []
+        operation_summary = None
+        if operation_context is not None:
+            operation_summary = self._publish_operation_summary()
+            if operation_summary.get("status") != "available":
+                self._error = tr("operations.blocked.storage_unavailable")
+            elif operation_summary.get("pending") or operation_summary.get("uncertain"):
+                self._error = tr("operations.blocked.unresolved_operation")
         semantic = getattr(self, "semantic_decision", None)
         needs_input = self._needs_input or (
             semantic is not None and semantic.intent == semantic_router.Intent.CLARIFY
@@ -5780,7 +5961,17 @@ class AgentRunner:
                 LOG.debug("Turn finalization hook failed", exc_info=True)
         self._emit("done", ok=outcome.ok, degraded=self._degraded,
                    outcome=outcome.as_dict())
-        if self.on_finished:
+        if operation_context is not None:
+            callback = getattr(self, "on_operation_finished", None)
+            if callback is not None:
+                try:
+                    detail = (self._last_answer if outcome.ok else
+                              self._error or self._last_answer)
+                    callback(operation_context, outcome.ok, detail,
+                             dict(operation_summary or {}))
+                except Exception:
+                    LOG.debug("on_operation_finished failed", exc_info=True)
+        elif self.on_finished:
             try:
                 detail = (self._last_answer if outcome.ok else
                           self._error or self._last_answer)

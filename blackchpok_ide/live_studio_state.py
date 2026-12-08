@@ -11,6 +11,7 @@ from . import queue_engine as q
 
 MAX_SCAN = 2048
 MAX_ROWS = 128
+MAX_OPERATION_COUNT = 4096
 LOCAL_STATES = {
     q.PENDING:"waiting", q.ANALYZING:"analyzing", q.RUNNING:"running",
     q.VERIFYING:"checking", q.DONE:"done", q.FAILED:"failed",
@@ -23,12 +24,46 @@ KINDS = frozenset(("code","vision","ocr","image_generate","image_edit",
 
 
 @dataclass(frozen=True)
+class OperationSnapshot:
+    """Cached local receipts, never task acceptance or current file evidence."""
+    status: str = "not_started"
+    pending: int = 0
+    confirmed: int = 0
+    uncertain: int = 0
+
+
+def operation_snapshot(value) -> OperationSnapshot:
+    """Copy only bounded counters published by the trusted task executor.
+
+    Missing legacy fields do not prove that an earlier operation had no effect.
+    Unavailable or malformed observations discard previous counts rather than
+    presenting stale evidence. This projection never opens a journal.
+    """
+    if type(value) is not dict:
+        return OperationSnapshot("unavailable")
+    if not value:
+        return OperationSnapshot()
+    status = value.get("status")
+    if status in ("not_started", "unavailable"):
+        return OperationSnapshot(status)
+    if status != "available":
+        return OperationSnapshot("unavailable")
+    counts = tuple(value.get(key) for key in ("pending", "confirmed", "uncertain"))
+    if (any(type(count) is not int or not 0 <= count <= MAX_OPERATION_COUNT
+            for count in counts) or sum(counts) > MAX_OPERATION_COUNT):
+        return OperationSnapshot("unavailable")
+    return OperationSnapshot(status, *counts)
+
+
+@dataclass(frozen=True)
 class StudioNode:
     number: int
     kind: str
     state: str
     attempts: int
     dependencies: tuple[int,...]
+    operations: OperationSnapshot = OperationSnapshot()
+    recovery_required: bool = False
 
 
 @dataclass(frozen=True)
@@ -67,7 +102,9 @@ def local_snapshot(queue, chat_id):
             # Do not display task text, IDs or private filenames.
             deps=tuple(sorted({numbers[d] for d in t.depends_on[:32] if d in numbers}))
             attempts=t.attempts if type(t.attempts) is int and 0<=t.attempts<=100000 else 0
-            rows.append(StudioNode(i+1,"local_task",state,attempts,deps))
+            rows.append(StudioNode(i+1,"local_task",state,attempts,deps,
+                operation_snapshot(getattr(t,"operation_summary",{})),
+                getattr(t,"recovery_required",False) is True))
     return StudioSnapshot("local",len(mine),done,active,failed,tuple(rows),
                           "paused" if queue.paused else "observed",len(mine)>MAX_ROWS)
 

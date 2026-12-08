@@ -173,6 +173,61 @@ class WorkspaceDockTests(unittest.TestCase):
             self.assertIn("Помилки: 1", panel._summary.get())
         panel.destroy()
 
+    def test_live_studio_cached_recovery_survives_retry_and_language_switch(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from blackchpok_ide import theme, i18n, queue_engine as q
+        from blackchpok_ide.live_studio import LiveStudio
+
+        theme.Theme(self.root)
+        with TemporaryDirectory() as temp:
+            queue = q.TaskQueue(Path(temp) / "queue.json")
+            task = queue.add("private fixture", chat_id="one")
+            task.status = q.PAUSED
+            task.recovery_required = True
+            task.operation_summary = {"status": "available", "pending": 1, "confirmed": 3, "uncertain": 2}
+            other = queue.add("other fixture", chat_id="two")
+            active = ["one"]
+            self.assertTrue(queue.retry(task.id))
+            panel = LiveStudio(self.root, queue=queue, chat_id_provider=lambda: active[0], on_close=Mock())
+            panel.pack(fill="both", expand=True)
+            self.root.deiconify()
+            self.root.update()
+
+            def graph_text():
+                return "\n".join(panel.canvas.itemcget(item, "text")
+                                 for item in panel.canvas.find_all() if panel.canvas.type(item) == "text")
+
+            with patch.object(i18n, "_CURRENT_LANG", "uk"), patch.object(i18n, "_persist_language"):
+                i18n.register_window(self.root)
+                for lang in ("en", "uk"):
+                    i18n.set_lang(lang)
+                    self.root.update()
+                    with patch("sqlite3.connect", side_effect=AssertionError("UI must not open SQLite")):
+                        panel.refresh()
+                    text = graph_text()
+                    self.assertIn(i18n.tr("operations.recovery_required"), text)
+                    self.assertIn(i18n.tr("operations.compact", pending=1, confirmed=3, uncertain=2), text)
+                    self.assertEqual(float(panel._progress.cget("value")), 0)
+                    self.assertIs(panel.winfo_toplevel(), self.root)
+                    rectangles = [panel.canvas.coords(item) for item in panel.canvas.find_all()
+                                  if panel.canvas.type(item) == "rectangle"]
+                    for item in panel.canvas.find_all():
+                        if panel.canvas.type(item) == "text":
+                            x1, y1, x2, y2 = panel.canvas.bbox(item)
+                            self.assertTrue(any(left <= x1 and top <= y1 and right >= x2 and bottom >= y2
+                                                for left, top, right, bottom in rectangles))
+                task.operation_summary = {"status": "unavailable", "confirmed": 3}
+                panel.refresh()
+                self.assertIn(i18n.tr("operations.unavailable"), graph_text())
+                self.assertNotIn(i18n.tr("operations.compact", pending=1, confirmed=3, uncertain=2), graph_text())
+                active[0] = other.chat_id
+                panel.refresh()
+                self.assertNotIn(i18n.tr("operations.recovery_required"), graph_text())
+                self.assertNotIn(i18n.tr("operations.unavailable"), graph_text())
+            panel.destroy()
+
     def test_live_studio_viewport_is_scoped_to_current_chat(self):
         from blackchpok_ide import theme, queue_engine as q
         from blackchpok_ide.live_studio import LiveStudio
@@ -1788,6 +1843,52 @@ class WorkspaceDockTests(unittest.TestCase):
             self.assertEqual(panel.count_labels["total"].cget("text"), "1")
             self.assertEqual(panel.count_labels["errors"].cget("text"), "0")
             panel.destroy()
+
+    def test_task_center_receipt_details_refresh_without_new_history(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from blackchpok_ide import queue_engine, theme, i18n
+        from blackchpok_ide.task_center import TaskCenter
+
+        with TemporaryDirectory() as temp:
+            queue = queue_engine.TaskQueue(Path(temp) / "queue.json")
+            task = queue.add("Inspect existing result", chat_id="one")
+            task.recovery_required = True
+            task.operation_summary = {"status": "available", "pending": 1, "confirmed": 0, "uncertain": 0}
+            panel = TaskCenter(self.root, theme.Theme(self.root), queue, chat_id_provider=lambda: "one")
+            panel.pack(fill="both", expand=True)
+            self.root.deiconify()
+            self.root.update()
+            panel.select(task.id)
+
+            def detail_text():
+                return "\n".join(str(child.cget("text")) for child in panel.detail_body.winfo_children()
+                                 if isinstance(child, tk.Label))
+
+            history_length = len(task.history)
+            with patch.object(i18n, "_CURRENT_LANG", "uk"), patch.object(i18n, "_persist_language"):
+                i18n.register_window(self.root)
+                for lang in ("en", "uk"):
+                    i18n.set_lang(lang)
+                    self.root.update()
+                    self.assertIn(i18n.tr("operations.recovery_detail"), detail_text())
+                    self.assertIn(i18n.tr("operations.summary", pending=1, confirmed=0, uncertain=0), detail_text())
+                task.operation_summary.update(pending=0, confirmed=1)
+                with patch("sqlite3.connect", side_effect=AssertionError("UI must not open SQLite")):
+                    panel.refresh()
+                self.assertIn(i18n.tr("operations.summary", pending=0, confirmed=1, uncertain=0), detail_text())
+                self.assertIn(i18n.tr("operations.recorded_note"), detail_text())
+                self.assertEqual(len(task.history), history_length)
+                self.assertEqual(panel.count_labels["done"].cget("text"), "0")
+                task.operation_summary = {"status": "unavailable"}
+                panel.refresh()
+                self.assertIn(i18n.tr("operations.unavailable"), detail_text())
+                self.assertNotIn(i18n.tr("operations.summary", pending=0, confirmed=1, uncertain=0), detail_text())
+                binding = panel._language_binding
+                panel.destroy()
+                self.assertIsNone(panel._language_binding)
+                self.assertNotIn(binding, self.root.bind(i18n.LANGUAGE_CHANGED) or "")
 
     def test_single_pause_resume_control_dispatches_correctly(self):
         from blackchpok_ide.task_center import TaskCenter

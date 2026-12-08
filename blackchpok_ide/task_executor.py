@@ -384,6 +384,13 @@ class QueueExecutor:
         # ``running_id`` лишався зайнятим, ``next_task()`` вічно повертав
         # None, і решта плану стояла в «очікує», поки агент був зайнятий.
         if started is False:
+            if not task.active:
+                # The host may have deliberately paused an unavailable journal.
+                # Do not undo that decision or advertise an automatic retry.
+                if self.current_id == task.id:
+                    self.current_id = ""
+                self._changed()
+                return None
             self._release_unstarted(task)
             self._notify("Крок не запустився — повернуто в чергу.")
             return None
@@ -530,6 +537,11 @@ class QueueExecutor:
             self._pause_uncertain_dispatch(task)
             return True
         if started is False:
+            if not task.active:
+                if self.current_id == task.id:
+                    self.current_id = ""
+                self._changed()
+                return True
             # Агент зайнятий або теки немає. Це не провал кроку: інакше
             # ``finish`` зняв би крок і всі залежні, хоч модель його не бачила.
             self._release_unstarted(task)
