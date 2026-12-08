@@ -3901,6 +3901,8 @@ class BlackChpokIDE(tk.Tk):
         Так старт ніколи не блокується мережею.
         """
         limit = int(getattr(self, "_context_limit", 0) or 0)
+        if runtime.embedded_url(str(getattr(self.settings.llm, "base_url", "") or "")):
+            limit = self._native_context_limit() or limit
         # ── Хмара: вікно задає провайдер, а не локальні налаштування ───────
         # ``engine.ctx_size`` — це скільки контексту ми ПОПРОСИЛИ у власного
         # рушія (типово 16384). До хмари воно не має жодного стосунку, але
@@ -4052,6 +4054,10 @@ class BlackChpokIDE(tk.Tk):
             return 0
         if not getattr(engine, "loaded", False):
             return 0
+        context = getattr(engine, "context", None)
+        actual = int(getattr(context, "n_ctx", 0) or 0)
+        if actual > 0:
+            return actual
         model = getattr(engine, "model", None)
         if model is None:
             return 0
@@ -4059,12 +4065,8 @@ class BlackChpokIDE(tk.Tk):
             described = model.describe()
         except Exception:                            # noqa: BLE001
             return 0
-        # ``describe()`` віддає словник із фактичними числами рушія.
-        if isinstance(described, dict):
-            return int(described.get("context_actual")
-                       or described.get("context") or 0)
-        context = getattr(engine, "context", None)
-        return int(getattr(context, "n_ctx", 0) or 0)
+        # Do not substitute training capacity for an allocated context.
+        return int(described.get("context_actual") or 0) if isinstance(described, dict) else 0
 
     def _apply_code_from_chat(self, code: str, key: str) -> None:
         editor = self.tabs.current()

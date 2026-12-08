@@ -78,7 +78,8 @@ class AgentContextNegotiationTests(unittest.TestCase):
             _tools_tokens=lambda: 589,
             _tokens_in=lambda text: 731,
         )
-        runner.stats = Mock()
+        from blackchpok_ide.context_stats import ContextStats
+        runner.stats = ContextStats(context_limit=65536)
         runner.agent_settings = SimpleNamespace(context_mode="auto", working_context=0)
         runner._needed_tokens = lambda **kwargs: 1342
         runner._context_window = Window(tokens=65536, source="configured")
@@ -133,6 +134,36 @@ class AgentContextNegotiationTests(unittest.TestCase):
             runner._prepare_turn_context(SimpleNamespace(base_url="http://localhost:8080"))
         prepare.assert_not_called()
         runner.probe_context_window.assert_called_once_with()
+
+    def test_native_reasserts_context_after_stale_ui_update(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        runner = self.runner()
+        client = SimpleNamespace(base_url="native://blackchpok", model="fixture")
+        with patch("blackchpok_ide.native.bridge.prepare_context", return_value=16384), \
+             patch("blackchpok_ide.agent._gguf_context", return_value=65536):
+            self.assertTrue(runner._prepare_native_context(client))
+            runner.set_context_limit(65536)
+            self.assertTrue(runner._prepare_native_context(client))
+            self.assertEqual(runner.stats.context_limit, 16384)
+            self.assertEqual(runner.session.context_limit, 16384)
+
+    def test_stats_bar_uses_negotiated_limit_without_mutating_worker(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide.context_stats import ContextStats, StepStats
+        from blackchpok_ide.stats_bar import StatsBar
+        source = ContextStats(context_limit=16384, last_prompt_tokens=8300,
+                              steps=[StepStats(prompt_tokens=8300)])
+        bar = SimpleNamespace(_limit=65536, render=Mock(), _refresh_popover=Mock())
+        StatsBar.set_stats(bar, source)
+        self.assertEqual(bar._limit, 16384)
+        self.assertAlmostEqual(bar.stats.fill_percent, 100 * 8300 / 16384)
+        self.assertIsNot(bar.stats, source)
+        StatsBar.set_limit(bar, 65536)
+        self.assertEqual(source.context_limit, 16384)
+        bar.stats.reset()
+        self.assertEqual(source.step_count, 1)
 
     def test_http_provider_does_not_prepare_native_model(self):
         from types import SimpleNamespace

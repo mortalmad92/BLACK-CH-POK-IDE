@@ -6534,13 +6534,17 @@ class AgentRunner:
             raise LLMError(f"Вбудований рушій: {exc}") from exc
         source = "вбудований рушій (контекст у пам'яті)"
         current = getattr(self, "_context_window", None)
-        if current is not None and current.usable == actual and current.source == source:
+        def matches(limit: int) -> bool:
+            return (current is not None and current.usable == limit
+                    and current.source == source
+                    and self.session.context_limit == limit
+                    and self.stats.context_limit == limit)
+        if matches(actual):
             return False
         gguf_ctx = _gguf_context(model)
         negotiated = context_budget.resolve_window(
             props_ctx=actual, gguf_ctx=gguf_ctx, source=source)
-        if (current is not None and current.usable == negotiated.usable
-                and current.source == source):
+        if matches(negotiated.usable):
             return False
         self.adopt_context_window(props_ctx=actual, gguf_ctx=gguf_ctx,
                                   counter=getattr(self, "_token_counter", None),
