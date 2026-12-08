@@ -260,7 +260,8 @@ class ProjectResultHostTests(unittest.TestCase):
         self.path = self.workspace / "nested" / "result.py"
         self.path.parent.mkdir()
         self.recorded = "print('recorded result')\n"
-        self.path.write_text(self.recorded, encoding="utf-8")
+        # The recorded digest describes these exact bytes on every platform.
+        self.path.write_bytes(self.recorded.encode("utf-8"))
         self.artifact = FileArtifact("nested/result.py", "present",
             hashlib.sha256(self.recorded.encode()).hexdigest(), len(self.recorded.encode()),
             before_state="missing")

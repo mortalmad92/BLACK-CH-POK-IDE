@@ -2117,7 +2117,7 @@ class WorkspaceDockTests(unittest.TestCase):
              patch.object(Path, "open", side_effect=AssertionError("UI file read")), \
              patch.object(Path, "stat", side_effect=AssertionError("UI file stat")), \
              patch.object(Path, "resolve", side_effect=AssertionError("UI path IO")), \
-             patch("tkinter.Toplevel", side_effect=AssertionError("Floating result window")):
+             patch.object(tk.Toplevel, "__init__", side_effect=AssertionError("Floating result window")):
             view = ProjectResultsView(self.root, on_action=actions, on_refresh=refresh)
             view.pack(fill="both", expand=True)
             self.root.deiconify()
@@ -2141,7 +2141,7 @@ class WorkspaceDockTests(unittest.TestCase):
             actions.assert_called_with(records[1], "open")
             before = actions.call_count
             view.set_busy(True)
-            self.assertEqual(view.file_list.cget("selectmode"), "none")
+            self.assertEqual(str(view.file_list.cget("selectmode")), "none")
             self.assertFalse(view.select_path(records[0].path))
             view.buttons["open"].invoke()
             view._request("preview")
@@ -2173,7 +2173,7 @@ class WorkspaceDockTests(unittest.TestCase):
         records = tuple(FileArtifact(f"src/file{index}.py", "present", "a" * 64, 8)
                         for index in range(MAX_VISIBLE_FILES + 2))
         with patch.object(i18n, "_CURRENT_LANG", "uk"), patch.object(i18n, "_persist_language"), \
-             patch("tkinter.Toplevel", side_effect=AssertionError("Floating draft window")):
+             patch.object(tk.Toplevel, "__init__", side_effect=AssertionError("Floating draft window")):
             i18n.register_window(self.root)
             view = ProjectResultsView(self.root, on_action=Mock())
             view.pack(fill="both", expand=True)
@@ -2319,7 +2319,8 @@ class WorkspaceDockTests(unittest.TestCase):
             for path, text in (("first.py", "first result\n"), ("nested/second.py", "second result\n")):
                 target = workspace / path
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(text, encoding="utf-8")
+                # Evidence commits exact bytes; avoid Windows newline translation.
+                target.write_bytes(text.encode("utf-8"))
                 records.append(FileArtifact(path, "present", hashlib.sha256(text.encode()).hexdigest(),
                                             len(text.encode()), origin="restored"))
             settings = config.Settings(workspace=str(workspace), project_chosen=True)
@@ -2351,7 +2352,7 @@ class WorkspaceDockTests(unittest.TestCase):
                 return SimpleNamespace(start=lambda: workers.append(target))
 
             with patch("blackchpok_ide.main_window.threading.Thread", side_effect=thread), \
-                 patch("tkinter.Toplevel", side_effect=AssertionError("Result inspection opened a floating window")):
+                 patch.object(tk.Toplevel, "__init__", side_effect=AssertionError("Result inspection opened a floating window")):
                 BlackChpokIDE._show_task_project_results(host, task, "nested/second.py")
                 self.root.update()
                 view = panel.project_results_view

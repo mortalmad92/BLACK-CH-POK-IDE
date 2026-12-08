@@ -22,7 +22,8 @@ class ProjectResultTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="blackchpok-project-results-")
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        # Windows temp paths may use 8.3 aliases; production binds resolved paths.
+        self.root = Path(temporary.name).resolve()
         self.workspace = self.root / "project"
         self.workspace.mkdir()
         self.runner = self.make_runner()
