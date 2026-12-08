@@ -11,7 +11,7 @@ on:
       - 'requirements.txt'
       - 'run_tests.py'
       - 'main.py'
-      - 'tools/ide_startup_smoke.py'
+      - 'tools/**'
       - '.github/workflows/codemesh-review.yml'
 
   pull_request:
@@ -94,9 +94,11 @@ jobs:
         run: xvfb-run -a python -c 'import tkinter as tk; root=tk.Tk(); root.update(); root.destroy()'
       - name: Full IDE window startup and embedded Studio smoke
         run: xvfb-run -a python tools/ide_startup_smoke.py
+      - name: Verify test watchdog contract
+        run: python -m unittest discover -s tests -p test_suite_runner.py -k WatchdogTests -v
       - name: Full unittest discovery with Tk display
         if: success() || failure()
-        run: xvfb-run -a python run_tests.py all -v
+        run: xvfb-run -a python -m tools.ci_test_watchdog all -v
       - name: Application console self-test
         if: success() || failure()
         run: python main.py --selftest
