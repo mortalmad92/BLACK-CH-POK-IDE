@@ -111,6 +111,43 @@ class LifecycleTests(unittest.TestCase):
         wrapped = obs("run_tool", effective_tool="read_file", read_path="main.py", read_sha256="a")
         self.assertFalse(missing_evidence(collect([write, wrapped]), req))
 
+    def test_command_evidence_must_follow_last_observed_change(self):
+        from blackchpok_ide.task_lifecycle import Requirement, missing_evidence
+        req = {Requirement.FILE_CHANGE, Requirement.COMMAND_SUCCESS}
+        command = obs("run_command", exit_code=0)
+        write = obs("write_file", changed_path="main.py")
+        second = obs("edit_file", changed_path="other.py")
+        for rows in ([command, write], [write, command, second],
+                     [write, command, obs("edit_file", ok=False, changed_path="main.py")],
+                     [write, obs("run_command", exit_code=0, duplicate=True)]):
+            with self.subTest(rows=rows):
+                self.assertIn("command_success", missing_evidence(collect(rows), req))
+        evidence = collect([command, write, command, second, command])
+        self.assertEqual(evidence.successful_commands, 3)
+        self.assertEqual(evidence.commands_after_change, 1)
+        self.assertFalse(missing_evidence(evidence, req))
+        self.assertFalse(missing_evidence(collect([command]), {Requirement.COMMAND_SUCCESS}))
+
+    def test_command_evidence_rejects_unrelated_tools_and_failed_calls(self):
+        from blackchpok_ide.task_lifecycle import Requirement, missing_evidence
+        req = {Requirement.COMMAND_SUCCESS}
+        for item in (obs("read_file", exit_code=0), obs("run_command", exit_code=False),
+                     obs("run_command", exit_code=0, ok=False),
+                     obs("run_command", exit_code="0")):
+            self.assertTrue(missing_evidence(collect([item]), req))
+        wrapped = obs("run_tool", effective_tool="terminal_run", exit_code=0)
+        self.assertFalse(missing_evidence(collect([wrapped]), req))
+
+    def test_combined_contract_rejects_early_command_at_terminal_outcome(self):
+        from blackchpok_ide.task_lifecycle import Requirement
+        result = TurnLifecycle().finish([
+            obs("run_command", exit_code=0),
+            obs("edit_file", changed_path="main.py"),
+        ], returned=True, requirements={Requirement.FILE_CHANGE, Requirement.COMMAND_SUCCESS})
+        self.assertEqual(result.status, Status.PARTIAL)
+        self.assertEqual(result.missing_requirements, ("command_success",))
+        self.assertEqual(result.as_dict()["commands_after_change"], 0)
+
     def test_failed_write_with_effect_is_partial(self):
         result = TurnLifecycle().finish([
             obs("write_file", ok=False, changed_path="main.py"),

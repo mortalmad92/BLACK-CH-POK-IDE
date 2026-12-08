@@ -7528,6 +7528,9 @@ class AgentRunner:
                             "mutations or bypass permissions. If blocked or not applicable, explain why. "
                             "For file_readback, read the changed file ranges again after the "
                             "last write; a prior read or syntax check does not count. "
+                            "For command_success combined with file_change, run the relevant "
+                            "authorized verification command after the last observed mutation; "
+                            "an earlier command does not count. "
                             "Do not manufacture changes or run unrelated commands. "
                             "If inspection shows no modification is needed, explain that "
                             "with the observed evidence rather than making a dummy edit."),

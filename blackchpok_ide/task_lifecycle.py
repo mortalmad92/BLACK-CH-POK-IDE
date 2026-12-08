@@ -48,6 +48,7 @@ class Evidence:
     changed_paths: tuple[str, ...] = ()
     successful_commands: int = 0
     readback_paths: tuple[str, ...] = ()
+    commands_after_change: int = 0
 
 
 def collect(observations: Iterable[Any]) -> Evidence:
@@ -55,6 +56,7 @@ def collect(observations: Iterable[Any]) -> Evidence:
     pending = {}
     successful = 0
     commands = 0
+    commands_after_change = 0
     paths = set()
     revisions: dict[str, str] = {}
     readbacks: dict[str, str] = {}
@@ -69,6 +71,7 @@ def collect(observations: Iterable[Any]) -> Evidence:
         path = details.get("changed_path")
         if isinstance(path, str) and path:
             paths.add(path)
+            commands_after_change = 0
             readbacks.pop(path, None)
             # Deletion or unknown revision cannot be read back as a file.
             revisions[path] = str(details.get("after_sha256") or "")
@@ -82,20 +85,30 @@ def collect(observations: Iterable[Any]) -> Evidence:
                     readbacks[read_path] = digest
             if effective not in _SUPPORT_TOOLS:
                 successful += 1
-            if type(details.get("exit_code")) is int and details["exit_code"] == 0:
+            if (effective in {"run_command", "terminal_run"}
+                    and type(details.get("exit_code")) is int and details["exit_code"] == 0):
                 commands += 1
+                if paths:
+                    commands_after_change += 1
         else:
             pending[key] = str(getattr(item, "code", ""))
     return Evidence(successful, len(pending),
                     sum(code in _BLOCKED_CODES for code in pending.values()),
-                    tuple(sorted(paths)), commands, tuple(sorted(readbacks)))
+                    tuple(sorted(paths)), commands, tuple(sorted(readbacks)),
+                    commands_after_change)
 
 
 def missing_evidence(evidence: Evidence, requirements: Iterable[Requirement]) -> tuple[str, ...]:
+    requirements = frozenset(requirements)
+    # A combined change + command contract requires a fresh command after
+    # the latest observed mutation. Standalone command requests are unchanged.
+    command_count = (evidence.commands_after_change
+                     if Requirement.FILE_CHANGE in requirements
+                     else evidence.successful_commands)
     checks = {
         Requirement.TOOL_RESULT: evidence.successful > 0,
         Requirement.FILE_CHANGE: bool(evidence.changed_paths),
-        Requirement.COMMAND_SUCCESS: evidence.successful_commands > 0,
+        Requirement.COMMAND_SUCCESS: command_count > 0,
         Requirement.FILE_READBACK: bool(evidence.changed_paths) and (
             set(evidence.changed_paths) <= set(evidence.readback_paths)),
     }
@@ -123,6 +136,7 @@ class Outcome:
                 "blocked_calls": self.evidence.blocked,
                 "changed_paths": list(self.evidence.changed_paths),
                 "successful_commands": self.evidence.successful_commands,
+                "commands_after_change": self.evidence.commands_after_change,
                 "readback_paths": list(self.evidence.readback_paths),
                 "missing_requirements": list(self.missing_requirements)}
 
