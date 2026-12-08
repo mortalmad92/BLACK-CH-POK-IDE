@@ -2154,6 +2154,7 @@ class AgentRunner:
             tools_tokens=tools_tokens,
         )
         self._context_budget = budget
+        self.session._context_budget = budget
         LOG.info("Вікно контексту: %s; бюджет: %s",
                  window.text(), budget.text())
         for note in budget.notes:
@@ -2303,6 +2304,7 @@ class AgentRunner:
             margin_share=margin,
         )
         self._context_budget = budget
+        self.session._context_budget = budget
         LOG.info("Бюджет під запит: потреба %s → %s", needed, budget.text())
         return budget
 
@@ -2489,6 +2491,7 @@ class AgentRunner:
         self._token_counter = counter
         # Похідні величини залежали від оцінки — нехай перерахуються.
         self._context_budget = None
+        self.session._context_budget = None
         if counter is None:
             # Лічильник зник (модель вивантажено) — вікно лишаємо, воно від
             # лічильника не залежить, але бюджет перерахується при потребі.
@@ -3590,9 +3593,10 @@ class AgentRunner:
         budget_model = getattr(self, "_context_budget", None)
         if budget_model is None or not budget_model.window:
             return max(1024, int(limit * HISTORY_FLOOR_SHARE))
-        room = (budget_model.window - budget_model.answer
+        effective = min(limit, int(budget_model.effective))
+        room = (effective - budget_model.answer
                 - budget_model.safety - budget_model.system)
-        share = max(1024, int(budget_model.window * HISTORY_FLOOR_SHARE))
+        share = max(1024, int(effective * HISTORY_FLOOR_SHARE))
         # Не більше половини того, що лишилось: інакше історія з'їдає місце,
         # призначене інструментам, і модель втрачає можливості.
         return max(0, min(share, int(room * 0.5)))
@@ -5072,6 +5076,9 @@ class AgentRunner:
         Тепер повідомлення будує :meth:`AgentSession.build`, який приєднує
         зображення до останнього повідомлення користувача.
         """
+        if self._cancel.is_set():
+            return
+        self._prepare_native_context(client)
         # Хроніка потрібна й у звичайній розмові: довгий чат без інструментів
         # теж впирається у вікно.
         self._render_digest()
@@ -6440,7 +6447,42 @@ class AgentRunner:
                 return False
         return True
 
+    def _prepare_native_context(self, client: LLMClient) -> bool:
+        """Before generation, negotiate with the loaded native context, not settings.
+
+        The bridge's lazy load can choose a smaller context than requested.
+        Use the same selected-model load path as generation, only in the
+        worker, before building schemas and messages. HTTP providers are
+        unaffected. No extra generation or external request is performed.
+        """
+        if not _is_embedded_base(str(getattr(client, "base_url", "") or "")):
+            return False
+        from .native import bridge
+
+        model = str(getattr(client, "model", "") or "")
+        try:
+            actual = bridge.prepare_context(model)
+        except Exception as exc:  # noqa: BLE001 - preserve the LLM error contract
+            raise LLMError(f"Вбудований рушій: {exc}") from exc
+        source = "вбудований рушій (контекст у пам'яті)"
+        current = getattr(self, "_context_window", None)
+        if current is not None and current.usable == actual and current.source == source:
+            return False
+        gguf_ctx = _gguf_context(model)
+        negotiated = context_budget.resolve_window(
+            props_ctx=actual, gguf_ctx=gguf_ctx, source=source)
+        if (current is not None and current.usable == negotiated.usable
+                and current.source == source):
+            return False
+        self.adopt_context_window(props_ctx=actual, gguf_ctx=gguf_ctx,
+                                  counter=getattr(self, "_token_counter", None),
+                                  source=source)
+        return True
+
     def _loop(self, client: LLMClient) -> None:
+        if self._cancel.is_set():
+            return
+        self._prepare_native_context(client)
         schemas = self.tool_schemas()
         # ── Бюджет під ЦЕЙ хід: зі схемами, бо вони справді підуть ─────────
         # Схеми вже вибрані під вікно, тож потреба вимірюється РАЗОМ із ними
@@ -6482,6 +6524,8 @@ class AgentRunner:
             # тоді повний набір схем змінився, і наступний запит мусить піти
             # вже з ним. Без цього «завантажено» означало б «нічого не
             # змінилось», і модель повторювала б той самий виклик.
+            if step > 0 and self._prepare_native_context(client):
+                self._schemas_dirty = True
             if getattr(self, "_schemas_dirty", False):
                 self._schemas_dirty = False
                 try:

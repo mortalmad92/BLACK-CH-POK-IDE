@@ -65,5 +65,70 @@ class ToolRegistryBudgetTests(unittest.TestCase):
         self.assertEqual(names(router.eager_schemas()), names(schemas))
 
 
+class AgentContextNegotiationTests(unittest.TestCase):
+    def runner(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide.agent import AgentRunner
+        from blackchpok_ide.context_budget import Budget, Window
+        runner = AgentRunner.__new__(AgentRunner)
+        runner.session = SimpleNamespace(
+            context_limit=65536,
+            system_message=lambda: {"content": "synthetic system"},
+            _tools_tokens=lambda: 589,
+            _tokens_in=lambda text: 731,
+        )
+        runner.stats = Mock()
+        runner.agent_settings = SimpleNamespace(context_mode="auto", working_context=0)
+        runner._needed_tokens = lambda **kwargs: 1342
+        runner._context_window = Window(tokens=65536, source="configured")
+        runner._context_budget = Budget(
+            window=65536, working=18432, answer=4608, safety=1843,
+            system=731, tools=589, history=9637)
+        return runner
+
+    def test_history_reserve_uses_working_not_requested_window(self):
+        runner = self.runner()
+        self.assertEqual(runner._schema_budget(), 4608)
+        self.assertLessEqual(runner._history_floor(), 18432 - 4608 - 1843 - 731)
+
+    def test_native_load_updates_actual_context_before_schemas(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        runner = self.runner()
+        client = SimpleNamespace(base_url="native://blackchpok", model="fixture")
+        with patch("blackchpok_ide.native.bridge.prepare_context", return_value=16384) as prepare, \
+             patch("blackchpok_ide.agent._gguf_context", return_value=65536):
+            self.assertTrue(runner._prepare_native_context(client))
+            self.assertEqual(runner.session.context_limit, 16384)
+            self.assertEqual(runner._context_budget.window, 16384)
+            self.assertIs(runner.session._context_budget, runner._context_budget)
+            prepare.assert_called_with("fixture")
+            self.assertFalse(runner._prepare_native_context(client))
+        budget = runner.refresh_budget_for_request()
+        self.assertLessEqual(budget.effective, 16384)
+        self.assertIs(runner.session._context_budget, budget)
+
+    def test_http_provider_does_not_prepare_native_model(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        runner = self.runner()
+        with patch("blackchpok_ide.native.bridge.prepare_context") as prepare:
+            self.assertFalse(runner._prepare_native_context(
+                SimpleNamespace(base_url="http://127.0.0.1:8080", model="fixture")))
+            prepare.assert_not_called()
+        self.assertEqual(runner.session.context_limit, 65536)
+
+    def test_bridge_preparation_uses_selected_model_and_actual_context(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from blackchpok_ide.native import bridge
+        runtime = SimpleNamespace(engine=SimpleNamespace(
+            context=SimpleNamespace(n_ctx=16384)))
+        with patch.object(bridge, "_ensure_loaded", return_value=runtime) as load:
+            self.assertEqual(bridge.prepare_context("fixture"), 16384)
+            load.assert_called_once_with("fixture")
+
+
 if __name__ == "__main__":
     unittest.main()
