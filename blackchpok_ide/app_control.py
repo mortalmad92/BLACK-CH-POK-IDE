@@ -28,6 +28,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import quote
 
 from . import web_server
 
@@ -320,6 +321,7 @@ class AppController:
         self.server: Optional[web_server.DevServer] = None
         self.recipe: Optional[web_server.Recipe] = None
         self._lock = threading.Lock()
+        self._preview_target: tuple[web_server.DevServer, str] | None = None
 
     # ── стан ───────────────────────────────────────────────────────────────
     @property
@@ -330,7 +332,58 @@ class AppController:
     def url(self) -> str:
         if self.server is None:
             return ""
+        selected = self._preview_target
+        if selected is not None and selected[0] is self.server:
+            return selected[1]
         return self.server.url
+
+    def select_preview(self, changed_path: str) -> bool:
+        """Select the actual HTML page on an existing static loopback server.
+
+        Do not restart a different application or guess URLs for dynamic
+        servers. Asset edits use the closest index in their ancestor folders.
+        Only files contained in both the workspace and served root qualify.
+        """
+        server = self.server
+        if server is None or not server.running:
+            return False
+        recipe = server.recipe
+        if recipe.kind != web_server.STATIC:
+            return False
+        try:
+            supplied = self.root_provider()
+            if not supplied:
+                return False
+            root = Path(supplied).resolve()
+            served = Path(recipe.cwd).resolve()
+            target = (root / changed_path).resolve()
+            if not served.is_relative_to(root) or not target.is_relative_to(served):
+                return False
+            if not target.is_file():
+                return False
+            if target.suffix.lower() in {".html", ".htm"}:
+                entry = target
+            else:
+                entry = None
+                folder = target.parent
+                while folder.is_relative_to(served):
+                    for name in ("index.html", "index.htm"):
+                        candidate = (folder / name).resolve()
+                        if candidate.is_relative_to(served) and candidate.is_file():
+                            entry = candidate
+                            break
+                    if entry is not None or folder == served:
+                        break
+                    folder = folder.parent
+                if entry is None:
+                    return False
+            relative = entry.relative_to(served).as_posix()
+            if self.server is not server or not server.running:
+                return False
+            self._preview_target = (server, server.url.rstrip("/") + "/" + quote(relative, safe="/"))
+            return True
+        except (OSError, ValueError, RuntimeError):
+            return False
 
     def detect(self) -> Optional[web_server.Recipe]:
         """Визначити, як запускається проєкт (без старту)."""
@@ -399,6 +452,7 @@ class AppController:
             if self.server is None:
                 return "Застосунок не запущено."
             server, self.server = self.server, None
+            self._preview_target = None
             server.stop()
             return "Застосунок зупинено."
 
@@ -408,6 +462,7 @@ class AppController:
             if self.server is not None:
                 self.server.stop()
                 self.server = None
+            self._preview_target = None
         return self.start()
 
     def logs(self, lines: int = 20) -> str:
@@ -425,6 +480,7 @@ class AppController:
         except Exception:  # noqa: BLE001 - закриття не має падати
             pass
         self.server = None
+        self._preview_target = None
 
 
 __all__ = [

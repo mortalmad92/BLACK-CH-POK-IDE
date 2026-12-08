@@ -6978,13 +6978,8 @@ class BlackChpokIDE(tk.Tk):
             return
         if Path(text).suffix.lower() not in self._SITE_SUFFIXES:
             return
-        # Панель показуємо одразу: це дешево й дає людині сигнал, що робота
-        # йде. Повторні виклики в межах пів секунди нічого не додають.
-        now = time.monotonic()
-        if now - float(getattr(self, "_site_auto_at", 0.0)) < 0.5:
-            return
-        self._site_auto_at = now
-        self._ui_call(self._open_site_for_agent)
+        root = Path(self.workspace).resolve()
+        self._ui_call(self._open_site_for_agent, text, root)
 
     #: Розширення, які означають «це файл сайту».
     _SITE_SUFFIXES: tuple[str, ...] = (
@@ -7018,22 +7013,17 @@ class BlackChpokIDE(tk.Tk):
             r"[\w./\\-]+\.(?:" + suffixes + r")\b", re.IGNORECASE)
         return bool(pattern.search(body))
 
-    def _open_site_for_agent(self) -> None:
-        """Показати сайт у колонці Live Preview (виконується в UI-потоці)."""
-        try:
-            self.toggle_preview(True)
-        except (tk.TclError, AttributeError):
-            LOG.debug("Колонку прев'ю не показано", exc_info=True)
+    def _open_site_for_agent(self, changed_path: str, root: Path) -> None:
+        """Open the changed page, not an unrelated workspace index."""
+        if Path(self.workspace).resolve() != root:
             return
         controller = getattr(self, "app", None)
         if controller is None:
             return
+        self._site_pending = (changed_path, root)
         if controller.running:
-            self._adopt_and_show_site()
+            self._show_changed_site(controller, changed_path)
             return
-        # Стеку ще може не бути (агент написав лише частину файлів). Тоді
-        # ``start`` швидко поверне причину — і ми її покажемо, не ламаючи
-        # подальшу роботу агента.
         if getattr(self, "_site_start_busy", False):
             return
         self._site_start_busy = True
@@ -7041,15 +7031,32 @@ class BlackChpokIDE(tk.Tk):
         def work() -> None:
             try:
                 ok, detail = controller.start()
-            except Exception as exc:                 # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
                 ok, detail = False, f"{type(exc).__name__}: {exc}"
-            self._site_start_busy = False
-            if ok:
-                self._ui_call(self._adopt_and_show_site)
-            else:
-                self._ui_call(self._report_site_not_ready, str(detail))
+            self._ui_call(self._finish_changed_site_start, controller, root, ok, detail)
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _finish_changed_site_start(self, controller, root: Path,
+                                   ok: bool, detail: str) -> None:
+        self._site_start_busy = False
+        pending = getattr(self, "_site_pending", None)
+        if (controller is not self.app or Path(self.workspace).resolve() != root
+                or pending is None or pending[1] != root):
+            return
+        if ok:
+            self._show_changed_site(controller, pending[0])
+        else:
+            self._report_site_not_ready(str(detail))
+
+    def _show_changed_site(self, controller, changed_path: str) -> None:
+        # Dynamic frameworks retain their explicit app_start preview path;
+        # a static page not served by this controller must not be labelled ready.
+        if not controller.select_preview(changed_path):
+            self._report_site_not_ready("Не визначено адресу зміненого файла: " + changed_path)
+            return
+        self._adopt_and_show_site()
+        safe.call_quiet(self.live_preview.on_file_saved, where="live webapp stream")
 
     def _report_site_not_ready(self, detail: str) -> None:
         """Сайт ще не запускається — сказати причину, не ламаючи роботу."""
@@ -7193,9 +7200,6 @@ class BlackChpokIDE(tk.Tk):
                             if suffix in self._SITE_SUFFIXES:
                                 def _stream_whole_webapp():
                                     self.file_tree.refresh()
-                                    self._auto_show_preview()
-                                    safe.call_quiet(self.live_preview.on_file_saved,
-                                                    where="live webapp stream")
                                 self._ui_call(_stream_whole_webapp)
                             elif suffix in {".py", ".cpp", ".cc", ".c", ".rs", ".go",
                                             ".ps1", ".bat", ".sh"}:

@@ -147,6 +147,47 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertEqual([e.code for e in errors], ["VALIDATION_LIMIT"])
         self.assertFalse(json.loads(validation_feedback(errors))["ok"])
 
+    def test_static_preview_selects_nested_page_and_assets(self):
+        from types import SimpleNamespace
+        from blackchpok_ide.app_control import AppController
+        from blackchpok_ide.web_server import Recipe, STATIC
+        self.write("index.html", "old root")
+        nested = self.root / "calculator test"
+        nested.mkdir()
+        self.write("calculator test/index.html", "calculator")
+        self.write("calculator test/style.css", "body {}")
+        controller = AppController(lambda: self.root)
+        server = SimpleNamespace(running=True, url="http://127.0.0.1:8000/",
+                                 recipe=Recipe(STATIC, cwd=str(self.root)))
+        controller.server = server
+        self.assertTrue(controller.select_preview("calculator test/index.html"))
+        expected = "http://127.0.0.1:8000/calculator%20test/index.html"
+        self.assertEqual(controller.url, expected)
+        self.assertTrue(controller.select_preview("calculator test/style.css"))
+        self.assertEqual(controller.url, expected)
+        self.assertFalse(controller.select_preview("../outside.html"))
+        self.assertFalse(controller.select_preview("missing.html"))
+        self.assertEqual(controller.url, expected)
+        controller.server = SimpleNamespace(running=True, url="http://127.0.0.1:8001/",
+                                            recipe=server.recipe)
+        self.assertEqual(controller.url, "http://127.0.0.1:8001/")
+
+    def test_preview_does_not_guess_dynamic_or_outside_served_root(self):
+        from types import SimpleNamespace
+        from blackchpok_ide.app_control import AppController
+        from blackchpok_ide.web_server import Recipe, NODE, STATIC
+        self.write("index.html", "root")
+        (self.root / "nested").mkdir()
+        self.write("nested/index.html", "nested")
+        controller = AppController(lambda: self.root)
+        controller.server = SimpleNamespace(running=True, url="http://127.0.0.1:8000/",
+                                            recipe=Recipe(NODE, cwd=str(self.root)))
+        self.assertFalse(controller.select_preview("nested/index.html"))
+        controller.server.recipe = Recipe(STATIC, cwd=str(self.root / "nested"))
+        self.assertFalse(controller.select_preview("index.html"))
+        self.assertTrue(controller.select_preview("nested/index.html"))
+        self.assertEqual(controller.url, "http://127.0.0.1:8000/index.html")
+
     def test_provider_stop_reasons(self):
         for reason in ("length", "max_tokens", "MAX_OUTPUT_TOKENS",
                        "content_filter", "SAFETY", "cancelled", "error",
