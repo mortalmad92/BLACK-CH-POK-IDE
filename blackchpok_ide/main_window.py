@@ -3901,6 +3901,8 @@ class BlackChpokIDE(tk.Tk):
         Так старт ніколи не блокується мережею.
         """
         limit = int(getattr(self, "_context_limit", 0) or 0)
+        if runtime.embedded_url(str(getattr(self.settings.llm, "base_url", "") or "")):
+            limit = self._native_context_limit() or limit
         # ── Хмара: вікно задає провайдер, а не локальні налаштування ───────
         # ``engine.ctx_size`` — це скільки контексту ми ПОПРОСИЛИ у власного
         # рушія (типово 16384). До хмари воно не має жодного стосунку, але
@@ -4052,6 +4054,10 @@ class BlackChpokIDE(tk.Tk):
             return 0
         if not getattr(engine, "loaded", False):
             return 0
+        context = getattr(engine, "context", None)
+        actual = int(getattr(context, "n_ctx", 0) or 0)
+        if actual > 0:
+            return actual
         model = getattr(engine, "model", None)
         if model is None:
             return 0
@@ -4059,12 +4065,8 @@ class BlackChpokIDE(tk.Tk):
             described = model.describe()
         except Exception:                            # noqa: BLE001
             return 0
-        # ``describe()`` віддає словник із фактичними числами рушія.
-        if isinstance(described, dict):
-            return int(described.get("context_actual")
-                       or described.get("context") or 0)
-        context = getattr(engine, "context", None)
-        return int(getattr(context, "n_ctx", 0) or 0)
+        # Do not substitute training capacity for an allocated context.
+        return int(described.get("context_actual") or 0) if isinstance(described, dict) else 0
 
     def _apply_code_from_chat(self, code: str, key: str) -> None:
         editor = self.tabs.current()
@@ -4442,10 +4444,8 @@ class BlackChpokIDE(tk.Tk):
         self._close_project_gate()
         self._hide_welcome()
         self.chat.reset()
-        try:
-            self.agent.session.reset()
-        except AttributeError:
-            LOG.debug("Сесія агента ще не створена", exc_info=True)
+        # Restore the new chat's own empty history, constraints and digest.
+        self._load_chat_context(chat.id)
         self.chat_list.refresh()
         self._sync_chat_title()
         self._sync_chat_model()
@@ -6325,7 +6325,7 @@ class BlackChpokIDE(tk.Tk):
         wanted = task_executor.TaskValidator.paths_in_task_text(step_text)
         if wanted:
             missing_steps = [name for name in sorted(wanted)
-                             if not self._file_exists_anywhere(root, name)]
+                             if not task_executor.TaskValidator.workspace_file(root, name)]
             if missing_steps:
                 return (False, "крок просив створити файли, яких немає на "
                                "диску: " + ", ".join(missing_steps[:3]))
@@ -6978,13 +6978,8 @@ class BlackChpokIDE(tk.Tk):
             return
         if Path(text).suffix.lower() not in self._SITE_SUFFIXES:
             return
-        # Панель показуємо одразу: це дешево й дає людині сигнал, що робота
-        # йде. Повторні виклики в межах пів секунди нічого не додають.
-        now = time.monotonic()
-        if now - float(getattr(self, "_site_auto_at", 0.0)) < 0.5:
-            return
-        self._site_auto_at = now
-        self._ui_call(self._open_site_for_agent)
+        root = Path(self.workspace).resolve()
+        self._ui_call(self._open_site_for_agent, text, root)
 
     #: Розширення, які означають «це файл сайту».
     _SITE_SUFFIXES: tuple[str, ...] = (
@@ -7018,22 +7013,17 @@ class BlackChpokIDE(tk.Tk):
             r"[\w./\\-]+\.(?:" + suffixes + r")\b", re.IGNORECASE)
         return bool(pattern.search(body))
 
-    def _open_site_for_agent(self) -> None:
-        """Показати сайт у колонці Live Preview (виконується в UI-потоці)."""
-        try:
-            self.toggle_preview(True)
-        except (tk.TclError, AttributeError):
-            LOG.debug("Колонку прев'ю не показано", exc_info=True)
+    def _open_site_for_agent(self, changed_path: str, root: Path) -> None:
+        """Open the changed page, not an unrelated workspace index."""
+        if Path(self.workspace).resolve() != root:
             return
         controller = getattr(self, "app", None)
         if controller is None:
             return
+        self._site_pending = (changed_path, root)
         if controller.running:
-            self._adopt_and_show_site()
+            self._show_changed_site(controller, changed_path)
             return
-        # Стеку ще може не бути (агент написав лише частину файлів). Тоді
-        # ``start`` швидко поверне причину — і ми її покажемо, не ламаючи
-        # подальшу роботу агента.
         if getattr(self, "_site_start_busy", False):
             return
         self._site_start_busy = True
@@ -7041,15 +7031,32 @@ class BlackChpokIDE(tk.Tk):
         def work() -> None:
             try:
                 ok, detail = controller.start()
-            except Exception as exc:                 # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
                 ok, detail = False, f"{type(exc).__name__}: {exc}"
-            self._site_start_busy = False
-            if ok:
-                self._ui_call(self._adopt_and_show_site)
-            else:
-                self._ui_call(self._report_site_not_ready, str(detail))
+            self._ui_call(self._finish_changed_site_start, controller, root, ok, detail)
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _finish_changed_site_start(self, controller, root: Path,
+                                   ok: bool, detail: str) -> None:
+        self._site_start_busy = False
+        pending = getattr(self, "_site_pending", None)
+        if (controller is not self.app or Path(self.workspace).resolve() != root
+                or pending is None or pending[1] != root):
+            return
+        if ok:
+            self._show_changed_site(controller, pending[0])
+        else:
+            self._report_site_not_ready(str(detail))
+
+    def _show_changed_site(self, controller, changed_path: str) -> None:
+        # Dynamic frameworks retain their explicit app_start preview path;
+        # a static page not served by this controller must not be labelled ready.
+        if not controller.select_preview(changed_path):
+            self._report_site_not_ready("Не визначено адресу зміненого файла: " + changed_path)
+            return
+        self._adopt_and_show_site()
+        safe.call_quiet(self.live_preview.on_file_saved, where="live webapp stream")
 
     def _report_site_not_ready(self, detail: str) -> None:
         """Сайт ще не запускається — сказати причину, не ламаючи роботу."""
@@ -7193,9 +7200,6 @@ class BlackChpokIDE(tk.Tk):
                             if suffix in self._SITE_SUFFIXES:
                                 def _stream_whole_webapp():
                                     self.file_tree.refresh()
-                                    self._auto_show_preview()
-                                    safe.call_quiet(self.live_preview.on_file_saved,
-                                                    where="live webapp stream")
                                 self._ui_call(_stream_whole_webapp)
                             elif suffix in {".py", ".cpp", ".cc", ".c", ".rs", ".go",
                                             ".ps1", ".bat", ".sh"}:
@@ -7269,7 +7273,8 @@ class BlackChpokIDE(tk.Tk):
                 # перше речення, обрізане до 90 символів.
                 first = " ".join(text.split()).split(". ")[0][:90]
                 self.executor.note_step(f"міркую: {first}", status=queue_engine.RUNNING)
-            self.task_center.refresh()
+            if self.task_center.winfo_viewable():
+                self.task_center.refresh()
         except Exception:  # noqa: BLE001 - журнал кроку не має ламати агента
             LOG.debug("Журнал кроку не оновився", exc_info=True)
 

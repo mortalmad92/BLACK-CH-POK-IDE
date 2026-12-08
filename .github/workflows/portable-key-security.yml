@@ -7,9 +7,11 @@ on:
       - 'redesign/**'
       - 'refactor/**'
       - 'fix/**'
+      - integration/design-and-blockchain
   pull_request:
     branches:
       - main
+      - integration/design-and-blockchain
   workflow_dispatch:
 
 permissions:
@@ -24,6 +26,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
+      BLACKCHPOK_NO_SAVE: "1"
       PYTHONUTF8: "1"
       PYTHONUNBUFFERED: "1"
     steps:
@@ -33,6 +36,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Create disposable security profile
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          profile = Path(os.environ["RUNNER_TEMP"]) / "blackchpok-portable-security"
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
+              stream.write(f"BLACKCHPOK_HOME={profile}\n")
       - name: Install cryptographic and wallet import dependencies
         run: python -m pip install "cryptography>=42.0.0" "argon2-cffi>=23.1.0" "keyring>=25,<26" "pillow>=10.0.0"
       - name: Verify wallet UI imports without opening a wallet

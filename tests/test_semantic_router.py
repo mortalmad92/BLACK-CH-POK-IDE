@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from blackchpok_ide.semantic_router import (
     Intent, Restriction, blocked_action, classify, legacy_restrictions,
-    parse_decision,
+    parse_decision, standalone_probe, conversational,
 )
 
 
@@ -28,6 +28,29 @@ class FakeClient:
 
 
 class SemanticRouterTests(unittest.TestCase):
+    def test_bare_probes_do_not_authorize_project_actions(self):
+        for text in ("тест", "ТЕСТ!", "test", "Привіт!", "hello", "ping",
+                     "Ну привіт привіт! це просто тест", "Hi! Just a test",
+                     "привіт, привіт!"):
+            with self.subTest(text=text):
+                decision = standalone_probe(text)
+                self.assertTrue(conversational(decision))
+                self.assertFalse(decision.needs_tools)
+                self.assertFalse(decision.requirements)
+
+    def test_explicit_requests_and_continuations_are_not_probes(self):
+        for text in ("Запусти тест", "Run tests", "test app.py", "test.py",
+                     "Привіт, створи файл", "ping localhost", "продовжуй", "+",
+                     "Привіт! Запусти тест", "це просто тест app.py", "hello test.py"):
+            with self.subTest(text=text):
+                self.assertIsNone(standalone_probe(text))
+        self.assertFalse(conversational(parse_decision(payload(
+            intent="converse", needs_tools=True))))
+        self.assertFalse(conversational(parse_decision(payload(
+            intent="explain", needs_tools=False, continuation=True))))
+        self.assertFalse(conversational(parse_decision(payload(
+            intent="test", needs_tools=False))))
+
     def test_typed_decision_and_model_plan(self):
         decision = parse_decision(payload(
             restrictions=["no_tests"], continuation=True,
@@ -121,6 +144,8 @@ class SemanticRouterTests(unittest.TestCase):
         decision = parse_decision(payload(requirements=["file_change", "command_success"]))
         self.assertEqual(decision.requirements,
                          {Requirement.FILE_CHANGE, Requirement.COMMAND_SUCCESS})
+        decision = parse_decision(payload(requirements=["file_change", "file_readback"]))
+        self.assertIn(Requirement.FILE_READBACK, decision.requirements)
         with self.assertRaises(ValueError):
             parse_decision(payload(requirements=["pretend_success"]))
         with self.assertRaises(ValueError):

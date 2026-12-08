@@ -43,6 +43,7 @@ class StudioSnapshot:
     truncated: bool = False
     quote_micro: int | None = None
     remaining_micro: int | None = None
+    remote_cancel_unconfirmed: int | None = None
 
 
 def local_snapshot(queue, chat_id):
@@ -57,7 +58,8 @@ def local_snapshot(queue, chat_id):
     rows=[]
     done=active=failed=0
     for i,t in enumerate(mine):
-        state=LOCAL_STATES.get(t.status,"unknown")
+        state=("interrupted" if t.status==q.PAUSED and getattr(t,"recovery_required",False)
+               else LOCAL_STATES.get(t.status,"unknown"))
         done+=state=="done"
         active+=state in ("running","analyzing","checking")
         failed+=state=="failed"
@@ -74,30 +76,45 @@ def mixed_snapshot(report):
     """Validate the bounded numeric projection; never trust a raw remote payload."""
     if type(report) is not dict:
         raise ValueError("Expected session snapshot")
+    state=report.get("state","observed")
+    if type(state) is not str or state not in (
+            "idle","planned","advanced","waiting","verified","network_wait",
+            "terminal","blocked","paused","canceled","stopped","error",
+            "mixed_claims_complete","busy","rejected","observed"):
+        state="observed"
+    # A local cancellation is authoritative only for the local journal.
+    # Missing confirmation is not evidence that a remote worker stopped.
+    unconfirmed=None
+    if state=="canceled" and "remote_cancel_unconfirmed" in report:
+        unconfirmed=report["remote_cancel_unconfirmed"]
+        if type(unconfirmed) is not int or not 0<=unconfirmed<=MAX_ROWS*8:
+            raise ValueError("Invalid remote cancellation count")
     raw=report.get("studio_nodes")
     if raw is None:
-        return StudioSnapshot("mixed",None,0,0,0,(),"unavailable")
+        # The session intentionally publishes no graph on an exception.
+        # Preserve negative/stop states, but never claim verification without rows.
+        empty_state=state if state in ("error","stopped","canceled","blocked",
+                                     "paused","network_wait","rejected") else "unavailable"
+        return StudioSnapshot("mixed",None,0,0,0,(),empty_state,
+                              remote_cancel_unconfirmed=unconfirmed)
     if type(raw) is not tuple or not 1<=len(raw)<=MAX_ROWS:
         raise ValueError("Invalid bounded projection")
     rows=[]
     for index,row in enumerate(raw,1):
         if type(row) is not tuple or len(row)!=5:
             raise ValueError("Invalid studio node")
-        number,kind,state,attempts,deps=row
-        if (type(number) is not int or number!=index or kind not in KINDS
-                or state not in MIXED_STATES or type(attempts) is not int
+        number,kind,node_state,attempts,deps=row
+        if (type(number) is not int or number!=index or type(kind) is not str
+                or kind not in KINDS or type(node_state) is not str
+                or node_state not in MIXED_STATES or type(attempts) is not int
                 or not 0<=attempts<=8 or type(deps) is not tuple or len(deps)>32
                 or any(type(d) is not int or not 1<=d<number for d in deps)):
             raise ValueError("Invalid studio node scope")
-        rows.append(StudioNode(number,kind,MIXED_STATES[state],attempts,deps))
-    state=report.get("state","observed")
-    if state not in ("idle","planned","advanced","waiting","verified","network_wait",
-                     "terminal","blocked","paused","canceled","stopped","error",
-                     "mixed_claims_complete","busy","rejected","observed"):
-        state="observed"
+        rows.append(StudioNode(number,kind,MIXED_STATES[node_state],attempts,deps))
     def amount(key):
         v=report.get(key)
         return v if type(v) is int and 0<=v<=21_000_000_000_000 else None
     return StudioSnapshot("mixed",len(rows),sum(n.state=="verified" for n in rows),
         sum(n.state=="assigned" for n in rows),sum(n.state=="failed" for n in rows),
-        tuple(rows),state,False,amount("quote_committed_micro"),amount("quote_remaining_micro"))
+        tuple(rows),state,False,amount("quote_committed_micro"),
+        amount("quote_remaining_micro"),unconfirmed)

@@ -40,6 +40,8 @@ GROUPS = {
     ),
     "ui": (
         "test_chat_activity_view.py",
+        "test_i18n_catalog_contract.py",
+        "test_live_studio_state.py",
         "test_crypto_ui.py",
         "test_outline_icons.py",
         "test_workspace_dock.py",
@@ -54,6 +56,9 @@ GROUPS = {
         "test_runner_loop.py",
         "test_runtime_logging.py",
         "test_ide_process_lock.py",
+        "test_local_agent_probe.py",
+        "test_native_library_discovery.py",
+        "test_native_memory_prediction.py",
         "test_semantic_router.py",
         "test_structured_orchestrator.py",
         "test_task_lifecycle.py",

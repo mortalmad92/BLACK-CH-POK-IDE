@@ -46,6 +46,22 @@ class WorkspaceDockTests(unittest.TestCase):
             self.root.tk.call("after", "cancel", job)
         self.root.destroy()
 
+    def test_slow_chat_events_yield_to_tk_and_preserve_fifo(self):
+        import queue
+        from unittest.mock import patch
+        from blackchpok_ide.chat_panel import ChatPanel
+
+        panel = Mock()
+        events = queue.Queue()
+        for value in (1, 2):
+            events.put(value)
+        panel.runner.events = events
+        with patch("blackchpok_ide.chat_panel.time.monotonic", side_effect=[0, 0.015]):
+            ChatPanel._poll_events(panel)
+        panel._handle_event.assert_called_once_with(1)
+        panel.after.assert_called_once_with(1, panel._poll_events)
+        self.assertEqual(events.get_nowait(), 2)
+
     def test_timer_cleanup_preserves_child_owned_tcl_commands(self):
         child = tk.Toplevel(self.root)
         job = child.after(60000, lambda: self.fail("Unexpected timer execution"))
@@ -155,6 +171,170 @@ class WorkspaceDockTests(unittest.TestCase):
             panel._language_changed()
             self.assertEqual(panel._labels["close"].get(), "Згорнути")
             self.assertIn("Помилки: 1", panel._summary.get())
+        panel.destroy()
+
+    def test_live_studio_viewport_is_scoped_to_current_chat(self):
+        from blackchpok_ide import theme, queue_engine as q
+        from blackchpok_ide.live_studio import LiveStudio
+        theme.Theme(self.root)
+        active = ["fixture-a"]
+        queue = SimpleNamespace(tasks=[
+            SimpleNamespace(id=f"{chat}-{i}", chat_id=chat, status=q.DONE,
+                            depends_on=[], attempts=1)
+            for chat in ("fixture-a", "fixture-b") for i in range(24)
+        ], paused=False)
+        panel = LiveStudio(self.root, queue=queue,
+            chat_id_provider=lambda: active[0], on_close=Mock())
+        panel.pack(fill="both", expand=True)
+        self.root.geometry("700x420")
+        self.root.deiconify()
+        self.root.update()
+        panel.canvas.yview_moveto(0.8)
+        self.assertGreater(panel.canvas.yview()[0], 0)
+        before = panel.canvas.yview()[0]
+        panel.refresh()
+        self.assertEqual(panel.canvas.yview()[0], before)
+        active[0] = "fixture-b"  # identical projection, different owner
+        panel.refresh()
+        self.assertEqual(panel.canvas.yview()[0], 0)
+        panel.destroy()
+
+    def test_live_studio_empty_reason_and_owner_failure_are_honest(self):
+        from blackchpok_ide import theme, i18n
+        from blackchpok_ide.live_studio import LiveStudio
+        from blackchpok_ide.live_studio_state import MAX_SCAN
+        from unittest.mock import patch
+        theme.Theme(self.root)
+        owner = Mock(return_value="")
+        queue = SimpleNamespace(tasks=[], paused=False)
+        panel = LiveStudio(self.root, queue=queue,
+            chat_id_provider=owner, on_close=Mock())
+        panel.pack(fill="both", expand=True)
+        self.root.geometry("700x420")
+        self.root.deiconify()
+        self.root.update()
+        def graph_text():
+            items = panel.canvas.find_all()
+            self.assertEqual(len(items), 1)
+            return panel.canvas.itemcget(items[0], "text")
+        for lang in ("uk", "en"):
+            with patch.object(i18n, "_CURRENT_LANG", lang):
+                owner.return_value = ""
+                panel._language_changed()
+                self.assertEqual(graph_text(), i18n.tr("studio.session.no_chat"))
+                owner.return_value = "fixture-a"
+                queue.tasks = []
+                panel.refresh()
+                self.assertEqual(graph_text(), i18n.tr("studio.empty"))
+                queue.tasks = [None] * (MAX_SCAN + 1)
+                panel.refresh()
+                self.assertEqual(graph_text(), i18n.tr("studio.session.limit"))
+                self.assertEqual(panel._summary.get(), i18n.tr("studio.unknown_total"))
+        # Simulate an owner lookup failure after a previously available selector.
+        panel._remote.configure(state="normal")
+        panel._source.set("mixed")
+        panel._cost.set("stale fixture")
+        owner.side_effect = ValueError("synthetic owner unavailable")
+        panel.refresh()
+        self.assertEqual(graph_text(), i18n.tr("studio.error_detail"))
+        self.assertEqual(panel._cost.get(), "")
+        self.assertEqual(str(panel._remote.cget("state")), "disabled")
+        self.assertEqual(panel._source.get(), "local")
+        owner.side_effect = None
+        queue.tasks = []
+        panel.refresh()
+        self.assertEqual(graph_text(), i18n.tr("studio.empty"))
+        panel.destroy()
+
+    def test_live_studio_reports_session_error_and_cancel_confirmation(self):
+        from blackchpok_ide import theme, i18n
+        from blackchpok_ide.live_studio import LiveStudio
+        from blackchpok_ide.codemesh_session import MeshSession
+        from blackchpok_ide.codemesh_mixed_coordinator import MixedCoordinator
+        from unittest.mock import patch
+        theme.Theme(self.root)
+        panel = LiveStudio(self.root,
+            queue=SimpleNamespace(tasks=[], paused=False),
+            chat_id_provider=lambda: "fixture", on_close=Mock())
+        panel.pack(fill="both", expand=True)
+        self.root.deiconify()
+        self.root.update()
+        session = MeshSession(object.__new__(MixedCoordinator))
+        panel.attach_session(session, chat_id="fixture")
+        panel._source.set("mixed")
+        for lang in ("uk", "en"):
+            with patch.object(i18n, "_CURRENT_LANG", lang):
+                session._publish("error")
+                panel._language_changed()
+                self.assertIn(i18n.tr("studio.session.error"), panel._detail.get())
+                self.assertEqual(panel._summary.get(), i18n.tr("studio.unknown_total"))
+                self.assertEqual(panel._cost.get(), "")
+                session._publish("canceled", {
+                    "studio_nodes": ((1, "code", "canceled", 1, ()),),
+                    "remote_cancel_unconfirmed": 2,
+                })
+                panel.refresh()
+                self.assertIn(i18n.tr("studio.remote_cancel_count", count=2),
+                              panel._detail.get())
+                session._publish("canceled", {
+                    "studio_nodes": ((1, "code", "canceled", 1, ()),),
+                })
+                panel.refresh()
+                self.assertIn(i18n.tr("studio.remote_cancel_unknown"), panel._detail.get())
+        panel.destroy()
+
+    def test_live_studio_projection_failure_keeps_polling_and_recovers(self):
+        from blackchpok_ide import theme, i18n
+        from blackchpok_ide.live_studio import LiveStudio
+        from blackchpok_ide.codemesh_session import MeshSession
+        from blackchpok_ide.codemesh_mixed_coordinator import MixedCoordinator
+        from unittest.mock import patch
+        theme.Theme(self.root)
+        owner = Mock(return_value="fixture")
+        panel = LiveStudio(self.root,
+            queue=SimpleNamespace(tasks=[], paused=False),
+            chat_id_provider=owner, on_close=Mock())
+        panel.pack(fill="both", expand=True)
+        self.root.deiconify()
+        self.root.update()
+        session = MeshSession(object.__new__(MixedCoordinator))
+        session._publish("waiting", {
+            "studio_nodes": ((1, "code", "leased", 1, ()),),
+            "quote_committed_micro": 100, "quote_remaining_micro": 200,
+        })
+        panel.attach_session(session, chat_id="fixture")
+        panel._source.set("mixed")
+        panel.refresh()
+        self.assertTrue(panel._cost.get())
+        with patch.object(i18n, "_CURRENT_LANG", "en"), \
+                patch.object(session, "snapshot", side_effect=RuntimeError("synthetic private failure")), \
+                patch.object(panel, "_draw", wraps=panel._draw) as draw:
+            panel._schedule()
+            self.assertIsNotNone(panel._timer)
+            self.assertEqual(panel._summary.get(), i18n.tr("studio.error"))
+            self.assertEqual(panel._cost.get(), "")
+            self.assertEqual(panel._source.get(), "mixed")
+            self.assertEqual(len(panel.canvas.find_all()), 1)
+            panel._schedule()
+            draw.assert_called_once()
+            with patch.object(i18n, "_CURRENT_LANG", "uk"):
+                panel._language_changed()
+                self.assertEqual(panel._summary.get(), i18n.tr("studio.error"))
+                self.assertEqual(draw.call_count, 2)
+        panel._schedule()
+        self.assertTrue(panel._cost.get())
+        self.assertEqual(panel._source.get(), "mixed")
+        owner.side_effect = RuntimeError("synthetic owner failure")
+        panel._schedule()
+        self.assertIsNotNone(panel._timer)
+        self.assertEqual(panel._cost.get(), "")
+        self.assertEqual(str(panel._remote.cget("state")), "disabled")
+        self.assertEqual(panel._source.get(), "local")
+        owner.side_effect = None
+        panel._schedule()
+        self.assertEqual(str(panel._remote.cget("state")), "normal")
+        self.assertEqual(panel._summary.get(), i18n.tr("studio.summary",
+            label=i18n.tr("studio.status.done"), done=0, total=0, active=0, failed=0))
         panel.destroy()
 
     def test_preview_presets_use_real_cdp_and_do_not_fake_success(self):
@@ -635,6 +815,24 @@ class WorkspaceDockTests(unittest.TestCase):
         button.invoke()
         action.assert_called_once_with()
         card.destroy()
+
+    def test_consecutive_model_writes_cannot_save_partial_animation_frames(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import config, theme
+        from blackchpok_ide.tabs import EditorTabs
+
+        tabs = EditorTabs(self.root, theme.Theme(self.root), config.Settings())
+        with TemporaryDirectory() as folder:
+            for name in ("index.html", "styles.css"):
+                path = Path(folder) / name
+                source = name * 50
+                path.write_text(source, encoding="utf-8")
+                tabs.show_model_text(path, source, typewrite=True)
+            tabs.flush_modified()
+            for path in (Path(folder) / "index.html", Path(folder) / "styles.css"):
+                self.assertEqual(path.read_text(encoding="utf-8"), path.name * 50)
+                self.assertEqual(tabs.by_path(path).get_text(), path.name * 50)
 
     def test_workspace_dashboard_and_message_cards_use_readable_spacing(self):
         from blackchpok_ide import theme

@@ -284,10 +284,10 @@ _NOTES: dict[str, dict[str, Any]] = {
         "example": {},
     },
     "python_check": {
-        "purpose": "перевірити синтаксис Python-файлу",
+        "purpose": "перевірити синтаксис Python, JSON або JavaScript за розширенням",
         "category": "exec", "risk": RISK_READ_ONLY,
         "side_effects": "немає",
-        "failure_modes": ("файл не .py → перевірка не має сенсу",),
+        "failure_modes": ("непідтримуваний формат або відсутній Node.js → перевірка недоступна",),
         "example": {"path": "calc.py"},
     },
     "self_diagnose": {

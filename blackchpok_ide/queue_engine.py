@@ -159,6 +159,8 @@ class QueueTask:
     history: list[dict[str, Any]] = field(default_factory=list)
     #: Поточна операція (короткий підпис для активної задачі).
     current_step: str = ""
+    # A previous execution stopped before confirming the outcome. Never auto-replay.
+    recovery_required: bool = False
 
     @property
     def elapsed(self) -> float:
@@ -243,9 +245,14 @@ class QueueTask:
         except (TypeError, ValueError):
             clean["number"] = 0
         task = cls(**clean)
-        if task.status in ACTIVE_STATUSES:   # після падіння/перезапуску задача не «висить»
-            task.status = PENDING
+        task.recovery_required = task.recovery_required is True
+        if task.status in ACTIVE_STATUSES:
+            # A crash may have occurred after a side effect and before its receipt.
+            # Preserve prior attempts and evidence; require explicit resume.
+            task.status = PAUSED
+            task.recovery_required = True
             task.current_step = ""
+            task.finished_at = time.time()
         task.origin = normalise_origin(getattr(task, "origin", ""))
         return task
 
@@ -833,6 +840,7 @@ class TaskQueue:
         if task is None:
             return
         task.status = DONE
+        task.recovery_required = False
         task.finished_at = time.time()
         task.result = (result or "")[:4000]
         task.current_step = ""
@@ -859,6 +867,9 @@ class TaskQueue:
         task = self.get(task_id)
         if task is None:
             return False
+        if task.active:
+            # A stopped worker may already have produced an unconfirmed effect.
+            task.recovery_required = True
         task.status = PAUSED
         task.finished_at = time.time()
         task.current_step = ""
@@ -880,6 +891,9 @@ class TaskQueue:
         # «виконується» назавжди, а користувач не міг її прибрати.
         # Зупиняти сам потік агента — справа вікна (``agent.cancel``);
         # тут ми лише знімаємо задачу з виконання.
+        if task.active:
+            # A stopped worker may already have produced an unconfirmed effect.
+            task.recovery_required = True
         task.status = CANCELLED
         task.finished_at = time.time()
         task.current_step = ""
@@ -909,8 +923,8 @@ class TaskQueue:
         self._changed()
         return True
 
-    def requeue_running(self) -> Optional[QueueTask]:
-        """Прибрати «завислу» активну задачу: вона знову очікує.
+    def requeue_running(self, *, confirmed_unstarted: bool = False) -> Optional[QueueTask]:
+        """Release a stale active task; only a confirmed non-start may auto-requeue.
 
         Викликається, коли агент завершив роботу без звіту про статус
         (напр. виняток у чужому колбеку). Без цього ``running_id`` лишався
@@ -921,11 +935,15 @@ class TaskQueue:
         if task is None:
             return None
         if task.active:
-            task.status = PENDING
-            task.current_step = ""
-            task.finished_at = 0.0
-            task.add_history("requeue", "повернено в чергу після збою")
-            self._changed()
+            if confirmed_unstarted:
+                task.status = PENDING
+                task.current_step = ""
+                task.finished_at = 0.0
+                task.add_history("requeue", "повернено в чергу: старт не відбувся")
+                self._changed()
+            else:
+                task.recovery_required = True
+                self.mark_paused(task.id)
         return task
 
     def move(self, task_id: str, delta: int) -> bool:
