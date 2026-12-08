@@ -31,10 +31,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: codemesh-review-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   focused-review:
     if: >-
@@ -43,6 +39,9 @@ jobs:
        github.event.pull_request.head.repo.full_name == github.repository) ||
       ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/design-and-blockchain'))
+    concurrency:
+      group: codemesh-review-focused-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -74,6 +73,9 @@ jobs:
        github.event.pull_request.head.repo.full_name == github.repository) ||
       ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/design-and-blockchain'))
+    concurrency:
+      group: codemesh-review-full-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -118,6 +120,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest]
+    concurrency:
+      group: codemesh-review-runtime-${{ github.ref }}-${{ matrix.os }}
+      cancel-in-progress: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
