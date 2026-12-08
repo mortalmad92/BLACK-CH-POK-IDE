@@ -41,6 +41,8 @@ class RunnerDispatchTests(unittest.TestCase):
         runner._observations = []
         runner.lifecycle = task_lifecycle.TurnLifecycle()
         runner.session = SimpleNamespace(runtime_notice="")
+        runner._turn_user_text = "synthetic conversation"
+        runner._prepare_understanding = Mock()
         runner._evidence_retry_used = False
         router = tool_lazy.LazyToolRouter()
         router.update([
@@ -114,8 +116,13 @@ class RunnerDispatchTests(unittest.TestCase):
         runner.semantic_decision = semantic_router.standalone_probe("тест")
         runner._chat_only = Mock()
         runner._loop = Mock()
+        runner.session.context_tail_text = "stale action context"
+        runner.session.skill_prompt = "stale skill"
         client = Mock()
         self.assertTrue(runner._route_conversation(client))
+        self.assertEqual(runner.session.context_tail_text, "")
+        self.assertEqual(runner.session.skill_prompt, "")
+        runner._prepare_understanding.assert_called_once_with(runner._turn_user_text)
         runner._chat_only.assert_called_once_with(client)
         runner._loop.assert_not_called()
         runner.registry.call.assert_not_called()

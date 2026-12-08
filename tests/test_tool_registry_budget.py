@@ -109,6 +109,31 @@ class AgentContextNegotiationTests(unittest.TestCase):
         self.assertLessEqual(budget.effective, 16384)
         self.assertIs(runner.session._context_budget, budget)
 
+    def test_first_native_turn_negotiates_before_any_advisory_probe(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        runner = self.runner()
+        runner._emit = Mock()
+        runner.probe_context_window = Mock(side_effect=AssertionError("stale probe"))
+        client = SimpleNamespace(base_url="native://blackchpok", model="fixture")
+        with patch("blackchpok_ide.native.bridge.prepare_context", return_value=16384), \
+             patch("blackchpok_ide.agent._gguf_context", return_value=65536):
+            runner._prepare_turn_context(client)
+        self.assertEqual(runner.session.context_limit, 16384)
+        self.assertEqual(runner._context_budget.window, 16384)
+        runner.probe_context_window.assert_not_called()
+
+    def test_http_turn_retains_advisory_probe(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        runner = self.runner()
+        runner._emit = Mock()
+        runner.probe_context_window = Mock(return_value=runner._context_budget)
+        with patch("blackchpok_ide.native.bridge.prepare_context") as prepare:
+            runner._prepare_turn_context(SimpleNamespace(base_url="http://localhost:8080"))
+        prepare.assert_not_called()
+        runner.probe_context_window.assert_called_once_with()
+
     def test_http_provider_does_not_prepare_native_model(self):
         from types import SimpleNamespace
         from unittest.mock import patch

@@ -29,7 +29,9 @@ class FakeClient:
 
 class SemanticRouterTests(unittest.TestCase):
     def test_bare_probes_do_not_authorize_project_actions(self):
-        for text in ("тест", "ТЕСТ!", "test", "Привіт!", "hello", "ping"):
+        for text in ("тест", "ТЕСТ!", "test", "Привіт!", "hello", "ping",
+                     "Ну привіт привіт! це просто тест", "Hi! Just a test",
+                     "привіт, привіт!"):
             with self.subTest(text=text):
                 decision = standalone_probe(text)
                 self.assertTrue(conversational(decision))
@@ -38,7 +40,8 @@ class SemanticRouterTests(unittest.TestCase):
 
     def test_explicit_requests_and_continuations_are_not_probes(self):
         for text in ("Запусти тест", "Run tests", "test app.py", "test.py",
-                     "Привіт, створи файл", "ping localhost", "продовжуй", "+"):
+                     "Привіт, створи файл", "ping localhost", "продовжуй", "+",
+                     "Привіт! Запусти тест", "це просто тест app.py", "hello test.py"):
             with self.subTest(text=text):
                 self.assertIsNone(standalone_probe(text))
         self.assertFalse(conversational(parse_decision(payload(

@@ -5075,6 +5075,12 @@ class AgentRunner:
         self._schemas_cache = []
         self.session.action_prompt = ""
         self.session.hint_prompt = ""
+        self.session.context_tail_text = ""
+        self.session.skill_prompt = ""
+        self.session._tail_message = None
+        # Preserve conversational state/preferences, including privacy flags.
+        self._prepare_understanding(self._turn_user_text)
+        LOG.info("Маршрут розмови: без інструментів")
         self.session.runtime_notice = (
             "Answer the current user request in ordinary text. No tools or "
             "project actions are authorized for this turn. If a bare test "
@@ -5483,14 +5489,19 @@ class AgentRunner:
             #
             # Тепер вікно визначається з фактичних джерел, а історія
             # стискається до бюджету ЗАЗДАЛЕГІДЬ.
-            try:
-                budget = self.probe_context_window()
-                if budget and budget.window:
-                    self._emit("status", f"Контекст: {budget.text()}")
-            except Exception:  # noqa: BLE001 - бюджет не має ламати хід
-                LOG.debug("Вікно контексту не визначено", exc_info=True)
             if not getattr(self.session, "pending_images", ()):
                 self.semantic_decision = semantic_router.standalone_probe(text)
+            # Native bare probes use the conversation path immediately.
+            # Its own context preparation catches load errors without ever
+            # falling back to executable tools.
+            if (_is_embedded_base(str(getattr(client, "base_url", "") or ""))
+                    and semantic_router.conversational(self.semantic_decision)):
+                if self._route_conversation(client):
+                    ok = not self._error
+                    return
+            self._prepare_turn_context(client)
+            if self._cancel.is_set():
+                return
             if self.semantic_decision is None:
                 self._route_semantically(client, text)
             if self._cancel.is_set():
@@ -6489,6 +6500,20 @@ class AgentRunner:
             except AttributeError:
                 return False
         return True
+
+    def _prepare_turn_context(self, client: LLMClient) -> None:
+        """Resolve the real native window before classification or tool selection."""
+        if _is_embedded_base(str(getattr(client, "base_url", "") or "")):
+            self._prepare_native_context(client)
+            budget = getattr(self, "_context_budget", None)
+        else:
+            try:
+                budget = self.probe_context_window()
+            except Exception:  # noqa: BLE001 - remote probe is advisory
+                LOG.debug("Вікно контексту не визначено", exc_info=True)
+                return
+        if budget and budget.window:
+            self._emit("status", f"Контекст: {budget.text()}")
 
     def _prepare_native_context(self, client: LLMClient) -> bool:
         """Before generation, negotiate with the loaded native context, not settings.

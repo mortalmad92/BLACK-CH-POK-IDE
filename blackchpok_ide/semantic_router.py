@@ -109,9 +109,22 @@ def standalone_probe(text: str) -> Decision | None:
     continuation requests or longer messages. A bare "test" may also mean
     project testing; the model may ask what to test, but must not run it.
     """
-    word = " ".join(str(text or "").strip().casefold().split()).rstrip("!?.,…").strip()
-    if word not in {"привіт", "вітаю", "hello", "hi", "hey", "тест", "test",
-                    "перевірка зв'язку", "ping"}:
+    # Accept repeated greetings and explicit conversational test phrases,
+    # not a general substring match for "test" or an imperative command.
+    words = str(text or "").casefold().translate(
+        str.maketrans({ch: " " for ch in "!?.,…"})).split()
+    greetings = {"привіт", "вітаю", "hello", "hi", "hey"}
+    probes = {"тест", "test", "перевірка зв'язку", "ping",
+              "це просто тест", "просто тест", "just a test",
+              "this is just a test"}
+    if words and words[0] in {"ну", "well"} and len(words) > 1 and words[1] in greetings:
+        words = words[1:]
+    greeted = False
+    while words and words[0] in greetings:
+        greeted = True
+        words.pop(0)
+    remainder = " ".join(words)
+    if not (remainder in probes or (greeted and not remainder)):
         return None
     return Decision(Intent.CONVERSE, "Respond to a greeting or clarify a bare test probe",
                     frozenset(), False, False)
