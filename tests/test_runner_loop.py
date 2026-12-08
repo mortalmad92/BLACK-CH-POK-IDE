@@ -133,6 +133,27 @@ class RunnerLoopTests(unittest.TestCase):
         summary = project_activity(ledger.rows).outcomes
         self.assertEqual((summary.source_failed, summary.source_passed), (1, 1))
 
+    def test_javascript_invalid_edit_requires_repair_before_completion(self):
+        import shutil
+        if not shutil.which("node"):
+            self.skipTest("Node.js not installed")
+        self.runner.semantic_decision = semantic_router.Decision(
+            semantic_router.Intent.CREATE, "Create JavaScript", frozenset(),
+            True, False, requirements=frozenset({task_lifecycle.Requirement.FILE_CHANGE}))
+        self.run_script(
+            ChatResult("", [call("bad", "write_file", path="main.js",
+                                content="function calculate() { } catch(e) {}\n")],
+                       finish_reason="tool_calls"),
+            ChatResult("Done.", [], finish_reason="stop"),
+            ChatResult("", [call("fix", "write_file", path="main.js",
+                                content="function calculate() { return 1; }\n")],
+                       finish_reason="tool_calls"),
+            ChatResult("Repaired.", [], finish_reason="stop"))
+        self.assertEqual(self.runner._error, "")
+        self.assertEqual(self.runner._observations[0].details["validation"]["diagnostics"][0]["code"],
+                         "JAVASCRIPT_SYNTAX")
+        self.assertTrue(self.runner._observations[1].details["validation"]["ok"])
+
     def test_unvalidated_large_source_cannot_complete_as_verified(self):
         self.require_file()
         with patch("blackchpok_ide.agent_runtime.MAX_VALIDATION_BYTES", 8):

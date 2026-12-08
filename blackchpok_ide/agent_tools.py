@@ -1194,11 +1194,22 @@ class ToolRegistry:
             raise ToolError(f"Файл не знайдено: {path}")
         if not target.is_file():
             raise ToolError(f"Це не файл: {path}")
-        try:
-            compile(target.read_bytes(), str(target), "exec", dont_inherit=True)
-            return f"{path}: синтаксис ок"
-        except (SyntaxError, ValueError) as exc:
-            raise ToolError(f"{path}: помилка синтаксису\n{exc}") from exc
+        # Keep the historical tool name for model/protocol compatibility.
+        # Dispatch by actual file type instead of treating JavaScript as Python.
+        from . import agent_runtime
+        suffix = target.suffix.lower()
+        if suffix not in agent_runtime.VALIDATED_SUFFIXES:
+            raise ToolError(f"{path}: перевірка синтаксису для {suffix} недоступна",
+                            code=Code.INVALID_ARGUMENTS.value)
+        relative = target.relative_to(self.root.resolve()).as_posix()
+        diagnostics = agent_runtime.workspace_diagnostics(self.root, [relative])
+        if diagnostics:
+            detail = "\n".join(f"{d.code}: {d.message} (рядок {d.line})"
+                               for d in diagnostics)
+            raise ToolError(f"{path}: перевірку не пройдено\n{detail}")
+        language = ("JavaScript" if suffix in agent_runtime.JS_SUFFIXES
+                    else "JSON" if suffix == ".json" else "Python")
+        return f"{path}: синтаксис ок ({language}, без виконання коду)"
 
     # ── саморемонт IDE ─────────────────────────────────────────────────────
     #: Шлях до власного пакета — щоб ``self_diagnose`` знав, ЩО перевіряти.
@@ -2517,7 +2528,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "python_check",
-            "description": "Перевірити синтаксис Python-файлу без запуску.",
+            "description": "Перевірити синтаксис за розширенням без запуску коду: Python, JSON, JS/MJS/CJS (Node.js). Історична назва python_check. Не є функціональним тестом.",
             "parameters": {
                 "type": "object",
                 "properties": {"path": {"type": "string"}},

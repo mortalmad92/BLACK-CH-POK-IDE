@@ -4197,7 +4197,7 @@ class AgentRunner:
                 validation = json.loads(agent_runtime.validation_feedback(diagnostics))
                 validation["checked"] = (
                     after.state == "present" and
-                    Path(actual).suffix.lower() in {".py", ".pyw", ".pyi", ".json"})
+                    Path(actual).suffix.lower() in agent_runtime.VALIDATED_SUFFIXES)
                 details["validation"] = validation
             result = ToolResult(result.ok, result.output, result.code,
                                 result.retryable, details)
@@ -4627,7 +4627,7 @@ class AgentRunner:
             if validation.get("ok") is False:
                 diagnostics = validation.get("diagnostics", [])
                 if diagnostics and all(isinstance(item, dict) and item.get("code") in
-                                       {"PYTHON_SYNTAX", "JSON_SYNTAX"} for item in diagnostics):
+                                       {"PYTHON_SYNTAX", "JSON_SYNTAX", "JAVASCRIPT_SYNTAX"} for item in diagnostics):
                     event["source_check"] = "failed"
                 else:
                     event["source_check"] = "unavailable"
@@ -6848,7 +6848,7 @@ class AgentRunner:
                              "content": f"Збережено файлів: {saved}."})
                         self.session.add_user(
                             "Твої файли збережено на диску. Продовжуй роботу: "
-                            "перевір синтаксис (python_check) і додай те, чого "
+                            "перевір синтаксис за мовою файла (python_check підтримує Python, JSON та JavaScript) і додай те, чого "
                             "ще бракує, викликаючи інструменти. Не повторюй "
                             "уже збережений код у чаті."
                         )

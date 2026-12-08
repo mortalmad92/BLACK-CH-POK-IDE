@@ -38,9 +38,56 @@ class AgentRuntimeTests(unittest.TestCase):
     def test_valid_sources_in_multiple_languages(self):
         self.write("main.py", "print('Привіт, 世界')\n")
         self.write("data.json", '{"message":"こんにちは"}')
-        self.write("main.js", "const value = 1;")
         self.assertEqual(workspace_diagnostics(
-            self.root, ["main.py", "data.json", "main.js"]), [])
+            self.root, ["main.py", "data.json"]), [])
+
+    def test_javascript_real_parser_and_compatibility_tool(self):
+        import shutil
+        from blackchpok_ide.agent_tools import ToolRegistry
+        if not shutil.which("node"):
+            self.skipTest("Node.js not installed; unavailable case tested separately")
+        self.write("main.js", "function calculate() { } catch(e) {}\n")
+        registry = ToolRegistry(self.root)
+        before = (self.root / "main.js").read_bytes()
+        diagnostics = workspace_diagnostics(self.root, ["main.js"])
+        self.assertEqual([d.code for d in diagnostics], ["JAVASCRIPT_SYNTAX"])
+        self.assertFalse(registry.call("python_check", {"path": "main.js"}).ok)
+        self.assertEqual((self.root / "main.js").read_bytes(), before)
+        # This source would throw if run; parser must not execute it.
+        self.write("main.js", "throw new Error('must not execute');\n")
+        self.write("module.mjs", "export const value = 1;\n")
+        self.assertEqual(workspace_diagnostics(self.root, ["main.js", "module.mjs"]), [])
+        self.assertTrue(registry.call("python_check", {"path": "main.js"}).ok)
+
+    def test_javascript_missing_parser_is_not_success(self):
+        from unittest.mock import patch
+        from blackchpok_ide.agent_tools import ToolRegistry
+        self.write("main.js", "const value = 1;")
+        with patch("blackchpok_ide.agent_runtime.shutil.which", return_value=None):
+            errors = workspace_diagnostics(self.root, ["main.js"])
+            self.assertEqual([d.code for d in errors], ["VALIDATION_UNAVAILABLE"])
+            self.assertFalse(ToolRegistry(self.root).call(
+                "python_check", {"path": "main.js"}).ok)
+
+    def test_javascript_parser_uses_stdin_and_sanitizes_environment(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        import os
+        import sys
+        self.write("main.js", "throw new Error('must not execute');")
+        with patch("blackchpok_ide.agent_runtime.shutil.which", return_value=sys.executable), \
+             patch.dict(os.environ, {"NODE_OPTIONS": "--require=unsafe.js", "NODE_PATH": "unsafe"}), \
+             patch("blackchpok_ide.agent_runtime.subprocess.run",
+                   return_value=SimpleNamespace(returncode=0, stderr=b"")) as run:
+            self.assertEqual(workspace_diagnostics(self.root, ["main.js"]), [])
+        args, kwargs = run.call_args
+        self.assertIn("--check", args[0])
+        self.assertNotIn(str(self.root / "main.js"), args[0])
+        self.assertIn(b"must not execute", kwargs["input"])
+        self.assertNotIn("NODE_OPTIONS", kwargs["env"])
+        self.assertNotIn("NODE_PATH", kwargs["env"])
+        self.assertFalse(kwargs["shell"])
+        self.assertGreater(kwargs["timeout"], 0)
 
     def test_all_changed_files_checked_and_not_modified(self):
         self.write("first.py", "def broken(:\n")
