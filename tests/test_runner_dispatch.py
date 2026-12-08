@@ -109,6 +109,40 @@ class RunnerDispatchTests(unittest.TestCase):
         self.assertTrue(permissions.check_tool("mcp__demo__lookup", {},
                                                mode=permissions.FULL).allowed)
 
+    def test_conversation_uses_text_path_without_disabling_future_tools(self):
+        runner = self.runner
+        runner.semantic_decision = semantic_router.standalone_probe("тест")
+        runner._chat_only = Mock()
+        runner._loop = Mock()
+        client = Mock()
+        self.assertTrue(runner._route_conversation(client))
+        runner._chat_only.assert_called_once_with(client)
+        runner._loop.assert_not_called()
+        runner.registry.call.assert_not_called()
+        self.assertTrue(runner.tools_enabled)
+        runner.semantic_decision = semantic_router.Decision(
+            semantic_router.Intent.TEST, "Run the suite", frozenset(), True, False)
+        self.assertFalse(runner._route_conversation(client))
+
+    def test_conversation_model_error_never_falls_into_action_loop(self):
+        from blackchpok_ide.llm_client import LLMError
+        runner = self.runner
+        runner.semantic_decision = semantic_router.standalone_probe("test")
+        runner._chat_only = Mock(side_effect=LLMError("synthetic unavailable"))
+        runner._loop = Mock()
+        self.assertTrue(runner._route_conversation(Mock()))
+        self.assertIn("synthetic unavailable", runner._error)
+        runner._loop.assert_not_called()
+        runner.registry.call.assert_not_called()
+
+    def test_image_keeps_normal_route(self):
+        runner = self.runner
+        runner.semantic_decision = semantic_router.standalone_probe("test")
+        runner.session.pending_images = ["synthetic-image"]
+        runner._chat_only = Mock()
+        self.assertFalse(runner._route_conversation(Mock()))
+        runner._chat_only.assert_not_called()
+
     def test_one_evidence_recovery_then_stop(self):
         self.runner.semantic_decision = semantic_router.Decision(
             semantic_router.Intent.EDIT, "Modify a file", frozenset(), True, False,

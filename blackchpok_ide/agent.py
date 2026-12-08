@@ -5061,6 +5061,31 @@ class AgentRunner:
             return max(256, int(window * 0.5))
         return _DEFAULT_ANSWER_BUDGET * 4
 
+    def _route_conversation(self, client: LLMClient) -> bool:
+        """Keep a no-action turn out of the executable agent loop.
+
+        Do not switch global permissions or disable tools for later turns.
+        No tool dispatch (including textual calls) or fallback to an action
+        loop is allowed for this turn. Images retain the normal vision route.
+        """
+        if (getattr(self.session, "pending_images", ())
+                or not semantic_router.conversational(self.semantic_decision)):
+            return False
+        self.session._schemas_cache = []
+        self._schemas_cache = []
+        self.session.action_prompt = ""
+        self.session.hint_prompt = ""
+        self.session.runtime_notice = (
+            "Answer the current user request in ordinary text. No tools or "
+            "project actions are authorized for this turn. If a bare test "
+            "message is ambiguous, ask what should be tested.")
+        try:
+            self._chat_only(client)
+        except LLMError as exc:
+            self._error = str(exc)
+            self._emit("error", self._error)
+        return True
+
     def _chat_only(self, client: LLMClient) -> None:
         """Один хід без інструментів: звичайна відповідь на репліку.
 
@@ -5091,6 +5116,11 @@ class AgentRunner:
         except Exception:  # noqa: BLE001 - бюджет не має ламати розмову
             LOG.debug("Бюджет розмови не перераховано", exc_info=True)
         messages = self.session.build()
+        # Qwen accepts one leading system message, not a trailing system turn.
+        if any(m.get("role") == "system" for m in messages[1:]):
+            messages = [{"role": "system", "content": "\n\n".join(
+                str(m.get("content") or "") for m in messages if m.get("role") == "system")},
+                *(m for m in messages if m.get("role") != "system")]
         started = time.perf_counter()
         # ── Бюджет відповіді: не «min(700)», а стільки, скільки дає модель ──
         # Раніше тут стояло ``min(700, ...)``. Для reasoning-моделей це
@@ -5106,6 +5136,9 @@ class AgentRunner:
         answer_budget = self._answer_budget()
         result = None
         for attempt in range(_EMPTY_CHAT_ATTEMPTS):
+            if self._cancel.is_set():
+                return
+            self.lifecycle.model_request()
             try:
                 result = client.chat(messages, tools=None, temperature=0.6,
                                      max_tokens=answer_budget)
@@ -5130,6 +5163,10 @@ class AgentRunner:
                     "звичайними словами, без розгорнутих міркувань.")
                 messages = self.session.build()
                 self.session.messages.pop()   # підказку в історію не лишаємо
+                if any(m.get("role") == "system" for m in messages[1:]):
+                    messages = [{"role": "system", "content": "\n\n".join(
+                        str(m.get("content") or "") for m in messages if m.get("role") == "system")},
+                        *(m for m in messages if m.get("role") != "system")]
         # ── СТАТИСТИКА Й У РОЗМОВІ ────────────────────────────────────────
         # Раніше цей шлях НЕ емітував ``stats`` узагалі, тому на «привіт»,
         # «дякую» чи будь-яку розмову шкала контексту лишалась «0 / 32.8K»,
@@ -5452,8 +5489,14 @@ class AgentRunner:
                     self._emit("status", f"Контекст: {budget.text()}")
             except Exception:  # noqa: BLE001 - бюджет не має ламати хід
                 LOG.debug("Вікно контексту не визначено", exc_info=True)
-            self._route_semantically(client, text)
+            if not getattr(self.session, "pending_images", ()):
+                self.semantic_decision = semantic_router.standalone_probe(text)
+            if self.semantic_decision is None:
+                self._route_semantically(client, text)
             if self._cancel.is_set():
+                return
+            if self._route_conversation(client):
+                ok = not self._error
                 return
             try:
                 self._build_action_prompt(text)

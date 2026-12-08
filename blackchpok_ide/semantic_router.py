@@ -102,6 +102,29 @@ def legacy_restrictions(labels: Sequence[str]) -> frozenset[Restriction]:
                      for label in labels if label in typed or label in LEGACY_LABELS)
 
 
+def standalone_probe(text: str) -> Decision | None:
+    """A bare greeting or ambiguous connectivity probe grants no action authority.
+
+    Exact utterances only: do not swallow explicit test commands, paths,
+    continuation requests or longer messages. A bare "test" may also mean
+    project testing; the model may ask what to test, but must not run it.
+    """
+    word = " ".join(str(text or "").strip().casefold().split()).rstrip("!?.,…").strip()
+    if word not in {"привіт", "вітаю", "hello", "hi", "hey", "тест", "test",
+                    "перевірка зв'язку", "ping"}:
+        return None
+    return Decision(Intent.CONVERSE, "Respond to a greeting or clarify a bare test probe",
+                    frozenset(), False, False)
+
+
+def conversational(decision: Decision | None) -> bool:
+    """Only a consistent no-effect semantic decision uses the tool-free route."""
+    return (decision is not None
+            and decision.intent in {Intent.CONVERSE, Intent.EXPLAIN, Intent.CLARIFY}
+            and not decision.needs_tools and not decision.requirements
+            and not decision.continuation)
+
+
 def classify(client: Any, text: str, recent: Sequence[str] = (),
              active_path: str = "") -> Decision:
     """One bounded, tool-free request to the already selected model."""
@@ -124,7 +147,9 @@ def classify(client: Any, text: str, recent: Sequence[str] = (),
         'For "Inspect the code without modifying any files or running commands", return '
         '{"intent":"inspect","goal":"Inspect the '
         'code","needs_tools":true,"continuation":false,"steps":[],"requirements":["tool_result"],"restrictions":["no_write_files","no_commands"]}. '
-        'Use empty requirements and steps for ordinary conversation. Return only JSON. '
+        'Bare greetings or bare test probes do not authorize commands or file changes. '
+        'For ordinary conversation or ambiguity use converse or clarify, needs_tools=false, '
+        'empty requirements and steps. Return only JSON. '
     )
     data = {"current_request": text, "recent_user_messages": list(recent)[-4:],
             "active_path": active_path}
