@@ -1,0 +1,563 @@
+"""Selected-runtime readiness with disposable HTTP/process fixtures; no model downloads."""
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from blackchpok_ide import auto_setup, power, runtime, server_state
+
+
+class MetadataServerTests(unittest.TestCase):
+    def setUp(self):
+        self.models = [{"id": "fixture-model", "context_length": 131072}]
+        self.props = {"default_generation_settings": {"model": "fixture-model", "n_ctx": 4096}}
+        self.status = 200
+        self.redirect = False
+        self.requests = []
+        fixture = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                fixture.requests.append((self.path, self.headers.get("Authorization")))
+                if self.path == "/health":
+                    status, payload = 200, {"status": "ok"}
+                elif fixture.redirect and self.path == "/v1/models":
+                    self.send_response(302)
+                    self.send_header("Location", "/different/models")
+                    self.end_headers()
+                    return
+                elif self.headers.get("Authorization") != "Bearer fixture-key":
+                    status, payload = 401, {"error": "authentication"}
+                elif self.path == "/v1/models":
+                    status, payload = fixture.status, {"data": fixture.models}
+                elif self.path == "/props":
+                    status, payload = 200, fixture.props
+                else:
+                    status, payload = 404, {}
+                body = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.thread = threading.Thread(target=self.server.serve_forever,
+                                       kwargs={"poll_interval": 0.02}, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.close)
+        self.url = f"http://127.0.0.1:{self.server.server_port}/v1"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(2)
+
+    def probe(self, **kwargs):
+        return runtime.model_readiness(self.url, model="fixture-model",
+                                       api_key=kwargs.pop("api_key", "fixture-key"), **kwargs)
+
+    def test_authenticated_selected_model_and_actual_slot_context(self):
+        result = self.probe()
+        self.assertTrue(result.ok)
+        self.assertEqual((result.model, result.context, result.context_observed),
+                         ("fixture-model", 4096, True))
+        self.assertNotIn(("/health", None), self.requests)
+        self.assertTrue(all(key == "Bearer fixture-key" for _, key in self.requests))
+
+    def test_healthy_listener_and_authentication_failure_are_not_readiness(self):
+        self.assertTrue(runtime.server_responds(self.url, api_key="wrong", use_cache=False))
+        self.requests.clear()
+        result = self.probe(api_key="wrong")
+        self.assertFalse(result.ok)
+        self.assertEqual(result.reason, "authentication_failed")
+        self.assertEqual(self.requests, [("/v1/models", "Bearer wrong")])
+        self.assertFalse(runtime.model_answers(self.url, api_key="wrong"))
+
+    def test_wrong_or_missing_model_never_passes_by_substring(self):
+        for rows, reason in (([{"id": "fixture-model-v2"}], "model_mismatch"),
+                             ([], "model_not_loaded")):
+            with self.subTest(rows=rows):
+                self.models = rows
+                result = self.probe()
+                self.assertFalse(result.ok)
+                self.assertEqual(result.reason, reason)
+                state = server_state.probe_server(self.url, model="fixture-model",
+                                                  api_key="fixture-key")
+                self.assertFalse(state.online)
+
+    def test_selected_model_can_be_later_in_authenticated_listing(self):
+        self.models.insert(0, {"id": "another-model"})
+        self.assertTrue(self.probe().ok)
+
+    def test_bare_local_origin_uses_the_same_api_root_as_generation(self):
+        from blackchpok_ide.llm_client import LLMClient
+
+        origin = self.url.removesuffix("/v1")
+        ready = runtime.model_readiness(origin, model="fixture-model", api_key="fixture-key")
+        self.assertTrue(ready.ok)
+        self.assertEqual(ready.base_url, origin)
+        self.assertEqual(LLMClient(origin).base_url, self.url)
+        self.assertEqual(self.requests[0], ("/v1/models", "Bearer fixture-key"))
+
+    def test_training_maximum_is_not_reported_as_loaded_context(self):
+        self.props = {}
+        result = self.probe()
+        self.assertTrue(result.ok)
+        self.assertEqual(result.context, 0)
+        self.assertFalse(result.context_observed)
+
+    def test_redirect_and_cancellation_never_probe_another_route(self):
+        self.redirect = True
+        self.assertFalse(self.probe().ok)
+        self.assertEqual([path for path, _ in self.requests], ["/v1/models"])
+        self.requests.clear()
+        self.assertEqual(self.probe(should_stop=lambda: True).status, "cancelled")
+        self.assertEqual(self.requests, [])
+
+
+class ProviderReadinessTests(unittest.TestCase):
+    def probe(self, url, model, payload):
+        response = Mock(status=200)
+        response.read.return_value = json.dumps(payload).encode()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        opener = Mock()
+        opener.open.return_value = response
+        with patch.object(runtime.urllib.request, "build_opener", return_value=opener):
+            ready = runtime.model_readiness(url, model=model, api_key="fixture-secret")
+        self.assertEqual(opener.open.call_count, 1)
+        return ready, opener.open.call_args.args[0]
+
+    def test_anthropic_uses_native_auth_and_exact_model_id(self):
+        ready, request = self.probe("https://api.anthropic.com/v1", "claude-fixture",
+                                    {"data": [{"id": "claude-fixture"}]})
+        self.assertTrue(ready.ok)
+        self.assertEqual(request.full_url, "https://api.anthropic.com/v1/models")
+        self.assertEqual(request.get_header("X-api-key"), "fixture-secret")
+        self.assertEqual(request.get_header("Anthropic-version"), "2023-06-01")
+        self.assertIsNone(request.get_header("Authorization"))
+        self.assertFalse(ready.context_observed)
+        wrong, _ = self.probe("https://api.anthropic.com/v1", "claude-fixture",
+                               {"data": [{"id": "claude-fixture-new"}]})
+        self.assertEqual(wrong.reason, "model_mismatch")
+
+    def test_native_gemini_uses_resource_id_and_header_without_bearer(self):
+        url = "https://generativelanguage.googleapis.com/v1beta"
+        payload = {"models": [{"name": "models/gemini-fixture",
+                                "supportedGenerationMethods": ["generateContent"],
+                                "inputTokenLimit": 1000000}]}
+        for selected in ("gemini-fixture", "models/gemini-fixture"):
+            with self.subTest(selected=selected):
+                ready, request = self.probe(url, selected, payload)
+                self.assertTrue(ready.ok)
+                self.assertEqual((ready.model, ready.base_url, ready.context), (selected, url, 0))
+                self.assertEqual(request.full_url, url + "/models")
+                self.assertEqual(request.get_header("X-goog-api-key"), "fixture-secret")
+                self.assertIsNone(request.get_header("Authorization"))
+        wrong, _ = self.probe(url, "gemini-fixture-new", payload)
+        self.assertEqual(wrong.reason, "model_mismatch")
+        payload["models"][0]["supportedGenerationMethods"] = None
+        malformed, _ = self.probe(url, "gemini-fixture", payload)
+        self.assertFalse(malformed.ok)
+
+    def test_gemini_generation_keeps_credentials_out_of_every_request_url(self):
+        import io
+        from urllib.parse import parse_qs, urlsplit
+        from blackchpok_ide import llm_client
+
+        key = "synthetic-key-must-stay-in-header"
+        answer = json.dumps({"candidates": [{"content": {"parts": [{"text": "fixture answer"}]},
+                                               "finishReason": "STOP"}]}).encode()
+        for mode in ("plain", "stream", "stream_fallback"):
+            with self.subTest(mode=mode):
+                client = llm_client.LLMClient("https://generativelanguage.googleapis.com/v1beta",
+                    model="gemini-fixture", api_key=key, timeout=7)
+                bodies = ([answer] if mode == "plain" else
+                          [b"data: " + answer + b"\n\n"] if mode == "stream" else
+                          [b"", answer])
+                with patch.object(llm_client.urllib.request, "urlopen",
+                                  side_effect=[io.BytesIO(body) for body in bodies]) as opened:
+                    method = client.chat if mode == "plain" else client.chat_stream
+                    result = method([{"role": "user", "content": "synthetic prompt"}])
+                self.assertEqual(result.content, "fixture answer")
+                self.assertEqual(opened.call_count, len(bodies))
+                for index, call in enumerate(opened.call_args_list):
+                    request = call.args[0]
+                    self.assertNotIn(key, request.full_url)
+                    streaming = mode != "plain" and index == 0
+                    self.assertEqual(parse_qs(urlsplit(request.full_url).query),
+                                     {"alt": ["sse"]} if streaming else {})
+                    self.assertEqual(request.get_header("X-goog-api-key"), key)
+                    self.assertIsNone(request.get_header("Authorization"))
+                    self.assertEqual(call.kwargs["timeout"], 7)
+
+    def test_selected_provider_paths_survive_config_and_client_normalisation(self):
+        from blackchpok_ide.config import LLMSettings
+        from blackchpok_ide.llm_client import LLMClient
+
+        cases = (
+            ("http://localhost:11434", "http://localhost:11434/v1"),
+            ("https://api.anthropic.com", "https://api.anthropic.com/v1"),
+            ("https://generativelanguage.googleapis.com", "https://generativelanguage.googleapis.com/v1beta"),
+            ("https://generativelanguage.googleapis.com/v1beta", "https://generativelanguage.googleapis.com/v1beta"),
+            ("https://generativelanguage.googleapis.com/v1beta/openai", "https://generativelanguage.googleapis.com/v1beta/openai"),
+            ("https://fixture.example/custom/gateway", "https://fixture.example/custom/gateway"),
+            ("native://blackchpok", "native://blackchpok"),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(LLMSettings(base_url=raw).normalise().base_url, expected)
+                self.assertEqual(LLMClient(raw).base_url, expected)
+
+
+class RuntimeStartupTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        patched = patch.object(runtime, "runtime_dir", return_value=self.root)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def test_cancelled_wait_stops_only_its_actual_owned_process(self):
+        owned = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        for process in (owned, unrelated):
+            self.addCleanup(self.stop_process, process)
+        server = runtime.LocalServer(runtime.ServerConfig("fixture.gguf", alias="fixture-model"))
+        server.process = owned
+        with patch.object(runtime, "forget_process"):
+            result = server.wait_readiness(should_stop=lambda: True)
+        self.assertEqual(result.status, "cancelled")
+        self.assertIsNotNone(owned.poll())
+        self.assertIsNone(unrelated.poll())
+
+    @staticmethod
+    def stop_process(process):
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=5)
+
+    def test_cancel_before_launch_creates_no_process_or_runtime(self):
+        with patch.object(runtime, "LocalServer") as factory:
+            result = runtime.launch_with_readiness(self.root / "model.gguf",
+                                                   should_stop=lambda: True)
+        self.assertEqual(result.status, "cancelled")
+        factory.assert_not_called()
+
+    def test_cancel_after_launch_does_not_attempt_another_gpu_plan(self):
+        stop = threading.Event()
+        owned = SimpleNamespace()
+        server = Mock(process=owned)
+        def wait(**kwargs):
+            stop.set()
+            return runtime.ModelReadiness(reason="startup_failed", detail="out of memory")
+        server.wait_readiness.side_effect = wait
+        plan = Mock(summary=Mock(return_value="fixture plan"))
+        with patch.object(runtime, "LocalServer", return_value=server) as factory, \
+                patch.object(runtime, "recovery_steps", return_value=[plan, plan]), \
+                patch.object(runtime, "free_port", return_value=12345):
+            result = runtime.launch_with_readiness(self.root / "model.gguf", choice=Mock(),
+                                                   should_stop=stop.is_set)
+        self.assertEqual(result.status, "cancelled")
+        self.assertEqual(factory.call_count, 1)
+        server.stop.assert_called_once()
+
+    def test_native_readiness_requires_loaded_exact_model_and_actual_context(self):
+        engine = SimpleNamespace(loaded=True, model_path=str(self.root / "model.gguf"),
+                                 context=SimpleNamespace(n_ctx=8192))
+        native = SimpleNamespace(engine=engine)
+        self.assertTrue(runtime.native_readiness(native, model="model").ok)
+        self.assertFalse(runtime.native_readiness(native, model="model-v2").ok)
+        engine.context.n_ctx = 0
+        self.assertFalse(runtime.native_readiness(native, model="model").ok)
+        engine.context.n_ctx = 8192
+        engine.loaded = False
+        self.assertFalse(runtime.native_readiness(native, model="model").ok)
+
+    def test_keeper_requires_observed_state_and_propagates_typed_failure(self):
+        start = Mock(return_value=runtime.StartupResult(reason="startup_failed"))
+        keeper = power.ModelKeeper(start_provider=start)
+        keeper.tracker.last_touch = 1.0
+        result = keeper.reload_result()
+        self.assertFalse(result.ok)
+        self.assertEqual(result.reason, "startup_failed")
+        self.assertEqual(keeper.tracker.last_touch, 1.0)
+        start.return_value = runtime.StartupResult(True, "ready", "ready")
+        self.assertFalse(keeper.reload())  # A callback claim is not a loaded engine.
+
+    def test_keeper_propagates_cancellation_to_provider_without_resetting_idle(self):
+        stop = threading.Event()
+        def start(*, should_stop):
+            self.assertIs(should_stop.__self__, stop)
+            stop.set()
+            return runtime.StartupResult(status="cancelled", reason="cancelled")
+        keeper = power.ModelKeeper(start_provider=start)
+        keeper.tracker.last_touch = 1.0
+        result = keeper.reload_result(should_stop=stop.is_set)
+        self.assertEqual(result.status, "cancelled")
+        self.assertEqual(keeper.tracker.last_touch, 1.0)
+
+    def test_native_bootstrap_does_not_require_standalone_server(self):
+        settings = SimpleNamespace(llm=SimpleNamespace(base_url="native://blackchpok", model="model"),
+            engine=SimpleNamespace(managed=True, native=True, model_path="model.gguf"))
+        plan = auto_setup.describe_model_setup(settings, engine_installed=False,
+            native_available=True, local_models=["model.gguf"], server_alive=False)
+        self.assertEqual(plan.action, "native-ready")
+        settings.llm.base_url = "http://127.0.0.1:1234/v1"
+        plan = auto_setup.describe_model_setup(settings, engine_installed=True,
+            native_available=True, local_models=["model.gguf"], server_alive=False)
+        self.assertEqual(plan.action, "external-unavailable")
+        self.assertEqual(plan.base_url, settings.llm.base_url)
+
+    def test_owned_server_matching_never_uses_wrong_key_or_foreign_service(self):
+        server = SimpleNamespace(running=True, base_url="http://127.0.0.1:8081/v1",
+            config=SimpleNamespace(alias="model", model_path="model.gguf", api_key="fixture-key"))
+        selected = runtime.RuntimeSelection("http://127.0.0.1:8080/v1", "model", "fixture-key")
+        self.assertIs(runtime.owned_server_for(selected, [server]), server)
+        self.assertIsNone(runtime.owned_server_for(runtime.RuntimeSelection(
+            selected.base_url, "model-v2", "fixture-key"), [server]))
+        self.assertIsNone(runtime.owned_server_for(runtime.RuntimeSelection(
+            selected.base_url, "model", "different-key"), [server]))
+        self.assertIsNone(runtime.owned_server_for(runtime.RuntimeSelection(
+            "https://provider.invalid/v1", "model", "fixture-key"), [server]))
+        self.assertNotIn("fixture-key", repr(selected))
+
+
+class RuntimeDispatchTests(unittest.TestCase):
+    def make_runner(self, base_url="http://127.0.0.1:8080/v1"):
+        from blackchpok_ide.agent import AgentRunner
+        from blackchpok_ide.config import LLMSettings
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        runner = AgentRunner.__new__(AgentRunner)
+        runner.workspace = Path(temporary.name)
+        runner.session = SimpleNamespace(add_user=Mock())
+        runner.llm_settings = LLMSettings(base_url=base_url, model="fixture-model")
+        runner.agent_settings = SimpleNamespace(offline_fallback=True)
+        runner.tools_enabled = True
+        runner._cancel = threading.Event()
+        runner._emit = Mock()
+        runner._finish_turn = Mock()
+        runner._loop = Mock()
+        runner._offline = Mock()
+        runner._retry_once = Mock()
+        runner._prepare_native_context = Mock()
+        runner._observations = []
+        runner._error = ""
+        return runner
+
+    def test_preparation_failure_cannot_use_model_or_executable_offline_fallback(self):
+        runner = self.make_runner()
+        runner.prepare_runtime = Mock(return_value=runtime.ModelReadiness(reason="authentication_failed"))
+        client = SimpleNamespace(base_url=runner.llm_settings.base_url)
+        with patch("blackchpok_ide.agent.LLMClient", return_value=client):
+            runner._run("Create main.py")
+        runner.prepare_runtime.assert_called_once()
+        runner._loop.assert_not_called()
+        runner._offline.assert_not_called()
+        runner._retry_once.assert_not_called()
+        runner._finish_turn.assert_called_once_with(False, operation_context=None)
+        self.assertTrue(runner._error)
+
+    def test_native_load_failure_cannot_enter_recovery_or_offline_dispatch(self):
+        from blackchpok_ide.llm_client import LLMError
+        runner = self.make_runner("native://blackchpok")
+        runner.prepare_runtime = Mock()
+        runner._prepare_native_context.side_effect = LLMError("synthetic load failure")
+        with patch("blackchpok_ide.agent.LLMClient", return_value=SimpleNamespace(
+                base_url=runner.llm_settings.base_url)):
+            runner._run("Create main.py")
+        runner.prepare_runtime.assert_not_called()
+        runner._offline.assert_not_called()
+        runner._retry_once.assert_not_called()
+        runner._finish_turn.assert_called_once_with(False, operation_context=None)
+
+    def test_native_blank_selection_accepts_only_the_resolved_default(self):
+        runner = self.make_runner("native://blackchpok")
+        runner.llm_settings.model = ""
+        original = runtime.RuntimeSelection.capture(runner.llm_settings)
+        resolved_model = str(runner.workspace / "resolved-model.gguf")
+        runner.prepare_runtime = Mock(return_value=runtime.ModelReadiness(
+            True, "ready", "ready", resolved_model, original.base_url, 4096, True))
+        runner._route_conversation = Mock(return_value=True)
+        client = SimpleNamespace(base_url=original.base_url, model=resolved_model,
+                                 _use_embedded_default_model=lambda: True)
+        with patch("blackchpok_ide.agent.LLMClient", return_value=client), \
+                patch("blackchpok_ide.agent.semantic_router.standalone_probe", return_value=None), \
+                patch("blackchpok_ide.agent.semantic_router.conversational", return_value=True):
+            runner._run("hello", runtime_selection=original)
+        accepted = runtime.RuntimeSelection(original.base_url, resolved_model, original.api_key)
+        self.assertEqual(runner.prepare_runtime.call_args.args[0], accepted)
+        self.assertEqual(runner._turn_runtime_selection, accepted)
+        self.assertEqual(runner._error, "")
+        runner._route_conversation.assert_called_once_with(client)
+        runner._finish_turn.assert_called_once_with(True, operation_context=None)
+
+    def test_native_default_resolution_cannot_adopt_changed_credentials(self):
+        runner = self.make_runner("native://blackchpok")
+        runner.llm_settings.model = ""
+        original = runtime.RuntimeSelection.capture(runner.llm_settings)
+        runner.prepare_runtime = Mock()
+        def resolve():
+            runner.llm_settings.api_key = "new-fixture-key"
+            return True
+        client = SimpleNamespace(base_url=original.base_url, model="resolved-model.gguf",
+                                 _use_embedded_default_model=resolve)
+        with patch("blackchpok_ide.agent.LLMClient", return_value=client):
+            runner._run("hello", runtime_selection=original)
+        self.assertEqual(runner.llm_settings.model, "")
+        runner.prepare_runtime.assert_not_called()
+        runner._prepare_native_context.assert_not_called()
+        runner._offline.assert_not_called()
+        runner._finish_turn.assert_called_once_with(False, operation_context=None)
+
+    def test_changed_selection_is_rejected_before_client_or_tools(self):
+        runner = self.make_runner()
+        old = runtime.RuntimeSelection.capture(runner.llm_settings)
+        runner.llm_settings.api_key = "new-fixture-key"
+        runner.prepare_runtime = Mock()
+        with patch("blackchpok_ide.agent.LLMClient") as client:
+            runner._run("Create main.py", runtime_selection=old)
+        client.assert_not_called()
+        runner.prepare_runtime.assert_not_called()
+        runner._offline.assert_not_called()
+        runner._finish_turn.assert_called_once_with(False, operation_context=None)
+
+    def test_ui_before_send_does_not_wait_for_model_loading(self):
+        from blackchpok_ide.main_window import BlackChpokIDE
+        window = SimpleNamespace(model_keeper=SimpleNamespace(touch=Mock()),
+                                 _wake_model_if_needed=Mock())
+        BlackChpokIDE._before_agent_request(window)
+        window.model_keeper.touch.assert_called_once()
+        window._wake_model_if_needed.assert_not_called()
+
+    def test_model_change_during_retry_wait_cannot_use_the_old_client(self):
+        from blackchpok_ide.agent import AgentRunner
+        runner = self.make_runner()
+        runner.prepare_runtime = Mock()
+        runner._turn_runtime_selection = runtime.RuntimeSelection.capture(runner.llm_settings)
+        def wait(_seconds):
+            runner.llm_settings.api_key = "changed-fixture-key"
+            return False
+        runner._cancel = SimpleNamespace(is_set=lambda: False, wait=wait)
+        self.assertFalse(AgentRunner._retry_once(runner, Mock()))
+        runner._loop.assert_not_called()
+        self.assertTrue(runner._error)
+
+    def test_recovery_refuses_new_selection_in_an_old_turn(self):
+        from blackchpok_ide.agent import AgentRunner
+        runner = self.make_runner()
+        runner.prepare_runtime = Mock()
+        runner._turn_runtime_selection = runtime.RuntimeSelection.capture(runner.llm_settings)
+        runner.llm_settings.model = "new-fixture-model"
+        self.assertFalse(AgentRunner._recover_server_url(runner, Mock()))
+        runner.prepare_runtime.assert_not_called()
+
+    def test_stale_model_tool_cannot_claim_or_execute_and_keeps_prior_artifacts(self):
+        from blackchpok_ide.agent import AgentRunner
+        runner = self.make_runner()
+        runner.prepare_runtime = Mock()
+        runner._turn_runtime_selection = runtime.RuntimeSelection.capture(runner.llm_settings)
+        runner._operation_session = Mock()
+        runner.registry = Mock()
+        original = {"existing.txt": object()}
+        runner._project_artifacts = dict(original)
+        runner.llm_settings.model = "new-fixture-model"
+        result = AgentRunner.call_tool(runner, "write_file", {"path": "new.txt", "content": "blocked"})
+        self.assertFalse(result.ok)
+        self.assertEqual(result.code, "cancelled")
+        self.assertTrue(result.details["not_executed"])
+        self.assertEqual(result.details["runtime_blocked"], "selection_changed")
+        runner._operation_session.begin.assert_not_called()
+        runner.registry.call.assert_not_called()
+        self.assertEqual(runner._project_artifacts, original)
+        self.assertTrue(runner._cancel.is_set())
+
+
+class RuntimeAdoptionTests(unittest.TestCase):
+    def setUp(self):
+        from blackchpok_ide.config import LLMSettings
+        self.selected = runtime.RuntimeSelection("http://127.0.0.1:8080/v1", "fixture-model", "")
+        self.server = SimpleNamespace(running=True, base_url="http://127.0.0.1:8081/v1",
+            config=SimpleNamespace(alias="fixture-model", model_path="fixture-model.gguf",
+                                   api_key="", port=8081))
+        self.ready = runtime.ModelReadiness(True, "ready", "ready", "fixture-model",
+                                            self.server.base_url, 4096, True)
+        self.window = SimpleNamespace(
+            settings=SimpleNamespace(llm=LLMSettings(base_url=self.selected.base_url,
+                model=self.selected.model, api_key=self.selected.api_key),
+                engine=SimpleNamespace(ctx_size=0), save=Mock()),
+            _apply_context_limit=Mock(), _invalidate_model_state=Mock(),
+            refresh_agent_vision=Mock(), _closing=False)
+
+    def test_owned_adoption_preserves_even_an_explicit_empty_key(self):
+        from blackchpok_ide.main_window import BlackChpokIDE
+        result = BlackChpokIDE._adopt_runtime_result(self.window, self.selected, self.ready,
+                                                   server=self.server, model_path="fixture-model.gguf")
+        self.assertTrue(result.ok)
+        self.assertEqual(self.window.settings.llm.api_key, "")
+        self.assertEqual(self.window.settings.llm.base_url, self.server.base_url)
+        self.assertEqual(self.window.settings.engine.ctx_size, 4096)
+
+    def test_late_worker_result_cannot_overwrite_a_new_selection(self):
+        from blackchpok_ide.main_window import BlackChpokIDE
+        scheduled = threading.Event()
+        callbacks = []
+        result = []
+        def enqueue(callback):
+            callbacks.append(callback)
+            scheduled.set()
+        self.window._ui_call = enqueue
+        worker = threading.Thread(target=lambda: result.append(
+            BlackChpokIDE._adopt_runtime_result(self.window, self.selected, self.ready,
+                                               server=self.server)), daemon=True)
+        worker.start()
+        self.assertTrue(scheduled.wait(2))
+        self.window.settings.llm.base_url = "https://selected.invalid/v1"
+        self.window.settings.llm.api_key = "new-fixture-key"
+        callbacks[0]()  # Tk consumes the earlier result after the new selection.
+        worker.join(2)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(result[0].reason, "selection_changed")
+        self.assertEqual(self.window.settings.llm.base_url, "https://selected.invalid/v1")
+        self.assertEqual(self.window.settings.llm.api_key, "new-fixture-key")
+        self.window.settings.save.assert_not_called()
+
+    def test_cancelled_wait_fences_a_later_ui_acknowledgement(self):
+        from blackchpok_ide.main_window import BlackChpokIDE
+        queued = threading.Event()
+        cancelled = threading.Event()
+        callbacks = []
+        results = []
+        def enqueue(callback):
+            callbacks.append(callback)
+            queued.set()
+        self.window._ui_call = enqueue
+        worker = threading.Thread(target=lambda: results.append(
+            BlackChpokIDE._adopt_runtime_result(self.window, self.selected, self.ready,
+                server=self.server, should_stop=cancelled.is_set)), daemon=True)
+        worker.start()
+        self.assertTrue(queued.wait(2))
+        cancelled.set()
+        worker.join(2)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(results[0].status, "cancelled")
+        callbacks[0]()
+        self.assertEqual(self.window.settings.llm.base_url, self.selected.base_url)
+        self.window.settings.save.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

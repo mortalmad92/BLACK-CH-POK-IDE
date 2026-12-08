@@ -378,7 +378,14 @@ class EditorTabs(tk.Frame):
         return frame_id, editor
 
     # ── відкриття ──────────────────────────────────────────────────────────
-    def open_file(self, path: Path, *, line: int = 0, focus: bool = True) -> bool:
+    def open_file(self, path: Path, *, line: int = 0, focus: bool = True,
+                  content_snapshot: tuple[str, str] | None = None) -> bool:
+        """Open a file, optionally using an already verified worker snapshot.
+
+        Result inspection supplies bounded text read outside Tk. An existing
+        dirty editor always keeps the user's edits; a clean one can adopt the
+        exact snapshot instead of showing an older buffer as the new result.
+        """
         path = Path(path)
         try:
             key = str(path.resolve())
@@ -386,6 +393,12 @@ class EditorTabs(tk.Frame):
             key = str(path)
         existing = self._by_path.get(key)
         if existing and existing in self.editors:
+            editor = self.editors[existing]
+            dirty = bool(editor.modified or editor.text.edit_modified())
+            if content_snapshot is not None and not dirty:
+                content, encoding = content_snapshot
+                editor.set_text(content)
+                editor.encoding = encoding
             self.select(existing)
             if line:
                 self.editors[existing].goto_line(line)
@@ -393,7 +406,8 @@ class EditorTabs(tk.Frame):
                 self.editors[existing].text.focus_set()
             return True
         try:
-            content, encoding = ws.read_text_file(path)
+            content, encoding = (content_snapshot if content_snapshot is not None
+                                 else ws.read_text_file(path))
         except ws.WorkspaceError as exc:
             # ── БЕЗ МОДАЛЬНОГО ВІКНА ───────────────────────────────────────
             # Раніше тут з'являвся ``showwarning`` — і кожна невдача відкриття

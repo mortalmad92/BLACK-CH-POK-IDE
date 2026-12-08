@@ -89,6 +89,51 @@ class ChatActivityViewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             project_activity([None])
 
+    def test_result_preview_byte_budget_preserves_unicode(self):
+        from blackchpok_ide.project_results_view import bounded_text, MAX_TEXT_BYTES
+
+        source = "Привіт 🐈\n" * MAX_TEXT_BYTES
+        shown, truncated = bounded_text(source)
+        self.assertTrue(truncated)
+        self.assertLessEqual(len(shown.encode("utf-8")), MAX_TEXT_BYTES)
+        self.assertTrue(source.startswith(shown))
+        self.assertNotIn("\ufffd", shown)
+        self.assertEqual(bounded_text("код 🐈", len("код 🐈".encode("utf-8"))),
+                         ("код 🐈", False))
+        self.assertEqual(bounded_text("🐈", 3), ("", True))
+
+    def test_result_preview_rejects_nontext_and_marks_large_ascii(self):
+        from blackchpok_ide.project_results_view import bounded_text, MAX_TEXT_BYTES
+
+        with self.assertRaises(TypeError):
+            bounded_text(b"not decoded by the worker")
+        shown, truncated = bounded_text("x" * (MAX_TEXT_BYTES + 1))
+        self.assertTrue(truncated)
+        self.assertEqual(len(shown), MAX_TEXT_BYTES)
+
+    def test_task_result_action_keeps_task_identity_and_refuses_other_chat(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide.task_center import TaskCenter
+
+        task = SimpleNamespace(id="original", files_changed=[])
+        other = SimpleNamespace(id="other", files_changed=[])
+        visible = [task]
+        host = SimpleNamespace(on_show_results=Mock(), on_open_file=Mock(),
+                               _visible_tasks=lambda: visible, _selected=lambda: other,
+                               _notify=Mock())
+        TaskCenter._open_files(host, task)
+        host.on_show_results.assert_called_once_with(task, "")
+        TaskCenter._open_named(host, "nested/result.py", task)
+        host.on_show_results.assert_called_with(task, "nested/result.py")
+        self.assertEqual(host.on_show_results.call_count, 2)
+        visible.clear()
+        TaskCenter._open_files(host, task)
+        TaskCenter._open_named(host, "nested/result.py", task)
+        self.assertEqual(host.on_show_results.call_count, 2)
+        self.assertEqual(host._notify.call_count, 2)
+        host.on_open_file.assert_not_called()
+
 
 if __name__=="__main__":
     unittest.main()

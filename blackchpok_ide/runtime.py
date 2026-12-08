@@ -21,6 +21,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from dataclasses import dataclass, field
@@ -66,6 +67,245 @@ MANAGED_API_KEY = "local"
 
 class EngineError(RuntimeError):
     """Помилка рушія: не встановлено, не запускається, немає моделі."""
+
+
+@dataclass(frozen=True)
+class RuntimeSelection:
+    base_url: str
+    model: str
+    api_key: str = field(default="", repr=False)
+
+    @classmethod
+    def capture(cls, settings: Any) -> RuntimeSelection:
+        return cls(str(getattr(settings, "base_url", "") or ""),
+                   str(getattr(settings, "model", "") or ""),
+                   str(getattr(settings, "api_key", "") or ""))
+
+
+@dataclass(frozen=True)
+class ModelReadiness:
+    """Observed readiness for one selected route; no inference is performed."""
+
+    ok: bool = False
+    status: str = "unavailable"
+    reason: str = "model_not_loaded"
+    model: str = ""
+    base_url: str = ""
+    context: int = 0
+    context_observed: bool = False
+    detail: str = ""
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+
+@dataclass(frozen=True)
+class StartupResult(ModelReadiness):
+    server: LocalServer | None = field(default=None, repr=False, compare=False)
+
+
+def _cancelled(should_stop: Callable[[], bool] | None) -> bool:
+    try:
+        return bool(should_stop and should_stop())
+    except Exception:
+        # An unavailable cancellation guard cannot authorize another launch.
+        return True
+
+
+def model_identity_matches(expected: str, observed: str, *, native: bool = False) -> bool:
+    """Match API IDs exactly; native GGUF filenames may use their explicit stem."""
+    left, right = str(expected or "").strip(), str(observed or "").strip()
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    if not native:
+        return False
+    # Two explicit file paths must identify the same file, not just a basename.
+    if any(char in left for char in "/\\") and any(char in right for char in "/\\"):
+        try:
+            return Path(left).resolve() == Path(right).resolve()
+        except (OSError, ValueError, RuntimeError):
+            return False
+    def label(value: str) -> str:
+        value = value.replace("\\", "/").rsplit("/", 1)[-1]
+        return value[:-5] if value.lower().endswith(".gguf") else value
+    return label(left) == label(right)
+
+
+def native_readiness(native: Any, *, model: str = "", base_url: str = "native://blackchpok",
+                     should_stop: Callable[[], bool] | None = None) -> ModelReadiness:
+    """Read the supplied native engine without loading a model or changing it."""
+    if _cancelled(should_stop):
+        return ModelReadiness(status="cancelled", reason="cancelled", base_url=base_url)
+    try:
+        engine = native.engine
+        loaded = str(getattr(engine, "model_path", "") or "")
+        if not bool(engine.loaded) or not loaded:
+            return ModelReadiness(reason="model_not_loaded", base_url=base_url)
+        if model and not model_identity_matches(model, loaded, native=True):
+            return ModelReadiness(reason="model_mismatch", model=loaded, base_url=base_url)
+        value = getattr(getattr(engine, "context", None), "n_ctx", 0)
+        context = value if type(value) is int and 0 < value <= 16777216 else 0
+        if _cancelled(should_stop):
+            return ModelReadiness(status="cancelled", reason="cancelled", base_url=base_url)
+        if not context:
+            return ModelReadiness(reason="model_not_loaded", model=loaded, base_url=base_url)
+        return ModelReadiness(True, "ready", "ready", loaded, base_url, context, True)
+    except Exception:
+        return ModelReadiness(reason="unavailable", base_url=base_url)
+
+
+def owned_server_for(selection: RuntimeSelection, servers: Iterable[Any], *,
+                     allow_stopped: bool = False) -> Any:
+    """Select an in-process owned server object; never scan ports or change keys."""
+    try:
+        target = urllib.parse.urlsplit(selection.base_url)
+        if target.scheme not in ("http", "https") or target.hostname not in {
+                "127.0.0.1", "localhost", "::1"}:
+            return None
+    except ValueError:
+        return None
+    candidates = []
+    for server in servers:
+        if server is None or any(server is item for item in candidates):
+            continue
+        try:
+            config = server.config
+            known = str(config.alias or config.model_path or "")
+            if (not model_identity_matches(selection.model, known, native=True)
+                    or selection.api_key != str(config.api_key or "")
+                    or (not allow_stopped and not server.running)):
+                continue
+            candidates.append(server)
+        except (AttributeError, TypeError, ValueError):
+            continue
+    exact = [item for item in candidates
+             if str(item.base_url).rstrip("/") == selection.base_url.rstrip("/")]
+    return exact[0] if len(exact) == 1 else candidates[0] if len(candidates) == 1 else None
+
+
+class _NoReadinessRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _readiness_json(url: str, *, api_key: str, timeout: float,
+                    adapter: Any = None) -> tuple[Any, str]:
+    """Bounded authenticated metadata request; never retry without credentials."""
+    headers = dict(adapter.headers(api_key)) if adapter is not None else {}
+    headers.update({"User-Agent": USER_AGENT, "Accept": "application/json"})
+    if adapter is None and api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    try:
+        request = urllib.request.Request(url, headers=headers, method="GET")
+        opener = urllib.request.build_opener(_NoReadinessRedirect())
+        with opener.open(request, timeout=max(0.05, timeout)) as response:
+            if int(response.status) != 200:
+                return None, "unavailable"
+            body = response.read(1024 * 1024 + 1)
+        if len(body) > 1024 * 1024:
+            return None, "invalid_response"
+        return json.loads(body.decode("utf-8")), ""
+    except urllib.error.HTTPError as exc:
+        return None, "authentication_failed" if exc.code in (401, 403) else "unavailable"
+    except (ValueError, UnicodeError):
+        return None, "invalid_response"
+    except (urllib.error.URLError, OSError, TimeoutError):
+        return None, "unavailable"
+
+
+def model_readiness(base_url: str, *, model: str = "", api_key: str = "",
+                    timeout: float = 2.5,
+                    should_stop: Callable[[], bool] | None = None) -> ModelReadiness:
+    """Verify the selected model, separately from TCP/health listener discovery.
+
+    HTTP readiness requires a successful authenticated model listing containing
+    the exact selected API ID. Context is reported only if the endpoint supplied
+    it. This function does not generate text, scan ports, load weights or choose
+    another provider. Call it from a worker, never from the Tk event thread.
+    """
+    base = str(base_url or "").strip().rstrip("/")
+    expected = str(model or "").strip()
+    if _cancelled(should_stop):
+        return ModelReadiness(status="cancelled", reason="cancelled", base_url=base)
+    if embedded_url(base):
+        try:
+            from .native import bridge
+            return native_readiness(bridge.runtime(), model=expected, base_url=base,
+                                    should_stop=should_stop)
+        except Exception:
+            return ModelReadiness(reason="unavailable", base_url=base)
+    try:
+        parsed = urllib.parse.urlsplit(base)
+        if (parsed.scheme not in ("http", "https") or not parsed.hostname
+                or parsed.username or parsed.password or parsed.query or parsed.fragment):
+            return ModelReadiness(reason="invalid_endpoint", base_url=base)
+    except ValueError:
+        return ModelReadiness(reason="invalid_endpoint", base_url=base)
+    from . import provider_adapters
+
+    request_base = provider_adapters.normalise_base_url(base)
+    adapter = provider_adapters.for_url(request_base)
+    deadline = time.monotonic() + max(0.05, float(timeout))
+    # The adapter supplies native Anthropic/Gemini authentication. Gemini's
+    # header is sufficient: credentials need not also appear in the URL.
+    payload, error = _readiness_json(adapter.url(request_base, adapter.models_path),
+                                     api_key=api_key, adapter=adapter,
+                                     timeout=max(0.05, deadline - time.monotonic()))
+    if _cancelled(should_stop):
+        return ModelReadiness(status="cancelled", reason="cancelled", base_url=base)
+    if error:
+        return ModelReadiness(reason=error, base_url=base)
+    gemini = adapter.style == provider_adapters.GEMINI
+    data = payload.get("models" if gemini else "data") if isinstance(payload, dict) else None
+    if not isinstance(data, list) or len(data) > 4096:
+        return ModelReadiness(reason="invalid_response", base_url=base)
+    id_key = "name" if gemini else "id"
+    entries = [item for item in data if isinstance(item, dict)
+               and isinstance(item.get(id_key), str) and item[id_key].strip()
+               and (not gemini or "supportedGenerationMethods" not in item
+                    or (isinstance(item.get("supportedGenerationMethods"), list)
+                        and "generateContent" in item["supportedGenerationMethods"]))]
+    if not entries:
+        return ModelReadiness(reason="model_not_loaded", base_url=base)
+    def canonical_id(value: str) -> str:
+        value = value.strip()
+        return value.removeprefix("models/") if gemini else value
+
+    selected = next((item for item in entries
+                     if not expected or canonical_id(expected) == canonical_id(item[id_key])), None)
+    if selected is None:
+        return ModelReadiness(reason="model_mismatch", model=str(entries[0][id_key]), base_url=base)
+    # Gemini accepts both the bare ID and its explicit models/ resource form.
+    # Retain the verified selected form so a canonical prefix cannot look like
+    # a different user selection to the immutable dispatch fence.
+    selected_id = expected or str(selected[id_key])
+    context = 0
+    # A model catalogue's context_length can be its training maximum. It does
+    # not establish the active per-slot context used by this runtime.
+    # /props describes llama.cpp's actual per-slot window. It is optional on
+    # compatible providers; listing authentication and model identity are not.
+    if (adapter.style == provider_adapters.OPENAI
+            and provider_adapters.is_local_url(base) and time.monotonic() < deadline):
+        origin = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "", "", ""))
+        props, _ = _readiness_json(origin + "/props", api_key=api_key, adapter=adapter,
+                                   timeout=max(0.05, deadline - time.monotonic()))
+        if isinstance(props, dict):
+            block = props.get("default_generation_settings")
+            reported = str(block.get("model") or "") if isinstance(block, dict) else ""
+            if reported and not model_identity_matches(selected_id, reported, native=True):
+                return ModelReadiness(reason="model_mismatch", model=reported, base_url=base)
+            values = [props.get("n_ctx")]
+            if isinstance(block, dict):
+                values.append(block.get("n_ctx"))
+            for value in values:
+                if type(value) is int and 0 < value <= 16777216:
+                    context = value if not context else min(context, value)
+    if _cancelled(should_stop):
+        return ModelReadiness(status="cancelled", reason="cancelled", base_url=base)
+    return ModelReadiness(True, "ready", "ready", selected_id, base,
+                          context, context > 0)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -699,7 +939,7 @@ def embedded_engine_available() -> bool:
 
 def model_answers(base_url: str, *, api_key: str = "",
                   timeout: float = 1.5, level: int = 2,
-                  use_cache: bool = True) -> bool:
+                  use_cache: bool = True, model: str = "") -> bool:
     """Чи ГОТОВА модель за цією адресою (вбудований рушій АБО HTTP-сервер).
 
     Це та перевірка, яку має викликати інтерфейс, коли показує «онлайн чи
@@ -709,10 +949,9 @@ def model_answers(base_url: str, *, api_key: str = "",
     моделі, червона крапка в чаті й порада «запусти сервер», хоч нічого
     запускати не треба.
     """
-    if embedded_url(base_url):
-        return embedded_model_loaded()
-    return server_responds(base_url, api_key=api_key, timeout=timeout,
-                           level=level, use_cache=use_cache)
+    # Keep the former keyword parameters for callers, but listener-only cache
+    # entries must never establish model readiness (in particular HTTP 401).
+    return model_readiness(base_url, model=model, api_key=api_key, timeout=timeout).ok
 
 
 def server_responds(base_url: str, *, api_key: str = "",
@@ -937,6 +1176,7 @@ class LocalServer:
         #: Остання причина смерті — щоб панель могла її показати.
         self.died_reason = ""
         self._died_reported = False
+        self.last_readiness = ModelReadiness(base_url=self.base_url)
 
     @property
     def base_url(self) -> str:
@@ -982,7 +1222,10 @@ class LocalServer:
         # тому запускаємо напряму (shell=False) — це надійніше й безпечніше.
         creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         self._log_handle = open(self.log_path, "w", encoding="utf-8", errors="replace")
-        LOG.info("Старт рушія: %s", " ".join(command))
+        logged = list(command)
+        if "--api-key" in logged and logged.index("--api-key") + 1 < len(logged):
+            logged[logged.index("--api-key") + 1] = "[redacted]"
+        LOG.info("Старт рушія: %s", " ".join(logged))
         self.process = subprocess.Popen(
             command,
             cwd=str(runtime_dir()),
@@ -1000,34 +1243,67 @@ class LocalServer:
         except Exception:  # noqa: BLE001 - облік не має ламати запуск
             LOG.debug("PID рушія не збережено", exc_info=True)
 
-    def wait_ready(self, timeout: float = 180.0,
-                   on_status: Callable[[str], None] | None = None) -> tuple[bool, str]:
-        """Чекати, поки сервер почне відповідати на /v1/models."""
-        deadline = time.monotonic() + timeout
-        url = f"{self.config.host and self.base_url}/models"
-        # Статус оновлюємо не частіше ніж раз на 5 с: інакше рядок у панелі
-        # перемальовується щосекунди й виглядає як зависання.
+    def wait_readiness(self, timeout: float = 180.0,
+                       on_status: Callable[[str], None] | None = None,
+                       should_stop: Callable[[], bool] | None = None) -> ModelReadiness:
+        """Wait for this owned process and its selected model, cooperatively."""
+        from .i18n import tr
+
+        deadline = time.monotonic() + max(0.0, timeout)
+        owned = self.process
+        expected = self.config.alias or str(Path(self.config.model_path).resolve())
         next_status = 0.0
-        while time.monotonic() < deadline:
-            if self.process is not None and self.process.poll() is not None:
-                tail = self.tail_log(20)
-                return False, f"Процес завершився (код {self.process.returncode}).\n{tail}"
-            try:
-                request = urllib.request.Request(url, method="GET")
-                request.add_header("Authorization", f"Bearer {self.config.api_key}")
-                request.add_header("User-Agent", USER_AGENT)
-                with urllib.request.urlopen(request, timeout=3) as response:
-                    if response.status == 200:
-                        return True, "Сервер готовий."
-            except (urllib.error.URLError, TimeoutError, OSError):
-                pass
+
+        def finish(result: ModelReadiness) -> ModelReadiness:
+            self.last_readiness = result
+            return result
+
+        while True:
+            if _cancelled(should_stop):
+                # Never stop a replacement process or a merely discovered port.
+                if owned is not None and self.process is owned:
+                    self.stop(timeout=1.0)
+                return finish(ModelReadiness(status="cancelled", reason="cancelled",
+                                             model=expected, base_url=self.base_url))
+            if owned is None or self.process is not owned:
+                return finish(ModelReadiness(reason="selection_changed", model=expected,
+                                             base_url=self.base_url))
+            if owned.poll() is not None:
+                return finish(ModelReadiness(reason="startup_failed", model=expected,
+                                             base_url=self.base_url, detail=self.tail_log(20)))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return finish(ModelReadiness(reason="startup_timeout", model=expected,
+                                             base_url=self.base_url, detail=self.tail_log(20)))
+            result = model_readiness(self.base_url, model=expected, api_key=self.config.api_key,
+                                     timeout=min(1.0, remaining), should_stop=should_stop)
+            if result.status == "cancelled":
+                if self.process is owned:
+                    self.stop(timeout=1.0)
+                return finish(result)
+            if result.ok and self.process is owned and owned.poll() is None:
+                return finish(result)
+            if result.reason in {"authentication_failed", "model_mismatch", "invalid_endpoint"}:
+                return finish(result)
             now = time.monotonic()
             if on_status and now >= next_status:
                 next_status = now + 5.0
-                left = int(deadline - now)
-                on_status(f"Завантажую модель у пам'ять… (лишилось ~{left} с)")
-            time.sleep(1.0)
-        return False, f"Сервер не відповів за {timeout:.0f} с.\n{self.tail_log(20)}"
+                try:
+                    on_status(tr("runtime.loading"))
+                except Exception:
+                    LOG.debug("Runtime status callback failed", exc_info=True)
+            until = min(deadline, time.monotonic() + 0.5)
+            while time.monotonic() < until and not _cancelled(should_stop):
+                time.sleep(min(0.05, max(0, until - time.monotonic())))
+
+    def wait_ready(self, timeout: float = 180.0,
+                   on_status: Callable[[str], None] | None = None,
+                   should_stop: Callable[[], bool] | None = None) -> tuple[bool, str]:
+        """Compatibility wrapper around the typed observed startup result."""
+        from .i18n import tr
+
+        result = self.wait_readiness(timeout=timeout, on_status=on_status, should_stop=should_stop)
+        return result.ok, tr("runtime." + result.reason) + ("\n" + result.detail if result.detail else "")
 
     # ── Watchdog ──────────────────────────────────────────────────────────
     def start_watchdog(self, interval: float = 2.0) -> None:
@@ -1249,22 +1525,23 @@ def _same_plan(left: LaunchPlan, right: LaunchPlan) -> bool:
             and left.cache_type == right.cache_type)
 
 
-def launch_with_recovery(
+def launch_with_readiness(
     model_path: Path | str,
     *,
-    choice: ModelChoice,
+    choice: ModelChoice | None = None,
     profile: HardwareProfile | None = None,
     alias: str = "",
+    api_key: str = MANAGED_API_KEY,
     mmproj_path: str = "",
     port: int | None = None,
     on_status: Callable[[str], None] | None = None,
     wait_timeout: float = 300.0,
-) -> tuple[list[LocalServer], str]:
+    should_stop: Callable[[], bool] | None = None,
+) -> StartupResult:
     """Підняти llama-server, автоматично знижуючи вимоги після збою.
 
-    Повертає ``(сервери, повідомлення)``. У списку лишається ЩОЙНО запущений
-    сервер (попередні вже зупинені); порожній список означає, що не вдалось
-    жодного разу, а в повідомленні — справжня причина останньої спроби.
+    Returns the actual owned server only after authenticated readiness. Failed
+    attempts are stopped before retry; cancellation never starts another one.
     """
     def status(text: str) -> None:
         if on_status:
@@ -1273,12 +1550,25 @@ def launch_with_recovery(
             except Exception:  # noqa: BLE001 - інтерфейс не має ламати запуск
                 LOG.debug("on_status впав", exc_info=True)
 
-    steps = recovery_steps(profile, choice)
+    selected = alias or str(Path(model_path).resolve())
+
+    def cancelled() -> StartupResult:
+        return StartupResult(status="cancelled", reason="cancelled", model=selected)
+
+    def stop_attempt(server: LocalServer, owned: Any) -> None:
+        if server.process is owned:
+            server.stop(timeout=1.0 if _cancelled(should_stop) else 10.0)
+
+    if _cancelled(should_stop):
+        return cancelled()
+    steps = recovery_steps(profile, choice) if choice is not None else []
     if not steps:
         steps = [LaunchPlan(gpu_layers=0, ctx_size=4096, threads=4,
                             flash_attn="off", cache_type="q8_0")]
-    detail = ""
+    result = ModelReadiness(reason="startup_failed", model=selected)
     for index, plan in enumerate(steps):
+        if _cancelled(should_stop):
+            return cancelled()
         use_port = port if port is not None else free_port(DEFAULT_PORT)
         mode = plan.summary()
         if index:
@@ -1286,19 +1576,27 @@ def launch_with_recovery(
         else:
             status(f"План запуску: {mode}")
         config = ServerConfig(model_path=str(model_path), port=use_port, plan=plan,
-                              alias=alias, mmproj_path=mmproj_path)
+                              alias=alias, api_key=api_key, mmproj_path=mmproj_path)
         server = LocalServer(config)
+        if _cancelled(should_stop):
+            return cancelled()
         try:
             server.start()
         except (EngineError, OSError) as exc:
-            detail = f"{type(exc).__name__}: {exc}"
+            result = ModelReadiness(reason="startup_failed", model=selected,
+                                    detail=f"{type(exc).__name__}: {exc}")
             server.stop()
             continue
-        ok, note = server.wait_ready(timeout=wait_timeout, on_status=on_status)
-        if ok:
-            return [server], f"{mode} · порт {use_port}"
-        detail = note
-        server.stop()
+        owned = server.process
+        result = server.wait_readiness(timeout=wait_timeout, on_status=on_status,
+                                       should_stop=should_stop)
+        if _cancelled(should_stop) or result.status == "cancelled":
+            stop_attempt(server, owned)
+            return cancelled()
+        if result.ok:
+            return StartupResult(**{**vars(result), "detail": mode}, server=server)
+        note = result.detail
+        stop_attempt(server, owned)
         # ── Збій через проєктор зору: перезапуск БЕЗ нього ────────────────
         # Напр. ``--image-min-tokens`` перевищив ``image_max_pixels``
         # проєктора. Текстова модель корисніша за відсутню.
@@ -1308,19 +1606,26 @@ def launch_with_recovery(
             LOG.warning("Проєктор не завантажився, повторюю без нього: %s",
                         note.splitlines()[-3:] if note else "")
             config = ServerConfig(model_path=str(model_path), port=use_port,
-                                  plan=plan, alias=alias, mmproj_path="")
+                                  plan=plan, alias=alias, api_key=api_key, mmproj_path="")
             retry = LocalServer(config)
+            if _cancelled(should_stop):
+                return cancelled()
             try:
                 retry.start()
             except (EngineError, OSError) as exc:
-                detail = f"{type(exc).__name__}: {exc}"
+                result = ModelReadiness(reason="startup_failed", model=selected,
+                                        detail=f"{type(exc).__name__}: {exc}")
                 retry.stop()
                 continue
-            ok2, note2 = retry.wait_ready(timeout=wait_timeout, on_status=on_status)
-            if ok2:
-                return [retry], f"{mode} · без зору · порт {config.port}"
-            detail = note2
-            retry.stop()
+            owned = retry.process
+            result = retry.wait_readiness(timeout=wait_timeout, on_status=on_status,
+                                          should_stop=should_stop)
+            if _cancelled(should_stop) or result.status == "cancelled":
+                stop_attempt(retry, owned)
+                return cancelled()
+            if result.ok:
+                return StartupResult(**{**vars(result), "detail": mode}, server=retry)
+            stop_attempt(retry, owned)
             continue
         # Помилка не про пам'ять (немає файлу, погана архітектура) — інші
         # плани теж не допоможуть, не марнуємо час користувача.
@@ -1328,7 +1633,33 @@ def launch_with_recovery(
             LOG.info("Збій не пов'язаний із GPU — повторювати простіше не буду: %s",
                      note.splitlines()[-1] if note else "")
             break
-    return [], detail
+    return StartupResult(**vars(result))
+
+
+def launch_with_recovery(
+    model_path: Path,
+    *,
+    choice: ModelChoice | None = None,
+    profile: HardwareProfile | None = None,
+    alias: str = "",
+    api_key: str = MANAGED_API_KEY,
+    mmproj_path: str = "",
+    port: int | None = None,
+    on_status: Callable[[str], None] | None = None,
+    wait_timeout: float = 300.0,
+    should_stop: Callable[[], bool] | None = None,
+) -> tuple[list[LocalServer], str]:
+    """Existing tuple interface; new dispatch code consumes launch_with_readiness."""
+    from .i18n import tr
+
+    result = launch_with_readiness(model_path, choice=choice, profile=profile,
+                                  alias=alias, api_key=api_key, mmproj_path=mmproj_path, port=port,
+                                  on_status=on_status, wait_timeout=wait_timeout,
+                                  should_stop=should_stop)
+    detail = tr("runtime." + result.reason)
+    if result.detail:
+        detail += "\n" + result.detail
+    return ([result.server] if result.ok and result.server is not None else []), detail
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1429,6 +1760,9 @@ __all__ = [
     "EngineError",
     "EngineInstall",
     "LocalServer",
+    "ModelReadiness",
+    "StartupResult",
+    "RuntimeSelection",
     "MANAGED_API_KEY",
     "ServerConfig",
     "backend_preference",
@@ -1440,6 +1774,11 @@ __all__ = [
     "install_engine",
     "is_gpu_failure",
     "launch_with_recovery",
+    "launch_with_readiness",
+    "model_readiness",
+    "model_identity_matches",
+    "native_readiness",
+    "owned_server_for",
     "plan_engine_install",
     "recovery_steps",
     "runtime_dir",

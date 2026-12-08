@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from .config import app_data_dir
+from . import project_results
 
 LOG = logging.getLogger("blackchpok.queue")
 
@@ -187,6 +188,10 @@ class QueueTask:
     operation_chat_id: str = ""
     operation_dispatch_id: str = ""
     operation_summary: dict[str, Any] = field(default_factory=dict)
+    # Exact local file observations, separate from prose history and receipts.
+    # These never establish task acceptance and require fresh checks after load.
+    result_files: list[dict[str, Any]] = field(default_factory=list)
+    result_files_truncated: bool = False
 
     @property
     def elapsed(self) -> float:
@@ -279,6 +284,13 @@ class QueueTask:
                 setattr(task, name, "invalid")
                 task.recovery_required = True
         task.operation_summary = sanitize_operation_summary(task.operation_summary)
+        task.result_files_truncated = task.result_files_truncated is True
+        try:
+            artifacts = project_results.parse_artifacts(task.result_files)
+            task.result_files = project_results.serialize_artifacts(
+                project_results.historical_snapshot(artifacts))
+        except (TypeError, ValueError):
+            task.result_files = []
         if task.status in ACTIVE_STATUSES:
             # A crash may have occurred after a side effect and before its receipt.
             # Preserve prior attempts and evidence; require explicit resume.
@@ -469,6 +481,40 @@ class TaskQueue:
             try:
                 self.save(strict=True)
             except OSError:
+                task.operation_summary = sanitize_operation_summary({"status": "unavailable"})
+                task.recovery_required = True
+                return False
+            return True
+
+    def record_project_result(self, context, artifact: project_results.FileArtifact) -> bool:
+        """Durably attach a local file observation to its exact task attempt.
+
+        A path in this local UI record is not an opaque operation receipt and
+        does not authorize execution. Reject stale callbacks before mutation;
+        a failed save stops further worker effects through its acknowledgement.
+        """
+        with self._save_lock:
+            task = self.operation_task(context)
+            if task is None:
+                return False
+            try:
+                project_results.parse_artifacts((artifact,))
+                current = project_results.parse_artifacts(task.result_files)
+                merged = project_results.merge_artifacts(current, (artifact,))
+                records = project_results.serialize_artifacts(merged)
+            except (TypeError, ValueError):
+                return False
+            if records == task.result_files:
+                return True
+            if len(current) == project_results.MAX_FILES and all(
+                    item.path != artifact.path for item in current):
+                task.result_files_truncated = True
+            task.result_files = records
+            try:
+                self.save(strict=True)
+            except OSError:
+                # Retain known partial file evidence in memory. Never promote
+                # a failed publication to a successful operation or task.
                 task.operation_summary = sanitize_operation_summary({"status": "unavailable"})
                 task.recovery_required = True
                 return False

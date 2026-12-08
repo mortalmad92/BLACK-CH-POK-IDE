@@ -102,7 +102,8 @@ class ServerState:
     @property
     def online(self) -> bool:
         """Чи можна зараз надсилати запит моделі."""
-        return bool(self.reachable and not self.error)
+        return bool(self.reachable and self.model_loaded and self.model_matches
+                    and not self.error and not self.reloading)
 
     @property
     def age(self) -> float:
@@ -171,122 +172,38 @@ def _get_json(url: str, *, api_key: str = "", timeout: float = PROBE_TIMEOUT
         with urllib.request.urlopen(request, timeout=timeout) as response:
             body = response.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
-        # 401/403 означають «сервер Є, ключ інший» — для стану це успіх.
-        return (int(exc.code) in (401, 403), None)
+        return (False, None)
     except (urllib.error.URLError, OSError, ValueError):
         return (False, None)
     try:
         return (True, json.loads(body))
     except ValueError:
-        return (True, None)
+        return (False, None)
 
 
-def probe_server(base_url: str, *, api_key: str = "",
-                 timeout: float = PROBE_TIMEOUT) -> ServerState:
-    """Спитати сервер напряму: чи живий, яка модель, яке вікно.
-
-    Це ЄДИНЕ місце, яке робить ці запити. Раніше їх робили чотири різні
-    функції з різними таймаутами й різними правилами — і показували різні
-    результати для того самого сервера.
-    """
-    state = ServerState(base_url=str(base_url or ""),
-                        port=_port_of(base_url), at=time.time())
-    if not state.base_url:
-        state.error = "адреса сервера не задана"
-        return state
-
-    # ── Вбудований рушій: це не HTTP-сервер ──────────────────────────────
-    # ``native://blackchpok`` живе в ЦЬОМУ процесі: у нього немає ні порту,
-    # ні ``/health``, ні ``/props``. Раніше функція все одно робила HTTP-
-    # запити, діставала «немає відповіді» й показувала робочий рушій як
-    # офлайн (саме через це ``tools/check_live_lazy.py`` мовчки
-    # пропускав усі перевірки). Тепер питаємо сам рушій.
+def probe_server(base_url: str, *, api_key: str = "", model: str = "",
+                 timeout: float = PROBE_TIMEOUT,
+                 should_stop: Callable[[], bool] | None = None) -> ServerState:
+    """Read authenticated selected-model readiness through the shared backend."""
     from . import runtime
+    from .i18n import tr
 
-    if runtime.embedded_url(state.base_url):
-        try:
-            from .native import bridge
-
-            engine = bridge.runtime().engine
-            state.reachable = True
-            state.running = True
-            loaded = str(getattr(engine, "model_path", "") or "")
-            state.model_loaded = Path(loaded).stem if loaded else ""
-            # Вікно беремо з САМОГО рушія. ``engine.context`` — об'єкт
-            # контексту, тому питаємо його ``n_ctx``; ``context_actual``
-            # лишаємо як запасне джерело (воно є в інших версіях).
-            context = 0
-            holder = getattr(engine, "context", None)
-            for attribute in ("n_ctx", "context_actual", "n_ctx_train"):
-                try:
-                    value = getattr(holder, attribute, None)
-                    if value is None:
-                        value = getattr(engine, attribute, None)
-                except Exception:  # noqa: BLE001 - читання не має падати
-                    value = None
-                try:
-                    context = int(value or 0)
-                except (TypeError, ValueError):
-                    context = 0
-                if context > 0:
-                    break
-            state.context = context
-            state.context_source = "вбудований рушій"
-            # Вікно взяте з рушія — це виміряний факт, не оцінка.
-            state.estimated = context <= 0
-            if not getattr(engine, "loaded", False):
-                state.error = "рушій готовий, модель не завантажена"
-        except Exception as exc:  # noqa: BLE001 - стан не має падати
-            state.error = f"вбудований рушій недоступний: {exc}"
-        return state
-
-    origin = _origin(state.base_url)
-    # 1. Живий? ``/health`` відкритий навіть із ``--api-key``.
-    healthy, _payload = _get_json(f"{origin}/health", timeout=timeout)
-    if not healthy:
-        # 2. Запасна перевірка: ``/v1/models`` (з ключем і без).
-        listed, payload = _get_json(f"{state.base_url}/models",
-                                    api_key=api_key, timeout=timeout)
-        if not listed:
-            listed, payload = _get_json(f"{state.base_url}/models",
-                                        timeout=timeout)
-        if not listed:
-            state.error = "немає відповіді"
-            return state
-    state.reachable = True
-
-    # 3. Яка модель РЕАЛЬНО завантажена.
-    _ok, models = _get_json(f"{state.base_url}/models", api_key=api_key,
-                            timeout=timeout)
-    if isinstance(models, dict):
-        data = models.get("data")
-        if isinstance(data, list) and data:
-            first = data[0] if isinstance(data[0], dict) else {}
-            state.model_loaded = str(
-                first.get("id") or first.get("name") or "").strip()
-
-    # 4. Вікно контексту з ``/props``. Це єдине джерело, яке знає про поділ
-    #    на слоти: ``--ctx-size 32768`` при двох слотах дає ``n_ctx = 16384``.
-    _ok, props = _get_json(f"{origin}/props", api_key=api_key, timeout=timeout)
-    if isinstance(props, dict):
-        block = props.get("default_generation_settings") or {}
-        value = 0
-        if isinstance(block, dict):
-            try:
-                value = int(block.get("n_ctx") or 0)
-            except (TypeError, ValueError):
-                value = 0
-        if value <= 0:
-            try:
-                value = int(props.get("n_ctx") or 0)
-            except (TypeError, ValueError):
-                value = 0
-        if value > 0:
-            state.context = value
-            state.context_source = "сервер /props"
-        # Модель із ``/props`` — теж факт, іноді єдина інформація.
-        if not state.model_loaded and isinstance(block, dict):
-            state.model_loaded = str(block.get("model") or "").strip()
+    observed = runtime.model_readiness(base_url, model=model, api_key=api_key,
+                                       timeout=timeout, should_stop=should_stop)
+    state = ServerState(base_url=observed.base_url, port=_port_of(observed.base_url),
+                        model_configured=str(model or ""), at=time.time())
+    state.reachable = observed.ok or observed.reason in {
+        "authentication_failed", "model_mismatch", "model_not_loaded", "invalid_response"}
+    state.running = bool(runtime.embedded_url(base_url) and observed.ok)
+    state.model_loaded = observed.model
+    state.model_matches = observed.ok
+    state.context = observed.context if observed.context_observed else 0
+    if state.context:
+        state.context_source = ("вбудований рушій" if runtime.embedded_url(base_url)
+                                else "сервер /props")
+    state.estimated = not observed.context_observed
+    if not observed.ok:
+        state.error = tr("runtime." + observed.reason)
     return state
 
 
@@ -433,7 +350,7 @@ class ServerStateCache:
                 configured = str(settings.llm.model or "").strip()
             except AttributeError:
                 base_url = ""
-        state = probe_server(base_url, api_key=api_key, timeout=timeout)
+        state = probe_server(base_url, api_key=api_key, model=configured, timeout=timeout)
         state.model_configured = configured
         server = self._server()
         if server is not None:
@@ -441,10 +358,6 @@ class ServerStateCache:
                 state.running = bool(getattr(server, "running", False))
             except Exception:  # noqa: BLE001 - стан не має падати
                 state.running = False
-        if state.reachable and configured and state.model_loaded:
-            state.model_matches = _models_match(configured, state.model_loaded)
-        if not state.reachable:
-            state.model_matches = False
         with self._lock:
             if generation >= 0 and generation != self._generation:
                 # Поки йшло опитування, конфігурацію змінили: результат
@@ -454,8 +367,9 @@ class ServerStateCache:
             # Контекст, який сервер НЕ підтвердив, лишаємо лише як оцінку.
             if not state.context:
                 previous = self._state
-                if previous.context and previous.context_source not in (
-                        "", "застаріле (оновлюється)"):
+                if (previous.base_url == base_url and previous.model_configured == configured
+                        and previous.context and previous.context_source not in (
+                        "", "застаріле (оновлюється)")):
                     state.context = previous.context
                     state.context_source = previous.context_source
                     state.estimated = True

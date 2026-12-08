@@ -2094,6 +2094,312 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertEqual(ui.h_split.winfo_manager(), "grid")
         self.assertEqual(ui.bottom_tabs.winfo_manager(), "")
 
+    def test_project_results_delegate_exact_artifacts_without_io_or_acceptance(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from blackchpok_ide import i18n, theme
+        from blackchpok_ide.project_results import FileArtifact
+        from blackchpok_ide.project_results_view import ProjectResultsView
+
+        theme.Theme(self.root)
+        actions = Mock()
+        refresh = Mock()
+        records = (
+            FileArtifact("src/app.py", "present", "a" * 64, 8,
+                         source_check="passed", before_state="missing"),
+            FileArtifact("src/restored.py", "present", "b" * 64, 8,
+                         origin="restored", status="stale"),
+            FileArtifact("src/deleted.py", "missing", origin="deleted"),
+            FileArtifact("src/unknown.py", "unavailable", origin="unconfirmed",
+                         status="unavailable"),
+        )
+        with patch.object(i18n, "_CURRENT_LANG", "en"), \
+             patch.object(Path, "open", side_effect=AssertionError("UI file read")), \
+             patch.object(Path, "stat", side_effect=AssertionError("UI file stat")), \
+             patch.object(Path, "resolve", side_effect=AssertionError("UI path IO")), \
+             patch("tkinter.Toplevel", side_effect=AssertionError("Floating result window")):
+            view = ProjectResultsView(self.root, on_action=actions, on_refresh=refresh)
+            view.pack(fill="both", expand=True)
+            self.root.deiconify()
+            view.set_results(records, task_status="failed")
+            self.root.update()
+            self.assertIs(view._root(), self.root)
+            self.assertEqual(view.file_list.item("file0", "text"), "src/app.py")
+            self.assertIn(i18n.tr("studio.status.failed"), view._outcome.get())
+            self.assertIn(i18n.tr("result.check.passed"), view._provenance.get())
+            view.buttons["preview"].invoke()
+            actions.assert_called_once_with(records[0], "preview")
+            view.buttons["diff"].invoke()
+            actions.assert_called_with(records[0], "diff")
+            view.file_list.selection_set("file1")
+            self.root.update()
+            self.assertIn(i18n.tr("result.origin.restored"), view._provenance.get())
+            self.assertIn(i18n.tr("result.detail.stale"), view._provenance.get())
+            # A request is still routed to the worker; the widget cannot
+            # decide that a stale revision is safe to open.
+            view.buttons["open"].invoke()
+            actions.assert_called_with(records[1], "open")
+            before = actions.call_count
+            view.set_busy(True)
+            self.assertEqual(view.file_list.cget("selectmode"), "none")
+            self.assertFalse(view.select_path(records[0].path))
+            view.buttons["open"].invoke()
+            view._request("preview")
+            self.assertEqual(actions.call_count, before)
+            view.set_busy(False)
+            self.assertTrue(view.select_path(records[0].path))
+            self.assertIs(view.selected_artifact, records[0])
+            for row in ("file2", "file3"):
+                view.file_list.selection_set(row)
+                self.root.update()
+                self.assertTrue(view.buttons["preview"].instate(["disabled"]))
+                view._request("preview")
+            self.assertEqual(actions.call_count, before)
+            view.refresh_button.invoke()
+            refresh.assert_called_once_with()
+            self.assertIn(i18n.tr("studio.status.failed"), view._outcome.get())
+            self.assertEqual(records[0].source_check, "passed")
+            view.destroy()
+
+    def test_project_results_embedded_draft_language_stale_and_bounded_content(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from blackchpok_ide import i18n, theme
+        from blackchpok_ide.project_results import FileArtifact
+        from blackchpok_ide.project_results_view import (
+            ProjectResultsView, MAX_VISIBLE_FILES, MAX_TEXT_BYTES)
+
+        theme.Theme(self.root)
+        records = tuple(FileArtifact(f"src/file{index}.py", "present", "a" * 64, 8)
+                        for index in range(MAX_VISIBLE_FILES + 2))
+        with patch.object(i18n, "_CURRENT_LANG", "uk"), patch.object(i18n, "_persist_language"), \
+             patch("tkinter.Toplevel", side_effect=AssertionError("Floating draft window")):
+            i18n.register_window(self.root)
+            view = ProjectResultsView(self.root, on_action=Mock())
+            view.pack(fill="both", expand=True)
+            self.root.deiconify()
+            view.set_results(records, task_status="paused", truncated=True)
+            self.root.update()
+            self.assertEqual(len(view.file_list.get_children()), MAX_VISIBLE_FILES)
+            self.assertIn(i18n.tr("result.truncated_files", count=MAX_VISIBLE_FILES),
+                          view._count.get())
+            self.assertIn(i18n.tr("result.latest_retained"), view._count.get())
+            view.show_draft("src/file0.py", "print('чернетка 🐈')\n" * MAX_TEXT_BYTES)
+            self.assertLessEqual(len(view._content[1].encode("utf-8")), MAX_TEXT_BYTES)
+            for language in ("en", "uk"):
+                i18n.set_lang(language)
+                self.root.update()
+                text = view.content.get("1.0", "end-1c")
+                self.assertIn(i18n.tr("result.draft_note"), text)
+                self.assertIn(i18n.tr("result.truncated_text", count=MAX_TEXT_BYTES), text)
+                self.assertIn("чернетка 🐈", text)
+                self.assertEqual(view.buttons["preview"].cget("text"),
+                                 i18n.tr("result.action.preview"))
+                self.assertIn(i18n.tr("studio.status.paused"), view._outcome.get())
+            self.assertEqual(str(view.content.cget("state")), "disabled")
+            self.assertTrue(view.content.bind("<Tab>"))
+            self.assertTrue(view.file_list.bind("<Return>"))
+            self.assertTrue(view.buttons["open"].bind("<Return>"))
+            view.clear_draft()
+            self.assertNotIn("чернетка 🐈", view.content.get("1.0", "end-1c"))
+            view.show_text("old revision content", title="src/file0.py")
+            view.show_status(message_id="result.opened", path="src/file0.py")
+            i18n.set_lang("en")
+            self.root.update()
+            self.assertEqual(view._status.get(), i18n.tr("result.opened", path="src/file0.py"))
+            self.assertIn("old revision content", view.content.get("1.0", "end-1c"))
+            view.set_results((replace(records[0], status="stale"),), task_status="paused")
+            self.root.update()
+            self.assertNotIn("old revision content", view.content.get("1.0", "end-1c"))
+            view.show_diff("src/file0.py", "--- before\n+++ after\n-old\n+new\n")
+            self.assertTrue(view.content.tag_ranges("added"))
+            self.assertTrue(view.content.tag_ranges("removed"))
+            view.show_status(i18n.tr("result.preview_unavailable"), clear_content=True)
+            self.assertNotIn("+new", view.content.get("1.0", "end-1c"))
+            i18n.set_lang("en")
+            self.root.update()
+            self.assertEqual(view._status.get(), i18n.tr("result.preview_unavailable"))
+            view.clear()
+            self.assertFalse(view.file_list.get_children())
+            self.assertIsNone(view.selected_artifact)
+            self.assertEqual(view._outcome.get(), i18n.tr("result.acceptance_separate"))
+            binding = view._language_binding
+            view.destroy()
+            self.assertIsNone(view._language_binding)
+            self.assertNotIn(binding, self.root.bind(i18n.LANGUAGE_CHANGED) or "")
+            i18n.set_lang("uk")
+            self.root.update()
+
+    def test_task_center_opens_partial_results_and_refreshes_cached_artifacts(self):
+        from dataclasses import replace
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from blackchpok_ide import queue_engine, theme, i18n
+        from blackchpok_ide.project_results import FileArtifact, serialize_artifacts
+        from blackchpok_ide.task_center import TaskCenter
+
+        records = (
+            FileArtifact("nested/result.py", "present", "a" * 64, 8, origin="restored"),
+            FileArtifact("nested/deleted.py", "missing", origin="deleted"),
+            FileArtifact("nested/unknown.py", "unavailable", origin="unconfirmed", status="unavailable"),
+        )
+        with TemporaryDirectory() as temp, patch.object(i18n, "_CURRENT_LANG", "en"), \
+             patch.object(i18n, "_persist_language"):
+            queue = queue_engine.TaskQueue(Path(temp) / "queue.json")
+            task = queue.add("Review interrupted output", chat_id="one")
+            task.result_files = serialize_artifacts(records)
+            task.result_files_truncated = True
+            task.recovery_required = True
+            task.status = queue_engine.PAUSED
+            self.assertEqual(task.files_changed, [])
+            owner = ["one"]
+            show = Mock()
+            panel = TaskCenter(self.root, theme.Theme(self.root), queue,
+                               chat_id_provider=lambda: owner[0], on_show_results=show)
+            panel.pack(fill="both", expand=True)
+            self.root.deiconify()
+            self.root.update()
+            panel.select(task.id)
+            i18n.register_window(self.root)
+
+            def details():
+                return "\n".join(str(child.cget("text")) for child in panel.detail_body.winfo_children()
+                                 if isinstance(child, tk.Label))
+
+            def review_button():
+                return next(child for child in panel.detail_body.winfo_children()
+                            if isinstance(child, ttk.Button) and child.cget("text") == i18n.tr("result.review"))
+
+            for language in ("uk", "en"):
+                i18n.set_lang(language)
+                self.root.update()
+                self.assertIn(i18n.tr("result.cached_note"), details())
+                self.assertIn(i18n.tr("result.latest_retained"), details())
+                self.assertIn("nested/deleted.py", details())
+                self.assertIn("nested/unknown.py", details())
+                review_button().invoke()
+                show.assert_called_with(task, "")
+            history_length = len(task.history)
+            task.result_files = serialize_artifacts((replace(records[0], status="missing"),))
+            task.result_files_truncated = False
+            with patch("sqlite3.connect", side_effect=AssertionError("UI journal read")):
+                panel.refresh()
+            self.assertIn(i18n.tr("result.state.missing"), details())
+            self.assertNotIn("nested/deleted.py", details())
+            self.assertNotIn(i18n.tr("result.latest_retained"), details())
+            self.assertEqual(len(task.history), history_length)
+            panel._open_named("nested/result.py", task)
+            show.assert_called_with(task, "nested/result.py")
+            calls = show.call_count
+            owner[0] = "other-chat"
+            panel._open_files(task)
+            panel._open_named("nested/result.py", task)
+            self.assertEqual(show.call_count, calls)
+            self.assertEqual(task.status, queue_engine.PAUSED)
+            self.assertTrue(task.recovery_required)
+            panel.destroy()
+
+    def test_real_chat_files_dock_keeps_selected_task_file_and_draft_embedded(self):
+        import hashlib
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from blackchpok_ide import config, i18n, theme, queue_engine
+        from blackchpok_ide.agent_tools import ToolRegistry
+        from blackchpok_ide.chat_panel import ChatPanel
+        from blackchpok_ide.project_results import FileArtifact, serialize_artifacts
+
+        with TemporaryDirectory() as temp, patch.dict("os.environ", {
+                "BLACKCHPOK_HOME": str(Path(temp) / "profile"), "BLACKCHPOK_NO_SAVE": "1"}), \
+             patch.object(i18n, "_CURRENT_LANG", "en"), patch.object(i18n, "_persist_language"):
+            workspace = (Path(temp) / "project").resolve()
+            workspace.mkdir()
+            records = []
+            for path, text in (("first.py", "first result\n"), ("nested/second.py", "second result\n")):
+                target = workspace / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text, encoding="utf-8")
+                records.append(FileArtifact(path, "present", hashlib.sha256(text.encode()).hexdigest(),
+                                            len(text.encode()), origin="restored"))
+            settings = config.Settings(workspace=str(workspace), project_chosen=True)
+            panel = ChatPanel(self.root, theme.Theme(self.root), settings, ToolRegistry(workspace))
+            self.ui.main_area.pack_forget()
+            panel.pack(fill="both", expand=True)
+            self.root.geometry("1000x1050")
+            self.root.deiconify()
+            self.root.update()
+            i18n.register_window(self.root)
+            task = SimpleNamespace(id="task", chat_id="one", operation_chat_id="one",
+                operation_workspace=str(workspace), operation_dispatch_id="dispatch",
+                result_files=serialize_artifacts(records), result_files_truncated=True,
+                status=queue_engine.PAUSED)
+            callbacks = []
+            workers = []
+            host = SimpleNamespace(chat=panel, workspace=workspace, app=None,
+                agent=SimpleNamespace(_project_turn_id="turn"), _active_chat_id=lambda: "one",
+                task_queue=SimpleNamespace(get=lambda task_id: task if task_id == task.id else None),
+                set_status=Mock(), tabs=SimpleNamespace(by_path=Mock(return_value=None)), open_path=Mock(),
+                _ui_call=lambda function, *args: callbacks.append((function, args)))
+            host._project_result_scope_current = lambda scope: BlackChpokIDE._project_result_scope_current(host, scope)
+            host._project_result_action = lambda *args: BlackChpokIDE._project_result_action(host, *args)
+            host._refresh_project_results = lambda: BlackChpokIDE._refresh_project_results(host)
+            panel.on_project_action = host._project_result_action
+            panel.on_project_refresh = host._refresh_project_results
+
+            def thread(*, target, **kwargs):
+                return SimpleNamespace(start=lambda: workers.append(target))
+
+            with patch("blackchpok_ide.main_window.threading.Thread", side_effect=thread), \
+                 patch("tkinter.Toplevel", side_effect=AssertionError("Result inspection opened a floating window")):
+                BlackChpokIDE._show_task_project_results(host, task, "nested/second.py")
+                self.root.update()
+                view = panel.project_results_view
+                self.assertIs(view.master, panel.thoughts_dock)
+                self.assertIs(view.winfo_toplevel(), self.root)
+                self.assertEqual(panel._timeline_mode, "files")
+                self.assertTrue(view.winfo_ismapped())
+                self.assertEqual(view.selected_artifact.path, "nested/second.py")
+                self.assertIn("nested/second.py", view._provenance.get())
+                self.assertIn(i18n.tr("result.latest_retained"), view._count.get())
+                self.assertEqual(len(workers), 1)
+                workers.pop()()
+                self.assertEqual(len(callbacks), 1)
+                callback, args = callbacks.pop()
+                callback(*args)
+                self.root.update()
+                self.assertEqual(view.selected_artifact.path, "nested/second.py")
+                self.assertIn("nested/second.py", view._provenance.get())
+                self.assertEqual(view.content.get("1.0", "end-1c"), "second result\n")
+                host.open_path.assert_called_once_with(workspace / "nested/second.py",
+                    content_snapshot=("second result\n", "utf-8"))
+                panel._set_timeline_size(10, 180)
+                self.assertEqual(int(view.content.cget("height")), 10)
+                panel._show_timeline("commands")
+                self.root.update()
+                self.assertFalse(view.winfo_ismapped())
+                panel._show_timeline("files")
+                self.root.update()
+                self.assertEqual(view.content.get("1.0", "end-1c"), "second result\n")
+                BlackChpokIDE._apply_live_edit(host, dict(workspace=str(workspace),
+                    chat_id="one", task_id="task", dispatch_id="dispatch", turn_id="turn",
+                    path="nested/proposal.py", content="print('not saved')\n"))
+                self.root.update()
+                self.assertIn(i18n.tr("result.draft_note"), view.content.get("1.0", "end-1c"))
+                self.assertFalse((workspace / "nested/proposal.py").exists())
+                for language in ("uk", "en"):
+                    i18n.set_lang(language)
+                    self.root.update()
+                    self.assertEqual(view._content_title.get(),
+                                     i18n.tr("result.content.draft", path="nested/proposal.py"))
+                panel.clear_project_results()
+                self.assertEqual(panel._project_result_scope, {})
+                self.assertEqual(panel._project_result_rows, ())
+                self.assertNotIn("not saved", view.content.get("1.0", "end-1c"))
+                self.assertEqual(task.status, queue_engine.PAUSED)
+            panel.cancel_events()
+            panel.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()

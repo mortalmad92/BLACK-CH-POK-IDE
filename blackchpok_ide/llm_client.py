@@ -925,7 +925,7 @@ class LLMClient:
         reasoning_effort: str = "",
         on_retry: Callable[[int, int, float, str], None] | None = None,
     ) -> None:
-        self.base_url = (base_url or "").rstrip("/")
+        self.base_url = provider_adapters.normalise_base_url(base_url)
         self.model = model
         self.api_key = api_key or "lm-studio"
         self.temperature = temperature
@@ -939,7 +939,7 @@ class LLMClient:
         #: не дійшов до моделі.
         self.on_retry = on_retry
         # Протокол визначаємо ЗА АДРЕСОЮ: Anthropic має інший шлях і інші
-        # заголовки, Gemini-нативний — ключ у рядку запиту. Раніше все йшло
+        # заголовки, Gemini-нативний — заголовок x-goog-api-key. Раніше все йшло
         # як OpenAI, і «підтримка Anthropic» насправді давала 404.
         self.adapter = provider_adapters.for_url(self.base_url)
 
