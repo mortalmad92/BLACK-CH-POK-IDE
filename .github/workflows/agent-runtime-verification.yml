@@ -7,10 +7,11 @@ on:
       - 'refactor/**'
       - 'fix/**'
       - 'redesign/**'
-      - automation/ci-audit
+      - integration/design-and-blockchain
   pull_request:
     branches:
       - main
+      - integration/design-and-blockchain
   workflow_dispatch:
 
 permissions:
@@ -22,6 +23,11 @@ concurrency:
 
 jobs:
   runtime:
+    name: runtime (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [blockchain, ui, runtime, codemesh, all]
     runs-on: windows-latest
     timeout-minutes: 20
     env:
@@ -51,11 +57,5 @@ jobs:
         run: python run_tests.py --list
       - name: Verify test watchdog contract
         run: python -m unittest discover -s tests -p test_suite_runner.py -k WatchdogTests -v
-      - name: Blockchain and security regressions
-        run: python -m tools.ci_test_watchdog blockchain -v
-      - name: UI and visual contracts
-        run: python -m tools.ci_test_watchdog ui -v
-      - name: IDE runtime regressions
-        run: python -m tools.ci_test_watchdog runtime -v
-      - name: Full discovered unittest suite
-        run: python -m tools.ci_test_watchdog all -v
+      - name: Run isolated suite with stall diagnostics
+        run: python -m tools.ci_test_watchdog ${{ matrix.suite }} -v
