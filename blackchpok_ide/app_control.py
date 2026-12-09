@@ -416,6 +416,84 @@ class AppController:
         return "зупинено · стек не визначено"
 
     # ── керування ──────────────────────────────────────────────────────────
+    def start_static_preview(self, changed_path: str, *, workspace: Path,
+                             expected_sha256: str, should_stop=None) -> bool:
+        """Preview an explicitly selected HTML result without running project code.
+
+        Uses this controller's existing static server or creates a loopback
+        static server for the exact workspace. It never detects or launches
+        npm/Python commands and never replaces an already running application.
+        Called from the result worker, with a current selection fence.
+        """
+        from . import file_evidence
+
+        def stopped():
+            try:
+                return bool(should_stop and should_stop())
+            except Exception:
+                return True
+
+        with self._lock:
+            if stopped() or not expected_sha256:
+                return False
+            root = Path(workspace).resolve()
+            supplied = self.root_provider() if self.root_provider else None
+            if not supplied or Path(supplied).resolve() != root:
+                return False
+            target = (root / changed_path).resolve()
+            if not target.is_relative_to(root) or target.suffix.lower() not in {".html", ".htm"}:
+                return False
+
+            def current_revision():
+                if stopped():
+                    return False
+                try:
+                    supplied = self.root_provider() if self.root_provider else None
+                    if not supplied or Path(supplied).resolve() != root:
+                        return False
+                    snapshot = file_evidence.snapshot(root, changed_path, max_bytes=4 * 1024 * 1024)
+                    return (snapshot.state == "present" and snapshot.digest == expected_sha256
+                            and snapshot.path == target.relative_to(root).as_posix() and not stopped())
+                except (OSError, ValueError, RuntimeError):
+                    return False
+
+            if not current_revision():
+                return False
+            if self.running:
+                if self.server.recipe.kind != web_server.STATIC:
+                    return False
+                previous = self._preview_target
+                if self.select_preview(changed_path) and current_revision():
+                    return True
+                self._preview_target = previous
+                return False
+            if self.server is not None:
+                self.server.stop()
+                self.server = None
+                self._preview_target = None
+            recipe = web_server.Recipe(kind=web_server.STATIC, cwd=str(root),
+                                       port=web_server.free_port(8000),
+                                       entry=target.relative_to(root).as_posix())
+            server = web_server.DevServer(recipe)
+            try:
+                ok, _detail = server.start()
+            except Exception:
+                server.stop()
+                return False
+            # Starting a server can outlive the selected file revision or
+            # workspace. Do not advertise that newer content as this result.
+            if not ok or not current_revision():
+                server.stop()
+                return False
+            self.server = server
+            if not self.select_preview(changed_path) or not current_revision():
+                self.server = None
+                self._preview_target = None
+                server.stop()
+                return False
+            self.recipe = recipe
+            return True
+
     def start(self) -> tuple[bool, str]:
         """Запустити застосунок. Повертає (успіх, повідомлення)."""
         with self._lock:

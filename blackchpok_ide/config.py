@@ -435,16 +435,9 @@ class LLMSettings:
     vision_override: Optional[bool] = None
 
     def normalise(self) -> "LLMSettings":
-        url = (self.base_url or "").strip().rstrip("/")
-        # Вбудований рушій — не HTTP-адреса: дописувати ``/v1`` до
-        # ``native://blackchpok`` не можна, інакше стиль провайдера
-        # визначався б за шляхом, а не за схемою.
-        if url and url.lower().startswith(("native://", "inproc://", "blackchpok://")):
-            self.base_url = url
-        else:
-            if url and not url.endswith("/v1") and "/v1/" not in url:
-                url += "/v1"
-            self.base_url = url or "http://127.0.0.1:1234/v1"
+        from .provider_adapters import normalise_base_url
+
+        self.base_url = normalise_base_url(self.base_url) or "http://127.0.0.1:1234/v1"
         self.temperature = max(0.0, min(2.0, float(self.temperature)))
         self.max_tokens = max(256, min(MAX_TOKENS_LIMIT, int(self.max_tokens)))
         self.timeout = max(10, min(1800, int(self.timeout)))

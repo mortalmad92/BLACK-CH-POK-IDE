@@ -97,6 +97,7 @@ from . import (
 from .agent import AgentRunner
 from .agent_tools import ToolRegistry
 from . import agent_tools
+from . import project_result_actions, project_results
 from .app_control import AppController
 from .chat_panel import ChatPanel
 from .config import APP_NAME, APP_VERSION, Settings, load_session, save_session
@@ -586,11 +587,14 @@ class BlackChpokIDE(tk.Tk):
             pass
 
         self.agent = AgentRunner(self.registry, settings.llm, settings.agent, root)
+        self._runtime_start_lock = threading.Lock()
+        self.agent.prepare_runtime = self._prepare_agent_runtime
         self.agent.skill_book = self.skill_book
         self.agent.mcp_manager = self.mcp_manager
         self.agent.on_finished = self._on_agent_finished
         self.agent.on_operation_finished = self._on_operation_finished
         self.agent.on_operation_update = self._on_operation_update
+        self.agent.on_project_result = self._on_project_result
         self.agent.settings_ref = self.settings
         # «Що в цьому файлі» — роутер не бачить вікна, тож активний файл
         # редактора підставляє агент через цей провайдер.
@@ -1749,6 +1753,9 @@ class BlackChpokIDE(tk.Tk):
         # «модель недоступна», і здавалось, що вона взагалі не стартує
         # (реальний лог: старт о 19:03, вивантаження о 19:08, помилка о 19:10).
         self.chat.before_send = self._before_agent_request
+        self.chat.chat_id_provider = self._active_chat_id
+        self.chat.on_project_action = self._project_result_action
+        self.chat.on_project_refresh = self._refresh_project_results
         # Запит не стартує, якщо тека агента розійшлась із текою цього чату.
         self.chat.folder_guard = self._chat_folder_ready
         self.chat.on_title_change = self.header.set_title
@@ -1842,6 +1849,7 @@ class BlackChpokIDE(tk.Tk):
             on_run_next=self.run_next_task,
             on_add_task=self._queue_from_panel,
             on_open_file=self._open_project_file,
+            on_show_results=self._show_task_project_results,
             on_status=self.set_status,
             chat_id_provider=self._active_chat_id,
         )
@@ -2904,14 +2912,16 @@ class BlackChpokIDE(tk.Tk):
 
         def start_model() -> dict:
             """Підняти модель — найважливіше, тому без черги за скануванням."""
-            result: dict = {}
+            result: dict = {"selection": runtime.RuntimeSelection.capture(self.settings.llm)}
             try:
                 local = [p.name for p in hub.local_models()]
                 engine_ok = runtime.engine_installed()
+                native_ok = runtime.embedded_engine_available()
                 alive = self._server_alive()
                 plan = auto_setup.describe_model_setup(
                     self.settings, engine_installed=engine_ok,
                     local_models=local, server_alive=alive,
+                    native_available=native_ok,
                 )
                 result["plan"] = plan
                 # ── Порядок запуску моделі ─────────────────────────────────
@@ -2923,16 +2933,13 @@ class BlackChpokIDE(tk.Tk):
                 # Раніше умовою було ``not alive``, тобто нативний рушій
                 # узагалі не пробувався, поки не налаштовано зовнішній
                 # сервер — саме тому модель «не відповідала».
-                wants_native = bool(getattr(self.settings.engine, "native", True))
-                if (wants_native and engine_ok and local
+                if (local and plan.action in {"native-ready", "local-server-ready"}
                         and getattr(self.settings.engine, "auto_start", True)):
-                    result["started"] = self._autostart_local_model(local)
-                elif (not alive and engine_ok and local
-                        and plan.action == "local-server-ready"
-                        and getattr(self.settings.engine, "auto_start", True)):
-                    result["started"] = self._autostart_local_model(local)
+                    result["started"] = self._autostart_local_model(
+                        local, selection=result["selection"])
             except Exception as exc:  # noqa: BLE001
                 LOG.warning("Підбір моделі не вдався: %s", exc, exc_info=True)
+                result["started"] = runtime.ModelReadiness(reason="startup_failed")
             return result
 
         def work() -> None:
@@ -3035,55 +3042,62 @@ class BlackChpokIDE(tk.Tk):
         except (tk.TclError, AttributeError):
             pass
 
-    def _autostart_native_model(self) -> str:
-        """Завантажити модель у ВЛАСНИЙ рушій (без llama-server).
-
-        Модель береться з ``engine.native_model``; якщо там порожньо —
-        найбільший локальний GGUF. Порожній рядок у відповіді означає
-        «не вдалось», і тоді виклик переходить на сумісний шлях.
-        """
+    def _autostart_native_model(self, *, selection=None, should_stop=None) -> runtime.ModelReadiness:
+        """Load the selected native model on a worker and fence adoption."""
+        selection = selection or runtime.RuntimeSelection.capture(self.settings.llm)
+        if not runtime.embedded_url(selection.base_url):
+            return runtime.ModelReadiness(reason="selection_changed", base_url=selection.base_url)
+        if runtime._cancelled(should_stop):
+            return runtime.ModelReadiness(status="cancelled", reason="cancelled",
+                                          base_url=selection.base_url)
+        if runtime.RuntimeSelection.capture(self.settings.llm) != selection:
+            return runtime.ModelReadiness(reason="selection_changed", base_url=selection.base_url)
+        wanted = selection.model or str(self.settings.engine.native_model or "")
         try:
             entries = self.native_runtime.manager.local_models()
-        except Exception as exc:                     # noqa: BLE001
-            LOG.warning("Моделі для власного рушія недоступні: %s", exc)
-            return ""
-        wanted = str(getattr(self.settings.engine, "native_model", "") or "")
-        # ── Назва моделі могла зберегтись у ``llm.model`` ──────────────────
-        # Коли користувач обирав модель у хабі, назва писалась у
-        # ``llm.model``, а ``engine.native_model`` лишався порожнім. Через
-        # це автозапуск брав «найбільший файл», а не вибрану модель — а
-        # якщо назва була втрачена, шапка показувала «модель не вибрана»
-        # при сімox GGUF-файлах на диску. Тепер враховуємо обидва поля.
-        if not wanted:
-            wanted = str(getattr(self.settings.llm, "model", "") or "")
-        chosen = None
-        if wanted:
             chosen = next((item for item in entries
-                           if item.key == wanted or Path(item.name).name == wanted
-                           or item.path == wanted
-                           or Path(item.path).stem == wanted), None)
-        if chosen is None and entries:
-            chosen = max(entries, key=lambda item: item.size_gb)
-        if chosen is None:
-            return ""
-        # Параметри з налаштувань МУСЯТЬ застосовуватись: інакше користувач
-        # вибирає «24 шари» чи «f16-кеш», а рушій мовчки бере авто.
-        stored_layers = int(getattr(self.settings.engine, "native_gpu_layers", -1))
-        stored_cache = str(getattr(self.settings.engine, "native_cache_type", "") or "")
-        stored_flash = str(getattr(self.settings.engine, "native_flash_attn", "auto") or "auto")
-        try:
-            info = self.native_runtime.load_model(
-                chosen.path,
-                ctx=int(getattr(self.settings.engine, "ctx_size", 0) or 0),
-                gpu_layers=None if stored_layers == -1 else stored_layers,
-                cache_type=stored_cache,
-                flash_attn=stored_flash)
-        except Exception as exc:                     # noqa: BLE001
-            LOG.warning("Власний рушій не завантажив модель: %s", exc)
-            return f"{NATIVE_FAILURE_PREFIX}{exc}"[:120]
-        self._on_native_model(info.get("path") or chosen.path)
-        note = f" · ctx {info.get('context_actual', 0)}"
-        return f"власний рушій: {chosen.key}{note}"
+                           if runtime.model_identity_matches(wanted, item.path, native=True)
+                           or wanted == item.key), None) if wanted else None
+            configured = Path(str(self.settings.engine.model_path or ""))
+            if chosen is not None:
+                target = Path(chosen.path)
+            elif configured.is_file() and (not wanted or runtime.model_identity_matches(
+                    wanted, str(configured), native=True)):
+                target = configured
+            elif not wanted and entries:
+                target = Path(max(entries, key=lambda item: item.size_gb).path)
+            else:
+                return runtime.ModelReadiness(reason="model_not_loaded", model=wanted,
+                                              base_url=selection.base_url)
+            target = target.resolve()
+            ready = runtime.native_readiness(self.native_runtime, model=str(target),
+                                             base_url=selection.base_url,
+                                             should_stop=should_stop)
+            if not ready.ok:
+                if runtime._cancelled(should_stop):
+                    return runtime.ModelReadiness(status="cancelled", reason="cancelled")
+                layers = int(getattr(self.settings.engine, "native_gpu_layers", -1))
+                self.native_runtime.load_model(str(target),
+                    ctx=int(getattr(self.settings.engine, "ctx_size", 0) or 0),
+                    gpu_layers=None if layers == -1 else layers,
+                    cache_type=str(getattr(self.settings.engine, "native_cache_type", "") or ""),
+                    flash_attn=str(getattr(self.settings.engine, "native_flash_attn", "auto") or "auto"))
+            if runtime._cancelled(should_stop):
+                return runtime.ModelReadiness(status="cancelled", reason="cancelled")
+            if runtime.RuntimeSelection.capture(self.settings.llm) != selection:
+                return runtime.ModelReadiness(reason="selection_changed", base_url=selection.base_url)
+            ready = runtime.native_readiness(self.native_runtime, model=str(target),
+                                             base_url=selection.base_url,
+                                             should_stop=should_stop)
+            if ready.ok:
+                ready = self._adopt_runtime_result(selection, ready, native_path=str(target),
+                                                  should_stop=should_stop)
+            return ready
+        except Exception as exc:
+            LOG.warning("Native startup failed: %s", type(exc).__name__)
+            return runtime.ModelReadiness(reason="startup_failed", model=wanted,
+                                          base_url=selection.base_url, detail=type(exc).__name__)
+
     def _stop_managed_server(self, *, reason: str = "") -> bool:
         """Зупинити попередній керований рушій, щоб не тримати VRAM двічі.
 
@@ -3111,115 +3125,73 @@ class BlackChpokIDE(tk.Tk):
         LOG.info("Попередній рушій зупинено: %s", reason or "перезапуск")
         return True
 
-    def _autostart_local_model(self, local_names: list[str]) -> str:
-        """Підняти модель при старті IDE.
-
-        Два шляхи, і вибір між ними зберігається в налаштуваннях:
-
-        * ``engine.native`` — ВЛАСНИЙ рушій (``llama.dll`` у цьому процесі);
-        * інакше — сумісний ``llama-server`` (як було раніше).
-
-        Повертає короткий текст результату для панелі стану.
-        """
-        if getattr(self.settings.engine, "native", False):
-            native = self._autostart_native_model()
-            # УВАЖНО: помилка тут теж непорожній рядок. Раніше ``if native:
-            # return native`` вважав ПОВІДОМЛЕННЯ ПРО ПОМИЛКУ успіхом, і
-            # фолбек на llama-server не виконувався взагалі: користувач
-            # лишався без моделі, хоч робочий шлях був поруч.
-            if native and not native.startswith(NATIVE_FAILURE_PREFIX):
-                return native
-            if native:
-                LOG.warning("Власний рушій не стартував (%s) — пробую llama-server",
-                            native)
-            else:
-                LOG.warning("Власний рушій не стартував — пробую llama-server")
-        from .model_hub import models_dir
-
-        chosen = self.settings.engine.model_path or ""
-        path = Path(chosen) if chosen and Path(chosen).exists() else None
-        if path is None:
-            preferred = self.settings.llm.model
-            candidates = [models_dir() / name for name in local_names]
-            for candidate in candidates:
-                if preferred and preferred in candidate.name:
-                    path = candidate
-                    break
-            if path is None:
-                # Найбільша модель — зазвичай найрозумніша, яку вже скачали.
-                path = max(candidates, key=lambda p: p.stat().st_size if p.exists() else 0)
-        if not path or not path.exists():
-            return "немає файлу моделі"
-
+    def _autostart_local_model(self, local_names: list[str], *, selection=None,
+                              should_stop=None) -> runtime.ModelReadiness:
+        """Start only the selected local route; publish observed readiness."""
+        selection = selection or runtime.RuntimeSelection.capture(self.settings.llm)
+        lock = self._runtime_start_lock
+        while not lock.acquire(timeout=0.05):
+            if runtime._cancelled(should_stop):
+                return runtime.ModelReadiness(status="cancelled", reason="cancelled")
         try:
-            profile = hardware.detect()
-            choice = self.chat_choice(path)
-            # ── Один рушій, а не два ───────────────────────────────────────
-            # ЗАМІРЯНО ЖИВИМ ПРОГОНОМ: після вивантаження через простій
-            # ``launch_with_recovery`` підняв НОВИЙ сервер на 8081 (8080 ще
-            # не встиг звільнитись), а ``settings.llm.base_url`` на мить
-            # лишався на 8080. Два процеси ``llama-server`` одночасно
-            # тримали VRAM: 7.7 + 7.7 ГБ на картці 12 ГБ.
-            #
-            # Тепер старий керований сервер зупиняємо ПЕРЕД запуском нового.
-            self._stop_managed_server(reason="перезапуск перед підйомом моделі")
-            # ── Зір: приєднуємо візуальний проєктор, якщо він є ────────────
-            # Без ``--mmproj`` мультимодальна модель НЕ бачить зображень:
-            # llama.cpp приймає картинку в запиті, але модель її не читає.
+            if runtime._cancelled(should_stop):
+                return runtime.ModelReadiness(status="cancelled", reason="cancelled")
+            if runtime.RuntimeSelection.capture(self.settings.llm) != selection:
+                return runtime.ModelReadiness(reason="selection_changed", base_url=selection.base_url)
+            if runtime.embedded_url(selection.base_url):
+                return self._autostart_native_model(selection=selection, should_stop=should_stop)
+            plan = auto_setup.describe_model_setup(self.settings,
+                engine_installed=runtime.engine_installed(), local_models=local_names,
+                server_alive=False, native_available=False)
+            if plan.action != "local-server-ready":
+                return runtime.model_readiness(selection.base_url, model=selection.model,
+                    api_key=selection.api_key, should_stop=should_stop)
+            configured = Path(str(self.settings.engine.model_path or ""))
+            candidates = [hub.models_dir() / name for name in local_names]
+            if configured.is_file():
+                candidates.insert(0, configured)
+            candidates = [item for item in candidates if item.is_file()
+                          and (not selection.model or runtime.model_identity_matches(
+                              selection.model, str(item), native=True))]
+            if not candidates:
+                return runtime.ModelReadiness(reason="model_not_loaded", model=selection.model,
+                                              base_url=selection.base_url)
+            path = candidates[0].resolve()
+            existing = runtime.owned_server_for(selection,
+                (getattr(self, "_managed_server", None),
+                 getattr(getattr(self, "model_hub", None), "server", None)), allow_stopped=True)
+            if existing is not None and existing.running:
+                ready = runtime.model_readiness(existing.base_url, model=selection.model,
+                    api_key=selection.api_key, should_stop=should_stop)
+                if ready.ok:
+                    return ready
+                return ready  # A running wrong/unauthorized model is not replaced silently.
             projector = hub.vision_projector_for(path)
-            # ── Запуск із автоматичним відновленням ────────────────────────
-            # Раніше тут був один-єдиний шанс: якщо GPU не впорався з
-            # контекстом, агент писав «сервер не піднявся» і лишав
-            # користувача без моделі. Тепер ``launch_with_recovery`` сам
-            # зменшує контекст і offload, аж до чистого CPU, і повертає
-            # справжню причину, якщо не допомогло жодне.
-            servers, detail = runtime.launch_with_recovery(
-                path,
-                choice=choice,
-                profile=profile,
-                alias=path.stem,
+            launched = runtime.launch_with_readiness(path, choice=self.chat_choice(path),
+                profile=hardware.detect(), alias=selection.model or path.stem,
+                api_key=selection.api_key,
                 mmproj_path=str(projector) if projector else "",
-                on_status=lambda text: self._ui_call(self.set_status, text),
-            )
-            if not servers:
-                return f"сервер не піднявся: {detail[:160]}"
-            server = servers[-1]
-            self._managed_server = server
-            base_url = server.base_url
-            used_plan = server.config.plan
-            self.settings.llm.base_url = base_url
-            self.settings.llm.model = path.stem
-            self.settings.llm.api_key = runtime.MANAGED_API_KEY
-            self.settings.engine.managed = True
-            self.settings.engine.model_path = str(path)
-            self.settings.engine.port = server.config.port
-            self.settings.engine.ctx_size = int(
-                (used_plan.ctx_size if used_plan else 0) or 0)
-            self.settings.save()
-            # Смуга статистики має показувати реальне вікно контексту.
-            self._context_limit = int((used_plan.ctx_size if used_plan else 0) or 0)
-            self._ui_call(self._apply_context_limit)
-            # ── Порт міг змінитись (8080 зайнятий) ─────────────────────────
-            # Саме тут народжувалась розбіжність «інтерфейс показує одну
-            # адресу, а запити йдуть на іншу». Стан сервера скидаємо й
-            # опитуємо ЗАНОВО за новою адресою — тоді і вікно, і агент
-            # бачать той самий порт і те саме вікно контексту.
-            try:
-                self.server_state.set_local(running=True)
-                self.server_state.invalidate(reason="модель запущено")
-                self.server_state.refresh(background=True)
-            except (AttributeError, tk.TclError):
-                LOG.debug("Стан сервера не оновлено після запуску моделі",
-                          exc_info=True)
-            self._invalidate_model_state(reason="модель запущено")
-            # Прапорець зору для агента: передавати знімки як зображення
-            # можна ЛИШЕ тоді, коли сервер справді запущено з проєктором.
-            self.refresh_agent_vision()
-            note = (f" · зір: {projector.name}" if projector else "")
-            return f"модель запущено: {path.stem}{note}"
-        except Exception as exc:  # noqa: BLE001 - показуємо причину
-            LOG.warning("Автозапуск моделі не вдався: %s", exc, exc_info=True)
-            return f"автозапуск не вдався: {exc}"
+                should_stop=should_stop,
+                on_status=lambda text: self._ui_call(self.set_status, text))
+            if not launched.ok:
+                return launched
+            if (runtime._cancelled(should_stop)
+                    or runtime.RuntimeSelection.capture(self.settings.llm) != selection):
+                launched.server.stop(timeout=1.0)
+                return runtime.ModelReadiness(
+                    status="cancelled" if runtime._cancelled(should_stop) else "unavailable",
+                    reason="cancelled" if runtime._cancelled(should_stop) else "selection_changed")
+            adopted = self._adopt_runtime_result(selection, launched, server=launched.server,
+                                                 model_path=str(path), should_stop=should_stop)
+            if not adopted.ok:
+                launched.server.stop(timeout=1.0)
+            return adopted
+        except Exception as exc:
+            LOG.warning("Managed startup failed: %s", type(exc).__name__)
+            return runtime.ModelReadiness(reason="startup_failed", model=selection.model,
+                                          base_url=selection.base_url, detail=type(exc).__name__)
+        finally:
+            lock.release()
 
     def chat_choice(self, path: Path | str):
         """Оцінити модель за назвою файлу (для параметрів запуску)."""
@@ -3275,54 +3247,32 @@ class BlackChpokIDE(tk.Tk):
             LOG.warning("Модель офлайн після автозапуску: %s", detail[:160])
 
     def _after_auto_setup(self, result: dict) -> None:
-        """Стан після спроби підняти модель (скіли приходять окремо).
-
-        ``installed`` тут може бути порожнім: скіли генеруються ПІСЛЯ моделі
-        й показуються через :meth:`_after_skills_ready`. Раніше все робилось
-        одним викликом, і модель чекала, поки доскане проєкт.
-        """
+        """Render the typed observed startup outcome; never infer success from prose."""
         self._setup_busy = False
-        installed = result.get("installed") or []
         plan = result.get("plan")
-        started = str(result.get("started") or "").strip()
-        parts: list[str] = []
-        if installed:
-            parts.append(f"створено скілів: {len(installed)}")
-        if plan is not None:
-            parts.append(f"модель: {plan.action}")
-            if getattr(plan, "note", ""):
-                self._setup_note = plan.note
-        # ── Результат АВТОЗАПУСКУ моделі ──────────────────────────────────
-        # ``result["started"]`` записувався у фоні, але ніде не читався:
-        # причина невдачі автозапуску губилась, і користувач бачив лише
-        # «модель: local-server-ready», хоч сервер так і не піднявся.
-        if started:
-            if started.startswith(NATIVE_FAILURE_PREFIX) or started.startswith("сервер не піднявся"):
-                parts.append(f"запуск: {started[:120]}")
-                self.set_status("Автозапуск моделі не вдався · " + started[:160])
-                try:
-                    self.header_bar.set_model_status(False, detail=started[:120])
-                except (tk.TclError, AttributeError):
-                    pass
-            else:
-                parts.append(f"модель піднято: {started[:60]}")
-                # ── Головне: після успішного автозапуску показати ОНЛАЙН ──
-                # Дефект, через який користувач бачив «модель не стартує»:
-                # рушій піднімався (у лозі видно «Старт рушія» й завантаження
-                # моделі), але статус у шапці лишався «ОФЛАЙН», бо після
-                # автозапуску ніхто не оновлював ні стан, ні адресу. Тепер
-                # перевіряємо ФАКТИЧНО й показуємо правду.
-                self._confirm_model_online(started)
-        if parts:
-            self.set_status("Автоналагодження · " + " · ".join(parts))
-        # ── MCP після моделі ─────────────────────────────────────────────
-        # Вимога порядку: спершу модель, потім MCP. Раніше MCP стартував
-        # через 400 мс, а автозапуск моделі — через 900 мс, тобто MCP
-        # піднімався ДО моделі й міг упасти саме через це.
-        if started and not started.startswith(NATIVE_FAILURE_PREFIX) \
-                and "не піднявся" not in started:
-            self.after(200, self._load_mcp_async)
-        # Стартовий екран має показати реальний стан скілів і моделі.
+        started = result.get("started")
+        if isinstance(started, runtime.ModelReadiness):
+            current = runtime.RuntimeSelection.capture(self.settings.llm)
+            if not started.ok and result.get("selection") not in (None, current):
+                return
+            if (started.ok and (current.base_url.rstrip("/") != started.base_url.rstrip("/")
+                    or not runtime.model_identity_matches(current.model, started.model,
+                        native=runtime.embedded_url(current.base_url)))):
+                return
+            note = i18n.tr("runtime." + started.reason)
+            self._setup_note = note
+            self.set_status(note)
+            try:
+                self.header_bar.set_model_status(started.ok, detail=note)
+                self.chat.set_online(started.ok, note)
+            except (tk.TclError, AttributeError):
+                pass
+            if started.ok:
+                self.after(200, self._load_mcp_async)
+        elif plan is not None:
+            self._setup_note = str(plan.note or "")
+            if self._setup_note:
+                self.set_status(self._setup_note)
         if getattr(self, "_welcome_shown", False):
             try:
                 self.welcome.set_workspace(self.settings.workspace)
@@ -3796,7 +3746,9 @@ class BlackChpokIDE(tk.Tk):
         model = self.settings.llm.model or "модель не вибрана"
         self.agent.llm_settings = self.settings.llm
         self.agent.agent_settings = self.settings.agent
-        self.chat.set_online(bool(self.settings.llm.model))
+        self._model_proved_online = False
+        self._alive_cache = (False, time.time())
+        self.chat.set_online(False, i18n.tr("runtime.loading"))
         # ── Зір перераховується РАЗОМ із моделлю ──────────────────────────
         # Раніше ``vision_enabled`` оновлювався лише у трьох місцях
         # (автозапуск, хаб, хмара) — і НЕ тут. Через це після вибору моделі
@@ -3825,6 +3777,7 @@ class BlackChpokIDE(tk.Tk):
         # користувача це виглядало як «дві різні моделі вибрані».
         self._sync_model_labels()
         self.set_status(f"Модель: {model} @ {self.settings.llm.base_url}")
+        self._verify_current_endpoint_async(providers.current_entry(self.settings))
 
     def _invalidate_model_state(self, *, reason: str = "") -> None:
         """Скинути все похідне від моделі: контекст, схеми, стан сервера.
@@ -4713,66 +4666,48 @@ class BlackChpokIDE(tk.Tk):
             LOG.debug("Не вдалось оновити бейдж черги", exc_info=True)
 
     def _reconcile_server_url(self) -> None:
-        """Узгодити адресу сервера з тим, що СПРАВДІ слухає.
-
-        Навіщо. Порт рушія «плаває»: якщо 8080 займає інша програма (Steam
-        на цій машині), llama-server бере 8081 — а в налаштуваннях лишається
-        8080. Тоді кожен запит дістає HTTP 404, і в інтерфейсі це виглядає
-        як «модель не працює», хоч вона працює.
-
-        Функція НЕ вгадує: якщо нічого не відповідає, налаштування не
-        змінюються й великий статус показує офлайн. Зміна відбувається лише
-        тоді, коли робочий сервер справді знайдено.
-
-        ВАЖЛИВО про швидкість. Перевірка ``server_responds`` на непіднятому
-        сервері коштує до 4.6 с (три HTTP-спроби, кожна впирається в
-        таймаут — на цій машині connect до закритого порту чекає весь
-        таймаут). Раніше це виконувалось у ГОЛОВНОМУ потоці під час
-        першого кадру, і старт займав 6.3 с. Тепер сама перевірка йде у
-        фоновий потік, а результат застосовується через ``_ui_call`` —
-        інтерфейс малюється одразу, адреса узгоджується за секунду-дві.
-        """
-        configured = str(self.settings.llm.base_url or "")
-        # Вбудований рушій: порту немає й «плавати» нічому. Раніше тут
-        # виконувався пошук по 8 портах, і для ``native://blackchpok``
-        # шукати було нічого — лише гаяно час.
-        if runtime.embedded_url(configured):
+        """Reconcile only an exact IDE-owned server, without scanning other ports."""
+        selected = runtime.RuntimeSelection.capture(self.settings.llm)
+        if runtime.embedded_url(selected.base_url) or getattr(self, "_reconcile_running", False):
             return
-        low = configured.lower()
-        if configured and not any(marker in low for marker in
-                                  ("127.0.0.1", "localhost", "0.0.0.0")):
-            return   # хмара/зовнішній сервер: порт не «плаває»
-        if getattr(self, "_reconcile_running", False):
+        server = runtime.owned_server_for(selected,
+            (getattr(self, "_managed_server", None),
+             getattr(getattr(self, "model_hub", None), "server", None)))
+        if server is None or server.base_url.rstrip("/") == selected.base_url.rstrip("/"):
             return
         self._reconcile_running = True
-        key = str(self.settings.llm.api_key or "")
-
         def work() -> None:
-            found = ""
             try:
-                if configured and runtime.server_responds(configured,
-                                                          api_key=key):
-                    return
-                found = runtime.discover_server_url(configured, api_key=key)
-            except Exception:  # noqa: BLE001 - узгодження не має ламати старт
-                LOG.debug("Узгодження адреси сервера не вдалось", exc_info=True)
-                return
+                ready = runtime.model_readiness(server.base_url, model=selected.model,
+                                                api_key=selected.api_key)
+                if ready.ok:
+                    self._ui_call(lambda: self._apply_reconciled_url(
+                        selected.base_url, ready.base_url, selection=selected,
+                        server=server, readiness=ready))
             finally:
                 self._reconcile_running = False
-            if found and found.rstrip("/") != configured.rstrip("/"):
-                self._ui_call(lambda: self._apply_reconciled_url(configured, found))
+        threading.Thread(target=work, daemon=True, name="reconcile-owned-runtime").start()
 
-        threading.Thread(target=work, daemon=True,
-                         name="reconcile-server-url").start()
-
-    def _apply_reconciled_url(self, configured: str, found: str) -> None:
-        """Застосувати знайдену адресу (уже в головному потоці)."""
-        LOG.info("Адреса сервера узгоджена: %s → %s", configured, found)
+    def _apply_reconciled_url(self, configured: str, found: str, *, selection=None,
+                              server=None, readiness=None) -> None:
+        """Apply only the still-current, authenticated, owned-server result."""
+        if (selection is None or server is None
+                or not isinstance(readiness, runtime.ModelReadiness) or not readiness.ok
+                or runtime.RuntimeSelection.capture(self.settings.llm) != selection
+                or configured != selection.base_url or found != readiness.base_url
+                or not server.running or server.base_url.rstrip("/") != found.rstrip("/")):
+            return
+        owned = runtime.owned_server_for(selection,
+            (getattr(self, "_managed_server", None),
+             getattr(getattr(self, "model_hub", None), "server", None)))
+        if owned is not server or not runtime.model_identity_matches(selection.model, readiness.model):
+            return
         self.settings.llm.base_url = found
-        self.settings.llm.api_key = runtime.MANAGED_API_KEY
-        safe.call_quiet(self.settings.save, where="збереження адреси сервера")
+        # The credential used to authenticate this exact endpoint is unchanged.
+        safe.call_quiet(self.settings.save, where="owned runtime selection")
         self.agent.llm_settings = self.settings.llm
-        self.set_status(f"Адресу сервера узгоджено з робочою: {found}")
+        self._invalidate_model_state(reason="owned runtime ready")
+        self.set_status(i18n.tr("runtime.ready"))
 
     def _adopt_local_model(self) -> None:
         """Підхопити локальну модель, якщо в налаштуваннях назва порожня.
@@ -5310,17 +5245,10 @@ class BlackChpokIDE(tk.Tk):
             self.set_status(f"Файл не знайдено: {clean}")
 
     # ── простій: вивантаження моделі з відеокарти ──────────────────────────
-    def _wake_model(self) -> None:
-        """Підняти локальну модель, якщо її вивантажили під час простою."""
-        if self.model_keeper.loaded:
-            return
-        local = []
-        try:
-            local = [p.name for p in hub.local_models() if p.suffix.lower() == ".gguf"]
-        except Exception:  # noqa: BLE001 - хаб може бути недоступний
-            pass
-        if local:
-            self._autostart_local_model(local)
+    def _wake_model(self, *, should_stop=None) -> runtime.ModelReadiness:
+        """Prepare the existing selection without adopting another provider."""
+        selected = runtime.RuntimeSelection.capture(self.settings.llm)
+        return self._prepare_agent_runtime(selected, should_stop)
 
     def _wake_native_model(self) -> bool:
         """Завантажити модель назад у власний рушій після простою."""
@@ -5334,11 +5262,139 @@ class BlackChpokIDE(tk.Tk):
             return False
 
     def _before_agent_request(self) -> None:
-        """Перед кожним запитом: підняти модель, якщо її вивантажив простій."""
-        try:
-            self._wake_model_if_needed()
-        except Exception:  # noqa: BLE001 - підйом не має блокувати запит
-            LOG.debug("Підйом моделі перед запитом не вдався", exc_info=True)
+        """Cheap UI activity notification; loading belongs to the runner worker."""
+        keeper = getattr(self, "model_keeper", None)
+        if keeper is not None:
+            keeper.touch()
+
+    def _adopt_runtime_result(self, selected, ready, *, server=None, model_path="",
+                             native_path="", should_stop=None) -> runtime.ModelReadiness:
+        """Commit a prepared route on Tk after a cancellable selection fence."""
+        if not isinstance(ready, runtime.ModelReadiness) or not ready.ok:
+            return ready if isinstance(ready, runtime.ModelReadiness) else runtime.ModelReadiness()
+        if selected.model and not runtime.model_identity_matches(selected.model, ready.model,
+                native=runtime.embedded_url(selected.base_url)):
+            return runtime.ModelReadiness(reason="model_mismatch", base_url=selected.base_url)
+        completed = threading.Event()
+        abandoned = threading.Event()
+        outcome = {"value": runtime.ModelReadiness(reason="unavailable")}
+
+        def refusal(reason):
+            return runtime.ModelReadiness(status="cancelled" if reason == "cancelled" else "unavailable",
+                reason=reason, model=selected.model, base_url=selected.base_url)
+
+        def apply() -> None:
+            try:
+                if abandoned.is_set() or runtime._cancelled(should_stop) or getattr(self, "_closing", False):
+                    outcome["value"] = refusal("cancelled")
+                    return
+                if runtime.RuntimeSelection.capture(self.settings.llm) != selected:
+                    outcome["value"] = refusal("selection_changed")
+                    return
+                if native_path:
+                    actual = runtime.native_readiness(self.native_runtime, model=native_path,
+                                                      base_url=selected.base_url)
+                    if not actual.ok:
+                        outcome["value"] = actual
+                        return
+                    self._on_native_model(native_path, selection=selected)
+                    outcome["value"] = runtime.native_readiness(self.native_runtime,
+                        model=self.settings.llm.model, base_url=self.settings.llm.base_url)
+                    return
+                if (server is None or not server.running
+                        or server.base_url.rstrip("/") != ready.base_url.rstrip("/")
+                        or str(server.config.api_key or "") != selected.api_key
+                        or runtime.owned_server_for(selected, (server,)) is not server):
+                    outcome["value"] = refusal("selection_changed")
+                    return
+                self.settings.llm.base_url = ready.base_url
+                self.settings.llm.model = selected.model or ready.model
+                # No credential substitution: this exact key authenticated the
+                # observed endpoint and was used when creating an owned process.
+                if model_path:
+                    self._managed_server = server
+                    self.settings.engine.managed = True
+                    self.settings.engine.model_path = model_path
+                    self.settings.engine.port = server.config.port
+                if ready.context_observed:
+                    self.settings.engine.ctx_size = ready.context
+                    self._context_limit = ready.context
+                    self._apply_context_limit()
+                self.settings.save()
+                self._invalidate_model_state(reason="owned runtime ready")
+                self.refresh_agent_vision()
+                outcome["value"] = ready
+            except Exception as exc:
+                LOG.warning("Runtime adoption failed: %s", type(exc).__name__)
+                outcome["value"] = refusal("startup_failed")
+            finally:
+                completed.set()
+
+        if threading.current_thread() is threading.main_thread():
+            apply()
+        else:
+            self._ui_call(apply)
+            deadline = time.monotonic() + 10.0
+            while not completed.wait(0.05):
+                if (runtime._cancelled(should_stop) or getattr(self, "_closing", False)
+                        or time.monotonic() >= deadline):
+                    abandoned.set()
+                    return refusal("cancelled" if runtime._cancelled(should_stop) else "unavailable")
+        return outcome["value"]
+
+    def _prepare_agent_runtime(self, selected, should_stop=None) -> runtime.ModelReadiness:
+        """Worker-only gate for the exact selected model, URL and credentials."""
+        def refusal(reason):
+            return runtime.ModelReadiness(status="cancelled" if reason == "cancelled" else "unavailable",
+                reason=reason, model=selected.model, base_url=selected.base_url)
+        def changed():
+            return runtime.RuntimeSelection.capture(self.settings.llm) != selected
+        if runtime._cancelled(should_stop):
+            return refusal("cancelled")
+        if changed():
+            return refusal("selection_changed")
+        if runtime.embedded_url(selected.base_url):
+            # AgentRunner._prepare_native_context already loaded it on this worker.
+            ready = runtime.native_readiness(self.native_runtime, model=selected.model,
+                base_url=selected.base_url, should_stop=should_stop)
+        else:
+            owned = runtime.owned_server_for(selected,
+                (getattr(self, "_managed_server", None),
+                 getattr(getattr(self, "model_hub", None), "server", None)), allow_stopped=True)
+            endpoint = owned.base_url if owned is not None and owned.running else selected.base_url
+            ready = runtime.model_readiness(endpoint, model=selected.model,
+                api_key=selected.api_key, should_stop=should_stop)
+            if runtime._cancelled(should_stop):
+                return refusal("cancelled")
+            if changed():
+                return refusal("selection_changed")
+            if ready.ok and endpoint.rstrip("/") != selected.base_url.rstrip("/"):
+                if owned is None or not owned.running:
+                    return refusal("selection_changed")
+                ready = self._adopt_runtime_result(selected, ready, server=owned,
+                                                  should_stop=should_stop)
+            elif not ready.ok and ready.reason in {"unavailable", "model_not_loaded"}:
+                # The pure plan preserves external selections even when local
+                # weights happen to be installed. Never scan unrelated listeners.
+                names = [item.name for item in hub.local_models()]
+                plan = auto_setup.describe_model_setup(self.settings,
+                    engine_installed=runtime.engine_installed(), local_models=names,
+                    server_alive=False, native_available=False)
+                if plan.action == "local-server-ready":
+                    ready = self._autostart_local_model(names, selection=selected,
+                                                       should_stop=should_stop)
+        if runtime._cancelled(should_stop):
+            return refusal("cancelled")
+        current = runtime.RuntimeSelection.capture(self.settings.llm)
+        if (current.api_key != selected.api_key
+                or (ready.ok and (current.base_url.rstrip("/") != ready.base_url.rstrip("/")
+                    or not runtime.model_identity_matches(current.model, ready.model,
+                        native=runtime.embedded_url(current.base_url))))):
+            return refusal("selection_changed")
+        if ready.ok:
+            self._model_unloaded_by_idle = False
+            self.model_keeper.touch()
+        return ready
 
     def _chat_folder_ready(self) -> bool:
         """Fail closed unless the chat, window, runner and registry agree."""
@@ -5451,43 +5507,12 @@ class BlackChpokIDE(tk.Tk):
         except (tk.TclError, AttributeError):
             pass
 
-    def _wake_model_if_needed(self) -> bool:
-        """Підняти модель, якщо її вивантажив простій. ``True`` — підняли.
-
-        Викликається ПЕРЕД відправкою запиту агенту: користувач повернувся
-        після паузи, модель уже не в пам'яті, і без цього кожен такий
-        запит закінчувався б «модель недоступна».
-        """
+    def _wake_model_if_needed(self, *, should_stop=None) -> bool:
+        """Worker compatibility path; clear idle state only after observed readiness."""
         if not getattr(self, "_model_unloaded_by_idle", False):
             return False
-        keeper = getattr(self, "model_keeper", None)
-        if keeper is None:
-            return False
-        if keeper.loaded:
-            # Модель уже десь завантажена — просто знімаємо прапорець.
-            self._model_unloaded_by_idle = False
-            return False
-        try:
-            self.model_keeper.touch()
-            ok = keeper.reload()
-        except Exception as exc:  # noqa: BLE001 - підйом не має ламати запит
-            LOG.warning("Модель не піднялась після простою: %s", exc,
-                        exc_info=True)
-            return False
-        if ok:
-            self._model_unloaded_by_idle = False
-            # Модель піднялась — контекст і набір схем МОЖУТЬ бути іншими.
-            # Скидаємо їх, щоб перший же запит не пішов із старим вікном.
-            self._invalidate_model_state(reason="модель піднято після простою")
-            try:
-                self.server_state.set_local(running=True)
-                self.server_state.refresh(background=True)
-            except (AttributeError, tk.TclError):
-                LOG.debug("Стан сервера не оновлено після підйому", exc_info=True)
-            self.set_status("Модель знову завантажена — виконую запит.")
-            LOG.info("Модель піднято назад після простою")
-            return True
-        return False
+        ready = self._wake_model(should_stop=should_stop)
+        return bool(ready.ok)
 
     def restart_model_server(self) -> None:
         """Restart the actual IDE-owned model, without touching external servers."""
@@ -6036,22 +6061,20 @@ class BlackChpokIDE(tk.Tk):
         self._update_queue_badge()
 
     def _open_project_file(self, name: str) -> None:
-        """Відкрити файл кроку в редакторі (шлях відносний до проєкту)."""
+        """Open only this exact path within the active workspace."""
         root = self._project_root()
         if root is None:
-            self.set_status("Спершу вибери теку проєкту.")
+            self.set_status(i18n.tr("activity.unavailable_file"))
             return
-        candidate = Path(name)
-        if not candidate.is_absolute():
-            candidate = Path(root) / name
-        if not candidate.exists():
-            # Модель могла вказати лише ім'я файлу — шукаємо в проєкті.
-            found = next(iter(Path(root).rglob(Path(name).name)), None)
-            if found is None:
-                self.set_status(f"Файл не знайдено: {name}")
-                return
-            candidate = found
-        self.open_path(candidate)
+        try:
+            root = Path(root).resolve()
+            target = (root / str(name)).resolve()
+            if not target.is_relative_to(root) or not target.is_file():
+                raise ValueError("Unavailable workspace file")
+        except (OSError, ValueError, RuntimeError):
+            self.set_status(i18n.tr("activity.unavailable_file"))
+            return
+        self.open_path(target)
 
     def replan_now(self) -> None:
         """Попросити модель перепланувати залишок робочого плану.
@@ -6356,6 +6379,11 @@ class BlackChpokIDE(tk.Tk):
             except Exception:  # noqa: BLE001 - перевірка не має ламати хід
                 LOG.debug("Текст кроку не прочитано", exc_info=True)
         wanted = task_executor.TaskValidator.paths_in_task_text(step_text)
+        if task_id:
+            task = self.task_queue.get(task_id)
+            if task is not None and (task.operation_scope or task.result_files):
+                verdict = task_executor.TaskValidator(lambda: root).validate(task, text)
+                return verdict.ok, verdict.reason
         if wanted:
             missing_steps = [name for name in sorted(wanted)
                              if not task_executor.TaskValidator.workspace_file(root, name)]
@@ -6670,6 +6698,194 @@ class BlackChpokIDE(tk.Tk):
         self._ui_call(self.set_status, message)
         self._ui_call(self._update_queue_badge)
 
+    def _on_project_result(self, context, artifact) -> bool:
+        """Acknowledge actual file metadata only after its scoped durable save."""
+        return self.task_queue.record_project_result(context, artifact)
+
+    def _project_result_scope_current(self, scope: dict) -> bool:
+        """Fence worker replies to the current workspace, chat and attempt.
+
+        This compares cached identifiers only. File resolution and hashing
+        are performed by the result worker, never during a Tk repaint.
+        """
+        if not scope or scope.get("chat_id", "") != self._active_chat_id():
+            return False
+        def path_key(value):
+            return os.path.normcase(os.path.abspath(str(value or "")))
+        if not scope.get("workspace") or path_key(scope["workspace"]) != path_key(self.workspace):
+            return False
+        if scope.get("live") and scope.get("turn_id") != getattr(self.agent, "_project_turn_id", ""):
+            return False
+        task_id = scope.get("task_id", "")
+        if task_id:
+            task = self.task_queue.get(task_id)
+            if (task is None or task.chat_id != scope["chat_id"]
+                    or task.operation_chat_id != scope["chat_id"]
+                    or task.operation_dispatch_id != scope.get("dispatch_id")
+                    or path_key(task.operation_workspace) != path_key(scope["workspace"])):
+                return False
+        return True
+
+    def _present_project_result(self, data: dict) -> None:
+        """Project a scoped executor event into the existing embedded file tab."""
+        if data.get("version") != 1:
+            return
+        scope = {key: str(data.get(key) or "") for key in
+                 ("workspace", "chat_id", "task_id", "dispatch_id", "turn_id")}
+        scope["live"] = True
+        scope["truncated"] = data.get("truncated") is True
+        if not self._project_result_scope_current(scope):
+            return
+        previous = getattr(self.chat, "_project_result_scope", {})
+        if (previous and not previous.get("live")
+                and previous.get("task_id") != scope["task_id"]):
+            return  # Keep the task history the user is explicitly inspecting.
+        try:
+            rows = project_results.parse_artifacts(data.get("artifacts", []))
+        except (TypeError, ValueError):
+            return
+        status = str(data.get("task_status") or "running")
+        task = self.task_queue.get(scope["task_id"]) if scope["task_id"] else None
+        if task is not None and not task.active:
+            status = task.status
+        first_files = bool(rows) and not getattr(self.chat, "_project_result_rows", ())
+        self.chat.show_project_results(rows, scope=scope, task_status=status,
+                                       activate=first_files)
+        if data.get("complete") and rows:
+            self.file_tree.refresh()
+
+    def _show_task_project_results(self, task, path: str = "") -> None:
+        """Restore task results as historical records, then check them in a worker."""
+        scope = {"workspace": str(task.operation_workspace or ""),
+                 "chat_id": str(task.operation_chat_id or task.chat_id or ""),
+                 "task_id": task.id, "dispatch_id": task.operation_dispatch_id,
+                 "turn_id": "", "live": False,
+                 "truncated": getattr(task, "result_files_truncated", False) is True}
+        if not self._project_result_scope_current(scope):
+            self.set_status(i18n.tr("result.scope_changed"))
+            return
+        try:
+            rows = project_results.historical_snapshot(
+                project_results.parse_artifacts(task.result_files))
+        except (TypeError, ValueError):
+            rows = ()
+        selected = next((item for item in rows if item.path == path), None)
+        if selected is not None:
+            # A Task Center selection may be outside the dock's visible cap.
+            # Bring that exact artifact into view before showing its metadata.
+            rows = (selected,) + tuple(item for item in rows if item.path != path)
+        self.chat.show_project_results(rows, scope=scope, task_status=task.status,
+                                       activate=True)
+        if selected is not None:
+            self.chat.project_results_view.select_path(path)
+            self._project_result_action(selected, "open")
+        elif rows:
+            self._refresh_project_results()
+
+    def _refresh_project_results(self) -> None:
+        chat = self.chat
+        scope = dict(getattr(chat, "_project_result_scope", {}))
+        if not self._project_result_scope_current(scope):
+            chat.project_results_view.show_status(i18n.tr("result.scope_changed"),
+                                                   clear_content=True)
+            return
+        rows = tuple(chat._project_result_rows)
+        revision = chat._project_result_revision
+        token = object()
+        self._project_result_request = token
+        chat.project_results_view.set_busy(True)
+
+        def current():
+            return (getattr(self, "_project_result_request", None) is token
+                    and chat._project_result_revision == revision
+                    and chat._project_result_scope == scope
+                    and self._project_result_scope_current(scope))
+
+        def finish(verified):
+            if not current():
+                return
+            chat.show_project_results(verified, scope=scope,
+                                      task_status=chat._project_result_status)
+
+        def work():
+            try:
+                verified = project_results.verified_snapshot(Path(scope["workspace"]), rows)
+            except (OSError, ValueError, RuntimeError):
+                verified = project_results.historical_snapshot(rows)
+            self._ui_call(finish, verified)
+
+        threading.Thread(target=work, name="refresh-project-results", daemon=True).start()
+
+    def _project_result_action(self, artifact, action: str) -> None:
+        """Inspect an exact revision off Tk and discard obsolete callbacks."""
+        chat = self.chat
+        view = chat.project_results_view
+        scope = dict(getattr(chat, "_project_result_scope", {}))
+        if (action not in {"open", "diff", "preview"}
+                or artifact not in chat._project_result_rows
+                or not self._project_result_scope_current(scope)):
+            view.show_status(i18n.tr("result.scope_changed"), clear_content=True)
+            return
+        revision = chat._project_result_revision
+        token = object()
+        self._project_result_request = token
+        controller = getattr(self, "app", None)
+        view.set_busy(True)
+
+        def current():
+            return (getattr(self, "_project_result_request", None) is token
+                    and chat._project_result_revision == revision
+                    and chat._project_result_scope == scope
+                    and self._project_result_scope_current(scope))
+
+        def finish(result):
+            if not current():
+                return
+            rows = tuple(result.artifact if item.path == artifact.path else item
+                         for item in chat._project_result_rows)
+            chat.show_project_results(rows, scope=scope,
+                                      task_status=chat._project_result_status)
+            if result.reason:
+                view.show_status(i18n.tr("result." + result.reason), clear_content=True)
+                return
+            if action == "diff":
+                view.show_diff(artifact.path, result.text)
+            elif action == "open":
+                view.show_text(result.text, title=artifact.path)
+                editor = self.tabs.by_path(result.path)
+                unsaved = editor is not None and bool(editor.modified or editor.text.edit_modified())
+                self.open_path(result.path, content_snapshot=(result.text, "utf-8"))
+                if unsaved:
+                    view.show_status(message_id="result.editor_unsaved")
+                else:
+                    view.show_status(message_id="result.opened", path=artifact.path)
+            elif controller is self.app and controller.running:
+                self.toggle_preview(True)
+                if not self.live_preview.adopt_running():
+                    self.live_preview.open_url(controller.url)
+                view.show_status(message_id="result.preview_ready", path=artifact.path)
+
+        def work():
+            from dataclasses import replace
+            result = project_result_actions.inspect_file(Path(scope["workspace"]), artifact, action)
+            if not current():
+                return
+            if action == "preview" and not result.reason:
+                ok = False
+                if controller is not None:
+                    try:
+                        ok = controller.start_static_preview(
+                            artifact.path, workspace=Path(scope["workspace"]),
+                            expected_sha256=artifact.sha256,
+                            should_stop=lambda: not current())
+                    except (OSError, ValueError, RuntimeError):
+                        LOG.debug("Recorded file preview unavailable", exc_info=True)
+                if not ok:
+                    result = replace(result, reason="web_preview_unavailable")
+            self._ui_call(finish, result)
+
+        threading.Thread(target=work, name="inspect-project-result", daemon=True).start()
+
     def _on_operation_update(self, context, summary: dict) -> bool:
         recorded = self.task_queue.record_operation_summary(context, summary)
         if self.task_queue.operation_task(context) is not None:
@@ -6763,36 +6979,19 @@ class BlackChpokIDE(tk.Tk):
         self._ui_call(self._after_task_finished, ok)
 
     def _collect_changed_files(self, task_id: str) -> list[str]:
-        """Файли, які агент справді записав під час цього кроку."""
+        """Return freshly verified recorded revisions, never paths inferred from prose."""
         task = self.task_queue.get(task_id)
         if task is None:
             return []
-        names = [str(name) for name in task.files_changed if str(name).strip()]
-        # Додатково — з журналу викликів write_file/edit_file.
-        names.extend(task_executor.files_from_history(task.history))
-        # Лишаємо тільки те, що СПРАВДІ є файлом у проєкті: у тексті виклику
-        # трапляються ``unittest.TestCase``, ``self.assertEqual`` та інші
-        # атрибути коду, і вони потрапляли в «змінені файли» як вигадка.
-        root = self._project_root()
-        verified: list[str] = []
-        for name in dict.fromkeys(names):
-            clean = name.replace("/", "\\").lstrip(".\\")
-            if not clean:
-                continue
-            # ``.bak`` — це власна копія редактора, а не результат роботи
-            # агента: у звіті вона виглядала як змінений файл.
-            if clean.lower().endswith(".bak"):
-                continue
-            if root is None:
-                verified.append(clean)
-                continue
-            if (Path(root) / clean).is_file():
-                verified.append(clean)
-                continue
-            short = Path(clean).name
-            if any(p.is_file() for p in Path(root).rglob(short)):
-                verified.append(clean)
-        return verified
+        try:
+            rows = project_results.parse_artifacts(task.result_files)
+            root = Path(task.operation_workspace or self.settings.workspace)
+            verified = project_results.verified_snapshot(root, rows)
+        except (OSError, ValueError, RuntimeError):
+            return []
+        return [item.path for item in verified
+                if item.state == "present" and item.status == "current"
+                and item.origin in {"changed", "restored"}]
 
     def _speak_answer(self, text: str) -> None:
         """Озвучити текст відповіді (якщо це ввімкнено)."""
@@ -6899,6 +7098,8 @@ class BlackChpokIDE(tk.Tk):
         if task.error:
             text += f"\n\n--- помилка ---\n{task.error}"
         self.chat._note(text, kind="error" if task.error else "info")
+        if task.operation_scope or task.result_files:
+            self._show_task_project_results(task)
 
     # ── живі дані для колонки контексту ────────────────────────────────────
     def _agent_status_text(self) -> str:
@@ -7236,11 +7437,20 @@ class BlackChpokIDE(tk.Tk):
         kind = getattr(event, "kind", "")
         text = (getattr(event, "text", "") or "").strip()
         data = getattr(event, "data", {}) or {}
+        if data.get("turn_id"):
+            scope = {key: str(data.get(key) or "") for key in
+                     ("workspace", "chat_id", "task_id", "dispatch_id", "turn_id")}
+            scope["live"] = True
+            if not self._project_result_scope_current(scope):
+                return
         # Крок плану черги веде власний журнал: кожна реальна дія агента
         # потрапляє в нього, щоб картка «що зробила модель» показувала
         # справжні виклики й результати, а не переказ відповіді.
         # ``getattr`` потрібен, бо метод викликають і тести на «заглушці»
         # без повного стану вікна.
+        if kind == "project_result":
+            self._ui_call(self._present_project_result, dict(data))
+            return
         if getattr(self, "_plan_step_active", False):
             self._note_plan_activity(kind, text, data)
         # ── Жива правка: код з'являється в редакторі ПІД ЧАС стріму ───────
@@ -7357,8 +7567,6 @@ class BlackChpokIDE(tk.Tk):
                 head = " ".join((text or "").split())[:220]
                 task.add_history("tool_ok" if ok else "tool_fail",
                                  f"{name}: {head}" if head else name)
-                if name in ("write_file", "edit_file"):
-                    self._collect_task_files(task, name, head)
             elif kind == "error" and text:
                 task.add_history("error", text)
                 self.executor.note_step(text, status=queue_engine.RUNNING)
@@ -7375,56 +7583,6 @@ class BlackChpokIDE(tk.Tk):
         except Exception:  # noqa: BLE001 - журнал кроку не має ламати агента
             LOG.debug("Журнал кроку не оновився", exc_info=True)
 
-    def _collect_task_files(self, task: queue_engine.QueueTask, tool: str,
-                            text: str) -> None:
-        """Додати до кроку файли, які агент справді записав.
-
-        Беремо лише те, що СХОЖЕ на шлях до файлу:
-
-        * імена відносно проєкту (у виводі буває повний шлях — його
-          приводимо до відносного);
-        * розширення з відомого переліку ``task_executor.CODE_SUFFIXES``.
-
-        Раніше сюди потрапляло будь-що з крапкою — ``calc.add``,
-        ``unittest.TestCase``, ``self.assertEq``. У звіті це виглядало як
-        «змінені файли», і користувач бачив вигадані назви.
-        """
-        import re as _re
-
-        root = self._project_root()
-        suffixes = "|".join(
-            _re.escape(item.lstrip("."))
-            for item in task_executor.CODE_SUFFIXES)
-        pattern = _re.compile(
-            r"[\w./\\-]+\.(?:" + suffixes + r")\b", _re.IGNORECASE)
-        written: list[str] = []
-        for match in pattern.finditer(text or ""):
-            name = match.group(0)
-            if root is not None:
-                candidate = Path(name)
-                if candidate.is_absolute():
-                    try:
-                        name = str(candidate.relative_to(Path(root)))
-                    except ValueError:
-                        # Поза проєктом — лишаємо тільки ім'я файлу.
-                        name = candidate.name
-            name = name.replace("/", "\\").lstrip(".\\")
-            if not name:
-                continue
-            # Службові «хвости» на кшталт ``unittest.TestCase`` або
-            # ``self.assertEqual`` — це атрибути коду, а не файли. Файл
-            # мусить існувати в проєкті (або мати типове розширення й
-            # роздільник шляху), інакше це вигадка з тексту виклику.
-            if root is not None:
-                exists = (Path(root) / name).exists()
-                if not exists:
-                    found = next((p for p in Path(root).rglob(Path(name).name)
-                                  if p.is_file()), None)
-                    if found is None:
-                        continue
-            if name not in written:
-                written.append(name)
-        task.files_changed = list(dict.fromkeys(list(task.files_changed) + written))
 
     # ── скіли ──────────────────────────────────────────────────────────────
     # ── режим дозволів, ціль, відгук ───────────────────────────────────────
@@ -8105,53 +8263,37 @@ class BlackChpokIDE(tk.Tk):
             self.open_path(Path(path))
 
     def _agent_show_file(self, path: Path, content: str, kind: str) -> None:
-        """Модель читає або пише файл — показати його поруч із чатом.
+        """Open explicit read results without replacing unsaved editor work.
 
-        Виклик іде з потоку агента, тому саме вікно оновлюється в головному
-        циклі. Чат лишається відкритим: редактор з'являється праворуч, а
-        вкладку можна закрити хрестиком.
+        Writes are represented by their scoped project-result events after the
+        executor records the effect. Streamed proposals have their own viewer.
         """
-        target = Path(path)
-
-        def work() -> None:
-            self._hide_welcome()
-            if getattr(self, "_focus_mode", False):
-                self.toggle_focus_mode(False)
-            if not self._chat_shown:
-                self.show_chat(True)
-            if not self._centre_in_split() or getattr(self, "_view", "") != "workspace":
-                self.set_view("workspace")
-            try:
-                if kind == "write":
-                    self.tabs.show_model_text(target, content, typewrite=True)
-                else:
-                    self.tabs.open_file(target, focus=False)
-            except (tk.TclError, OSError, AttributeError):
-                LOG.debug("Файл моделі не відкрився в редакторі", exc_info=True)
+        if kind == "write" or len(content.encode("utf-8")) > project_result_actions.MAX_TEXT_BYTES:
+            return
+        scope = {"workspace": str(getattr(self.agent, "_project_workspace", self.workspace)),
+                 "chat_id": str(getattr(self.agent, "_project_chat_id", "")),
+                 "turn_id": str(getattr(self.agent, "_project_turn_id", "")),
+                 "task_id": "", "dispatch_id": "", "live": True}
+        try:
+            root = Path(scope["workspace"]).resolve()
+            target = Path(path).resolve()
+            if not target.is_relative_to(root):
                 return
-            try:
-                self.file_tree.reveal(target)
-            except (tk.TclError, AttributeError, OSError):
-                pass
-            self.outline.update_for(self.tabs.current())
-            self._remember_tab(target)
-            name = target.name or str(target)
-            opened = self.tabs.count()
-            self.set_status(f"{name} у редакторі · відкрито файлів: {opened}")
+        except (OSError, ValueError, RuntimeError):
+            return
 
-        self._ui_call(work)
+        def show():
+            if self._project_result_scope_current(scope):
+                self.open_path(target, content_snapshot=(content, "utf-8"))
+
+        self._ui_call(show)
 
     # ── жива правка коду (стрімінг) ────────────────────────────────────────
     def _close_agent_draft(self) -> None:
-        """Close the transient preview; it never owns a workspace buffer."""
-        window = getattr(self, "_agent_draft_window", None)
-        self._agent_draft_window = None
-        self._agent_draft_text = None
-        if window is not None:
-            try:
-                window.destroy()
-            except tk.TclError:
-                pass
+        """Clear the proposed text in the existing read-only result inspector."""
+        view = getattr(getattr(self, "chat", None), "project_results_view", None)
+        if view is not None:
+            view.clear_draft()
 
     def _reset_agent_draft(self) -> None:
         self._close_agent_draft()
@@ -8162,47 +8304,26 @@ class BlackChpokIDE(tk.Tk):
         self._close_agent_draft()
 
     def _apply_live_edit(self, data: dict) -> None:
-        """Stream uncommitted tool arguments in a read-only, isolated preview.
-
-        Streaming arguments are proposals, not authorized file changes.
-        Never put them into an editable workspace buffer or accept unrelated
-        changes. The registry's successful write callback updates the editor.
-        """
+        """Show a scoped streamed proposal without writing or replacing any buffer."""
         if getattr(self, "_agent_draft_hidden", False):
             return
         path = str((data or {}).get("path") or "").strip()
         content = str((data or {}).get("content") or "")
-        if not path or not content:
+        scope = {key: str(data.get(key) or "") for key in
+                 ("workspace", "chat_id", "task_id", "dispatch_id", "turn_id")}
+        scope["live"] = True
+        if not path or not content or not self._project_result_scope_current(scope):
+            return
+        # This is a display path only. Streamed arguments never authorize IO.
+        from pathlib import PurePosixPath, PureWindowsPath
+        clean = path.replace("\\", "/")
+        if (PurePosixPath(clean).is_absolute() or PureWindowsPath(clean).drive
+                or ".." in clean.split("/") or len(clean) > 1024):
             return
         try:
-            root = self._project_root().resolve()
-            target = (root / path).resolve()
-            if not target.is_relative_to(root):
-                return
-            window = getattr(self, "_agent_draft_window", None)
-            if window is None or not window.winfo_exists():
-                window = tk.Toplevel(self)
-                window.geometry("820x480")
-                widgets.remember_window(window, "agent_draft")
-                window.configure(bg=theme.BG)
-                window.protocol("WM_DELETE_WINDOW", self._hide_agent_draft)
-                label = tk.Label(window, text="Чернетка моделі — ще не записано",
-                                 bg=theme.BG_ALT, fg=theme.FG, anchor="w")
-                label.pack(fill="x", padx=8, pady=6)
-                editor = tk.Text(window, wrap="none", bg=theme.BG,
-                                 fg=theme.FG, state="disabled")
-                editor.pack(fill="both", expand=True, padx=8, pady=(0, 8))
-                self._agent_draft_window = window
-                self._agent_draft_text = editor
-            window.title("BLACKCHPOK — " + target.relative_to(root).as_posix())
-            editor = self._agent_draft_text
-            editor.configure(state="normal")
-            editor.delete("1.0", "end")
-            editor.insert("1.0", content)
-            editor.configure(state="disabled")
-            editor.see("end")
-        except (tk.TclError, OSError, ValueError, AttributeError):
-            LOG.debug("Agent draft preview unavailable", exc_info=True)
+            self.chat.show_project_draft(clean, content)
+        except (tk.TclError, AttributeError):
+            LOG.debug("Embedded agent draft unavailable", exc_info=True)
 
     def _start_live_edit(self, target: Path, content: str, search: str,
                          replaces: bool, whole_file: bool = False):
@@ -8266,12 +8387,16 @@ class BlackChpokIDE(tk.Tk):
         except (tk.TclError, AttributeError):
             pass
 
-    def open_path(self, path: Path | str, line: int = 0) -> None:
+    def open_path(self, path: Path | str, line: int = 0, *,
+                  content_snapshot: tuple[str, str] | None = None) -> None:
         # Публічний вхід: сюди приходять і Path, і рядки з пошуку, палітри
         # та панелей. Без цього приведення ``file_tree.reveal`` падав на
         # рядку з ``'str' object has no attribute 'resolve'``.
         path = Path(path)
-        if self.tabs.open_file(path, line=line):
+        kwargs = {"line": line}
+        if content_snapshot is not None:
+            kwargs["content_snapshot"] = content_snapshot
+        if self.tabs.open_file(path, **kwargs):
             if self._browser_focused or self._dock_maximized or self._view != "workspace":
                 self.set_view("workspace")
             # Файл відкрито — стартовий екран більше не потрібен.
@@ -9404,9 +9529,6 @@ class BlackChpokIDE(tk.Tk):
         перетворюється на підпис.
         """
         entry = providers.current_entry(self.settings)
-        if not online and self._model_should_read_online():
-            online = True
-            detail = detail or "модель у пам'яті й уже відповідала"
         entry.online = online
         self.header.set_model(entry)
         self.chat.set_online(online, detail)
@@ -9561,9 +9683,8 @@ class BlackChpokIDE(tk.Tk):
         статус спершу стає «● МОДЕЛЬ …» (невідомо), а відповідь приходить
         через ``_ui_call``.
         """
-        url = str(self.settings.llm.base_url or "")
-        key = str(self.settings.llm.api_key or "")
-        expected = str(getattr(entry, "name", "") or "")
+        selection = runtime.RuntimeSelection.capture(self.settings.llm)
+        url, key, expected = selection.base_url, selection.api_key, selection.model
         # Невідомо — це НЕ «офлайн»: сірий «…» чекає на справжню відповідь.
         try:
             self.header_bar.set_model_status(None, detail=f"перевіряю {url}")
@@ -9574,14 +9695,14 @@ class BlackChpokIDE(tk.Tk):
             online = False
             detail = ""
             try:
-                online = runtime.model_answers(url, api_key=key, timeout=4.0,
-                                               level=2)
+                readiness = runtime.model_readiness(url, model=expected, api_key=key, timeout=4.0)
+                online = readiness.ok
                 # Вбудований рушій бере модель у пам'ять на перший запит —
                 # після нього ``model_answers`` уже правдивий.
                 if online:
                     detail = f"{expected} · {url}"
                 else:
-                    detail = f"немає відповіді: {url}"
+                    detail = i18n.tr("runtime." + readiness.reason)
             except Exception as exc:  # noqa: BLE001 - фон не має падати
                 LOG.debug("Перевірка нової адреси впала: %s", exc, exc_info=True)
                 detail = f"помилка перевірки: {exc}"[:120]
@@ -9589,7 +9710,7 @@ class BlackChpokIDE(tk.Tk):
             def apply() -> None:
                 # Поки йшла перевірка, моделі могли змінити ще раз — тоді
                 # результат описує СТАРУ адресу, і показувати його не можна.
-                if str(self.settings.llm.base_url or "") != url:
+                if runtime.RuntimeSelection.capture(self.settings.llm) != selection:
                     return
                 self._model_proved_online = bool(online)
                 self._refresh_model_state(online=bool(online), detail=detail)
@@ -10282,13 +10403,12 @@ class BlackChpokIDE(tk.Tk):
                 if not str(self.settings.llm.base_url or "").startswith("native://"):
                     self._on_native_model(self.native_runtime.model_path or "")
                 return
-            result = self._autostart_native_model()
-            if result and not result.startswith(NATIVE_FAILURE_PREFIX):
-                LOG.info("Рушій увімкнено з налаштувань: %s", result)
-                self.set_status(f"Власний рушій: {result}")
-            elif result:
-                self.set_status(
-                    f"Власний рушій не завантажився: {result[len(NATIVE_FAILURE_PREFIX):]}")
+            selected = runtime.RuntimeSelection.capture(self.settings.llm)
+            self.set_status(i18n.tr("runtime.loading"))
+            def work() -> None:
+                result = self._autostart_local_model([], selection=selected)
+                self._ui_call(self._after_auto_setup, {"started": result, "selection": selected})
+            threading.Thread(target=work, daemon=True, name="prepare-selected-native").start()
             return
         # Рушій вимкнено — звільняємо пам'ять, але не чіпаємо HTTP-адресу,
         # яку користувач міг налаштувати навмисно.
@@ -10404,7 +10524,7 @@ class BlackChpokIDE(tk.Tk):
 
         threading.Thread(target=work, daemon=True, name="model-replace").start()
 
-    def _on_native_model(self, path: str) -> None:
+    def _on_native_model(self, path: str, *, selection=None) -> None:
         """Модель завантажено у власний рушій: підключити її до чату.
 
         Саме тут налаштування перемикаються на вбудований рушій, щоб агент
@@ -10425,9 +10545,14 @@ class BlackChpokIDE(tk.Tk):
         зберігаються одразу (це не віджет).
         """
         from .native import bridge
+        if selection is not None and runtime.RuntimeSelection.capture(self.settings.llm) != selection:
+            return
 
         # Частину, яка чіпає ВІДЖЕТИ, виконуємо в головному потоці.
         def apply_ui() -> None:
+            if (not runtime.embedded_url(self.settings.llm.base_url)
+                    or not runtime.model_identity_matches(self.settings.llm.model, path, native=True)):
+                return
             try:
                 self._on_model_changed()
                 if self.memory is not None:
@@ -10449,9 +10574,9 @@ class BlackChpokIDE(tk.Tk):
 
         try:
             bridge.remember_model("")
-            self.settings.llm.base_url = bridge.EMBEDDED_URL
+            self.settings.llm.base_url = selection.base_url if selection is not None else bridge.EMBEDDED_URL
             self.settings.llm.model = Path(path).stem
-            self.settings.llm.api_key = "local"
+            self.settings.llm.api_key = selection.api_key if selection is not None else "local"
             self.settings.llm.auto_detect = False
             self.settings.engine.managed = True
             self.settings.engine.model_path = str(path)

@@ -29,6 +29,8 @@ from .config import Settings
 from . import i18n, icons, file_evidence
 from .chat_activity_view import project_activity, result_group
 from .chat_activity_ribbon import ActivityRibbon
+from . import project_results
+from .project_results_view import ProjectResultsView
 
 LOG = logging.getLogger("blackchpok.chat")
 
@@ -507,6 +509,13 @@ class ChatPanel(tk.Frame):
         self.on_open_file = on_open_file
         self.on_status = on_status
         self.on_apply_code = on_apply_code
+        self.chat_id_provider: Optional[Callable[[], str]] = None
+        self.on_project_action = None
+        self.on_project_refresh = None
+        self._project_result_scope: dict = {}
+        self._project_result_rows = ()
+        self._project_result_status = ""
+        self._project_result_revision = 0
         self.on_new_chat: Optional[Callable[[], None]] = None
         self.on_queue_task: Optional[Callable[[str], None]] = None
         #: Розбити велике завдання на кроки черги (див. :mod:`planner`).
@@ -811,6 +820,15 @@ class ChatPanel(tk.Frame):
         self._activity_text.tag_configure("error", foreground=theme.ERROR)
         widgets.attach_edit_actions(self._activity_text, readonly=True)
         self._inline_result = None
+        self.project_results_view = ProjectResultsView(
+            self.thoughts_dock,
+            on_action=lambda artifact, action: self.on_project_action(artifact, action)
+            if callable(self.on_project_action) else None,
+            on_refresh=lambda: self.on_project_refresh()
+            if callable(self.on_project_refresh) else None)
+        self.project_results_view.grid(row=2, column=0, columnspan=2, sticky="nsew",
+                                       padx=4, pady=(0, 4))
+        self.project_results_view.grid_remove()
         self._activity_back = _ttk.Button(_td_head, text=i18n.tr("activity.back"),
             command=lambda: self._show_timeline("results"))
         self._activity_copy = _ttk.Button(_td_head, text=i18n.tr("activity.copy_result"),
@@ -834,6 +852,7 @@ class ChatPanel(tk.Frame):
             self._thoughts_text.grid_remove()
             self._thoughts_canvas.grid_remove()
             self._activity_text.grid_remove()
+            self.project_results_view.grid_remove()
             self._thoughts_scroll.grid_remove()
             self._thoughts_grip.grid_remove()
             if mode == "text":
@@ -844,7 +863,9 @@ class ChatPanel(tk.Frame):
                 self._thoughts_canvas.grid()
                 self._thoughts_scroll.configure(command=self._thoughts_canvas.yview)
                 self._thoughts_scroll.grid()
-            elif mode in ("files", "commands", "results"):
+            elif mode == "files":
+                self.project_results_view.grid()
+            elif mode in ("commands", "results"):
                 self._render_activity()
                 self._activity_text.grid()
                 self._thoughts_scroll.configure(command=self._activity_text.yview)
@@ -875,7 +896,7 @@ class ChatPanel(tk.Frame):
                            padx=theme.SPACE_LG, pady=(2, 5))
         self._timeline_tabs = {}
         for key, label, icon in (("details", "Хід роботи", "tasks"),
-                                 ("files", "Файли", "files"),
+                                 ("files", i18n.tr("result.files_tab"), "files"),
                                  ("commands", "Команди", "terminal"),
                                  ("results", "Результати", "models"),
                                  ("text", "Журнал", "list")):
@@ -1349,6 +1370,8 @@ class ChatPanel(tk.Frame):
         self._thoughts_canvas.configure(height=max(70, min(420, int(pixels))))
         if hasattr(self, "_activity_text"):
             self._activity_text.configure(height=max(3, min(24, int(lines))))
+        if hasattr(self, "project_results_view"):
+            self.project_results_view.content.configure(height=max(3, min(24, int(lines))))
 
     def _restore_timeline_size(self) -> None:
         state = getattr(self.winfo_toplevel(), "layout", None)
@@ -1945,6 +1968,8 @@ class ChatPanel(tk.Frame):
         шлях) для підпису чату й для журналу: саме звідти видно, у якій теці
         працює цей чат. Нічого не перемикає й не відкриває меню.
         """
+        if str(path or "").strip() != getattr(self, "_workspace_path", ""):
+            self.clear_project_results()
         self._workspace_name = str(name or "").strip()
         self._workspace_path = str(path or "").strip()
         button = getattr(self, "workspace_btn", None)
@@ -2224,6 +2249,7 @@ class ChatPanel(tk.Frame):
 
     def _clear_work_log(self) -> None:
         """Відчепити журнал роботи (перед очищенням стрічки)."""
+        self.clear_project_results()
         if self._log is not None:
             try:
                 self._log.stop_timers()
@@ -3624,10 +3650,16 @@ class ChatPanel(tk.Frame):
         if stages:
             self.stage_strip.update_stage(stages[0].index,
                                           task_plan.STAGE_RUNNING)
+        kwargs = {"fresh": fresh}
         if operation_context is not None:
-            return bool(self.runner.start(prompt, fresh=fresh,
-                                          operation_context=operation_context))
-        return bool(self.runner.start(prompt, fresh=fresh))
+            kwargs["operation_context"] = operation_context
+        provider = getattr(self, "chat_id_provider", None)
+        if callable(provider):
+            kwargs["chat_id"] = str(provider() or "")
+        accepted = bool(self.runner.start(prompt, **kwargs))
+        if accepted:
+            self.clear_project_results()
+        return accepted
 
     def advance_stage(self, *, ok: bool = True) -> None:
         """Позначити поточний етап виконаним і перевести наступний у роботу."""
@@ -3839,6 +3871,13 @@ class ChatPanel(tk.Frame):
         # Панель «Справи» має бачити кожну подію — навіть ту, яку стрічка
         # чату лише побіжно згадує. Збій підписника не має ламати чат,
         # але й не повинен зникати безслідно.
+        turn_id = event.data.get("turn_id")
+        if turn_id:
+            if turn_id != getattr(self.runner, "_project_turn_id", ""):
+                return
+            provider = getattr(self, "chat_id_provider", None)
+            if callable(provider) and str(provider() or "") != event.data.get("chat_id", ""):
+                return
         safe.call_quiet(self.on_event, event, where="панель справ")
         if event.kind == "assistant":
             self._add_assistant(event.text, offline=bool(event.data.get("offline")),
@@ -4552,6 +4591,8 @@ class ChatPanel(tk.Frame):
         return None, None
 
     def load_thoughts_for_chat(self, chat_id: str) -> None:
+        if str(chat_id or "").strip() != getattr(self, "chat_id", ""):
+            self.clear_project_results()
         self.chat_id = str(chat_id or "").strip()
         self._thought_stages = []
         self._load_thought_stages()
@@ -4850,7 +4891,9 @@ class ChatPanel(tk.Frame):
         self._activity_visual_dirty=False
         try:
             self._activity_ribbon.show_view(project_activity(self._activity.rows))
-            if self._timeline_mode in ("files", "commands", "results"):
+            if language_changed:
+                self._timeline_tabs["files"].configure(text=i18n.tr("result.files_tab"))
+            if self._timeline_mode in ("commands", "results"):
                 self._render_activity()
             elif language_changed and self._timeline_mode=="result_detail":
                 self._activity_back.configure(text=i18n.tr("activity.back"))
@@ -4864,6 +4907,35 @@ class ChatPanel(tk.Frame):
         self._activity.record(event)
         self._activity_visual_dirty=True
         self.thoughts_dock.grid()
+
+    def clear_project_results(self) -> None:
+        """Invalidate pending result actions when the turn or chat changes."""
+        self._project_result_scope = {}
+        self._project_result_rows = ()
+        self._project_result_status = ""
+        self._project_result_revision = getattr(self, "_project_result_revision", 0) + 1
+        view = getattr(self, "project_results_view", None)
+        if view is not None:
+            view.clear()
+
+    def show_project_results(self, artifacts, *, scope: dict,
+                             task_status: str = "", activate: bool = False) -> None:
+        """Display only host-validated metadata; no filesystem work on Tk."""
+        rows = project_results.parse_artifacts(tuple(artifacts))
+        self._project_result_scope = dict(scope)
+        self._project_result_rows = rows
+        self._project_result_status = str(task_status or "")
+        self._project_result_revision += 1
+        self.project_results_view.set_busy(False)
+        self.project_results_view.set_results(rows, task_status=task_status,
+                                              truncated=scope.get("truncated") is True)
+        if activate:
+            self._show_timeline("files")
+
+    def show_project_draft(self, path: str, content: str) -> None:
+        """Keep streamed proposals inside the existing, read-only inspector."""
+        self.project_results_view.show_draft(path, content)
+        self._show_timeline("files")
 
     def _open_activity_file(self, path: str) -> None:
         try:
@@ -4978,9 +5050,8 @@ class ChatPanel(tk.Frame):
                     "app_screenshot": "Вікно застосунку",
                 }
                 self._show_screenshot(match.group(1), captions.get(name, "Знімок"))
-        # ── diff після правки файлу: картка +зелені/−червоні
-        if ok and event.data.get("effective_tool", name) in ("edit_file", "write_file", "append_file"):
-            self._maybe_show_diff(event.data)
+        # Exact file comparisons are requested from the embedded result tab;
+        # hashing and diff construction run in its worker, outside Tk.
         quiet = name in QUIET_RESULT_TOOLS and not self._show_file_content
         if quiet:
             # ── Вміст прочитаного файлу в чат НЕ виводимо ─────────────────

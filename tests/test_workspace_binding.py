@@ -231,7 +231,8 @@ class OperationDispatchBindingTests(unittest.TestCase):
         from blackchpok_ide.chat_panel import ChatPanel
 
         panel = SimpleNamespace(stage_strip=SimpleNamespace(stages=[]),
-                                runner=SimpleNamespace(start=Mock(return_value=True)))
+                                runner=SimpleNamespace(start=Mock(return_value=True)),
+                                clear_project_results=Mock())
         context = self.activate()
         with patch("blackchpok_ide.chat_panel.task_plan.split_into_stages", return_value=[]):
             self.assertTrue(ChatPanel._start_with_stages(
@@ -240,6 +241,128 @@ class OperationDispatchBindingTests(unittest.TestCase):
             self.assertTrue(panel.runner.start.call_args.kwargs["fresh"])
             self.assertTrue(ChatPanel._start_with_stages(panel, "Hello"))
             self.assertNotIn("operation_context", panel.runner.start.call_args.kwargs)
+            self.assertEqual(panel.clear_project_results.call_count, 2)
+
+
+class ProjectResultHostTests(unittest.TestCase):
+    """Real worker inspection and host fencing, without Tk or a model."""
+
+    def setUp(self):
+        import hashlib
+        from blackchpok_ide.chat_panel import ChatPanel
+        from blackchpok_ide.main_window import BlackChpokIDE
+        from blackchpok_ide.project_results import FileArtifact
+        from blackchpok_ide.tabs import EditorTabs
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.workspace = Path(temp.name).resolve()
+        self.path = self.workspace / "nested" / "result.py"
+        self.path.parent.mkdir()
+        self.recorded = "print('recorded result')\n"
+        # The recorded digest describes these exact bytes on every platform.
+        self.path.write_bytes(self.recorded.encode("utf-8"))
+        self.artifact = FileArtifact("nested/result.py", "present",
+            hashlib.sha256(self.recorded.encode()).hexdigest(), len(self.recorded.encode()),
+            before_state="missing")
+        self.view = SimpleNamespace(set_busy=Mock(), set_results=Mock(), clear=Mock(),
+            show_status=Mock(), show_text=Mock(), show_diff=Mock(), select_path=Mock(return_value=True))
+        self.chat = SimpleNamespace(project_results_view=self.view,
+            _project_result_scope={}, _project_result_rows=(), _project_result_status="",
+            _project_result_revision=0, _show_timeline=Mock())
+        self.chat.show_project_results = lambda *args, **kwargs: ChatPanel.show_project_results(
+            self.chat, *args, **kwargs)
+        self.chat.clear_project_results = lambda: ChatPanel.clear_project_results(self.chat)
+        self.scope = dict(workspace=str(self.workspace), chat_id="one", task_id="",
+                          dispatch_id="", turn_id="turn-one", live=True, truncated=False)
+        self.chat.show_project_results((self.artifact,), scope=self.scope, task_status="paused")
+        self.editor = SimpleNamespace(modified=False, text=Mock(), set_text=Mock(), encoding="utf-8")
+        # A user's new keystroke may precede the editor's modified callback.
+        self.editor.text.edit_modified.return_value = True
+        self.editor.text.get.return_value = "unsaved user buffer"
+        self.tabs = SimpleNamespace(_by_path={str(self.path): "existing"},
+            editors={"existing": self.editor}, select=Mock(), current=lambda: self.editor)
+        self.tabs.by_path = lambda path: EditorTabs.by_path(self.tabs, path)
+        self.tabs.open_file = lambda path, **kwargs: EditorTabs.open_file(self.tabs, path, **kwargs)
+        self.workers = []
+        self.ui_callbacks = []
+        self.window = SimpleNamespace(workspace=self.workspace, chat=self.chat, app=None,
+            agent=SimpleNamespace(_project_turn_id="turn-one"), _active_chat_id=lambda: "one",
+            tabs=self.tabs, task_queue=SimpleNamespace(get=Mock(return_value=None)),
+            _ui_call=lambda function, *args: self.ui_callbacks.append((function, args)),
+            _browser_focused=False, _dock_maximized=False, _view="workspace", set_view=Mock(),
+            _hide_welcome=Mock(), file_tree=Mock(), _remember_tab=Mock(), outline=Mock(),
+            _refresh_context=Mock())
+        self.window._project_result_scope_current = lambda scope: BlackChpokIDE._project_result_scope_current(
+            self.window, scope)
+        self.window.open_path = lambda *args, **kwargs: BlackChpokIDE.open_path(
+            self.window, *args, **kwargs)
+
+    def start_inspection(self):
+        from blackchpok_ide.main_window import BlackChpokIDE
+
+        def thread(*, target, **kwargs):
+            return SimpleNamespace(start=lambda: self.workers.append(target))
+        with patch("blackchpok_ide.main_window.threading.Thread", side_effect=thread):
+            BlackChpokIDE._project_result_action(self.window, self.artifact, "open")
+        self.assertEqual(len(self.workers), 1)
+        self.workers.pop()()
+        self.assertEqual(len(self.ui_callbacks), 1)
+
+    def test_clear_project_results_discards_a_completed_old_worker_callback(self):
+        self.start_inspection()
+        count = self.view.set_results.call_count
+        self.chat.clear_project_results()
+        callback, args = self.ui_callbacks.pop()
+        callback(*args)
+        self.view.show_text.assert_not_called()
+        self.tabs.select.assert_not_called()
+        self.assertEqual(self.view.set_results.call_count, count)
+        self.assertEqual(self.chat._project_result_rows, ())
+        self.assertEqual(self.path.read_text(encoding="utf-8"), self.recorded)
+
+    def test_worker_result_keeps_dirty_editor_and_shows_exact_recorded_text(self):
+        self.start_inspection()
+        callback, args = self.ui_callbacks.pop()
+        with patch("blackchpok_ide.workspace.read_text_file",
+                   side_effect=AssertionError("Worker snapshot must not be reread by the editor")):
+            callback(*args)
+        self.view.show_text.assert_called_once_with(self.recorded, title="nested/result.py")
+        self.view.show_status.assert_called_with(message_id="result.editor_unsaved")
+        self.editor.set_text.assert_not_called()
+        self.assertEqual(self.editor.text.get(), "unsaved user buffer")
+        self.tabs.select.assert_called_once_with("existing")
+        self.assertEqual(self.path.read_text(encoding="utf-8"), self.recorded)
+
+    def test_scoped_tool_and_done_events_reject_old_turn_or_other_chat(self):
+        import queue
+        from blackchpok_ide.agent import AgentEvent, AgentRunner
+        from blackchpok_ide.chat_panel import ChatPanel
+
+        runner = object.__new__(AgentRunner)
+        runner.events = queue.Queue()
+        runner._project_turn_id = "turn-one"
+        runner._project_workspace = self.workspace
+        runner._project_chat_id = "one"
+        runner._operation_context = SimpleNamespace(task_id="task", dispatch_id="dispatch")
+        panel = SimpleNamespace(runner=runner, chat_id_provider=lambda: "one", on_event=Mock(),
+                                _add_tool_result=Mock(), _add_reasoning=Mock())
+        for kind in ("tool_call", "tool_result", "edit_delta", "done"):
+            AgentRunner._emit(runner, kind, "fixture", name="write_file", ok=True)
+            event = runner.events.get_nowait()
+            self.assertEqual((event.data["workspace"], event.data["chat_id"],
+                              event.data["task_id"], event.data["dispatch_id"]),
+                             (str(self.workspace), "one", "task", "dispatch"))
+            for field, value in (("turn_id", "older-turn"), ("chat_id", "other-chat")):
+                stale = AgentEvent(kind, event.text, dict(event.data, **{field: value}))
+                ChatPanel._handle_event(panel, stale)
+        panel.on_event.assert_not_called()
+        panel._add_tool_result.assert_not_called()
+        AgentRunner._emit(runner, "tool_result", "fixture", name="write_file", ok=True)
+        event = runner.events.get_nowait()
+        ChatPanel._handle_event(panel, event)
+        panel.on_event.assert_called_once_with(event)
+        panel._add_tool_result.assert_called_once_with(event)
 
 
 if __name__ == "__main__":

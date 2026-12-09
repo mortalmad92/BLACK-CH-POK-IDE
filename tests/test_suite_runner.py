@@ -3,6 +3,7 @@ import contextlib
 import io
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -75,36 +76,61 @@ class SuiteRunnerTests(unittest.TestCase):
 class WatchdogTests(unittest.TestCase):
     def test_watchdog_preserves_runner_exit_codes_and_cleans_up(self):
         for code in (0, 1, 2):
+            before = {thread.ident for thread in threading.enumerate()}
             with self.subTest(code=code), \
-                    patch.object(ci_test_watchdog.faulthandler, "dump_traceback_later") as arm, \
-                    patch.object(ci_test_watchdog.faulthandler, "cancel_dump_traceback_later") as cancel, \
+                    patch.object(ci_test_watchdog.faulthandler, "is_enabled", return_value=True), \
+                    patch.object(ci_test_watchdog.faulthandler, "enable") as enable, \
+                    patch.object(ci_test_watchdog.faulthandler, "disable") as disable, \
+                    patch.object(ci_test_watchdog.faulthandler, "dump_traceback_later",
+                                 side_effect=AssertionError("No asynchronous C walker")), \
                     patch.object(ci_test_watchdog.run_tests, "main", return_value=code) as run:
                 self.assertEqual(ci_test_watchdog.main(["ui", "-v"]), code)
-                arm.assert_called_once_with(120, repeat=True)
                 run.assert_called_once_with(["ui", "-v"])
-                cancel.assert_called_once_with()
+                enable.assert_not_called()
+                disable.assert_not_called()
+            self.assertFalse(any(thread.name == ci_test_watchdog.WATCHDOG_NAME
+                                 and thread.ident not in before for thread in threading.enumerate()))
 
     def test_watchdog_cleans_up_when_runner_raises(self):
-        with patch.object(ci_test_watchdog.faulthandler, "dump_traceback_later"), \
-                patch.object(ci_test_watchdog.faulthandler, "cancel_dump_traceback_later") as cancel, \
-                patch.object(ci_test_watchdog.run_tests, "main", side_effect=RuntimeError("fixture")):
-            with self.assertRaisesRegex(RuntimeError, "fixture"):
-                ci_test_watchdog.main(["ui"])
-            cancel.assert_called_once_with()
+        from tempfile import TemporaryFile
+
+        for usable_stream in (True, False):
+            before = {thread.ident for thread in threading.enumerate()}
+            with TemporaryFile(mode="w+", encoding="utf-8") as output, \
+                    contextlib.redirect_stderr(output if usable_stream else io.StringIO()), \
+                    patch.object(ci_test_watchdog.faulthandler, "is_enabled", return_value=False), \
+                    patch.object(ci_test_watchdog.faulthandler, "enable") as enable, \
+                    patch.object(ci_test_watchdog.faulthandler, "disable") as disable, \
+                    patch.object(ci_test_watchdog.run_tests, "main", side_effect=RuntimeError("fixture")):
+                with self.assertRaisesRegex(RuntimeError, "fixture"):
+                    ci_test_watchdog.main(["ui"])
+                self.assertEqual(enable.call_count, int(usable_stream))
+                self.assertEqual(disable.call_count, int(usable_stream))
+            self.assertFalse(any(thread.name == ci_test_watchdog.WATCHDOG_NAME
+                                 and thread.ident not in before for thread in threading.enumerate()))
 
     def test_watchdog_emits_real_stall_trace_without_changing_failure(self):
         # Child uses only synthetic data; a wait is long enough for a dump.
         script = (
-            "import time\n"
+            "import sys, time, threading\n"
             "from tools import ci_test_watchdog as w\n"
+            "class RawDiagnosticStream:\n"
+            "    def fileno(self): return sys.__stderr__.fileno()\n"
+            "    def write(self, text): raise AssertionError('No buffered diagnostic writes')\n"
+            "    def flush(self): pass\n"
+            "sys.stderr = RawDiagnosticStream()\n"
             "def synthetic_stall(argv):\n"
+            "    private_fixture_local = 'must-not-appear-in-diagnostics'\n"
             "    time.sleep(0.6)\n"
             "    return 1\n"
             "w.run_tests.main = synthetic_stall\n"
-            "raise SystemExit(w.main(['ui'], timeout=0.1))\n"
+            "code = w.main(['ui'], timeout=0.1)\n"
+            "assert not any(t.name == w.WATCHDOG_NAME for t in threading.enumerate())\n"
+            "raise SystemExit(code)\n"
         )
         result = subprocess.run([sys.executable, "-c", script],
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("Timeout (", result.stderr)
         self.assertIn("synthetic_stall", result.stderr)
+        self.assertNotIn("must-not-appear-in-diagnostics", result.stderr)

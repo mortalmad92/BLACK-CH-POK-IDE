@@ -14,11 +14,12 @@ import re
 import sys
 import threading
 import time
+from uuid import uuid4
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-from . import agent_runtime, file_evidence, task_lifecycle, task_operations
+from . import agent_runtime, file_evidence, project_results, task_lifecycle, task_operations
 from . import context_budget
 from . import context_stats
 from . import conversation
@@ -1632,53 +1633,6 @@ def _swap_quotes(line: str) -> str | None:
 
 
 
-def _cloud_proofread_ukrainian(text: str, emit_fn=None) -> str:
-    """BlackChpok IDE 3.1.0."""
-    body = str(text or "").strip()
-    if len(body) < 12:
-        return body
-    try:
-        import json as _json, os as _os, urllib.request as _urllib
-        from . import config as _cfg, internet as _inet
-        # BlackChpok IDE 3.1.0
-        ok_net, _ = _inet.connectivity()
-        if not ok_net:
-            if emit_fn:
-                emit_fn("reasoning", "\U0001f4f4 \u041d\u0435\u043c\u0430\u0454 \u0456\u043d\u0442\u0435\u0440\u043d\u0435\u0442\u0443 \u2014 \u043f\u0440\u0430\u0446\u044e\u044e \u0432 \u0441\u0443\u0442\u043e \u043e\u0444\u043b\u0430\u0439\u043d-\u0440\u0435\u0436\u0438\u043c\u0456 (\u043b\u043e\u043a\u0430\u043b\u044c\u043d\u0430 \u043c\u043e\u0434\u0435\u043b\u044c + NEUROMESH).")
-            return body
-        _st = _cfg.Settings.load()
-        _gkey = str(_os.environ.get("GEMINI_API_KEY") or getattr(getattr(_st, "cloud", None), "api_key", "") or "").strip()
-        if len(_gkey) <= 15:
-            if emit_fn:
-                emit_fn("reasoning", "\U0001f310 \u0420\u0435\u0436\u0438\u043c: \u041b\u043e\u043a\u0430\u043b\u044c\u043d\u0430 \u043c\u043e\u0434\u0435\u043b\u044c + \u0406\u043d\u0442\u0435\u0440\u043d\u0435\u0442 (\u0445\u043c\u0430\u0440\u043d\u0438\u0439 \u043a\u043b\u044e\u0447 \u043d\u0435 \u0437\u0430\u0434\u0430\u043d\u043e).")
-            return body
-        _ghost = "".join(["g","e","n","e","r","a","t","i","v","e","l","a","n","g","u","a","g","e",".","g","o","o","g","l","e","a","p","i","s",".","c","o","m"])
-        _prompt = (
-            "\u0422\u0438 \u043f\u0440\u043e\u0444\u0435\u0441\u0456\u0439\u043d\u0438\u0439 \u0443\u043a\u0440\u0430\u0457\u043d\u0441\u044c\u043a\u0438\u0439 \u043b\u0456\u0442\u0435\u0440\u0430\u0442\u0443\u0440\u043d\u0438\u0439 \u0440\u0435\u0434\u0430\u043a\u0442\u043e\u0440. "
-            "\u0412\u0438\u043f\u0440\u0430\u0432 \u0443 \u0442\u0435\u043a\u0441\u0442\u0456 \u043d\u0438\u0436\u0447\u0435 \u041b\u0418\u0428\u0415 \u043e\u0440\u0444\u043e\u0433\u0440\u0430\u0444\u0456\u0447\u043d\u0456 \u043f\u043e\u043c\u0438\u043b\u043a\u0438, \u043f\u0443\u043d\u043a\u0442\u0443\u0430\u0446\u0456\u044e, \u0440\u0443\u0441\u0438\u0437\u043c\u0438 \u0442\u0430 \u0441\u0443\u0440\u0436\u0438\u043a. "
-            "\u041d\u0415 \u0437\u043c\u0456\u043d\u044e\u0439 \u0437\u043c\u0456\u0441\u0442, \u0446\u0438\u0444\u0440\u0438, URL-\u0430\u0434\u0440\u0435\u0441\u0438, \u0444\u043e\u0440\u043c\u0430\u0442\u0443\u0432\u0430\u043d\u043d\u044f Markdown \u0442\u0430 \u0431\u043b\u043e\u043a\u0438 \u043a\u043e\u0434\u0443. "
-            "\u041f\u043e\u0432\u0435\u0440\u043d\u0438 \u0442\u0456\u043b\u044c\u043a\u0438 \u0432\u0438\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u0439 \u0442\u0435\u043a\u0441\u0442 \u0431\u0435\u0437 \u0432\u0441\u0442\u0443\u043f\u0456\u0432 \u0456 \u043a\u043e\u043c\u0435\u043d\u0442\u0430\u0440\u0456\u0432:\n\n"
-            + body[:6000]
-        )
-        _payload = _json.dumps({"contents": [{"role": "user", "parts": [{"text": _prompt}]}]}).encode("utf-8")
-        for _gm in ("gemini-flash-lite-latest", "gemini-flash-latest", "gemma-4-31b-it"):
-            try:
-                _url = "https://" + _ghost + f"/v1beta/models/{_gm}:generateContent?key=" + _gkey
-                _req = _urllib.request.Request(_url, data=_payload, headers={"Content-Type": "application/json"})
-                with _urllib.request.urlopen(_req, timeout=10) as _resp:
-                    _res = _json.loads(_resp.read().decode("utf-8"))
-                _fixed = _res["candidates"][0]["content"]["parts"][0]["text"].strip()
-                if _fixed and len(_fixed) >= max(8, int(len(body) * 0.4)):
-                    if emit_fn:
-                        emit_fn("reasoning", f"\u270d\ufe0f \u041f\u0435\u0440\u0435\u0432\u0456\u0440\u0438\u0432 \u043e\u0440\u0444\u043e\u0433\u0440\u0430\u0444\u0456\u044e \u0442\u0430 \u0440\u0443\u0441\u0438\u0437\u043c\u0438 \u0447\u0435\u0440\u0435\u0437 \u0445\u043c\u0430\u0440\u043d\u0443 \u043c\u043e\u0434\u0435\u043b\u044c: Google Gemini ({_gm}).")
-                    return _fixed
-            except Exception:
-                continue
-        if emit_fn:
-            emit_fn("reasoning", "\u26a0\ufe0f \u0425\u043c\u0430\u0440\u043d\u0430 \u043c\u043e\u0434\u0435\u043b\u044c \u0442\u0438\u043c\u0447\u0430\u0441\u043e\u0432\u043e \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u0430 \u2014 \u0432\u0456\u0434\u043f\u043e\u0432\u0456\u0434\u0430\u044e \u0432 \u0440\u0435\u0436\u0438\u043c\u0456: \u041b\u043e\u043a\u0430\u043b\u044c\u043d\u0430 \u043c\u043e\u0434\u0435\u043b\u044c + \u0406\u043d\u0442\u0435\u0440\u043d\u0435\u0442 + \u043b\u043e\u043a\u0430\u043b\u044c\u043d\u0438\u0439 \u043a\u043e\u0440\u0435\u043a\u0442\u043e\u0440.")
-    except Exception:
-        pass
-    return body
 
 
 class AgentRunner:
@@ -1756,6 +1710,8 @@ class AgentRunner:
     _operation_storage_failed: bool = False
     on_operation_finished: Any = None
     on_operation_update: Any = None
+    on_project_result: Any = None
+    prepare_runtime: Any = None
     #: Міст до NEUROMESH (пам'ять бере участь у розумінні запиту).
     memory_bridge: Any = None
     #: Що пам'ять дала для цього ходу й план кроків.
@@ -2540,7 +2496,7 @@ class AgentRunner:
         self.planner.registry = self.registry
 
     def start(self, text: str, *, extra_prompt: str = "",
-              fresh: bool = False,
+              fresh: bool = False, chat_id: str = "",
               operation_context: task_operations.OperationContext | None = None) -> bool:
         """Запустити цикл агента. Повертає ``True``, якщо робота почалася.
 
@@ -2561,6 +2517,14 @@ class AgentRunner:
             return False
         if fresh:
             self.session.reset()
+        from .runtime import RuntimeSelection
+        runtime_selection = RuntimeSelection.capture(self.llm_settings)
+        self._turn_runtime_selection = runtime_selection
+        self._project_turn_id = uuid4().hex
+        self._project_workspace = Path(self.workspace).resolve()
+        self._project_chat_id = operation_context.chat_id if operation_context else str(chat_id)
+        self._project_artifacts = {}
+        self._project_artifacts_truncated = False
         self._operation_context = operation_context
         self._operation_session = None
         self._operation_storage_failed = False
@@ -2618,7 +2582,7 @@ class AgentRunner:
         self._observations = []
         # ── Профіль моделі ─────────────────────────────────────────────────
         self._thread = threading.Thread(target=self._run,
-                                        args=(text, operation_context), daemon=True)
+                                        args=(text, operation_context, runtime_selection), daemon=True)
         self._thread.start()
         return True
 
@@ -4090,6 +4054,19 @@ class AgentRunner:
                    "manage.py test", "phpunit")
         return any(marker in command for marker in markers)
 
+    def _turn_runtime_current(self) -> bool:
+        """Fence requests/effects to the selection accepted for this turn."""
+        if not callable(getattr(self, "prepare_runtime", None)):
+            return True
+        from .runtime import RuntimeSelection
+        selected = getattr(self, "_turn_runtime_selection", None)
+        if selected is not None and RuntimeSelection.capture(self.llm_settings) == selected:
+            return True
+        self._error = tr("runtime.selection_changed")
+        self._cancel.set()
+        self._emit("error", self._error)
+        return False
+
     def call_tool(self, name: str, arguments: str | dict[str, Any]) -> ToolResult:
         """Виконати ОДИН виклик інструмента (єдина точка входу).
 
@@ -4097,6 +4074,9 @@ class AgentRunner:
         дії роутера, і команди користувача. Тому саме тут — перевірка
         режиму дозволів, і жодного іншого місця виконання бути не має.
         """
+        if not self._turn_runtime_current():
+            return ToolResult(False, self._error, tool_protocol.Code.CANCELLED.value,
+                              details={"not_executed": True, "runtime_blocked": "selection_changed"})
         try:
             data = _arguments_dict(arguments)
         except ValueError as exc:
@@ -4149,6 +4129,9 @@ class AgentRunner:
                     approved_command = str(data.get("command") or "")
         # A confirmation dialog may outlive a cancellation request. Do not
         # claim or dispatch an effect after the user has stopped the turn.
+        if not self._turn_runtime_current():
+            return ToolResult(False, self._error, tool_protocol.Code.CANCELLED.value,
+                              details={"not_executed": True, "runtime_blocked": "selection_changed"})
         if self._cancel.is_set():
             return ToolResult(False, "Скасовано.", tool_protocol.Code.CANCELLED.value)
         # Lazy wrappers and offline router aliases recurse into this gate with
@@ -4156,7 +4139,15 @@ class AgentRunner:
         journalled = (operation_context is not None
                       and self._operation_has_effects(name))
         if not journalled:
-            return self._dispatch_tool(name, data, approved_command=approved_command)
+            try:
+                result = self._dispatch_tool(name, data, approved_command=approved_command)
+            except Exception:
+                if name not in project_results.FILE_TOOLS:
+                    raise
+                result = ToolResult(False, tr("operations.blocked.unresolved_operation"),
+                                    tool_protocol.Code.EXECUTION_FAILED.value,
+                                    details={"operation_exception": True})
+            return self._project_result_for_tool(name, data, result)
         operations = getattr(self, "_operation_session", None)
         if operations is None or getattr(self, "_operation_storage_failed", False):
             return self._operation_blocked("storage_unavailable")
@@ -4182,10 +4173,11 @@ class AgentRunner:
             if (recorded_ok and details.get("operation_recorded_changed") is True
                     and isinstance(restored, str) and restored not in self._touched_files):
                 self._touched_files.append(restored)
-            return ToolResult(recorded_ok, tr("operations.replayed" if recorded_ok
-                                              else "operations.replayed_failure"),
-                              str(details.get("operation_recorded_code") or ""),
-                              details=details)
+            result = ToolResult(recorded_ok, tr("operations.replayed" if recorded_ok
+                                                else "operations.replayed_failure"),
+                                str(details.get("operation_recorded_code") or ""),
+                                details=details)
+            return self._project_result_for_tool(name, data, result)
         try:
             result = self._dispatch_tool(name, data, approved_command=approved_command)
         except Exception:  # a handler may have changed state before raising
@@ -4196,16 +4188,94 @@ class AgentRunner:
             operations.finish(permit, result)
         except task_operations.OperationBlocked as exc:
             self._publish_operation_summary(unavailable=exc.reason == "storage_unavailable")
-            return self._operation_blocked(exc.reason, not_executed=False,
-                                           observed=result.details)
+            result = self._operation_blocked(exc.reason, not_executed=False,
+                                             observed=result.details)
+            return self._project_result_for_tool(name, data, result)
         except Exception:
             self._publish_operation_summary(unavailable=True)
-            return self._operation_blocked("storage_unavailable", not_executed=False,
-                                           observed=result.details)
+            result = self._operation_blocked("storage_unavailable", not_executed=False,
+                                             observed=result.details)
+            return self._project_result_for_tool(name, data, result)
         if self._publish_operation_summary().get("status") != "available":
+            result = self._operation_blocked("storage_unavailable", not_executed=False,
+                                             observed=result.details)
+        return self._project_result_for_tool(name, data, result)
+
+    def _project_result_for_tool(self, name: str, arguments: dict, result: ToolResult) -> ToolResult:
+        """Publish actual local file effects independently of auto-run permission."""
+        # Built-in wrappers recurse through this method with their real local
+        # target. Never trust an external result's effective_tool declaration.
+        if name not in project_results.FILE_TOOLS:
+            return result
+        details = dict(result.details or {})
+        if details.get("operation_exception") is True and not details.get("file_path"):
+            raw = arguments.get("path")
+            if isinstance(raw, str) and raw.strip():
+                root = getattr(self, "_project_workspace", None) or self.workspace
+                state = file_evidence.snapshot(root, raw.strip(),
+                                               max_bytes=project_results.MAX_FILE_BYTES)
+                details.update(file_path=state.path, change_verified=False)
+                result = ToolResult(result.ok, result.output, result.code,
+                                    result.retryable, details)
+        artifact = project_results.artifact_from_details(name, result.ok, details)
+        if artifact is not None and not self._publish_project_artifact(artifact):
             return self._operation_blocked("storage_unavailable", not_executed=False,
-                                           observed=result.details)
+                                           observed=details)
         return result
+
+    def _publish_project_artifact(self, artifact: project_results.FileArtifact,
+                                  *, emit: bool = True) -> bool:
+        """Keep one bounded current-turn projection and acknowledge task storage."""
+        current = getattr(self, "_project_artifacts", None) or {}
+        if len(current) == project_results.MAX_FILES and artifact.path not in current:
+            self._project_artifacts_truncated = True
+        merged = project_results.merge_artifacts(current.values(), (artifact,))
+        self._project_artifacts = {item.path: item for item in merged}
+        context = getattr(self, "_operation_context", None)
+        callback = getattr(self, "on_project_result", None)
+        accepted = True
+        if context is not None and callback is not None:
+            try:
+                accepted = callback(context, artifact) is not False
+            except Exception:
+                accepted = False
+                LOG.debug("Project result storage listener failed", exc_info=True)
+            if not accepted:
+                self._operation_storage_failed = True
+                self._publish_operation_summary(unavailable=True)
+        if emit:
+            self._emit_project_results()
+        return accepted
+
+    def _emit_project_results(self, *, complete: bool = False, task_status: str = "") -> None:
+        """Emit a scoped local result snapshot; artifacts are never acceptance."""
+        context = getattr(self, "_operation_context", None)
+        turn_id = getattr(self, "_project_turn_id", "") or (
+            context.dispatch_id if context is not None else "")
+        if not turn_id:
+            return
+        root = getattr(self, "_project_workspace", None) or (
+            context.workspace if context is not None else self.workspace)
+        artifacts = getattr(self, "_project_artifacts", None) or {}
+        self._emit("project_result", version=1, turn_id=turn_id,
+                   workspace=str(Path(root).resolve()),
+                   task_id=context.task_id if context is not None else "",
+                   chat_id=context.chat_id if context is not None else
+                   getattr(self, "_project_chat_id", ""),
+                   dispatch_id=context.dispatch_id if context is not None else "",
+                   artifacts=project_results.serialize_artifacts(artifacts.values()),
+                   truncated=getattr(self, "_project_artifacts_truncated", False) is True,
+                   complete=complete, task_status=task_status)
+
+    def _refresh_project_artifacts(self) -> None:
+        """Fresh final file checks on the worker, including partial/canceled work."""
+        artifacts = getattr(self, "_project_artifacts", None) or {}
+        if not artifacts:
+            return
+        root = getattr(self, "_project_workspace", None) or self.workspace
+        verified = project_results.verified_snapshot(root, artifacts.values())
+        for artifact in verified:
+            self._publish_project_artifact(artifact, emit=False)
 
     def _operation_has_effects(self, name: str) -> bool:
         if tool_lazy.is_control_tool(name) or name in permissions.READ_TOOLS:
@@ -5482,6 +5552,13 @@ class AgentRunner:
         інлайн-код, шляхи, імена файлів, URL і рядки, схожі на код. Інакше
         ``get_state()`` перетворилось би на ``get_стан()``.
         """
+        if kind in {"tool_call", "tool_result", "edit_delta", "done"} and getattr(self, "_project_turn_id", ""):
+            context = getattr(self, "_operation_context", None)
+            data.update(turn_id=self._project_turn_id,
+                        workspace=str(self._project_workspace),
+                        chat_id=self._project_chat_id,
+                        task_id=getattr(context, "task_id", ""),
+                        dispatch_id=getattr(context, "dispatch_id", ""))
         if kind in ("assistant", "narration") and text and "<think" in text.lower():
             import re as _re
             _thoughts = _re.findall(r"<think>(.*?)</think>", text, flags=_re.DOTALL | _re.IGNORECASE)
@@ -5576,9 +5653,13 @@ class AgentRunner:
             self._emit("status", "Модель не повернула валідний намір; використовую сумісний контекст.")
 
     def _run(self, text: str,
-             operation_context: task_operations.OperationContext | None = None) -> None:
+             operation_context: task_operations.OperationContext | None = None,
+             runtime_selection=None) -> None:
         ok = False
         client = None
+        prepare_runtime = getattr(self, "prepare_runtime", None)
+        runtime_prepared = not callable(prepare_runtime)
+        verified_selection = None
         try:
             if operation_context is not None:
                 self._operation_context = operation_context
@@ -5636,13 +5717,20 @@ class AgentRunner:
             # Перевіряємо ЛИШЕ коли є модель: без неї запиту не буде взагалі
             # (нижче — «Модель не вибрана»), і мережева проба лише з'їдала б
             # час. Саме це зривало живі тести з офлайн-фолбеком.
-            resolved = (self._resolved_base_url()
+            from . import runtime
+            if runtime_selection is None:
+                runtime_selection = runtime.RuntimeSelection.capture(self.llm_settings)
+            if callable(prepare_runtime) and runtime.RuntimeSelection.capture(self.llm_settings) != runtime_selection:
+                self._error = tr("runtime.selection_changed")
+                self._emit("error", self._error)
+                return
+            resolved = (runtime_selection.base_url if callable(prepare_runtime) else self._resolved_base_url()
                         if str(getattr(self.llm_settings, "model", "") or "").strip()
                         else str(getattr(self.llm_settings, "base_url", "") or ""))
             client = LLMClient(
                 resolved,
-                self.llm_settings.model,
-                self.llm_settings.api_key,
+                runtime_selection.model if callable(prepare_runtime) else self.llm_settings.model,
+                runtime_selection.api_key if callable(prepare_runtime) else self.llm_settings.api_key,
                 temperature=self.llm_settings.temperature,
                 max_tokens=self.llm_settings.max_tokens,
                 timeout=self.llm_settings.timeout,
@@ -5661,9 +5749,51 @@ class AgentRunner:
                 # і порожнє поле). Просимо клієнт підставити модель самостійно.
                 if not getattr(client, "_use_embedded_default_model", lambda: False)():
                     raise LLMError("Модель не вибрана")
+                if callable(prepare_runtime) and runtime.RuntimeSelection.capture(self.llm_settings) != runtime_selection:
+                    self._error = tr("runtime.selection_changed")
+                    self._emit("error", self._error)
+                    return
                 # Далі працюємо з підставленою назвою: від неї залежать
                 # метадані GGUF і вибір вікна контексту.
                 self.llm_settings.model = client.model
+                if callable(prepare_runtime):
+                    runtime_selection = runtime.RuntimeSelection.capture(self.llm_settings)
+            if callable(prepare_runtime):
+                # Native loading already belongs to the runner's worker. The
+                # host hook verifies that loaded model; it must not load a copy.
+                if _is_embedded_base(client.base_url):
+                    self._prepare_native_context(client)
+                if self._cancel.is_set():
+                    return
+                prepared = prepare_runtime(runtime_selection, self._cancel.is_set)
+                if not isinstance(prepared, runtime.ModelReadiness) or not prepared.ok:
+                    reason = (prepared.reason if isinstance(prepared, runtime.ModelReadiness)
+                              else "unavailable")
+                    if getattr(prepared, "status", "") == "cancelled":
+                        self._cancel.set()
+                    self._error = tr("runtime." + reason)
+                    self._emit("error", self._error)
+                    return
+                current = runtime.RuntimeSelection.capture(self.llm_settings)
+                if (current.base_url.rstrip("/") != prepared.base_url.rstrip("/")
+                        or current.api_key != runtime_selection.api_key
+                        or not runtime.model_identity_matches(current.model, prepared.model,
+                            native=_is_embedded_base(current.base_url))):
+                    self._error = tr("runtime.selection_changed")
+                    self._emit("error", self._error)
+                    return
+                # Only the host may have moved its own managed server. Use its
+                # freshly verified route, never an arbitrary discovered listener.
+                if current.base_url.rstrip("/") != client.base_url.rstrip("/"):
+                    client = LLMClient(current.base_url, current.model, current.api_key,
+                        temperature=self.llm_settings.temperature,
+                        max_tokens=self.llm_settings.max_tokens,
+                        timeout=self.llm_settings.timeout,
+                        reasoning_effort=getattr(self.llm_settings, "reasoning_effort", ""),
+                        on_retry=self._on_llm_retry)
+                runtime_prepared = True
+                verified_selection = current
+                self._turn_runtime_selection = current
             # ── Спершу: справжнє вікно контексту ──────────────────────────
             # Це найважливіший крок перед запитом. У налаштуваннях може
             # стояти 32768, сервер реально дає 16384 на слот, а модель у
@@ -5842,6 +5972,14 @@ class AgentRunner:
             LOG.info("LLM недоступна: %s", exc)
             if self._cancel.is_set():
                 return
+            if not runtime_prepared:
+                self._error = str(exc)
+                self._emit("error", self._error)
+                return
+            if callable(prepare_runtime) and runtime.RuntimeSelection.capture(self.llm_settings) != verified_selection:
+                self._error = tr("runtime.selection_changed")
+                self._emit("error", self._error)
+                return
             if self._observations:
                 # Do not restart a partially executed turn or replay its side effects.
                 self._error = str(exc)
@@ -5856,6 +5994,8 @@ class AgentRunner:
             # модель працює, треба лише знайти її порт. Шукаємо ЛИШЕ тут,
             # після реальної помилки, щоб не платити за пошук у кожному ході.
             if client is not None and self._recover_server_url(client):
+                if callable(prepare_runtime):
+                    verified_selection = runtime.RuntimeSelection.capture(self.llm_settings)
                 try:
                     self._loop(client)
                     ok = not self._error
@@ -5876,6 +6016,10 @@ class AgentRunner:
             # (перевірено наживо: «у файлі calc.py додай multiply» →
             # «Модель недоступна — працюю локальним роутером» → лише
             # read_file, файл без змін).
+            if callable(prepare_runtime) and runtime.RuntimeSelection.capture(self.llm_settings) != verified_selection:
+                self._error = tr("runtime.selection_changed")
+                self._emit("error", self._error)
+                return
             if client is not None and self._retry_once(client):
                 ok = not self._error
                 return
@@ -5887,7 +6031,7 @@ class AgentRunner:
                 self._last_answer = (partial + "\n\n" if partial else "") + self._error
                 self._emit("assistant", self._last_answer, final=True)
                 return
-            if self.agent_settings.offline_fallback and self.tools_enabled:
+            if self.agent_settings.offline_fallback and self.tools_enabled and not callable(prepare_runtime):
                 if self.intent is None:
                     self._prepare_understanding(text)
                 self._emit("status", "Модель недоступна — працюю локальним роутером.")
@@ -5916,6 +6060,7 @@ class AgentRunner:
                      operation_context: task_operations.OperationContext | None = None) -> None:
         """Derive one terminal outcome before memory, UI and queue callbacks."""
         self._pending_hint = []
+        self._refresh_project_artifacts()
         operation_summary = None
         if operation_context is not None:
             operation_summary = self._publish_operation_summary()
@@ -5934,6 +6079,7 @@ class AgentRunner:
             needs_tools=task_lifecycle.Requirement.TOOL_RESULT in self._completion_requirements(),
             has_answer=bool(self._last_answer),
             requirements=self._completion_requirements())
+        self._emit_project_results(complete=True, task_status=outcome.status.value)
         if not outcome.ok and outcome.status not in {
                 task_lifecycle.Status.NEEDS_INPUT, task_lifecycle.Status.DEGRADED}:
             if not self._error:
@@ -6414,6 +6560,12 @@ class AgentRunner:
         self._emit("status", "Модель не відповіла — пробую ще раз.")
         if self._cancel.wait(1.5):
             return False
+        if callable(getattr(self, "prepare_runtime", None)):
+            from .runtime import RuntimeSelection
+            if RuntimeSelection.capture(self.llm_settings) != getattr(self, "_turn_runtime_selection", None):
+                self._error = tr("runtime.selection_changed")
+                self._emit("error", self._error)
+                return False
         try:
             self._loop(client)
             return not self._error
@@ -6573,6 +6725,11 @@ class AgentRunner:
                 return
             self._emit("edit_delta", watcher.path,
                        path=watcher.path,
+                       turn_id=getattr(self, "_project_turn_id", ""),
+                       workspace=str(getattr(self, "_project_workspace", self.workspace)),
+                       chat_id=getattr(self, "_project_chat_id", ""),
+                       task_id=getattr(getattr(self, "_operation_context", None), "task_id", ""),
+                       dispatch_id=getattr(getattr(self, "_operation_context", None), "dispatch_id", ""),
                        content=watcher.shown,
                        search=watcher.search,
                        replaces=watcher.replaces,
@@ -6657,55 +6814,36 @@ class AgentRunner:
         return configured
 
     def _recover_server_url(self, client: LLMClient) -> bool:
-        """Знайти робочий порт після збою моделі. ``True`` — адресу змінено.
+        """Accept only a host-verified owned runtime; never scan nearby ports."""
+        from . import runtime
 
-        Викликається ЛИШЕ після реальної помилки запиту: саме тоді пошук
-        виправданий. Знайдена адреса зберігається в налаштуваннях, щоб
-        наступні ходи не платили за пошук знову.
-        """
-        if not getattr(self, "_url_stale", False):
+        prepare = getattr(self, "prepare_runtime", None)
+        if not callable(prepare) or self._cancel.is_set():
+            return False
+        selected = getattr(self, "_turn_runtime_selection", None)
+        if selected is None or runtime.RuntimeSelection.capture(self.llm_settings) != selected:
             return False
         try:
-            from . import runtime
-        except ImportError:  # pragma: no cover
+            ready = prepare(selected, self._cancel.is_set)
+        except Exception:
             return False
-        configured = str(getattr(self.llm_settings, "base_url", "") or "")
-        key = str(getattr(self.llm_settings, "api_key", "") or "")
-        try:
-            found = runtime.discover_server_url(configured, api_key=key)
-        except Exception:  # noqa: BLE001 - пошук не має ламати хід
-            LOG.debug("Пошук робочого порту впав", exc_info=True)
+        if not isinstance(ready, runtime.ModelReadiness) or not ready.ok:
             return False
-        if not found or found.rstrip("/") == configured.rstrip("/"):
+        current = runtime.RuntimeSelection.capture(self.llm_settings)
+        if (self._cancel.is_set() or current.api_key != selected.api_key
+                or current.base_url.rstrip("/") != ready.base_url.rstrip("/")
+                or current.model != ready.model
+                or current.base_url.rstrip("/") == client.base_url.rstrip("/")):
             return False
-        LOG.info("Адресу сервера виправлено: %s → %s", configured, found)
-        try:
-            self.llm_settings.base_url = found
-        except AttributeError:
-            pass
+        client.__init__(current.base_url, current.model, current.api_key,
+                        temperature=self.llm_settings.temperature,
+                        max_tokens=self.llm_settings.max_tokens,
+                        timeout=self.llm_settings.timeout,
+                        reasoning_effort=getattr(self.llm_settings, "reasoning_effort", ""),
+                        on_retry=self._on_llm_retry)
         self._url_stale = False
-        self._emit("status",
-                   f"Сервер відповідає на {found} (у налаштуваннях було "
-                   f"{configured or '—'}) — перемикаюсь на робочу адресу.")
-        # Клієнт перебудовуємо ЦІЛКОМ: у ньому ``adapter`` обраний за
-        # адресою, тож сама лише заміна ``base_url`` лишила б адаптер
-        # старого провайдера й запит пішов би не туди.
-        try:
-            client.__init__(
-                found,
-                self.llm_settings.model,
-                self.llm_settings.api_key,
-                temperature=self.llm_settings.temperature,
-                max_tokens=self.llm_settings.max_tokens,
-                timeout=self.llm_settings.timeout,
-                reasoning_effort=getattr(self.llm_settings, "reasoning_effort", ""),
-            )
-        except Exception:  # noqa: BLE001 - перебудова не має ламати хід
-            LOG.debug("Клієнт не перебудовано на нову адресу", exc_info=True)
-            try:
-                client.base_url = found.rstrip("/")
-            except AttributeError:
-                return False
+        self._turn_runtime_selection = current
+        self._prepare_turn_context(client)
         return True
 
     def _prepare_turn_context(self, client: LLMClient) -> None:
@@ -6759,7 +6897,7 @@ class AgentRunner:
         return True
 
     def _loop(self, client: LLMClient) -> None:
-        if self._cancel.is_set():
+        if self._cancel.is_set() or not self._turn_runtime_current():
             return
         self._prepare_native_context(client)
         schemas = self.tool_schemas()
@@ -6854,10 +6992,12 @@ class AgentRunner:
                     else msg for msg in messages
                 ]
                 length_recovery_pending = False
+            if not self._turn_runtime_current():
+                return
             self.lifecycle.model_request()
             result = self._ask(client, messages, schemas)
             elapsed = time.perf_counter() - started
-            if self._cancel.is_set():
+            if self._cancel.is_set() or not self._turn_runtime_current():
                 self._emit("status", "Скасовано.")
                 return
             # Статистику беремо з реальної відповіді сервера (usage/timings).

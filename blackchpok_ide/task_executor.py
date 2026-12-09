@@ -26,7 +26,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-from . import queue_engine, task_planner
+from . import project_results, queue_engine, task_planner
+from .i18n import tr
 
 LOG = logging.getLogger("blackchpok.executor")
 
@@ -101,9 +102,11 @@ class TaskValidator:
         """Перевірити, що крок справді дав результат на диску."""
         text = (answer or "").strip()
         files = [str(item) for item in changed if str(item).strip()]
-        if not text and not files:
+        if not text and not files and not getattr(task, "result_files", None):
             return ValidationResult(False, "порожня відповідь агента")
         root = self.root_provider()
+        if getattr(task, "operation_scope", "") or getattr(task, "result_files", None):
+            return self._validate_recorded_files(task, text, root)
         # 1. Файли, які агент реально змінив (з журналу виконаних дій).
         existing = self._existing(files, root)
         # 2. Шляхи, які модель згадала у відповіді.
@@ -144,6 +147,49 @@ class TaskValidator:
             "агент згадав файли, яких немає на диску: "
             + ", ".join(sorted(mentioned)[:4]),
         )
+
+    def _validate_recorded_files(self, task: queue_engine.QueueTask, text: str,
+                                 root: Optional[Path]) -> ValidationResult:
+        """Require exact current file results for the real queued execution path.
+
+        Runner completion still owns command, permission and task requirements.
+        This additional check never creates mutation evidence from answer text,
+        legacy history, a basename match or the existence of an older output.
+        Read-only steps remain valid without inventing a file change.
+        """
+        try:
+            if root is None:
+                raise ValueError("Workspace unavailable")
+            base = Path(root).resolve(strict=True)
+            bound = getattr(task, "operation_workspace", "")
+            if bound and Path(bound).resolve(strict=True) != base:
+                raise ValueError("Workspace binding changed")
+            recorded = project_results.parse_artifacts(task.result_files)
+            checked = project_results.verified_snapshot(base, recorded)
+        except (TypeError, ValueError, OSError, RuntimeError):
+            return ValidationResult(False, tr("project_result.validation_unavailable"))
+        stale = [item.path for item in checked if item.status != "current"]
+        if stale:
+            return ValidationResult(False, tr("project_result.validation_stale",
+                                               paths=", ".join(stale[:4])))
+        current = {item.path: item for item in checked}
+        missing = []
+        for name in sorted(self._paths_in_task(task)):
+            try:
+                target = (base / name).resolve()
+                relative = target.relative_to(base).as_posix()
+            except (ValueError, OSError, RuntimeError):
+                missing.append(name)
+                continue
+            artifact = current.get(relative)
+            if artifact is None or artifact.state != "present":
+                missing.append(name)
+        if missing:
+            return ValidationResult(False, tr("project_result.validation_missing",
+                                               paths=", ".join(missing[:4])))
+        if self._is_empty_promise(text):
+            return ValidationResult(False, "агент не виконав дій: " + text[:120])
+        return ValidationResult(True, files=[item.path for item in checked])
 
     @staticmethod
     def _paths_in_task(task: queue_engine.QueueTask) -> set[str]:
@@ -472,10 +518,20 @@ class QueueExecutor:
         self.current_id = ""
         if task is None:
             return
-        files = [str(item) for item in changed if str(item).strip()]
-        if files:
-            merged = list(dict.fromkeys(list(task.files_changed) + files))
-            task.files_changed = merged
+        if task.operation_scope or task.result_files:
+            # Keep actual partial effects even when the turn fails. Historical
+            # text and a caller's guessed filenames cannot enter this ledger.
+            try:
+                recorded = project_results.parse_artifacts(task.result_files)
+                files = [item.path for item in recorded if item.origin != "unconfirmed"]
+            except (TypeError, ValueError):
+                files = []
+            task.files_changed = files
+        else:
+            files = [str(item) for item in changed if str(item).strip()]
+            if files:
+                merged = list(dict.fromkeys(list(task.files_changed) + files))
+                task.files_changed = merged
         if self.stopped:
             self.queue.mark_paused(task.id, "виконання зупинено користувачем")
             self.stopped = False
