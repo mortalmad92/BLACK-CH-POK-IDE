@@ -1,5 +1,30 @@
 # BLACKCHPOK IDE — repository development rules
 
+## Start here: resume and save progress
+
+These instructions apply to every human or AI contributor, regardless of provider or chat history. At the start of a session or after losing context, read these three sources in order:
+
+1. This `AGENTS.md`.
+2. The [current project status](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/integration/design-and-blockchain/docs/PROJECT_STATUS.md) on `integration/design-and-blockchain`.
+3. The relevant requirement, stage and acceptance sections of [MASTER_ROADMAP.md](docs/MASTER_ROADMAP.md).
+
+The machine-readable operational record is `docs/project_state.json`; `docs/PROJECT_STATUS.md` is its generated view. The roadmap remains the requirements authority. Do not maintain a competing status in provider-specific memory files. [Coordination issue #17](https://github.com/mortalmad92/BLACK-CH-POK-IDE/issues/17) is a fallback pointer when a checkout or status link is stale; verify its referenced branch and revision too.
+
+### Before implementation
+
+- Run `python tools/project_state.py --resume` for the recorded task and `python tools/project_state.py --check` for local consistency. Both commands are read-only and offline; they do not establish live GitHub state.
+- Verify the live remote working branch and full source SHA, the PR head/base, and applicable CI evidence. Compare them with the record before choosing work. Keep the last implementation SHA separate from later documentation commits; a recent timestamp does not establish that code or CI is current.
+- Inspect the checkout, dirty/untracked paths and unpushed commits. Preserve existing work; do not reset, delete, overwrite or silently discard it to match a checkpoint. Continue the recorded existing branch, current work item and next atomic action unless the user changes the scope. Do not create a new branch merely because a new conversation began.
+- Use one coordinator for shared status and claims. Publish a claim against the expected remote revision with a non-forced update, then verify its owner and scope before editing. Concurrent contributors own disjoint files/scopes. The claim in `project_state.json` is advisory, not an enforced lock; review newer commits, partial work and ownership before taking over an expired claim.
+- For implementation tasks, prioritize substantive code that completes the next bounded behavior. Run checks needed for the changed risk or an existing acceptance gate; reuse applicable evidence for unchanged scope. Do not spend successive sessions repeating passed checks or replacing implementation with reports.
+
+### Checkpoint and handoff
+
+- Save after each coherent code change and before yielding for CI, another blocker, a handoff or context exhaustion. Record the exact implemented revision, observed evidence, unresolved requirements and next atomic action in `docs/project_state.json`; update the corresponding roadmap evidence when its status changes.
+- Distinguish published WIP commits from unpushed commits, dirty files, untracked files and unpublished patches. Publish authorized work to the recorded branch and verify the remote result before describing it as saved on GitHub. If publication is blocked, record the blocker and unavailable work without claiming another session can retrieve a local-only patch.
+- Regenerate the view with `python tools/project_state.py --render`, then run `python tools/project_state.py --check`. Update the existing PR/coordination record when authorized, and explicitly release or transfer the claim. Keep checks pending, skipped or unavailable when that is their observed state.
+- Context capacity and abrupt termination can prevent a final save; frequent published checkpoints reduce that risk. This protocol does not provide automatic execution or persistent chat memory. Do not reactivate disabled automations, merge into `main`, or authorize migration, production deployment, rewards or live transfers through a status update. Existing release and owner-authorization rules still apply.
+
 ## Mandatory cross-platform architecture
 
 BLACKCHPOK IDE targets Windows, Linux and macOS. Cross-platform compatibility is a design requirement, not an optional extension. Do not introduce Windows-only assumptions into shared application, agent, wallet, blockchain or security code.
