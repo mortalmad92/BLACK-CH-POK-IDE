@@ -14,7 +14,7 @@ Production authorization: **not_granted**. No production activation, migration, 
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-09T17:05:56+00:00`.
+- Оновлено: `2026-12-09T17:08:18+00:00`.
 - Гілка роботи: `automation/agent-runtime`; канонічна інтеграція: `integration/design-and-blockchain`.
 - Остання база коду продукту: `d814aaf12bf7109f0dd9fe5088d63a1583381de8`; інтегрована база: `d814aaf12bf7109f0dd9fe5088d63a1583381de8`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `f89899153170172384f8dcae0c077675a81ddfef`.
@@ -27,8 +27,8 @@ CI snapshot `d814aaf12bf7`: 7 successful, 1 failed, 0 cancelled, 1 pending. Obse
 
 | Work item | Стан | Scope | Наступна дія | Блокер |
 |---|---|---|---|---|
-| CONT-01 **active** | in_progress | QA-01, S0, S1 | Finish and independently review the local state validator, generated dashboard and entrypoint instructions; run only the focused state-contract tests; publish the checkpoint with expected-ref comparison and refresh this record after publication. | — |
-| CI-WIN-JS-PARSER | todo | S0, S1, QA-01, IDE-02, IDE-06 | Inspect blackchpok_ide/agent_runtime.py (_javascript_diagnostic, JS_CHECK_TIMEOUT) and tests/test_agent_runtime.py:53 against failed job148484211683. Preserve the actual diagnostic message and determine whether Node startup, timeout or another capability error caused VALIDATION_UNAVAILABLE. Fix the confirmed cause, retain genuine syntax-error/unavailable distinctions and non-executing parser behavior, then run the single JavaScript regression with a disposable profile; broaden checks only for the changed risk. Do not repeatedly rerun the full suite or silently skip this failure. | — |
+| CONT-01 | done | QA-01, S0, S1 | Use the published continuity tooling and maintain it while implementing the next task. Update project_state.json and regenerate PROJECT_STATUS.md after coherent work; do not recreate this package in a new chat. | — |
+| CI-WIN-JS-PARSER **active** | todo | S0, S1, QA-01, IDE-02, IDE-06 | Inspect blackchpok_ide/agent_runtime.py (JavaScript validation and JS_CHECK_TIMEOUT) and tests/test_agent_runtime.py:53 against failed job148484211683. Capture the actual diagnostic message and determine whether Node startup, timeout or another capability error caused VALIDATION_UNAVAILABLE. Fix the confirmed cause while preserving syntax-error/unavailable distinctions and non-executing parser behavior. Run the single JavaScript regression in a disposable profile, then checks justified by that change. Avoid repeated unchanged full-suite runs or silently skipping the failure. | — |
 | S1-RUNTIME-RESULTS | done | IDE-02, IDE-05, IDE-06, IDE-08, QA-01, S1 | Use merged d814aaf as the code baseline for actual S1 acceptance; do not repeat the full product suites solely to update status documentation. | — |
 | S1-REAL-MODEL | blocked | S1, IDE-02, IDE-05, IDE-06, IDE-08 | When a supported connected local-model environment is available, run the bounded create/repair/check/cancel/restart/editor/preview scenario and record exact model, OS, outputs, screenshots and responsiveness evidence. | No connected real local-model / target desktop environment is available in this coding session. Synthetic fixtures and CI cannot replace this S1 acceptance. |
 | S0-RESIDUAL-INVENTORY | todo | S0, P0, GPU-02, GPU-03, GPU-18, NET-02, QA-01 | After resolving CI-WIN-JS-PARSER, and while real local-model acceptance remains unavailable, inspect remaining reachable legacy entrypoints against current containment and authorization checks; identify one concrete unresolved route and implement its smallest complete correction with focused synthetic evidence. | — |
@@ -36,7 +36,6 @@ CI snapshot `d814aaf12bf7`: 7 successful, 1 failed, 0 cancelled, 1 pending. Obse
 
 ### Часткова / ще не опублікована робота
 
-- `CONT-01` — `included_in_checkpoint`: `AGENTS.md`, `CONTRIBUTING.md`, `README.md`, `README_UA.md`, `.github/pull_request_template.md`, `.github/workflows/project-state.yml`, `docs/project_state.json`, `docs/PROJECT_STATUS.md`, `tools/project_state.py`, `tools/test_project_state.py`. Requested operational handoff, validator, generated view and entrypoint links are included in this checkpoint. The full roadmap update and detailed S1 implementation record are excluded from this publication.
 - `DOCS-PUBLISH-FULL` — `unpublished`: `docs/MASTER_ROADMAP.md`, `docs/S1_RUNTIME_AND_RESULTS.md`. Prepared full-document changes remain only in the local checkpoint/patch; they are not part of this public commit and may be unavailable to a remote-only successor. The public MASTER_ROADMAP remains its prior unchanged version. Ask for the specifically required publication approval; do not reconstruct a claim that the updates were published.
 
 ## 47 вимог — стан і приблизна оцінка
@@ -142,13 +141,15 @@ CI snapshot `d814aaf12bf7`: 7 successful, 1 failed, 0 cancelled, 1 pending. Obse
 | [ci-push-windows-full-d814](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48354607665/job/148484211683) | `d814aaf12bf7109f0dd9fe5088d63a1583381de8` | S0, S1, QA-01, IDE-02, IDE-06, CI-WIN-JS-PARSER; windows | failed; skips=1 | Integration push: 947 tests, one failure and one POSIX skip. test_javascript_real_parser_and_compatibility_tool expected JAVASCRIPT_SYNTAX but got VALIDATION_UNAVAILABLE (tests/test_agent_runtime.py:53). A 5-second Node cold-start timeout is a hypothesis, not an established cause; no product correction has been made. |
 | ↳ Windows full | | windows | tests=947; skips=1 | |
 | [ci-push-macos-d814](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48354607717/job/148484213047) | `d814aaf12bf7109f0dd9fe5088d63a1583381de8` | S0, QA-01; macos | pending; skips=unknown | Integration-push macOS platform job remains queued at observation; no successful result is inferred from the earlier source run. |
+| [continuity-package-0419](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/0419ce626ed9cbdcbc3b5ac70d96560cdd863a56) | `0419ce626ed9cbdcbc3b5ac70d96560cdd863a56` | CONT-01, QA-01; local-python | passed; skips=0 | Published10file operational handoff package. Twelve isolated validator contracts passed; render/check/resume and diff checks passed. All47requirement IDs,8stages and5release gates retained. Full roadmap/S1 detailed record excluded after approval rejection. |
+| ↳ Project state validator contracts | | local-python | tests=12; skips=0 | |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `f89899153170172384f8dcae0c077675a81ddfef`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `0419ce626ed9cbdcbc3b5ac70d96560cdd863a56`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume
