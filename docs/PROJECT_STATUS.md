@@ -14,32 +14,32 @@ Production authorization: **not_granted**. No production activation, migration, 
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-10T10:59:31+00:00`.
+- Оновлено: `2026-12-10T11:15:14+00:00`.
 - Гілка роботи: `automation/agent-runtime`; канонічна інтеграція: `integration/design-and-blockchain`.
-- Остання база коду продукту: `b295496fe4bd0795105c3a75dbcd77733bf9f7c4`; інтегрована база: `d814aaf12bf7109f0dd9fe5088d63a1583381de8`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
-- Перевірений вихідний кандидат: `b295496fe4bd0795105c3a75dbcd77733bf9f7c4`.
+- Остання база коду продукту: `268940f9598ff46c04e6ac8eee697974fbdf5fba`; інтегрована база: `268940f9598ff46c04e6ac8eee697974fbdf5fba`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
+- Перевірений вихідний кандидат: `be5af0b29911661f5d0accfa7bf670d2f123df22`.
 - Digest критеріїв §1–8.1: `b89a57cbf3e47e99aefa2182eb655217cb95f10241f0994d2ceac9d58c198a67`.
-- [PR #26](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/26): `merged`.
+- [PR #27](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/27): `merged`.
 
-CI snapshot `f37c6ee4401d`: 13 successful, 0 failed, 0 cancelled, 0 pending. Observed `2026-12-10T10:49:51+00:00`. Latest live integration push: all four workflows and 13 jobs successful. Historical d814 Windows parser failure remains explicitly recorded and under investigation; no code correction is inferred from this green run. This is the prior integrated revision, not CI evidence for the new b295496 product candidate.
+CI snapshot `268940f9598f`: 13 successful, 0 failed, 0 cancelled, 0 pending. Observed `2026-12-10T11:15:14+00:00`. Latest verified product-code integration: four push workflows, all 13 jobs successful. Exact source/merge tree equality is recorded. Historic queued source macOS observations are explicitly superseded by the successful integrated-code platform checks. Later documentation-only checkpoints do not change this product baseline; recheck live refs/PR/CI before acting. Real model/GPU, full macOS GUI and release acceptance remain separate.
 
 ## Продовження роботи
 
 | Work item | Стан | Scope | Наступна дія | Блокер |
 |---|---|---|---|---|
 | CONT-01 | done | QA-01, S0, S1 | Use the published continuity tooling and maintain it while implementing the next task. Update project_state.json and regenerate PROJECT_STATUS.md after coherent work; do not recreate this package in a new chat. | — |
-| CI-WIN-JS-PARSER **active** | review | S0, S1, QA-01, IDE-02, IDE-06 | Implementation complete and independently reviewed: one 10s budget per JavaScript file shared across CommonJS/ESM, one 60s batch budget, reason-specific unavailable diagnostics and no timeout retry. Seven focused regressions passed, including real Node parsing; exact cause of historical Windows failure remains unproven. Candidate b295496 is published; open its integration PR after the bounded CI documentation filter, verify Windows CI and retain any concrete new diagnostic. | — |
-| S1-RUNTIME-RESULTS | done | IDE-02, IDE-05, IDE-06, IDE-08, QA-01, S1 | Use merged d814aaf as the code baseline for actual S1 acceptance; do not repeat the full product suites solely to update status documentation. | — |
+| CI-WIN-JS-PARSER | done | S0, S1, QA-01, IDE-02, IDE-06 | Shared 10s file / 60s batch budgets and reason-specific non-executing Node diagnostics are integrated in PR27. Real parser and budget cases passed in Windows/Linux full CI. If a later failure occurs, use its new diagnostic to investigate the actual cause; the historical d814 cause remains unproven. | — |
+| S1-RUNTIME-RESULTS | done | IDE-02, IDE-05, IDE-06, IDE-08, QA-01, S1 | Use the current integrated_code_sha recorded in this checkpoint, after rechecking live GitHub, as the code baseline for actual S1 acceptance. Preserve historical S1 evidence; do not repeat unchanged full product suites solely to update documentation. | — |
 | S1-REAL-MODEL | blocked | S1, IDE-02, IDE-05, IDE-06, IDE-08 | When a supported connected local-model environment is available, run the bounded create/repair/check/cancel/restart/editor/preview scenario and record exact model, OS, outputs, screenshots and responsiveness evidence. | No connected real local-model / target desktop environment is available in this coding session. Synthetic fixtures and CI cannot replace this S1 acceptance. |
-| S0-RESIDUAL-INVENTORY | review | S0, P0, GPU-02, GPU-03, GPU-18, NET-02, QA-01 | Confirmed imported legacy reward gap corrected in both external admission APIs, under ledger lock. New non-isolated COINBASE_POI refused before persistence; historical validator, exact repeats, bindings and isolated fixtures preserved. Twenty-two focused synthetic checks passed including actual loopback relay. Candidate b295496 is published and reviewed; verify its integration CI; remaining S0 inventory is still open. | — |
+| S0-RESIDUAL-INVENTORY | todo | S0, P0, GPU-02, GPU-03, GPU-18, NET-02, QA-01 | The imported legacy reward route is closed as S0-IMPORT-REWARD. Continue the concrete remaining wallet/header DHT diagnostic announcement route through S0-DHT-DIAGNOSTIC-CONTAINMENT; do not repeat the completed reward patch or claim the entire legacy audit complete. | — |
 | DOCS-PUBLISH-FULL | blocked | QA-01, S1 | Publish the prepared full MASTER_ROADMAP.md update and S1_RUNTIME_AND_RESULTS.md only after explicit owner approval naming those complete payloads and the public mortalmad92/BLACK-CH-POK-IDE destination. Retain the existing public roadmap unchanged meanwhile. Do not retry through another transport or copy the blocked document into an issue. Operational handoff work can continue independently. | Automatic approval review rejected full changed MASTER_ROADMAP.md publication on2026-12-09 as detailed internal technical/operational disclosure without new explicit permission for that specific payload and public destination. The earlier detailed S1 record also remains unapproved. |
-| CI-DOCS-FILTER | review | S0, QA-01 | Seven exact existing documentation/state paths are now ignored only for push events in agent-runtime-verification and portable-key-security. YAML parse and semantic comparison passed; branches, PR/manual behavior and all jobs unchanged. Future code/config files under docs remain eligible. PR15 synchronize may still run its existing product suites. Publish the combined candidate and verify one integration PR; no full requirement acceptance from this optimization. | — |
+| CI-DOCS-FILTER | done | S0, QA-01 | Maintain the seven exact push-only documentation exclusions. Pull-request/manual checks are unchanged, including PR15 synchronization. A documentation-only integration push should still run the project-state workflow; code/configuration/workflow changes remain eligible for product CI. | — |
+| S0-IMPORT-REWARD | done | S0, P0, GPU-03, NET-02, QA-01 | Both external admission APIs now reject new non-isolated COINBASE_POI before persistence. Exact historic repeats, legacy validation, bindings/finality and isolated fixtures remain supported. Reuse the published regressions; this is one closed route, not full consensus or S0 acceptance. | — |
+| S0-DHT-DIAGNOSTIC-CONTAINMENT **active** | todo | S0, P0, NET-02, GPU-02, QA-01 | First recheck live CI for PR27/integration. Then update wallet_dialog.py::_publish_seed_to_gh, header_bar.py DHT Sync Now and dht_discovery.py::MainlineDhtClient.discover_and_announce so diagnostic discovery explicitly uses announce=False and the default does not announce. Replace misleading private/RAM-only UI wording with factual UK/EN catalog text and unverified-peer status. Use synthetic socket/callback fixtures with a correlated router token to prove zero announce_peer packets, including swarm_p2p=None. Do not reactivate public peers or add an announcement/reward lifecycle. | — |
 
 ### Часткова / ще не опублікована робота
 
 - `DOCS-PUBLISH-FULL` — `unpublished`: `docs/MASTER_ROADMAP.md`, `docs/S1_RUNTIME_AND_RESULTS.md`. Prepared full-document changes remain only in the local checkpoint/patch; they are not part of this public commit and may be unavailable to a remote-only successor. The public MASTER_ROADMAP remains its prior unchanged version. Ask for the specifically required publication approval; do not reconstruct a claim that the updates were published.
-- `CI-WIN-JS-PARSER` — `published_partial`: `blackchpok_ide/agent_runtime.py`, `tests/test_agent_runtime.py`, `blackchpok_ide/swarm_mesh.py`, `tests/test_2fa_binding_protocol.py`. Published implementation b295496fe4bd0795105c3a75dbcd77733bf9f7c4 contains the bounded parser and imported-reward correction. Local focused checks passed and two independent reviews completed. Integration PR/CI is pending; previously recorded PR26 is the prior package, not acceptance of this new candidate.
-- `CI-DOCS-FILTER` — `included_in_checkpoint`: `.github/workflows/agent-runtime-verification.yml`, `.github/workflows/portable-key-security.yml`. Push-only documentation allowlist is included here; product implementation remains exact published b295496. Pull-request and manual verification are preserved, including possible PR15 synchronization runs.
 
 ## 47 вимог — стан і приблизна оцінка
 
@@ -48,11 +48,11 @@ CI snapshot `f37c6ee4401d`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | ID | Roadmap estimate | Implementation | Verification | Integration | Acceptance |
 |---|---:|---|---|---|---|
 | IDE-01 | 80% | legacy | legacy | legacy | open |
-| IDE-02 | 65% | partial | partial | published | open |
+| IDE-02 | 65% | partial | partial | merged | open |
 | IDE-03 | 75% | legacy | legacy | legacy | open |
 | IDE-04 | 65% | legacy | legacy | legacy | open |
 | IDE-05 | 75% | partial | partial | merged | open |
-| IDE-06 | 70% | partial | partial | published | open |
+| IDE-06 | 70% | partial | partial | merged | open |
 | IDE-07 | 50% | legacy | legacy | legacy | open |
 | IDE-08 | 25% | partial | partial | merged | open |
 | SEC-01 | 85% | legacy | legacy | legacy | open |
@@ -62,11 +62,11 @@ CI snapshot `f37c6ee4401d`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | CHAIN-03 | 45% | legacy | legacy | legacy | open |
 | CHAIN-04 | 40% | legacy | legacy | legacy | open |
 | NET-01 | 45% | legacy | legacy | legacy | open |
-| NET-02 | 25% | partial | partial | published | open |
+| NET-02 | 25% | partial | partial | merged | open |
 | NET-03 | 15% | legacy | legacy | legacy | open |
 | GPU-01 | 45% | legacy | legacy | legacy | open |
 | GPU-02 | 35% | legacy | legacy | legacy | open |
-| GPU-03 | 20% | partial | partial | published | open |
+| GPU-03 | 20% | partial | partial | merged | open |
 | GPU-04 | 35% | legacy | legacy | legacy | open |
 | GPU-05 | 25% | legacy | legacy | legacy | open |
 | GPU-06 | 10% | legacy | legacy | legacy | open |
@@ -93,7 +93,7 @@ CI snapshot `f37c6ee4401d`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | ECON-02 | 20% | legacy | legacy | legacy | open |
 | ECON-03 | 5% | legacy | legacy | legacy | open |
 | ECON-04 | 15% | legacy | legacy | legacy | open |
-| QA-01 | 30% | partial | partial | published | open |
+| QA-01 | 30% | partial | partial | merged | open |
 
 ## Інженерні етапи S0–S7
 
@@ -151,13 +151,37 @@ CI snapshot `f37c6ee4401d`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | ↳ Focused local regression | | linux | tests=7; skips=0 | |
 | [local-admission-b295](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b295496fe4bd0795105c3a75dbcd77733bf9f7c4) | `b295496fe4bd0795105c3a75dbcd77733bf9f7c4` | S0-RESIDUAL-INVENTORY, S0, P0, GPU-03, NET-02, QA-01; linux | passed; skips=0 | Twenty-two focused synthetic cases passed in 0.357s, zero skips. Five new direct/adoption/restart/loopback cases, seven existing containment checks and ten existing binding/finality/relay checks. Fresh disposable signing identities only; no historical validator change or real funds. |
 | ↳ Focused local regression | | linux | tests=22; skips=0 | |
+| [merge-pr27](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/27) | `268940f9598ff46c04e6ac8eee697974fbdf5fba` | S0, S1, QA-01, IDE-02, IDE-06, GPU-03, NET-02, CI-WIN-JS-PARSER, S0-RESIDUAL-INVENTORY, S0-IMPORT-REWARD, CI-DOCS-FILTER; git | recorded; skips=unknown | Ordinary GitHub merge completed. Root verified source/merge tree equality. Eleven source jobs passed; two source macOS jobs were still unassigned/queued at merge. Development integration is not full requirement/platform/release acceptance; subsequent integration CI is recorded separately. Subsequent exact integrated-code push verification completed: all four workflows / 13 jobs passed, including macOS security and platform checks. |
+| [ci-windows-be5](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48530953306/job/149097929951) | `be5af0b29911661f5d0accfa7bf670d2f123df22` | S0, S1, QA-01, IDE-02, IDE-06, GPU-03, NET-02, CI-WIN-JS-PARSER, S0-RESIDUAL-INVENTORY, S0-IMPORT-REWARD; windows | passed; skips=1 | Source Windows full: 956 tests in 160.940s, one explicit POSIX permission-mode skip. Real JavaScript parser, four new budget/error cases and five new imported-reward cases passed; runtime/UI/blockchain/CodeMesh jobs also passed. |
+| ↳ Windows full | | windows | tests=956; skips=1 | |
+| [ci-linux-be5](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48530953530/job/149097929849) | `be5af0b29911661f5d0accfa7bf670d2f123df22` | S0, S1, QA-01, IDE-02, IDE-06, GPU-03, NET-02, CI-WIN-JS-PARSER, S0-RESIDUAL-INVENTORY, S0-IMPORT-REWARD; linux | passed; skips=0 | Source Linux full: 956 tests in 110.007s, zero skips; actual window startup in 2.520s and normal close. Parser and imported-reward cases passed. No real local model/GPU acceptance. |
+| ↳ Linux full | | linux | tests=956; skips=0 | |
+| [ci-macos-security-be5](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48530953369/job/149097929157) | `be5af0b29911661f5d0accfa7bf670d2f123df22` | S0, QA-01; macos | pending; skips=unknown | Source macOS security was queued with no assigned runner or steps at observation. Do not treat it as passed. Equal-tree integrated-code macOS results may supersede this historical pending observation explicitly. |
+| [ci-macos-runtime-be5](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48530953530/job/149097930454) | `be5af0b29911661f5d0accfa7bf670d2f123df22` | S0, QA-01; macos | pending; skips=unknown | Source macOS platform job was queued with no assigned runner or steps at observation. Actual macOS GUI/model acceptance is a separate requirement. |
+| [ci-filter-be5](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/be5af0b29911661f5d0accfa7bf670d2f123df22) | `be5af0b29911661f5d0accfa7bf670d2f123df22` | CI-DOCS-FILTER, QA-01; local-python | passed; skips=unknown | YAML parse and semantic comparison verified that only seven exact push-event documentation exclusions changed in the two product workflows. Branches, PR/manual triggers and jobs unchanged; future docs code/config files remain eligible. Independent review found no material blocker. |
+| [ci-handoff-be5](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48530953359/job/149097928955) | `be5af0b29911661f5d0accfa7bf670d2f123df22` | CI-DOCS-FILTER, QA-01; linux | passed; skips=0 | Handoff consistency and the product-change checkpoint requirement passed. Twelve validator contracts passed; this is tooling evidence, not product acceptance. |
+| ↳ State validator contracts | | linux | tests=12; skips=0 | |
+| [dht-static-2689](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/268940f9598ff46c04e6ac8eee697974fbdf5fba/blackchpok_ide/wallet_dialog.py#L1813) | `268940f9598ff46c04e6ac8eee697974fbdf5fba` | S0, P0, NET-02, GPU-02, QA-01, S0-DHT-DIAGNOSTIC-CONTAINMENT; source | recorded; skips=unknown | Read-only inspection confirmed wallet/header diagnostic callbacks omit announce; IDE DHT client defaults to True and can emit announce_peer after a correlated router token. Wallet uses a fallback service port even when main_window has swarm_p2p=None. This is a static call-chain finding, not an exercised public network action; the separate light_node DHT tests do not cover this client. |
+| [ci-windows-2689](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48532610092/job/149103619759) | `268940f9598ff46c04e6ac8eee697974fbdf5fba` | S0, S1, QA-01, IDE-02, IDE-06, GPU-03, NET-02, CI-WIN-JS-PARSER, S0-RESIDUAL-INVENTORY, S0-IMPORT-REWARD; windows | passed; skips=unknown | Integrated Windows full: 956 tests in 144.153s, one explicit POSIX journal-mode skip. Real JavaScript parser, four new budget/error cases and five imported-reward cases passed. All five Windows suite jobs succeeded; real model/GPU acceptance remains open. |
+| ↳ Windows full | | windows | tests=956; skips=1 | |
+| ↳ Windows runtime | | windows | tests=296; skips=1 | |
+| [ci-linux-2689](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48532610119/job/149103619679) | `268940f9598ff46c04e6ac8eee697974fbdf5fba` | S0, S1, QA-01, IDE-02, IDE-06, GPU-03, NET-02, CI-WIN-JS-PARSER, S0-RESIDUAL-INVENTORY, S0-IMPORT-REWARD; linux | passed; skips=0 | Integrated Linux full: 956 tests in 83.017s, zero skips. Actual IDE window startup 2.946s and normal close passed. Actual model/GPU behavior is not covered by these synthetic checks. |
+| ↳ Linux full | | linux | tests=956; skips=0 | |
+| [ci-macos-security-2689](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48532610128/job/149103619396) | `268940f9598ff46c04e6ac8eee697974fbdf5fba` | S0, QA-01; macos | passed; skips=0 | Current integrated macOS portable security, native-store mock-provider contracts and historical-ledger compatibility all passed. This current equal-tree result supersedes the earlier queued source-job observation; it does not claim a physical secure-store or GUI acceptance. |
+| ↳ Portable key security | | macos | tests=28; skips=0 | |
+| ↳ Credential store contracts | | macos | tests=81; skips=0 | |
+| ↳ Historical ledger compatibility | | macos | tests=89; skips=0 | |
+| [ci-macos-runtime-2689](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48532610119/job/149103619325) | `268940f9598ff46c04e6ac8eee697974fbdf5fba` | S0, QA-01; macos | passed; skips=unknown | Current integrated macOS process ownership/crash-recovery and telemetry tests passed. The Windows-only real-window step was skipped by design; no macOS GUI startup is claimed. This supersedes the earlier equal-tree source-job queue observation. |
+| ↳ Process ownership and recovery | | macos | tests=7; skips=0 | |
+| ↳ Telemetry | | macos | tests=8; skips=0 | |
+| [ci-snapshot-2689](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/268940f9598ff46c04e6ac8eee697974fbdf5fba) | `268940f9598ff46c04e6ac8eee697974fbdf5fba` | S0, S1, QA-01, IDE-02, IDE-06, GPU-03, NET-02, CI-WIN-JS-PARSER, S0-RESIDUAL-INVENTORY, S0-IMPORT-REWARD, CI-DOCS-FILTER; linux, windows, macos | passed; skips=unknown | Root verified all four push workflows and all 13 jobs completed successfully: runtime48532610092, security48532610128, CodeMesh48532610119, handoff48532610165. Windows POSIX skips and unavailable real-model/full macOS GUI acceptance remain explicit. No full requirement or release gate is accepted by this green snapshot. |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
-Власник: `ChatGPT/root (2026-12-10 session)`; work item: `CI-WIN-JS-PARSER`; expires: `2026-12-10T12:49:51+00:00`. Актуальність перевіряє `--resume`.
+Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `aaf721e2489727e7098e6dc55ca71d9edee3b98b`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `be5af0b29911661f5d0accfa7bf670d2f123df22`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume
