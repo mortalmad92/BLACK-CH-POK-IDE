@@ -1,19 +1,11 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-10T10:54:56+00:00",
-  "last_code_sha": "d814aaf12bf7109f0dd9fe5088d63a1583381de8",
-  "source_code_sha": "f89899153170172384f8dcae0c077675a81ddfef",
+  "updated_at": "2026-12-10T10:57:30+00:00",
+  "last_code_sha": "b295496fe4bd0795105c3a75dbcd77733bf9f7c4",
+  "source_code_sha": "b295496fe4bd0795105c3a75dbcd77733bf9f7c4",
   "integrated_code_sha": "d814aaf12bf7109f0dd9fe5088d63a1583381de8",
-  "code_provenance": {
-    "source_sha": "f89899153170172384f8dcae0c077675a81ddfef",
-    "integrated_sha": "d814aaf12bf7109f0dd9fe5088d63a1583381de8",
-    "source_tree_sha": "d843e8b406f9f1d5bdb75083737a524bbc867f7d",
-    "integrated_tree_sha": "d843e8b406f9f1d5bdb75083737a524bbc867f7d",
-    "evidence_ids": [
-      "merge-pr26"
-    ]
-  },
+  "code_provenance": null,
   "work_branch": "automation/agent-runtime",
   "canonical_branch": "integration/design-and-blockchain",
   "pull_request": {
@@ -352,7 +344,69 @@
       "checks": [],
       "environment": "GitHub Actions: CodeMesh 48358424204, Windows runtime 48358424225, portable key security 48358424303, handoff consistency 48358424289.",
       "observed_at": "2026-12-10T10:49:51+00:00",
-      "summary": "All four workflows and13jobs passed at this documentation-only revision. Product parser and regression files are unchanged from d814; this does not establish the cause or correction of its earlier intermittent Windows failure. Individual platform/full-model acceptance remains separate."
+      "summary": "All four workflows and 13 jobs passed at this documentation-only revision. Product parser and regression files are unchanged from d814; this does not establish the cause or correction of its earlier intermittent Windows failure. Individual platform/full-model acceptance remains separate."
+    },
+    {
+      "id": "local-js-b295",
+      "kind": "implementation",
+      "subject_sha": "b295496fe4bd0795105c3a75dbcd77733bf9f7c4",
+      "subject_tree_sha": "b970bcd084996a58b8d1eaa0091f088df071cc74",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b295496fe4bd0795105c3a75dbcd77733bf9f7c4",
+      "scope": [
+        "CI-WIN-JS-PARSER",
+        "S0",
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01"
+      ],
+      "platforms": [
+        "linux"
+      ],
+      "outcome": "passed",
+      "skips": 0,
+      "checks": [
+        {
+          "name": "Focused local regression",
+          "platform": "linux",
+          "tests": 7,
+          "skips": 0
+        }
+      ],
+      "environment": "Local Linux Python venv, disposable BLACKCHPOK_HOME and BLACKCHPOK_NO_SAVE=1. Independent read-only review completed.",
+      "observed_at": "2026-12-10T10:57:30+00:00",
+      "summary": "Seven focused JavaScript cases passed in 1.332s, zero skips. Real installed Node parsing and compatibility tool plus deterministic shared-budget, timeout, infrastructure and no-disclosure regressions. Exact historical Windows failure cause remains unproven."
+    },
+    {
+      "id": "local-admission-b295",
+      "kind": "implementation",
+      "subject_sha": "b295496fe4bd0795105c3a75dbcd77733bf9f7c4",
+      "subject_tree_sha": "b970bcd084996a58b8d1eaa0091f088df071cc74",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b295496fe4bd0795105c3a75dbcd77733bf9f7c4",
+      "scope": [
+        "S0-RESIDUAL-INVENTORY",
+        "S0",
+        "P0",
+        "GPU-03",
+        "NET-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "linux"
+      ],
+      "outcome": "passed",
+      "skips": 0,
+      "checks": [
+        {
+          "name": "Focused local regression",
+          "platform": "linux",
+          "tests": 22,
+          "skips": 0
+        }
+      ],
+      "environment": "Local Linux Python venv, disposable BLACKCHPOK_HOME and BLACKCHPOK_NO_SAVE=1. Independent read-only review completed.",
+      "observed_at": "2026-12-10T10:57:30+00:00",
+      "summary": "Twenty-two focused synthetic cases passed in 0.357s, zero skips. Five new direct/adoption/restart/loopback cases, seven existing containment checks and ten existing binding/finality/relay checks. Fresh disposable signing identities only; no historical validator change or real funds."
     }
   ],
   "requirements": [
@@ -367,9 +421,9 @@
     {
       "id": "IDE-02",
       "implementation": "partial",
-      "verification": "failed",
-      "integration": "merged",
-      "acceptance": "blocked",
+      "verification": "partial",
+      "integration": "published",
+      "acceptance": "open",
       "evidence_ids": [
         "source-f898",
         "merge-pr26",
@@ -377,7 +431,8 @@
         "ci-windows-f898",
         "ci-security-f898",
         "ci-i18n-f898",
-        "ci-push-windows-full-d814"
+        "ci-push-windows-full-d814",
+        "local-js-b295"
       ]
     },
     {
@@ -414,9 +469,9 @@
     {
       "id": "IDE-06",
       "implementation": "partial",
-      "verification": "failed",
-      "integration": "merged",
-      "acceptance": "blocked",
+      "verification": "partial",
+      "integration": "published",
+      "acceptance": "open",
       "evidence_ids": [
         "source-f898",
         "merge-pr26",
@@ -424,7 +479,8 @@
         "ci-windows-f898",
         "ci-security-f898",
         "ci-i18n-f898",
-        "ci-push-windows-full-d814"
+        "ci-push-windows-full-d814",
+        "local-js-b295"
       ]
     },
     {
@@ -508,11 +564,13 @@
     },
     {
       "id": "NET-02",
-      "implementation": "legacy_unrevalidated",
-      "verification": "legacy_unrevalidated",
-      "integration": "legacy_unrevalidated",
+      "implementation": "partial",
+      "verification": "partial",
+      "integration": "published",
       "acceptance": "open",
-      "evidence_ids": []
+      "evidence_ids": [
+        "local-admission-b295"
+      ]
     },
     {
       "id": "NET-03",
@@ -540,11 +598,13 @@
     },
     {
       "id": "GPU-03",
-      "implementation": "legacy_unrevalidated",
-      "verification": "legacy_unrevalidated",
-      "integration": "legacy_unrevalidated",
+      "implementation": "partial",
+      "verification": "partial",
+      "integration": "published",
       "acceptance": "open",
-      "evidence_ids": []
+      "evidence_ids": [
+        "local-admission-b295"
+      ]
     },
     {
       "id": "GPU-04",
@@ -757,9 +817,9 @@
     {
       "id": "QA-01",
       "implementation": "partial",
-      "verification": "failed",
-      "integration": "merged",
-      "acceptance": "blocked",
+      "verification": "partial",
+      "integration": "published",
+      "acceptance": "open",
       "evidence_ids": [
         "source-f898",
         "merge-pr26",
@@ -767,7 +827,9 @@
         "ci-windows-f898",
         "ci-security-f898",
         "ci-i18n-f898",
-        "ci-push-windows-full-d814"
+        "ci-push-windows-full-d814",
+        "local-js-b295",
+        "local-admission-b295"
       ]
     }
   ],
@@ -879,10 +941,10 @@
         "IDE-02",
         "IDE-06"
       ],
-      "next_action": "Implementation complete and independently reviewed: one10s budget per JavaScript file shared across CommonJS/ESM, one60s batch budget, reason-specific unavailable diagnostics and no timeout retry. Seven focused regressions passed, including real Node parsing; exact cause of historical Windows failure remains unproven. Publish this candidate, verify Windows CI and retain any concrete new diagnostic.",
+      "next_action": "Implementation complete and independently reviewed: one 10s budget per JavaScript file shared across CommonJS/ESM, one 60s batch budget, reason-specific unavailable diagnostics and no timeout retry. Seven focused regressions passed, including real Node parsing; exact cause of historical Windows failure remains unproven. Candidate b295496 is published; open its integration PR after the bounded CI documentation filter, verify Windows CI and retain any concrete new diagnostic.",
       "blocker": "",
       "evidence_ids": [
-        "ci-push-windows-full-d814"
+        "local-js-b295"
       ],
       "affected_paths": [
         "blackchpok_ide/agent_runtime.py",
@@ -941,9 +1003,11 @@
         "NET-02",
         "QA-01"
       ],
-      "next_action": "Confirmed imported legacy reward gap corrected in both external admission APIs, under ledger lock. New non-isolated COINBASE_POI refused before persistence; historical validator, exact repeats, bindings and isolated fixtures preserved. Twenty-two focused synthetic checks passed including actual loopback relay. Publish/review this bounded correction; remaining S0 inventory is still open.",
+      "next_action": "Confirmed imported legacy reward gap corrected in both external admission APIs, under ledger lock. New non-isolated COINBASE_POI refused before persistence; historical validator, exact repeats, bindings and isolated fixtures preserved. Twenty-two focused synthetic checks passed including actual loopback relay. Candidate b295496 is published and reviewed; verify its integration CI; remaining S0 inventory is still open.",
       "blocker": "",
-      "evidence_ids": []
+      "evidence_ids": [
+        "local-admission-b295"
+      ]
     },
     {
       "id": "DOCS-PUBLISH-FULL",
@@ -955,6 +1019,18 @@
       ],
       "next_action": "Publish the prepared full MASTER_ROADMAP.md update and S1_RUNTIME_AND_RESULTS.md only after explicit owner approval naming those complete payloads and the public mortalmad92/BLACK-CH-POK-IDE destination. Retain the existing public roadmap unchanged meanwhile. Do not retry through another transport or copy the blocked document into an issue. Operational handoff work can continue independently.",
       "blocker": "Automatic approval review rejected full changed MASTER_ROADMAP.md publication on2026-12-09 as detailed internal technical/operational disclosure without new explicit permission for that specific payload and public destination. The earlier detailed S1 record also remains unapproved.",
+      "evidence_ids": []
+    },
+    {
+      "id": "CI-DOCS-FILTER",
+      "title": "Avoid full product CI for documentation-only push checkpoints",
+      "status": "in_progress",
+      "scope": [
+        "S0",
+        "QA-01"
+      ],
+      "next_action": "Add push-only documentation exclusions to the two broad product workflows. Preserve pull_request/manual behavior and all executable/configuration/dependency/workflow inputs; the handoff consistency workflow continues validating every integration checkpoint. Then publish the combined candidate and open one integration PR.",
+      "blocker": "",
       "evidence_ids": []
     }
   ],
@@ -971,18 +1047,18 @@
     },
     {
       "work_item": "CI-WIN-JS-PARSER",
-      "state": "included_in_checkpoint",
+      "state": "published_partial",
       "paths": [
         "blackchpok_ide/agent_runtime.py",
         "tests/test_agent_runtime.py",
         "blackchpok_ide/swarm_mesh.py",
         "tests/test_2fa_binding_protocol.py"
       ],
-      "note": "This checkpoint contains the bounded parser and imported-reward implementation package. Prior product SHA fields remain the last integrated baseline until the exact new published commit can be recorded in the following handoff. No full requirement/stage acceptance is claimed."
+      "note": "Published implementation b295496fe4bd0795105c3a75dbcd77733bf9f7c4 contains the bounded parser and imported-reward correction. Local focused checks passed and two independent reviews completed. Integration PR/CI is pending; previously recorded PR26 is the prior package, not acceptance of this new candidate."
     }
   ],
   "coordination": {
-    "expected_ref": "c636002bd97d212cc68680b5bc8f8bfda0c3c5e1",
+    "expected_ref": "b295496fe4bd0795105c3a75dbcd77733bf9f7c4",
     "force_push_allowed": false,
     "claim": {
       "owner": "ChatGPT/root (2026-12-10 session)",
@@ -997,9 +1073,11 @@
         "docs/PROJECT_STATUS.md",
         "blackchpok_ide/swarm_mesh.py",
         "tests/test_codemesh_containment.py",
-        "tests/test_2fa_binding_protocol.py"
+        "tests/test_2fa_binding_protocol.py",
+        ".github/workflows/agent-runtime-verification.yml",
+        ".github/workflows/portable-key-security.yml"
       ],
-      "note": "Root owns agent_runtime.py, its regression and state/publication. Assigned review_runtime owns swarm_mesh.py and synthetic legacy admission tests. Other helpers review only. Scopes are disjoint."
+      "note": "Root owns parser, CI push filters and state/publication. Review_runtime completed swarm_mesh.py and synthetic admission tests; review_core and review_ci independently approved product diffs. File scopes remain disjoint."
     }
   },
   "release_acceptance": {
@@ -1019,6 +1097,6 @@
     "evidence_ids": [
       "ci-snapshot-f37"
     ],
-    "note": "Latest live integration push: all four workflows and13jobs successful. Historical d814 Windows parser failure remains explicitly recorded and under investigation; no code correction is inferred from this green run."
+    "note": "Latest live integration push: all four workflows and 13 jobs successful. Historical d814 Windows parser failure remains explicitly recorded and under investigation; no code correction is inferred from this green run. This is the prior integrated revision, not CI evidence for the new b295496 product candidate."
   }
 }
