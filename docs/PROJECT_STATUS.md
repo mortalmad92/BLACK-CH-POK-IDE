@@ -14,24 +14,24 @@ Production authorization: **not_granted**. No production activation, migration, 
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-09T17:08:18+00:00`.
+- Оновлено: `2026-12-10T10:49:51+00:00`.
 - Гілка роботи: `automation/agent-runtime`; канонічна інтеграція: `integration/design-and-blockchain`.
 - Остання база коду продукту: `d814aaf12bf7109f0dd9fe5088d63a1583381de8`; інтегрована база: `d814aaf12bf7109f0dd9fe5088d63a1583381de8`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `f89899153170172384f8dcae0c077675a81ddfef`.
 - Digest критеріїв §1–8.1: `b89a57cbf3e47e99aefa2182eb655217cb95f10241f0994d2ceac9d58c198a67`.
 - [PR #26](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/26): `merged`.
 
-CI snapshot `d814aaf12bf7`: 7 successful, 1 failed, 0 cancelled, 1 pending. Observed `2026-12-09T17:03:50+00:00`. Latest observed integration push (runs48354607717 and48354607665). This supersedes the earlier all-green SOURCE snapshot as the current operational CI state, without deleting that historical evidence. Exact current failure is CI-WIN-JS-PARSER. Recheck live jobs before acting; this snapshot is not an acceptance decision.
+CI snapshot `f37c6ee4401d`: 13 successful, 0 failed, 0 cancelled, 0 pending. Observed `2026-12-10T10:49:51+00:00`. Latest live integration push: all four workflows and13jobs successful. Historical d814 Windows parser failure remains explicitly recorded and under investigation; no code correction is inferred from this green run.
 
 ## Продовження роботи
 
 | Work item | Стан | Scope | Наступна дія | Блокер |
 |---|---|---|---|---|
 | CONT-01 | done | QA-01, S0, S1 | Use the published continuity tooling and maintain it while implementing the next task. Update project_state.json and regenerate PROJECT_STATUS.md after coherent work; do not recreate this package in a new chat. | — |
-| CI-WIN-JS-PARSER **active** | todo | S0, S1, QA-01, IDE-02, IDE-06 | Inspect blackchpok_ide/agent_runtime.py (JavaScript validation and JS_CHECK_TIMEOUT) and tests/test_agent_runtime.py:53 against failed job148484211683. Capture the actual diagnostic message and determine whether Node startup, timeout or another capability error caused VALIDATION_UNAVAILABLE. Fix the confirmed cause while preserving syntax-error/unavailable distinctions and non-executing parser behavior. Run the single JavaScript regression in a disposable profile, then checks justified by that change. Avoid repeated unchanged full-suite runs or silently skipping the failure. | — |
+| CI-WIN-JS-PARSER **active** | in_progress | S0, S1, QA-01, IDE-02, IDE-06 | Implement reason-specific Node launch/timeout/parser diagnostics and bounded syntax-check timing after reviewing the unchanged-code Windows failure and later passing run. Preserve node --check, sanitized environment and honest unavailable results. Show full bounded diagnostics on the synthetic regression assertion; investigate any remaining Windows failure without blind reruns. | — |
 | S1-RUNTIME-RESULTS | done | IDE-02, IDE-05, IDE-06, IDE-08, QA-01, S1 | Use merged d814aaf as the code baseline for actual S1 acceptance; do not repeat the full product suites solely to update status documentation. | — |
 | S1-REAL-MODEL | blocked | S1, IDE-02, IDE-05, IDE-06, IDE-08 | When a supported connected local-model environment is available, run the bounded create/repair/check/cancel/restart/editor/preview scenario and record exact model, OS, outputs, screenshots and responsiveness evidence. | No connected real local-model / target desktop environment is available in this coding session. Synthetic fixtures and CI cannot replace this S1 acceptance. |
-| S0-RESIDUAL-INVENTORY | todo | S0, P0, GPU-02, GPU-03, GPU-18, NET-02, QA-01 | After resolving CI-WIN-JS-PARSER, and while real local-model acceptance remains unavailable, inspect remaining reachable legacy entrypoints against current containment and authorization checks; identify one concrete unresolved route and implement its smallest complete correction with focused synthetic evidence. | — |
+| S0-RESIDUAL-INVENTORY | in_progress | S0, P0, GPU-02, GPU-03, GPU-18, NET-02, QA-01 | Close the confirmed imported legacy reward admission gap in accept_external_block and accept_external_chain: refuse new COINBASE_POI on non-isolated ledgers, preserve exact historical blocks and historical validity, and verify synthetic direct/loopback admission without real wallet or network activation. | — |
 | DOCS-PUBLISH-FULL | blocked | QA-01, S1 | Publish the prepared full MASTER_ROADMAP.md update and S1_RUNTIME_AND_RESULTS.md only after explicit owner approval naming those complete payloads and the public mortalmad92/BLACK-CH-POK-IDE destination. Retain the existing public roadmap unchanged meanwhile. Do not retry through another transport or copy the blocked document into an issue. Operational handoff work can continue independently. | Automatic approval review rejected full changed MASTER_ROADMAP.md publication on2026-12-09 as detailed internal technical/operational disclosure without new explicit permission for that specific payload and public destination. The earlier detailed S1 record also remains unapproved. |
 
 ### Часткова / ще не опублікована робота
@@ -143,13 +143,14 @@ CI snapshot `d814aaf12bf7`: 7 successful, 1 failed, 0 cancelled, 1 pending. Obse
 | [ci-push-macos-d814](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48354607717/job/148484213047) | `d814aaf12bf7109f0dd9fe5088d63a1583381de8` | S0, QA-01; macos | pending; skips=unknown | Integration-push macOS platform job remains queued at observation; no successful result is inferred from the earlier source run. |
 | [continuity-package-0419](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/0419ce626ed9cbdcbc3b5ac70d96560cdd863a56) | `0419ce626ed9cbdcbc3b5ac70d96560cdd863a56` | CONT-01, QA-01; local-python | passed; skips=0 | Published10file operational handoff package. Twelve isolated validator contracts passed; render/check/resume and diff checks passed. All47requirement IDs,8stages and5release gates retained. Full roadmap/S1 detailed record excluded after approval rejection. |
 | ↳ Project state validator contracts | | local-python | tests=12; skips=0 | |
+| [ci-snapshot-f37](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f37c6ee4401d73a6b2b29bbc8b56c0f5a62834db) | `f37c6ee4401d73a6b2b29bbc8b56c0f5a62834db` | S0, S1, QA-01, IDE-02, IDE-06, CI-WIN-JS-PARSER; linux, windows, macos | passed; skips=unknown | All four workflows and13jobs passed at this documentation-only revision. Product parser and regression files are unchanged from d814; this does not establish the cause or correction of its earlier intermittent Windows failure. Individual platform/full-model acceptance remains separate. |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
-Активний advisory claim не записаний.
+Власник: `ChatGPT/root (2026-12-10 session)`; work item: `CI-WIN-JS-PARSER`; expires: `2026-12-10T12:49:51+00:00`. Актуальність перевіряє `--resume`.
 
-Збережений expected ref гілки роботи: `0419ce626ed9cbdcbc3b5ac70d96560cdd863a56`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `f37c6ee4401d73a6b2b29bbc8b56c0f5a62834db`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-09T17:08:18+00:00",
+  "updated_at": "2026-12-10T10:49:51+00:00",
   "last_code_sha": "d814aaf12bf7109f0dd9fe5088d63a1583381de8",
   "source_code_sha": "f89899153170172384f8dcae0c077675a81ddfef",
   "integrated_code_sha": "d814aaf12bf7109f0dd9fe5088d63a1583381de8",
@@ -327,6 +327,32 @@
           "skips": 0
         }
       ]
+    },
+    {
+      "id": "ci-snapshot-f37",
+      "kind": "ci",
+      "subject_sha": "f37c6ee4401d73a6b2b29bbc8b56c0f5a62834db",
+      "subject_tree_sha": "62461c106df58ab67a03b2d35d532f1bbbaba626",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f37c6ee4401d73a6b2b29bbc8b56c0f5a62834db",
+      "scope": [
+        "S0",
+        "S1",
+        "QA-01",
+        "IDE-02",
+        "IDE-06",
+        "CI-WIN-JS-PARSER"
+      ],
+      "platforms": [
+        "linux",
+        "windows",
+        "macos"
+      ],
+      "outcome": "passed",
+      "skips": null,
+      "checks": [],
+      "environment": "GitHub Actions: CodeMesh 48358424204, Windows runtime 48358424225, portable key security 48358424303, handoff consistency 48358424289.",
+      "observed_at": "2026-12-10T10:49:51+00:00",
+      "summary": "All four workflows and13jobs passed at this documentation-only revision. Product parser and regression files are unchanged from d814; this does not establish the cause or correction of its earlier intermittent Windows failure. Individual platform/full-model acceptance remains separate."
     }
   ],
   "requirements": [
@@ -845,7 +871,7 @@
     {
       "id": "CI-WIN-JS-PARSER",
       "title": "Відновити надійну перевірку JavaScript у Windows",
-      "status": "todo",
+      "status": "in_progress",
       "scope": [
         "S0",
         "S1",
@@ -853,7 +879,7 @@
         "IDE-02",
         "IDE-06"
       ],
-      "next_action": "Inspect blackchpok_ide/agent_runtime.py (JavaScript validation and JS_CHECK_TIMEOUT) and tests/test_agent_runtime.py:53 against failed job148484211683. Capture the actual diagnostic message and determine whether Node startup, timeout or another capability error caused VALIDATION_UNAVAILABLE. Fix the confirmed cause while preserving syntax-error/unavailable distinctions and non-executing parser behavior. Run the single JavaScript regression in a disposable profile, then checks justified by that change. Avoid repeated unchanged full-suite runs or silently skipping the failure.",
+      "next_action": "Implement reason-specific Node launch/timeout/parser diagnostics and bounded syntax-check timing after reviewing the unchanged-code Windows failure and later passing run. Preserve node --check, sanitized environment and honest unavailable results. Show full bounded diagnostics on the synthetic regression assertion; investigate any remaining Windows failure without blind reruns.",
       "blocker": "",
       "evidence_ids": [
         "ci-push-windows-full-d814"
@@ -905,7 +931,7 @@
     {
       "id": "S0-RESIDUAL-INVENTORY",
       "title": "Residual legacy sharing, reward and disclosure inventory",
-      "status": "todo",
+      "status": "in_progress",
       "scope": [
         "S0",
         "P0",
@@ -915,7 +941,7 @@
         "NET-02",
         "QA-01"
       ],
-      "next_action": "After resolving CI-WIN-JS-PARSER, and while real local-model acceptance remains unavailable, inspect remaining reachable legacy entrypoints against current containment and authorization checks; identify one concrete unresolved route and implement its smallest complete correction with focused synthetic evidence.",
+      "next_action": "Close the confirmed imported legacy reward admission gap in accept_external_block and accept_external_chain: refuse new COINBASE_POI on non-isolated ledgers, preserve exact historical blocks and historical validity, and verify synthetic direct/loopback admission without real wallet or network activation.",
       "blocker": "",
       "evidence_ids": []
     },
@@ -945,9 +971,25 @@
     }
   ],
   "coordination": {
-    "expected_ref": "0419ce626ed9cbdcbc3b5ac70d96560cdd863a56",
+    "expected_ref": "f37c6ee4401d73a6b2b29bbc8b56c0f5a62834db",
     "force_push_allowed": false,
-    "claim": null
+    "claim": {
+      "owner": "ChatGPT/root (2026-12-10 session)",
+      "work_item": "CI-WIN-JS-PARSER",
+      "expected_ref": "f37c6ee4401d73a6b2b29bbc8b56c0f5a62834db",
+      "claimed_at": "2026-12-10T10:49:51+00:00",
+      "expires_at": "2026-12-10T12:49:51+00:00",
+      "paths": [
+        "blackchpok_ide/agent_runtime.py",
+        "tests/test_agent_runtime.py",
+        "docs/project_state.json",
+        "docs/PROJECT_STATUS.md",
+        "blackchpok_ide/swarm_mesh.py",
+        "tests/test_codemesh_containment.py",
+        "tests/test_2fa_binding_protocol.py"
+      ],
+      "note": "Root owns agent_runtime.py, its regression and state/publication. Assigned review_runtime owns swarm_mesh.py and synthetic legacy admission tests. Other helpers review only. Scopes are disjoint."
+    }
   },
   "release_acceptance": {
     "status": "open"
@@ -957,17 +999,15 @@
     "note": "No production activation, migration, live rewards/transfers or main merge is granted by this progress record."
   },
   "ci_snapshot": {
-    "subject_sha": "d814aaf12bf7109f0dd9fe5088d63a1583381de8",
-    "observed_at": "2026-12-09T17:03:50+00:00",
-    "successful_jobs": 7,
-    "failed_jobs": 1,
+    "subject_sha": "f37c6ee4401d73a6b2b29bbc8b56c0f5a62834db",
+    "observed_at": "2026-12-10T10:49:51+00:00",
+    "successful_jobs": 13,
+    "failed_jobs": 0,
     "cancelled_jobs": 0,
-    "pending_jobs": 1,
+    "pending_jobs": 0,
     "evidence_ids": [
-      "ci-push-linux-d814",
-      "ci-push-windows-full-d814",
-      "ci-push-macos-d814"
+      "ci-snapshot-f37"
     ],
-    "note": "Latest observed integration push (runs48354607717 and48354607665). This supersedes the earlier all-green SOURCE snapshot as the current operational CI state, without deleting that historical evidence. Exact current failure is CI-WIN-JS-PARSER. Recheck live jobs before acting; this snapshot is not an acceptance decision."
+    "note": "Latest live integration push: all four workflows and13jobs successful. Historical d814 Windows parser failure remains explicitly recorded and under investigation; no code correction is inferred from this green run."
   }
 }
