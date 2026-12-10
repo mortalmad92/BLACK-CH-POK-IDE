@@ -14,7 +14,7 @@ Production authorization: **not_granted**. No production activation, migration, 
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-10T10:57:30+00:00`.
+- Оновлено: `2026-12-10T10:59:31+00:00`.
 - Гілка роботи: `automation/agent-runtime`; канонічна інтеграція: `integration/design-and-blockchain`.
 - Остання база коду продукту: `b295496fe4bd0795105c3a75dbcd77733bf9f7c4`; інтегрована база: `d814aaf12bf7109f0dd9fe5088d63a1583381de8`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `b295496fe4bd0795105c3a75dbcd77733bf9f7c4`.
@@ -33,12 +33,13 @@ CI snapshot `f37c6ee4401d`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | S1-REAL-MODEL | blocked | S1, IDE-02, IDE-05, IDE-06, IDE-08 | When a supported connected local-model environment is available, run the bounded create/repair/check/cancel/restart/editor/preview scenario and record exact model, OS, outputs, screenshots and responsiveness evidence. | No connected real local-model / target desktop environment is available in this coding session. Synthetic fixtures and CI cannot replace this S1 acceptance. |
 | S0-RESIDUAL-INVENTORY | review | S0, P0, GPU-02, GPU-03, GPU-18, NET-02, QA-01 | Confirmed imported legacy reward gap corrected in both external admission APIs, under ledger lock. New non-isolated COINBASE_POI refused before persistence; historical validator, exact repeats, bindings and isolated fixtures preserved. Twenty-two focused synthetic checks passed including actual loopback relay. Candidate b295496 is published and reviewed; verify its integration CI; remaining S0 inventory is still open. | — |
 | DOCS-PUBLISH-FULL | blocked | QA-01, S1 | Publish the prepared full MASTER_ROADMAP.md update and S1_RUNTIME_AND_RESULTS.md only after explicit owner approval naming those complete payloads and the public mortalmad92/BLACK-CH-POK-IDE destination. Retain the existing public roadmap unchanged meanwhile. Do not retry through another transport or copy the blocked document into an issue. Operational handoff work can continue independently. | Automatic approval review rejected full changed MASTER_ROADMAP.md publication on2026-12-09 as detailed internal technical/operational disclosure without new explicit permission for that specific payload and public destination. The earlier detailed S1 record also remains unapproved. |
-| CI-DOCS-FILTER | in_progress | S0, QA-01 | Add push-only documentation exclusions to the two broad product workflows. Preserve pull_request/manual behavior and all executable/configuration/dependency/workflow inputs; the handoff consistency workflow continues validating every integration checkpoint. Then publish the combined candidate and open one integration PR. | — |
+| CI-DOCS-FILTER | review | S0, QA-01 | Seven exact existing documentation/state paths are now ignored only for push events in agent-runtime-verification and portable-key-security. YAML parse and semantic comparison passed; branches, PR/manual behavior and all jobs unchanged. Future code/config files under docs remain eligible. PR15 synchronize may still run its existing product suites. Publish the combined candidate and verify one integration PR; no full requirement acceptance from this optimization. | — |
 
 ### Часткова / ще не опублікована робота
 
 - `DOCS-PUBLISH-FULL` — `unpublished`: `docs/MASTER_ROADMAP.md`, `docs/S1_RUNTIME_AND_RESULTS.md`. Prepared full-document changes remain only in the local checkpoint/patch; they are not part of this public commit and may be unavailable to a remote-only successor. The public MASTER_ROADMAP remains its prior unchanged version. Ask for the specifically required publication approval; do not reconstruct a claim that the updates were published.
 - `CI-WIN-JS-PARSER` — `published_partial`: `blackchpok_ide/agent_runtime.py`, `tests/test_agent_runtime.py`, `blackchpok_ide/swarm_mesh.py`, `tests/test_2fa_binding_protocol.py`. Published implementation b295496fe4bd0795105c3a75dbcd77733bf9f7c4 contains the bounded parser and imported-reward correction. Local focused checks passed and two independent reviews completed. Integration PR/CI is pending; previously recorded PR26 is the prior package, not acceptance of this new candidate.
+- `CI-DOCS-FILTER` — `included_in_checkpoint`: `.github/workflows/agent-runtime-verification.yml`, `.github/workflows/portable-key-security.yml`. Push-only documentation allowlist is included here; product implementation remains exact published b295496. Pull-request and manual verification are preserved, including possible PR15 synchronization runs.
 
 ## 47 вимог — стан і приблизна оцінка
 
@@ -156,7 +157,7 @@ CI snapshot `f37c6ee4401d`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Власник: `ChatGPT/root (2026-12-10 session)`; work item: `CI-WIN-JS-PARSER`; expires: `2026-12-10T12:49:51+00:00`. Актуальність перевіряє `--resume`.
 
-Збережений expected ref гілки роботи: `b295496fe4bd0795105c3a75dbcd77733bf9f7c4`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `aaf721e2489727e7098e6dc55ca71d9edee3b98b`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume

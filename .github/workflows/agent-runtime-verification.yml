@@ -8,6 +8,16 @@ on:
       - 'fix/**'
       - 'redesign/**'
       - integration/design-and-blockchain
+    # Handoff-only pushes have their own consistency workflow. Keep this an
+    # exact allowlist so future executable/configuration files still run CI.
+    paths-ignore:
+      - docs/project_state.json
+      - docs/PROJECT_STATUS.md
+      - docs/MASTER_ROADMAP.md
+      - AGENTS.md
+      - CONTRIBUTING.md
+      - README.md
+      - README_UA.md
   pull_request:
     branches:
       - main

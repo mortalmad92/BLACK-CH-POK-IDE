@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-10T10:57:30+00:00",
+  "updated_at": "2026-12-10T10:59:31+00:00",
   "last_code_sha": "b295496fe4bd0795105c3a75dbcd77733bf9f7c4",
   "source_code_sha": "b295496fe4bd0795105c3a75dbcd77733bf9f7c4",
   "integrated_code_sha": "d814aaf12bf7109f0dd9fe5088d63a1583381de8",
@@ -1024,12 +1024,12 @@
     {
       "id": "CI-DOCS-FILTER",
       "title": "Avoid full product CI for documentation-only push checkpoints",
-      "status": "in_progress",
+      "status": "review",
       "scope": [
         "S0",
         "QA-01"
       ],
-      "next_action": "Add push-only documentation exclusions to the two broad product workflows. Preserve pull_request/manual behavior and all executable/configuration/dependency/workflow inputs; the handoff consistency workflow continues validating every integration checkpoint. Then publish the combined candidate and open one integration PR.",
+      "next_action": "Seven exact existing documentation/state paths are now ignored only for push events in agent-runtime-verification and portable-key-security. YAML parse and semantic comparison passed; branches, PR/manual behavior and all jobs unchanged. Future code/config files under docs remain eligible. PR15 synchronize may still run its existing product suites. Publish the combined candidate and verify one integration PR; no full requirement acceptance from this optimization.",
       "blocker": "",
       "evidence_ids": []
     }
@@ -1055,10 +1055,19 @@
         "tests/test_2fa_binding_protocol.py"
       ],
       "note": "Published implementation b295496fe4bd0795105c3a75dbcd77733bf9f7c4 contains the bounded parser and imported-reward correction. Local focused checks passed and two independent reviews completed. Integration PR/CI is pending; previously recorded PR26 is the prior package, not acceptance of this new candidate."
+    },
+    {
+      "work_item": "CI-DOCS-FILTER",
+      "state": "included_in_checkpoint",
+      "paths": [
+        ".github/workflows/agent-runtime-verification.yml",
+        ".github/workflows/portable-key-security.yml"
+      ],
+      "note": "Push-only documentation allowlist is included here; product implementation remains exact published b295496. Pull-request and manual verification are preserved, including possible PR15 synchronization runs."
     }
   ],
   "coordination": {
-    "expected_ref": "b295496fe4bd0795105c3a75dbcd77733bf9f7c4",
+    "expected_ref": "aaf721e2489727e7098e6dc55ca71d9edee3b98b",
     "force_push_allowed": false,
     "claim": {
       "owner": "ChatGPT/root (2026-12-10 session)",
