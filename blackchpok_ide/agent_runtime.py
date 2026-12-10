@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -14,7 +16,10 @@ MAX_VALIDATION_BYTES = 4 * 1024 * 1024
 MAX_VALIDATION_PATHS = 256
 JS_SUFFIXES = frozenset({".js", ".mjs", ".cjs"})
 VALIDATED_SUFFIXES = frozenset({".py", ".pyw", ".pyi", ".json"}) | JS_SUFFIXES
-JS_CHECK_TIMEOUT = 5.0
+# Share one file budget between CommonJS/ESM instead of giving each process
+# a fresh timeout. A cold Node startup can use the available file budget.
+JS_CHECK_TIMEOUT = 10.0
+JS_BATCH_TIMEOUT = 60.0
 
 
 @dataclass(frozen=True)
@@ -27,50 +32,72 @@ class Diagnostic:
 
 
 def _javascript_diagnostic(root: Path, relative: str, raw: bytes,
-                           suffix: str) -> Diagnostic | None:
+                           suffix: str, *, batch_deadline: float | None = None
+                           ) -> Diagnostic | None:
     """Parse source on stdin with an installed Node.js; never execute the file.
 
     No shell, package-manager invocation, project modules or NODE_OPTIONS.
     PATH is the installed-tool trust boundary; reject a workspace executable.
+    Timeouts bound process communication, not OS process-creation latency.
     """
-    executable = shutil.which("node.exe" if os.name == "nt" else "node")
-    if not executable:
+    file_deadline = time.monotonic() + JS_CHECK_TIMEOUT
+    deadline = min(file_deadline, batch_deadline) if batch_deadline is not None else file_deadline
+    budget = "batch" if batch_deadline is not None and batch_deadline <= file_deadline else "file"
+    if time.monotonic() >= deadline:
         return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
-                          "JavaScript syntax checking requires installed Node.js")
+                          f"JavaScript {budget} validation time budget exhausted")
     try:
+        executable = shutil.which("node.exe" if os.name == "nt" else "node")
+        if not executable:
+            return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
+                              "JavaScript syntax checking requires installed Node.js")
         node = Path(executable).resolve(strict=True)
         if node.is_relative_to(root) or not node.is_file():
             return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
                               "Node.js executable is not outside the workspace")
-        env = {k: val for k, val in os.environ.items()
-               if k.upper() not in {"NODE_OPTIONS", "NODE_PATH"}}
-        # .js may be a browser script or ES module. Accept either syntax;
-        # actual script/module loading and browser behavior require separate tests.
-        modes = ("module",) if suffix == ".mjs" else (
-            ("commonjs",) if suffix == ".cjs" else ("commonjs", "module"))
-        for mode in modes:
+    except (OSError, ValueError, RuntimeError) as exc:
+        return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
+                          f"Node.js executable lookup failed ({type(exc).__name__})")
+
+    env = {k: val for k, val in os.environ.items()
+           if k.upper() not in {"NODE_OPTIONS", "NODE_PATH"}}
+    # .js may be a browser script or ES module. Accept either syntax;
+    # actual script/module loading and browser behavior require separate tests.
+    modes = ("module",) if suffix == ".mjs" else (
+        ("commonjs",) if suffix == ".cjs" else ("commonjs", "module"))
+    for mode in modes:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
+                              f"JavaScript {budget} validation time budget exhausted before {mode}")
+        try:
             result = subprocess.run(
                 [str(node), "--check", "--input-type=" + mode],
                 input=raw, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                cwd=str(node.parent), env=env, timeout=JS_CHECK_TIMEOUT,
+                cwd=str(node.parent), env=env, timeout=remaining,
                 shell=False, check=False,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            if result.returncode == 0:
-                return None
-            # Infrastructure failures must not be mistaken for syntax failures.
-            stderr = result.stderr.decode("utf-8", errors="replace")
-            if "SyntaxError:" not in stderr:
-                return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
-                                  "Node.js syntax checker failed")
-        import re
-        line_match = re.search(r"(?m)^\[stdin\]:(\d+)", stderr)
-        message = next((line.strip() for line in stderr.splitlines()
-                        if line.startswith("SyntaxError:")), "JavaScript syntax error")
-        return Diagnostic(relative, "JAVASCRIPT_SYNTAX", message[:300],
-                          int(line_match.group(1)) if line_match else 0)
-    except (OSError, subprocess.TimeoutExpired, ValueError):
-        return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
-                          "Node.js syntax checker unavailable or timed out")
+        except subprocess.TimeoutExpired:
+            return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
+                              f"Node.js syntax checker timed out in {mode} mode "
+                              f"({remaining:.2f}s {budget} budget remaining)")
+        except (OSError, ValueError) as exc:
+            return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
+                              f"Node.js syntax checker could not start in {mode} mode "
+                              f"({type(exc).__name__})")
+        if result.returncode == 0:
+            return None
+        # Only the ordinary parser failure with an actual diagnostic is syntax
+        # evidence. Never echo infrastructure stderr, which may include source.
+        stderr = result.stderr.decode("utf-8", errors="replace")
+        syntax = re.search(r"(?m)^SyntaxError:[^\r\n]*", stderr)
+        if result.returncode != 1 or syntax is None:
+            return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
+                              f"Node.js syntax checker failed in {mode} mode "
+                              f"(exit {result.returncode}; no confirmed syntax result)")
+    line_match = re.search(r"(?m)^\[stdin\]:(\d+)", stderr)
+    return Diagnostic(relative, "JAVASCRIPT_SYNTAX", syntax.group(0)[:300],
+                      int(line_match.group(1)) if line_match else 0)
 
 
 def workspace_diagnostics(root: Path, paths: list[str]) -> list[Diagnostic]:
@@ -78,6 +105,7 @@ def workspace_diagnostics(root: Path, paths: list[str]) -> list[Diagnostic]:
     root = root.resolve()
     diagnostics: list[Diagnostic] = []
     seen = set()
+    javascript_deadline = None
     for relative in paths:
         if relative in seen:
             continue
@@ -120,7 +148,10 @@ def workspace_diagnostics(root: Path, paths: list[str]) -> list[Diagnostic]:
                                               "Source changed during validation"))
                 continue
             if suffix in JS_SUFFIXES:
-                diagnostic = _javascript_diagnostic(root, relative, raw, suffix)
+                if javascript_deadline is None:
+                    javascript_deadline = time.monotonic() + JS_BATCH_TIMEOUT
+                diagnostic = _javascript_diagnostic(
+                    root, relative, raw, suffix, batch_deadline=javascript_deadline)
                 if diagnostic is not None:
                     diagnostics.append(diagnostic)
             elif suffix == ".json":

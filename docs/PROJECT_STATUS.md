@@ -14,29 +14,32 @@ Production authorization: **not_granted**. No production activation, migration, 
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-09T17:08:18+00:00`.
+- Оновлено: `2026-12-10T10:59:31+00:00`.
 - Гілка роботи: `automation/agent-runtime`; канонічна інтеграція: `integration/design-and-blockchain`.
-- Остання база коду продукту: `d814aaf12bf7109f0dd9fe5088d63a1583381de8`; інтегрована база: `d814aaf12bf7109f0dd9fe5088d63a1583381de8`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
-- Перевірений вихідний кандидат: `f89899153170172384f8dcae0c077675a81ddfef`.
+- Остання база коду продукту: `b295496fe4bd0795105c3a75dbcd77733bf9f7c4`; інтегрована база: `d814aaf12bf7109f0dd9fe5088d63a1583381de8`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
+- Перевірений вихідний кандидат: `b295496fe4bd0795105c3a75dbcd77733bf9f7c4`.
 - Digest критеріїв §1–8.1: `b89a57cbf3e47e99aefa2182eb655217cb95f10241f0994d2ceac9d58c198a67`.
 - [PR #26](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/26): `merged`.
 
-CI snapshot `d814aaf12bf7`: 7 successful, 1 failed, 0 cancelled, 1 pending. Observed `2026-12-09T17:03:50+00:00`. Latest observed integration push (runs48354607717 and48354607665). This supersedes the earlier all-green SOURCE snapshot as the current operational CI state, without deleting that historical evidence. Exact current failure is CI-WIN-JS-PARSER. Recheck live jobs before acting; this snapshot is not an acceptance decision.
+CI snapshot `f37c6ee4401d`: 13 successful, 0 failed, 0 cancelled, 0 pending. Observed `2026-12-10T10:49:51+00:00`. Latest live integration push: all four workflows and 13 jobs successful. Historical d814 Windows parser failure remains explicitly recorded and under investigation; no code correction is inferred from this green run. This is the prior integrated revision, not CI evidence for the new b295496 product candidate.
 
 ## Продовження роботи
 
 | Work item | Стан | Scope | Наступна дія | Блокер |
 |---|---|---|---|---|
 | CONT-01 | done | QA-01, S0, S1 | Use the published continuity tooling and maintain it while implementing the next task. Update project_state.json and regenerate PROJECT_STATUS.md after coherent work; do not recreate this package in a new chat. | — |
-| CI-WIN-JS-PARSER **active** | todo | S0, S1, QA-01, IDE-02, IDE-06 | Inspect blackchpok_ide/agent_runtime.py (JavaScript validation and JS_CHECK_TIMEOUT) and tests/test_agent_runtime.py:53 against failed job148484211683. Capture the actual diagnostic message and determine whether Node startup, timeout or another capability error caused VALIDATION_UNAVAILABLE. Fix the confirmed cause while preserving syntax-error/unavailable distinctions and non-executing parser behavior. Run the single JavaScript regression in a disposable profile, then checks justified by that change. Avoid repeated unchanged full-suite runs or silently skipping the failure. | — |
+| CI-WIN-JS-PARSER **active** | review | S0, S1, QA-01, IDE-02, IDE-06 | Implementation complete and independently reviewed: one 10s budget per JavaScript file shared across CommonJS/ESM, one 60s batch budget, reason-specific unavailable diagnostics and no timeout retry. Seven focused regressions passed, including real Node parsing; exact cause of historical Windows failure remains unproven. Candidate b295496 is published; open its integration PR after the bounded CI documentation filter, verify Windows CI and retain any concrete new diagnostic. | — |
 | S1-RUNTIME-RESULTS | done | IDE-02, IDE-05, IDE-06, IDE-08, QA-01, S1 | Use merged d814aaf as the code baseline for actual S1 acceptance; do not repeat the full product suites solely to update status documentation. | — |
 | S1-REAL-MODEL | blocked | S1, IDE-02, IDE-05, IDE-06, IDE-08 | When a supported connected local-model environment is available, run the bounded create/repair/check/cancel/restart/editor/preview scenario and record exact model, OS, outputs, screenshots and responsiveness evidence. | No connected real local-model / target desktop environment is available in this coding session. Synthetic fixtures and CI cannot replace this S1 acceptance. |
-| S0-RESIDUAL-INVENTORY | todo | S0, P0, GPU-02, GPU-03, GPU-18, NET-02, QA-01 | After resolving CI-WIN-JS-PARSER, and while real local-model acceptance remains unavailable, inspect remaining reachable legacy entrypoints against current containment and authorization checks; identify one concrete unresolved route and implement its smallest complete correction with focused synthetic evidence. | — |
+| S0-RESIDUAL-INVENTORY | review | S0, P0, GPU-02, GPU-03, GPU-18, NET-02, QA-01 | Confirmed imported legacy reward gap corrected in both external admission APIs, under ledger lock. New non-isolated COINBASE_POI refused before persistence; historical validator, exact repeats, bindings and isolated fixtures preserved. Twenty-two focused synthetic checks passed including actual loopback relay. Candidate b295496 is published and reviewed; verify its integration CI; remaining S0 inventory is still open. | — |
 | DOCS-PUBLISH-FULL | blocked | QA-01, S1 | Publish the prepared full MASTER_ROADMAP.md update and S1_RUNTIME_AND_RESULTS.md only after explicit owner approval naming those complete payloads and the public mortalmad92/BLACK-CH-POK-IDE destination. Retain the existing public roadmap unchanged meanwhile. Do not retry through another transport or copy the blocked document into an issue. Operational handoff work can continue independently. | Automatic approval review rejected full changed MASTER_ROADMAP.md publication on2026-12-09 as detailed internal technical/operational disclosure without new explicit permission for that specific payload and public destination. The earlier detailed S1 record also remains unapproved. |
+| CI-DOCS-FILTER | review | S0, QA-01 | Seven exact existing documentation/state paths are now ignored only for push events in agent-runtime-verification and portable-key-security. YAML parse and semantic comparison passed; branches, PR/manual behavior and all jobs unchanged. Future code/config files under docs remain eligible. PR15 synchronize may still run its existing product suites. Publish the combined candidate and verify one integration PR; no full requirement acceptance from this optimization. | — |
 
 ### Часткова / ще не опублікована робота
 
 - `DOCS-PUBLISH-FULL` — `unpublished`: `docs/MASTER_ROADMAP.md`, `docs/S1_RUNTIME_AND_RESULTS.md`. Prepared full-document changes remain only in the local checkpoint/patch; they are not part of this public commit and may be unavailable to a remote-only successor. The public MASTER_ROADMAP remains its prior unchanged version. Ask for the specifically required publication approval; do not reconstruct a claim that the updates were published.
+- `CI-WIN-JS-PARSER` — `published_partial`: `blackchpok_ide/agent_runtime.py`, `tests/test_agent_runtime.py`, `blackchpok_ide/swarm_mesh.py`, `tests/test_2fa_binding_protocol.py`. Published implementation b295496fe4bd0795105c3a75dbcd77733bf9f7c4 contains the bounded parser and imported-reward correction. Local focused checks passed and two independent reviews completed. Integration PR/CI is pending; previously recorded PR26 is the prior package, not acceptance of this new candidate.
+- `CI-DOCS-FILTER` — `included_in_checkpoint`: `.github/workflows/agent-runtime-verification.yml`, `.github/workflows/portable-key-security.yml`. Push-only documentation allowlist is included here; product implementation remains exact published b295496. Pull-request and manual verification are preserved, including possible PR15 synchronization runs.
 
 ## 47 вимог — стан і приблизна оцінка
 
@@ -45,11 +48,11 @@ CI snapshot `d814aaf12bf7`: 7 successful, 1 failed, 0 cancelled, 1 pending. Obse
 | ID | Roadmap estimate | Implementation | Verification | Integration | Acceptance |
 |---|---:|---|---|---|---|
 | IDE-01 | 80% | legacy | legacy | legacy | open |
-| IDE-02 | 65% | partial | failed | merged | blocked |
+| IDE-02 | 65% | partial | partial | published | open |
 | IDE-03 | 75% | legacy | legacy | legacy | open |
 | IDE-04 | 65% | legacy | legacy | legacy | open |
 | IDE-05 | 75% | partial | partial | merged | open |
-| IDE-06 | 70% | partial | failed | merged | blocked |
+| IDE-06 | 70% | partial | partial | published | open |
 | IDE-07 | 50% | legacy | legacy | legacy | open |
 | IDE-08 | 25% | partial | partial | merged | open |
 | SEC-01 | 85% | legacy | legacy | legacy | open |
@@ -59,11 +62,11 @@ CI snapshot `d814aaf12bf7`: 7 successful, 1 failed, 0 cancelled, 1 pending. Obse
 | CHAIN-03 | 45% | legacy | legacy | legacy | open |
 | CHAIN-04 | 40% | legacy | legacy | legacy | open |
 | NET-01 | 45% | legacy | legacy | legacy | open |
-| NET-02 | 25% | legacy | legacy | legacy | open |
+| NET-02 | 25% | partial | partial | published | open |
 | NET-03 | 15% | legacy | legacy | legacy | open |
 | GPU-01 | 45% | legacy | legacy | legacy | open |
 | GPU-02 | 35% | legacy | legacy | legacy | open |
-| GPU-03 | 20% | legacy | legacy | legacy | open |
+| GPU-03 | 20% | partial | partial | published | open |
 | GPU-04 | 35% | legacy | legacy | legacy | open |
 | GPU-05 | 25% | legacy | legacy | legacy | open |
 | GPU-06 | 10% | legacy | legacy | legacy | open |
@@ -90,7 +93,7 @@ CI snapshot `d814aaf12bf7`: 7 successful, 1 failed, 0 cancelled, 1 pending. Obse
 | ECON-02 | 20% | legacy | legacy | legacy | open |
 | ECON-03 | 5% | legacy | legacy | legacy | open |
 | ECON-04 | 15% | legacy | legacy | legacy | open |
-| QA-01 | 30% | partial | failed | merged | blocked |
+| QA-01 | 30% | partial | partial | published | open |
 
 ## Інженерні етапи S0–S7
 
@@ -143,13 +146,18 @@ CI snapshot `d814aaf12bf7`: 7 successful, 1 failed, 0 cancelled, 1 pending. Obse
 | [ci-push-macos-d814](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48354607717/job/148484213047) | `d814aaf12bf7109f0dd9fe5088d63a1583381de8` | S0, QA-01; macos | pending; skips=unknown | Integration-push macOS platform job remains queued at observation; no successful result is inferred from the earlier source run. |
 | [continuity-package-0419](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/0419ce626ed9cbdcbc3b5ac70d96560cdd863a56) | `0419ce626ed9cbdcbc3b5ac70d96560cdd863a56` | CONT-01, QA-01; local-python | passed; skips=0 | Published10file operational handoff package. Twelve isolated validator contracts passed; render/check/resume and diff checks passed. All47requirement IDs,8stages and5release gates retained. Full roadmap/S1 detailed record excluded after approval rejection. |
 | ↳ Project state validator contracts | | local-python | tests=12; skips=0 | |
+| [ci-snapshot-f37](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f37c6ee4401d73a6b2b29bbc8b56c0f5a62834db) | `f37c6ee4401d73a6b2b29bbc8b56c0f5a62834db` | S0, S1, QA-01, IDE-02, IDE-06, CI-WIN-JS-PARSER; linux, windows, macos | passed; skips=unknown | All four workflows and 13 jobs passed at this documentation-only revision. Product parser and regression files are unchanged from d814; this does not establish the cause or correction of its earlier intermittent Windows failure. Individual platform/full-model acceptance remains separate. |
+| [local-js-b295](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b295496fe4bd0795105c3a75dbcd77733bf9f7c4) | `b295496fe4bd0795105c3a75dbcd77733bf9f7c4` | CI-WIN-JS-PARSER, S0, S1, IDE-02, IDE-06, QA-01; linux | passed; skips=0 | Seven focused JavaScript cases passed in 1.332s, zero skips. Real installed Node parsing and compatibility tool plus deterministic shared-budget, timeout, infrastructure and no-disclosure regressions. Exact historical Windows failure cause remains unproven. |
+| ↳ Focused local regression | | linux | tests=7; skips=0 | |
+| [local-admission-b295](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b295496fe4bd0795105c3a75dbcd77733bf9f7c4) | `b295496fe4bd0795105c3a75dbcd77733bf9f7c4` | S0-RESIDUAL-INVENTORY, S0, P0, GPU-03, NET-02, QA-01; linux | passed; skips=0 | Twenty-two focused synthetic cases passed in 0.357s, zero skips. Five new direct/adoption/restart/loopback cases, seven existing containment checks and ten existing binding/finality/relay checks. Fresh disposable signing identities only; no historical validator change or real funds. |
+| ↳ Focused local regression | | linux | tests=22; skips=0 | |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
-Активний advisory claim не записаний.
+Власник: `ChatGPT/root (2026-12-10 session)`; work item: `CI-WIN-JS-PARSER`; expires: `2026-12-10T12:49:51+00:00`. Актуальність перевіряє `--resume`.
 
-Збережений expected ref гілки роботи: `0419ce626ed9cbdcbc3b5ac70d96560cdd863a56`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `aaf721e2489727e7098e6dc55ca71d9edee3b98b`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume
