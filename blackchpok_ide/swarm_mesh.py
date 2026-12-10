@@ -2902,7 +2902,14 @@ class BlackChpokChain:
                 proposed = list(candidate)
                 # A longer valid remote chain is not authorization to discard
                 # an unaudited local history. Preserve it for explicit migration.
-                if not getattr(self, "_isolated", False):
+                if getattr(self, "_isolated", False) is not True:
+                    # Importing a self-signed legacy reward is not authority
+                    # for new issuance. Keep exact already observed rewards
+                    # valid as history without admitting new or replaced ones.
+                    if any(block.sender == "COINBASE_POI" and (
+                            index >= len(self.blocks) or block != self.blocks[index])
+                            for index, block in enumerate(proposed)):
+                        return False
                     local_ok, _ = self.validate_ledger_security(self.blocks)
                     if not local_ok:
                         return False
@@ -2932,6 +2939,9 @@ class BlackChpokChain:
                 blk = ChpokBlock(**blk_dict)
                 if any(b == blk for b in self.blocks):
                     return True
+                if (getattr(self, "_isolated", False) is not True
+                        and blk.sender == "COINBASE_POI"):
+                    return False
                 cand = self.blocks + [blk]
                 ok_sec, _ = self.validate_ledger_security(cand)
             except (TypeError, ValueError, OverflowError, AttributeError, IndexError):

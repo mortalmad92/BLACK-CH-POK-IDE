@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-10T10:49:51+00:00",
+  "updated_at": "2026-12-10T10:54:56+00:00",
   "last_code_sha": "d814aaf12bf7109f0dd9fe5088d63a1583381de8",
   "source_code_sha": "f89899153170172384f8dcae0c077675a81ddfef",
   "integrated_code_sha": "d814aaf12bf7109f0dd9fe5088d63a1583381de8",
@@ -871,7 +871,7 @@
     {
       "id": "CI-WIN-JS-PARSER",
       "title": "Відновити надійну перевірку JavaScript у Windows",
-      "status": "in_progress",
+      "status": "review",
       "scope": [
         "S0",
         "S1",
@@ -879,7 +879,7 @@
         "IDE-02",
         "IDE-06"
       ],
-      "next_action": "Implement reason-specific Node launch/timeout/parser diagnostics and bounded syntax-check timing after reviewing the unchanged-code Windows failure and later passing run. Preserve node --check, sanitized environment and honest unavailable results. Show full bounded diagnostics on the synthetic regression assertion; investigate any remaining Windows failure without blind reruns.",
+      "next_action": "Implementation complete and independently reviewed: one10s budget per JavaScript file shared across CommonJS/ESM, one60s batch budget, reason-specific unavailable diagnostics and no timeout retry. Seven focused regressions passed, including real Node parsing; exact cause of historical Windows failure remains unproven. Publish this candidate, verify Windows CI and retain any concrete new diagnostic.",
       "blocker": "",
       "evidence_ids": [
         "ci-push-windows-full-d814"
@@ -931,7 +931,7 @@
     {
       "id": "S0-RESIDUAL-INVENTORY",
       "title": "Residual legacy sharing, reward and disclosure inventory",
-      "status": "in_progress",
+      "status": "review",
       "scope": [
         "S0",
         "P0",
@@ -941,7 +941,7 @@
         "NET-02",
         "QA-01"
       ],
-      "next_action": "Close the confirmed imported legacy reward admission gap in accept_external_block and accept_external_chain: refuse new COINBASE_POI on non-isolated ledgers, preserve exact historical blocks and historical validity, and verify synthetic direct/loopback admission without real wallet or network activation.",
+      "next_action": "Confirmed imported legacy reward gap corrected in both external admission APIs, under ledger lock. New non-isolated COINBASE_POI refused before persistence; historical validator, exact repeats, bindings and isolated fixtures preserved. Twenty-two focused synthetic checks passed including actual loopback relay. Publish/review this bounded correction; remaining S0 inventory is still open.",
       "blocker": "",
       "evidence_ids": []
     },
@@ -968,10 +968,21 @@
         "docs/S1_RUNTIME_AND_RESULTS.md"
       ],
       "note": "Prepared full-document changes remain only in the local checkpoint/patch; they are not part of this public commit and may be unavailable to a remote-only successor. The public MASTER_ROADMAP remains its prior unchanged version. Ask for the specifically required publication approval; do not reconstruct a claim that the updates were published."
+    },
+    {
+      "work_item": "CI-WIN-JS-PARSER",
+      "state": "included_in_checkpoint",
+      "paths": [
+        "blackchpok_ide/agent_runtime.py",
+        "tests/test_agent_runtime.py",
+        "blackchpok_ide/swarm_mesh.py",
+        "tests/test_2fa_binding_protocol.py"
+      ],
+      "note": "This checkpoint contains the bounded parser and imported-reward implementation package. Prior product SHA fields remain the last integrated baseline until the exact new published commit can be recorded in the following handoff. No full requirement/stage acceptance is claimed."
     }
   ],
   "coordination": {
-    "expected_ref": "f37c6ee4401d73a6b2b29bbc8b56c0f5a62834db",
+    "expected_ref": "c636002bd97d212cc68680b5bc8f8bfda0c3c5e1",
     "force_push_allowed": false,
     "claim": {
       "owner": "ChatGPT/root (2026-12-10 session)",

@@ -14,7 +14,7 @@ Production authorization: **not_granted**. No production activation, migration, 
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-10T10:49:51+00:00`.
+- Оновлено: `2026-12-10T10:54:56+00:00`.
 - Гілка роботи: `automation/agent-runtime`; канонічна інтеграція: `integration/design-and-blockchain`.
 - Остання база коду продукту: `d814aaf12bf7109f0dd9fe5088d63a1583381de8`; інтегрована база: `d814aaf12bf7109f0dd9fe5088d63a1583381de8`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `f89899153170172384f8dcae0c077675a81ddfef`.
@@ -28,15 +28,16 @@ CI snapshot `f37c6ee4401d`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | Work item | Стан | Scope | Наступна дія | Блокер |
 |---|---|---|---|---|
 | CONT-01 | done | QA-01, S0, S1 | Use the published continuity tooling and maintain it while implementing the next task. Update project_state.json and regenerate PROJECT_STATUS.md after coherent work; do not recreate this package in a new chat. | — |
-| CI-WIN-JS-PARSER **active** | in_progress | S0, S1, QA-01, IDE-02, IDE-06 | Implement reason-specific Node launch/timeout/parser diagnostics and bounded syntax-check timing after reviewing the unchanged-code Windows failure and later passing run. Preserve node --check, sanitized environment and honest unavailable results. Show full bounded diagnostics on the synthetic regression assertion; investigate any remaining Windows failure without blind reruns. | — |
+| CI-WIN-JS-PARSER **active** | review | S0, S1, QA-01, IDE-02, IDE-06 | Implementation complete and independently reviewed: one10s budget per JavaScript file shared across CommonJS/ESM, one60s batch budget, reason-specific unavailable diagnostics and no timeout retry. Seven focused regressions passed, including real Node parsing; exact cause of historical Windows failure remains unproven. Publish this candidate, verify Windows CI and retain any concrete new diagnostic. | — |
 | S1-RUNTIME-RESULTS | done | IDE-02, IDE-05, IDE-06, IDE-08, QA-01, S1 | Use merged d814aaf as the code baseline for actual S1 acceptance; do not repeat the full product suites solely to update status documentation. | — |
 | S1-REAL-MODEL | blocked | S1, IDE-02, IDE-05, IDE-06, IDE-08 | When a supported connected local-model environment is available, run the bounded create/repair/check/cancel/restart/editor/preview scenario and record exact model, OS, outputs, screenshots and responsiveness evidence. | No connected real local-model / target desktop environment is available in this coding session. Synthetic fixtures and CI cannot replace this S1 acceptance. |
-| S0-RESIDUAL-INVENTORY | in_progress | S0, P0, GPU-02, GPU-03, GPU-18, NET-02, QA-01 | Close the confirmed imported legacy reward admission gap in accept_external_block and accept_external_chain: refuse new COINBASE_POI on non-isolated ledgers, preserve exact historical blocks and historical validity, and verify synthetic direct/loopback admission without real wallet or network activation. | — |
+| S0-RESIDUAL-INVENTORY | review | S0, P0, GPU-02, GPU-03, GPU-18, NET-02, QA-01 | Confirmed imported legacy reward gap corrected in both external admission APIs, under ledger lock. New non-isolated COINBASE_POI refused before persistence; historical validator, exact repeats, bindings and isolated fixtures preserved. Twenty-two focused synthetic checks passed including actual loopback relay. Publish/review this bounded correction; remaining S0 inventory is still open. | — |
 | DOCS-PUBLISH-FULL | blocked | QA-01, S1 | Publish the prepared full MASTER_ROADMAP.md update and S1_RUNTIME_AND_RESULTS.md only after explicit owner approval naming those complete payloads and the public mortalmad92/BLACK-CH-POK-IDE destination. Retain the existing public roadmap unchanged meanwhile. Do not retry through another transport or copy the blocked document into an issue. Operational handoff work can continue independently. | Automatic approval review rejected full changed MASTER_ROADMAP.md publication on2026-12-09 as detailed internal technical/operational disclosure without new explicit permission for that specific payload and public destination. The earlier detailed S1 record also remains unapproved. |
 
 ### Часткова / ще не опублікована робота
 
 - `DOCS-PUBLISH-FULL` — `unpublished`: `docs/MASTER_ROADMAP.md`, `docs/S1_RUNTIME_AND_RESULTS.md`. Prepared full-document changes remain only in the local checkpoint/patch; they are not part of this public commit and may be unavailable to a remote-only successor. The public MASTER_ROADMAP remains its prior unchanged version. Ask for the specifically required publication approval; do not reconstruct a claim that the updates were published.
+- `CI-WIN-JS-PARSER` — `included_in_checkpoint`: `blackchpok_ide/agent_runtime.py`, `tests/test_agent_runtime.py`, `blackchpok_ide/swarm_mesh.py`, `tests/test_2fa_binding_protocol.py`. This checkpoint contains the bounded parser and imported-reward implementation package. Prior product SHA fields remain the last integrated baseline until the exact new published commit can be recorded in the following handoff. No full requirement/stage acceptance is claimed.
 
 ## 47 вимог — стан і приблизна оцінка
 
@@ -150,7 +151,7 @@ CI snapshot `f37c6ee4401d`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Власник: `ChatGPT/root (2026-12-10 session)`; work item: `CI-WIN-JS-PARSER`; expires: `2026-12-10T12:49:51+00:00`. Актуальність перевіряє `--resume`.
 
-Збережений expected ref гілки роботи: `f37c6ee4401d73a6b2b29bbc8b56c0f5a62834db`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `c636002bd97d212cc68680b5bc8f8bfda0c3c5e1`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume

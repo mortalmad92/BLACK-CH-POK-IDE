@@ -50,13 +50,15 @@ class AgentRuntimeTests(unittest.TestCase):
         registry = ToolRegistry(self.root)
         before = (self.root / "main.js").read_bytes()
         diagnostics = workspace_diagnostics(self.root, ["main.js"])
-        self.assertEqual([d.code for d in diagnostics], ["JAVASCRIPT_SYNTAX"])
+        self.assertEqual([d.code for d in diagnostics], ["JAVASCRIPT_SYNTAX"], diagnostics)
         self.assertFalse(registry.call("python_check", {"path": "main.js"}).ok)
         self.assertEqual((self.root / "main.js").read_bytes(), before)
         # This source would throw if run; parser must not execute it.
         self.write("main.js", "throw new Error('must not execute');\n")
         self.write("module.mjs", "export const value = 1;\n")
+        self.write("browser.js", "export const value = 1;\n")
         self.assertEqual(workspace_diagnostics(self.root, ["main.js", "module.mjs"]), [])
+        self.assertEqual(workspace_diagnostics(self.root, ["browser.js"]), [])
         self.assertTrue(registry.call("python_check", {"path": "main.js"}).ok)
 
     def test_javascript_missing_parser_is_not_success(self):
@@ -88,6 +90,109 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertNotIn("NODE_PATH", kwargs["env"])
         self.assertFalse(kwargs["shell"])
         self.assertGreater(kwargs["timeout"], 0)
+
+    def test_javascript_cold_start_and_module_share_one_file_budget(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import subprocess
+        import sys
+        self.write("module.js", "export const value = 1;")
+        clock = [0.0]
+        timeouts = []
+
+        def check(args, **kwargs):
+            timeouts.append(kwargs["timeout"])
+            delay = 6.0 if len(timeouts) == 1 else 1.0
+            if kwargs["timeout"] < delay:
+                raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+            clock[0] += delay
+            if "--input-type=commonjs" in args:
+                return SimpleNamespace(returncode=1, stderr=b"SyntaxError: Unexpected token 'export'")
+            return SimpleNamespace(returncode=0, stderr=b"")
+
+        with patch("blackchpok_ide.agent_runtime.shutil.which", return_value=sys.executable), \
+             patch("blackchpok_ide.agent_runtime.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("blackchpok_ide.agent_runtime.subprocess.run", side_effect=check):
+            self.assertEqual(workspace_diagnostics(self.root, ["module.js"]), [])
+        self.assertEqual(timeouts, [10.0, 4.0])
+
+    def test_javascript_file_budget_cannot_restart_for_second_mode(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import sys
+        self.write("module.js", "export const value = 1;")
+        clock = [0.0]
+
+        def slow_creation(*args, **kwargs):
+            # OS process creation can outlast communicate's timeout.
+            clock[0] = 11.0
+            return SimpleNamespace(returncode=1, stderr=b"SyntaxError: Unexpected token 'export'")
+
+        with patch("blackchpok_ide.agent_runtime.shutil.which", return_value=sys.executable), \
+             patch("blackchpok_ide.agent_runtime.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("blackchpok_ide.agent_runtime.subprocess.run", side_effect=slow_creation) as run:
+            errors = workspace_diagnostics(self.root, ["module.js"])
+        run.assert_called_once()
+        self.assertEqual([d.code for d in errors], ["VALIDATION_UNAVAILABLE"], errors)
+        self.assertIn("file validation time budget exhausted before module", errors[0].message)
+
+    def test_javascript_batch_budget_exhaustion_does_not_pass_unchecked_files(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import subprocess
+        import sys
+        names = ["first.cjs", "second.cjs", "third.cjs"]
+        for name in names:
+            self.write(name, "const value = 1;")
+        clock = [0.0]
+        timeouts = []
+
+        def check(args, **kwargs):
+            timeouts.append(kwargs["timeout"])
+            if len(timeouts) == 1:
+                clock[0] += 7.0
+                return SimpleNamespace(returncode=0, stderr=b"")
+            clock[0] += kwargs["timeout"]
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+        with patch("blackchpok_ide.agent_runtime.shutil.which", return_value=sys.executable), \
+             patch("blackchpok_ide.agent_runtime.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("blackchpok_ide.agent_runtime.JS_BATCH_TIMEOUT", 12.0), \
+             patch("blackchpok_ide.agent_runtime.subprocess.run", side_effect=check) as run:
+            errors = workspace_diagnostics(self.root, names)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(timeouts, [10.0, 5.0])
+        self.assertEqual([(d.path, d.code) for d in errors],
+                         [(name, "VALIDATION_UNAVAILABLE") for name in names[1:]], errors)
+        self.assertIn("timed out in commonjs mode", errors[0].message)
+        self.assertIn("batch validation time budget exhausted", errors[1].message)
+        self.assertFalse(json.loads(validation_feedback(errors))["ok"])
+
+    def test_javascript_infrastructure_failures_are_explicit_and_not_retried(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import subprocess
+        import sys
+        self.write("main.js", "const value = 1;")
+        cases = [
+            (subprocess.TimeoutExpired("node", 1, output=b"private-fixture"), "timed out in commonjs"),
+            (PermissionError("private-fixture"), "could not start in commonjs mode (PermissionError)"),
+            (SimpleNamespace(returncode=1, stderr=b"loader: SyntaxError: private-fixture"), "exit 1"),
+            (SimpleNamespace(returncode=9, stderr=b"SyntaxError: private-fixture"), "exit 9"),
+        ]
+        for outcome, reason in cases:
+            with self.subTest(reason=reason), \
+                 patch("blackchpok_ide.agent_runtime.shutil.which", return_value=sys.executable), \
+                 patch("blackchpok_ide.agent_runtime.subprocess.run") as run:
+                if isinstance(outcome, Exception):
+                    run.side_effect = outcome
+                else:
+                    run.return_value = outcome
+                errors = workspace_diagnostics(self.root, ["main.js"])
+                run.assert_called_once()
+                self.assertEqual([d.code for d in errors], ["VALIDATION_UNAVAILABLE"], errors)
+                self.assertIn(reason, errors[0].message)
+                self.assertNotIn("private-fixture", validation_feedback(errors))
 
     def test_all_changed_files_checked_and_not_modified(self):
         self.write("first.py", "def broken(:\n")
