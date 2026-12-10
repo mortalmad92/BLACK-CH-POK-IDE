@@ -1,0 +1,1574 @@
+{
+  "schema_version": 1,
+  "scope_version": 1,
+  "updated_at": "2026-12-10T11:15:14+00:00",
+  "last_code_sha": "268940f9598ff46c04e6ac8eee697974fbdf5fba",
+  "source_code_sha": "be5af0b29911661f5d0accfa7bf670d2f123df22",
+  "integrated_code_sha": "268940f9598ff46c04e6ac8eee697974fbdf5fba",
+  "code_provenance": {
+    "source_sha": "be5af0b29911661f5d0accfa7bf670d2f123df22",
+    "integrated_sha": "268940f9598ff46c04e6ac8eee697974fbdf5fba",
+    "source_tree_sha": "08114793dd38950ed67c8ff6c9a40e78ef804ee2",
+    "integrated_tree_sha": "08114793dd38950ed67c8ff6c9a40e78ef804ee2",
+    "evidence_ids": [
+      "merge-pr27"
+    ]
+  },
+  "work_branch": "automation/agent-runtime",
+  "canonical_branch": "integration/design-and-blockchain",
+  "pull_request": {
+    "number": 27,
+    "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/27",
+    "state": "merged",
+    "head": "automation/agent-runtime",
+    "base": "integration/design-and-blockchain"
+  },
+  "evidence": [
+    {
+      "id": "source-f898",
+      "kind": "implementation",
+      "subject_sha": "f89899153170172384f8dcae0c077675a81ddfef",
+      "subject_tree_sha": "d843e8b406f9f1d5bdb75083737a524bbc867f7d",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f89899153170172384f8dcae0c077675a81ddfef",
+      "scope": [
+        "S0",
+        "S1",
+        "QA-01",
+        "IDE-02",
+        "IDE-05",
+        "IDE-06",
+        "IDE-08"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub Actions / isolated synthetic profiles; no real local-model or physical-hardware acceptance",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-09T16:56:56Z",
+      "summary": "Published S1 selected-runtime readiness and exact project-result implementation, plus CI fixture/watchdog corrections."
+    },
+    {
+      "id": "merge-pr26",
+      "kind": "integration",
+      "subject_sha": "d814aaf12bf7109f0dd9fe5088d63a1583381de8",
+      "subject_tree_sha": "d843e8b406f9f1d5bdb75083737a524bbc867f7d",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/26",
+      "scope": [
+        "S0",
+        "S1",
+        "QA-01",
+        "IDE-02",
+        "IDE-05",
+        "IDE-06",
+        "IDE-08"
+      ],
+      "platforms": [
+        "git"
+      ],
+      "environment": "GitHub Actions / isolated synthetic profiles; no real local-model or physical-hardware acceptance",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-09T16:56:56Z",
+      "summary": "Root verified all four source workflows successful, 15/15 applicable jobs, merged PR26 into integration, and observed equal source/integration Git tree d843e8b406f9f1d5bdb75083737a524bbc867f7d."
+    },
+    {
+      "id": "ci-codemesh-f898",
+      "kind": "ci",
+      "subject_sha": "f89899153170172384f8dcae0c077675a81ddfef",
+      "subject_tree_sha": "d843e8b406f9f1d5bdb75083737a524bbc867f7d",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48167911680",
+      "scope": [
+        "S0",
+        "S1",
+        "QA-01",
+        "IDE-02",
+        "IDE-05",
+        "IDE-06",
+        "IDE-08"
+      ],
+      "platforms": [
+        "linux",
+        "windows",
+        "macos"
+      ],
+      "environment": "GitHub Actions / isolated synthetic profiles; no real local-model or physical-hardware acceptance",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-09T16:56:56Z",
+      "summary": "CodeMesh review workflow successful. Linux full regression and displayed smoke, Windows smoke and macOS targeted runtime are distinct from full physical-platform acceptance.",
+      "checks": [
+        {
+          "name": "Linux full regression",
+          "platform": "linux",
+          "tests": 947,
+          "skips": 0
+        },
+        {
+          "name": "Windows displayed smoke",
+          "platform": "windows",
+          "tests": null,
+          "skips": null
+        },
+        {
+          "name": "macOS targeted runtime",
+          "platform": "macos",
+          "tests": null,
+          "skips": null
+        }
+      ]
+    },
+    {
+      "id": "ci-windows-f898",
+      "kind": "ci",
+      "subject_sha": "f89899153170172384f8dcae0c077675a81ddfef",
+      "subject_tree_sha": "d843e8b406f9f1d5bdb75083737a524bbc867f7d",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48167911661",
+      "scope": [
+        "S0",
+        "S1",
+        "QA-01",
+        "IDE-02",
+        "IDE-05",
+        "IDE-06",
+        "IDE-08"
+      ],
+      "platforms": [
+        "windows"
+      ],
+      "environment": "GitHub Actions / isolated synthetic profiles; no real local-model or physical-hardware acceptance",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-09T16:56:56Z",
+      "summary": "All five Windows suite jobs successful. POSIX-specific skips remain explicit; full-suite success does not certify real local model/GPU behavior.",
+      "checks": [
+        {
+          "name": "all",
+          "platform": "windows",
+          "tests": 947,
+          "skips": 1
+        },
+        {
+          "name": "ui",
+          "platform": "windows",
+          "tests": 220,
+          "skips": 0
+        },
+        {
+          "name": "runtime",
+          "platform": "windows",
+          "tests": 292,
+          "skips": 1
+        }
+      ]
+    },
+    {
+      "id": "ci-security-f898",
+      "kind": "ci",
+      "subject_sha": "f89899153170172384f8dcae0c077675a81ddfef",
+      "subject_tree_sha": "d843e8b406f9f1d5bdb75083737a524bbc867f7d",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48167911877",
+      "scope": [
+        "S0",
+        "S1",
+        "QA-01",
+        "IDE-02",
+        "IDE-05",
+        "IDE-06",
+        "IDE-08"
+      ],
+      "platforms": [
+        "linux",
+        "windows",
+        "macos"
+      ],
+      "environment": "GitHub Actions / isolated synthetic profiles; no real local-model or physical-hardware acceptance",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-09T16:56:56Z",
+      "summary": "Portable security workflow successful on all three OS with synthetic fixtures. This record does not invent unreported per-job test/skip totals."
+    },
+    {
+      "id": "ci-i18n-f898",
+      "kind": "ci",
+      "subject_sha": "f89899153170172384f8dcae0c077675a81ddfef",
+      "subject_tree_sha": "d843e8b406f9f1d5bdb75083737a524bbc867f7d",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48167911777",
+      "scope": [
+        "S0",
+        "S1",
+        "QA-01",
+        "IDE-02",
+        "IDE-05",
+        "IDE-06",
+        "IDE-08"
+      ],
+      "platforms": [
+        "linux",
+        "windows",
+        "macos"
+      ],
+      "environment": "GitHub Actions / isolated synthetic profiles; no real local-model or physical-hardware acceptance",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-09T16:56:56Z",
+      "summary": "Bilingual catalog workflow attempt2 successful on all three OS; previously cancelled macOS job replaced by successful job148482781285.",
+      "checks": [
+        {
+          "name": "macOS catalog attempt2 / job148482781285",
+          "platform": "macos",
+          "tests": 5,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "kind": "ci",
+      "subject_sha": "d814aaf12bf7109f0dd9fe5088d63a1583381de8",
+      "subject_tree_sha": "d843e8b406f9f1d5bdb75083737a524bbc867f7d",
+      "observed_at": "2026-12-09T17:03:50+00:00",
+      "environment": "GitHub Actions, disposable synthetic profile; no actual local-model acceptance",
+      "id": "ci-push-linux-d814",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48354607717/job/148484212316",
+      "scope": [
+        "S0",
+        "S1",
+        "QA-01"
+      ],
+      "platforms": [
+        "linux"
+      ],
+      "outcome": "passed",
+      "skips": 0,
+      "summary": "Integration push: Linux full 947 tests, zero skips; actual IDE window startup and normal close passed.",
+      "checks": [
+        {
+          "name": "Linux full",
+          "platform": "linux",
+          "tests": 947,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "kind": "ci",
+      "subject_sha": "d814aaf12bf7109f0dd9fe5088d63a1583381de8",
+      "subject_tree_sha": "d843e8b406f9f1d5bdb75083737a524bbc867f7d",
+      "observed_at": "2026-12-09T17:03:50+00:00",
+      "environment": "GitHub Actions, disposable synthetic profile; no actual local-model acceptance",
+      "id": "ci-push-windows-full-d814",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48354607665/job/148484211683",
+      "scope": [
+        "S0",
+        "S1",
+        "QA-01",
+        "IDE-02",
+        "IDE-06",
+        "CI-WIN-JS-PARSER"
+      ],
+      "platforms": [
+        "windows"
+      ],
+      "outcome": "failed",
+      "skips": 1,
+      "summary": "Integration push: 947 tests, one failure and one POSIX skip. test_javascript_real_parser_and_compatibility_tool expected JAVASCRIPT_SYNTAX but got VALIDATION_UNAVAILABLE (tests/test_agent_runtime.py:53). A 5-second Node cold-start timeout is a hypothesis, not an established cause; no product correction has been made.",
+      "checks": [
+        {
+          "name": "Windows full",
+          "platform": "windows",
+          "tests": 947,
+          "skips": 1,
+          "failures": 1
+        }
+      ],
+      "superseded_by": "ci-windows-be5"
+    },
+    {
+      "kind": "ci",
+      "subject_sha": "d814aaf12bf7109f0dd9fe5088d63a1583381de8",
+      "subject_tree_sha": "d843e8b406f9f1d5bdb75083737a524bbc867f7d",
+      "observed_at": "2026-12-09T17:03:50+00:00",
+      "environment": "GitHub Actions, disposable synthetic profile; no actual local-model acceptance",
+      "id": "ci-push-macos-d814",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48354607717/job/148484213047",
+      "scope": [
+        "S0",
+        "QA-01"
+      ],
+      "platforms": [
+        "macos"
+      ],
+      "outcome": "pending",
+      "skips": null,
+      "summary": "Integration-push macOS platform job remains queued at observation; no successful result is inferred from the earlier source run."
+    },
+    {
+      "id": "continuity-package-0419",
+      "kind": "documentation",
+      "subject_sha": "0419ce626ed9cbdcbc3b5ac70d96560cdd863a56",
+      "subject_tree_sha": "d7ea48df506e5089e00744e5432abe84eb65f9c7",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/0419ce626ed9cbdcbc3b5ac70d96560cdd863a56",
+      "scope": [
+        "CONT-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "local-python"
+      ],
+      "environment": "Local standard-library validator contracts and independently reviewed repository instructions; publication ref and exact state blob verified via GitHub. These are development-tool checks, not product acceptance.",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-09T17:08:18+00:00",
+      "summary": "Published10file operational handoff package. Twelve isolated validator contracts passed; render/check/resume and diff checks passed. All47requirement IDs,8stages and5release gates retained. Full roadmap/S1 detailed record excluded after approval rejection.",
+      "checks": [
+        {
+          "name": "Project state validator contracts",
+          "platform": "local-python",
+          "tests": 12,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "ci-snapshot-f37",
+      "kind": "ci",
+      "subject_sha": "f37c6ee4401d73a6b2b29bbc8b56c0f5a62834db",
+      "subject_tree_sha": "62461c106df58ab67a03b2d35d532f1bbbaba626",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f37c6ee4401d73a6b2b29bbc8b56c0f5a62834db",
+      "scope": [
+        "S0",
+        "S1",
+        "QA-01",
+        "IDE-02",
+        "IDE-06",
+        "CI-WIN-JS-PARSER"
+      ],
+      "platforms": [
+        "linux",
+        "windows",
+        "macos"
+      ],
+      "outcome": "passed",
+      "skips": null,
+      "checks": [],
+      "environment": "GitHub Actions: CodeMesh 48358424204, Windows runtime 48358424225, portable key security 48358424303, handoff consistency 48358424289.",
+      "observed_at": "2026-12-10T10:49:51+00:00",
+      "summary": "All four workflows and 13 jobs passed at this documentation-only revision. Product parser and regression files are unchanged from d814; this does not establish the cause or correction of its earlier intermittent Windows failure. Individual platform/full-model acceptance remains separate."
+    },
+    {
+      "id": "local-js-b295",
+      "kind": "implementation",
+      "subject_sha": "b295496fe4bd0795105c3a75dbcd77733bf9f7c4",
+      "subject_tree_sha": "b970bcd084996a58b8d1eaa0091f088df071cc74",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b295496fe4bd0795105c3a75dbcd77733bf9f7c4",
+      "scope": [
+        "CI-WIN-JS-PARSER",
+        "S0",
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01"
+      ],
+      "platforms": [
+        "linux"
+      ],
+      "outcome": "passed",
+      "skips": 0,
+      "checks": [
+        {
+          "name": "Focused local regression",
+          "platform": "linux",
+          "tests": 7,
+          "skips": 0
+        }
+      ],
+      "environment": "Local Linux Python venv, disposable BLACKCHPOK_HOME and BLACKCHPOK_NO_SAVE=1. Independent read-only review completed.",
+      "observed_at": "2026-12-10T10:57:30+00:00",
+      "summary": "Seven focused JavaScript cases passed in 1.332s, zero skips. Real installed Node parsing and compatibility tool plus deterministic shared-budget, timeout, infrastructure and no-disclosure regressions. Exact historical Windows failure cause remains unproven."
+    },
+    {
+      "id": "local-admission-b295",
+      "kind": "implementation",
+      "subject_sha": "b295496fe4bd0795105c3a75dbcd77733bf9f7c4",
+      "subject_tree_sha": "b970bcd084996a58b8d1eaa0091f088df071cc74",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b295496fe4bd0795105c3a75dbcd77733bf9f7c4",
+      "scope": [
+        "S0-RESIDUAL-INVENTORY",
+        "S0",
+        "P0",
+        "GPU-03",
+        "NET-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "linux"
+      ],
+      "outcome": "passed",
+      "skips": 0,
+      "checks": [
+        {
+          "name": "Focused local regression",
+          "platform": "linux",
+          "tests": 22,
+          "skips": 0
+        }
+      ],
+      "environment": "Local Linux Python venv, disposable BLACKCHPOK_HOME and BLACKCHPOK_NO_SAVE=1. Independent read-only review completed.",
+      "observed_at": "2026-12-10T10:57:30+00:00",
+      "summary": "Twenty-two focused synthetic cases passed in 0.357s, zero skips. Five new direct/adoption/restart/loopback cases, seven existing containment checks and ten existing binding/finality/relay checks. Fresh disposable signing identities only; no historical validator change or real funds."
+    },
+    {
+      "id": "merge-pr27",
+      "kind": "integration",
+      "subject_sha": "268940f9598ff46c04e6ac8eee697974fbdf5fba",
+      "subject_tree_sha": "08114793dd38950ed67c8ff6c9a40e78ef804ee2",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/27",
+      "scope": [
+        "S0",
+        "S1",
+        "QA-01",
+        "IDE-02",
+        "IDE-06",
+        "GPU-03",
+        "NET-02",
+        "CI-WIN-JS-PARSER",
+        "S0-RESIDUAL-INVENTORY",
+        "S0-IMPORT-REWARD",
+        "CI-DOCS-FILTER"
+      ],
+      "platforms": [
+        "git"
+      ],
+      "outcome": "recorded",
+      "skips": null,
+      "checks": [],
+      "environment": "GitHub Actions / published Git revision; exact scope and limitations described below.",
+      "observed_at": "2026-12-10T11:13:36+00:00",
+      "summary": "Ordinary GitHub merge completed. Root verified source/merge tree equality. Eleven source jobs passed; two source macOS jobs were still unassigned/queued at merge. Development integration is not full requirement/platform/release acceptance; subsequent integration CI is recorded separately. Subsequent exact integrated-code push verification completed: all four workflows / 13 jobs passed, including macOS security and platform checks."
+    },
+    {
+      "id": "ci-windows-be5",
+      "kind": "ci",
+      "subject_sha": "be5af0b29911661f5d0accfa7bf670d2f123df22",
+      "subject_tree_sha": "08114793dd38950ed67c8ff6c9a40e78ef804ee2",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48530953306/job/149097929951",
+      "scope": [
+        "S0",
+        "S1",
+        "QA-01",
+        "IDE-02",
+        "IDE-06",
+        "GPU-03",
+        "NET-02",
+        "CI-WIN-JS-PARSER",
+        "S0-RESIDUAL-INVENTORY",
+        "S0-IMPORT-REWARD"
+      ],
+      "platforms": [
+        "windows"
+      ],
+      "outcome": "passed",
+      "skips": 1,
+      "checks": [
+        {
+          "name": "Windows full",
+          "platform": "windows",
+          "tests": 956,
+          "skips": 1
+        }
+      ],
+      "environment": "GitHub Actions / published Git revision; exact scope and limitations described below.",
+      "observed_at": "2026-12-10T11:13:36+00:00",
+      "summary": "Source Windows full: 956 tests in 160.940s, one explicit POSIX permission-mode skip. Real JavaScript parser, four new budget/error cases and five new imported-reward cases passed; runtime/UI/blockchain/CodeMesh jobs also passed."
+    },
+    {
+      "id": "ci-linux-be5",
+      "kind": "ci",
+      "subject_sha": "be5af0b29911661f5d0accfa7bf670d2f123df22",
+      "subject_tree_sha": "08114793dd38950ed67c8ff6c9a40e78ef804ee2",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48530953530/job/149097929849",
+      "scope": [
+        "S0",
+        "S1",
+        "QA-01",
+        "IDE-02",
+        "IDE-06",
+        "GPU-03",
+        "NET-02",
+        "CI-WIN-JS-PARSER",
+        "S0-RESIDUAL-INVENTORY",
+        "S0-IMPORT-REWARD"
+      ],
+      "platforms": [
+        "linux"
+      ],
+      "outcome": "passed",
+      "skips": 0,
+      "checks": [
+        {
+          "name": "Linux full",
+          "platform": "linux",
+          "tests": 956,
+          "skips": 0
+        }
+      ],
+      "environment": "GitHub Actions / published Git revision; exact scope and limitations described below.",
+      "observed_at": "2026-12-10T11:13:36+00:00",
+      "summary": "Source Linux full: 956 tests in 110.007s, zero skips; actual window startup in 2.520s and normal close. Parser and imported-reward cases passed. No real local model/GPU acceptance."
+    },
+    {
+      "id": "ci-macos-security-be5",
+      "kind": "ci",
+      "subject_sha": "be5af0b29911661f5d0accfa7bf670d2f123df22",
+      "subject_tree_sha": "08114793dd38950ed67c8ff6c9a40e78ef804ee2",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48530953369/job/149097929157",
+      "scope": [
+        "S0",
+        "QA-01"
+      ],
+      "platforms": [
+        "macos"
+      ],
+      "outcome": "pending",
+      "skips": null,
+      "checks": [],
+      "environment": "GitHub Actions / published Git revision; exact scope and limitations described below.",
+      "observed_at": "2026-12-10T11:07:50+00:00",
+      "summary": "Source macOS security was queued with no assigned runner or steps at observation. Do not treat it as passed. Equal-tree integrated-code macOS results may supersede this historical pending observation explicitly.",
+      "superseded_by": "ci-macos-security-2689"
+    },
+    {
+      "id": "ci-macos-runtime-be5",
+      "kind": "ci",
+      "subject_sha": "be5af0b29911661f5d0accfa7bf670d2f123df22",
+      "subject_tree_sha": "08114793dd38950ed67c8ff6c9a40e78ef804ee2",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48530953530/job/149097930454",
+      "scope": [
+        "S0",
+        "QA-01"
+      ],
+      "platforms": [
+        "macos"
+      ],
+      "outcome": "pending",
+      "skips": null,
+      "checks": [],
+      "environment": "GitHub Actions / published Git revision; exact scope and limitations described below.",
+      "observed_at": "2026-12-10T11:07:50+00:00",
+      "summary": "Source macOS platform job was queued with no assigned runner or steps at observation. Actual macOS GUI/model acceptance is a separate requirement.",
+      "superseded_by": "ci-macos-runtime-2689"
+    },
+    {
+      "id": "ci-filter-be5",
+      "kind": "implementation",
+      "subject_sha": "be5af0b29911661f5d0accfa7bf670d2f123df22",
+      "subject_tree_sha": "08114793dd38950ed67c8ff6c9a40e78ef804ee2",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/be5af0b29911661f5d0accfa7bf670d2f123df22",
+      "scope": [
+        "CI-DOCS-FILTER",
+        "QA-01"
+      ],
+      "platforms": [
+        "local-python"
+      ],
+      "outcome": "passed",
+      "skips": null,
+      "checks": [],
+      "environment": "GitHub Actions / published Git revision; exact scope and limitations described below.",
+      "observed_at": "2026-12-10T11:13:36+00:00",
+      "summary": "YAML parse and semantic comparison verified that only seven exact push-event documentation exclusions changed in the two product workflows. Branches, PR/manual triggers and jobs unchanged; future docs code/config files remain eligible. Independent review found no material blocker."
+    },
+    {
+      "id": "ci-handoff-be5",
+      "kind": "ci",
+      "subject_sha": "be5af0b29911661f5d0accfa7bf670d2f123df22",
+      "subject_tree_sha": "08114793dd38950ed67c8ff6c9a40e78ef804ee2",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48530953359/job/149097928955",
+      "scope": [
+        "CI-DOCS-FILTER",
+        "QA-01"
+      ],
+      "platforms": [
+        "linux"
+      ],
+      "outcome": "passed",
+      "skips": 0,
+      "checks": [
+        {
+          "name": "State validator contracts",
+          "platform": "linux",
+          "tests": 12,
+          "skips": 0
+        }
+      ],
+      "environment": "GitHub Actions / published Git revision; exact scope and limitations described below.",
+      "observed_at": "2026-12-10T11:13:36+00:00",
+      "summary": "Handoff consistency and the product-change checkpoint requirement passed. Twelve validator contracts passed; this is tooling evidence, not product acceptance."
+    },
+    {
+      "id": "dht-static-2689",
+      "kind": "manual",
+      "subject_sha": "268940f9598ff46c04e6ac8eee697974fbdf5fba",
+      "subject_tree_sha": "08114793dd38950ed67c8ff6c9a40e78ef804ee2",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/268940f9598ff46c04e6ac8eee697974fbdf5fba/blackchpok_ide/wallet_dialog.py#L1813",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "GPU-02",
+        "QA-01",
+        "S0-DHT-DIAGNOSTIC-CONTAINMENT"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "outcome": "recorded",
+      "skips": null,
+      "checks": [],
+      "environment": "GitHub Actions / published Git revision; exact scope and limitations described below.",
+      "observed_at": "2026-12-10T11:13:36+00:00",
+      "summary": "Read-only inspection confirmed wallet/header diagnostic callbacks omit announce; IDE DHT client defaults to True and can emit announce_peer after a correlated router token. Wallet uses a fallback service port even when main_window has swarm_p2p=None. This is a static call-chain finding, not an exercised public network action; the separate light_node DHT tests do not cover this client."
+    },
+    {
+      "id": "ci-windows-2689",
+      "kind": "ci",
+      "subject_sha": "268940f9598ff46c04e6ac8eee697974fbdf5fba",
+      "subject_tree_sha": "08114793dd38950ed67c8ff6c9a40e78ef804ee2",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48532610092/job/149103619759",
+      "scope": [
+        "S0",
+        "S1",
+        "QA-01",
+        "IDE-02",
+        "IDE-06",
+        "GPU-03",
+        "NET-02",
+        "CI-WIN-JS-PARSER",
+        "S0-RESIDUAL-INVENTORY",
+        "S0-IMPORT-REWARD"
+      ],
+      "platforms": [
+        "windows"
+      ],
+      "outcome": "passed",
+      "skips": null,
+      "checks": [
+        {
+          "name": "Windows full",
+          "platform": "windows",
+          "tests": 956,
+          "skips": 1
+        },
+        {
+          "name": "Windows runtime",
+          "platform": "windows",
+          "tests": 296,
+          "skips": 1
+        }
+      ],
+      "environment": "GitHub Actions push on exact integrated commit; isolated synthetic profiles.",
+      "observed_at": "2026-12-10T11:15:14+00:00",
+      "summary": "Integrated Windows full: 956 tests in 144.153s, one explicit POSIX journal-mode skip. Real JavaScript parser, four new budget/error cases and five imported-reward cases passed. All five Windows suite jobs succeeded; real model/GPU acceptance remains open."
+    },
+    {
+      "id": "ci-linux-2689",
+      "kind": "ci",
+      "subject_sha": "268940f9598ff46c04e6ac8eee697974fbdf5fba",
+      "subject_tree_sha": "08114793dd38950ed67c8ff6c9a40e78ef804ee2",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48532610119/job/149103619679",
+      "scope": [
+        "S0",
+        "S1",
+        "QA-01",
+        "IDE-02",
+        "IDE-06",
+        "GPU-03",
+        "NET-02",
+        "CI-WIN-JS-PARSER",
+        "S0-RESIDUAL-INVENTORY",
+        "S0-IMPORT-REWARD"
+      ],
+      "platforms": [
+        "linux"
+      ],
+      "outcome": "passed",
+      "skips": 0,
+      "checks": [
+        {
+          "name": "Linux full",
+          "platform": "linux",
+          "tests": 956,
+          "skips": 0
+        }
+      ],
+      "environment": "GitHub Actions push on exact integrated commit; isolated synthetic profiles.",
+      "observed_at": "2026-12-10T11:15:14+00:00",
+      "summary": "Integrated Linux full: 956 tests in 83.017s, zero skips. Actual IDE window startup 2.946s and normal close passed. Actual model/GPU behavior is not covered by these synthetic checks."
+    },
+    {
+      "id": "ci-macos-security-2689",
+      "kind": "ci",
+      "subject_sha": "268940f9598ff46c04e6ac8eee697974fbdf5fba",
+      "subject_tree_sha": "08114793dd38950ed67c8ff6c9a40e78ef804ee2",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48532610128/job/149103619396",
+      "scope": [
+        "S0",
+        "QA-01"
+      ],
+      "platforms": [
+        "macos"
+      ],
+      "outcome": "passed",
+      "skips": 0,
+      "checks": [
+        {
+          "name": "Portable key security",
+          "platform": "macos",
+          "tests": 28,
+          "skips": 0
+        },
+        {
+          "name": "Credential store contracts",
+          "platform": "macos",
+          "tests": 81,
+          "skips": 0
+        },
+        {
+          "name": "Historical ledger compatibility",
+          "platform": "macos",
+          "tests": 89,
+          "skips": 0
+        }
+      ],
+      "environment": "GitHub Actions push on exact integrated commit; isolated synthetic profiles.",
+      "observed_at": "2026-12-10T11:15:14+00:00",
+      "summary": "Current integrated macOS portable security, native-store mock-provider contracts and historical-ledger compatibility all passed. This current equal-tree result supersedes the earlier queued source-job observation; it does not claim a physical secure-store or GUI acceptance."
+    },
+    {
+      "id": "ci-macos-runtime-2689",
+      "kind": "ci",
+      "subject_sha": "268940f9598ff46c04e6ac8eee697974fbdf5fba",
+      "subject_tree_sha": "08114793dd38950ed67c8ff6c9a40e78ef804ee2",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/48532610119/job/149103619325",
+      "scope": [
+        "S0",
+        "QA-01"
+      ],
+      "platforms": [
+        "macos"
+      ],
+      "outcome": "passed",
+      "skips": null,
+      "checks": [
+        {
+          "name": "Process ownership and recovery",
+          "platform": "macos",
+          "tests": 7,
+          "skips": 0
+        },
+        {
+          "name": "Telemetry",
+          "platform": "macos",
+          "tests": 8,
+          "skips": 0
+        }
+      ],
+      "environment": "GitHub Actions push on exact integrated commit; isolated synthetic profiles.",
+      "observed_at": "2026-12-10T11:15:14+00:00",
+      "summary": "Current integrated macOS process ownership/crash-recovery and telemetry tests passed. The Windows-only real-window step was skipped by design; no macOS GUI startup is claimed. This supersedes the earlier equal-tree source-job queue observation."
+    },
+    {
+      "id": "ci-snapshot-2689",
+      "kind": "ci",
+      "subject_sha": "268940f9598ff46c04e6ac8eee697974fbdf5fba",
+      "subject_tree_sha": "08114793dd38950ed67c8ff6c9a40e78ef804ee2",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/268940f9598ff46c04e6ac8eee697974fbdf5fba",
+      "scope": [
+        "S0",
+        "S1",
+        "QA-01",
+        "IDE-02",
+        "IDE-06",
+        "GPU-03",
+        "NET-02",
+        "CI-WIN-JS-PARSER",
+        "S0-RESIDUAL-INVENTORY",
+        "S0-IMPORT-REWARD",
+        "CI-DOCS-FILTER"
+      ],
+      "platforms": [
+        "linux",
+        "windows",
+        "macos"
+      ],
+      "outcome": "passed",
+      "skips": null,
+      "checks": [],
+      "environment": "GitHub Actions push on exact integrated commit; isolated synthetic profiles.",
+      "observed_at": "2026-12-10T11:15:14+00:00",
+      "summary": "Root verified all four push workflows and all 13 jobs completed successfully: runtime48532610092, security48532610128, CodeMesh48532610119, handoff48532610165. Windows POSIX skips and unavailable real-model/full macOS GUI acceptance remain explicit. No full requirement or release gate is accepted by this green snapshot."
+    }
+  ],
+  "requirements": [
+    {
+      "id": "IDE-01",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "IDE-02",
+      "implementation": "partial",
+      "verification": "partial",
+      "integration": "merged",
+      "acceptance": "open",
+      "evidence_ids": [
+        "source-f898",
+        "merge-pr26",
+        "ci-codemesh-f898",
+        "ci-windows-f898",
+        "ci-security-f898",
+        "ci-i18n-f898",
+        "ci-push-windows-full-d814",
+        "local-js-b295",
+        "ci-windows-be5",
+        "ci-linux-be5",
+        "merge-pr27",
+        "ci-windows-2689",
+        "ci-linux-2689",
+        "ci-snapshot-2689"
+      ]
+    },
+    {
+      "id": "IDE-03",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "IDE-04",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "IDE-05",
+      "implementation": "partial",
+      "verification": "partial",
+      "integration": "merged",
+      "acceptance": "open",
+      "evidence_ids": [
+        "source-f898",
+        "merge-pr26",
+        "ci-codemesh-f898",
+        "ci-windows-f898",
+        "ci-security-f898",
+        "ci-i18n-f898"
+      ]
+    },
+    {
+      "id": "IDE-06",
+      "implementation": "partial",
+      "verification": "partial",
+      "integration": "merged",
+      "acceptance": "open",
+      "evidence_ids": [
+        "source-f898",
+        "merge-pr26",
+        "ci-codemesh-f898",
+        "ci-windows-f898",
+        "ci-security-f898",
+        "ci-i18n-f898",
+        "ci-push-windows-full-d814",
+        "local-js-b295",
+        "ci-windows-be5",
+        "ci-linux-be5",
+        "merge-pr27",
+        "ci-windows-2689",
+        "ci-linux-2689",
+        "ci-snapshot-2689"
+      ]
+    },
+    {
+      "id": "IDE-07",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "IDE-08",
+      "implementation": "partial",
+      "verification": "partial",
+      "integration": "merged",
+      "acceptance": "open",
+      "evidence_ids": [
+        "source-f898",
+        "merge-pr26",
+        "ci-codemesh-f898",
+        "ci-windows-f898",
+        "ci-security-f898",
+        "ci-i18n-f898"
+      ]
+    },
+    {
+      "id": "SEC-01",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "SEC-02",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "CHAIN-01",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "CHAIN-02",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "CHAIN-03",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "CHAIN-04",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "NET-01",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "NET-02",
+      "implementation": "partial",
+      "verification": "partial",
+      "integration": "merged",
+      "acceptance": "open",
+      "evidence_ids": [
+        "local-admission-b295",
+        "ci-windows-be5",
+        "ci-linux-be5",
+        "merge-pr27",
+        "dht-static-2689",
+        "ci-windows-2689",
+        "ci-linux-2689",
+        "ci-snapshot-2689"
+      ]
+    },
+    {
+      "id": "NET-03",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "GPU-01",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "GPU-02",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "GPU-03",
+      "implementation": "partial",
+      "verification": "partial",
+      "integration": "merged",
+      "acceptance": "open",
+      "evidence_ids": [
+        "local-admission-b295",
+        "ci-windows-be5",
+        "ci-linux-be5",
+        "merge-pr27",
+        "ci-windows-2689",
+        "ci-linux-2689",
+        "ci-snapshot-2689"
+      ]
+    },
+    {
+      "id": "GPU-04",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "GPU-05",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "GPU-06",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "GPU-07",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "GPU-08",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "GPU-09",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "GPU-10",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "GPU-11",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "GPU-12",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "GPU-13",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "GPU-14",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "GPU-15",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "GPU-16",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "GPU-17",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "GPU-18",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "GPU-19",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "LIGHT-01",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "LIGHT-02",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "LIGHT-03",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "LIGHT-04",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "LIGHT-05",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "LIGHT-06",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "ECON-01",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "ECON-02",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "ECON-03",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "ECON-04",
+      "implementation": "legacy_unrevalidated",
+      "verification": "legacy_unrevalidated",
+      "integration": "legacy_unrevalidated",
+      "acceptance": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "QA-01",
+      "implementation": "partial",
+      "verification": "partial",
+      "integration": "merged",
+      "acceptance": "open",
+      "evidence_ids": [
+        "source-f898",
+        "merge-pr26",
+        "ci-codemesh-f898",
+        "ci-windows-f898",
+        "ci-security-f898",
+        "ci-i18n-f898",
+        "ci-push-windows-full-d814",
+        "local-js-b295",
+        "local-admission-b295",
+        "ci-windows-be5",
+        "ci-linux-be5",
+        "merge-pr27",
+        "ci-windows-2689",
+        "ci-linux-2689",
+        "ci-snapshot-2689"
+      ]
+    }
+  ],
+  "stages": [
+    {
+      "id": "S0",
+      "status": "open",
+      "evidence_ids": [
+        "merge-pr26",
+        "ci-codemesh-f898",
+        "ci-windows-f898",
+        "ci-security-f898",
+        "ci-i18n-f898",
+        "merge-pr27",
+        "ci-windows-be5",
+        "ci-linux-be5",
+        "ci-snapshot-2689"
+      ]
+    },
+    {
+      "id": "S1",
+      "status": "active",
+      "evidence_ids": [
+        "merge-pr26",
+        "ci-codemesh-f898",
+        "ci-windows-f898",
+        "ci-security-f898",
+        "ci-i18n-f898",
+        "merge-pr27",
+        "ci-windows-be5",
+        "ci-linux-be5",
+        "ci-snapshot-2689"
+      ]
+    },
+    {
+      "id": "S2",
+      "status": "planned",
+      "evidence_ids": []
+    },
+    {
+      "id": "S3",
+      "status": "planned",
+      "evidence_ids": []
+    },
+    {
+      "id": "S4",
+      "status": "planned",
+      "evidence_ids": []
+    },
+    {
+      "id": "S5",
+      "status": "planned",
+      "evidence_ids": []
+    },
+    {
+      "id": "S6",
+      "status": "planned",
+      "evidence_ids": []
+    },
+    {
+      "id": "S7",
+      "status": "planned",
+      "evidence_ids": []
+    }
+  ],
+  "gates": [
+    {
+      "id": "P0",
+      "status": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "P1",
+      "status": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "P2",
+      "status": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "P3",
+      "status": "open",
+      "evidence_ids": []
+    },
+    {
+      "id": "P4",
+      "status": "open",
+      "evidence_ids": []
+    }
+  ],
+  "work_items": [
+    {
+      "id": "CONT-01",
+      "title": "Durable GitHub handoff and criterion/evidence progress",
+      "status": "done",
+      "scope": [
+        "QA-01",
+        "S0",
+        "S1"
+      ],
+      "next_action": "Use the published continuity tooling and maintain it while implementing the next task. Update project_state.json and regenerate PROJECT_STATUS.md after coherent work; do not recreate this package in a new chat.",
+      "blocker": "",
+      "evidence_ids": [
+        "continuity-package-0419"
+      ]
+    },
+    {
+      "id": "CI-WIN-JS-PARSER",
+      "title": "Відновити надійну перевірку JavaScript у Windows",
+      "status": "done",
+      "scope": [
+        "S0",
+        "S1",
+        "QA-01",
+        "IDE-02",
+        "IDE-06"
+      ],
+      "next_action": "Shared 10s file / 60s batch budgets and reason-specific non-executing Node diagnostics are integrated in PR27. Real parser and budget cases passed in Windows/Linux full CI. If a later failure occurs, use its new diagnostic to investigate the actual cause; the historical d814 cause remains unproven.",
+      "blocker": "",
+      "evidence_ids": [
+        "local-js-b295",
+        "ci-windows-be5",
+        "ci-linux-be5",
+        "merge-pr27",
+        "ci-windows-2689",
+        "ci-linux-2689",
+        "ci-snapshot-2689"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/agent_runtime.py",
+        "tests/test_agent_runtime.py"
+      ],
+      "verification_command": "python -m unittest discover -s tests -p test_agent_runtime.py -k javascript_real_parser_and_compatibility_tool -v"
+    },
+    {
+      "id": "S1-RUNTIME-RESULTS",
+      "title": "Selected runtime and authoritative embedded project results",
+      "status": "done",
+      "scope": [
+        "IDE-02",
+        "IDE-05",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "next_action": "Use the current integrated_code_sha recorded in this checkpoint, after rechecking live GitHub, as the code baseline for actual S1 acceptance. Preserve historical S1 evidence; do not repeat unchanged full product suites solely to update documentation.",
+      "blocker": "",
+      "evidence_ids": [
+        "source-f898",
+        "merge-pr26",
+        "ci-codemesh-f898",
+        "ci-windows-f898",
+        "ci-security-f898",
+        "ci-i18n-f898"
+      ]
+    },
+    {
+      "id": "S1-REAL-MODEL",
+      "title": "Actual local model creates/repairs the agreed project",
+      "status": "blocked",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-05",
+        "IDE-06",
+        "IDE-08"
+      ],
+      "next_action": "When a supported connected local-model environment is available, run the bounded create/repair/check/cancel/restart/editor/preview scenario and record exact model, OS, outputs, screenshots and responsiveness evidence.",
+      "blocker": "No connected real local-model / target desktop environment is available in this coding session. Synthetic fixtures and CI cannot replace this S1 acceptance.",
+      "evidence_ids": []
+    },
+    {
+      "id": "S0-RESIDUAL-INVENTORY",
+      "title": "Residual legacy sharing, reward and disclosure inventory",
+      "status": "todo",
+      "scope": [
+        "S0",
+        "P0",
+        "GPU-02",
+        "GPU-03",
+        "GPU-18",
+        "NET-02",
+        "QA-01"
+      ],
+      "next_action": "The imported legacy reward route is closed as S0-IMPORT-REWARD. Continue the concrete remaining wallet/header DHT diagnostic announcement route through S0-DHT-DIAGNOSTIC-CONTAINMENT; do not repeat the completed reward patch or claim the entire legacy audit complete.",
+      "blocker": "",
+      "evidence_ids": [
+        "local-admission-b295",
+        "ci-windows-be5",
+        "ci-linux-be5",
+        "merge-pr27",
+        "dht-static-2689",
+        "ci-windows-2689",
+        "ci-linux-2689",
+        "ci-snapshot-2689"
+      ]
+    },
+    {
+      "id": "DOCS-PUBLISH-FULL",
+      "title": "Окреме погодження публікації повних технічних документів",
+      "status": "blocked",
+      "scope": [
+        "QA-01",
+        "S1"
+      ],
+      "next_action": "Publish the prepared full MASTER_ROADMAP.md update and S1_RUNTIME_AND_RESULTS.md only after explicit owner approval naming those complete payloads and the public mortalmad92/BLACK-CH-POK-IDE destination. Retain the existing public roadmap unchanged meanwhile. Do not retry through another transport or copy the blocked document into an issue. Operational handoff work can continue independently.",
+      "blocker": "Automatic approval review rejected full changed MASTER_ROADMAP.md publication on2026-12-09 as detailed internal technical/operational disclosure without new explicit permission for that specific payload and public destination. The earlier detailed S1 record also remains unapproved.",
+      "evidence_ids": []
+    },
+    {
+      "id": "CI-DOCS-FILTER",
+      "title": "Avoid full product CI for documentation-only push checkpoints",
+      "status": "done",
+      "scope": [
+        "S0",
+        "QA-01"
+      ],
+      "next_action": "Maintain the seven exact push-only documentation exclusions. Pull-request/manual checks are unchanged, including PR15 synchronization. A documentation-only integration push should still run the project-state workflow; code/configuration/workflow changes remain eligible for product CI.",
+      "blocker": "",
+      "evidence_ids": [
+        "ci-filter-be5",
+        "ci-handoff-be5",
+        "merge-pr27",
+        "ci-snapshot-2689"
+      ]
+    },
+    {
+      "id": "S0-IMPORT-REWARD",
+      "title": "Contain imported legacy inference rewards",
+      "status": "done",
+      "scope": [
+        "S0",
+        "P0",
+        "GPU-03",
+        "NET-02",
+        "QA-01"
+      ],
+      "next_action": "Both external admission APIs now reject new non-isolated COINBASE_POI before persistence. Exact historic repeats, legacy validation, bindings/finality and isolated fixtures remain supported. Reuse the published regressions; this is one closed route, not full consensus or S0 acceptance.",
+      "blocker": "",
+      "evidence_ids": [
+        "local-admission-b295",
+        "ci-windows-be5",
+        "ci-linux-be5",
+        "merge-pr27",
+        "ci-windows-2689",
+        "ci-linux-2689",
+        "ci-snapshot-2689"
+      ]
+    },
+    {
+      "id": "S0-DHT-DIAGNOSTIC-CONTAINMENT",
+      "title": "Keep wallet/header DHT diagnostics from implicitly announcing a service",
+      "status": "todo",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "GPU-02",
+        "QA-01"
+      ],
+      "next_action": "First recheck live CI for PR27/integration. Then update wallet_dialog.py::_publish_seed_to_gh, header_bar.py DHT Sync Now and dht_discovery.py::MainlineDhtClient.discover_and_announce so diagnostic discovery explicitly uses announce=False and the default does not announce. Replace misleading private/RAM-only UI wording with factual UK/EN catalog text and unverified-peer status. Use synthetic socket/callback fixtures with a correlated router token to prove zero announce_peer packets, including swarm_p2p=None. Do not reactivate public peers or add an announcement/reward lifecycle.",
+      "blocker": "",
+      "evidence_ids": [
+        "dht-static-2689"
+      ]
+    }
+  ],
+  "active_work_item": "S0-DHT-DIAGNOSTIC-CONTAINMENT",
+  "partial_work": [
+    {
+      "work_item": "DOCS-PUBLISH-FULL",
+      "state": "unpublished",
+      "paths": [
+        "docs/MASTER_ROADMAP.md",
+        "docs/S1_RUNTIME_AND_RESULTS.md"
+      ],
+      "note": "Prepared full-document changes remain only in the local checkpoint/patch; they are not part of this public commit and may be unavailable to a remote-only successor. The public MASTER_ROADMAP remains its prior unchanged version. Ask for the specifically required publication approval; do not reconstruct a claim that the updates were published."
+    }
+  ],
+  "coordination": {
+    "expected_ref": "be5af0b29911661f5d0accfa7bf670d2f123df22",
+    "force_push_allowed": false,
+    "claim": null
+  },
+  "release_acceptance": {
+    "status": "open"
+  },
+  "production_authorization": {
+    "status": "not_granted",
+    "note": "No production activation, migration, live rewards/transfers or main merge is granted by this progress record."
+  },
+  "ci_snapshot": {
+    "subject_sha": "268940f9598ff46c04e6ac8eee697974fbdf5fba",
+    "observed_at": "2026-12-10T11:15:14+00:00",
+    "successful_jobs": 13,
+    "failed_jobs": 0,
+    "cancelled_jobs": 0,
+    "pending_jobs": 0,
+    "evidence_ids": [
+      "ci-snapshot-2689",
+      "ci-windows-2689",
+      "ci-linux-2689",
+      "ci-macos-security-2689",
+      "ci-macos-runtime-2689"
+    ],
+    "note": "Latest verified product-code integration: four push workflows, all 13 jobs successful. Exact source/merge tree equality is recorded. Historic queued source macOS observations are explicitly superseded by the successful integrated-code platform checks. Later documentation-only checkpoints do not change this product baseline; recheck live refs/PR/CI before acting. Real model/GPU, full macOS GUI and release acceptance remain separate."
+  }
+}

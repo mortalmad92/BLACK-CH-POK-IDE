@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field, asdict
@@ -17,8 +20,26 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from .config import app_data_dir
+from . import project_results
 
 LOG = logging.getLogger("blackchpok.queue")
+
+
+def sanitize_operation_summary(value: Any) -> dict[str, Any]:
+    """Copy bounded worker evidence only; never persist raw operation details."""
+    status = "not_started" if not value else "unavailable"
+    if isinstance(value, dict):
+        candidate = value.get("status", status)
+        counts = [value.get(key, 0) for key in ("pending", "confirmed", "uncertain")]
+        if (isinstance(candidate, str)
+                and candidate in {"available", "unavailable", "not_started"}
+                and all(type(count) is int and 0 <= count <= 4096 for count in counts)
+                and sum(counts) <= 4096):
+            status = candidate
+            if status == "available":
+                return dict(status=status, pending=counts[0], confirmed=counts[1],
+                            uncertain=counts[2])
+    return dict(status=status, pending=0, confirmed=0, uncertain=0)
 
 PENDING = "очікує"
 ANALYZING = "аналіз"
@@ -159,6 +180,18 @@ class QueueTask:
     history: list[dict[str, Any]] = field(default_factory=list)
     #: Поточна операція (короткий підпис для активної задачі).
     current_step: str = ""
+    # A previous execution stopped before confirming the outcome. Never auto-replay.
+    recovery_required: bool = False
+    # Stable recovery identity; retries must not create a fresh receipt history.
+    operation_scope: str = ""
+    operation_workspace: str = ""
+    operation_chat_id: str = ""
+    operation_dispatch_id: str = ""
+    operation_summary: dict[str, Any] = field(default_factory=dict)
+    # Exact local file observations, separate from prose history and receipts.
+    # These never establish task acceptance and require fresh checks after load.
+    result_files: list[dict[str, Any]] = field(default_factory=list)
+    result_files_truncated: bool = False
 
     @property
     def elapsed(self) -> float:
@@ -243,9 +276,28 @@ class QueueTask:
         except (TypeError, ValueError):
             clean["number"] = 0
         task = cls(**clean)
-        if task.status in ACTIVE_STATUSES:   # після падіння/перезапуску задача не «висить»
-            task.status = PENDING
+        task.recovery_required = task.recovery_required is True
+        for name in ("operation_scope", "operation_workspace", "operation_chat_id",
+                     "operation_dispatch_id"):
+            if not isinstance(getattr(task, name), str):
+                # Keep a malformed identity blocked instead of silently rekeying.
+                setattr(task, name, "invalid")
+                task.recovery_required = True
+        task.operation_summary = sanitize_operation_summary(task.operation_summary)
+        task.result_files_truncated = task.result_files_truncated is True
+        try:
+            artifacts = project_results.parse_artifacts(task.result_files)
+            task.result_files = project_results.serialize_artifacts(
+                project_results.historical_snapshot(artifacts))
+        except (TypeError, ValueError):
+            task.result_files = []
+        if task.status in ACTIVE_STATUSES:
+            # A crash may have occurred after a side effect and before its receipt.
+            # Preserve prior attempts and evidence; require explicit resume.
+            task.status = PAUSED
+            task.recovery_required = True
             task.current_step = ""
+            task.finished_at = time.time()
         task.origin = normalise_origin(getattr(task, "origin", ""))
         return task
 
@@ -259,6 +311,7 @@ class TaskQueue:
         self.running_id: str = ""
         self.paused: bool = False
         self.on_change: Optional[Callable[[], None]] = None
+        self._save_lock = threading.RLock()
         self._load()
 
     # ── збереження ─────────────────────────────────────────────────────────
@@ -308,19 +361,164 @@ class TaskQueue:
         if isinstance(data, dict):
             self.paused = bool(data.get("paused"))
 
-    def save(self) -> None:
-        payload = {
-            "tasks": [task.to_dict() for task in self.tasks],
-            "paused": self.paused,
-        }
-        try:
-            # Атомарний запис: черга — це незавершена робота користувача.
-            # Обірваний файл означав би втрату всіх завдань.
-            from .config import write_json_atomic
+    def save(self, *, strict: bool = False) -> bool:
+        with self._save_lock:
+            payload = {
+                "tasks": [task.to_dict() for task in self.tasks],
+                "paused": self.paused,
+            }
+            try:
+                from .config import write_json_atomic
 
-            write_json_atomic(self.path, payload)
-        except OSError as exc:
-            LOG.warning("Не вдалось зберегти чергу: %s", exc)
+                write_json_atomic(self.path, payload)
+                if strict:
+                    # Dispatch depends on this identity surviving a crash.
+                    with self.path.open("r+b") as stream:
+                        os.fsync(stream.fileno())
+                    if os.name == "posix":
+                        fd = os.open(self.path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                        try:
+                            os.fsync(fd)
+                        finally:
+                            os.close(fd)
+                self._mark_own_disk_write()
+                return True
+            except OSError as exc:
+                LOG.warning("Не вдалось зберегти чергу: %s", exc)
+                if strict:
+                    raise
+                return False
+
+    def prepare_operation_context(self, task_id: str, workspace: Path, *, chat_id: str):
+        """Persist an exact task binding before any worker can claim an effect."""
+        with self._save_lock:
+            from .task_operations import OperationContext
+
+            task = self.get(task_id)
+            root = Path(workspace).resolve(strict=True)
+            if task is None or not root.is_dir() or not isinstance(chat_id, str):
+                raise ValueError("Invalid operation task binding")
+            if task.chat_id and task.chat_id != chat_id:
+                raise ValueError("Operation task belongs to another chat")
+            create = not task.operation_scope
+            if create and task.recovery_required:
+                raise RuntimeError("Interrupted task has no prior operation journal")
+            if not create:
+                if (re.fullmatch(r"[0-9a-f]{32}", task.operation_scope) is None
+                        or task.operation_workspace != str(root)
+                        or task.operation_chat_id != chat_id):
+                    raise ValueError("Operation task binding changed")
+            elif task.operation_workspace or task.operation_chat_id:
+                raise ValueError("Operation task scope is missing")
+            previous = (task.operation_scope, task.operation_workspace, task.operation_chat_id,
+                        task.operation_dispatch_id, task.operation_summary)
+            if create:
+                task.operation_scope = uuid.uuid4().hex
+                task.operation_workspace = str(root)
+                task.operation_chat_id = chat_id
+                task.operation_summary = sanitize_operation_summary(None)
+            task.chat_id = chat_id
+            task.operation_dispatch_id = uuid.uuid4().hex
+            try:
+                self.save(strict=True)
+            except Exception:
+                # No worker exists yet: restore the last known identity, never
+                # abandon an existing task's receipts after a persistence failure.
+                (task.operation_scope, task.operation_workspace, task.operation_chat_id,
+                 task.operation_dispatch_id, task.operation_summary) = previous
+                raise
+            return OperationContext(task.operation_scope, task.id, chat_id, root,
+                                    task.operation_dispatch_id, create=create,
+                                    recovering=task.recovery_required,
+                                    profile=self.path.parent.resolve())
+
+    def operation_task(self, context) -> Optional[QueueTask]:
+        """Reject callbacks from a different task, workspace or older attempt."""
+        with self._save_lock:
+            task = self.get(getattr(context, "task_id", ""))
+            if task is None:
+                return None
+            try:
+                matches = (task.operation_scope == context.scope
+                           and task.operation_dispatch_id == context.dispatch_id
+                           and task.operation_chat_id == context.chat_id == task.chat_id
+                           and task.operation_workspace == str(Path(context.workspace).resolve()))
+            except (AttributeError, OSError, ValueError, RuntimeError):
+                return None
+            return task if matches else None
+
+    def release_unstarted_operation(self, context) -> None:
+        """Undo a new scope only after the runner explicitly refused to start."""
+        with self._save_lock:
+            task = self.operation_task(context)
+            if task is None or not context.create:
+                return
+            if sanitize_operation_summary(task.operation_summary)["status"] != "not_started":
+                raise ValueError("Operation worker may already have started")
+            previous = (task.operation_scope, task.operation_workspace, task.operation_chat_id,
+                        task.operation_dispatch_id, task.operation_summary)
+            task.operation_scope = task.operation_workspace = task.operation_chat_id = ""
+            task.operation_dispatch_id = ""
+            task.operation_summary = sanitize_operation_summary(None)
+            try:
+                self.save(strict=True)
+            except Exception:
+                (task.operation_scope, task.operation_workspace, task.operation_chat_id,
+                 task.operation_dispatch_id, task.operation_summary) = previous
+                raise
+
+    def record_operation_summary(self, context, summary) -> bool:
+        with self._save_lock:
+            task = self.operation_task(context)
+            if task is None:
+                return False
+            clean = sanitize_operation_summary(summary)
+            if clean == task.operation_summary:
+                return True
+            task.operation_summary = clean
+            if clean["status"] == "unavailable" or clean["uncertain"]:
+                task.recovery_required = True
+            try:
+                self.save(strict=True)
+            except OSError:
+                task.operation_summary = sanitize_operation_summary({"status": "unavailable"})
+                task.recovery_required = True
+                return False
+            return True
+
+    def record_project_result(self, context, artifact: project_results.FileArtifact) -> bool:
+        """Durably attach a local file observation to its exact task attempt.
+
+        A path in this local UI record is not an opaque operation receipt and
+        does not authorize execution. Reject stale callbacks before mutation;
+        a failed save stops further worker effects through its acknowledgement.
+        """
+        with self._save_lock:
+            task = self.operation_task(context)
+            if task is None:
+                return False
+            try:
+                project_results.parse_artifacts((artifact,))
+                current = project_results.parse_artifacts(task.result_files)
+                merged = project_results.merge_artifacts(current, (artifact,))
+                records = project_results.serialize_artifacts(merged)
+            except (TypeError, ValueError):
+                return False
+            if records == task.result_files:
+                return True
+            if len(current) == project_results.MAX_FILES and all(
+                    item.path != artifact.path for item in current):
+                task.result_files_truncated = True
+            task.result_files = records
+            try:
+                self.save(strict=True)
+            except OSError:
+                # Retain known partial file evidence in memory. Never promote
+                # a failed publication to a successful operation or task.
+                task.operation_summary = sanitize_operation_summary({"status": "unavailable"})
+                task.recovery_required = True
+                return False
+            return True
 
     def _mark_own_disk_write(self) -> None:
         try:
@@ -833,6 +1031,7 @@ class TaskQueue:
         if task is None:
             return
         task.status = DONE
+        task.recovery_required = False
         task.finished_at = time.time()
         task.result = (result or "")[:4000]
         task.current_step = ""
@@ -859,6 +1058,9 @@ class TaskQueue:
         task = self.get(task_id)
         if task is None:
             return False
+        if task.active:
+            # A stopped worker may already have produced an unconfirmed effect.
+            task.recovery_required = True
         task.status = PAUSED
         task.finished_at = time.time()
         task.current_step = ""
@@ -880,6 +1082,9 @@ class TaskQueue:
         # «виконується» назавжди, а користувач не міг її прибрати.
         # Зупиняти сам потік агента — справа вікна (``agent.cancel``);
         # тут ми лише знімаємо задачу з виконання.
+        if task.active:
+            # A stopped worker may already have produced an unconfirmed effect.
+            task.recovery_required = True
         task.status = CANCELLED
         task.finished_at = time.time()
         task.current_step = ""
@@ -909,8 +1114,8 @@ class TaskQueue:
         self._changed()
         return True
 
-    def requeue_running(self) -> Optional[QueueTask]:
-        """Прибрати «завислу» активну задачу: вона знову очікує.
+    def requeue_running(self, *, confirmed_unstarted: bool = False) -> Optional[QueueTask]:
+        """Release a stale active task; only a confirmed non-start may auto-requeue.
 
         Викликається, коли агент завершив роботу без звіту про статус
         (напр. виняток у чужому колбеку). Без цього ``running_id`` лишався
@@ -921,11 +1126,15 @@ class TaskQueue:
         if task is None:
             return None
         if task.active:
-            task.status = PENDING
-            task.current_step = ""
-            task.finished_at = 0.0
-            task.add_history("requeue", "повернено в чергу після збою")
-            self._changed()
+            if confirmed_unstarted:
+                task.status = PENDING
+                task.current_step = ""
+                task.finished_at = 0.0
+                task.add_history("requeue", "повернено в чергу: старт не відбувся")
+                self._changed()
+            else:
+                task.recovery_required = True
+                self.mark_paused(task.id)
         return task
 
     def move(self, task_id: str, delta: int) -> bool:

@@ -150,7 +150,6 @@ class CodeEditor(tk.Frame):
             self.text.bind(open_ch, lambda event, o=open_ch, c=close_ch: self._on_autoclose(event, o, c))
         self.text.bind("<Control-d>", self._duplicate_line)
         self.text.bind("<Control-slash>", self._toggle_comment)
-        self.text.bind("<Control-Key-/>", self._toggle_comment)
         self.text.bind("<Control-g>", lambda _e: self.focus_goto())
 
     # ── налаштування ───────────────────────────────────────────────────────

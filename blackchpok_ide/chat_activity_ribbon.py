@@ -24,23 +24,26 @@ class ActivityRibbon(tk.Frame):
         self._latest=tk.StringVar(master=self)
         self._outcomes=tk.StringVar(master=self)
         self.columnconfigure(0,weight=1)
-        self.summary=tk.Label(self,textvariable=self._summary,bg=theme.BG_CARD,
+        # Grid supplies the actual width. A content-sized label otherwise
+        # requests its wrap width plus padding, resizing the canvas again.
+        self.summary=tk.Label(self,width=1,textvariable=self._summary,bg=theme.BG_CARD,
             fg=theme.FG_BRIGHT,font=theme.font(9,"bold"),anchor="w",justify="left")
         self.summary.grid(row=0,column=0,sticky="ew",padx=6)
         self.canvas=tk.Canvas(self,height=34,bg=theme.BG_CARD,highlightthickness=0,
                               bd=0,takefocus=False)
         self.canvas.grid(row=1,column=0,sticky="ew",padx=6,pady=2)
-        self.latest=tk.Label(self,textvariable=self._latest,bg=theme.BG_CARD,
+        self.latest=tk.Label(self,width=1,textvariable=self._latest,bg=theme.BG_CARD,
             fg=theme.FG_DIM,font=theme.font(8),anchor="w",justify="left")
         self.latest.grid(row=2,column=0,sticky="ew",padx=6,pady=(0,3))
-        self.outcomes=tk.Label(self,textvariable=self._outcomes,bg=theme.BG_CARD,
+        self.outcomes=tk.Label(self,width=1,textvariable=self._outcomes,bg=theme.BG_CARD,
             fg=theme.FG_DIM,font=theme.font(8),anchor="w",justify="left")
         self.outcomes.grid(row=3,column=0,sticky="ew",padx=6,pady=(0,3))
         self.canvas.bind("<Configure>",self._resize,add="+")
         self.bind("<Map>",self._mapped,add="+")
         self.bind("<Destroy>",self._destroyed,add="+")
-        self._root=self.winfo_toplevel()
-        self._lang_binding=self._root.bind(i18n.LANGUAGE_CHANGED,self._language_changed,add="+")
+        # Never shadow tkinter.Misc._root(), used by widget lookup and events.
+        self._language_root=self.winfo_toplevel()
+        self._lang_binding=self._language_root.bind(i18n.LANGUAGE_CHANGED,self._language_changed,add="+")
 
     def show_view(self,view):
         if not isinstance(view,ActivityView):
@@ -75,9 +78,11 @@ class ActivityRibbon(tk.Frame):
     def _destroyed(self,event):
         if event.widget is self and self._lang_binding:
             try:
-                self._root.unbind(i18n.LANGUAGE_CHANGED,self._lang_binding)
+                self._language_root.unbind(i18n.LANGUAGE_CHANGED,self._lang_binding)
             except tk.TclError:
                 pass
+            finally:
+                self._lang_binding=None
 
     def _paint(self):
         view=self._view
@@ -102,6 +107,9 @@ class ActivityRibbon(tk.Frame):
             parts.append(i18n.tr("activity.check_count",ok=o.checks_succeeded,failed=o.checks_failed))
         if o.commands_succeeded or o.commands_failed:
             parts.append(i18n.tr("activity.command_count",ok=o.commands_succeeded,failed=o.commands_failed))
+        if o.source_passed or o.source_failed or o.source_unavailable or o.source_not_checked:
+            parts.append(i18n.tr("activity.source_checks",ok=o.source_passed,
+                failed=o.source_failed,unavailable=o.source_unavailable,unchecked=o.source_not_checked))
         self._outcomes.set(" · ".join(parts))
         if parts:
             self.outcomes.grid()

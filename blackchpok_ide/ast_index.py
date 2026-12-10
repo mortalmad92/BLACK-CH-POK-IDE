@@ -16,6 +16,8 @@ from __future__ import annotations
 import ast
 import hashlib
 import time
+from collections import OrderedDict
+from threading import Lock
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 
@@ -187,8 +189,12 @@ class Analysis:
 
 # ───────────────────────────────────────────────────────────────────────────────
 
-_CACHE: dict[str, Analysis] = {}
+_CACHE: OrderedDict[str, tuple[Analysis, int]] = OrderedDict()
 _CACHE_LIMIT = 24
+# Source characters are a cheap retention proxy, not measured heap bytes.
+_CACHE_MAX_SOURCE_CHARS = 256 * 1024
+_CACHE_TOTAL_SOURCE_CHARS = 1024 * 1024
+_CACHE_LOCK = Lock()
 
 
 def digest(text: str) -> str:
@@ -364,8 +370,11 @@ def analyse(text: str, *, use_cache: bool = True) -> Analysis:
     """Розібрати Python-текст. Ніколи не кидає винятків."""
     started = time.perf_counter()
     key = digest(text)
-    if use_cache and key in _CACHE:
-        cached = _CACHE[key]
+    source_chars = len(text or "")
+    cacheable = use_cache and source_chars <= min(
+        _CACHE_MAX_SOURCE_CHARS, _CACHE_TOTAL_SOURCE_CHARS)
+    cached = _cache_get(key) if cacheable else None
+    if cached is not None:
         cached.elapsed = (time.perf_counter() - started) * 1000
         return cached
 
@@ -384,8 +393,8 @@ def analyse(text: str, *, use_cache: bool = True) -> Analysis:
             text=(exc.text or "").rstrip(),
         )
         result.elapsed = (time.perf_counter() - started) * 1000
-        if use_cache:
-            _remember(key, result)
+        if cacheable:
+            _remember(key, result, source_chars=source_chars)
         return result
     except (ValueError, MemoryError, RecursionError) as exc:
         result.problem = SyntaxProblem(message=str(exc)[:160])
@@ -401,23 +410,37 @@ def analyse(text: str, *, use_cache: bool = True) -> Analysis:
     result.variables = [sym for sym in result.symbols if sym.kind == VARIABLE]
     result.metrics.imports = len(result.imports)
     result.elapsed = (time.perf_counter() - started) * 1000
-    if use_cache:
-        _remember(key, result)
+    if cacheable:
+        _remember(key, result, source_chars=source_chars)
     return result
 
 
-def _remember(key: str, result: Analysis) -> None:
-    """Покласти в кеш, прибравши найстаріший."""
-    if len(_CACHE) >= _CACHE_LIMIT:
-        try:
-            _CACHE.pop(next(iter(_CACHE)))
-        except StopIteration:
-            pass
-    _CACHE[key] = result
+def _cache_get(key: str) -> Optional[Analysis]:
+    with _CACHE_LOCK:
+        entry = _CACHE.get(key)
+        if entry is not None:
+            _CACHE.move_to_end(key)
+            return entry[0]
+        return None
+
+
+def _remember(key: str, result: Analysis, *, source_chars: int = 0) -> None:
+    """Bound retained source weight, not the process's actual RAM usage."""
+    weight = max(1, source_chars)
+    if weight > min(_CACHE_MAX_SOURCE_CHARS, _CACHE_TOTAL_SOURCE_CHARS):
+        return
+    with _CACHE_LOCK:
+        _CACHE[key] = (result, weight)
+        _CACHE.move_to_end(key)
+        total = sum(entry[1] for entry in _CACHE.values())
+        while len(_CACHE) > _CACHE_LIMIT or total > _CACHE_TOTAL_SOURCE_CHARS:
+            _, (_, evicted_weight) = _CACHE.popitem(last=False)
+            total -= evicted_weight
 
 
 def clear_cache() -> None:
-    _CACHE.clear()
+    with _CACHE_LOCK:
+        _CACHE.clear()
 
 
 def describe_line(text: str, line: int) -> str:
@@ -493,8 +516,12 @@ def tree_rows(tree: Optional[ast.AST], *, limit: int = 400) -> list[tuple[int, s
         elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.Return, ast.Call)):
             snippet = unparse(node)[:60]
         rows.append((depth, name, snippet))
+        if len(rows) >= limit:
+            return
         for child in ast.iter_child_nodes(node):
             walk(child, depth + 1)
+            if len(rows) >= limit:
+                break
 
     walk(tree, 0)
     return rows

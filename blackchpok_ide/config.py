@@ -66,13 +66,21 @@ def app_data_dir() -> Path:
     for target in candidates:
         try:
             target.mkdir(parents=True, exist_ok=True)
-            probe = target / ".write-test"
-            probe.write_text("ok", encoding="utf-8")
-            probe.unlink(missing_ok=True)
+            # Each process owns its probe; a shared filename can race on
+            # Windows or accidentally follow a pre-existing symlink.
+            with tempfile.NamedTemporaryFile(dir=target, prefix=".write-test-") as probe:
+                probe.write(b"ok")
+                probe.flush()
             return target
         except OSError:
             continue
     return resource_dir()
+
+
+def shared_memory_dir() -> Path:
+    """Keep portable chat memory in the selected profile when one is explicit."""
+    override = os.environ.get("BLACKCHPOK_HOME", "").strip()
+    return Path(override).resolve() if override else resource_dir() / "userdata"
 
 
 def data_roots() -> list[Path]:
@@ -427,16 +435,9 @@ class LLMSettings:
     vision_override: Optional[bool] = None
 
     def normalise(self) -> "LLMSettings":
-        url = (self.base_url or "").strip().rstrip("/")
-        # Вбудований рушій — не HTTP-адреса: дописувати ``/v1`` до
-        # ``native://blackchpok`` не можна, інакше стиль провайдера
-        # визначався б за шляхом, а не за схемою.
-        if url and url.lower().startswith(("native://", "inproc://", "blackchpok://")):
-            self.base_url = url
-        else:
-            if url and not url.endswith("/v1") and "/v1/" not in url:
-                url += "/v1"
-            self.base_url = url or "http://127.0.0.1:1234/v1"
+        from .provider_adapters import normalise_base_url
+
+        self.base_url = normalise_base_url(self.base_url) or "http://127.0.0.1:1234/v1"
         self.temperature = max(0.0, min(2.0, float(self.temperature)))
         self.max_tokens = max(256, min(MAX_TOKENS_LIMIT, int(self.max_tokens)))
         self.timeout = max(10, min(1800, int(self.timeout)))

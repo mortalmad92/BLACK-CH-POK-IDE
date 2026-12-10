@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 
 from .config import APP_NAME, APP_VERSION, Settings, setup_logging
@@ -19,26 +20,27 @@ def run(workspace: str = "") -> int:
     (:mod:`blackchpok_ide.lockfile`) не дає двом копіям ділити VRAM.
     """
     from . import hidpi
-    from .main_window import launch
 
     # Ідемпотентно: main.py уже міг викликати, але шлях через ``.exe``
     # і прямі виклики ``run()`` теж мають отримати чіткий рендер.
     hidpi.enable()
-    setup_logging()
 
     from . import lockfile
 
     lock = lockfile.Lock(workspace)
     if not lock.acquire():
         other = lock.other
-        detail = other.describe() if other is not None else "інший процес"
-        print(
-            f"{APP_NAME}: уже запущено ({detail}). "
-            "Закрий попереднє вікно — друга копія забрала б VRAM у першої.",
-            file=sys.stderr,
-        )
+        detail = other.describe() if other is not None else lock.error
+        print(f"{APP_NAME}: {detail}", file=sys.stderr)
         return 2
+    from contextlib import ExitStack
+    resources = ExitStack()
     try:
+        setup_logging()
+        from .telemetry_store import telemetry_session
+        from .swarm_mesh import GLOBAL_TPS_TELEMETRY
+        resources.enter_context(telemetry_session(lock.profile_directory, GLOBAL_TPS_TELEMETRY))
+        from .main_window import launch
         from pathlib import Path
         from .chat_store import ChatStore
         from .workspace_binding import startup_workspace
@@ -61,12 +63,18 @@ def run(workspace: str = "") -> int:
             settings.project_chosen = False
         else:
             settings.remember_workspace(str(folder))
+        # Importing the package or refusing a duplicate IDE must not run
+        # startup diagnostics against a profile owned by another instance.
+        if os.environ.get("BLACKCHPOK_NO_SAVE", "").strip().lower() not in {"1", "true", "yes"}:
+            from .self_diagnostics import start_background_diagnostics
+            diagnostics = start_background_diagnostics(lock.profile_directory / "diagnostic_report.log")
+            resources.callback(diagnostics.cancel_publication)
         return launch(settings)
     finally:
-        lock.release()
-
-from .self_diagnostics import start_background_diagnostics
-start_background_diagnostics()
+        try:
+            resources.close()
+        finally:
+            lock.release()
 
 try:
     from .cli_logger import setup_clean_terminal_logging

@@ -1,5 +1,6 @@
 """Deferred storage and consent regressions. Synthetic data only."""
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from hashlib import sha256
@@ -50,7 +51,7 @@ class StorageSecurityTests(unittest.TestCase):
         store=self.store()
         self.assertEqual(store.begin(digest,len(body),authorized=allow),0)
         store.put(digest,0,first,sha256(first).hexdigest(),authorized=allow)
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             stored=db.execute("SELECT data FROM chunks").fetchone()[0]
         self.assertNotEqual(stored,first)
         self.assertEqual(len(stored),len(first)+28)
@@ -75,7 +76,7 @@ class StorageSecurityTests(unittest.TestCase):
         store=self.store()
         store.begin(digest,len(body),authorized={digest})
         store.put(digest,0,body,digest,authorized={digest})
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             stored=db.execute("SELECT data FROM chunks").fetchone()[0]
             db.execute("UPDATE chunks SET data=?",(stored[:-1]+bytes([stored[-1]^1]),))
         with self.assertRaises(ValueError):

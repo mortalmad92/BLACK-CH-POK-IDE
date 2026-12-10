@@ -67,12 +67,74 @@ class RuntimeLoggingTests(unittest.TestCase):
                    and not isinstance(h, logging.FileHandler)]
         self.assertEqual(len(console), 1)
 
+    def test_startup_banner_never_constructs_live_chain(self):
+        import contextlib
+        import io
+        from blackchpok_ide import swarm_mesh
+        output = io.StringIO()
+        with patch.object(swarm_mesh.BlackChpokChain, "__init__",
+                          side_effect=AssertionError("wallet constructor")) as constructor, \
+             patch.object(swarm_mesh, "verify_swarm_eligibility"), \
+             contextlib.redirect_stdout(output):
+            cli_logger.print_startup_banner(chain_height=7)
+        constructor.assert_not_called()
+        self.assertIn("Chain Height: #7", output.getvalue())
+
     def test_console_and_file_have_redaction_filters(self):
         cli_logger.setup_clean_terminal_logging()
         config.setup_logging()
         for h in self.app.handlers:
             self.assertTrue(any(isinstance(f, config._RedactSecrets)
                                 for f in h.filters))
+
+    def test_console_preserves_unicode_and_actual_warning(self):
+        formatter = cli_logger.CleanCliFormatter(use_color=False)
+        message = "NEUROMESH: помилка завантаження, GPU GGUF unavailable"
+        record = logging.LogRecord("blackchpok.agent", logging.WARNING, "", 0, message, (), None)
+        rendered = formatter.format(record)
+        self.assertIn(message, rendered)
+        self.assertIn("WARN", rendered)
+        self.assertNotIn("Model loaded", rendered)
+
+    def test_console_controls_and_bounded_deduplication(self):
+        import io
+        stream = io.StringIO()
+        handler = cli_logger.DeduplicatingStreamHandler(stream, cooldown_sec=60)
+        handler._recent_limit = 3
+        handler.setFormatter(cli_logger.CleanCliFormatter(use_color=False))
+        def emit(message, level=logging.INFO):
+            handler.handle(logging.LogRecord("fixture", level, "", 0, message, (), None))
+        emit("перевірка\x1b[2J")
+        emit("перевірка\x1b[2J")
+        self.assertEqual(stream.getvalue().count("перевірка"), 1)
+        self.assertNotIn("\x1b", stream.getvalue())
+        for i in range(10):
+            emit(str(i))
+        self.assertEqual(len(handler._recent), 3)
+        emit("failure", logging.ERROR)
+        emit("failure", logging.ERROR)
+        self.assertEqual(stream.getvalue().count("failure"), 2)
+
+    def test_diagnostics_cancellation_prevents_late_publication(self):
+        import threading
+        from blackchpok_ide import self_diagnostics
+        started, release = threading.Event(), threading.Event()
+        report = self.folder / "diagnostic_report.log"
+        report.write_text("existing", encoding="utf-8")
+        def delayed(path, *, publish):
+            started.set()
+            if release.wait(5):
+                publish(lambda: path.write_text("late", encoding="utf-8"))
+        with patch.object(self_diagnostics, "run_startup_diagnostics", side_effect=delayed):
+            worker = self_diagnostics.start_background_diagnostics(report)
+            try:
+                self.assertTrue(started.wait(5))
+                worker.cancel_publication()
+            finally:
+                release.set()
+                worker.join(5)
+            self.assertFalse(worker.is_alive())
+        self.assertEqual(report.read_text(encoding="utf-8"), "existing")
 
 
 if __name__ == "__main__":

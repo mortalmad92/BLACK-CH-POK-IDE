@@ -643,9 +643,16 @@ def step_prompt(task: Any, *, total: int = 0, goal: str = "") -> str:
         parts.append(f"Файл цього кроку: {hint}")
     if whole:
         parts.append(f"Загальна мета (для контексту): {whole[:500]}")
+    if getattr(task, "recovery_required", False):
+        parts.append(
+            "Recovery: the previous execution was interrupted and its final outcome "
+            "is unknown. Inspect current workspace state and prior evidence before "
+            "any mutation or command. Do not blindly repeat previous actions. "
+            "If the result already exists, verify it rather than recreating it; "
+            "if an external side effect cannot be checked safely, ask the user."
+        )
     parts.append(
-        "Виконай ЛИШЕ цей крок. Не роби роботу наступних кроків і не "
-        "переписуй файли, яких він не стосується."
+        "Межі цього завдання — описаний вище крок і файли, яких він стосується."
     )
     return "\n\n".join(parts)
 

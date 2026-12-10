@@ -74,11 +74,13 @@ class BackgroundExecutor:
                                   name="BlackChpokBackground")
             self._thread.start()
 
-    def submit(self, request, *, token_cap):
+    def submit(self, request, *, token_cap, authorized=None):
         """Fast bounded enqueue. No blocking remote call on the UI thread."""
         if type(request) is not RemoteRequest:
             raise ValueError("Expected immutable remote request")
         integer(token_cap, 1, 128)
+        if authorized is not None and not callable(authorized):
+            raise ValueError("Expected local authorization callback")
         key = request.digest
         with self._lock:
             if (self._thread is None or self._stopping.is_set()
@@ -93,7 +95,7 @@ class BackgroundExecutor:
             self._states[key] = "queued"
             self._cancel[key] = Event()
             try:
-                self._queue.put_nowait((request, token_cap, key))
+                self._queue.put_nowait((request, token_cap, key, authorized))
             except Full:
                 self._states.pop(key, None)
                 self._cancel.pop(key, None)
@@ -166,17 +168,22 @@ class BackgroundExecutor:
             if self._stopping.is_set() and self._queue.empty():
                 return
             try:
-                request, cap, key = self._queue.get(timeout=0.2)
+                request, cap, key, authorized = self._queue.get(timeout=0.2)
             except Empty:
                 continue
             try:
-                self._run(request, cap, key)
+                self._run(request, cap, key, authorized)
             except Exception:
                 self._finish(key, "failed")
             finally:
                 self._queue.task_done()
 
-    def _run(self, request, cap, key):
+    def _run(self, request, cap, key, authorized=None):
+        def permitted():
+            try:
+                return authorized is None or authorized(request) is True
+            except Exception:
+                return False
         with self._lock:
             cancel = self._cancel[key]
         if cancel.is_set() or self._stopping.is_set():
@@ -185,7 +192,7 @@ class BackgroundExecutor:
         if int(self.clock()) >= request.deadline:
             self._finish(key, "expired")
             return
-        if self.admit(request) is not True:
+        if not permitted() or self.admit(request) is not True:
             self._finish(key, "deferred")
             return
         lease = self.gate.try_remote(cap)
@@ -200,7 +207,8 @@ class BackgroundExecutor:
 
             def should_stop():
                 return (cancel.is_set() or self._stopping.is_set()
-                        or self.gate.remote_should_stop(lease) or int(self.clock()) >= request.deadline)
+                        or self.gate.remote_should_stop(lease) or int(self.clock()) >= request.deadline
+                        or not permitted())
 
             if should_stop():
                 backend_returned = True  # Never started.

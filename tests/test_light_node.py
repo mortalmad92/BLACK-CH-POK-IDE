@@ -156,51 +156,223 @@ class LightNodeExtendedTests(unittest.TestCase):
                 server.shutdown()
                 thread.join(timeout=3)
 
-    def test_dht_rejects_private_endpoints_duplicate_fields_and_deep_packets(self):
+
+class LightDhtTests(unittest.TestCase):
+    """BEP-5 / BEP-32 compact encoding and dual-stack client behaviour."""
+
+    def test_mixed_node_hints_preserve_family_budget_and_count_only_sent_queries(self):
         from light_node.blackchpok_light import dht
-        public = socket.inet_aton("8.8.8.8") + struct.pack("!H", 39931)
-        private = socket.inet_aton("192.168.1.1") + struct.pack("!H", 39931)
-        self.assertEqual(dht.parse_compact_peers([public, private, 123, b"bad"]), ["http://8.8.8.8:39931"])
+
+        endpoints = {
+            socket.AF_INET: (("8.8.8.8", 6881), ("8.8.4.4", 6881), ("1.1.1.1", 6881)),
+            socket.AF_INET6: (("2001:4860:4860::8888", 6881),
+                              ("2001:4860:4860::8844", 6881),
+                              ("2606:4700:4700::1111", 6881)),
+        }
+
+        def compact(family, nodes):
+            return b"".join(b"n" * 20 + socket.inet_pton(family, ip)
+                            + struct.pack("!H", port) for ip, port in nodes)
+
+        for family in (socket.AF_INET, socket.AF_INET6):
+            with self.subTest(family=family):
+                seed, unreachable, target = endpoints[family]
+                other_family = socket.AF_INET6 if family == socket.AF_INET else socket.AF_INET
+                other_ip = endpoints[other_family][0][0]
+                other_nodes = [(other_ip, 7000 + i) for i in range(16)]
+                same_nodes = [target, unreachable]
+                nodes = {
+                    b"nodes": compact(socket.AF_INET,
+                                      same_nodes if family == socket.AF_INET else other_nodes),
+                    b"nodes6": compact(socket.AF_INET6,
+                                       same_nodes if family == socket.AF_INET6 else other_nodes),
+                }
+                peer_value = socket.inet_pton(family, target[0]) + struct.pack("!H", 39931)
+
+                class FakeSocket:
+                    def __init__(self):
+                        self.attempts = []
+                        self.responses = []
+                        self.closed = False
+
+                    def setsockopt(self, *args):
+                        pass
+
+                    def settimeout(self, _):
+                        pass
+
+                    def close(self):
+                        self.closed = True
+
+                    def sendto(self, payload, endpoint):
+                        self.attempts.append(endpoint)
+                        if (":" in endpoint[0]) != (family == socket.AF_INET6):
+                            raise OSError("Wrong address family")
+                        if endpoint == unreachable:
+                            raise OSError("Synthetic route unavailable")
+                        query, _ = dht.bdecode(payload)
+                        if query.get(b"q") != b"get_peers":
+                            raise AssertionError("Unexpected announcement")
+                        result = {b"id": b"r" * 20}
+                        if endpoint == seed:
+                            result.update(nodes)
+                        elif endpoint == target:
+                            result[b"values"] = [peer_value]
+                        else:
+                            raise AssertionError("Unexpected candidate")
+                        reply = dht.bencode({b"y": b"r", b"t": query[b"t"], b"r": result})
+                        source = (*endpoint, 0, 0) if family == socket.AF_INET6 else endpoint
+                        self.responses.append((reply, source))
+                        return len(payload)
+
+                    def recvfrom(self, _):
+                        if self.responses:
+                            return self.responses.pop(0)
+                        raise socket.timeout()
+
+                fake = FakeSocket()
+                with patch.object(dht, "_resolve_bootstrap",
+                                  return_value=([seed, unreachable], "resolved")), \
+                     patch.object(dht.socket, "socket", return_value=fake), \
+                     patch.object(dht.socket, "getaddrinfo",
+                                  side_effect=AssertionError("Unexpected DNS lookup")):
+                    result = dht.MainlineDhtClient()._scan_family(family, 0.1, 2, False)
+                self.assertEqual(fake.attempts, [seed, unreachable, target])
+                self.assertTrue(fake.closed)
+                self.assertEqual(result["nodes_queried"], 2)
+                self.assertEqual(result["dht_nodes_responded"], 2)
+                expected_peer = (f"[{target[0]}]:39931" if family == socket.AF_INET6
+                                 else f"{target[0]}:39931")
+                self.assertEqual(result["peers"], [expected_peer])
+
+    def test_bencode_roundtrip_and_reject_malformed(self):
+        from light_node.blackchpok_light import dht
+        # Note: str is encoded as utf-8 bytes; decode returns bytes keys/values for strings.
+        samples = [
+            0,
+            -7,
+            b"id20",
+            [1, b"x", {b"a": 2}],
+            {b"t": b"aa", b"y": b"q", b"q": b"ping", b"a": {b"id": b"n" * 20}},
+        ]
+        for sample in samples:
+            encoded = dht.bencode(sample)
+            decoded, end = dht.bdecode(encoded)
+            self.assertEqual(end, len(encoded))
+            self.assertEqual(decoded, sample)
+        encoded = dht.bencode("text")
+        decoded, end = dht.bdecode(encoded)
+        self.assertEqual(decoded, b"text")
         with self.assertRaises(ValueError):
             dht.bdecode(b"d1:ai1e1:ai2ee")
         with self.assertRaises(ValueError):
-            dht.bdecode(b"l"*30 + b"e"*30)
+            dht.bdecode(b"l" * 30 + b"e" * 30)
+
+    def test_parse_compact_ipv4_and_reject_private(self):
+        from light_node.blackchpok_light import dht
+        nid = b"\x11" * 20
+        public = nid + socket.inet_aton("8.8.8.8") + struct.pack("!H", 6881)
+        private = nid + socket.inet_aton("10.0.0.1") + struct.pack("!H", 6881)
+        nodes = dht.parse_compact_nodes_v4(public + private)
+        self.assertEqual(nodes, [("8.8.8.8", 6881)])
+
+        peer_pub = socket.inet_aton("1.1.1.1") + struct.pack("!H", 39931)
+        peer_priv = socket.inet_aton("192.168.1.1") + struct.pack("!H", 39931)
+        peers = dht.parse_compact_peers([peer_pub, peer_priv, 123, b"bad"])
+        self.assertEqual(peers, ["1.1.1.1:39931"])
+
+    def test_parse_compact_ipv6_nodes_and_peers(self):
+        from light_node.blackchpok_light import dht
+        nid = b"\x22" * 20
+        ip6 = socket.inet_pton(socket.AF_INET6, "2001:4860:4860::8888")
+        compact = nid + ip6 + struct.pack("!H", 6881)
+        nodes = dht.parse_compact_nodes_v6(compact)
+        self.assertEqual(nodes, [("2001:4860:4860::8888", 6881)])
+
+        ula = socket.inet_pton(socket.AF_INET6, "fd00::1")
+        self.assertEqual(dht.parse_compact_nodes_v6(nid + ula + struct.pack("!H", 1)), [])
+
+        peer6 = ip6 + struct.pack("!H", 39931)
+        peer4 = socket.inet_aton("8.8.4.4") + struct.pack("!H", 39931)
+        peers = dht.parse_compact_peers([peer4, peer6])
+        self.assertEqual(peers, ["8.8.4.4:39931", "[2001:4860:4860::8888]:39931"])
 
     def test_dht_only_counts_matching_source_and_transaction(self):
         from light_node.blackchpok_light import dht
+
         class FakeSocket:
             def __init__(self):
                 self.responses = []
                 self.sent = []
+
             def __enter__(self):
                 return self
+
             def __exit__(self, *args):
                 pass
+
+            def setsockopt(self, *args):
+                pass
+
             def settimeout(self, _):
                 pass
+
+            def close(self):
+                pass
+
             def sendto(self, payload, addr):
                 self.sent.append((payload, addr))
                 query, _ = dht.bdecode(payload)
-                if query[b"q"] != b"get_peers":
+                if query.get(b"q") != b"get_peers":
                     return
-                packet = {"y": b"r", "t": query[b"t"],
-                          "r": {"id": b"a"*20, "token": b"token", "values": [
-                              socket.inet_aton("8.8.4.4")+struct.pack("!H", 39931)]}}
-                self.responses.extend([(dht.bencode(packet), ("1.1.1.1", 6881)),
-                    (dht.bencode(dict(packet, t=b"incorrect")), addr), (dht.bencode(packet), addr)])
+                args = query.get(b"a") or {}
+                assert b"info_hash" in args
+                packet = {
+                    "y": b"r",
+                    "t": query[b"t"],
+                    "r": {
+                        "id": b"a" * 20,
+                        "token": b"token",
+                        "values": [
+                            socket.inet_aton("8.8.4.4") + struct.pack("!H", 39931)
+                        ],
+                    },
+                }
+                self.responses.extend(
+                    [
+                        (dht.bencode(packet), ("1.1.1.1", 6881)),
+                        (dht.bencode(dict(packet, t=b"incorrect")), addr),
+                        (dht.bencode(packet), addr),
+                    ]
+                )
+
             def recvfrom(self, _):
                 if self.responses:
                     return self.responses.pop(0)
                 raise socket.timeout()
+
+        def fake_getaddrinfo(host, port, family, proto):
+            if family == socket.AF_INET:
+                return [(socket.AF_INET, socket.SOCK_DGRAM, 0, "", ("8.8.8.8", port))]
+            raise socket.gaierror("no AAAA in fixture")
+
         fake = FakeSocket()
         with patch.object(dht, "DHT_BOOTSTRAP_ROUTERS", (("fixture", 6881),)), patch.object(
-                dht.socket, "gethostbyname", return_value="8.8.8.8"), patch.object(dht.socket, "socket", return_value=fake):
+            dht, "DHT_STATIC_BOOTSTRAP_V6", ()
+        ), patch.object(dht.socket, "getaddrinfo", side_effect=fake_getaddrinfo), patch.object(
+            dht.socket, "socket", return_value=fake
+        ):
             result = dht.MainlineDhtClient().discover_and_announce(max_hops=1, announce=False)
-        self.assertEqual(result["nodes_queried"], 1)
-        self.assertEqual(result["dht_nodes_responded"], 1)
-        self.assertEqual(result["peers"], ["http://8.8.4.4:39931"])
+
+        self.assertEqual(result["nodes_queried_ipv4"], 1)
+        self.assertEqual(result["nodes_responded_ipv4"], 1)
+        self.assertEqual(result["bootstrap_status_ipv4"], "resolved")
+        self.assertEqual(result["bootstrap_status_ipv6"], "empty_dns")
+        self.assertEqual(result["peers"], ["8.8.4.4:39931"])
         self.assertFalse(result["reachability_verified"])
         self.assertEqual(len(fake.sent), 1)
+        query, _ = dht.bdecode(fake.sent[0][0])
+        self.assertEqual(query[b"a"][b"want"], [b"n4", b"n6"])
 
 
 if __name__ == "__main__":

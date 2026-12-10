@@ -95,7 +95,8 @@ class TestnetClient:
             raise PermissionError("Unsupported outgoing operation")
         op=data.get("op")
         fields={"op","digest","size"} if op=="begin" else {"op","digest","offset","data","chunk_digest"} if op=="put" else set()
-        if not fields or set(data)!=(fields|{"request"} if media else fields):
+        if (not fields or set(data)!=(fields|{"request"} if media else fields|{"job"})
+                or (code and data.get("job")!=request.digest)):
             raise PermissionError("Unsupported blob operation")
         blob=next((b for b in grant.blobs if b.digest==data["digest"]),None)
         if blob is None:
@@ -130,12 +131,16 @@ class TestnetClient:
                 "Content-Type": MEDIA, "Content-Length": str(len(raw)),
                 "Connection": "close"})
             response = conn.getresponse()
-            if response.status != 200 or response.getheader("Content-Type") != MEDIA:
+            media = [v for k,v in response.getheaders() if k.lower()=="content-type"]
+            if response.status != 200 or media != [MEDIA]:
                 raise ConnectionError("Remote frame refused")
             if response.getheader("Transfer-Encoding") is not None:
                 raise ValueError("Unexpected transfer encoding")
-            length = response.getheader("Content-Length")
-            if length is None or not length.isascii() or not length.isdecimal() or len(length)>7:
+            lengths = [v for k,v in response.getheaders() if k.lower()=="content-length"]
+            if len(lengths)!=1:
+                raise ValueError("Expected one bounded response length")
+            length = lengths[0]
+            if not length.isascii() or not length.isdecimal() or len(length)>7:
                 raise ValueError("Missing bounded response length")
             size = int(length)
             if not 1 <= size <= MAX_FRAME:
@@ -187,7 +192,7 @@ def testnet_handler(*, identity, manifest, trusted_keys, replay_store, authorize
 
         def do_POST(self):
             try:
-                if self.path != PATH or self.headers.get("Content-Type") != MEDIA:
+                if self.path != PATH or self.headers.get_all("Content-Type") != [MEDIA]:
                     self._reply(404)
                     return
                 if self.headers.get("Transfer-Encoding") is not None:

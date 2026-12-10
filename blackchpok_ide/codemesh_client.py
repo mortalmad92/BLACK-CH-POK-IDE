@@ -95,7 +95,7 @@ class ThinClient:
                                             digest=digest,size=size)
         if should_stop():
             return False
-        reply = self._control("blob", {"op":"begin","digest":digest,"size":size}, request=request)
+        reply = self._control("blob", {"job":request.digest,"op":"begin","digest":digest,"size":size}, request=request)
         offset = integer(reply.get("received"),0,size)
         if offset != size and offset % MAX_CHUNK:
             raise ValueError("Invalid resume offset")
@@ -110,7 +110,7 @@ class ThinClient:
             self._disclosure(request)
             if not grant.verify_chunk(offset,chunk):
                 raise PermissionError("Chunk differs from locally approved disclosure")
-            response = self._control("blob", {"op":"put","digest":digest,
+            response = self._control("blob", {"job":request.digest,"op":"put","digest":digest,
                 "offset":offset,"data":base64.b64encode(chunk).decode("ascii"),
                 "chunk_digest":sha256(chunk).hexdigest()}, request=request)
             offset += count

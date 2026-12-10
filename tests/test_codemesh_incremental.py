@@ -1,5 +1,6 @@
 """Deferred CodeMesh incremental verification regressions; synthetic only."""
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from dataclasses import replace
@@ -62,7 +63,7 @@ class IncrementalQualityTests(unittest.TestCase):
         body=b"x"
         subject=GateInput(D,"piece","first",D,sha256(body).hexdigest(),D,body,self.key,W)
         self.assertEqual(gate(subject,{},lambda:False).status,"PASS")
-        with sqlite3.connect(cache.path) as db:
+        with closing(sqlite3.connect(cache.path)) as db, db:
             db.execute("UPDATE passes SET signature=?",("0"*128,))
         self.assertEqual(gate(subject,{},lambda:False),"FAIL")
         self.assertEqual(len(calls),2)

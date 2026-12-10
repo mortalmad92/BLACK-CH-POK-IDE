@@ -28,6 +28,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import quote
 
 from . import web_server
 
@@ -320,6 +321,7 @@ class AppController:
         self.server: Optional[web_server.DevServer] = None
         self.recipe: Optional[web_server.Recipe] = None
         self._lock = threading.Lock()
+        self._preview_target: tuple[web_server.DevServer, str] | None = None
 
     # ── стан ───────────────────────────────────────────────────────────────
     @property
@@ -330,7 +332,58 @@ class AppController:
     def url(self) -> str:
         if self.server is None:
             return ""
+        selected = self._preview_target
+        if selected is not None and selected[0] is self.server:
+            return selected[1]
         return self.server.url
+
+    def select_preview(self, changed_path: str) -> bool:
+        """Select the actual HTML page on an existing static loopback server.
+
+        Do not restart a different application or guess URLs for dynamic
+        servers. Asset edits use the closest index in their ancestor folders.
+        Only files contained in both the workspace and served root qualify.
+        """
+        server = self.server
+        if server is None or not server.running:
+            return False
+        recipe = server.recipe
+        if recipe.kind != web_server.STATIC:
+            return False
+        try:
+            supplied = self.root_provider()
+            if not supplied:
+                return False
+            root = Path(supplied).resolve()
+            served = Path(recipe.cwd).resolve()
+            target = (root / changed_path).resolve()
+            if not served.is_relative_to(root) or not target.is_relative_to(served):
+                return False
+            if not target.is_file():
+                return False
+            if target.suffix.lower() in {".html", ".htm"}:
+                entry = target
+            else:
+                entry = None
+                folder = target.parent
+                while folder.is_relative_to(served):
+                    for name in ("index.html", "index.htm"):
+                        candidate = (folder / name).resolve()
+                        if candidate.is_relative_to(served) and candidate.is_file():
+                            entry = candidate
+                            break
+                    if entry is not None or folder == served:
+                        break
+                    folder = folder.parent
+                if entry is None:
+                    return False
+            relative = entry.relative_to(served).as_posix()
+            if self.server is not server or not server.running:
+                return False
+            self._preview_target = (server, server.url.rstrip("/") + "/" + quote(relative, safe="/"))
+            return True
+        except (OSError, ValueError, RuntimeError):
+            return False
 
     def detect(self) -> Optional[web_server.Recipe]:
         """Визначити, як запускається проєкт (без старту)."""
@@ -363,6 +416,84 @@ class AppController:
         return "зупинено · стек не визначено"
 
     # ── керування ──────────────────────────────────────────────────────────
+    def start_static_preview(self, changed_path: str, *, workspace: Path,
+                             expected_sha256: str, should_stop=None) -> bool:
+        """Preview an explicitly selected HTML result without running project code.
+
+        Uses this controller's existing static server or creates a loopback
+        static server for the exact workspace. It never detects or launches
+        npm/Python commands and never replaces an already running application.
+        Called from the result worker, with a current selection fence.
+        """
+        from . import file_evidence
+
+        def stopped():
+            try:
+                return bool(should_stop and should_stop())
+            except Exception:
+                return True
+
+        with self._lock:
+            if stopped() or not expected_sha256:
+                return False
+            root = Path(workspace).resolve()
+            supplied = self.root_provider() if self.root_provider else None
+            if not supplied or Path(supplied).resolve() != root:
+                return False
+            target = (root / changed_path).resolve()
+            if not target.is_relative_to(root) or target.suffix.lower() not in {".html", ".htm"}:
+                return False
+
+            def current_revision():
+                if stopped():
+                    return False
+                try:
+                    supplied = self.root_provider() if self.root_provider else None
+                    if not supplied or Path(supplied).resolve() != root:
+                        return False
+                    snapshot = file_evidence.snapshot(root, changed_path, max_bytes=4 * 1024 * 1024)
+                    return (snapshot.state == "present" and snapshot.digest == expected_sha256
+                            and snapshot.path == target.relative_to(root).as_posix() and not stopped())
+                except (OSError, ValueError, RuntimeError):
+                    return False
+
+            if not current_revision():
+                return False
+            if self.running:
+                if self.server.recipe.kind != web_server.STATIC:
+                    return False
+                previous = self._preview_target
+                if self.select_preview(changed_path) and current_revision():
+                    return True
+                self._preview_target = previous
+                return False
+            if self.server is not None:
+                self.server.stop()
+                self.server = None
+                self._preview_target = None
+            recipe = web_server.Recipe(kind=web_server.STATIC, cwd=str(root),
+                                       port=web_server.free_port(8000),
+                                       entry=target.relative_to(root).as_posix())
+            server = web_server.DevServer(recipe)
+            try:
+                ok, _detail = server.start()
+            except Exception:
+                server.stop()
+                return False
+            # Starting a server can outlive the selected file revision or
+            # workspace. Do not advertise that newer content as this result.
+            if not ok or not current_revision():
+                server.stop()
+                return False
+            self.server = server
+            if not self.select_preview(changed_path) or not current_revision():
+                self.server = None
+                self._preview_target = None
+                server.stop()
+                return False
+            self.recipe = recipe
+            return True
+
     def start(self) -> tuple[bool, str]:
         """Запустити застосунок. Повертає (успіх, повідомлення)."""
         with self._lock:
@@ -399,6 +530,7 @@ class AppController:
             if self.server is None:
                 return "Застосунок не запущено."
             server, self.server = self.server, None
+            self._preview_target = None
             server.stop()
             return "Застосунок зупинено."
 
@@ -408,6 +540,7 @@ class AppController:
             if self.server is not None:
                 self.server.stop()
                 self.server = None
+            self._preview_target = None
         return self.start()
 
     def logs(self, lines: int = 20) -> str:
@@ -425,6 +558,7 @@ class AppController:
         except Exception:  # noqa: BLE001 - закриття не має падати
             pass
         self.server = None
+        self._preview_target = None
 
 
 __all__ = [

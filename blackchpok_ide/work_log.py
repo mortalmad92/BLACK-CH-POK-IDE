@@ -190,6 +190,8 @@ class ActivityLedger:
                 row = {"name": name, "id": call_id, "arguments": "",
                        "command": "", "path": ""}
                 self.rows.append(row)
+            check = data.get("source_check")
+            row["source_check"] = check if check in ("passed", "failed", "unavailable", "not_checked") else None
             row.update(name=str(data.get("effective_tool") or name),
                        ok=data.get("ok") is True, result=str(event.text or ""),
                        path=str(data.get("changed_path") or "") if data.get("ok") is True else "")

@@ -36,6 +36,8 @@ class MediaClient:
         data=_strict_json(raw)
         if type(data) is not dict or canonical(data)!=raw:
             raise ValueError("Invalid signed media response")
+        if kind!="cancel":
+            self.policy.authorize(recipient=self.transport.peer_key)
         return data
 
     def _status(self,kind):
@@ -59,6 +61,8 @@ class MediaClient:
         offset=integer(reply.get("received"),0,blob.size)
         if offset!=blob.size and offset%MAX_CHUNK:
             raise ValueError("Invalid resume offset")
+        if stop():
+            return False
         stream.seek(offset)
         while offset<blob.size:
             if stop():
@@ -70,10 +74,13 @@ class MediaClient:
                 "data":base64.b64encode(chunk).decode("ascii"),
                 "chunk_digest":sha256(chunk).hexdigest()})
             offset+=len(chunk)
-            if (reply.get("received")!=offset
+            if (integer(reply.get("received"),0,blob.size)!=offset
                     or reply.get("complete") is not (offset==blob.size)):
                 raise ValueError("Invalid media transfer acknowledgement")
-        return True
+        if stop():
+            return False
+        self.policy.authorize(recipient=self.transport.peer_key)
+        return not stop()
 
     def submit(self):
         return self._status("job")
