@@ -23,17 +23,43 @@
     "tests/test_provider_admission.py"
   ],
   "overlap": "No observed peer receipt touches these paths. Canonical changes since seed are docs only.",
-  "lease": {
-    "run_id": "w08-f29b7d831ea94c85a061f53d8b402c6e",
-    "generation": 1,
-    "base_head": "5687be97c5a532357446bd6867132468ee27da93",
-    "scope": [
-      "blackchpok_ide/codemesh_capacity.py",
-      "blackchpok_ide/provider_admission.py",
-      "tests/test_provider_admission.py"
-    ],
-    "started_at": "2026-12-12T22:35:45Z",
-    "expires_at": "2026-12-13T00:35:45Z"
-  },
-  "ready_batches": []
+  "lease": null,
+  "ready_batches": [
+    {
+      "batch_id": "w08-capacity-freshness-01",
+      "task_id": "AUTO-W08-CAPACITY-FRESHNESS",
+      "roadmap_ids": [
+        "S2",
+        "GPU-04",
+        "GPU-06",
+        "GPU-16",
+        "QA-01"
+      ],
+      "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
+      "source_sha": "5ceb853913aa5a4f5b5c804cbd7e36c0b9d87562",
+      "predecessor_batches": [],
+      "dependency_batches": [],
+      "dependencies": [
+        "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/codemesh_capacity.py",
+        "blackchpok_ide/provider_admission.py",
+        "tests/test_provider_admission.py"
+      ],
+      "behavior": "Stalled CPU observation expires at the same configured lifetime as admission, drops obsolete readings, and resets continuous idle streak. Fresh observation cannot revive a remote lease that crossed expiry without polling. Owner demand, bad observations and stop deny admission and request cancellation; the occupied slot persists until actual backend completion.",
+      "checks": {
+        "remote_sha": "verified branch readback",
+        "diff": "three production/test paths plus initial receipt verified",
+        "focused": "12/12 unittest cases passed (including five new regressions) on Linux Python 3.13.5 in isolated harness; all three changed file Git blob SHAs matched the published source; package initialization and unrelated protocol dependencies not loaded, exact integer validator extracted unchanged",
+        "compile": "py_compile all three changed files passed",
+        "full_checkout": "unavailable: container DNS cannot resolve github.com",
+        "full_suite": "not run; coordinator integration CI required",
+        "physical_gpu_model_wan": "not run; synthetic CPU admission only"
+      },
+      "integration": "Integrate exact code source SHA with coordinator checkpoint; run normal provider admission suite in full package and required cross-platform CI. No new gate policy, public listener, GPU approval or settlement activation.",
+      "next_action": "Inspect actual trusted runtime capacity/admission consumer wiring and choose the next independent ready S2 prerequisite; avoid model readiness or transport work owned by peers."
+    }
+  ],
+  "next_action": "Inspect actual trusted runtime capacity/admission consumer wiring and choose the next independent ready S2 prerequisite; avoid model readiness or transport work owned by peers."
 }
