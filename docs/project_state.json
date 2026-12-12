@@ -2,7 +2,7 @@
   "schema_version": 1,
   "scope_version": 1,
   "updated_at": "2026-12-12T22:25:34+00:00",
-  "last_code_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
+  "last_code_sha": "af37e628b2cc93c576899fadad5e92d6628b732b",
   "source_code_sha": "f4367bd54ef316be7d7047b288aa602dcee0055d",
   "integrated_code_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
   "code_provenance": {
@@ -1774,6 +1774,28 @@
       "observed_at": "2026-12-12T21:12:27+00:00",
       "environment": "GitHub Actions isolated synthetic profiles and real Windows/Linux window lifecycle smoke; no real local-model/GPU, full macOS GUI or release acceptance.",
       "summary": "Root verified all four integration-push workflows and all 13 jobs completed successfully: runtime49026455073, CodeMesh49026455025, portable security49026454984 and handoff49026454994. All five source workflows/16 jobs also passed before merge; three-platform catalog evidence belongs to that source candidate and applies through exact source/merge tree equality. No pending integration job remains. The one Windows POSIX-only skip and outstanding actual model/GPU/full macOS GUI/release acceptance remain explicit."
+    },
+    {
+      "id": "source-w05-pagination-9ab2",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "af37e628b2cc93c576899fadad5e92d6628b732b",
+      "subject_tree_sha": "09343b8d60316a5cac1c25cfe7fb6d7abdcf5bbf",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/af37e628b2cc93c576899fadad5e92d6628b732b",
+      "scope": [
+        "S1",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "AUTO-W05-FILES-NAVIGATION"
+      ],
+      "platforms": [
+        "source-review"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-12T22:25:34+00:00",
+      "environment": "GitHub source-only review; local checkout unavailable (DNS); no Tk or platform tests executed.",
+      "summary": "Pinned worker w05 source 9ab2d7a64ff30bf14f45ef83e9f5d7f26fe14fae reviewed against the unchanged canonical product paths. Candidate includes 128 retained artifacts in 64-row pages, exact path/revision selection and busy-state navigation guards, UA/EN strings and regression cases. Worker history preserved; branch-local lease receipt omitted from integration tree. Runtime CI and review remain required."
     }
   ],
   "requirements": [
@@ -2753,19 +2775,22 @@
     {
       "id": "AUTO-W05-FILES-NAVIGATION",
       "title": "BlackChpok — файлові результати",
-      "status": "todo",
+      "status": "review",
       "scope": [
         "S1",
         "IDE-06",
         "IDE-08",
         "QA-01"
       ],
-      "next_action": "Initial task for w05 in automation/w05-files-view; current self-selected task/scope and ready source SHAs are in docs/automation_runs/w05.json on that branch. Перевір 64 видимі рядки для контракту до128 retained artifacts. Реалізуй легку обмежену навігацію до решти збережених файлів без втрати selection, exact revision, dirty-buffer і refresh fences, не приховуй backend truncation. Збережи відновлення чатів із PR29. Додай потрібні UA/EN ключі у своїй гілці; познач перетин спільного каталогу для інтеграції. After finishing or a real blocker, independently select the next ready roadmap implementation and publish a bounded code batch for coordinator integration.",
+      "next_action": "Pinned w05 batch 9ab2d7a64ff30bf14f45ef83e9f5d7f26fe14fae incorporated into work-branch product candidate af37e628b2cc93c576899fadad5e92d6628b732b. Verify exact candidate PR CI, including workspace dock, project results, and bilingual catalog; merge only after applicable checks/review. Advance w05 integration cursor only after merge. No full S1 acceptance.",
       "blocker": "",
-      "evidence_ids": [],
+      "evidence_ids": [
+        "source-w05-pagination-9ab2"
+      ],
       "affected_paths": [
+        "blackchpok_ide/i18n.py",
         "blackchpok_ide/project_results_view.py",
-        "tests/test_project_results.py"
+        "tests/test_workspace_dock.py"
       ],
       "delegated_worker": "w05"
     },
@@ -2896,16 +2921,9 @@
     }
   ],
   "coordination": {
-    "expected_ref": "49cd9f1221afacf9c4526ca3d651382319204b35",
+    "expected_ref": "af37e628b2cc93c576899fadad5e92d6628b732b",
     "force_push_allowed": false,
-    "claim": {
-      "owner": "blackchpok-maxdev-v1/coordinator",
-      "work_item": "AUTO-W05-FILES-NAVIGATION",
-      "expected_ref": "49cd9f1221afacf9c4526ca3d651382319204b35",
-      "claimed_at": "2026-12-12T22:25:34+00:00",
-      "expires_at": "2026-12-13T00:25:34+00:00",
-      "run_id": "coordinator-w05-20261212T222534Z"
-    },
+    "claim": null,
     "automation_team": {
       "schema_version": 2,
       "team_id": "blackchpok-maxdev-v1",
@@ -3301,7 +3319,21 @@
         "blackchpok_ide/i18n.py",
         "blackchpok_ide/locale_uk_en.json",
         "run_tests.py"
-      ]
+      ],
+      "pending_integration": {
+        "candidate_code_sha": "af37e628b2cc93c576899fadad5e92d6628b732b",
+        "base_sha": "49cd9f1221afacf9c4526ca3d651382319204b35",
+        "state": "awaiting_exact_head_ci",
+        "batches": [
+          {
+            "worker_key": "w05",
+            "batch_id": "w05-files-navigation-01",
+            "source_sha": "9ab2d7a64ff30bf14f45ef83e9f5d7f26fe14fae",
+            "receipt_head": "4275edc12de852e3c4427ed5b325caaba3402076"
+          }
+        ],
+        "next_action": "Open or find the integration PR and check exact head CI/review; keep cursor unchanged until merge."
+      }
     }
   },
   "release_acceptance": {
@@ -3326,6 +3358,6 @@
       "ci-source-f436",
       "ci-i18n-f436"
     ],
-    "note": "Latest product-code integration passed all four push workflows/13 jobs; the source PR passed all five workflows/16 jobs including the three-platform bilingual catalog. Exact source/integration tree equality is recorded. Later documentation-only handoff commits do not change this product baseline. Windows has one explicit POSIX-only test skip. Actual-model/GPU, full macOS GUI and release acceptance remain separate. Recheck live refs, PR and CI before new work. The later automation-team setup changes only operational documentation/instructions, not this verified product-code baseline."
+    "note": "Latest product-code integration passed all four push workflows/13 jobs; the source PR passed all five workflows/16 jobs including the three-platform bilingual catalog. Exact source/integration tree equality is recorded. Later documentation-only handoff commits do not change this product baseline. Windows has one explicit POSIX-only test skip. Actual-model/GPU, full macOS GUI and release acceptance remain separate. Recheck live refs, PR and CI before new work. The later automation-team setup changes only operational documentation/instructions, not this verified product-code baseline. New w05 product candidate af37e628b2cc93c576899fadad5e92d6628b732b is published for review; this historical successful snapshot does not verify it. Exact-head PR checks not yet observed."
   }
 }
