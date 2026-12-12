@@ -21,16 +21,49 @@
     "tests/test_codemesh.py"
   ],
   "overlap": "No observed peer receipt overlaps these files; w05 owns project result UI, not this pure preflight.",
-  "lease": {
-    "run_id": "9356d5db68a34f64b2cac56e117ff934",
-    "generation": 1,
-    "base_head": "5687be97c5a532357446bd6867132468ee27da93",
-    "scope": [
-      "blackchpok_ide/codemesh_delivery.py",
-      "tests/test_codemesh.py"
-    ],
-    "started_at": "2026-12-12T22:40:39Z",
-    "expires_at": "2026-12-13T00:40:39Z"
-  },
-  "ready_batches": []
+  "lease": null,
+  "ready_batches": [
+    {
+      "batch_id": "w09-g1-delivery-preflight-01",
+      "task_id": "AUTO-W09-DELIVERY-PREFLIGHT",
+      "roadmap_ids": [
+        "S2",
+        "GPU-11",
+        "GPU-14",
+        "GPU-17"
+      ],
+      "base_sha": "b3771704859fec58f224a5dfc77399af44cbaedf",
+      "source_sha": "c1c8f226794ae93e4aa063a6bcc9c75875787b49",
+      "predecessor_batches": [],
+      "dependency_batches": [],
+      "affected_paths": [
+        "blackchpok_ide/codemesh_delivery.py",
+        "tests/test_codemesh.py"
+      ],
+      "behavior": "Read-only all-file preflight: trusted expected manifest digest, exact approved paths, portable case/directory alias rejection before reads, explicit clean editor snapshot/revision, exact bounded current SHA-256 and immutable CAS bytes. All conflicts are reported per target; failed preflight exposes no partially ready files. No workspace writes or payment/acceptance authority.",
+      "checks": [
+        {
+          "name": "Remote SHA and exact two-file diff readback",
+          "status": "pass"
+        },
+        {
+          "name": "Isolated extracted DeliveryPreflightTests (7 tests)",
+          "status": "pass",
+          "detail": "Python unittest executed 7/7 using source/test blocks copied from exact published revision; matching lengths and FNV-1a readback fingerprints for delivery/test/path/protocol blocks. Standard-library harness, synthetic snapshots; not the imported full repository suite."
+        },
+        {
+          "name": "Full imported tests/test_codemesh.py and project-state resume/check",
+          "status": "unavailable",
+          "detail": "Container git clone/ls-remote failed DNS resolution for github.com; GitHub connector works. Coordinator should run actual module import, focused suite and required integration CI."
+        },
+        {
+          "name": "Real editor apply, group acceptance, hardware/network acceptance",
+          "status": "unavailable",
+          "detail": "No transaction or live environment invoked; preflight only."
+        }
+      ],
+      "integration": "Review exact source SHA and run imported regression tests. Connect trusted local editor snapshot and secure path/CAS adapters; revalidate under apply fence before journal-backed recoverable writes. Not merged, no S2 acceptance claim.",
+      "next_step": "Implement bounded secure local snapshot adapter and explicit editor revision recheck contract for recoverable apply; inspect existing editor and workspace helpers and W05 peer scope before selecting next independent package."
+    }
+  ]
 }
