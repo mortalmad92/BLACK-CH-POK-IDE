@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-10T11:15:14+00:00",
+  "updated_at": "2026-12-12T20:28:12+00:00",
   "last_code_sha": "268940f9598ff46c04e6ac8eee697974fbdf5fba",
   "source_code_sha": "be5af0b29911661f5d0accfa7bf670d2f123df22",
   "integrated_code_sha": "268940f9598ff46c04e6ac8eee697974fbdf5fba",
@@ -1516,7 +1516,7 @@
     {
       "id": "S0-DHT-DIAGNOSTIC-CONTAINMENT",
       "title": "Keep wallet/header DHT diagnostics from implicitly announcing a service",
-      "status": "todo",
+      "status": "in_progress",
       "scope": [
         "S0",
         "P0",
@@ -1524,7 +1524,7 @@
         "GPU-02",
         "QA-01"
       ],
-      "next_action": "First recheck live CI for PR27/integration. Then update wallet_dialog.py::_publish_seed_to_gh, header_bar.py DHT Sync Now and dht_discovery.py::MainlineDhtClient.discover_and_announce so diagnostic discovery explicitly uses announce=False and the default does not announce. Replace misleading private/RAM-only UI wording with factual UK/EN catalog text and unverified-peer status. Use synthetic socket/callback fixtures with a correlated router token to prove zero announce_peer packets, including swarm_p2p=None. Do not reactivate public peers or add an announcement/reward lifecycle.",
+      "next_action": "GPT-6.3 Astra implementation lead is correcting both IDE DHT diagnostic callbacks, the non-announcing client default and factual UK/EN status. Use one small bounded asynchronous diagnostic helper, no candidate persistence/admission/sync, and synthetic token-bearing UDP/callback tests including no P2P engine and widget lifecycle. Register the new test in the existing suite manifest. Root coordinates review, publication and integration; preserve all release boundaries.",
       "blocker": "",
       "evidence_ids": [
         "dht-static-2689"
@@ -1544,9 +1544,26 @@
     }
   ],
   "coordination": {
-    "expected_ref": "be5af0b29911661f5d0accfa7bf670d2f123df22",
+    "expected_ref": "47fb8767e821aa270bd7299224bb24120a91acdf",
     "force_push_allowed": false,
-    "claim": null
+    "claim": {
+      "owner": "GPT-6.3 Astra (/root/astra63_dht), coordinated by /root",
+      "work_item": "S0-DHT-DIAGNOSTIC-CONTAINMENT",
+      "expected_ref": "47fb8767e821aa270bd7299224bb24120a91acdf",
+      "claimed_at": "2026-12-12T20:28:12+00:00",
+      "expires_at": "2026-12-12T22:28:12+00:00",
+      "agent_model": "gpt-6.3-astra",
+      "paths": [
+        "blackchpok_ide/dht_discovery.py",
+        "blackchpok_ide/dht_diagnostic.py",
+        "blackchpok_ide/header_bar.py",
+        "blackchpok_ide/wallet_dialog.py",
+        "blackchpok_ide/i18n.py",
+        "tests/test_dht_diagnostic.py",
+        "run_tests.py"
+      ],
+      "note": "User explicitly selected GPT-6.3 Astra for this implementation. Agent owns the listed product/test paths; root owns project_state.json, PROJECT_STATUS.md and GitHub writes. Other agents review read-only."
+    }
   },
   "release_acceptance": {
     "status": "open"

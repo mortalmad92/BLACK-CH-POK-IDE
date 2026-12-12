@@ -14,7 +14,7 @@ Production authorization: **not_granted**. No production activation, migration, 
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-10T11:15:14+00:00`.
+- Оновлено: `2026-12-12T20:28:12+00:00`.
 - Гілка роботи: `automation/agent-runtime`; канонічна інтеграція: `integration/design-and-blockchain`.
 - Остання база коду продукту: `268940f9598ff46c04e6ac8eee697974fbdf5fba`; інтегрована база: `268940f9598ff46c04e6ac8eee697974fbdf5fba`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `be5af0b29911661f5d0accfa7bf670d2f123df22`.
@@ -35,7 +35,7 @@ CI snapshot `268940f9598f`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | DOCS-PUBLISH-FULL | blocked | QA-01, S1 | Publish the prepared full MASTER_ROADMAP.md update and S1_RUNTIME_AND_RESULTS.md only after explicit owner approval naming those complete payloads and the public mortalmad92/BLACK-CH-POK-IDE destination. Retain the existing public roadmap unchanged meanwhile. Do not retry through another transport or copy the blocked document into an issue. Operational handoff work can continue independently. | Automatic approval review rejected full changed MASTER_ROADMAP.md publication on2026-12-09 as detailed internal technical/operational disclosure without new explicit permission for that specific payload and public destination. The earlier detailed S1 record also remains unapproved. |
 | CI-DOCS-FILTER | done | S0, QA-01 | Maintain the seven exact push-only documentation exclusions. Pull-request/manual checks are unchanged, including PR15 synchronization. A documentation-only integration push should still run the project-state workflow; code/configuration/workflow changes remain eligible for product CI. | — |
 | S0-IMPORT-REWARD | done | S0, P0, GPU-03, NET-02, QA-01 | Both external admission APIs now reject new non-isolated COINBASE_POI before persistence. Exact historic repeats, legacy validation, bindings/finality and isolated fixtures remain supported. Reuse the published regressions; this is one closed route, not full consensus or S0 acceptance. | — |
-| S0-DHT-DIAGNOSTIC-CONTAINMENT **active** | todo | S0, P0, NET-02, GPU-02, QA-01 | First recheck live CI for PR27/integration. Then update wallet_dialog.py::_publish_seed_to_gh, header_bar.py DHT Sync Now and dht_discovery.py::MainlineDhtClient.discover_and_announce so diagnostic discovery explicitly uses announce=False and the default does not announce. Replace misleading private/RAM-only UI wording with factual UK/EN catalog text and unverified-peer status. Use synthetic socket/callback fixtures with a correlated router token to prove zero announce_peer packets, including swarm_p2p=None. Do not reactivate public peers or add an announcement/reward lifecycle. | — |
+| S0-DHT-DIAGNOSTIC-CONTAINMENT **active** | in_progress | S0, P0, NET-02, GPU-02, QA-01 | GPT-6.3 Astra implementation lead is correcting both IDE DHT diagnostic callbacks, the non-announcing client default and factual UK/EN status. Use one small bounded asynchronous diagnostic helper, no candidate persistence/admission/sync, and synthetic token-bearing UDP/callback tests including no P2P engine and widget lifecycle. Register the new test in the existing suite manifest. Root coordinates review, publication and integration; preserve all release boundaries. | — |
 
 ### Часткова / ще не опублікована робота
 
@@ -179,9 +179,9 @@ CI snapshot `268940f9598f`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
-Активний advisory claim не записаний.
+Власник: `GPT-6.3 Astra (/root/astra63_dht), coordinated by /root`; work item: `S0-DHT-DIAGNOSTIC-CONTAINMENT`; expires: `2026-12-12T22:28:12+00:00`. Актуальність перевіряє `--resume`.
 
-Збережений expected ref гілки роботи: `be5af0b29911661f5d0accfa7bf670d2f123df22`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `47fb8767e821aa270bd7299224bb24120a91acdf`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume
