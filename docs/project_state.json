@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-12T20:44:11+00:00",
+  "updated_at": "2026-12-12T20:50:00+00:00",
   "last_code_sha": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
   "source_code_sha": "dfd76d5aeb076ef71b29a08c561b5929c489fd6a",
   "integrated_code_sha": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
@@ -2001,14 +2001,14 @@
     {
       "id": "S0-LIGHT-DHT-DEFAULT-OPT-IN",
       "title": "Require explicit opt-in in the separate Light Node DHT library",
-      "status": "todo",
+      "status": "in_progress",
       "scope": [
         "S0",
         "P0",
         "NET-02",
         "QA-01"
       ],
-      "next_action": "In light_node/blackchpok_light/dht.py change the public discover_and_announce default to False and require literal True before announce_peer. Preserve the already opt-in CLI --announce behavior. Extend the existing tests/test_light_node.py correlated fake-socket fixture for both address families: omitted flag and truthy non-booleans must retain candidates/get_peers without announcements; explicit True retains the intended opt-in behavior. Use synthetic sockets only; do not activate or expose the prototype.",
+      "next_action": "GPT-6.3 Astra is implementing the recorded separate Light Node DHT API opt-in contract: default False, literal True at announcement gate, preserve the already opt-in CLI. Reuse the correlated synthetic socket fixture across IPv4/IPv6, including omitted, false, truthy non-boolean and explicit True flags. Root reviews, publishes and integrates a coherent package; do not repeat unchanged full local suites.",
       "blocker": "",
       "evidence_ids": [
         "light-dht-static-d6b3"
@@ -2032,9 +2032,21 @@
     }
   ],
   "coordination": {
-    "expected_ref": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
+    "expected_ref": "b3930aa7037e9f2e2d2e7253015c4c3c77e60e57",
     "force_push_allowed": false,
-    "claim": null
+    "claim": {
+      "owner": "GPT-6.3 Astra (/root/astra63_dht), coordinated by /root",
+      "agent_model": "gpt-6.3-astra",
+      "work_item": "S0-LIGHT-DHT-DEFAULT-OPT-IN",
+      "expected_ref": "b3930aa7037e9f2e2d2e7253015c4c3c77e60e57",
+      "claimed_at": "2026-12-12T20:50:00+00:00",
+      "expires_at": "2026-12-12T22:50:00+00:00",
+      "paths": [
+        "light_node/blackchpok_light/dht.py",
+        "tests/test_light_node.py"
+      ],
+      "note": "User requested continued completion of the intended project with GPT-6.3 Astra as implementation lead. This claim covers the next concrete code package only. Root owns state/dashboard and GitHub writes; other agents assess additional real code gaps read-only. Continue sequential coherent packages from the roadmap and save handoffs; chat/model context is not an always-running execution service and test success is not full acceptance."
+    }
   },
   "release_acceptance": {
     "status": "open"

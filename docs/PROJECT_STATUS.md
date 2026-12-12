@@ -14,7 +14,7 @@ Production authorization: **not_granted**. No production activation, migration, 
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-12T20:44:11+00:00`.
+- Оновлено: `2026-12-12T20:50:00+00:00`.
 - Гілка роботи: `automation/agent-runtime`; канонічна інтеграція: `integration/design-and-blockchain`.
 - Остання база коду продукту: `48a314718e653916a6e4c54d7330bd2297a5d2e9`; інтегрована база: `48a314718e653916a6e4c54d7330bd2297a5d2e9`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `dfd76d5aeb076ef71b29a08c561b5929c489fd6a`.
@@ -36,7 +36,7 @@ CI snapshot `48a314718e65`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | CI-DOCS-FILTER | done | S0, QA-01 | Maintain the seven exact push-only documentation exclusions. Pull-request/manual checks are unchanged, including PR15 synchronization. A documentation-only integration push should still run the project-state workflow; code/configuration/workflow changes remain eligible for product CI. | — |
 | S0-IMPORT-REWARD | done | S0, P0, GPU-03, NET-02, QA-01 | Both external admission APIs now reject new non-isolated COINBASE_POI before persistence. Exact historic repeats, legacy validation, bindings/finality and isolated fixtures remain supported. Reuse the published regressions; this is one closed route, not full consensus or S0 acceptance. | — |
 | S0-DHT-DIAGNOSTIC-CONTAINMENT | done | S0, P0, NET-02, GPU-02, QA-01 | Completed by GPT-6.3 Astra, independently reviewed and merged in PR28. Reuse the registered correlated-token and lifecycle cases. Both IDE controls perform non-announcing diagnostic lookup only, without adopting/saving/synchronizing candidates. Continue S0-LIGHT-DHT-DEFAULT-OPT-IN; do not repeat this completed IDE callback patch. The UI wait is bounded to seven seconds while an OS DNS call may outlive it and retain the single worker slot. | — |
-| S0-LIGHT-DHT-DEFAULT-OPT-IN **active** | todo | S0, P0, NET-02, QA-01 | In light_node/blackchpok_light/dht.py change the public discover_and_announce default to False and require literal True before announce_peer. Preserve the already opt-in CLI --announce behavior. Extend the existing tests/test_light_node.py correlated fake-socket fixture for both address families: omitted flag and truthy non-booleans must retain candidates/get_peers without announcements; explicit True retains the intended opt-in behavior. Use synthetic sockets only; do not activate or expose the prototype. | — |
+| S0-LIGHT-DHT-DEFAULT-OPT-IN **active** | in_progress | S0, P0, NET-02, QA-01 | GPT-6.3 Astra is implementing the recorded separate Light Node DHT API opt-in contract: default False, literal True at announcement gate, preserve the already opt-in CLI. Reuse the correlated synthetic socket fixture across IPv4/IPv6, including omitted, false, truthy non-boolean and explicit True flags. Root reviews, publishes and integrates a coherent package; do not repeat unchanged full local suites. | — |
 
 ### Часткова / ще не опублікована робота
 
@@ -208,9 +208,9 @@ CI snapshot `48a314718e65`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
-Активний advisory claim не записаний.
+Власник: `GPT-6.3 Astra (/root/astra63_dht), coordinated by /root`; work item: `S0-LIGHT-DHT-DEFAULT-OPT-IN`; expires: `2026-12-12T22:50:00+00:00`. Актуальність перевіряє `--resume`.
 
-Збережений expected ref гілки роботи: `48a314718e653916a6e4c54d7330bd2297a5d2e9`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `b3930aa7037e9f2e2d2e7253015c4c3c77e60e57`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume
