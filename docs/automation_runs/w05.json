@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "team_id": "blackchpok-maxdev-v1",
+  "worker_key": "w05",
+  "assignment_id": "blackchpok-maxdev-v1-w05-g1",
+  "generation": 1,
+  "branch": "automation/w05-files-view",
+  "task_id": "AUTO-W05-FILES-NAVIGATION",
+  "roadmap_ids": [
+    "S1",
+    "IDE-06",
+    "IDE-08",
+    "QA-01"
+  ],
+  "rationale": "Expose all 128 retained artifacts through bounded 64-row pages, preserve exact selection and revision checks; PR29 storage untouched.",
+  "dependencies": [
+    "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+  ],
+  "scope_paths": [
+    "blackchpok_ide/project_results_view.py",
+    "blackchpok_ide/i18n.py",
+    "tests/test_workspace_dock.py"
+  ],
+  "overlap": "Shared i18n and workspace tests may overlap w06; preserve both contracts.",
+  "lease": {
+    "run_id": "ff78019c1a2a46f7a3d5306eafc525db",
+    "generation": 1,
+    "base_head": "5687be97c5a532357446bd6867132468ee27da93",
+    "scope": [
+      "blackchpok_ide/project_results_view.py",
+      "blackchpok_ide/i18n.py",
+      "tests/test_workspace_dock.py"
+    ],
+    "started_at": "2026-12-12T22:05:37Z",
+    "expires_at": "2026-12-13T00:05:37Z"
+  },
+  "ready_batches": []
+}
