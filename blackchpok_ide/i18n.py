@@ -140,6 +140,34 @@ _STRINGS: dict[str, dict[str, str]] = {
 
 # Stable message IDs for new UI components. Do not translate protocol values.
 _STRINGS.update({
+    "dht.check": {"uk": "Перевірити DHT", "en": "Check DHT"},
+    "dht.notice": {
+        "uk": "Публічні вузли DHT бачать і можуть зберігати вашу IP-адресу. Перевірка не оголошує порт сервісу.",
+        "en": "Public DHT nodes see and may retain your IP address. This check does not announce a service port.",
+    },
+    "dht.running": {"uk": "Опитування публічних вузлів DHT…", "en": "Querying public DHT nodes…"},
+    "dht.busy": {"uk": "Попередній запит DHT ще триває. Спробуйте пізніше.", "en": "A DHT request is still running. Try again later."},
+    "dht.timeout": {"uk": "Час очікування відповіді DHT вичерпано.", "en": "Timed out waiting for DHT responses."},
+    "dht.error": {"uk": "Не вдалося перевірити DHT. Перевірте мережеве з’єднання.", "en": "DHT check failed. Check your network connection."},
+    "dht.no_reply": {"uk": "Немає дійсних відповідей від вузлів DHT.", "en": "No valid DHT replies received."},
+    "dht.result": {
+        "uk": "Відповідей DHT: {replies} · Неперевірених адрес: {candidates}",
+        "en": "DHT replies: {replies} · Unverified candidates: {candidates}",
+    },
+    "dht.network": {"uk": "Мережа P2P та DHT", "en": "P2P network and DHT"},
+    "dht.public": {"uk": "Публічна Mainline DHT", "en": "Public Mainline DHT"},
+    "dht.known": {"uk": "Відомих адрес: {count}", "en": "Known addresses: {count}"},
+    "dht.verified": {"uk": "Перевірені вузли P2P", "en": "Verified P2P nodes"},
+    "dht.peers": {"uk": "Відомі адреси P2P", "en": "Known P2P addresses"},
+    "dht.wallet": {"uk": "Гаманець вузла", "en": "Node wallet"},
+    "dht.protocol": {"uk": "Протокол пошуку", "en": "Discovery protocol"},
+    "dht.empty": {"uk": "Немає відомих адрес P2P.", "en": "No known P2P addresses."},
+    "dht.gpu": {"uk": "Телеметрія GPU", "en": "GPU telemetry"},
+    "dht.limit": {"uk": "Ліміт: {limit:.0f} токенів/с", "en": "Limit: {limit:.0f} tokens/s"},
+    "dht.network_status": {
+        "uk": "Стан P2P: {state}\nВідомих адрес: {peers}\nОпитано вузлів DHT рушієм P2P: {queried}",
+        "en": "P2P status: {state}\nKnown addresses: {peers}\nDHT nodes queried by P2P engine: {queried}",
+    },
     "chat.flow.current": {"uk": "Поточний етап · {current}/{total}", "en": "Current stage · {current}/{total}"},
     "chat.flow.complete": {"uk": "Усі {total} етапів позначено завершеними", "en": "All {total} stages marked complete"},
     "chat.flow.count": {"uk": "Етапи · {done}/{total}", "en": "Stages · {done}/{total}"},

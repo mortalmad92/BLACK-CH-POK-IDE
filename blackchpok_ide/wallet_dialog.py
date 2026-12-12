@@ -47,7 +47,7 @@ from pathlib import Path
 import os
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
-from . import i18n, swarm_mesh, theme, crypto_ui, widgets
+from . import dht_diagnostic, i18n, swarm_mesh, theme, crypto_ui, widgets
 
 
 
@@ -1810,31 +1810,9 @@ class WalletCabinetDialog(tk.Toplevel):
 
         threading.Thread(target=_worker, daemon=True, name="OwnerSubagentLoadSim").start()
 
-    def _publish_seed_to_gh(self, status_lbl: Any = None) -> None:
-        """Runs zero-IP Mainline DHT (BEP-5) discovery & ephemeral RAM announce without touching GitHub."""
-        def _run_dht() -> None:
-            from . import dht_discovery
-            p2p = getattr(self.master, "swarm_p2p", None)
-            port = int(getattr(p2p, "port", 38901))
-            res = dht_discovery.MainlineDhtClient(service_port=port).discover_and_announce(timeout=2.5, max_hops=2)
-            cnt = int(res.get("dht_nodes_responded", 0))
-            peers = res.get("peers") or []
-            if p2p is not None and peers:
-                import time as _tm
-                for purl in peers:
-                    if purl != getattr(p2p, "public_url", ""):
-                        p2p.peers[purl] = {"url": purl, "last_seen": _tm.time(), "source": "mainline_dht"}
-                p2p._save_peers()
-            msg = f"Mainline DHT (Zero-IP): {cnt} \u0432\u0443\u0437\u043b\u0456\u0432 Kademlia \u043e\u043f\u0438\u0442\u0430\u043d\u043e \u00b7 \u0437\u043d\u0430\u0439\u0434\u0435\u043d\u043e {len(peers)} \u043f\u0456\u0440\u0456\u0432 BlackChpok Chain"
-            def _ui() -> None:
-                if status_lbl is not None:
-                    try:
-                        status_lbl.configure(text=msg)
-                    except Exception:
-                        pass
-                messagebox.showinfo("BlackChpok Chain  Mainline DHT (BEP-5)", msg, parent=self)
-            self.after(0, _ui)
-        threading.Thread(target=_run_dht, daemon=True).start()
+    def _publish_seed_to_gh(self, status_lbl: tk.Label) -> None:
+        """Check public DHT responses without publishing or admitting peers."""
+        dht_diagnostic.check_dht(self.master, status_lbl)
 
     def open_chat_tab(self) -> None:
         try:
@@ -2750,7 +2728,8 @@ class WalletCabinetDialog(tk.Toplevel):
 
         _gpu_card(0, "VERIFIED GPU NODE", f"{st['gpu']}", f"{st['vram_gb']} GB VRAM  {str(st['backend']).upper()}  {'ACTIVE' if st['eligible'] else st['reason']}", theme.SUCCESS)
         _gpu_card(1, "ADAPTIVE GPU TELEMETRY", tps_g_txt, f"\u0410\u043d\u0442\u0438-\u0447\u0456\u0442 \u043b\u0456\u043c\u0456\u0442: {lim_g:.0f} tok/s ({swarm_mesh.gpu_vram_tier(vram_val)})", theme.ACCENT)
-        _gpu_card(2, "MAINLINE DHT & P2P PORT", f"Port {getattr(p2p, 'port', 38901)}  {peers_n} \u043f\u0456\u0440\u0456\u0432", "BEP-5 Kademlia UDP  Zero-IP Privacy", theme.PURPLE)
+        _gpu_card(2, i18n.tr("dht.network"), i18n.tr("dht.known", count=peers_n),
+                  i18n.tr("dht.public"), theme.PURPLE)
 
         gpu_cols = tk.Frame(t_gpu, bg=theme.BG)
         gpu_cols.pack(fill="both", expand=True, padx=14, pady=(0, 12))
@@ -2881,14 +2860,14 @@ class WalletCabinetDialog(tk.Toplevel):
 
         gpu_dht_lbl = tk.Label(
             c_gpu,
-            text="\u2713 \u0416\u043e\u0434на IP-\u0430\u0434\u0440е\u0441\u0430 \u043d\u0435 \u043f\u0443\u0431\u043b\u0456\u043a\u0443\u0454\u0442\u044c\u0441\u044f \u043d\u0430 GitHub \u2014 \u043e\u0431\u043c\u0456\u043d \u0442\u0456\u043b\u044c\u043a\u0438 \u0432 RAM Kademlia DHT.",
+            text=i18n.tr("dht.notice"),
             bg=theme.BG_ALT, fg=theme.ACCENT, font=("Segoe UI", 8, "bold"), padx=10, pady=7, anchor="w", justify="left", wraplength=480,
         )
         gpu_dht_lbl.pack(fill="x", padx=14, pady=(10, 8))
 
         tk.Button(
             c_gpu,
-            text="\u21bb \u041f\u0435\u0440\u0435\u0432\u0456\u0440\u0438\u0442\u0438 \u0437'\u0454\u0434\u043d\u0430\u043d\u043d\u044f \u0437 Mainline DHT \u0442\u0430 \u043e\u043d\u043e\u0432\u0438\u0442\u0438 \u043f\u0456\u0440\u0456\u0432",
+            text=i18n.tr("dht.check"),
             command=lambda: self._publish_seed_to_gh(gpu_dht_lbl),
             bg=theme.BTN_BG, fg=theme.BTN_FG, activebackground=theme.BTN_HOVER, font=("Segoe UI", 9, "bold"), relief="flat", padx=14, pady=8, cursor="hand2",
         ).pack(fill="x", padx=14, pady=(2, 14))
@@ -2899,31 +2878,31 @@ class WalletCabinetDialog(tk.Toplevel):
 
         hdr_r = tk.Frame(c_peers, bg=theme.BG_CARD)
         hdr_r.pack(fill="x", padx=14, pady=(12, 8))
-        tk.Label(hdr_r, text="\U0001f310 \u0410\u043a\u0442\u0438\u0432\u043d\u0456 P2P-\u043f\u0456\u0440\u0438 \u0442\u0430 Mainline DHT", bg=theme.BG_CARD, fg=theme.FG_BRIGHT, font=("Segoe UI", 10, "bold")).pack(side="left")
+        tk.Label(hdr_r, text=i18n.tr("dht.network"), bg=theme.BG_CARD, fg=theme.FG_BRIGHT, font=("Segoe UI", 10, "bold")).pack(side="left")
         tk.Label(
             hdr_r,
-            text=(f"{peers_n} ONLINE" if peers_n > 0 else "SOLO NODE"),
+            text=i18n.tr("dht.known", count=peers_n),
             bg=(theme.DIFF_ADD_BG if peers_n > 0 else theme.BG_INPUT),
             fg=(theme.SUCCESS if peers_n > 0 else theme.PURPLE),
             font=("Segoe UI", 7, "bold"), padx=7, pady=2,
         ).pack(side="right")
 
-        _spec_row(c_peers, "\u041f\u0440\u043e\u0442\u043e\u043a\u043e\u043b \u0432\u0438\u044f\u0432\u043b\u0435\u043d\u043d\u044f:", "Mainline DHT (BEP-5 Kademlia UDP)", theme.PURPLE)
+        _spec_row(c_peers, i18n.tr("dht.protocol"), "Mainline DHT (BEP-5 Kademlia UDP)", theme.PURPLE)
         _spec_row(c_peers, "\u041f\u0440\u043e\u0445\u043e\u0434\u0436\u0435\u043d\u043d\u044f NAT / Firewall:", "STUN + UPnP + UDP Hole Punching", theme.ACCENT)
 
         peers_box = tk.Frame(c_peers, bg=theme.BG_ALT, highlightbackground=theme.BG_INPUT, highlightthickness=1)
         peers_box.pack(fill="both", expand=True, padx=14, pady=(6, 8))
-        tk.Label(peers_box, text="\u0412\u0438\u044f\u0432\u043b\u0435\u043d\u0456 \u0432\u0443\u0437\u043b\u0438 \u0440\u043e\u044e (Swarm Peers):", bg=theme.BG_ALT, fg=theme.FG_DIM, font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=10, pady=(6, 4))
+        tk.Label(peers_box, text=i18n.tr("dht.peers"), bg=theme.BG_ALT, fg=theme.FG_DIM, font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=10, pady=(6, 4))
 
         peers_txt = tk.Text(peers_box, height=5, bg=theme.BG, fg=theme.FG, bd=0, font=("Consolas", 8), padx=8, pady=6)
         peers_txt.pack(fill="both", expand=True, padx=8, pady=(0, 8))
         peers_dict = getattr(p2p, "peers", {}) if p2p is not None else {}
         if not peers_dict:
-            peers_txt.insert("end", "\u2022 \u0412\u0443\u0437\u043e\u043b \u043f\u0440\u0430\u0446\u044e\u0454 \u0432 \u0440\u0435\u0436\u0438\u043c\u0456 Solo Node (\u043f\u043e\u0440\u0442 " + str(getattr(p2p, "port", 38901)) + ").\n\u2022 \u041e\u0447\u0456\u043a\u0443\u0432\u0430\u043d\u043d\u044f \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u043d\u044f \u0456\u043d\u0448\u0438\u0445 GPU-\u0443\u0447\u0430\u0441\u043d\u0438\u043a\u0456\u0432 \u0447\u0435\u0440\u0435\u0437 Kademlia DHT...")
+            peers_txt.insert("end", i18n.tr("dht.empty"))
         else:
             for p_url, p_meta in list(peers_dict.items())[:25]:
-                src_s = p_meta.get("source", "dht") if isinstance(p_meta, dict) else "dht"
-                peers_txt.insert("end", f"\u2713 {p_url}  [{src_s}]\n")
+                src_s = p_meta.get("source", "—") if isinstance(p_meta, dict) else "—"
+                peers_txt.insert("end", f"• {p_url}  [{src_s}]\n")
         peers_txt.configure(state="disabled")
 
         btn_cp_node = tk.Button(
@@ -3034,7 +3013,7 @@ class WalletCabinetDialog(tk.Toplevel):
         _kpi_card(0, "TREASURY RESERVE", f"{self.node.chain.balance(swarm_mesh.OWNER_TREASURY_ADDRESS):,.2f} $CHPOK", "Ed25519 + On-Chain 2FA", theme.ACCENT)
         self._kpi_supply_lbl = _kpi_card(1, "TOTAL SUPPLY / HARD CAP", f"{supply_now:,.0f} / 21M", f"{pct_cap:.2f}% \u0432\u0438\u043f\u0443\u0449\u0435\u043d\u043e (Halving 2.0M)", theme.SUCCESS)
         _kpi_card(2, "CURRENT REWARD RATE", _kpi_rate_val, _kpi_rate_sub, theme.WARN)
-        _kpi_card(3, "GPU TELEMETRY & DHT", tps_disp, f"\u041b\u0456\u043c\u0456\u0442: {lim_tps:.0f} tok/s \u00b7 Zero-IP DHT", theme.PURPLE)
+        _kpi_card(3, i18n.tr("dht.gpu"), tps_disp, i18n.tr("dht.limit", limit=lim_tps), theme.PURPLE)
 
         bar_wrap = tk.Frame(tab_owner, bg=theme.BG_CARD, highlightbackground=theme.BORDER, highlightthickness=1)
         bar_wrap.pack(fill="x", padx=19, pady=(0, 10))
@@ -3215,10 +3194,10 @@ class WalletCabinetDialog(tk.Toplevel):
         right_card.grid(row=0, column=1, sticky="nsew", padx=5)
         tk.Frame(right_card, bg=theme.SUCCESS, height=3).pack(fill="x")
 
-        tk.Label(right_card, text="\u26a1 \u041c\u0435\u0440\u0435\u0436\u0430 Mainline DHT (BEP-5 Zero-IP)", bg=theme.BG_CARD, fg=theme.FG_BRIGHT, font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=14, pady=(10, 3))
+        tk.Label(right_card, text=i18n.tr("dht.public"), bg=theme.BG_CARD, fg=theme.FG_BRIGHT, font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=14, pady=(10, 3))
         dht_stat_lbl = tk.Label(
             right_card,
-            text="\u041f\u0440\u0438\u0432\u0430\u0442\u043d\u0438\u0439 P2P-\u043f\u043e\u0448\u0443\u043a \u0432\u0443\u0437\u043b\u0456\u0432 \u0443 RAM Kademlia DHT \u0431\u0435\u0437 \u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043d\u043d\u044f IP \u043d\u0430 GitHub.",
+            text=i18n.tr("dht.notice"),
             bg=theme.BG_CARD, fg=theme.FG_DIM, font=("Segoe UI", 8), wraplength=430, justify="left",
         )
         dht_stat_lbl.pack(anchor="w", padx=14, pady=(0, 6))
@@ -3229,7 +3208,7 @@ class WalletCabinetDialog(tk.Toplevel):
         owner_tools_row.columnconfigure(1, weight=1)
 
         tk.Button(
-            owner_tools_row, text="\u21bb \u041e\u043f\u0438\u0442\u0430\u0442\u0438 Mainline DHT",
+            owner_tools_row, text=i18n.tr("dht.check"),
             command=lambda: self._publish_seed_to_gh(dht_stat_lbl) if self._require_owner_access() else None,
             bg=theme.BG_INPUT, fg=theme.ACCENT, activebackground=theme.BORDER_SOFT,
             font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=6, cursor="hand2",
