@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "team_id": "blackchpok-maxdev-v1",
+  "worker_key": "w08",
+  "assignment_id": "blackchpok-maxdev-v1-w08-g1",
+  "generation": 1,
+  "branch": "automation/w08-capacity-freshness",
+  "task_id": "AUTO-W08-CAPACITY-FRESHNESS",
+  "roadmap_ids": [
+    "S2",
+    "GPU-04",
+    "GPU-06",
+    "GPU-16",
+    "QA-01"
+  ],
+  "rationale": "A stalled CPU sampler advertises cached availability indefinitely; expiry followed by fresh capacity can also revive a still-running remote lease that never polled during the gap. Make snapshot, recovery streak and gate refresh fail closed without releasing active backend slots.",
+  "dependencies": [
+    "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+  ],
+  "scope_paths": [
+    "blackchpok_ide/codemesh_capacity.py",
+    "blackchpok_ide/provider_admission.py",
+    "tests/test_provider_admission.py"
+  ],
+  "overlap": "No observed peer receipt touches these paths. Canonical changes since seed are docs only.",
+  "lease": {
+    "run_id": "w08-f29b7d831ea94c85a061f53d8b402c6e",
+    "generation": 1,
+    "base_head": "5687be97c5a532357446bd6867132468ee27da93",
+    "scope": [
+      "blackchpok_ide/codemesh_capacity.py",
+      "blackchpok_ide/provider_admission.py",
+      "tests/test_provider_admission.py"
+    ],
+    "started_at": "2026-12-12T22:35:45Z",
+    "expires_at": "2026-12-13T00:35:45Z"
+  },
+  "ready_batches": []
+}
