@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-12T20:54:11+00:00",
-  "last_code_sha": "3355940f24f4f457a957f71bcdac084433c822ee",
-  "source_code_sha": "3355940f24f4f457a957f71bcdac084433c822ee",
+  "updated_at": "2026-12-12T21:01:39+00:00",
+  "last_code_sha": "7c5021ab005429cc0bd962b6cdf83cb81266cc38",
+  "source_code_sha": "7c5021ab005429cc0bd962b6cdf83cb81266cc38",
   "integrated_code_sha": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
   "code_provenance": {
-    "source_sha": "3355940f24f4f457a957f71bcdac084433c822ee",
+    "source_sha": "7c5021ab005429cc0bd962b6cdf83cb81266cc38",
     "integrated_sha": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
-    "source_tree_sha": "a17cc4913a4b77d1a0aa2401f514ba65d5258e7a",
+    "source_tree_sha": "c098d5b13270c4bf06ed88a567d35045e97a2c14",
     "integrated_tree_sha": "042501505bedcf9b4a36f692b2e9d1800a72361a",
     "evidence_ids": [
       "merge-pr28"
@@ -1307,6 +1307,110 @@
       "skips": null,
       "observed_at": "2026-12-12T20:54:11+00:00",
       "summary": "Ordinary chat runs emit scoped file artifacts without OperationContext. MainWindow._present_project_result only renders them; Chat has no result serialization. open_chat/show_history clears the file panel and never restores ordinary results. Queue task results already have separate durable restoration. ChatStore.save uses a daemon debounce, swallows write errors, and orderly shutdown lacks a flush. This is a concrete S1 persistence/recovery gap, not a reason to fabricate real-model acceptance."
+    },
+    {
+      "id": "source-restore-7c50",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "platforms": [
+        "source"
+      ],
+      "skips": null,
+      "summary": "GPT-6.3 Astra implemented bounded ordinary-chat artifact metadata, restored as historical then checked by the existing worker, with exact chat/workspace/turn fences and no tool replay or automatic file opening. Pending chat writes now flush on orderly shutdown; actual save failure has localized default-No close-anyway handling. Existing editor close refusal now occurs before teardown and resets the closing guard, preserving retry. Root published the reviewed four-file implementation.",
+      "subject_sha": "7c5021ab005429cc0bd962b6cdf83cb81266cc38",
+      "subject_tree_sha": "c098d5b13270c4bf06ed88a567d35045e97a2c14",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/7c5021ab005429cc0bd962b6cdf83cb81266cc38",
+      "scope": [
+        "S0",
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1-CHAT-RESULT-RESTORE"
+      ],
+      "environment": "Published source / isolated Linux synthetic files and simulated UI controls; independent source review. No real-model/GPU, live desktop or public network acceptance.",
+      "observed_at": "2026-12-12T21:01:39+00:00"
+    },
+    {
+      "id": "local-restore-7c50",
+      "kind": "manual",
+      "outcome": "passed",
+      "platforms": [
+        "linux"
+      ],
+      "skips": 0,
+      "summary": "Implementation agent ran tests.test_project_results, tests.test_workspace_binding and tests.test_i18n_catalog_contract: 52 passed in 1.493s, zero skips. Seven new cases use actual disposable runner file writes, persisted JSON, fresh store reload, chat switches, external modification/deletion/directory replacement, partial outcomes, malformed/oversized metadata, legacy relative bindings, obsolete worker callbacks, in-flight writer/timer fencing, failed atomic replacement, and close refusal/retry. No live desktop or real model was available; root did not repeat unchanged focused tests.",
+      "checks": [
+        {
+          "name": "Project results, workspace binding and bilingual catalog",
+          "platform": "linux",
+          "tests": 52,
+          "skips": 0
+        }
+      ],
+      "subject_sha": "7c5021ab005429cc0bd962b6cdf83cb81266cc38",
+      "subject_tree_sha": "c098d5b13270c4bf06ed88a567d35045e97a2c14",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/7c5021ab005429cc0bd962b6cdf83cb81266cc38",
+      "scope": [
+        "S0",
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1-CHAT-RESULT-RESTORE"
+      ],
+      "environment": "Published source / isolated Linux synthetic files and simulated UI controls; independent source review. No real-model/GPU, live desktop or public network acceptance.",
+      "observed_at": "2026-12-12T21:01:39+00:00"
+    },
+    {
+      "id": "review-restore-7c50",
+      "kind": "manual",
+      "outcome": "passed",
+      "platforms": [
+        "source"
+      ],
+      "skips": null,
+      "summary": "Independent runtime reviewer and root inspected the final implementation and seven new fixtures; no material blockers remained. Root found and lead corrected a legacy relative-workspace mismatch and the existing late editor-close refusal/_closing guard bug. Reviewer traced later shutdown calls and found no synchronous ChatStore write after the new flush. Both verified bounded historical records, queue separation, background revision checks, dirty-buffer preservation and default-No failure handling. Review was read-only, not another test execution.",
+      "subject_sha": "7c5021ab005429cc0bd962b6cdf83cb81266cc38",
+      "subject_tree_sha": "c098d5b13270c4bf06ed88a567d35045e97a2c14",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/7c5021ab005429cc0bd962b6cdf83cb81266cc38",
+      "scope": [
+        "S0",
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1-CHAT-RESULT-RESTORE"
+      ],
+      "environment": "Published source / isolated Linux synthetic files and simulated UI controls; independent source review. No real-model/GPU, live desktop or public network acceptance.",
+      "observed_at": "2026-12-12T21:01:39+00:00"
+    },
+    {
+      "id": "delivery-static-3355",
+      "kind": "manual",
+      "outcome": "recorded",
+      "subject_sha": "3355940f24f4f457a957f71bcdac084433c822ee",
+      "subject_tree_sha": "a17cc4913a4b77d1a0aa2401f514ba65d5258e7a",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3355940f24f4f457a957f71bcdac084433c822ee",
+      "scope": [
+        "S2",
+        "GPU-11",
+        "GPU-14",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S2-EDITOR-DELIVERY-TRANSACTION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "skips": null,
+      "environment": "Read-only architecture assessment independently checked in source by root; no implementation or execution.",
+      "observed_at": "2026-12-12T21:01:39+00:00",
+      "summary": "codemesh_delivery prepares an immutable scoped text delta and verifies exact bytes without host writes; PieceJournal delivery/group methods are evidence-bound previews; MeshSession stops at pieces_verified. No editor-aware recoverable multi-file commit is connected. Existing result/editor controls can be reused, but a matching digest or group preview alone is neither write/payment authority nor proof of complete real provider/verifier execution."
     }
   ],
   "requirements": [
@@ -2098,7 +2202,7 @@
     {
       "id": "S1-CHAT-RESULT-RESTORE",
       "title": "Restore ordinary chat file results across chat switches and restart",
-      "status": "in_progress",
+      "status": "review",
       "scope": [
         "S1",
         "IDE-02",
@@ -2106,16 +2210,47 @@
         "IDE-08",
         "QA-01"
       ],
-      "next_action": "GPT-6.3 Astra will persist a bounded versioned ordinary-turn artifact projection owned by exact chat/workspace/turn in ChatStore, restore it as historical after open_chat binds the workspace, and reuse the existing background revision checks/actions. Preserve the latest file-bearing turn through text-only follow-ups, honest partial outcomes, dirty editor buffers and obsolete callback fences. Add a serialized flush/error result for orderly shutdown and localized save-failure handling; clear result metadata with cleared history. No task replay, new queue or duplicate journal. Extend existing project-result fixtures with real disposable files/save/reload/switch/failure cases.",
+      "next_action": "Reviewed GPT-6.3 Astra implementation is published at 7c5021a. Root will open one combined integration PR with Light Node opt-in 3355940, inspect applicable CI and preserve exact source/merge provenance. Normal shutdown now flushes chats and checks editor refusal before teardown; restored file rows are historical until fresh bounded checks. Real-model/target-desktop S1 acceptance remains separately blocked.",
       "blocker": "",
       "evidence_ids": [
-        "chat-results-static-3355"
+        "chat-results-static-3355",
+        "source-restore-7c50",
+        "local-restore-7c50",
+        "review-restore-7c50"
       ],
       "affected_paths": [
         "blackchpok_ide/chat_store.py",
         "blackchpok_ide/main_window.py",
         "blackchpok_ide/i18n.py",
         "tests/test_project_results.py"
+      ],
+      "verification_command": "python -m unittest tests.test_project_results tests.test_workspace_binding tests.test_i18n_catalog_contract"
+    },
+    {
+      "id": "S2-EDITOR-DELIVERY-TRANSACTION",
+      "title": "Recoverable CodeMesh text delivery into the existing IDE",
+      "status": "todo",
+      "scope": [
+        "S2",
+        "GPU-11",
+        "GPU-14",
+        "IDE-06",
+        "IDE-08",
+        "QA-01"
+      ],
+      "next_action": "After the current S0/S1 package and remaining baseline inventory, prepare one explicitly approved synthetic/public-only code-job delivery to existing UTF-8 files. Reuse DeliveryManifest, immutable blobs and current independent group evidence. Bind exact workspace/chat/task, approved paths, disk preimages and editor buffer state; reject dirty/stale targets. Add a recoverable multi-file commit with durable preimages, idempotency, interruption recovery and rollback that never overwrites later user edits. Project real committed states into the existing editor/results/embedded Studio with UK/EN messages. Keep pieces verified, group accepted and files delivered distinct. Do not broaden to binary/rename/delete/discovery/settlement or call this complete S2 acceptance; real provider/model/verifier and full-tree acceptance remain required.",
+      "blocker": "",
+      "evidence_ids": [
+        "delivery-static-3355"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/codemesh_delivery.py",
+        "blackchpok_ide/codemesh_journal.py",
+        "blackchpok_ide/codemesh_session.py",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/tabs.py",
+        "blackchpok_ide/live_studio.py",
+        "blackchpok_ide/live_studio_state.py"
       ]
     }
   ],
@@ -2132,13 +2267,13 @@
     }
   ],
   "coordination": {
-    "expected_ref": "3355940f24f4f457a957f71bcdac084433c822ee",
+    "expected_ref": "7c5021ab005429cc0bd962b6cdf83cb81266cc38",
     "force_push_allowed": false,
     "claim": {
       "owner": "GPT-6.3 Astra (/root/astra63_dht), coordinated by /root",
       "agent_model": "gpt-6.3-astra",
       "work_item": "S1-CHAT-RESULT-RESTORE",
-      "expected_ref": "3355940f24f4f457a957f71bcdac084433c822ee",
+      "expected_ref": "7c5021ab005429cc0bd962b6cdf83cb81266cc38",
       "claimed_at": "2026-12-12T20:54:11+00:00",
       "expires_at": "2026-12-12T22:54:11+00:00",
       "paths": [
@@ -2147,7 +2282,7 @@
         "blackchpok_ide/i18n.py",
         "tests/test_project_results.py"
       ],
-      "note": "Transferred from completed/published Light Node patch to the next complete S1 user workflow. Root owns shared state, dashboard, publication and integration; reviewers stay read-only. The final package will include both code tasks before its PR/CI. Preserve all existing release boundaries and recorded unavailable physical acceptance."
+      "note": "GPT-6.3 Astra completed and root published both code tasks. Root now owns combined PR/CI/integration; other agents have finished read-only reviews and no further product edits are underway. S2 delivery is a documented future code gap, not an implemented or accepted feature."
     }
   },
   "release_acceptance": {
