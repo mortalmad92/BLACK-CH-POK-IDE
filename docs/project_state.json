@@ -1,24 +1,24 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-12T20:34:04+00:00",
-  "last_code_sha": "d6b3d8aeaef34d4088611ca7bbdbf569ce4b2ab5",
-  "source_code_sha": "d6b3d8aeaef34d4088611ca7bbdbf569ce4b2ab5",
-  "integrated_code_sha": "268940f9598ff46c04e6ac8eee697974fbdf5fba",
+  "updated_at": "2026-12-12T20:44:11+00:00",
+  "last_code_sha": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
+  "source_code_sha": "dfd76d5aeb076ef71b29a08c561b5929c489fd6a",
+  "integrated_code_sha": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
   "code_provenance": {
-    "source_sha": "d6b3d8aeaef34d4088611ca7bbdbf569ce4b2ab5",
-    "integrated_sha": "268940f9598ff46c04e6ac8eee697974fbdf5fba",
-    "source_tree_sha": "e0104ac7f35755eab3585dcb51bf24a5e8602d28",
-    "integrated_tree_sha": "08114793dd38950ed67c8ff6c9a40e78ef804ee2",
+    "source_sha": "dfd76d5aeb076ef71b29a08c561b5929c489fd6a",
+    "integrated_sha": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
+    "source_tree_sha": "042501505bedcf9b4a36f692b2e9d1800a72361a",
+    "integrated_tree_sha": "042501505bedcf9b4a36f692b2e9d1800a72361a",
     "evidence_ids": [
-      "merge-pr27"
+      "merge-pr28"
     ]
   },
   "work_branch": "automation/agent-runtime",
   "canonical_branch": "integration/design-and-blockchain",
   "pull_request": {
-    "number": 27,
-    "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/27",
+    "number": 28,
+    "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/28",
     "state": "merged",
     "head": "automation/agent-runtime",
     "base": "integration/design-and-blockchain"
@@ -906,6 +906,332 @@
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/d6b3d8aeaef34d4088611ca7bbdbf569ce4b2ab5",
       "observed_at": "2026-12-12T20:34:04+00:00",
       "environment": "Synthetic isolated Linux profile / read-only source review; no public network activation, real local-model or physical platform acceptance."
+    },
+    {
+      "id": "merge-pr28",
+      "kind": "integration",
+      "outcome": "recorded",
+      "subject_sha": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/28",
+      "platforms": [
+        "git"
+      ],
+      "skips": null,
+      "summary": "Root merged PR28 after all five source workflows and all 16 applicable jobs succeeded. Fresh source/base refs were checked before the expected-head merge. Root fetched the result and verified exact source/integration Git tree equality 042501505bedcf9b4a36f692b2e9d1800a72361a. The implementation was produced by GPT-6.3 Astra and independently reviewed.",
+      "subject_tree_sha": "042501505bedcf9b4a36f692b2e9d1800a72361a",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "GPU-02",
+        "QA-01",
+        "S0-DHT-DIAGNOSTIC-CONTAINMENT"
+      ],
+      "observed_at": "2026-12-12T20:41:03+00:00",
+      "environment": "GitHub Actions isolated synthetic profiles and exact Git source/integration review; no public DHT probe or real local-model/GPU acceptance."
+    },
+    {
+      "id": "ci-source-dfd7",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "dfd76d5aeb076ef71b29a08c561b5929c489fd6a",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/dfd76d5aeb076ef71b29a08c561b5929c489fd6a",
+      "platforms": [
+        "linux",
+        "windows",
+        "macos"
+      ],
+      "skips": null,
+      "summary": "Root verified all 16 jobs across five source workflows completed successfully: CodeMesh49023100987, runtime49023101008, portable security49023100988, bilingual catalog49023100989 and handoff49023101041. Linux full passed 960 tests with no skips; Windows full passed 960 with one explicit POSIX-only skip; Windows UI passed 224 including the four new DHT cases. macOS runtime/security and all three catalog jobs succeeded. No full requirement or release acceptance is granted.",
+      "checks": [
+        {
+          "name": "Linux full regression",
+          "platform": "linux",
+          "tests": 960,
+          "skips": 0
+        },
+        {
+          "name": "Windows full regression",
+          "platform": "windows",
+          "tests": 960,
+          "skips": 1
+        },
+        {
+          "name": "Windows UI",
+          "platform": "windows",
+          "tests": 224,
+          "skips": 0
+        }
+      ],
+      "subject_tree_sha": "042501505bedcf9b4a36f692b2e9d1800a72361a",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "GPU-02",
+        "QA-01",
+        "S0-DHT-DIAGNOSTIC-CONTAINMENT"
+      ],
+      "observed_at": "2026-12-12T20:41:03+00:00",
+      "environment": "GitHub Actions isolated synthetic profiles and exact Git source/integration review; no public DHT probe or real local-model/GPU acceptance."
+    },
+    {
+      "id": "ci-linux-dfd7",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "dfd76d5aeb076ef71b29a08c561b5929c489fd6a",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49023100987/job/150789170226",
+      "platforms": [
+        "linux"
+      ],
+      "skips": 0,
+      "summary": "Exact source Linux full regression passed 960 tests in 87.358s with zero skips. Root read the completed job log and confirmed all four DHT cases passed with the UI and broader regression. Checks used an isolated synthetic profile. The source job also recorded actual IDE window startup at 2.245s and normal closure.",
+      "checks": [
+        {
+          "name": "Linux full regression",
+          "platform": "linux",
+          "tests": 960,
+          "skips": 0
+        }
+      ],
+      "subject_tree_sha": "042501505bedcf9b4a36f692b2e9d1800a72361a",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "GPU-02",
+        "QA-01",
+        "S0-DHT-DIAGNOSTIC-CONTAINMENT"
+      ],
+      "observed_at": "2026-12-12T20:41:03+00:00",
+      "environment": "GitHub Actions isolated synthetic profiles and exact Git source/integration review; no public DHT probe or real local-model/GPU acceptance."
+    },
+    {
+      "id": "ci-windows-dfd7",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "dfd76d5aeb076ef71b29a08c561b5929c489fd6a",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49023101008/job/150789169888",
+      "platforms": [
+        "windows"
+      ],
+      "skips": 1,
+      "summary": "Exact source Windows full regression passed 960 tests in 125.550s. The sole explicit skip is POSIX mode-bit behavior whose Windows ACLs are caller-owned. All four DHT cases passed. Separate Windows UI job passed 224 tests without skips; runtime passed 296 with the same POSIX exception.",
+      "checks": [
+        {
+          "name": "Windows full regression",
+          "platform": "windows",
+          "tests": 960,
+          "skips": 1
+        },
+        {
+          "name": "Windows UI",
+          "platform": "windows",
+          "tests": 224,
+          "skips": 0
+        },
+        {
+          "name": "Windows runtime",
+          "platform": "windows",
+          "tests": 296,
+          "skips": 1
+        }
+      ],
+      "subject_tree_sha": "042501505bedcf9b4a36f692b2e9d1800a72361a",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "GPU-02",
+        "QA-01",
+        "S0-DHT-DIAGNOSTIC-CONTAINMENT"
+      ],
+      "observed_at": "2026-12-12T20:41:03+00:00",
+      "environment": "GitHub Actions isolated synthetic profiles and exact Git source/integration review; no public DHT probe or real local-model/GPU acceptance."
+    },
+    {
+      "id": "ci-window-dfd7",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "dfd76d5aeb076ef71b29a08c561b5929c489fd6a",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49023100987/job/150789169869",
+      "platforms": [
+        "windows"
+      ],
+      "skips": null,
+      "summary": "The isolated real Windows IDE window/workspace smoke passed. Root read IDE_SMOKE_WINDOW_OK elapsed_s=27.953 and IDE_SMOKE_NORMAL_CLOSE_OK from the completed source job. This proves the exercised runner window lifecycle, not real-model/GPU behavior or physical desktop acceptance.",
+      "subject_tree_sha": "042501505bedcf9b4a36f692b2e9d1800a72361a",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "GPU-02",
+        "QA-01",
+        "S0-DHT-DIAGNOSTIC-CONTAINMENT"
+      ],
+      "observed_at": "2026-12-12T20:41:03+00:00",
+      "environment": "GitHub Actions isolated synthetic profiles and exact Git source/integration review; no public DHT probe or real local-model/GPU acceptance."
+    },
+    {
+      "id": "ci-i18n-dfd7",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "dfd76d5aeb076ef71b29a08c561b5929c489fd6a",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49023100989",
+      "platforms": [
+        "linux",
+        "windows",
+        "macos"
+      ],
+      "skips": null,
+      "summary": "All three source bilingual catalog jobs completed successfully. The new public-DHT warning and request/result/error states have Ukrainian and English stable IDs and matching named-placeholder contracts. Catalog CI is attached to the source candidate; source and integrated trees are equal.",
+      "subject_tree_sha": "042501505bedcf9b4a36f692b2e9d1800a72361a",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "GPU-02",
+        "QA-01",
+        "S0-DHT-DIAGNOSTIC-CONTAINMENT"
+      ],
+      "observed_at": "2026-12-12T20:41:03+00:00",
+      "environment": "GitHub Actions isolated synthetic profiles and exact Git source/integration review; no public DHT probe or real local-model/GPU acceptance."
+    },
+    {
+      "id": "ci-linux-48a3",
+      "platforms": [
+        "linux"
+      ],
+      "skips": 0,
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49023590328/job/150790756104",
+      "summary": "Root read exact integrated Linux full regression: 960 tests in 83.279s, zero skips, all four DHT cases passed. The actual isolated IDE window startup marker reported 2.886s and normal closure passed. This is synthetic CI/window evidence, not real-model/GPU acceptance.",
+      "checks": [
+        {
+          "name": "Linux full regression",
+          "platform": "linux",
+          "tests": 960,
+          "skips": 0
+        }
+      ],
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
+      "subject_tree_sha": "042501505bedcf9b4a36f692b2e9d1800a72361a",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "GPU-02",
+        "QA-01",
+        "S0-DHT-DIAGNOSTIC-CONTAINMENT"
+      ],
+      "observed_at": "2026-12-12T20:44:11+00:00",
+      "environment": "GitHub Actions push on exact integrated commit; isolated synthetic profiles and real Windows/Linux window lifecycle smoke."
+    },
+    {
+      "id": "ci-windows-48a3",
+      "platforms": [
+        "windows"
+      ],
+      "skips": 1,
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49023590315/job/150790756010",
+      "summary": "Root read exact integrated Windows full regression: 960 tests in 151.952s, one explicit POSIX mode-bit skip, all four DHT cases passed. The separate UI job passed 224 tests with zero skips. The real isolated window smoke job150790756245 reported startup 8.344s and normal closure; full real-model/GPU acceptance remains separate.",
+      "checks": [
+        {
+          "name": "Windows full regression",
+          "platform": "windows",
+          "tests": 960,
+          "skips": 1
+        },
+        {
+          "name": "Windows UI",
+          "platform": "windows",
+          "tests": 224,
+          "skips": 0
+        }
+      ],
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
+      "subject_tree_sha": "042501505bedcf9b4a36f692b2e9d1800a72361a",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "GPU-02",
+        "QA-01",
+        "S0-DHT-DIAGNOSTIC-CONTAINMENT"
+      ],
+      "observed_at": "2026-12-12T20:44:11+00:00",
+      "environment": "GitHub Actions push on exact integrated commit; isolated synthetic profiles and real Windows/Linux window lifecycle smoke."
+    },
+    {
+      "id": "ci-macos-security-48a3",
+      "platforms": [
+        "macos"
+      ],
+      "skips": 0,
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49023590420/job/150790756248",
+      "summary": "Root read successful integrated macOS portable key security (28 tests), mock-provider credential-store contracts (81) and synthetic historical-ledger compatibility (89), all without skips. The separate macOS targeted runtime job also completed successfully. No macOS GUI or physical secure-store acceptance is claimed.",
+      "checks": [
+        {
+          "name": "Portable key security",
+          "platform": "macos",
+          "tests": 28,
+          "skips": 0
+        },
+        {
+          "name": "Credential-store mock-provider contracts",
+          "platform": "macos",
+          "tests": 81,
+          "skips": 0
+        },
+        {
+          "name": "Historical ledger compatibility",
+          "platform": "macos",
+          "tests": 89,
+          "skips": 0
+        }
+      ],
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
+      "subject_tree_sha": "042501505bedcf9b4a36f692b2e9d1800a72361a",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "GPU-02",
+        "QA-01",
+        "S0-DHT-DIAGNOSTIC-CONTAINMENT"
+      ],
+      "observed_at": "2026-12-12T20:44:11+00:00",
+      "environment": "GitHub Actions push on exact integrated commit; isolated synthetic profiles and real Windows/Linux window lifecycle smoke."
+    },
+    {
+      "id": "ci-snapshot-48a3",
+      "platforms": [
+        "linux",
+        "windows",
+        "macos"
+      ],
+      "skips": null,
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/48a314718e653916a6e4c54d7330bd2297a5d2e9",
+      "summary": "Root verified all four integration-push workflows and all 13 jobs completed successfully: runtime49023590315, CodeMesh49023590328, portable security49023590420 and handoff49023590249. All five source workflows/16 jobs also passed before merging; the three-platform catalog result belongs to that source candidate and is applicable through the recorded identical source/merge tree. No pending job remains in this product-code integration snapshot. The one Windows POSIX-only skip and outstanding real-model/GPU/full macOS GUI/release acceptance remain explicit.",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
+      "subject_tree_sha": "042501505bedcf9b4a36f692b2e9d1800a72361a",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "GPU-02",
+        "QA-01",
+        "S0-DHT-DIAGNOSTIC-CONTAINMENT"
+      ],
+      "observed_at": "2026-12-12T20:44:11+00:00",
+      "environment": "GitHub Actions push on exact integrated commit; isolated synthetic profiles and real Windows/Linux window lifecycle smoke."
     }
   ],
   "requirements": [
@@ -1087,7 +1413,11 @@
         "dht-static-2689",
         "ci-windows-2689",
         "ci-linux-2689",
-        "ci-snapshot-2689"
+        "ci-snapshot-2689",
+        "source-dht-d6b3",
+        "merge-pr28",
+        "ci-source-dfd7",
+        "ci-snapshot-48a3"
       ]
     },
     {
@@ -1359,7 +1689,11 @@
         "merge-pr27",
         "ci-windows-2689",
         "ci-linux-2689",
-        "ci-snapshot-2689"
+        "ci-snapshot-2689",
+        "source-dht-d6b3",
+        "merge-pr28",
+        "ci-source-dfd7",
+        "ci-snapshot-48a3"
       ]
     }
   ],
@@ -1376,7 +1710,11 @@
         "merge-pr27",
         "ci-windows-be5",
         "ci-linux-be5",
-        "ci-snapshot-2689"
+        "ci-snapshot-2689",
+        "source-dht-d6b3",
+        "merge-pr28",
+        "ci-source-dfd7",
+        "ci-snapshot-48a3"
       ]
     },
     {
@@ -1547,7 +1885,7 @@
         "NET-02",
         "QA-01"
       ],
-      "next_action": "The imported reward route is integrated and IDE diagnostic containment is in review. The next concrete source finding is S0-LIGHT-DHT-DEFAULT-OPT-IN: separate library defaults still announce although its CLI is already opt-in. Implement that bounded contract fix before resuming the remaining sharing/admission inventory. Do not repeat the completed IDE diagnostic patch or claim the entire S0 audit complete.",
+      "next_action": "Imported legacy reward admission and IDE DHT diagnostics are now integrated. Continue S0-LIGHT-DHT-DEFAULT-OPT-IN, the independently traced separate library default/strict opt-in contract, then resume the remaining sharing/admission inventory. The existing Light Node CLI is already opt-in; do not imply it was automatically publishing. Do not repeat completed patches or claim the full S0 audit is accepted.",
       "blocker": "",
       "evidence_ids": [
         "local-admission-b295",
@@ -1559,7 +1897,13 @@
         "ci-linux-2689",
         "ci-snapshot-2689",
         "source-dht-d6b3",
-        "light-dht-static-d6b3"
+        "light-dht-static-d6b3",
+        "merge-pr28",
+        "ci-source-dfd7",
+        "ci-linux-48a3",
+        "ci-windows-48a3",
+        "ci-macos-security-48a3",
+        "ci-snapshot-48a3"
       ]
     },
     {
@@ -1617,7 +1961,7 @@
     {
       "id": "S0-DHT-DIAGNOSTIC-CONTAINMENT",
       "title": "Keep wallet/header DHT diagnostics from implicitly announcing a service",
-      "status": "review",
+      "status": "done",
       "scope": [
         "S0",
         "P0",
@@ -1625,13 +1969,23 @@
         "GPU-02",
         "QA-01"
       ],
-      "next_action": "Reviewed GPT-6.3 Astra implementation is published at d6b3d8a. Root will open the coherent source PR into integration/design-and-blockchain, inspect applicable CI, integrate after required checks, and record exact candidate/merge provenance. Do not rerun unchanged focused tests merely to update handoff records. The seven-second limit bounds UI waiting, not OS DNS termination.",
+      "next_action": "Completed by GPT-6.3 Astra, independently reviewed and merged in PR28. Reuse the registered correlated-token and lifecycle cases. Both IDE controls perform non-announcing diagnostic lookup only, without adopting/saving/synchronizing candidates. Continue S0-LIGHT-DHT-DEFAULT-OPT-IN; do not repeat this completed IDE callback patch. The UI wait is bounded to seven seconds while an OS DNS call may outlive it and retain the single worker slot.",
       "blocker": "",
       "evidence_ids": [
         "dht-static-2689",
         "source-dht-d6b3",
         "local-dht-d6b3",
-        "review-dht-d6b3"
+        "review-dht-d6b3",
+        "merge-pr28",
+        "ci-source-dfd7",
+        "ci-linux-dfd7",
+        "ci-windows-dfd7",
+        "ci-window-dfd7",
+        "ci-i18n-dfd7",
+        "ci-linux-48a3",
+        "ci-windows-48a3",
+        "ci-macos-security-48a3",
+        "ci-snapshot-48a3"
       ],
       "affected_paths": [
         "blackchpok_ide/dht_discovery.py",
@@ -1665,7 +2019,7 @@
       ]
     }
   ],
-  "active_work_item": "S0-DHT-DIAGNOSTIC-CONTAINMENT",
+  "active_work_item": "S0-LIGHT-DHT-DEFAULT-OPT-IN",
   "partial_work": [
     {
       "work_item": "DOCS-PUBLISH-FULL",
@@ -1678,26 +2032,9 @@
     }
   ],
   "coordination": {
-    "expected_ref": "d6b3d8aeaef34d4088611ca7bbdbf569ce4b2ab5",
+    "expected_ref": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
     "force_push_allowed": false,
-    "claim": {
-      "owner": "GPT-6.3 Astra (/root/astra63_dht), coordinated by /root",
-      "work_item": "S0-DHT-DIAGNOSTIC-CONTAINMENT",
-      "expected_ref": "d6b3d8aeaef34d4088611ca7bbdbf569ce4b2ab5",
-      "claimed_at": "2026-12-12T20:28:12+00:00",
-      "expires_at": "2026-12-12T22:28:12+00:00",
-      "agent_model": "gpt-6.3-astra",
-      "paths": [
-        "blackchpok_ide/dht_discovery.py",
-        "blackchpok_ide/dht_diagnostic.py",
-        "blackchpok_ide/header_bar.py",
-        "blackchpok_ide/wallet_dialog.py",
-        "blackchpok_ide/i18n.py",
-        "tests/test_dht_diagnostic.py",
-        "run_tests.py"
-      ],
-      "note": "GPT-6.3 Astra implementation is published and independently reviewed. Root now coordinates the source PR, CI observation and integration; implementation agents are no longer editing. The next Light Node task is recorded but not claimed or implemented."
-    }
+    "claim": null
   },
   "release_acceptance": {
     "status": "open"
@@ -1707,19 +2044,20 @@
     "note": "No production activation, migration, live rewards/transfers or main merge is granted by this progress record."
   },
   "ci_snapshot": {
-    "subject_sha": "268940f9598ff46c04e6ac8eee697974fbdf5fba",
-    "observed_at": "2026-12-10T11:15:14+00:00",
+    "subject_sha": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
+    "observed_at": "2026-12-12T20:44:11+00:00",
     "successful_jobs": 13,
     "failed_jobs": 0,
     "cancelled_jobs": 0,
     "pending_jobs": 0,
     "evidence_ids": [
-      "ci-snapshot-2689",
-      "ci-windows-2689",
-      "ci-linux-2689",
-      "ci-macos-security-2689",
-      "ci-macos-runtime-2689"
+      "ci-linux-48a3",
+      "ci-windows-48a3",
+      "ci-macos-security-48a3",
+      "ci-snapshot-48a3",
+      "ci-source-dfd7",
+      "ci-i18n-dfd7"
     ],
-    "note": "Latest verified product-code integration: four push workflows, all 13 jobs successful. Exact source/merge tree equality is recorded. Historic queued source macOS observations are explicitly superseded by the successful integrated-code platform checks. Later documentation-only checkpoints do not change this product baseline; recheck live refs/PR/CI before acting. Real model/GPU, full macOS GUI and release acceptance remain separate. New DHT implementation d6b3d8a is published but awaits its own CI and integration; this historical snapshot must not be attributed to the new code."
+    "note": "Latest verified product-code integration: all four push workflows and all 13 jobs successful; source PR additionally passed all five workflows/16 jobs, including the three-platform bilingual catalog. Exact source/integration tree equality is recorded. Later documentation-only handoff commits do not change this product baseline. Windows has one explicit POSIX-only test skip; real-model/GPU, full macOS GUI and release acceptance remain separate. Recheck live refs/PR/CI before new work."
   }
 }
