@@ -5,23 +5,34 @@
   "assignment_id": "blackchpok-maxdev-v1-w09-g1",
   "generation": 1,
   "branch": "automation/w09-delivery-preflight",
-  "task_id": "AUTO-W09-DELIVERY-PREFLIGHT",
+  "task_id": "AUTO-W09-DELIVERY-SNAPSHOT-FENCE",
   "roadmap_ids": [
     "S2",
     "GPU-11",
     "GPU-14",
     "GPU-17"
   ],
-  "rationale": "Existing verify_delivered_file checks one file only; add complete read-only manifest preflight with explicit clean editor metadata, exact allowed paths, verified immutable staged bytes and conflict reporting before any future apply.",
+  "rationale": "Preflight trusts read_current adapter and pins editor state; provide descriptor-relative bounded local reader and fresh editor/disk identity comparison before any future journal-backed apply. No workspace writes.",
   "dependencies": [
-    "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+    "w09-g1-delivery-preflight-01"
   ],
   "scope_paths": [
     "blackchpok_ide/codemesh_delivery.py",
     "tests/test_codemesh.py"
   ],
-  "overlap": "No observed peer receipt overlaps these files; w05 owns project result UI, not this pure preflight.",
-  "lease": null,
+  "overlap": "No observed peer receipt touches delivery module or test; W05 editor UI remains separate. No integration glue needed for this read-only package.",
+  "lease": {
+    "run_id": "w09-g1-20261213T014253-9d1f67bc",
+    "generation": 1,
+    "base_head": "afdf994f49d4bb47ea22d4d35fcc20aa9bee2579",
+    "scope": [
+      "blackchpok_ide/codemesh_delivery.py",
+      "tests/test_codemesh.py"
+    ],
+    "started_at": "2026-12-12T23:42:53Z",
+    "expires_at": "2026-12-13T02:42:53Z",
+    "state": "implementing"
+  },
   "ready_batches": [
     {
       "batch_id": "w09-g1-delivery-preflight-01",
