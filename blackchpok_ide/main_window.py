@@ -4524,6 +4524,8 @@ class BlackChpokIDE(tk.Tk):
         # Bind every subsystem before restoring the chat's model context.
         self._apply_workspace(folder)
         self._load_chat_context(chat_id)
+        if chat.project_result is not None:
+            self._restore_chat_project_result(chat.project_result)
         self.chat_list.refresh()
         self._sync_chat_title()
         self._sync_chat_model()
@@ -6716,6 +6718,13 @@ class BlackChpokIDE(tk.Tk):
             return False
         if scope.get("live") and scope.get("turn_id") != getattr(self.agent, "_project_turn_id", ""):
             return False
+        if "restore_turn" in scope:
+            chat = self.chat_store.active()
+            record = chat.project_result if chat else None
+            if (record is None or record.turn_id != scope.get("turn_id")
+                    or path_key(chat.workspace) != path_key(scope["workspace"])
+                    or scope["restore_turn"] != getattr(self.agent, "_project_turn_id", "")):
+                return False
         task_id = scope.get("task_id", "")
         if task_id:
             task = self.task_queue.get(task_id)
@@ -6736,15 +6745,33 @@ class BlackChpokIDE(tk.Tk):
         scope["truncated"] = data.get("truncated") is True
         if not self._project_result_scope_current(scope):
             return
-        previous = getattr(self.chat, "_project_result_scope", {})
-        if (previous and not previous.get("live")
-                and previous.get("task_id") != scope["task_id"]):
-            return  # Keep the task history the user is explicitly inspecting.
         try:
             rows = project_results.parse_artifacts(data.get("artifacts", []))
         except (TypeError, ValueError):
             return
         status = str(data.get("task_status") or "running")
+        if rows and not scope["task_id"] and scope["chat_id"]:
+            # Ordinary runs have no queue context. Retain the last file-bearing
+            # turn even if a text-only reply follows or task history is open.
+            owner = self.chat_store.active()
+            if (not owner or scope["dispatch_id"]
+                    or scope["chat_id"] != getattr(self.agent, "_project_chat_id", "")
+                    or getattr(self.agent, "_operation_context", None) is not None):
+                return
+            record = chat_store.ChatProjectResult.parse({
+                "version": 1, "chat_id": scope["chat_id"], "workspace": scope["workspace"],
+                "turn_id": scope["turn_id"], "truncated": scope["truncated"],
+                "outcome": status if data.get("complete") is True else "interrupted",
+                "artifacts": rows,
+            }, owner.id, owner.workspace)
+            if record is None:
+                return
+            owner.project_result = record
+            self.chat_store.save()
+        previous = getattr(self.chat, "_project_result_scope", {})
+        if (previous.get("task_id") and not previous.get("live")
+                and previous.get("task_id") != scope["task_id"]):
+            return  # Keep the task history the user is explicitly inspecting.
         task = self.task_queue.get(scope["task_id"]) if scope["task_id"] else None
         if task is not None and not task.active:
             status = task.status
@@ -6753,6 +6780,18 @@ class BlackChpokIDE(tk.Tk):
                                        activate=first_files)
         if data.get("complete") and rows:
             self.file_tree.refresh()
+
+    def _restore_chat_project_result(self, record: chat_store.ChatProjectResult) -> None:
+        """Display observations first. Recheck bytes off Tk before enabling actions."""
+        scope = {"workspace": record.workspace, "chat_id": record.chat_id,
+                 "task_id": "", "dispatch_id": "", "turn_id": record.turn_id,
+                 "live": False, "truncated": record.truncated,
+                 "restore_turn": getattr(self.agent, "_project_turn_id", "")}
+        if not self._project_result_scope_current(scope):
+            return
+        self.chat.show_project_results(record.artifacts, scope=scope,
+                                       task_status=record.outcome, activate=True)
+        self._refresh_project_results()
 
     def _show_task_project_results(self, task, path: str = "") -> None:
         """Restore task results as historical records, then check them in a worker."""
@@ -11000,12 +11039,31 @@ class BlackChpokIDE(tk.Tk):
             self._save_chat_context(self._active_chat_id())
         except Exception:  # noqa: BLE001 - закриття не має падати
             LOG.debug("Контекст чату не збережено", exc_info=True)
+        if not self.chat_store.flush():
+            try:
+                discard = messagebox.askyesno(
+                    i18n.tr("result.save_failed_title"), i18n.tr("result.save_failed_close"),
+                    parent=self, default=messagebox.NO, icon=messagebox.WARNING)
+            except tk.TclError:
+                discard = False
+            if not discard:
+                self._closing = False
+                return
         # Автономний режим має завершитись коректно: файл дописується й
         # зберігається, задачі агента знімаються з черги. Інакше наступний
         # запуск починався б із «обірваної» правки.
         try:
             if self.autonomous_engine.active:
                 self._save_all_silently()
+        except Exception:
+            LOG.debug("Could not save autonomous edits before closing", exc_info=True)
+        # A modified unnamed tab or a failed save can veto close. Keep the
+        # application, timers and workers intact so the user can retry.
+        if not self.tabs.close_all():
+            self._closing = False
+            return
+        try:
+            if self.autonomous_engine.active:
                 self.autonomous_engine.confirm_stop(
                     reason="Автономний режим вимкнено разом із застосунком.")
         except Exception:  # noqa: BLE001 - закриття не має падати
@@ -11125,12 +11183,6 @@ class BlackChpokIDE(tk.Tk):
             pulse.forget_ticker(self)
         except Exception:  # noqa: BLE001
             pass
-        if not self.tabs.close_all():
-            # Користувач відмовився закривати незбережені файли — вікно
-            # лишається. Модель НЕ зупиняємо: робота продовжується. Але
-            # якщо він усе ж закриє програму інакше (диспетчер задач),
-            # спрацює ``atexit``-хук, зареєстрований у конструкторі.
-            return
         # ── ВІДЕОКАРТА — ПЕРШИМ ДІЛОМ ───────────────────────────────────────
         #
         # Навіщо саме тут. ``llama-server`` тримає 8–11 ГБ VRAM. Якщо його не

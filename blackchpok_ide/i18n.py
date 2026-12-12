@@ -341,6 +341,11 @@ _STRINGS.update({
     "result.action_unavailable": {"uk": "Цей файл зараз недоступний для перегляду. Оновіть його стан.", "en": "This file is currently unavailable for inspection. Refresh its state."},
     "result.diff_unavailable": {"uk": "Немає достатніх доказів попередньої ревізії для порівняння.", "en": "There is insufficient evidence of the earlier revision to show a comparison."},
     "result.preview_unavailable": {"uk": "Не вдалося безпечно показати цей файл. Вміст відсутній, змінився або перевищує обмеження перегляду.", "en": "This file could not be safely displayed. Its content is missing, changed, or exceeds the preview limit."},
+    "result.save_failed_title": {"uk": "Не вдалося зберегти чати", "en": "Could not save chats"},
+    "result.save_failed_close": {
+        "uk": "Останні повідомлення та записи про результати роботи з файлами можуть бути втрачені. Закрити IDE попри це?",
+        "en": "Recent messages and file result history may be lost. Close the IDE anyway?",
+    },
     "result.scope_changed": {"uk": "Активний чат або завдання змінилося. Перегляд скасовано.", "en": "The active chat or task changed. Inspection was cancelled."},
     "result.outcome.replied": {"uk": "Відповідь надано", "en": "Reply provided"},
     "result.outcome.result_ready": {"uk": "Результат відповідає умовам цього кроку", "en": "The result meets this step's requirements"},
