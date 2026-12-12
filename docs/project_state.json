@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-12T21:12:27+00:00",
+  "updated_at": "2026-12-12T21:43:08+00:00",
   "last_code_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
   "source_code_sha": "f4367bd54ef316be7d7047b288aa602dcee0055d",
   "integrated_code_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
@@ -2458,7 +2458,7 @@
         "NET-02",
         "QA-01"
       ],
-      "next_action": "Legacy reward admission, IDE DHT diagnostics and the separate Light Node DHT opt-in are integrated. The focused read-only continuation found S0-LOCAL-CHAIN-REQUEST-LIFETIME, a reachable loopback availability/shutdown gap; implement that bounded task next. Then resume remaining sharing/admission/disclosure inventory. Private legacy discovery helpers remain dormant by current caller tracing and are not established as an active public disclosure route. Do not repeat completed patches or claim the entire S0 audit accepted.",
+      "next_action": "Current bounded S0 fixes are delegated to w01 (local chain request lifetime) and w02 (CodeMesh transport deadlines). Respect their published ownership; coordinator integrates results and then resumes remaining sharing/admission/disclosure inventory. Earlier reward/DHT patches remain done. No full S0 acceptance is claimed.",
       "blocker": "",
       "evidence_ids": [
         "local-admission-b295",
@@ -2656,7 +2656,7 @@
         "IDE-08",
         "QA-01"
       ],
-      "next_action": "After the remaining S0 baseline work, prepare one explicitly approved synthetic/public-only code-job delivery to existing UTF-8 files. Reuse DeliveryManifest, immutable blobs and current independent group evidence. Bind exact workspace/chat/task, approved paths, disk preimages and editor buffer state; reject dirty/stale targets. Add a recoverable multi-file commit with durable preimages, idempotency, interruption recovery and rollback that never overwrites later user edits. Project real committed states into the existing editor/results/embedded Studio with UK/EN messages. Keep pieces verified, group accepted and files delivered distinct. Do not broaden to binary/rename/delete/discovery/settlement or call this complete S2 acceptance; real provider/model/verifier and full-tree acceptance remain required.",
+      "next_action": "Worker w09 prepares only the pure all-file delivery preflight in its claimed module. Coordinator retains the complete recoverable editor transaction, journals/host glue and formal prerequisite checks. After remaining S0 baseline work, finish the existing public/synthetic text delivery slice with group evidence, workspace/chat/task/path/preimage/buffer fencing, durable preimages, idempotency and recovery that never overwrites later user edits. No workspace writes, payment authority or complete S2 acceptance follows from preflight alone.",
       "blocker": "",
       "evidence_ids": [
         "delivery-static-3355"
@@ -2681,7 +2681,7 @@
         "NET-02",
         "QA-01"
       ],
-      "next_action": "Claim the listed paths, then implement a shared absolute budget for client-driven request reads (request line, headers and body) in explicitly started loopback review/serve modes. On shutdown, interrupt outstanding client I/O while safely draining any already accepted ledger operation; preserve exclusive listener ownership, authenticated native-session lifecycle and fail-closed routing. Do not solve this by abandoning handler threads. Use disposable synthetic profiles for partial headers, trickling bodies, eight-slot exhaustion/recovery, close during a pending read and normal authenticated control afterward. This is a read-only identified gap; no patch or runtime demonstration is present yet.",
+      "next_action": "Delegated to w01 in automation/w01-chain-lifetime. Before editing, read the current assignment/expiry under coordination.automation_team; do not overlap its owner. Реалізуй загальний строк читання локального HTTP-запиту від request line до body та зупинку очікуваного клієнтського I/O під час закриття review/serve. Збережи завершення вже прийнятих ledger-операцій, 8 слотів, exclusive listener, автентифікацію і non-daemon lifecycle. Перевір на синтетичному loopback; без публічного listener. Після цього координатор може видати наступний пакет запуску/встановлення. Publish code/receipt for coordinator integration, not a separate integration PR.",
       "blocker": "",
       "evidence_ids": [
         "local-http-static-f436"
@@ -2692,6 +2692,194 @@
         "blackchpok_ide/swarm_p2p.py",
         "tests/test_ledger_audit.py",
         "tests/test_2fa_binding_protocol.py"
+      ],
+      "delegated_worker": "w01"
+    },
+    {
+      "id": "AUTO-W02-MESH-TIMEOUTS",
+      "title": "BlackChpok — мережевий транспорт",
+      "status": "todo",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "QA-01"
+      ],
+      "next_action": "Delegated to w02 in automation/w02-mesh-timeouts. Before editing, read the current assignment/expiry under coordination.automation_team; do not overlap its owner. Перевір відсутність загального deadline у явному loopback CodeMesh listener. Реалізуй обмеження TLS handshake та керованих клієнтом HTTP-читань, щоб повільне з'єднання звільняло обробник. Збережи TLS, signed frames, disclosure/authentication, припинення і коректну зупинку. Без WAN-активації; лише синтетичний loopback. Publish code/receipt for coordinator integration, not a separate integration PR.",
+      "blocker": "",
+      "evidence_ids": [],
+      "affected_paths": [
+        "blackchpok_ide/codemesh_transport.py",
+        "tests/test_codemesh_network.py"
+      ],
+      "delegated_worker": "w02"
+    },
+    {
+      "id": "AUTO-W03-MEMORY-CONTEXT",
+      "title": "BlackChpok — пам’ять і контекст",
+      "status": "todo",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "QA-01"
+      ],
+      "next_action": "Delegated to w03 in automation/w03-memory-context. Before editing, read the current assignment/expiry under coordination.automation_team; do not overlap its owner. Перевір _from_context та фактичний формат producer metadata: джерельний перегляд виявив рядки знаків питання як маркери епізодів/обмежень. Виправ відбір за структурованими kind/critical даними та підтвердженими legacy labels, обмеж доданий provenance-текст, збережи важливі constraints і виключи нерелевантні епізоди. Працюй із синтетичною локальною пам'яттю; якщо спостереження вже виправлено, обери погоджений актуальний дефект у цьому модулі. Publish code/receipt for coordinator integration, not a separate integration PR.",
+      "blocker": "",
+      "evidence_ids": [],
+      "affected_paths": [
+        "blackchpok_ide/memory_bridge.py",
+        "tests/test_context_policy.py"
+      ],
+      "delegated_worker": "w03"
+    },
+    {
+      "id": "AUTO-W04-TOOL-BUDGET",
+      "title": "BlackChpok — інструменти агента",
+      "status": "todo",
+      "scope": [
+        "S1",
+        "IDE-03",
+        "QA-01"
+      ],
+      "next_action": "Delegated to w04 in automation/w04-tool-budget. Before editing, read the current assignment/expiry under coordination.automation_team; do not overlap its owner. Перевір eager_schemas: перша завелика external schema не повинна безпідставно прибирати пізніші інструменти, які вміщуються у бюджет. Реалізуй детермінований добір із пріоритетом core/explicitly loaded/discovery tools; збережи точні бюджетні межі, дозволи та семантику виконання. Перевір конкретну втрату доступного інструмента, а не лише число тестів. Publish code/receipt for coordinator integration, not a separate integration PR.",
+      "blocker": "",
+      "evidence_ids": [],
+      "affected_paths": [
+        "blackchpok_ide/tool_lazy.py",
+        "tests/test_tool_registry_budget.py"
+      ],
+      "delegated_worker": "w04"
+    },
+    {
+      "id": "AUTO-W05-FILES-NAVIGATION",
+      "title": "BlackChpok — файлові результати",
+      "status": "todo",
+      "scope": [
+        "S1",
+        "IDE-06",
+        "IDE-08",
+        "QA-01"
+      ],
+      "next_action": "Delegated to w05 in automation/w05-files-view. Before editing, read the current assignment/expiry under coordination.automation_team; do not overlap its owner. Перевір 64 видимі рядки для контракту до128 retained artifacts. Реалізуй легку обмежену навігацію до решти збережених файлів без втрати selection, exact revision, dirty-buffer і refresh fences, не приховуй backend truncation. Збережи відновлення чатів із PR29. Запропонуй потрібні UA/EN ключі координатору; не редагуй загальний каталог. Publish code/receipt for coordinator integration, not a separate integration PR.",
+      "blocker": "",
+      "evidence_ids": [],
+      "affected_paths": [
+        "blackchpok_ide/project_results_view.py",
+        "tests/test_project_results.py"
+      ],
+      "delegated_worker": "w05"
+    },
+    {
+      "id": "AUTO-W06-STUDIO-CODE",
+      "title": "BlackChpok — Live Studio",
+      "status": "todo",
+      "scope": [
+        "S1",
+        "S2",
+        "IDE-08",
+        "GPU-17",
+        "QA-01"
+      ],
+      "next_action": "Delegated to w06 in automation/w06-studio-code. Before editing, read the current assignment/expiry under coordination.automation_team; do not overlap its owner. Додай chat-bound read-only відображення звичайної code-сесії CodeMesh у наявному embedded Studio на підставі справжніх snapshot-контрактів. Зараз MeshSession підтримує code і mixed, а Studio-підключення обмежене mixed; звір актуальний код. Розділяй pieces_verified, accepted, delivered і payment; без вигаданих станів. Host glue і нові переклади передай координатору; жодних окремих вікон. Publish code/receipt for coordinator integration, not a separate integration PR.",
+      "blocker": "",
+      "evidence_ids": [],
+      "affected_paths": [
+        "blackchpok_ide/live_studio.py",
+        "blackchpok_ide/live_studio_state.py",
+        "tests/test_live_studio_state.py"
+      ],
+      "delegated_worker": "w06"
+    },
+    {
+      "id": "AUTO-W07-IMPACT-GATES",
+      "title": "BlackChpok — залежності коду",
+      "status": "todo",
+      "scope": [
+        "S2",
+        "GPU-15",
+        "GPU-14",
+        "QA-01"
+      ],
+      "next_action": "Delegated to w07 in automation/w07-impact-gates. Before editing, read the current assignment/expiry under coordination.automation_team; do not overlap its owner. Перевір verification_plan: path-critical правила мають враховувати також уражені reverse dependencies, навіть якщо їхній risk tag normal. Реалізуй правильну ескалацію до необхідного повного gate за графом залежностей. Збережи frozen quality contract і remote-only виконання, не послаблюй перевірки. Це код планувальника перевірок, не роль для повторних запусків CI. Publish code/receipt for coordinator integration, not a separate integration PR.",
+      "blocker": "",
+      "evidence_ids": [],
+      "affected_paths": [
+        "blackchpok_ide/codemesh_impact.py",
+        "tests/test_codemesh_incremental.py"
+      ],
+      "delegated_worker": "w07"
+    },
+    {
+      "id": "AUTO-W08-CAPACITY-FRESHNESS",
+      "title": "BlackChpok — ресурси провайдера",
+      "status": "todo",
+      "scope": [
+        "S1",
+        "S2",
+        "GPU-05",
+        "QA-01"
+      ],
+      "next_action": "Delegated to w08 in automation/w08-capacity-freshness. Before editing, read the current assignment/expiry under coordination.automation_team; do not overlap its owner. Перевір CapacityMonitor.snapshot() при зупиненому sampling: cached availability має чесно відображати прострочене спостереження згідно admission lease. Реалізуй unavailable/recovery/owner-busy/stop переходи без розширення admission або прихованого запуску роботи. CPU sampling не є дозволом чи доказом GPU-готовності. Publish code/receipt for coordinator integration, not a separate integration PR.",
+      "blocker": "",
+      "evidence_ids": [],
+      "affected_paths": [
+        "blackchpok_ide/codemesh_capacity.py",
+        "tests/test_provider_admission.py"
+      ],
+      "delegated_worker": "w08"
+    },
+    {
+      "id": "AUTO-W09-DELIVERY-PREFLIGHT",
+      "title": "BlackChpok — доставка CodeMesh",
+      "status": "todo",
+      "scope": [
+        "S2",
+        "GPU-11",
+        "IDE-06",
+        "QA-01"
+      ],
+      "next_action": "Delegated to w09 in automation/w09-delivery-preflight. Before editing, read the current assignment/expiry under coordination.automation_team; do not overlap its owner. Реалізуй чисту all-file preflight перевірку delivery manifest: дозволені шляхи, поточні preimages, передані editor-state metadata та immutable staged blobs. Відхиляй missing/stale/dirty target до записів і повертай конкретні конфлікти. Це готова складова наступної recoverable delivery transaction; не застосовуй workspace-записи без окремо завершених recovery/group-evidence/editor gates, не видавай preflight за завершений S2. Publish code/receipt for coordinator integration, not a separate integration PR.",
+      "blocker": "",
+      "evidence_ids": [],
+      "affected_paths": [
+        "blackchpok_ide/codemesh_delivery.py",
+        "tests/test_codemesh.py"
+      ],
+      "delegated_worker": "w09"
+    },
+    {
+      "id": "NEXT-MODEL-CONTEXT-EVIDENCE",
+      "title": "BlackChpok — контекст моделі",
+      "status": "todo",
+      "scope": [
+        "S1",
+        "IDE-05",
+        "QA-01"
+      ],
+      "next_action": "Unassigned candidate after an existing worker frees its scope. No additional automation was created beyond the confirmed limit of10. Coordinator must check priority/dependencies and issue a new disjoint assignment before implementation. Перевір test_context, який оцінює довжину через повтори та просить модель порахувати. Виправ результати готовності: відрізняй фактичне приймання prompt, пошук синтетичних маркерів, недоступний token accounting і лише оцінку довжини. Не називай оцінку доведеним context limit. Без автоматичного завантаження моделі чи нового зовнішнього provider.",
+      "blocker": "",
+      "evidence_ids": [],
+      "affected_paths": [
+        "blackchpok_ide/model_verify.py",
+        "tests/test_model_readiness.py"
+      ]
+    },
+    {
+      "id": "NEXT-MEDIA-DELIVERY-PREFLIGHT",
+      "title": "BlackChpok — перевірка зображень",
+      "status": "todo",
+      "scope": [
+        "S2",
+        "S3",
+        "GPU-19",
+        "QA-01"
+      ],
+      "next_action": "Unassigned candidate after an existing worker frees its scope. No additional automation was created beyond the confirmed limit of10. Coordinator must check priority/dependencies and issue a new disjoint assignment before implementation. Перевір validate_delivery/decode_png_worker і реалізуй окрему worker-side all-asset preflight для exact approved artifacts, digest, geometry та bounded decode. Збережи lightweight structural validation клієнта. Валідний decode не є visual quality, acceptance або payment. Лише синтетичні public PNG, без model download або private image transfer.",
+      "blocker": "",
+      "evidence_ids": [],
+      "affected_paths": [
+        "blackchpok_ide/codemesh_media_artifacts.py",
+        "tests/test_codemesh_media.py"
       ]
     }
   ],
@@ -2708,9 +2896,273 @@
     }
   ],
   "coordination": {
-    "expected_ref": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
+    "expected_ref": "5687be97c5a532357446bd6867132468ee27da93",
     "force_push_allowed": false,
-    "claim": null
+    "claim": null,
+    "automation_team": {
+      "schema_version": 1,
+      "team_id": "blackchpok-maxdev-v1",
+      "state": "enabled",
+      "owner_request_date": "2026-12-12",
+      "verified_active_task_limit": 10,
+      "configured_active_tasks": 10,
+      "coordinator": {
+        "owner": "blackchpok-maxdev-v1/coordinator",
+        "schedule_title": "BlackChpok — інтеграція",
+        "role_marker": "TEAM_ROLE=coordinator",
+        "branch": "automation/agent-runtime",
+        "target_branch": "integration/design-and-blockchain"
+      },
+      "cadence": "hourly; scheduling does not establish execution or prevent overlap",
+      "timezone": "Europe/Kiev",
+      "requested_implementation_model": "gpt-6.3-astra",
+      "model_binding": "Not confirmed by scheduler. Each run must verify model/delegation availability; no silent substitution.",
+      "environment_binding": "Inherited settings; scheduler did not expose attached environment details. Rehydrate authorized source and verify actual capabilities.",
+      "coordinator_paths": [
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/tabs.py",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/i18n.py",
+        "blackchpok_ide/locale_uk_en.json",
+        "run_tests.py",
+        "tools/project_state.py",
+        "tools/test_project_state.py",
+        "AGENTS.md",
+        "docs/project_state.json",
+        "docs/PROJECT_STATUS.md",
+        "docs/MASTER_ROADMAP.md",
+        "docs/S1_RUNTIME_AND_RESULTS.md",
+        ".github/workflows/"
+      ],
+      "assignments": [
+        {
+          "worker_key": "w01",
+          "assignment_id": "blackchpok-maxdev-v1-w01-g1",
+          "generation": 1,
+          "owner": "blackchpok-maxdev-v1/w01",
+          "work_item": "S0-LOCAL-CHAIN-REQUEST-LIFETIME",
+          "branch": "automation/w01-chain-lifetime",
+          "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
+          "expected_head": "5687be97c5a532357446bd6867132468ee27da93",
+          "allowed_paths": [
+            "blackchpok_ide/chain_http.py",
+            "blackchpok_ide/chain_server.py",
+            "blackchpok_ide/swarm_p2p.py",
+            "tests/test_ledger_audit.py",
+            "tests/test_2fa_binding_protocol.py"
+          ],
+          "run_receipt_path": "docs/automation_runs/w01.json",
+          "depends_on": [
+            "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+          ],
+          "state": "ready",
+          "claimed_at": "2026-12-12T21:43:08+00:00",
+          "expires_at": "2026-12-13T01:28:08+00:00",
+          "execution_profile": "public/synthetic review only; no new activation",
+          "next_action": "Реалізуй загальний строк читання локального HTTP-запиту від request line до body та зупинку очікуваного клієнтського I/O під час закриття review/serve. Збережи завершення вже прийнятих ledger-операцій, 8 слотів, exclusive listener, автентифікацію і non-daemon lifecycle. Перевір на синтетичному loopback; без публічного listener. Після цього координатор може видати наступний пакет запуску/встановлення.",
+          "published_head": null
+        },
+        {
+          "worker_key": "w02",
+          "assignment_id": "blackchpok-maxdev-v1-w02-g1",
+          "generation": 1,
+          "owner": "blackchpok-maxdev-v1/w02",
+          "work_item": "AUTO-W02-MESH-TIMEOUTS",
+          "branch": "automation/w02-mesh-timeouts",
+          "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
+          "expected_head": "5687be97c5a532357446bd6867132468ee27da93",
+          "allowed_paths": [
+            "blackchpok_ide/codemesh_transport.py",
+            "tests/test_codemesh_network.py"
+          ],
+          "run_receipt_path": "docs/automation_runs/w02.json",
+          "depends_on": [
+            "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+          ],
+          "state": "ready",
+          "claimed_at": "2026-12-12T21:43:08+00:00",
+          "expires_at": "2026-12-13T01:28:08+00:00",
+          "execution_profile": "public/synthetic review only; no new activation",
+          "next_action": "Перевір відсутність загального deadline у явному loopback CodeMesh listener. Реалізуй обмеження TLS handshake та керованих клієнтом HTTP-читань, щоб повільне з'єднання звільняло обробник. Збережи TLS, signed frames, disclosure/authentication, припинення і коректну зупинку. Без WAN-активації; лише синтетичний loopback.",
+          "published_head": null
+        },
+        {
+          "worker_key": "w03",
+          "assignment_id": "blackchpok-maxdev-v1-w03-g1",
+          "generation": 1,
+          "owner": "blackchpok-maxdev-v1/w03",
+          "work_item": "AUTO-W03-MEMORY-CONTEXT",
+          "branch": "automation/w03-memory-context",
+          "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
+          "expected_head": "5687be97c5a532357446bd6867132468ee27da93",
+          "allowed_paths": [
+            "blackchpok_ide/memory_bridge.py",
+            "tests/test_context_policy.py"
+          ],
+          "run_receipt_path": "docs/automation_runs/w03.json",
+          "depends_on": [
+            "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+          ],
+          "state": "ready",
+          "claimed_at": "2026-12-12T21:43:08+00:00",
+          "expires_at": "2026-12-13T01:28:08+00:00",
+          "execution_profile": "public/synthetic review only; no new activation",
+          "next_action": "Перевір _from_context та фактичний формат producer metadata: джерельний перегляд виявив рядки знаків питання як маркери епізодів/обмежень. Виправ відбір за структурованими kind/critical даними та підтвердженими legacy labels, обмеж доданий provenance-текст, збережи важливі constraints і виключи нерелевантні епізоди. Працюй із синтетичною локальною пам'яттю; якщо спостереження вже виправлено, обери погоджений актуальний дефект у цьому модулі.",
+          "published_head": null
+        },
+        {
+          "worker_key": "w04",
+          "assignment_id": "blackchpok-maxdev-v1-w04-g1",
+          "generation": 1,
+          "owner": "blackchpok-maxdev-v1/w04",
+          "work_item": "AUTO-W04-TOOL-BUDGET",
+          "branch": "automation/w04-tool-budget",
+          "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
+          "expected_head": "5687be97c5a532357446bd6867132468ee27da93",
+          "allowed_paths": [
+            "blackchpok_ide/tool_lazy.py",
+            "tests/test_tool_registry_budget.py"
+          ],
+          "run_receipt_path": "docs/automation_runs/w04.json",
+          "depends_on": [
+            "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+          ],
+          "state": "ready",
+          "claimed_at": "2026-12-12T21:43:08+00:00",
+          "expires_at": "2026-12-13T01:28:08+00:00",
+          "execution_profile": "public/synthetic review only; no new activation",
+          "next_action": "Перевір eager_schemas: перша завелика external schema не повинна безпідставно прибирати пізніші інструменти, які вміщуються у бюджет. Реалізуй детермінований добір із пріоритетом core/explicitly loaded/discovery tools; збережи точні бюджетні межі, дозволи та семантику виконання. Перевір конкретну втрату доступного інструмента, а не лише число тестів.",
+          "published_head": null
+        },
+        {
+          "worker_key": "w05",
+          "assignment_id": "blackchpok-maxdev-v1-w05-g1",
+          "generation": 1,
+          "owner": "blackchpok-maxdev-v1/w05",
+          "work_item": "AUTO-W05-FILES-NAVIGATION",
+          "branch": "automation/w05-files-view",
+          "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
+          "expected_head": "5687be97c5a532357446bd6867132468ee27da93",
+          "allowed_paths": [
+            "blackchpok_ide/project_results_view.py",
+            "tests/test_project_results.py"
+          ],
+          "run_receipt_path": "docs/automation_runs/w05.json",
+          "depends_on": [
+            "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+          ],
+          "state": "ready",
+          "claimed_at": "2026-12-12T21:43:08+00:00",
+          "expires_at": "2026-12-13T01:28:08+00:00",
+          "execution_profile": "public/synthetic review only; no new activation",
+          "next_action": "Перевір 64 видимі рядки для контракту до128 retained artifacts. Реалізуй легку обмежену навігацію до решти збережених файлів без втрати selection, exact revision, dirty-buffer і refresh fences, не приховуй backend truncation. Збережи відновлення чатів із PR29. Запропонуй потрібні UA/EN ключі координатору; не редагуй загальний каталог.",
+          "published_head": null
+        },
+        {
+          "worker_key": "w06",
+          "assignment_id": "blackchpok-maxdev-v1-w06-g1",
+          "generation": 1,
+          "owner": "blackchpok-maxdev-v1/w06",
+          "work_item": "AUTO-W06-STUDIO-CODE",
+          "branch": "automation/w06-studio-code",
+          "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
+          "expected_head": "5687be97c5a532357446bd6867132468ee27da93",
+          "allowed_paths": [
+            "blackchpok_ide/live_studio.py",
+            "blackchpok_ide/live_studio_state.py",
+            "tests/test_live_studio_state.py"
+          ],
+          "run_receipt_path": "docs/automation_runs/w06.json",
+          "depends_on": [
+            "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+          ],
+          "state": "ready",
+          "claimed_at": "2026-12-12T21:43:08+00:00",
+          "expires_at": "2026-12-13T01:28:08+00:00",
+          "execution_profile": "public/synthetic review only; no new activation",
+          "next_action": "Додай chat-bound read-only відображення звичайної code-сесії CodeMesh у наявному embedded Studio на підставі справжніх snapshot-контрактів. Зараз MeshSession підтримує code і mixed, а Studio-підключення обмежене mixed; звір актуальний код. Розділяй pieces_verified, accepted, delivered і payment; без вигаданих станів. Host glue і нові переклади передай координатору; жодних окремих вікон.",
+          "published_head": null
+        },
+        {
+          "worker_key": "w07",
+          "assignment_id": "blackchpok-maxdev-v1-w07-g1",
+          "generation": 1,
+          "owner": "blackchpok-maxdev-v1/w07",
+          "work_item": "AUTO-W07-IMPACT-GATES",
+          "branch": "automation/w07-impact-gates",
+          "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
+          "expected_head": "5687be97c5a532357446bd6867132468ee27da93",
+          "allowed_paths": [
+            "blackchpok_ide/codemesh_impact.py",
+            "tests/test_codemesh_incremental.py"
+          ],
+          "run_receipt_path": "docs/automation_runs/w07.json",
+          "depends_on": [
+            "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+          ],
+          "state": "ready",
+          "claimed_at": "2026-12-12T21:43:08+00:00",
+          "expires_at": "2026-12-13T01:28:08+00:00",
+          "execution_profile": "public/synthetic review only; no new activation",
+          "next_action": "Перевір verification_plan: path-critical правила мають враховувати також уражені reverse dependencies, навіть якщо їхній risk tag normal. Реалізуй правильну ескалацію до необхідного повного gate за графом залежностей. Збережи frozen quality contract і remote-only виконання, не послаблюй перевірки. Це код планувальника перевірок, не роль для повторних запусків CI.",
+          "published_head": null
+        },
+        {
+          "worker_key": "w08",
+          "assignment_id": "blackchpok-maxdev-v1-w08-g1",
+          "generation": 1,
+          "owner": "blackchpok-maxdev-v1/w08",
+          "work_item": "AUTO-W08-CAPACITY-FRESHNESS",
+          "branch": "automation/w08-capacity-freshness",
+          "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
+          "expected_head": "5687be97c5a532357446bd6867132468ee27da93",
+          "allowed_paths": [
+            "blackchpok_ide/codemesh_capacity.py",
+            "tests/test_provider_admission.py"
+          ],
+          "run_receipt_path": "docs/automation_runs/w08.json",
+          "depends_on": [
+            "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+          ],
+          "state": "ready",
+          "claimed_at": "2026-12-12T21:43:08+00:00",
+          "expires_at": "2026-12-13T01:28:08+00:00",
+          "execution_profile": "public/synthetic review only; no new activation",
+          "next_action": "Перевір CapacityMonitor.snapshot() при зупиненому sampling: cached availability має чесно відображати прострочене спостереження згідно admission lease. Реалізуй unavailable/recovery/owner-busy/stop переходи без розширення admission або прихованого запуску роботи. CPU sampling не є дозволом чи доказом GPU-готовності.",
+          "published_head": null
+        },
+        {
+          "worker_key": "w09",
+          "assignment_id": "blackchpok-maxdev-v1-w09-g1",
+          "generation": 1,
+          "owner": "blackchpok-maxdev-v1/w09",
+          "work_item": "AUTO-W09-DELIVERY-PREFLIGHT",
+          "branch": "automation/w09-delivery-preflight",
+          "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
+          "expected_head": "5687be97c5a532357446bd6867132468ee27da93",
+          "allowed_paths": [
+            "blackchpok_ide/codemesh_delivery.py",
+            "tests/test_codemesh.py"
+          ],
+          "run_receipt_path": "docs/automation_runs/w09.json",
+          "depends_on": [
+            "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+          ],
+          "state": "ready",
+          "claimed_at": "2026-12-12T21:43:08+00:00",
+          "expires_at": "2026-12-13T01:28:08+00:00",
+          "execution_profile": "public/synthetic review only; no new activation",
+          "next_action": "Реалізуй чисту all-file preflight перевірку delivery manifest: дозволені шляхи, поточні preimages, передані editor-state metadata та immutable staged blobs. Відхиляй missing/stale/dirty target до записів і повертай конкретні конфлікти. Це готова складова наступної recoverable delivery transaction; не застосовуй workspace-записи без окремо завершених recovery/group-evidence/editor gates, не видавай preflight за завершений S2.",
+          "published_head": null
+        }
+      ],
+      "integration_policy": "Workers publish code and their own run receipt in stable branches, optionally one draft PR to automation/agent-runtime. Coordinator alone assembles compatible changes, updates the central checkpoint, opens one coherent integration PR and merges after the applicable review/CI. Existing integration checkpoint gate remains unchanged.",
+      "lease_policy": "Delegated grants are advisory and expire within four hours. Worker takes a distinct per-run expected-head/non-forced lease in its own receipt before code edits. No concurrent shared-state writes, no idle heartbeat commits; ready/frozen heads remain unchanged until coordinator issues a new generation. Expiry never authorizes losing unpublished work.",
+      "validation_note": "Root separately checked unique workers/branches/receipts, existing exact production/test paths, disjoint worker paths and separation from reserved coordinator paths. Standard tools/project_state.py --check does not validate this delegated-assignment extension; each coordinator update must repeat these checks and verify live refs/dependencies.",
+      "authorization_limits": "User authorized this project automation team, code changes and checked integration. All existing actual-hardware acceptance, main/production/migration/payment and previously blocked full-document publication gates remain unchanged.",
+      "notifications": "Short Ukrainian updates only for substantive published code, integration, changed blocker or required owner action. No repeated unchanged test/status reports.",
+      "completion_rule": "100% requires all canonical requirements/stages/gates and release acceptance with actual evidence. Then pause this team. For unchanged blocked work, reassign ready implementation or pause after two unsuccessful attempts; do not invent progress."
+    }
   },
   "release_acceptance": {
     "status": "open"
@@ -2734,6 +3186,6 @@
       "ci-source-f436",
       "ci-i18n-f436"
     ],
-    "note": "Latest product-code integration passed all four push workflows/13 jobs; the source PR passed all five workflows/16 jobs including the three-platform bilingual catalog. Exact source/integration tree equality is recorded. Later documentation-only handoff commits do not change this product baseline. Windows has one explicit POSIX-only test skip. Actual-model/GPU, full macOS GUI and release acceptance remain separate. Recheck live refs, PR and CI before new work."
+    "note": "Latest product-code integration passed all four push workflows/13 jobs; the source PR passed all five workflows/16 jobs including the three-platform bilingual catalog. Exact source/integration tree equality is recorded. Later documentation-only handoff commits do not change this product baseline. Windows has one explicit POSIX-only test skip. Actual-model/GPU, full macOS GUI and release acceptance remain separate. Recheck live refs, PR and CI before new work. The later automation-team setup changes only operational documentation/instructions, not this verified product-code baseline."
   }
 }

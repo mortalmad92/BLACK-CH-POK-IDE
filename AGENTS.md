@@ -18,6 +18,16 @@ The machine-readable operational record is `docs/project_state.json`; `docs/PROJ
 - Use one coordinator for shared status and claims. Publish a claim against the expected remote revision with a non-forced update, then verify its owner and scope before editing. Concurrent contributors own disjoint files/scopes. The claim in `project_state.json` is advisory, not an enforced lock; review newer commits, partial work and ownership before taking over an expired claim.
 - For implementation tasks, prioritize substantive code that completes the next bounded behavior. Run checks needed for the changed risk or an existing acceptance gate; reuse applicable evidence for unchanged scope. Do not spend successive sessions repeating passed checks or replacing implementation with reports.
 
+### Authorized scheduled implementation team
+
+The owner requested the maximum available project automation team on 2026-12-12. Its current delegated assignments are in docs/project_state.json under coordination.automation_team. This is an operational ownership record, not a change to roadmap acceptance or production permissions.
+
+- One coordinator owns shared claims, the canonical checkpoint, common UI/catalog glue and integration merges. Each worker has a stable dedicated branch for explicitly authorized parallel work, a generation, exact file allowlist and an expiring delegated grant. Read that assignment before editing even when the top-level coordinator claim is empty.
+- Workers use isolated worktrees/checkouts. Before code edits, acquire a per-run expected-head, non-forced lease in the assignment's own run_receipt_path. Respect an active other run, unpublished work and a ready/frozen head. Do not generate idle heartbeat commits.
+- Workers publish substantive code with focused evidence to their branch and may open one draft PR to automation/agent-runtime. They do not concurrently edit the shared state or open independent product PRs directly to integration. The existing integration CI gate still requires a central checkpoint; the coordinator adds it while assembling one coherent integration package.
+- Only the coordinator updates delegated assignments. Check owner/branch/receipt uniqueness, disjoint exact paths, reserved coordinator files, live refs, dependencies and grants of at most four hours separately. The existing standard checkpoint validator does not yet validate this delegated-assignment extension; a successful --check is not proof of those properties.
+- A saved schedule does not prove a model, environment, live worker or completed implementation. Verify actual capabilities and exact published results. Reassign ready software work when a task finishes; keep actual model/hardware/network acceptance and all release/owner gates explicit.
+
 ### Checkpoint and handoff
 
 - Save after each coherent code change and before yielding for CI, another blocker, a handoff or context exhaustion. Record the exact implemented revision, observed evidence, unresolved requirements and next atomic action in `docs/project_state.json`; update the corresponding roadmap evidence when its status changes.
