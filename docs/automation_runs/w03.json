@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "team_id": "blackchpok-maxdev-v1",
+  "worker_key": "w03",
+  "assignment_id": "blackchpok-maxdev-v1-w03-g1",
+  "generation": 1,
+  "branch": "automation/w03-memory-context",
+  "task_id": "AUTO-W03-MEMORY-CONTEXT",
+  "roadmap_ids": [
+    "S1",
+    "IDE-03",
+    "IDE-04",
+    "QA-01"
+  ],
+  "rationale": "BudgetGovernor emits kind=memory with structured payload.kind/content; bridge currently misclassifies history, matches provenance rather than content and exceeds item caps. Restore bilingual relevance and bounded formatting, preserve actual constraints.",
+  "dependencies": [
+    "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+  ],
+  "scope_paths": [
+    "blackchpok_ide/memory_bridge.py",
+    "blackchpok_ide/pcmm/service.py",
+    "tests/test_context_policy.py"
+  ],
+  "overlap": "No observed peer receipt overlaps these paths; existing canonical changes since seed are operational.",
+  "lease": {
+    "run_id": "w03-20261212-223505-c3f9a2e681b7",
+    "generation": 1,
+    "base_head": "5687be97c5a532357446bd6867132468ee27da93",
+    "scope": [
+      "blackchpok_ide/memory_bridge.py",
+      "blackchpok_ide/pcmm/service.py",
+      "tests/test_context_policy.py"
+    ],
+    "started_at": "2026-12-12T22:35:05Z",
+    "expires_at": "2026-12-13T02:00:00Z"
+  },
+  "ready_batches": []
+}
