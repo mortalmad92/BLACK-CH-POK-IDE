@@ -11,7 +11,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import i18n, theme
-from .project_results import FileArtifact
+from .project_results import FileArtifact, MAX_FILES
 
 MAX_VISIBLE_FILES = 64
 MAX_TEXT_BYTES = 128 * 1024
@@ -54,6 +54,7 @@ class ProjectResultsView(tk.Frame):
         self.on_action = on_action
         self.on_refresh = on_refresh
         self._artifacts: tuple[FileArtifact, ...] = ()
+        self._page = 0
         self._overflow = False
         self._backend_truncated = False
         self._selected_path = ""
@@ -102,6 +103,14 @@ class ProjectResultsView(tk.Frame):
         self.file_list.bind("<<TreeviewSelect>>", self._select_file, add="+")
         self.file_list.bind("<Return>", lambda event: self._request("preview"))
         self.file_list.bind("<Double-1>", lambda event: self._request("preview"))
+        navigation = tk.Frame(listing, bg=theme.BG_CARD)
+        navigation.grid(row=1, column=0, columnspan=2, sticky="ew")
+        self.previous_button = ttk.Button(navigation, command=lambda: self._move_page(-1))
+        self.next_button = ttk.Button(navigation, command=lambda: self._move_page(1))
+        self.previous_button.pack(side="left", padx=(0, 4))
+        self.next_button.pack(side="left")
+        self.previous_button.bind("<Return>", lambda event: self._move_page(-1))
+        self.next_button.bind("<Return>", lambda event: self._move_page(1))
 
         self._provenance_label = tk.Label(self, textvariable=self._provenance, width=1,
             bg=theme.BG_CARD, fg=theme.FG_DIM, font=theme.font(8), anchor="w", justify="left")
@@ -153,31 +162,64 @@ class ProjectResultsView(tk.Frame):
     def selected_artifact(self):
         return next((item for item in self._artifacts if item.path == self._selected_path), None)
 
+    def _index_of(self, path):
+        return next((index for index, item in enumerate(self._artifacts)
+                     if item.path == path), None)
+
+    def _page_bounds(self):
+        start = self._page * MAX_VISIBLE_FILES
+        return start, min(start + MAX_VISIBLE_FILES, len(self._artifacts))
+
+    def _choose_index(self, index):
+        path = self._artifacts[index].path
+        if path != self._selected_path:
+            self._selected_path = path
+            self._content = None
+            self._reset_status()
+        page = index // MAX_VISIBLE_FILES
+        if page != self._page:
+            self._page = page
+            self._paint()
+        else:
+            iid = f"file{index}"
+            if self.file_list.selection() != (iid,):
+                self.file_list.selection_set(iid)
+            self.file_list.focus(iid)
+            self.file_list.see(iid)
+            self._paint_selection()
+            self._paint_content()
+            self._paint_status()
+
     def select_path(self, path):
-        """Select a visible exact result before a host-originated action."""
+        """Select an exact retained result, including on another page."""
         if self._busy:
             return False
-        index = next((index for index, item in enumerate(self._artifacts) if item.path == path), None)
+        index = self._index_of(path)
         if index is None:
             return False
-        self.file_list.selection_set(f"file{index}")
-        self.file_list.focus(f"file{index}")
-        self.file_list.see(f"file{index}")
-        self._select_file()
+        self._choose_index(index)
         return True
+
+    def _move_page(self, delta):
+        start = (self._page + delta) * MAX_VISIBLE_FILES
+        if not self._busy and 0 <= start < len(self._artifacts):
+            self._choose_index(start)
+        return "break"
 
     def set_results(self, artifacts, *, task_status="", truncated=False):
         previous = self.selected_artifact
-        items = tuple(islice(iter(artifacts), MAX_VISIBLE_FILES + 1))
+        items = tuple(islice(iter(artifacts), MAX_FILES + 1))
         if any(not isinstance(item, FileArtifact) for item in items):
             raise TypeError("Expected immutable FileArtifact instances")
-        self._overflow = len(items) > MAX_VISIBLE_FILES
+        self._overflow = len(items) > MAX_FILES
         self._backend_truncated = truncated is True
-        self._artifacts = items[:MAX_VISIBLE_FILES]
+        self._artifacts = items[:MAX_FILES]
         self._task_status = str(task_status or "")
-        paths = {item.path for item in self._artifacts}
-        if self._selected_path not in paths:
+        index = self._index_of(self._selected_path)
+        if index is None:
             self._selected_path = self._artifacts[0].path if self._artifacts else ""
+            index = 0
+        self._page = index // MAX_VISIBLE_FILES
         if previous != self.selected_artifact:
             self._reset_status()
             if self._content is not None and self._content[2] != "draft":
@@ -227,6 +269,7 @@ class ProjectResultsView(tk.Frame):
 
     def clear(self):
         self._artifacts = ()
+        self._page = 0
         self._overflow = False
         self._backend_truncated = False
         self._selected_path = self._task_status = ""
@@ -260,25 +303,32 @@ class ProjectResultsView(tk.Frame):
         selection = self.file_list.selection()
         if not selection:
             return
-        index = int(selection[0][4:])
-        if index >= len(self._artifacts):
+        if self._busy:
+            # A queued Tk selection event must not retarget an in-flight reply.
+            index = self._index_of(self._selected_path)
+            if index is not None:
+                iid = f"file{index}"
+                if self.file_list.exists(iid) and selection != (iid,):
+                    self.file_list.selection_set(iid)
+                    self.file_list.focus(iid)
             return
-        path = self._artifacts[index].path
-        if path != self._selected_path:
-            self._selected_path = path
-            self._content = None
-            self._reset_status()
-        self._paint_selection()
-        self._paint_content()
-        self._paint_status()
+        index = int(selection[0][4:])
+        start, end = self._page_bounds()
+        if start <= index < end:
+            self._choose_index(index)
 
     def _paint(self):
         self._title.set(i18n.tr("result.title"))
         self.refresh_button.configure(text=i18n.tr("result.refresh"))
         self.file_list.heading("#0", text=i18n.tr("result.file"))
         self.file_list.heading("status", text=i18n.tr("result.freshness"))
-        count = (i18n.tr("result.truncated_files", count=MAX_VISIBLE_FILES)
-                 if self._overflow else i18n.tr("result.count", count=len(self._artifacts)))
+        start, end = self._page_bounds()
+        count = (i18n.tr("result.file_range", first=start + 1, last=end,
+                         total=len(self._artifacts))
+                 if len(self._artifacts) > MAX_VISIBLE_FILES else
+                 i18n.tr("result.count", count=len(self._artifacts)))
+        if self._overflow:
+            count += "\n" + i18n.tr("result.truncated_files", count=MAX_FILES)
         if self._backend_truncated:
             count += "\n" + i18n.tr("result.latest_retained")
         self._count.set(count)
@@ -294,13 +344,15 @@ class ProjectResultsView(tk.Frame):
         children = self.file_list.get_children()
         if children:
             self.file_list.delete(*children)
-        for index, artifact in enumerate(self._artifacts):
+        for index in range(start, end):
+            artifact = self._artifacts[index]
             state = artifact.status if artifact.status in _STATES else "unavailable"
             self.file_list.insert("", "end", iid=f"file{index}", text=artifact.path,
                                   values=(i18n.tr("result.state." + state),))
             if artifact.path == self._selected_path:
                 self.file_list.selection_set(f"file{index}")
                 self.file_list.focus(f"file{index}")
+                self.file_list.see(f"file{index}")
         self._paint_selection()
         self._paint_content()
         self._paint_status()
@@ -334,6 +386,11 @@ class ProjectResultsView(tk.Frame):
             button.configure(text=i18n.tr("result.action." + action),
                              state="normal" if allowed else "disabled")
         self.refresh_button.configure(state="normal" if self.on_refresh is not None and not self._busy else "disabled")
+        start, end = self._page_bounds()
+        self.previous_button.configure(text=i18n.tr("result.previous_files"),
+            state="normal" if not self._busy and start > 0 else "disabled")
+        self.next_button.configure(text=i18n.tr("result.next_files"),
+            state="normal" if not self._busy and end < len(self._artifacts) else "disabled")
 
     @staticmethod
     def _has_diff(artifact):

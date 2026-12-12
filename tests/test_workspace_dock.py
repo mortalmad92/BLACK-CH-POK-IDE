@@ -2161,6 +2161,45 @@ class WorkspaceDockTests(unittest.TestCase):
             self.assertEqual(records[0].source_check, "passed")
             view.destroy()
 
+    def test_project_results_navigation_reaches_all_retained_revisions(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from blackchpok_ide import i18n, theme
+        from blackchpok_ide.project_results import FileArtifact, MAX_FILES
+        from blackchpok_ide.project_results_view import ProjectResultsView, MAX_VISIBLE_FILES
+
+        theme.Theme(self.root)
+        records = tuple(FileArtifact(f"src/file{n}.py", "present", "a" * 64, 8)
+                        for n in range(MAX_FILES))
+        actions = Mock()
+        with patch.object(i18n, "_CURRENT_LANG", "en"):
+            view = ProjectResultsView(self.root, on_action=actions)
+            view.set_results(records, truncated=True)
+            self.assertEqual(len(view.file_list.get_children()), MAX_VISIBLE_FILES)
+            view.next_button.invoke()
+            self.assertIs(view.selected_artifact, records[MAX_VISIBLE_FILES])
+            self.assertTrue(view.select_path(records[-1].path))
+            view.buttons["open"].invoke()
+            actions.assert_called_once_with(records[-1], "open")
+            view.show_text("old revision")
+            view.set_busy(True)
+            view.previous_button.invoke()
+            self.assertFalse(view.select_path(records[0].path))
+            self.assertIs(view.selected_artifact, records[-1])
+            view.set_busy(False)
+            view.set_results(tuple(reversed(records)), truncated=True)
+            self.assertIs(view.selected_artifact, records[-1])
+            self.assertIn("old revision", view.content.get("1.0", "end-1c"))
+            changed = replace(records[-1], status="stale")
+            view.set_results((changed,) + records[:-1], truncated=True)
+            self.assertIs(view.selected_artifact, changed)
+            self.assertNotIn("old revision", view.content.get("1.0", "end-1c"))
+            self.assertIn(i18n.tr("result.latest_retained"), view._count.get())
+            view.clear()
+            self.assertIsNone(view.selected_artifact)
+            self.assertTrue(view.next_button.instate(["disabled"]))
+            view.destroy()
+
     def test_project_results_embedded_draft_language_stale_and_bounded_content(self):
         from dataclasses import replace
         from unittest.mock import patch
@@ -2181,7 +2220,7 @@ class WorkspaceDockTests(unittest.TestCase):
             view.set_results(records, task_status="paused", truncated=True)
             self.root.update()
             self.assertEqual(len(view.file_list.get_children()), MAX_VISIBLE_FILES)
-            self.assertIn(i18n.tr("result.truncated_files", count=MAX_VISIBLE_FILES),
+            self.assertIn(i18n.tr("result.file_range", first=1, last=MAX_VISIBLE_FILES, total=len(records)),
                           view._count.get())
             self.assertIn(i18n.tr("result.latest_retained"), view._count.get())
             view.show_draft("src/file0.py", "print('чернетка 🐈')\n" * MAX_TEXT_BYTES)
