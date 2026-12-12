@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-12T21:56:45+00:00",
+  "updated_at": "2026-12-12T22:25:34+00:00",
   "last_code_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
   "source_code_sha": "f4367bd54ef316be7d7047b288aa602dcee0055d",
   "integrated_code_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
@@ -2896,9 +2896,16 @@
     }
   ],
   "coordination": {
-    "expected_ref": "a54fa20ddb2712107a3e95768aa2cedb7c745650",
+    "expected_ref": "49cd9f1221afacf9c4526ca3d651382319204b35",
     "force_push_allowed": false,
-    "claim": null,
+    "claim": {
+      "owner": "blackchpok-maxdev-v1/coordinator",
+      "work_item": "AUTO-W05-FILES-NAVIGATION",
+      "expected_ref": "49cd9f1221afacf9c4526ca3d651382319204b35",
+      "claimed_at": "2026-12-12T22:25:34+00:00",
+      "expires_at": "2026-12-13T00:25:34+00:00",
+      "run_id": "coordinator-w05-20261212T222534Z"
+    },
     "automation_team": {
       "schema_version": 2,
       "team_id": "blackchpok-maxdev-v1",

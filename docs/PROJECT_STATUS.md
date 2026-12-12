@@ -14,7 +14,7 @@ Production authorization: **not_granted**. No production activation, migration, 
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-12T21:56:45+00:00`.
+- Оновлено: `2026-12-12T22:25:34+00:00`.
 - Гілка роботи: `automation/agent-runtime`; канонічна інтеграція: `integration/design-and-blockchain`.
 - Остання база коду продукту: `a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e`; інтегрована база: `a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `f4367bd54ef316be7d7047b288aa602dcee0055d`.
@@ -250,9 +250,9 @@ CI snapshot `a3a91a94b97a`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
-Активний advisory claim не записаний.
+Власник: `blackchpok-maxdev-v1/coordinator`; work item: `AUTO-W05-FILES-NAVIGATION`; expires: `2026-12-13T00:25:34+00:00`. Актуальність перевіряє `--resume`.
 
-Збережений expected ref гілки роботи: `a54fa20ddb2712107a3e95768aa2cedb7c745650`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `49cd9f1221afacf9c4526ca3d651382319204b35`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume
