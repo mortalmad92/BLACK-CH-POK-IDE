@@ -14,7 +14,7 @@ Production authorization: **not_granted**. No production activation, migration, 
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-12T21:43:08+00:00`.
+- Оновлено: `2026-12-12T21:48:19+00:00`.
 - Гілка роботи: `automation/agent-runtime`; канонічна інтеграція: `integration/design-and-blockchain`.
 - Остання база коду продукту: `a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e`; інтегрована база: `a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `f4367bd54ef316be7d7047b288aa602dcee0055d`.
@@ -252,7 +252,7 @@ CI snapshot `a3a91a94b97a`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `5687be97c5a532357446bd6867132468ee27da93`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `50cb0309fa650b93179fcaeefe9f36537c5b8e13`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume

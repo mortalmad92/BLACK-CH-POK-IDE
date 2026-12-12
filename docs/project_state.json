@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-12T21:43:08+00:00",
+  "updated_at": "2026-12-12T21:48:19+00:00",
   "last_code_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
   "source_code_sha": "f4367bd54ef316be7d7047b288aa602dcee0055d",
   "integrated_code_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
@@ -2896,7 +2896,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "5687be97c5a532357446bd6867132468ee27da93",
+    "expected_ref": "50cb0309fa650b93179fcaeefe9f36537c5b8e13",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -2915,8 +2915,8 @@
       },
       "cadence": "hourly; scheduling does not establish execution or prevent overlap",
       "timezone": "Europe/Kiev",
-      "requested_implementation_model": "gpt-6.3-astra",
-      "model_binding": "Not confirmed by scheduler. Each run must verify model/delegation availability; no silent substitution.",
+      "requested_implementation_model": "gpt-6.3-astra preferred; available scheduled model may implement directly",
+      "model_binding": "Scheduler does not expose a confirmed model pin. Prefer confirmed GPT-6.3 Astra when model selection/delegation exists; otherwise perform the authorized implementation directly using the available background model. Missing selector/delegation or an unreported model name alone must not pause development. Report actual or unconfirmed identity honestly.",
       "environment_binding": "Inherited settings; scheduler did not expose attached environment details. Rehydrate authorized source and verify actual capabilities.",
       "coordinator_paths": [
         "blackchpok_ide/main_window.py",
@@ -3161,7 +3161,18 @@
       "validation_note": "Root separately checked unique workers/branches/receipts, existing exact production/test paths, disjoint worker paths and separation from reserved coordinator paths. Standard tools/project_state.py --check does not validate this delegated-assignment extension; each coordinator update must repeat these checks and verify live refs/dependencies.",
       "authorization_limits": "User authorized this project automation team, code changes and checked integration. All existing actual-hardware acceptance, main/production/migration/payment and previously blocked full-document publication gates remain unchanged.",
       "notifications": "Short Ukrainian updates only for substantive published code, integration, changed blocker or required owner action. No repeated unchanged test/status reports.",
-      "completion_rule": "100% requires all canonical requirements/stages/gates and release acceptance with actual evidence. Then pause this team. For unchanged blocked work, reassign ready implementation or pause after two unsuccessful attempts; do not invent progress."
+      "completion_rule": "100% requires all canonical requirements/stages/gates and release acceptance with actual evidence. Then pause this team. For unchanged blocked work, reassign ready implementation or pause after two unsuccessful attempts; do not invent progress.",
+      "runtime_observations": [
+        {
+          "worker_key": "w07",
+          "scheduled_for": "2026-12-12T21:47:00+00:00",
+          "started_at": "2026-12-12T21:43:40.686596+00:00",
+          "completed_at": "2026-12-12T21:43:53.673533+00:00",
+          "result": "Initial scheduled run reported unavailable list_agent_models/collaboration tools, made no code change and paused under the overly strict model prerequisite. This is not a verified absence of GitHub editing capability.",
+          "resolution": "Coordinator removed that self-imposed model-only stop rule from all ten task prompts and re-enabled the worker. Astra remains preferred; direct execution by the available scheduled model is allowed. No later code execution is claimed by this setup record.",
+          "observed_at": "2026-12-12T21:48:19+00:00"
+        }
+      ]
     }
   },
   "release_acceptance": {
