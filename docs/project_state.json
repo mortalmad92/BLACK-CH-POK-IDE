@@ -1,24 +1,24 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-12T21:01:39+00:00",
-  "last_code_sha": "7c5021ab005429cc0bd962b6cdf83cb81266cc38",
-  "source_code_sha": "7c5021ab005429cc0bd962b6cdf83cb81266cc38",
-  "integrated_code_sha": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
+  "updated_at": "2026-12-12T21:12:27+00:00",
+  "last_code_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
+  "source_code_sha": "f4367bd54ef316be7d7047b288aa602dcee0055d",
+  "integrated_code_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
   "code_provenance": {
-    "source_sha": "7c5021ab005429cc0bd962b6cdf83cb81266cc38",
-    "integrated_sha": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
-    "source_tree_sha": "c098d5b13270c4bf06ed88a567d35045e97a2c14",
-    "integrated_tree_sha": "042501505bedcf9b4a36f692b2e9d1800a72361a",
+    "source_sha": "f4367bd54ef316be7d7047b288aa602dcee0055d",
+    "integrated_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
+    "source_tree_sha": "70e2a3d6dfb60d619a2cb95c3d2e1acf19f6704e",
+    "integrated_tree_sha": "70e2a3d6dfb60d619a2cb95c3d2e1acf19f6704e",
     "evidence_ids": [
-      "merge-pr28"
+      "merge-pr29"
     ]
   },
   "work_branch": "automation/agent-runtime",
   "canonical_branch": "integration/design-and-blockchain",
   "pull_request": {
-    "number": 28,
-    "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/28",
+    "number": 29,
+    "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/29",
     "state": "merged",
     "head": "automation/agent-runtime",
     "base": "integration/design-and-blockchain"
@@ -1411,6 +1411,369 @@
       "environment": "Read-only architecture assessment independently checked in source by root; no implementation or execution.",
       "observed_at": "2026-12-12T21:01:39+00:00",
       "summary": "codemesh_delivery prepares an immutable scoped text delta and verifies exact bytes without host writes; PieceJournal delivery/group methods are evidence-bound previews; MeshSession stops at pieces_verified. No editor-aware recoverable multi-file commit is connected. Existing result/editor controls can be reused, but a matching digest or group preview alone is neither write/payment authority nor proof of complete real provider/verifier execution."
+    },
+    {
+      "id": "merge-pr29",
+      "kind": "integration",
+      "outcome": "recorded",
+      "subject_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
+      "subject_tree_sha": "70e2a3d6dfb60d619a2cb95c3d2e1acf19f6704e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/29",
+      "scope": [
+        "S0",
+        "S1",
+        "P0",
+        "NET-02",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S0-LIGHT-DHT-DEFAULT-OPT-IN",
+        "S1-CHAT-RESULT-RESTORE"
+      ],
+      "platforms": [
+        "git"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-12T21:12:27+00:00",
+      "environment": "GitHub Actions isolated synthetic profiles and real Windows/Linux window lifecycle smoke; no real local-model/GPU, full macOS GUI or release acceptance.",
+      "summary": "Root merged PR29 after all five source workflows and all 16 applicable jobs succeeded. Fresh source/base refs were checked before the expected-head merge. Root fetched the result and verified exact source/integration Git tree equality 70e2a3d6dfb60d619a2cb95c3d2e1acf19f6704e. GPT-6.3 Astra implemented both Light Node DHT opt-in and ordinary-chat result restoration/shutdown; root and an independent runtime reviewer inspected the changes."
+    },
+    {
+      "id": "ci-source-f436",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "f4367bd54ef316be7d7047b288aa602dcee0055d",
+      "subject_tree_sha": "70e2a3d6dfb60d619a2cb95c3d2e1acf19f6704e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f4367bd54ef316be7d7047b288aa602dcee0055d",
+      "scope": [
+        "S0",
+        "S1",
+        "P0",
+        "NET-02",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S0-LIGHT-DHT-DEFAULT-OPT-IN",
+        "S1-CHAT-RESULT-RESTORE"
+      ],
+      "platforms": [
+        "linux",
+        "windows",
+        "macos"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-12T21:12:27+00:00",
+      "environment": "GitHub Actions isolated synthetic profiles and real Windows/Linux window lifecycle smoke; no real local-model/GPU, full macOS GUI or release acceptance.",
+      "summary": "Root verified all five source PR workflows and all 16 jobs completed successfully: runtime49025957724, CodeMesh49025957695, portable security49025957709, bilingual catalog49025957697 and handoff49025957712. No code fix or rerun was needed after publication. Full Windows has one explicit POSIX mode-bit skip; actual model/GPU and formal acceptance remain open."
+    },
+    {
+      "id": "ci-linux-f436",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "f4367bd54ef316be7d7047b288aa602dcee0055d",
+      "subject_tree_sha": "70e2a3d6dfb60d619a2cb95c3d2e1acf19f6704e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49025957695/job/150798385325",
+      "scope": [
+        "S0",
+        "S1",
+        "P0",
+        "NET-02",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S0-LIGHT-DHT-DEFAULT-OPT-IN",
+        "S1-CHAT-RESULT-RESTORE"
+      ],
+      "platforms": [
+        "linux"
+      ],
+      "skips": 0,
+      "observed_at": "2026-12-12T21:12:27+00:00",
+      "environment": "GitHub Actions isolated synthetic profiles and real Windows/Linux window lifecycle smoke; no real local-model/GPU, full macOS GUI or release acceptance.",
+      "summary": "Root read source Linux full regression: 967 tests in 104.667s, no skips. Real isolated IDE window smoke reported startup 2.574s and normal closure. Console self-test succeeded. This is synthetic CI, not real-model acceptance.",
+      "checks": [
+        {
+          "name": "Linux full regression",
+          "platform": "linux",
+          "tests": 967,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "ci-windows-f436",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "f4367bd54ef316be7d7047b288aa602dcee0055d",
+      "subject_tree_sha": "70e2a3d6dfb60d619a2cb95c3d2e1acf19f6704e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49025957724/job/150798385799",
+      "scope": [
+        "S0",
+        "S1",
+        "P0",
+        "NET-02",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S0-LIGHT-DHT-DEFAULT-OPT-IN",
+        "S1-CHAT-RESULT-RESTORE"
+      ],
+      "platforms": [
+        "windows"
+      ],
+      "skips": 1,
+      "observed_at": "2026-12-12T21:12:27+00:00",
+      "environment": "GitHub Actions isolated synthetic profiles and real Windows/Linux window lifecycle smoke; no real local-model/GPU, full macOS GUI or release acceptance.",
+      "summary": "Root read source Windows full regression: 967 tests in 154.066s, one explicit POSIX mode-bit skip. Separate Windows UI job150798386007 passed 224 tests with zero skips.",
+      "checks": [
+        {
+          "name": "Windows full regression",
+          "platform": "windows",
+          "tests": 967,
+          "skips": 1
+        },
+        {
+          "name": "Windows UI",
+          "platform": "windows",
+          "tests": 224,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "ci-window-f436",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "f4367bd54ef316be7d7047b288aa602dcee0055d",
+      "subject_tree_sha": "70e2a3d6dfb60d619a2cb95c3d2e1acf19f6704e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49025957695/job/150798385540",
+      "scope": [
+        "S0",
+        "S1",
+        "P0",
+        "NET-02",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S0-LIGHT-DHT-DEFAULT-OPT-IN",
+        "S1-CHAT-RESULT-RESTORE"
+      ],
+      "platforms": [
+        "windows",
+        "linux"
+      ],
+      "skips": 0,
+      "observed_at": "2026-12-12T21:12:27+00:00",
+      "environment": "GitHub Actions isolated synthetic profiles and real Windows/Linux window lifecycle smoke; no real local-model/GPU, full macOS GUI or release acceptance.",
+      "summary": "Root read source Windows real isolated window smoke: startup 8.110s and normal closure. Linux source job150798385325 likewise reported window startup and normal closure. This exercises window lifecycle, not actual model generation or full desktop release acceptance."
+    },
+    {
+      "id": "ci-i18n-f436",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "f4367bd54ef316be7d7047b288aa602dcee0055d",
+      "subject_tree_sha": "70e2a3d6dfb60d619a2cb95c3d2e1acf19f6704e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49025957697",
+      "scope": [
+        "S0",
+        "S1",
+        "P0",
+        "NET-02",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S0-LIGHT-DHT-DEFAULT-OPT-IN",
+        "S1-CHAT-RESULT-RESTORE"
+      ],
+      "platforms": [
+        "linux",
+        "windows",
+        "macos"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-12T21:12:27+00:00",
+      "environment": "GitHub Actions isolated synthetic profiles and real Windows/Linux window lifecycle smoke; no real local-model/GPU, full macOS GUI or release acceptance.",
+      "summary": "All three source bilingual catalog jobs completed successfully for the new UK/EN save-failure prompt. The source tree is exactly equal to the integrated product tree, so this source-only workflow result applies to the same integrated files."
+    },
+    {
+      "id": "local-http-static-f436",
+      "kind": "manual",
+      "outcome": "recorded",
+      "subject_sha": "f4367bd54ef316be7d7047b288aa602dcee0055d",
+      "subject_tree_sha": "70e2a3d6dfb60d619a2cb95c3d2e1acf19f6704e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/f4367bd54ef316be7d7047b288aa602dcee0055d/blackchpok_ide/chain_http.py",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "QA-01",
+        "S0-LOCAL-CHAIN-REQUEST-LIFETIME"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-12T21:12:27+00:00",
+      "environment": "Bounded read-only review independently checked in source by root; no service launch, network probes or test execution.",
+      "summary": "Static inference: explicitly started review/serve loopback handlers have 3/5-second idle socket timeouts but no total client-read deadline. LocalChainHTTPServer holds one of eight slots per non-daemon handler and waits on close; a client trickling partial request-line/header/body bytes can prolong reading and shutdown. SwarmP2PEngine.stop bounds the listener join, then calls server_close without a handler-read cancellation path. Root verified chain_http.py, chain_server.py and swarm_p2p.py; these source files are unchanged between 7c5021 and f4367, while checkpoint documents differ. This is a reachable loopback availability/shutdown gap, not a demonstrated public disclosure or runtime-tested exploit. Dormant private discovery helpers remain a separate uncompleted inventory item."
+    },
+    {
+      "id": "ci-linux-a3a9",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
+      "subject_tree_sha": "70e2a3d6dfb60d619a2cb95c3d2e1acf19f6704e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49026455025/job/150799996547",
+      "scope": [
+        "S0",
+        "S1",
+        "P0",
+        "NET-02",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S0-LIGHT-DHT-DEFAULT-OPT-IN",
+        "S1-CHAT-RESULT-RESTORE"
+      ],
+      "platforms": [
+        "linux"
+      ],
+      "skips": 0,
+      "observed_at": "2026-12-12T21:12:27+00:00",
+      "environment": "GitHub Actions isolated synthetic profiles and real Windows/Linux window lifecycle smoke; no real local-model/GPU, full macOS GUI or release acceptance.",
+      "summary": "Root read exact integrated Linux full regression: 967 tests in 89.721s, no skips. Real isolated window smoke reported startup 2.638s and normal closure; console self-test succeeded. Full real-model acceptance remains separate.",
+      "checks": [
+        {
+          "name": "Linux full regression",
+          "platform": "linux",
+          "tests": 967,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "ci-windows-a3a9",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
+      "subject_tree_sha": "70e2a3d6dfb60d619a2cb95c3d2e1acf19f6704e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49026455073/job/150799996615",
+      "scope": [
+        "S0",
+        "S1",
+        "P0",
+        "NET-02",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S0-LIGHT-DHT-DEFAULT-OPT-IN",
+        "S1-CHAT-RESULT-RESTORE"
+      ],
+      "platforms": [
+        "windows"
+      ],
+      "skips": 1,
+      "observed_at": "2026-12-12T21:12:27+00:00",
+      "environment": "GitHub Actions isolated synthetic profiles and real Windows/Linux window lifecycle smoke; no real local-model/GPU, full macOS GUI or release acceptance.",
+      "summary": "Root read exact integrated Windows full regression: 967 tests in 162.507s, one explicit POSIX mode-bit skip. Windows UI job150799996410 passed 224 tests without skips. Real isolated window smoke job150799996666 reported startup 8.500s and normal closure. No real-model/GPU acceptance is claimed.",
+      "checks": [
+        {
+          "name": "Windows full regression",
+          "platform": "windows",
+          "tests": 967,
+          "skips": 1
+        },
+        {
+          "name": "Windows UI",
+          "platform": "windows",
+          "tests": 224,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "ci-macos-security-a3a9",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
+      "subject_tree_sha": "70e2a3d6dfb60d619a2cb95c3d2e1acf19f6704e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49026454984/job/150799996240",
+      "scope": [
+        "S0",
+        "S1",
+        "P0",
+        "NET-02",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S0-LIGHT-DHT-DEFAULT-OPT-IN",
+        "S1-CHAT-RESULT-RESTORE"
+      ],
+      "platforms": [
+        "macos"
+      ],
+      "skips": 0,
+      "observed_at": "2026-12-12T21:12:27+00:00",
+      "environment": "GitHub Actions isolated synthetic profiles and real Windows/Linux window lifecycle smoke; no real local-model/GPU, full macOS GUI or release acceptance.",
+      "summary": "Root read successful integrated macOS portable key security (28 tests), mock-provider credential-store contracts (81) and synthetic historical-ledger compatibility (89), all without skips. The separate macOS targeted runtime job also succeeded. No full macOS GUI or physical secure-store acceptance is claimed.",
+      "checks": [
+        {
+          "name": "Portable key security",
+          "platform": "macos",
+          "tests": 28,
+          "skips": 0
+        },
+        {
+          "name": "Credential-store mock-provider contracts",
+          "platform": "macos",
+          "tests": 81,
+          "skips": 0
+        },
+        {
+          "name": "Historical ledger compatibility",
+          "platform": "macos",
+          "tests": 89,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "ci-snapshot-a3a9",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
+      "subject_tree_sha": "70e2a3d6dfb60d619a2cb95c3d2e1acf19f6704e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
+      "scope": [
+        "S0",
+        "S1",
+        "P0",
+        "NET-02",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S0-LIGHT-DHT-DEFAULT-OPT-IN",
+        "S1-CHAT-RESULT-RESTORE"
+      ],
+      "platforms": [
+        "linux",
+        "windows",
+        "macos"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-12T21:12:27+00:00",
+      "environment": "GitHub Actions isolated synthetic profiles and real Windows/Linux window lifecycle smoke; no real local-model/GPU, full macOS GUI or release acceptance.",
+      "summary": "Root verified all four integration-push workflows and all 13 jobs completed successfully: runtime49026455073, CodeMesh49026455025, portable security49026454984 and handoff49026454994. All five source workflows/16 jobs also passed before merge; three-platform catalog evidence belongs to that source candidate and applies through exact source/merge tree equality. No pending integration job remains. The one Windows POSIX-only skip and outstanding actual model/GPU/full macOS GUI/release acceptance remain explicit."
     }
   ],
   "requirements": [
@@ -1442,7 +1805,13 @@
         "merge-pr27",
         "ci-windows-2689",
         "ci-linux-2689",
-        "ci-snapshot-2689"
+        "ci-snapshot-2689",
+        "source-restore-7c50",
+        "local-restore-7c50",
+        "review-restore-7c50",
+        "merge-pr29",
+        "ci-source-f436",
+        "ci-snapshot-a3a9"
       ]
     },
     {
@@ -1496,7 +1865,13 @@
         "merge-pr27",
         "ci-windows-2689",
         "ci-linux-2689",
-        "ci-snapshot-2689"
+        "ci-snapshot-2689",
+        "source-restore-7c50",
+        "local-restore-7c50",
+        "review-restore-7c50",
+        "merge-pr29",
+        "ci-source-f436",
+        "ci-snapshot-a3a9"
       ]
     },
     {
@@ -1519,7 +1894,13 @@
         "ci-codemesh-f898",
         "ci-windows-f898",
         "ci-security-f898",
-        "ci-i18n-f898"
+        "ci-i18n-f898",
+        "source-restore-7c50",
+        "local-restore-7c50",
+        "review-restore-7c50",
+        "merge-pr29",
+        "ci-source-f436",
+        "ci-snapshot-a3a9"
       ]
     },
     {
@@ -1596,7 +1977,13 @@
         "source-dht-d6b3",
         "merge-pr28",
         "ci-source-dfd7",
-        "ci-snapshot-48a3"
+        "ci-snapshot-48a3",
+        "source-light-3355",
+        "local-light-3355",
+        "merge-pr29",
+        "ci-source-f436",
+        "ci-snapshot-a3a9",
+        "local-http-static-f436"
       ]
     },
     {
@@ -1872,7 +2259,14 @@
         "source-dht-d6b3",
         "merge-pr28",
         "ci-source-dfd7",
-        "ci-snapshot-48a3"
+        "ci-snapshot-48a3",
+        "local-light-3355",
+        "local-restore-7c50",
+        "review-restore-7c50",
+        "merge-pr29",
+        "ci-source-f436",
+        "ci-snapshot-a3a9",
+        "local-http-static-f436"
       ]
     }
   ],
@@ -2064,7 +2458,7 @@
         "NET-02",
         "QA-01"
       ],
-      "next_action": "Imported legacy reward admission and IDE DHT diagnostics are now integrated. Continue S0-LIGHT-DHT-DEFAULT-OPT-IN, the independently traced separate library default/strict opt-in contract, then resume the remaining sharing/admission inventory. The existing Light Node CLI is already opt-in; do not imply it was automatically publishing. Do not repeat completed patches or claim the full S0 audit is accepted.",
+      "next_action": "Legacy reward admission, IDE DHT diagnostics and the separate Light Node DHT opt-in are integrated. The focused read-only continuation found S0-LOCAL-CHAIN-REQUEST-LIFETIME, a reachable loopback availability/shutdown gap; implement that bounded task next. Then resume remaining sharing/admission/disclosure inventory. Private legacy discovery helpers remain dormant by current caller tracing and are not established as an active public disclosure route. Do not repeat completed patches or claim the entire S0 audit accepted.",
       "blocker": "",
       "evidence_ids": [
         "local-admission-b295",
@@ -2082,7 +2476,11 @@
         "ci-linux-48a3",
         "ci-windows-48a3",
         "ci-macos-security-48a3",
-        "ci-snapshot-48a3"
+        "ci-snapshot-48a3",
+        "source-light-3355",
+        "merge-pr29",
+        "ci-snapshot-a3a9",
+        "local-http-static-f436"
       ]
     },
     {
@@ -2148,7 +2546,7 @@
         "GPU-02",
         "QA-01"
       ],
-      "next_action": "Completed by GPT-6.3 Astra, independently reviewed and merged in PR28. Reuse the registered correlated-token and lifecycle cases. Both IDE controls perform non-announcing diagnostic lookup only, without adopting/saving/synchronizing candidates. Continue S0-LIGHT-DHT-DEFAULT-OPT-IN; do not repeat this completed IDE callback patch. The UI wait is bounded to seven seconds while an OS DNS call may outlive it and retain the single worker slot.",
+      "next_action": "Completed by GPT-6.3 Astra, independently reviewed and merged in PR28. Both IDE controls perform non-announcing diagnostic lookup without adopting/saving/synchronizing candidates. The separate Light Node default was subsequently completed in PR29. Reuse registered correlated-token/lifecycle cases and continue the recorded S0 local-listener task; do not repeat this IDE patch. UI waiting is bounded to seven seconds while an OS DNS call may outlive it and retain the single worker slot.",
       "blocker": "",
       "evidence_ids": [
         "dht-static-2689",
@@ -2180,19 +2578,29 @@
     {
       "id": "S0-LIGHT-DHT-DEFAULT-OPT-IN",
       "title": "Require explicit opt-in in the separate Light Node DHT library",
-      "status": "review",
+      "status": "done",
       "scope": [
         "S0",
         "P0",
         "NET-02",
         "QA-01"
       ],
-      "next_action": "Implemented by GPT-6.3 Astra and published at 3355940; focused dual-stack token/flag cases passed. Root will include this reviewed patch with the following ordinary-chat result restoration package in one coherent integration PR and observe applicable CI once the code package is ready. Do not repeat this finished library patch.",
+      "next_action": "Implemented by GPT-6.3 Astra in 3355940, reviewed and merged with PR29. The separate Light Node DHT library defaults to announce=False and only literal True sends announce_peer; the already opt-in CLI is unchanged. Source and integration CI passed. Reuse the existing correlated IPv4/IPv6 token/flag cases; do not repeat this completed patch.",
       "blocker": "",
       "evidence_ids": [
         "light-dht-static-d6b3",
         "source-light-3355",
-        "local-light-3355"
+        "local-light-3355",
+        "merge-pr29",
+        "ci-source-f436",
+        "ci-linux-f436",
+        "ci-windows-f436",
+        "ci-window-f436",
+        "ci-i18n-f436",
+        "ci-linux-a3a9",
+        "ci-windows-a3a9",
+        "ci-macos-security-a3a9",
+        "ci-snapshot-a3a9"
       ],
       "affected_paths": [
         "light_node/blackchpok_light/dht.py",
@@ -2202,7 +2610,7 @@
     {
       "id": "S1-CHAT-RESULT-RESTORE",
       "title": "Restore ordinary chat file results across chat switches and restart",
-      "status": "review",
+      "status": "done",
       "scope": [
         "S1",
         "IDE-02",
@@ -2210,13 +2618,23 @@
         "IDE-08",
         "QA-01"
       ],
-      "next_action": "Reviewed GPT-6.3 Astra implementation is published at 7c5021a. Root will open one combined integration PR with Light Node opt-in 3355940, inspect applicable CI and preserve exact source/merge provenance. Normal shutdown now flushes chats and checks editor refusal before teardown; restored file rows are historical until fresh bounded checks. Real-model/target-desktop S1 acceptance remains separately blocked.",
+      "next_action": "Implemented by GPT-6.3 Astra in 7c5021a, independently reviewed and merged with PR29. Ordinary chat file results persist across switching/restart as bounded historical records and are rechecked against current files. Orderly shutdown flushes pending chats and permits cancellation/retry before teardown. Source and integration CI passed. This completes this code task, not full S1 acceptance; the separate actual-model/target-desktop scenario remains blocked.",
       "blocker": "",
       "evidence_ids": [
         "chat-results-static-3355",
         "source-restore-7c50",
         "local-restore-7c50",
-        "review-restore-7c50"
+        "review-restore-7c50",
+        "merge-pr29",
+        "ci-source-f436",
+        "ci-linux-f436",
+        "ci-windows-f436",
+        "ci-window-f436",
+        "ci-i18n-f436",
+        "ci-linux-a3a9",
+        "ci-windows-a3a9",
+        "ci-macos-security-a3a9",
+        "ci-snapshot-a3a9"
       ],
       "affected_paths": [
         "blackchpok_ide/chat_store.py",
@@ -2238,7 +2656,7 @@
         "IDE-08",
         "QA-01"
       ],
-      "next_action": "After the current S0/S1 package and remaining baseline inventory, prepare one explicitly approved synthetic/public-only code-job delivery to existing UTF-8 files. Reuse DeliveryManifest, immutable blobs and current independent group evidence. Bind exact workspace/chat/task, approved paths, disk preimages and editor buffer state; reject dirty/stale targets. Add a recoverable multi-file commit with durable preimages, idempotency, interruption recovery and rollback that never overwrites later user edits. Project real committed states into the existing editor/results/embedded Studio with UK/EN messages. Keep pieces verified, group accepted and files delivered distinct. Do not broaden to binary/rename/delete/discovery/settlement or call this complete S2 acceptance; real provider/model/verifier and full-tree acceptance remain required.",
+      "next_action": "After the remaining S0 baseline work, prepare one explicitly approved synthetic/public-only code-job delivery to existing UTF-8 files. Reuse DeliveryManifest, immutable blobs and current independent group evidence. Bind exact workspace/chat/task, approved paths, disk preimages and editor buffer state; reject dirty/stale targets. Add a recoverable multi-file commit with durable preimages, idempotency, interruption recovery and rollback that never overwrites later user edits. Project real committed states into the existing editor/results/embedded Studio with UK/EN messages. Keep pieces verified, group accepted and files delivered distinct. Do not broaden to binary/rename/delete/discovery/settlement or call this complete S2 acceptance; real provider/model/verifier and full-tree acceptance remain required.",
       "blocker": "",
       "evidence_ids": [
         "delivery-static-3355"
@@ -2252,9 +2670,32 @@
         "blackchpok_ide/live_studio.py",
         "blackchpok_ide/live_studio_state.py"
       ]
+    },
+    {
+      "id": "S0-LOCAL-CHAIN-REQUEST-LIFETIME",
+      "title": "Bound client request lifetime and drain the local chain listener on shutdown",
+      "status": "todo",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "QA-01"
+      ],
+      "next_action": "Claim the listed paths, then implement a shared absolute budget for client-driven request reads (request line, headers and body) in explicitly started loopback review/serve modes. On shutdown, interrupt outstanding client I/O while safely draining any already accepted ledger operation; preserve exclusive listener ownership, authenticated native-session lifecycle and fail-closed routing. Do not solve this by abandoning handler threads. Use disposable synthetic profiles for partial headers, trickling bodies, eight-slot exhaustion/recovery, close during a pending read and normal authenticated control afterward. This is a read-only identified gap; no patch or runtime demonstration is present yet.",
+      "blocker": "",
+      "evidence_ids": [
+        "local-http-static-f436"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/chain_http.py",
+        "blackchpok_ide/chain_server.py",
+        "blackchpok_ide/swarm_p2p.py",
+        "tests/test_ledger_audit.py",
+        "tests/test_2fa_binding_protocol.py"
+      ]
     }
   ],
-  "active_work_item": "S1-CHAT-RESULT-RESTORE",
+  "active_work_item": "S0-LOCAL-CHAIN-REQUEST-LIFETIME",
   "partial_work": [
     {
       "work_item": "DOCS-PUBLISH-FULL",
@@ -2267,23 +2708,9 @@
     }
   ],
   "coordination": {
-    "expected_ref": "7c5021ab005429cc0bd962b6cdf83cb81266cc38",
+    "expected_ref": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
     "force_push_allowed": false,
-    "claim": {
-      "owner": "GPT-6.3 Astra (/root/astra63_dht), coordinated by /root",
-      "agent_model": "gpt-6.3-astra",
-      "work_item": "S1-CHAT-RESULT-RESTORE",
-      "expected_ref": "7c5021ab005429cc0bd962b6cdf83cb81266cc38",
-      "claimed_at": "2026-12-12T20:54:11+00:00",
-      "expires_at": "2026-12-12T22:54:11+00:00",
-      "paths": [
-        "blackchpok_ide/chat_store.py",
-        "blackchpok_ide/main_window.py",
-        "blackchpok_ide/i18n.py",
-        "tests/test_project_results.py"
-      ],
-      "note": "GPT-6.3 Astra completed and root published both code tasks. Root now owns combined PR/CI/integration; other agents have finished read-only reviews and no further product edits are underway. S2 delivery is a documented future code gap, not an implemented or accepted feature."
-    }
+    "claim": null
   },
   "release_acceptance": {
     "status": "open"
@@ -2293,20 +2720,20 @@
     "note": "No production activation, migration, live rewards/transfers or main merge is granted by this progress record."
   },
   "ci_snapshot": {
-    "subject_sha": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
-    "observed_at": "2026-12-12T20:44:11+00:00",
+    "subject_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
+    "observed_at": "2026-12-12T21:12:27+00:00",
     "successful_jobs": 13,
     "failed_jobs": 0,
     "cancelled_jobs": 0,
     "pending_jobs": 0,
     "evidence_ids": [
-      "ci-linux-48a3",
-      "ci-windows-48a3",
-      "ci-macos-security-48a3",
-      "ci-snapshot-48a3",
-      "ci-source-dfd7",
-      "ci-i18n-dfd7"
+      "ci-linux-a3a9",
+      "ci-windows-a3a9",
+      "ci-macos-security-a3a9",
+      "ci-snapshot-a3a9",
+      "ci-source-f436",
+      "ci-i18n-f436"
     ],
-    "note": "Latest verified product-code integration: all four push workflows and all 13 jobs successful; source PR additionally passed all five workflows/16 jobs, including the three-platform bilingual catalog. Exact source/integration tree equality is recorded. Later documentation-only handoff commits do not change this product baseline. Windows has one explicit POSIX-only test skip; real-model/GPU, full macOS GUI and release acceptance remain separate. Recheck live refs/PR/CI before new work. New Light Node source 3355940 and the following S1 restoration package await their own combined PR/CI; this prior snapshot is not new-code validation."
+    "note": "Latest product-code integration passed all four push workflows/13 jobs; the source PR passed all five workflows/16 jobs including the three-platform bilingual catalog. Exact source/integration tree equality is recorded. Later documentation-only handoff commits do not change this product baseline. Windows has one explicit POSIX-only test skip. Actual-model/GPU, full macOS GUI and release acceptance remain separate. Recheck live refs, PR and CI before new work."
   }
 }
