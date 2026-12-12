@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-12T20:44:11+00:00",
-  "last_code_sha": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
-  "source_code_sha": "dfd76d5aeb076ef71b29a08c561b5929c489fd6a",
+  "updated_at": "2026-12-12T21:01:39+00:00",
+  "last_code_sha": "7c5021ab005429cc0bd962b6cdf83cb81266cc38",
+  "source_code_sha": "7c5021ab005429cc0bd962b6cdf83cb81266cc38",
   "integrated_code_sha": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
   "code_provenance": {
-    "source_sha": "dfd76d5aeb076ef71b29a08c561b5929c489fd6a",
+    "source_sha": "7c5021ab005429cc0bd962b6cdf83cb81266cc38",
     "integrated_sha": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
-    "source_tree_sha": "042501505bedcf9b4a36f692b2e9d1800a72361a",
+    "source_tree_sha": "c098d5b13270c4bf06ed88a567d35045e97a2c14",
     "integrated_tree_sha": "042501505bedcf9b4a36f692b2e9d1800a72361a",
     "evidence_ids": [
       "merge-pr28"
@@ -1232,6 +1232,185 @@
       ],
       "observed_at": "2026-12-12T20:44:11+00:00",
       "environment": "GitHub Actions push on exact integrated commit; isolated synthetic profiles and real Windows/Linux window lifecycle smoke."
+    },
+    {
+      "id": "source-light-3355",
+      "kind": "implementation",
+      "subject_sha": "3355940f24f4f457a957f71bcdac084433c822ee",
+      "subject_tree_sha": "a17cc4913a4b77d1a0aa2401f514ba65d5258e7a",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3355940f24f4f457a957f71bcdac084433c822ee",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "QA-01",
+        "S0-LIGHT-DHT-DEFAULT-OPT-IN"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published source implementation and root diff review; no public DHT activity.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-12T20:54:11+00:00",
+      "summary": "GPT-6.3 Astra changed the separate Light Node DHT library default to announce=False and requires literal True before announce_peer. Root reviewed and published the two-file patch; the already opt-in CLI is unchanged. Existing correlated token fixture now covers IPv4-only/no-AAAA and dual-stack omitted, False, integer 1, string false and explicit True flags."
+    },
+    {
+      "id": "local-light-3355",
+      "kind": "manual",
+      "subject_sha": "3355940f24f4f457a957f71bcdac084433c822ee",
+      "subject_tree_sha": "a17cc4913a4b77d1a0aa2401f514ba65d5258e7a",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3355940f24f4f457a957f71bcdac084433c822ee",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "QA-01",
+        "S0-LIGHT-DHT-DEFAULT-OPT-IN"
+      ],
+      "platforms": [
+        "linux"
+      ],
+      "environment": "Implementation agent isolated Linux profile, synthetic DNS/UDP fixtures only.",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-12T20:54:11+00:00",
+      "summary": "Implementation agent ran tests.test_light_node.LightDhtTests: 5 tests passed in 0.010s, zero skips. Matrix includes valid correlated router tokens in both address families and proves only explicit True sends announcements while candidates remain unverified. git diff --check passed; root reviewed the exact patch without repeating this focused run.",
+      "checks": [
+        {
+          "name": "Light Node DHT focused class",
+          "platform": "linux",
+          "tests": 5,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "chat-results-static-3355",
+      "kind": "manual",
+      "subject_sha": "3355940f24f4f457a957f71bcdac084433c822ee",
+      "subject_tree_sha": "a17cc4913a4b77d1a0aa2401f514ba65d5258e7a",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3355940f24f4f457a957f71bcdac084433c822ee",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1-CHAT-RESULT-RESTORE"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Read-only reviewer trace independently checked by root; no model or user profile access.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-12T20:54:11+00:00",
+      "summary": "Ordinary chat runs emit scoped file artifacts without OperationContext. MainWindow._present_project_result only renders them; Chat has no result serialization. open_chat/show_history clears the file panel and never restores ordinary results. Queue task results already have separate durable restoration. ChatStore.save uses a daemon debounce, swallows write errors, and orderly shutdown lacks a flush. This is a concrete S1 persistence/recovery gap, not a reason to fabricate real-model acceptance."
+    },
+    {
+      "id": "source-restore-7c50",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "platforms": [
+        "source"
+      ],
+      "skips": null,
+      "summary": "GPT-6.3 Astra implemented bounded ordinary-chat artifact metadata, restored as historical then checked by the existing worker, with exact chat/workspace/turn fences and no tool replay or automatic file opening. Pending chat writes now flush on orderly shutdown; actual save failure has localized default-No close-anyway handling. Existing editor close refusal now occurs before teardown and resets the closing guard, preserving retry. Root published the reviewed four-file implementation.",
+      "subject_sha": "7c5021ab005429cc0bd962b6cdf83cb81266cc38",
+      "subject_tree_sha": "c098d5b13270c4bf06ed88a567d35045e97a2c14",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/7c5021ab005429cc0bd962b6cdf83cb81266cc38",
+      "scope": [
+        "S0",
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1-CHAT-RESULT-RESTORE"
+      ],
+      "environment": "Published source / isolated Linux synthetic files and simulated UI controls; independent source review. No real-model/GPU, live desktop or public network acceptance.",
+      "observed_at": "2026-12-12T21:01:39+00:00"
+    },
+    {
+      "id": "local-restore-7c50",
+      "kind": "manual",
+      "outcome": "passed",
+      "platforms": [
+        "linux"
+      ],
+      "skips": 0,
+      "summary": "Implementation agent ran tests.test_project_results, tests.test_workspace_binding and tests.test_i18n_catalog_contract: 52 passed in 1.493s, zero skips. Seven new cases use actual disposable runner file writes, persisted JSON, fresh store reload, chat switches, external modification/deletion/directory replacement, partial outcomes, malformed/oversized metadata, legacy relative bindings, obsolete worker callbacks, in-flight writer/timer fencing, failed atomic replacement, and close refusal/retry. No live desktop or real model was available; root did not repeat unchanged focused tests.",
+      "checks": [
+        {
+          "name": "Project results, workspace binding and bilingual catalog",
+          "platform": "linux",
+          "tests": 52,
+          "skips": 0
+        }
+      ],
+      "subject_sha": "7c5021ab005429cc0bd962b6cdf83cb81266cc38",
+      "subject_tree_sha": "c098d5b13270c4bf06ed88a567d35045e97a2c14",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/7c5021ab005429cc0bd962b6cdf83cb81266cc38",
+      "scope": [
+        "S0",
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1-CHAT-RESULT-RESTORE"
+      ],
+      "environment": "Published source / isolated Linux synthetic files and simulated UI controls; independent source review. No real-model/GPU, live desktop or public network acceptance.",
+      "observed_at": "2026-12-12T21:01:39+00:00"
+    },
+    {
+      "id": "review-restore-7c50",
+      "kind": "manual",
+      "outcome": "passed",
+      "platforms": [
+        "source"
+      ],
+      "skips": null,
+      "summary": "Independent runtime reviewer and root inspected the final implementation and seven new fixtures; no material blockers remained. Root found and lead corrected a legacy relative-workspace mismatch and the existing late editor-close refusal/_closing guard bug. Reviewer traced later shutdown calls and found no synchronous ChatStore write after the new flush. Both verified bounded historical records, queue separation, background revision checks, dirty-buffer preservation and default-No failure handling. Review was read-only, not another test execution.",
+      "subject_sha": "7c5021ab005429cc0bd962b6cdf83cb81266cc38",
+      "subject_tree_sha": "c098d5b13270c4bf06ed88a567d35045e97a2c14",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/7c5021ab005429cc0bd962b6cdf83cb81266cc38",
+      "scope": [
+        "S0",
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1-CHAT-RESULT-RESTORE"
+      ],
+      "environment": "Published source / isolated Linux synthetic files and simulated UI controls; independent source review. No real-model/GPU, live desktop or public network acceptance.",
+      "observed_at": "2026-12-12T21:01:39+00:00"
+    },
+    {
+      "id": "delivery-static-3355",
+      "kind": "manual",
+      "outcome": "recorded",
+      "subject_sha": "3355940f24f4f457a957f71bcdac084433c822ee",
+      "subject_tree_sha": "a17cc4913a4b77d1a0aa2401f514ba65d5258e7a",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3355940f24f4f457a957f71bcdac084433c822ee",
+      "scope": [
+        "S2",
+        "GPU-11",
+        "GPU-14",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S2-EDITOR-DELIVERY-TRANSACTION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "skips": null,
+      "environment": "Read-only architecture assessment independently checked in source by root; no implementation or execution.",
+      "observed_at": "2026-12-12T21:01:39+00:00",
+      "summary": "codemesh_delivery prepares an immutable scoped text delta and verifies exact bytes without host writes; PieceJournal delivery/group methods are evidence-bound previews; MeshSession stops at pieces_verified. No editor-aware recoverable multi-file commit is connected. Existing result/editor controls can be reused, but a matching digest or group preview alone is neither write/payment authority nor proof of complete real provider/verifier execution."
     }
   ],
   "requirements": [
@@ -2001,25 +2180,81 @@
     {
       "id": "S0-LIGHT-DHT-DEFAULT-OPT-IN",
       "title": "Require explicit opt-in in the separate Light Node DHT library",
-      "status": "todo",
+      "status": "review",
       "scope": [
         "S0",
         "P0",
         "NET-02",
         "QA-01"
       ],
-      "next_action": "In light_node/blackchpok_light/dht.py change the public discover_and_announce default to False and require literal True before announce_peer. Preserve the already opt-in CLI --announce behavior. Extend the existing tests/test_light_node.py correlated fake-socket fixture for both address families: omitted flag and truthy non-booleans must retain candidates/get_peers without announcements; explicit True retains the intended opt-in behavior. Use synthetic sockets only; do not activate or expose the prototype.",
+      "next_action": "Implemented by GPT-6.3 Astra and published at 3355940; focused dual-stack token/flag cases passed. Root will include this reviewed patch with the following ordinary-chat result restoration package in one coherent integration PR and observe applicable CI once the code package is ready. Do not repeat this finished library patch.",
       "blocker": "",
       "evidence_ids": [
-        "light-dht-static-d6b3"
+        "light-dht-static-d6b3",
+        "source-light-3355",
+        "local-light-3355"
       ],
       "affected_paths": [
         "light_node/blackchpok_light/dht.py",
         "tests/test_light_node.py"
       ]
+    },
+    {
+      "id": "S1-CHAT-RESULT-RESTORE",
+      "title": "Restore ordinary chat file results across chat switches and restart",
+      "status": "review",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01"
+      ],
+      "next_action": "Reviewed GPT-6.3 Astra implementation is published at 7c5021a. Root will open one combined integration PR with Light Node opt-in 3355940, inspect applicable CI and preserve exact source/merge provenance. Normal shutdown now flushes chats and checks editor refusal before teardown; restored file rows are historical until fresh bounded checks. Real-model/target-desktop S1 acceptance remains separately blocked.",
+      "blocker": "",
+      "evidence_ids": [
+        "chat-results-static-3355",
+        "source-restore-7c50",
+        "local-restore-7c50",
+        "review-restore-7c50"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/chat_store.py",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/i18n.py",
+        "tests/test_project_results.py"
+      ],
+      "verification_command": "python -m unittest tests.test_project_results tests.test_workspace_binding tests.test_i18n_catalog_contract"
+    },
+    {
+      "id": "S2-EDITOR-DELIVERY-TRANSACTION",
+      "title": "Recoverable CodeMesh text delivery into the existing IDE",
+      "status": "todo",
+      "scope": [
+        "S2",
+        "GPU-11",
+        "GPU-14",
+        "IDE-06",
+        "IDE-08",
+        "QA-01"
+      ],
+      "next_action": "After the current S0/S1 package and remaining baseline inventory, prepare one explicitly approved synthetic/public-only code-job delivery to existing UTF-8 files. Reuse DeliveryManifest, immutable blobs and current independent group evidence. Bind exact workspace/chat/task, approved paths, disk preimages and editor buffer state; reject dirty/stale targets. Add a recoverable multi-file commit with durable preimages, idempotency, interruption recovery and rollback that never overwrites later user edits. Project real committed states into the existing editor/results/embedded Studio with UK/EN messages. Keep pieces verified, group accepted and files delivered distinct. Do not broaden to binary/rename/delete/discovery/settlement or call this complete S2 acceptance; real provider/model/verifier and full-tree acceptance remain required.",
+      "blocker": "",
+      "evidence_ids": [
+        "delivery-static-3355"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/codemesh_delivery.py",
+        "blackchpok_ide/codemesh_journal.py",
+        "blackchpok_ide/codemesh_session.py",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/tabs.py",
+        "blackchpok_ide/live_studio.py",
+        "blackchpok_ide/live_studio_state.py"
+      ]
     }
   ],
-  "active_work_item": "S0-LIGHT-DHT-DEFAULT-OPT-IN",
+  "active_work_item": "S1-CHAT-RESULT-RESTORE",
   "partial_work": [
     {
       "work_item": "DOCS-PUBLISH-FULL",
@@ -2032,9 +2267,23 @@
     }
   ],
   "coordination": {
-    "expected_ref": "48a314718e653916a6e4c54d7330bd2297a5d2e9",
+    "expected_ref": "7c5021ab005429cc0bd962b6cdf83cb81266cc38",
     "force_push_allowed": false,
-    "claim": null
+    "claim": {
+      "owner": "GPT-6.3 Astra (/root/astra63_dht), coordinated by /root",
+      "agent_model": "gpt-6.3-astra",
+      "work_item": "S1-CHAT-RESULT-RESTORE",
+      "expected_ref": "7c5021ab005429cc0bd962b6cdf83cb81266cc38",
+      "claimed_at": "2026-12-12T20:54:11+00:00",
+      "expires_at": "2026-12-12T22:54:11+00:00",
+      "paths": [
+        "blackchpok_ide/chat_store.py",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/i18n.py",
+        "tests/test_project_results.py"
+      ],
+      "note": "GPT-6.3 Astra completed and root published both code tasks. Root now owns combined PR/CI/integration; other agents have finished read-only reviews and no further product edits are underway. S2 delivery is a documented future code gap, not an implemented or accepted feature."
+    }
   },
   "release_acceptance": {
     "status": "open"
@@ -2058,6 +2307,6 @@
       "ci-source-dfd7",
       "ci-i18n-dfd7"
     ],
-    "note": "Latest verified product-code integration: all four push workflows and all 13 jobs successful; source PR additionally passed all five workflows/16 jobs, including the three-platform bilingual catalog. Exact source/integration tree equality is recorded. Later documentation-only handoff commits do not change this product baseline. Windows has one explicit POSIX-only test skip; real-model/GPU, full macOS GUI and release acceptance remain separate. Recheck live refs/PR/CI before new work."
+    "note": "Latest verified product-code integration: all four push workflows and all 13 jobs successful; source PR additionally passed all five workflows/16 jobs, including the three-platform bilingual catalog. Exact source/integration tree equality is recorded. Later documentation-only handoff commits do not change this product baseline. Windows has one explicit POSIX-only test skip; real-model/GPU, full macOS GUI and release acceptance remain separate. Recheck live refs/PR/CI before new work. New Light Node source 3355940 and the following S1 restoration package await their own combined PR/CI; this prior snapshot is not new-code validation."
   }
 }

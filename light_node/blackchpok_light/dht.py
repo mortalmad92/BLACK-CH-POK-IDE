@@ -371,7 +371,7 @@ class MainlineDhtClient:
 
                         token = result.get(b"token")
                         if (
-                            announce
+                            announce is True
                             and isinstance(token, bytes)
                             and 0 < len(token) <= 256
                         ):
@@ -412,9 +412,9 @@ class MainlineDhtClient:
         timeout: float = 2.5,
         max_hops: int = 2,
         *,
-        announce: bool = True,
+        announce: bool = False,
     ) -> dict[str, Any]:
-        """Bounded dual-stack discovery. Returned endpoints are untrusted candidates."""
+        """Discover untrusted candidates on both families. Only literal True announces a port."""
         if not 1 <= self.service_port <= 65535 or len(self.info_hash) != 20:
             raise ValueError("Invalid DHT parameters")
         if not 0.1 <= timeout <= 10 or not 1 <= max_hops <= 8:

@@ -1,6 +1,8 @@
 """Actual local file results, durable queue metadata and scoped runner events."""
 from dataclasses import replace
+import os
 from pathlib import Path
+from queue import Queue
 import tempfile
 import threading
 from types import SimpleNamespace
@@ -85,6 +87,251 @@ class ProjectResultTests(unittest.TestCase):
         self.assertEqual(events[0]["task_id"], "")
         self.assertFalse(events[0]["complete"])
         self.assertEqual(results.parse_artifacts(events[0]["artifacts"]), (artifact,))
+
+    def ordinary_window(self):
+        """Use real result handlers, chat storage and workers, without creating Tk."""
+        from blackchpok_ide.chat_panel import ChatPanel
+        from blackchpok_ide.chat_store import ChatStore
+        from blackchpok_ide.main_window import BlackChpokIDE
+
+        store = ChatStore(self.root / "profile" / "chats.json")
+        self.addCleanup(store.flush)
+        chat = store.create(workspace=str(self.workspace))
+        chat.add("user", "Create the requested files")
+        self.runner._project_chat_id = chat.id
+        panel = SimpleNamespace(project_results_view=Mock(), _show_timeline=Mock(),
+                                load_thoughts_for_chat=Mock())
+        panel.show_history = lambda messages: ChatPanel.clear_project_results(panel)
+        panel.show_project_results = ChatPanel.show_project_results.__get__(panel)
+        panel.show_history([])
+        callbacks = Queue()
+        host = SimpleNamespace(
+            chat_store=store, chat=panel, workspace=self.workspace,
+            agent=SimpleNamespace(busy=False, _project_turn_id=self.runner._project_turn_id,
+                                  _project_chat_id=chat.id),
+            file_tree=Mock(), chat_list=Mock(), task_queue=Mock(), tabs=Mock(), app=Mock(),
+            _ui_call=lambda f, *args: callbacks.put(lambda: f(*args)),
+            _apply_workspace=lambda path: setattr(host, "workspace", path),
+            _autonomous_other_project=Mock(return_value=False), open_path=Mock(),
+            _load_chat_context=Mock(), _save_chat_context=Mock(), _close_project_gate=Mock(),
+            _hide_welcome=Mock(), _sync_chat_title=Mock(), _sync_chat_model=Mock(),
+            _sync_chat_queue=Mock(), set_status=Mock(), _remember_layout=Mock(),
+        )
+        for name in ("open_chat", "_active_chat_id", "_present_project_result",
+                     "_restore_chat_project_result", "_project_result_scope_current",
+                     "_refresh_project_results", "_project_result_action", "on_close"):
+            setattr(host, name, getattr(BlackChpokIDE, name).__get__(host))
+        return host, callbacks
+
+    def test_ordinary_results_restore_after_switch_reload_and_external_changes(self):
+        from blackchpok_ide.chat_store import ChatStore
+
+        host, callbacks = self.ordinary_window()
+        store = host.chat_store
+        owner = store.active()
+        self.write("keep.txt", "unchanged fixture")
+        self.write("edited.html", "recorded fixture")
+        self.write("missing.txt", "removed later")
+        self.write("blocked.txt", "replaced by directory")
+        self.runner._project_artifacts_truncated = True
+        self.runner._emit_project_results(complete=True, task_status="partial")
+        host._present_project_result(self.runner._emit.call_args.kwargs)
+        self.assertTrue(store.flush())
+        self.assertNotIn("unchanged fixture", store.path.read_text(encoding="utf-8"))
+        other = store.create(workspace=str(self.root))
+        host.open_chat(other.id)
+        self.assertFalse(host.chat._project_result_rows)
+        host.open_chat(owner.id)
+        self.assertTrue(all(row.status == "unavailable" for row in host.chat._project_result_rows))
+        callbacks.get(timeout=3)()
+        self.assertEqual([row.status for row in host.chat._project_result_rows], ["current"] * 4)
+        self.assertTrue(store.flush())
+
+        (self.workspace / "edited.html").write_text("user revision", encoding="utf-8")
+        (self.workspace / "missing.txt").unlink()
+        blocked = self.workspace / "blocked.txt"
+        blocked.unlink()
+        blocked.mkdir()
+        host.chat_store = ChatStore(store.path)
+        self.addCleanup(host.chat_store.flush)
+        host.agent._project_turn_id = ""
+        host.open_chat(owner.id)
+        self.assertFalse(host.chat._project_result_scope["live"])
+        self.assertTrue(host.chat._project_result_scope["truncated"])
+        self.assertEqual(host.chat._project_result_status, "partial")
+        self.assertTrue(all(row.status == "unavailable" for row in host.chat._project_result_rows))
+        callbacks.get(timeout=3)()
+        rows = {row.path: row for row in host.chat._project_result_rows}
+        self.assertEqual({path: row.status for path, row in rows.items()}, {
+            "keep.txt": "current", "edited.html": "stale", "missing.txt": "missing",
+            "blocked.txt": "unavailable"})
+        host.open_path.assert_not_called()
+        for action in ("preview", "diff"):
+            host._project_result_action(rows["edited.html"], action)
+            callbacks.get(timeout=3)()
+        host.app.start_static_preview.assert_not_called()
+        host.chat.project_results_view.show_diff.assert_not_called()
+        host.tabs.by_path.return_value = SimpleNamespace(modified=True)
+        host._project_result_action(rows["keep.txt"], "open")
+        callbacks.get(timeout=3)()
+        host.open_path.assert_called_once_with(self.workspace / "keep.txt",
+                                               content_snapshot=("unchanged fixture", "utf-8"))
+        host.chat.project_results_view.show_status.assert_called_with(message_id="result.editor_unsaved")
+        self.assertEqual((self.workspace / "edited.html").read_text(), "user revision")
+        self.assertTrue(host.chat_store.clear_messages(owner.id))
+        self.assertTrue(host.chat_store.flush())
+        self.assertIsNone(ChatStore(store.path).active().project_result)
+
+    def test_ordinary_results_reject_foreign_scopes_and_obsolete_callbacks(self):
+        host, callbacks = self.ordinary_window()
+        owner = host.chat_store.active()
+        self.write()
+        event = self.runner._emit.call_args.kwargs
+        for update in ({"chat_id": "other"}, {"workspace": str(self.root)},
+                       {"turn_id": uuid4().hex}, {"dispatch_id": "foreign"}):
+            host._present_project_result(dict(event, **update))
+            self.assertIsNone(owner.project_result)
+        host.chat._project_result_scope = {"task_id": "viewed-task", "live": False}
+        host._present_project_result(event)
+        self.assertFalse(host.chat._project_result_rows)
+        self.assertEqual(owner.project_result.outcome, "interrupted")
+        first = owner.project_result
+        host.open_chat(owner.id)
+        finish = callbacks.get(timeout=3)
+        host.agent._project_turn_id = uuid4().hex
+        finish()
+        self.assertEqual(host.chat._project_result_rows[0].status, "unavailable")
+        host._present_project_result(event)
+        host._present_project_result(dict(event, turn_id=host.agent._project_turn_id,
+                                          artifacts=[], complete=True, task_status="replied"))
+        self.assertIs(owner.project_result, first)
+        host.open_chat(owner.id)
+        finish = callbacks.get(timeout=3)
+        other = host.chat_store.create(workspace=str(self.root))
+        host.open_chat(other.id)
+        finish()
+        self.assertFalse(host.chat._project_result_rows)
+        self.assertIsNone(other.project_result)
+        host.open_chat(owner.id)
+        finish = callbacks.get(timeout=3)
+        host.workspace = self.root
+        finish()
+        self.assertEqual(host.chat._project_result_rows[0].status, "unavailable")
+
+    def test_invalid_or_oversized_ordinary_metadata_does_not_drop_messages(self):
+        from blackchpok_ide.chat_store import Chat
+
+        host, _ = self.ordinary_window()
+        self.write()
+        host._present_project_result(self.runner._emit.call_args.kwargs)
+        raw = host.chat_store.active().to_dict()
+        record = raw["project_result"]
+        for update in ({"chat_id": "other"}, {"workspace": str(self.root)}, {"version": 2},
+                       {"turn_id": ""}, {"outcome": "running"}, {"truncated": 1},
+                       {"prompt": "unexpected"}, {"artifacts": record["artifacts"] * (results.MAX_FILES + 1)},
+                       {"artifacts": [dict(record["artifacts"][0], path="../other")]}):
+            restored = Chat.from_dict(dict(raw, project_result=dict(record, **update)))
+            self.assertIsNone(restored.project_result)
+            self.assertEqual(restored.message_count, 1)
+        raw.pop("project_result")
+        self.assertIsNone(Chat.from_dict(raw).project_result)
+
+    def test_legacy_relative_binding_keeps_absolute_result_without_rebinding_chat(self):
+        from blackchpok_ide.chat_store import Chat
+
+        host, _ = self.ordinary_window()
+        self.write()
+        owner = host.chat_store.active()
+        owner.workspace = "."
+        host.workspace = Path.cwd()
+        event = dict(self.runner._emit.call_args.kwargs, workspace=str(host.workspace))
+        host._present_project_result(event)
+        self.assertEqual(host.chat._project_result_rows[0].status, "current")
+        restored = Chat.from_dict(owner.to_dict())
+        self.assertEqual(restored.workspace, ".")
+        self.assertEqual(restored.project_result.workspace, str(host.workspace))
+        moved = Chat.from_dict(dict(owner.to_dict(), workspace=str(self.root)))
+        self.assertIsNone(moved.project_result)
+
+    def test_chat_flush_serializes_with_inflight_write_and_fences_old_timer(self):
+        from blackchpok_ide.chat_store import ChatStore
+
+        store = ChatStore(self.root / "chats.json")
+        in_replace, release = threading.Event(), threading.Event()
+        replace_file = os.replace
+
+        def publish(source, target):
+            in_replace.set()
+            if not release.wait(3):
+                raise OSError("timed out waiting for fixture")
+            replace_file(source, target)
+
+        with patch("blackchpok_ide.chat_store.os.replace", side_effect=publish) as writer:
+            owner = store.create(title="before")
+            old = store._save_timer
+            try:
+                self.assertTrue(in_replace.wait(3))
+                owner.title = "latest"
+                store.save()
+                # Let flush take responsibility for the newest generation.
+                store._save_timer.cancel()
+            finally:
+                release.set()
+            self.assertTrue(store.flush())
+            old.join(3)
+            self.assertTrue(store._write_pending(old))
+            self.assertTrue(store.flush())
+            self.assertEqual(writer.call_count, 2)
+        self.assertEqual(ChatStore(store.path).active().title, "latest")
+
+    def test_editor_veto_leaves_shutdown_retryable_without_teardown_or_prompt(self):
+        from blackchpok_ide import main_window
+
+        host, _ = self.ordinary_window()
+        host.autonomous_engine = Mock(active=True)
+        host._save_all_silently = Mock()
+        host.tabs.close_all.return_value = False
+        with patch.object(main_window.messagebox, "askyesno") as prompt:
+            for attempt in (1, 2):
+                host.on_close()
+                self.assertFalse(host._closing)
+                self.assertEqual(host.tabs.close_all.call_count, attempt)
+                host.tabs.close_all.assert_called_with()
+                self.assertEqual(host._save_all_silently.call_count, attempt)
+                host.autonomous_engine.confirm_stop.assert_not_called()
+                host.app.on_close.assert_not_called()
+            prompt.assert_not_called()
+
+    def test_chat_flush_failure_keeps_prior_state_and_aborts_close_before_teardown(self):
+        from blackchpok_ide import i18n, main_window
+        from blackchpok_ide.chat_store import ChatStore
+
+        host, _ = self.ordinary_window()
+        store = host.chat_store
+        self.assertTrue(store.flush())
+        previous = store.path.read_bytes()
+        self.write()
+        host._present_project_result(self.runner._emit.call_args.kwargs)
+        with patch("blackchpok_ide.chat_store.os.replace", side_effect=OSError("fixture")), \
+                patch.object(main_window.messagebox, "askyesno", return_value=False) as confirm, \
+                self.assertLogs("blackchpok.chats", level="WARNING"):
+            for language in ("uk", "en"):
+                with patch.object(i18n, "_CURRENT_LANG", language):
+                    host.on_close()
+                    self.assertFalse(host._closing)
+                    confirm.assert_called_with(i18n.tr("result.save_failed_title"),
+                                               i18n.tr("result.save_failed_close"), parent=host,
+                                               default="no", icon="warning")
+            host.app.on_close.assert_not_called()
+            host.tabs.close_all.assert_not_called()
+            self.assertEqual(store.path.read_bytes(), previous)
+        self.assertTrue(store.flush())
+        self.assertIsNotNone(ChatStore(store.path).active().project_result)
+        untouched = self.root / "broken.json"
+        untouched.write_bytes(b"malformed")
+        with self.assertLogs("blackchpok.chats", level="WARNING"):
+            self.assertTrue(ChatStore(untouched).flush())
+        self.assertEqual(untouched.read_bytes(), b"malformed")
 
     def test_wrapped_append_and_delete_record_actual_latest_result(self):
         self.write(content="first")

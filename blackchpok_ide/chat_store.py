@@ -23,12 +23,14 @@ import logging
 import math
 import os
 import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
+from . import project_results, task_lifecycle
 from .config import app_data_dir
 
 
@@ -305,6 +307,50 @@ class ChatMessage:
 # Розмова
 # ─────────────────────────────────────────────────────────────────────────────
 
+@dataclass(frozen=True)
+class ChatProjectResult:
+    """Last ordinary file-bearing turn. Never replay operations from this record."""
+
+    chat_id: str
+    workspace: str
+    turn_id: str
+    outcome: str
+    truncated: bool
+    artifacts: tuple[project_results.FileArtifact, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": 1, "chat_id": self.chat_id, "workspace": self.workspace,
+            "turn_id": self.turn_id, "outcome": self.outcome, "truncated": self.truncated,
+            "artifacts": project_results.serialize_artifacts(self.artifacts),
+        }
+
+    @classmethod
+    def parse(cls, raw: Any, chat_id: str, workspace: str) -> "ChatProjectResult | None":
+        fields = {"version", "chat_id", "workspace", "turn_id", "outcome", "truncated", "artifacts"}
+        if (not isinstance(raw, dict) or raw.keys() != fields
+                or type(raw["version"]) is not int or raw["version"] != 1
+                or not chat_id or raw["chat_id"] != chat_id
+                or not isinstance(raw["workspace"], str) or not workspace
+                or not os.path.isabs(raw["workspace"]) or len(raw["workspace"]) > 32768
+                or not isinstance(raw["turn_id"], str) or not re.fullmatch(r"[0-9a-f]{32}", raw["turn_id"])
+                or type(raw["truncated"]) is not bool or not isinstance(raw["outcome"], str)
+                or raw["outcome"] not in {"interrupted", *(s.value for s in task_lifecycle.Status)}):
+            return None
+        try:
+            # Old chats can have a relative binding. Match the host's cached
+            # path comparison without resolving links or changing that binding.
+            root = os.path.abspath(raw["workspace"])
+            if os.path.normcase(root) != os.path.normcase(os.path.abspath(workspace)):
+                return None
+            rows = project_results.historical_snapshot(project_results.parse_artifacts(raw["artifacts"]))
+        except (OSError, TypeError, ValueError):
+            return None
+        if not rows:
+            return None
+        return cls(chat_id, root, raw["turn_id"], raw["outcome"], raw["truncated"], rows)
+
+
 @dataclass
 class Chat:
     """Одна розмова з агентом."""
@@ -359,6 +405,7 @@ class Chat:
     git_last_push: float = 0.0
     git_auto_ask: bool = True
     thought_stages: list[dict[str, Any]] = field(default_factory=list)
+    project_result: ChatProjectResult | None = None
 
     # ── серіалізація ───────────────────────────────────────────────────────
     def to_dict(self) -> dict[str, Any]:
@@ -381,6 +428,7 @@ class Chat:
             "git_last_push": _as_float(self.git_last_push, 0.0),
             "git_auto_ask": bool(self.git_auto_ask),
             "messages": [message.to_dict() for message in self.messages],
+            "project_result": self.project_result.to_dict() if self.project_result else None,
             "thought_stages": [dict(s) for s in self.thought_stages if isinstance(s, dict)],
         }
 
@@ -414,6 +462,7 @@ class Chat:
         ts_list = [dict(s) for s in raw_ts if isinstance(s, dict)] if isinstance(raw_ts, list) else []
         return cls(
             thought_stages=ts_list,
+            project_result=ChatProjectResult.parse(data.get("project_result"), chat_id, _as_text(data.get("workspace"))),
             id=chat_id,
             title=_as_text(data.get("title")),
             workspace=_as_text(data.get("workspace")),
@@ -528,6 +577,9 @@ class ChatStore:
         self.path: Path = Path(path) if path else chats_path()
         self.chats: list[Chat] = []
         self.active_id: str = ""
+        self._save_lock = threading.Lock()
+        self._save_timer: threading.Timer | None = None
+        self._saved_timer: threading.Timer | None = None
         self._load()
 
     # ── файл ───────────────────────────────────────────────────────────────
@@ -559,13 +611,14 @@ class ChatStore:
                 continue
             if chat.id in seen:
                 chat.id = uuid.uuid4().hex[:12]
+                chat.project_result = None
             seen.add(chat.id)
             restored.append(chat)
         self.chats = restored
         active = _as_text(raw_active)
         self.active_id = active if any(chat.id == active for chat in restored) else ""
 
-    def _save_sync(self) -> None:
+    def _save_sync(self) -> bool:
         """Записати стан атомарно (``.tmp`` + :func:`os.replace`)."""
         payload = {
             "version": 1,
@@ -583,40 +636,48 @@ class ChatStore:
                 encoding="utf-8",
             )
             os.replace(tmp, self.path)
+            return True
         except OSError as exc:
             LOG.warning("Не вдалось зберегти чати: %s", exc)
             try:
                 tmp.unlink(missing_ok=True)
             except OSError:
                 pass
+            return False
 
-    # ── доступ ─────────────────────────────────────────────────────────────
+    def _write_pending(self, timer: threading.Timer) -> bool:
+        # A cancelled timer may already be waiting behind a previous write.
+        # Only the current generation may write, once, unless a retry is needed.
+        with self._save_lock:
+            if self._save_timer is not timer or self._saved_timer is timer:
+                return True
+            try:
+                if not self._save_sync():
+                    return False
+            except Exception:
+                LOG.warning("Chat serialization failed", exc_info=True)
+                return False
+            self._saved_timer = timer
+            return True
 
     def save(self) -> None:
-        """BlackChpok IDE 3.0.0."""
-        import threading as _th_cs
-        lock = getattr(self, "_save_lock", None)
-        if lock is None:
-            lock = _th_cs.Lock()
-            self._save_lock = lock
-        timer = getattr(self, "_save_timer", None)
-        if timer is not None:
-            try:
-                timer.cancel()
-            except Exception:
-                pass
+        """Debounce UI updates without blocking Tk on a running disk write."""
+        if self._save_timer is not None:
+            self._save_timer.cancel()
+        timer = threading.Timer(0.25, lambda: self._write_pending(timer))
+        timer.daemon = True
+        self._save_timer = timer
+        timer.start()
 
-        def _worker():
-            with lock:
-                try:
-                    self._save_sync()
-                except Exception:
-                    pass
+    def flush(self) -> bool:
+        """Finish pending saves on orderly close. Leave untouched stores alone."""
+        timer = self._save_timer
+        if timer is None:
+            return True
+        timer.cancel()
+        return self._write_pending(timer)
 
-        t = _th_cs.Timer(0.25, _worker)
-        t.daemon = True
-        self._save_timer = t
-        t.start()
+    # ── доступ ─────────────────────────────────────────────────────────────
 
     def get(self, chat_id: str) -> Chat | None:
         """Знайти розмову за ідентифікатором."""
@@ -956,6 +1017,7 @@ class ChatStore:
         if chat is None:
             return False
         chat.messages.clear()
+        chat.project_result = None
         chat.context.clear()
         # Хроніка теж очищається: «очистити чат» означає очистити ЙОГО
         # ЦІЛКОМ. Лишити хроніку означало б, що після очищення модель усе
