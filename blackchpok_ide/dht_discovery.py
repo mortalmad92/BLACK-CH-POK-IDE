@@ -11,7 +11,7 @@ import os
 import socket
 import struct
 import time
-from typing import Any
+from typing import Any, Callable
 
 
 DHT_BOOTSTRAP_ROUTERS = (
@@ -105,8 +105,9 @@ class MainlineDhtClient:
         self.node_id = os.urandom(20)
 
     def discover_and_announce(self, timeout: float = 2.5, max_hops: int = 2,
-                              *, announce: bool = True) -> dict[str, Any]:
-        """Bounded IPv4 discovery. Returned endpoints are untrusted candidates."""
+                              *, announce: bool = False,
+                              cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+        """Discover untrusted candidates. Announcing requires explicit opt-in."""
         if not 1 <= self.service_port <= 65535 or len(self.info_hash) != 20:
             raise ValueError("Invalid DHT parameters")
         if not 0.1 <= timeout <= 10 or not 1 <= max_hops <= 8:
@@ -116,6 +117,8 @@ class MainlineDhtClient:
         responded = set()
         frontier = []
         for host, port in DHT_BOOTSTRAP_ROUTERS:
+            if cancelled():
+                break
             try:
                 ip = socket.gethostbyname(host)
                 if ipaddress.ip_address(ip).is_global:
@@ -124,6 +127,8 @@ class MainlineDhtClient:
                 continue
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             for _ in range(max_hops):
+                if cancelled():
+                    break
                 batch = list(dict.fromkeys(ep for ep in frontier if ep not in contacted))[:16]
                 if not batch:
                     break
@@ -135,13 +140,15 @@ class MainlineDhtClient:
                     query = bencode({"t": tid, "y": b"q", "q": b"get_peers",
                         "a": {"id": self.node_id, "info_hash": self.info_hash}})
                     try:
+                        if cancelled():
+                            break
                         sock.sendto(query, ep)
                         pending[(ep, tid)] = True
                     except OSError:
                         continue
                 deadline = time.monotonic() + timeout
                 packets = 0
-                while pending and packets < 128:
+                while pending and packets < 128 and not cancelled():
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         break
@@ -171,7 +178,7 @@ class MainlineDhtClient:
                         if isinstance(nodes, bytes) and len(nodes) % 26 == 0:
                             frontier.extend(ep for ep in parse_compact_nodes(nodes) if ep not in contacted)
                         token = result.get(b"token")
-                        if announce and isinstance(token, bytes) and 0 < len(token) <= 256:
+                        if announce is True and not cancelled() and isinstance(token, bytes) and 0 < len(token) <= 256:
                             sock.sendto(bencode({"t": os.urandom(8), "y": b"q",
                                 "q": b"announce_peer", "a": {"id": self.node_id,
                                 "implied_port": 0, "info_hash": self.info_hash,

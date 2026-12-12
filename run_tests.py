@@ -43,6 +43,7 @@ GROUPS = {
         "test_i18n_catalog_contract.py",
         "test_live_studio_state.py",
         "test_crypto_ui.py",
+        "test_dht_diagnostic.py",
         "test_outline_icons.py",
         "test_workspace_dock.py",
         "test_workspace_geometry.py",

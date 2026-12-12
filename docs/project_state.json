@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-10T11:15:14+00:00",
-  "last_code_sha": "268940f9598ff46c04e6ac8eee697974fbdf5fba",
-  "source_code_sha": "be5af0b29911661f5d0accfa7bf670d2f123df22",
+  "updated_at": "2026-12-12T20:34:04+00:00",
+  "last_code_sha": "d6b3d8aeaef34d4088611ca7bbdbf569ce4b2ab5",
+  "source_code_sha": "d6b3d8aeaef34d4088611ca7bbdbf569ce4b2ab5",
   "integrated_code_sha": "268940f9598ff46c04e6ac8eee697974fbdf5fba",
   "code_provenance": {
-    "source_sha": "be5af0b29911661f5d0accfa7bf670d2f123df22",
+    "source_sha": "d6b3d8aeaef34d4088611ca7bbdbf569ce4b2ab5",
     "integrated_sha": "268940f9598ff46c04e6ac8eee697974fbdf5fba",
-    "source_tree_sha": "08114793dd38950ed67c8ff6c9a40e78ef804ee2",
+    "source_tree_sha": "e0104ac7f35755eab3585dcb51bf24a5e8602d28",
     "integrated_tree_sha": "08114793dd38950ed67c8ff6c9a40e78ef804ee2",
     "evidence_ids": [
       "merge-pr27"
@@ -807,6 +807,105 @@
       "environment": "GitHub Actions push on exact integrated commit; isolated synthetic profiles.",
       "observed_at": "2026-12-10T11:15:14+00:00",
       "summary": "Root verified all four push workflows and all 13 jobs completed successfully: runtime48532610092, security48532610128, CodeMesh48532610119, handoff48532610165. Windows POSIX skips and unavailable real-model/full macOS GUI acceptance remain explicit. No full requirement or release gate is accepted by this green snapshot."
+    },
+    {
+      "id": "source-dht-d6b3",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "platforms": [
+        "source"
+      ],
+      "skips": null,
+      "summary": "GPT-6.3 Astra implemented IDE DHT diagnostic containment in seven agreed paths. Both controls explicitly disable announcements and share one Tk-polled worker; the client defaults to no announcement. Discovered endpoints remain unverified observations without peer adoption, persistence or synchronization. UK/EN UI states public router IP visibility/retention. Root published the reviewed implementation.",
+      "subject_sha": "d6b3d8aeaef34d4088611ca7bbdbf569ce4b2ab5",
+      "subject_tree_sha": "e0104ac7f35755eab3585dcb51bf24a5e8602d28",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/d6b3d8aeaef34d4088611ca7bbdbf569ce4b2ab5",
+      "observed_at": "2026-12-12T20:34:04+00:00",
+      "environment": "Synthetic isolated Linux profile / read-only source review; no public network activation, real local-model or physical platform acceptance.",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "GPU-02",
+        "QA-01",
+        "S0-DHT-DIAGNOSTIC-CONTAINMENT"
+      ]
+    },
+    {
+      "id": "local-dht-d6b3",
+      "kind": "manual",
+      "outcome": "passed",
+      "platforms": [
+        "linux"
+      ],
+      "skips": 0,
+      "summary": "Implementation agent ran 16 focused tests in an isolated Linux profile: four synthetic DHT cases plus existing bilingual catalog and suite-manifest contracts, all passed in 0.683s with zero skips. Correlated valid-token fixtures verify default and explicit non-announcing calls through both controls with/without a P2P engine, candidate reporting, no peer mutation/sync, stalled DNS, closure, busy slot, timeout and redacted errors. No public DNS/UDP probe or live GUI was run. Root did not repeat unchanged tests.",
+      "checks": [
+        {
+          "name": "DHT diagnostic, bilingual catalog and suite manifest",
+          "platform": "linux",
+          "tests": 16,
+          "skips": 0
+        }
+      ],
+      "subject_sha": "d6b3d8aeaef34d4088611ca7bbdbf569ce4b2ab5",
+      "subject_tree_sha": "e0104ac7f35755eab3585dcb51bf24a5e8602d28",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/d6b3d8aeaef34d4088611ca7bbdbf569ce4b2ab5",
+      "observed_at": "2026-12-12T20:34:04+00:00",
+      "environment": "Synthetic isolated Linux profile / read-only source review; no public network activation, real local-model or physical platform acceptance.",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "GPU-02",
+        "QA-01",
+        "S0-DHT-DIAGNOSTIC-CONTAINMENT"
+      ]
+    },
+    {
+      "id": "review-dht-d6b3",
+      "kind": "manual",
+      "outcome": "passed",
+      "platforms": [
+        "source"
+      ],
+      "skips": null,
+      "summary": "Independent runtime reviewer and root inspected the finished patch and found no material correctness defect. Worker performs no Tk operations, checks cancellation before sends, and keeps the shared slot while DNS/receive remains alive. Root reviewed both callback routes, owner gating, candidate wording and UK/EN placeholders. UI waits at most seven seconds; a system DNS call is not forcibly terminated and child closure is observed at the next 75ms poll.",
+      "subject_sha": "d6b3d8aeaef34d4088611ca7bbdbf569ce4b2ab5",
+      "subject_tree_sha": "e0104ac7f35755eab3585dcb51bf24a5e8602d28",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/d6b3d8aeaef34d4088611ca7bbdbf569ce4b2ab5",
+      "observed_at": "2026-12-12T20:34:04+00:00",
+      "environment": "Synthetic isolated Linux profile / read-only source review; no public network activation, real local-model or physical platform acceptance.",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "GPU-02",
+        "QA-01",
+        "S0-DHT-DIAGNOSTIC-CONTAINMENT"
+      ]
+    },
+    {
+      "id": "light-dht-static-d6b3",
+      "kind": "manual",
+      "outcome": "recorded",
+      "platforms": [
+        "source"
+      ],
+      "skips": null,
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "QA-01",
+        "S0-LIGHT-DHT-DEFAULT-OPT-IN"
+      ],
+      "summary": "Read-only trace by GPT-6.3 Astra, independently checked by root: the separate light_node/blackchpok_light/__main__.py discover CLI passes store_true args.announce and is off by default. Its public dht.MainlineDhtClient.discover_and_announce method still defaults announce=True, and _scan_family accepts any truthy value before a correlated token can trigger announce_peer. No implicit in-repository CLI publication or public probe was observed; the remaining issue is the library API default/opt-in contract.",
+      "subject_sha": "d6b3d8aeaef34d4088611ca7bbdbf569ce4b2ab5",
+      "subject_tree_sha": "e0104ac7f35755eab3585dcb51bf24a5e8602d28",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/d6b3d8aeaef34d4088611ca7bbdbf569ce4b2ab5",
+      "observed_at": "2026-12-12T20:34:04+00:00",
+      "environment": "Synthetic isolated Linux profile / read-only source review; no public network activation, real local-model or physical platform acceptance."
     }
   ],
   "requirements": [
@@ -1448,7 +1547,7 @@
         "NET-02",
         "QA-01"
       ],
-      "next_action": "The imported legacy reward route is closed as S0-IMPORT-REWARD. Continue the concrete remaining wallet/header DHT diagnostic announcement route through S0-DHT-DIAGNOSTIC-CONTAINMENT; do not repeat the completed reward patch or claim the entire legacy audit complete.",
+      "next_action": "The imported reward route is integrated and IDE diagnostic containment is in review. The next concrete source finding is S0-LIGHT-DHT-DEFAULT-OPT-IN: separate library defaults still announce although its CLI is already opt-in. Implement that bounded contract fix before resuming the remaining sharing/admission inventory. Do not repeat the completed IDE diagnostic patch or claim the entire S0 audit complete.",
       "blocker": "",
       "evidence_ids": [
         "local-admission-b295",
@@ -1458,7 +1557,9 @@
         "dht-static-2689",
         "ci-windows-2689",
         "ci-linux-2689",
-        "ci-snapshot-2689"
+        "ci-snapshot-2689",
+        "source-dht-d6b3",
+        "light-dht-static-d6b3"
       ]
     },
     {
@@ -1516,7 +1617,7 @@
     {
       "id": "S0-DHT-DIAGNOSTIC-CONTAINMENT",
       "title": "Keep wallet/header DHT diagnostics from implicitly announcing a service",
-      "status": "todo",
+      "status": "review",
       "scope": [
         "S0",
         "P0",
@@ -1524,10 +1625,43 @@
         "GPU-02",
         "QA-01"
       ],
-      "next_action": "First recheck live CI for PR27/integration. Then update wallet_dialog.py::_publish_seed_to_gh, header_bar.py DHT Sync Now and dht_discovery.py::MainlineDhtClient.discover_and_announce so diagnostic discovery explicitly uses announce=False and the default does not announce. Replace misleading private/RAM-only UI wording with factual UK/EN catalog text and unverified-peer status. Use synthetic socket/callback fixtures with a correlated router token to prove zero announce_peer packets, including swarm_p2p=None. Do not reactivate public peers or add an announcement/reward lifecycle.",
+      "next_action": "Reviewed GPT-6.3 Astra implementation is published at d6b3d8a. Root will open the coherent source PR into integration/design-and-blockchain, inspect applicable CI, integrate after required checks, and record exact candidate/merge provenance. Do not rerun unchanged focused tests merely to update handoff records. The seven-second limit bounds UI waiting, not OS DNS termination.",
       "blocker": "",
       "evidence_ids": [
-        "dht-static-2689"
+        "dht-static-2689",
+        "source-dht-d6b3",
+        "local-dht-d6b3",
+        "review-dht-d6b3"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/dht_discovery.py",
+        "blackchpok_ide/dht_diagnostic.py",
+        "blackchpok_ide/header_bar.py",
+        "blackchpok_ide/wallet_dialog.py",
+        "blackchpok_ide/i18n.py",
+        "tests/test_dht_diagnostic.py",
+        "run_tests.py"
+      ],
+      "verification_command": "python -m unittest tests.test_dht_diagnostic tests.test_i18n_catalog_contract tests.test_suite_runner"
+    },
+    {
+      "id": "S0-LIGHT-DHT-DEFAULT-OPT-IN",
+      "title": "Require explicit opt-in in the separate Light Node DHT library",
+      "status": "todo",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "QA-01"
+      ],
+      "next_action": "In light_node/blackchpok_light/dht.py change the public discover_and_announce default to False and require literal True before announce_peer. Preserve the already opt-in CLI --announce behavior. Extend the existing tests/test_light_node.py correlated fake-socket fixture for both address families: omitted flag and truthy non-booleans must retain candidates/get_peers without announcements; explicit True retains the intended opt-in behavior. Use synthetic sockets only; do not activate or expose the prototype.",
+      "blocker": "",
+      "evidence_ids": [
+        "light-dht-static-d6b3"
+      ],
+      "affected_paths": [
+        "light_node/blackchpok_light/dht.py",
+        "tests/test_light_node.py"
       ]
     }
   ],
@@ -1544,9 +1678,26 @@
     }
   ],
   "coordination": {
-    "expected_ref": "be5af0b29911661f5d0accfa7bf670d2f123df22",
+    "expected_ref": "d6b3d8aeaef34d4088611ca7bbdbf569ce4b2ab5",
     "force_push_allowed": false,
-    "claim": null
+    "claim": {
+      "owner": "GPT-6.3 Astra (/root/astra63_dht), coordinated by /root",
+      "work_item": "S0-DHT-DIAGNOSTIC-CONTAINMENT",
+      "expected_ref": "d6b3d8aeaef34d4088611ca7bbdbf569ce4b2ab5",
+      "claimed_at": "2026-12-12T20:28:12+00:00",
+      "expires_at": "2026-12-12T22:28:12+00:00",
+      "agent_model": "gpt-6.3-astra",
+      "paths": [
+        "blackchpok_ide/dht_discovery.py",
+        "blackchpok_ide/dht_diagnostic.py",
+        "blackchpok_ide/header_bar.py",
+        "blackchpok_ide/wallet_dialog.py",
+        "blackchpok_ide/i18n.py",
+        "tests/test_dht_diagnostic.py",
+        "run_tests.py"
+      ],
+      "note": "GPT-6.3 Astra implementation is published and independently reviewed. Root now coordinates the source PR, CI observation and integration; implementation agents are no longer editing. The next Light Node task is recorded but not claimed or implemented."
+    }
   },
   "release_acceptance": {
     "status": "open"
@@ -1569,6 +1720,6 @@
       "ci-macos-security-2689",
       "ci-macos-runtime-2689"
     ],
-    "note": "Latest verified product-code integration: four push workflows, all 13 jobs successful. Exact source/merge tree equality is recorded. Historic queued source macOS observations are explicitly superseded by the successful integrated-code platform checks. Later documentation-only checkpoints do not change this product baseline; recheck live refs/PR/CI before acting. Real model/GPU, full macOS GUI and release acceptance remain separate."
+    "note": "Latest verified product-code integration: four push workflows, all 13 jobs successful. Exact source/merge tree equality is recorded. Historic queued source macOS observations are explicitly superseded by the successful integrated-code platform checks. Later documentation-only checkpoints do not change this product baseline; recheck live refs/PR/CI before acting. Real model/GPU, full macOS GUI and release acceptance remain separate. New DHT implementation d6b3d8a is published but awaits its own CI and integration; this historical snapshot must not be attributed to the new code."
   }
 }
