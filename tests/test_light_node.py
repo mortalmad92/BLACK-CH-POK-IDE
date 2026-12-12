@@ -327,6 +327,10 @@ class LightDhtTests(unittest.TestCase):
                     return
                 args = query.get(b"a") or {}
                 assert b"info_hash" in args
+                ipv6 = ":" in addr[0]
+                family = socket.AF_INET6 if ipv6 else socket.AF_INET
+                peer = "2001:4860:4860::8844" if ipv6 else "8.8.4.4"
+                source = (*addr, 0, 0) if ipv6 else addr
                 packet = {
                     "y": b"r",
                     "t": query[b"t"],
@@ -334,15 +338,15 @@ class LightDhtTests(unittest.TestCase):
                         "id": b"a" * 20,
                         "token": b"token",
                         "values": [
-                            socket.inet_aton("8.8.4.4") + struct.pack("!H", 39931)
+                            socket.inet_pton(family, peer) + struct.pack("!H", 39931)
                         ],
                     },
                 }
                 self.responses.extend(
                     [
                         (dht.bencode(packet), ("1.1.1.1", 6881)),
-                        (dht.bencode(dict(packet, t=b"incorrect")), addr),
-                        (dht.bencode(packet), addr),
+                        (dht.bencode(dict(packet, t=b"incorrect")), source),
+                        (dht.bencode(packet), source),
                     ]
                 )
 
@@ -354,25 +358,49 @@ class LightDhtTests(unittest.TestCase):
         def fake_getaddrinfo(host, port, family, proto):
             if family == socket.AF_INET:
                 return [(socket.AF_INET, socket.SOCK_DGRAM, 0, "", ("8.8.8.8", port))]
+            if dual_stack:
+                return [(family, socket.SOCK_DGRAM, 0, "", ("2001:4860:4860::8888", port, 0, 0))]
             raise socket.gaierror("no AAAA in fixture")
 
-        fake = FakeSocket()
-        with patch.object(dht, "DHT_BOOTSTRAP_ROUTERS", (("fixture", 6881),)), patch.object(
-            dht, "DHT_STATIC_BOOTSTRAP_V6", ()
-        ), patch.object(dht.socket, "getaddrinfo", side_effect=fake_getaddrinfo), patch.object(
-            dht.socket, "socket", return_value=fake
+        for dual_stack, options, publish in (
+            (False, {"announce": False}, False),
+            (True, {}, False),
+            (True, {"announce": False}, False),
+            (True, {"announce": 1}, False),
+            (True, {"announce": "false"}, False),
+            (True, {"announce": True}, True),
         ):
-            result = dht.MainlineDhtClient().discover_and_announce(max_hops=1, announce=False)
+            with self.subTest(dual_stack=dual_stack, options=options):
+                fake = FakeSocket()
+                with patch.object(dht, "DHT_BOOTSTRAP_ROUTERS", (("fixture", 6881),)), patch.object(
+                    dht, "DHT_STATIC_BOOTSTRAP_V6", ()
+                ), patch.object(dht.socket, "getaddrinfo", side_effect=fake_getaddrinfo), patch.object(
+                    dht.socket, "socket", return_value=fake
+                ):
+                    result = dht.MainlineDhtClient(service_port=39931).discover_and_announce(
+                        max_hops=1, **options
+                    )
 
-        self.assertEqual(result["nodes_queried_ipv4"], 1)
-        self.assertEqual(result["nodes_responded_ipv4"], 1)
-        self.assertEqual(result["bootstrap_status_ipv4"], "resolved")
-        self.assertEqual(result["bootstrap_status_ipv6"], "empty_dns")
-        self.assertEqual(result["peers"], ["8.8.4.4:39931"])
-        self.assertFalse(result["reachability_verified"])
-        self.assertEqual(len(fake.sent), 1)
-        query, _ = dht.bdecode(fake.sent[0][0])
-        self.assertEqual(query[b"a"][b"want"], [b"n4", b"n6"])
+                self.assertFalse(result["reachability_verified"])
+                self.assertEqual(result["bootstrap_status_ipv6"], "resolved" if dual_stack else "empty_dns")
+                expected_peers = ["8.8.4.4:39931"]
+                routers = {"ipv4": ("8.8.8.8", 6881)}
+                if dual_stack:
+                    expected_peers.append("[2001:4860:4860::8844]:39931")
+                    routers["ipv6"] = ("2001:4860:4860::8888", 6881)
+                self.assertEqual(result["peers"], expected_peers)
+                expected = [b"get_peers", b"announce_peer"] if publish else [b"get_peers"]
+                self.assertEqual(len(fake.sent), len(routers) * len(expected))
+                for family, router in routers.items():
+                    self.assertEqual(result[f"nodes_queried_{family}"], 1)
+                    self.assertEqual(result[f"nodes_responded_{family}"], 1)
+                    self.assertEqual(result[f"bootstrap_status_{family}"], "resolved")
+                    messages = [dht.bdecode(packet)[0] for packet, addr in fake.sent if addr == router]
+                    self.assertEqual([msg[b"q"] for msg in messages], expected)
+                    self.assertEqual(messages[0][b"a"][b"want"], [b"n4", b"n6"])
+                    if publish:
+                        self.assertEqual(messages[1][b"a"][b"token"], b"token")
+                        self.assertEqual(messages[1][b"a"][b"port"], 39931)
 
 
 if __name__ == "__main__":
