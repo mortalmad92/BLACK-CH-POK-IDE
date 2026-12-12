@@ -22,17 +22,44 @@
     "tests/test_context_policy.py"
   ],
   "overlap": "No observed peer receipt overlaps these paths; existing canonical changes since seed are operational.",
-  "lease": {
-    "run_id": "w03-20261212-223505-c3f9a2e681b7",
-    "generation": 1,
-    "base_head": "5687be97c5a532357446bd6867132468ee27da93",
-    "scope": [
-      "blackchpok_ide/memory_bridge.py",
-      "blackchpok_ide/pcmm/service.py",
-      "tests/test_context_policy.py"
-    ],
-    "started_at": "2026-12-12T22:35:05Z",
-    "expires_at": "2026-12-13T02:00:00Z"
-  },
-  "ready_batches": []
+  "lease": null,
+  "ready_batches": [
+    {
+      "batch_id": "w03-g1-memory-context-01",
+      "task_id": "AUTO-W03-MEMORY-CONTEXT",
+      "roadmap_ids": [
+        "S1",
+        "IDE-03",
+        "IDE-04",
+        "QA-01"
+      ],
+      "base_sha": "49a8ceb70c8ac531c0834fadafd6a4c0036ea4cb",
+      "source_sha": "b1a04cd56b39f7473eec91cb665747e4097659ea",
+      "predecessor_batches": [],
+      "dependency_batches": [],
+      "affected_paths": [
+        "blackchpok_ide/memory_bridge.py",
+        "blackchpok_ide/pcmm/service.py",
+        "tests/test_context_policy.py"
+      ],
+      "behavior": "Structured payload classification, bounded labels, restored Ukrainian prompt and relevance labels, successful empty budget respected, web freshness and predictor kind filter.",
+      "checks": [
+        {
+          "name": "remote ref verification",
+          "status": "pass"
+        },
+        {
+          "name": "python -m unittest discover -s tests -p test_context_policy.py",
+          "status": "unavailable",
+          "detail": "No local checkout/executor used; coordinator CI required."
+        },
+        {
+          "name": "real model acceptance",
+          "status": "unavailable"
+        }
+      ],
+      "integration": "Review exact source SHA; run targeted context tests and runtime CI; not merged.",
+      "next_step": "Review fallback search classification and local model readiness."
+    }
+  ]
 }
