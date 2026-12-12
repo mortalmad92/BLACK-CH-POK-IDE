@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-12T21:48:19+00:00",
+  "updated_at": "2026-12-12T21:56:45+00:00",
   "last_code_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
   "source_code_sha": "f4367bd54ef316be7d7047b288aa602dcee0055d",
   "integrated_code_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
@@ -2458,7 +2458,7 @@
         "NET-02",
         "QA-01"
       ],
-      "next_action": "Current bounded S0 fixes are delegated to w01 (local chain request lifetime) and w02 (CodeMesh transport deadlines). Respect their published ownership; coordinator integrates results and then resumes remaining sharing/admission/disclosure inventory. Earlier reward/DHT patches remain done. No full S0 acceptance is claimed.",
+      "next_action": "Initial S0 fixes belong to w01 (local chain request lifetime) and w02 (CodeMesh transport deadlines). Read their current receipts and avoid duplicating the same active behavior. Workers may independently continue remaining ready sharing/admission/disclosure implementation under the autonomy policy; the coordinator integrates results. Earlier reward/DHT patches remain done. No full S0 acceptance is claimed.",
       "blocker": "",
       "evidence_ids": [
         "local-admission-b295",
@@ -2656,7 +2656,7 @@
         "IDE-08",
         "QA-01"
       ],
-      "next_action": "Worker w09 prepares only the pure all-file delivery preflight in its claimed module. Coordinator retains the complete recoverable editor transaction, journals/host glue and formal prerequisite checks. After remaining S0 baseline work, finish the existing public/synthetic text delivery slice with group evidence, workspace/chat/task/path/preimage/buffer fencing, durable preimages, idempotency and recovery that never overwrites later user edits. No workspace writes, payment authority or complete S2 acceptance follows from preflight alone.",
+      "next_action": "Worker w09 starts with pure all-file delivery preflight and may continue the necessary recoverable transaction and editor integration under the autonomy policy. Preserve current group-evidence, recovery, workspace/chat/task/path/preimage/buffer and prerequisite gates, durable preimages, idempotency and recovery that never overwrites later user edits. Preflight alone does not authorize writes, payment or S2 acceptance. The coordinator owns checked integration and acceptance records.",
       "blocker": "",
       "evidence_ids": [
         "delivery-static-3355"
@@ -2681,7 +2681,7 @@
         "NET-02",
         "QA-01"
       ],
-      "next_action": "Delegated to w01 in automation/w01-chain-lifetime. Before editing, read the current assignment/expiry under coordination.automation_team; do not overlap its owner. Реалізуй загальний строк читання локального HTTP-запиту від request line до body та зупинку очікуваного клієнтського I/O під час закриття review/serve. Збережи завершення вже прийнятих ledger-операцій, 8 слотів, exclusive listener, автентифікацію і non-daemon lifecycle. Перевір на синтетичному loopback; без публічного listener. Після цього координатор може видати наступний пакет запуску/встановлення. Publish code/receipt for coordinator integration, not a separate integration PR.",
+      "next_action": "Initial task for w01 in automation/w01-chain-lifetime; current self-selected task/scope and ready source SHAs are in docs/automation_runs/w01.json on that branch. Реалізуй загальний строк читання локального HTTP-запиту від request line до body та зупинку очікуваного клієнтського I/O під час закриття review/serve. Збережи завершення вже прийнятих ledger-операцій, 8 слотів, exclusive listener, автентифікацію і non-daemon lifecycle. Перевір на синтетичному loopback; без публічного listener. Після цього самостійно обери наступний потрібний пакет запуску/встановлення за roadmap. After finishing or a real blocker, independently select the next ready roadmap implementation and publish a bounded code batch for coordinator integration.",
       "blocker": "",
       "evidence_ids": [
         "local-http-static-f436"
@@ -2705,7 +2705,7 @@
         "NET-02",
         "QA-01"
       ],
-      "next_action": "Delegated to w02 in automation/w02-mesh-timeouts. Before editing, read the current assignment/expiry under coordination.automation_team; do not overlap its owner. Перевір відсутність загального deadline у явному loopback CodeMesh listener. Реалізуй обмеження TLS handshake та керованих клієнтом HTTP-читань, щоб повільне з'єднання звільняло обробник. Збережи TLS, signed frames, disclosure/authentication, припинення і коректну зупинку. Без WAN-активації; лише синтетичний loopback. Publish code/receipt for coordinator integration, not a separate integration PR.",
+      "next_action": "Initial task for w02 in automation/w02-mesh-timeouts; current self-selected task/scope and ready source SHAs are in docs/automation_runs/w02.json on that branch. Перевір відсутність загального deadline у явному loopback CodeMesh listener. Реалізуй обмеження TLS handshake та керованих клієнтом HTTP-читань, щоб повільне з'єднання звільняло обробник. Збережи TLS, signed frames, disclosure/authentication, припинення і коректну зупинку. Без WAN-активації; лише синтетичний loopback. After finishing or a real blocker, independently select the next ready roadmap implementation and publish a bounded code batch for coordinator integration.",
       "blocker": "",
       "evidence_ids": [],
       "affected_paths": [
@@ -2723,7 +2723,7 @@
         "IDE-04",
         "QA-01"
       ],
-      "next_action": "Delegated to w03 in automation/w03-memory-context. Before editing, read the current assignment/expiry under coordination.automation_team; do not overlap its owner. Перевір _from_context та фактичний формат producer metadata: джерельний перегляд виявив рядки знаків питання як маркери епізодів/обмежень. Виправ відбір за структурованими kind/critical даними та підтвердженими legacy labels, обмеж доданий provenance-текст, збережи важливі constraints і виключи нерелевантні епізоди. Працюй із синтетичною локальною пам'яттю; якщо спостереження вже виправлено, обери погоджений актуальний дефект у цьому модулі. Publish code/receipt for coordinator integration, not a separate integration PR.",
+      "next_action": "Initial task for w03 in automation/w03-memory-context; current self-selected task/scope and ready source SHAs are in docs/automation_runs/w03.json on that branch. Перевір _from_context та фактичний формат producer metadata: джерельний перегляд виявив рядки знаків питання як маркери епізодів/обмежень. Виправ відбір за структурованими kind/critical даними та підтвердженими legacy labels, обмеж доданий provenance-текст, збережи важливі constraints і виключи нерелевантні епізоди. Працюй із синтетичною локальною пам'яттю; якщо спостереження вже виправлено, самостійно обери актуальну незавершену поведінку за своєю місією. After finishing or a real blocker, independently select the next ready roadmap implementation and publish a bounded code batch for coordinator integration.",
       "blocker": "",
       "evidence_ids": [],
       "affected_paths": [
@@ -2741,7 +2741,7 @@
         "IDE-03",
         "QA-01"
       ],
-      "next_action": "Delegated to w04 in automation/w04-tool-budget. Before editing, read the current assignment/expiry under coordination.automation_team; do not overlap its owner. Перевір eager_schemas: перша завелика external schema не повинна безпідставно прибирати пізніші інструменти, які вміщуються у бюджет. Реалізуй детермінований добір із пріоритетом core/explicitly loaded/discovery tools; збережи точні бюджетні межі, дозволи та семантику виконання. Перевір конкретну втрату доступного інструмента, а не лише число тестів. Publish code/receipt for coordinator integration, not a separate integration PR.",
+      "next_action": "Initial task for w04 in automation/w04-tool-budget; current self-selected task/scope and ready source SHAs are in docs/automation_runs/w04.json on that branch. Перевір eager_schemas: перша завелика external schema не повинна безпідставно прибирати пізніші інструменти, які вміщуються у бюджет. Реалізуй детермінований добір із пріоритетом core/explicitly loaded/discovery tools; збережи точні бюджетні межі, дозволи та семантику виконання. Перевір конкретну втрату доступного інструмента, а не лише число тестів. After finishing or a real blocker, independently select the next ready roadmap implementation and publish a bounded code batch for coordinator integration.",
       "blocker": "",
       "evidence_ids": [],
       "affected_paths": [
@@ -2760,7 +2760,7 @@
         "IDE-08",
         "QA-01"
       ],
-      "next_action": "Delegated to w05 in automation/w05-files-view. Before editing, read the current assignment/expiry under coordination.automation_team; do not overlap its owner. Перевір 64 видимі рядки для контракту до128 retained artifacts. Реалізуй легку обмежену навігацію до решти збережених файлів без втрати selection, exact revision, dirty-buffer і refresh fences, не приховуй backend truncation. Збережи відновлення чатів із PR29. Запропонуй потрібні UA/EN ключі координатору; не редагуй загальний каталог. Publish code/receipt for coordinator integration, not a separate integration PR.",
+      "next_action": "Initial task for w05 in automation/w05-files-view; current self-selected task/scope and ready source SHAs are in docs/automation_runs/w05.json on that branch. Перевір 64 видимі рядки для контракту до128 retained artifacts. Реалізуй легку обмежену навігацію до решти збережених файлів без втрати selection, exact revision, dirty-buffer і refresh fences, не приховуй backend truncation. Збережи відновлення чатів із PR29. Додай потрібні UA/EN ключі у своїй гілці; познач перетин спільного каталогу для інтеграції. After finishing or a real blocker, independently select the next ready roadmap implementation and publish a bounded code batch for coordinator integration.",
       "blocker": "",
       "evidence_ids": [],
       "affected_paths": [
@@ -2780,7 +2780,7 @@
         "GPU-17",
         "QA-01"
       ],
-      "next_action": "Delegated to w06 in automation/w06-studio-code. Before editing, read the current assignment/expiry under coordination.automation_team; do not overlap its owner. Додай chat-bound read-only відображення звичайної code-сесії CodeMesh у наявному embedded Studio на підставі справжніх snapshot-контрактів. Зараз MeshSession підтримує code і mixed, а Studio-підключення обмежене mixed; звір актуальний код. Розділяй pieces_verified, accepted, delivered і payment; без вигаданих станів. Host glue і нові переклади передай координатору; жодних окремих вікон. Publish code/receipt for coordinator integration, not a separate integration PR.",
+      "next_action": "Initial task for w06 in automation/w06-studio-code; current self-selected task/scope and ready source SHAs are in docs/automation_runs/w06.json on that branch. Додай chat-bound read-only відображення звичайної code-сесії CodeMesh у наявному embedded Studio на підставі справжніх snapshot-контрактів. Зараз MeshSession підтримує code і mixed, а Studio-підключення обмежене mixed; звір актуальний код. Розділяй pieces_verified, accepted, delivered і payment; без вигаданих станів. Реалізуй потрібні host glue і нові переклади у своїй гілці; познач спільні файли для інтеграції. Жодних окремих вікон. After finishing or a real blocker, independently select the next ready roadmap implementation and publish a bounded code batch for coordinator integration.",
       "blocker": "",
       "evidence_ids": [],
       "affected_paths": [
@@ -2800,7 +2800,7 @@
         "GPU-14",
         "QA-01"
       ],
-      "next_action": "Delegated to w07 in automation/w07-impact-gates. Before editing, read the current assignment/expiry under coordination.automation_team; do not overlap its owner. Перевір verification_plan: path-critical правила мають враховувати також уражені reverse dependencies, навіть якщо їхній risk tag normal. Реалізуй правильну ескалацію до необхідного повного gate за графом залежностей. Збережи frozen quality contract і remote-only виконання, не послаблюй перевірки. Це код планувальника перевірок, не роль для повторних запусків CI. Publish code/receipt for coordinator integration, not a separate integration PR.",
+      "next_action": "Initial task for w07 in automation/w07-impact-gates; current self-selected task/scope and ready source SHAs are in docs/automation_runs/w07.json on that branch. Перевір verification_plan: path-critical правила мають враховувати також уражені reverse dependencies, навіть якщо їхній risk tag normal. Реалізуй правильну ескалацію до необхідного повного gate за графом залежностей. Збережи frozen quality contract і remote-only виконання, не послаблюй перевірки. Це код планувальника перевірок, не роль для повторних запусків CI. After finishing or a real blocker, independently select the next ready roadmap implementation and publish a bounded code batch for coordinator integration.",
       "blocker": "",
       "evidence_ids": [],
       "affected_paths": [
@@ -2819,7 +2819,7 @@
         "GPU-05",
         "QA-01"
       ],
-      "next_action": "Delegated to w08 in automation/w08-capacity-freshness. Before editing, read the current assignment/expiry under coordination.automation_team; do not overlap its owner. Перевір CapacityMonitor.snapshot() при зупиненому sampling: cached availability має чесно відображати прострочене спостереження згідно admission lease. Реалізуй unavailable/recovery/owner-busy/stop переходи без розширення admission або прихованого запуску роботи. CPU sampling не є дозволом чи доказом GPU-готовності. Publish code/receipt for coordinator integration, not a separate integration PR.",
+      "next_action": "Initial task for w08 in automation/w08-capacity-freshness; current self-selected task/scope and ready source SHAs are in docs/automation_runs/w08.json on that branch. Перевір CapacityMonitor.snapshot() при зупиненому sampling: cached availability має чесно відображати прострочене спостереження згідно admission lease. Реалізуй unavailable/recovery/owner-busy/stop переходи без розширення admission або прихованого запуску роботи. CPU sampling не є дозволом чи доказом GPU-готовності. After finishing or a real blocker, independently select the next ready roadmap implementation and publish a bounded code batch for coordinator integration.",
       "blocker": "",
       "evidence_ids": [],
       "affected_paths": [
@@ -2838,7 +2838,7 @@
         "IDE-06",
         "QA-01"
       ],
-      "next_action": "Delegated to w09 in automation/w09-delivery-preflight. Before editing, read the current assignment/expiry under coordination.automation_team; do not overlap its owner. Реалізуй чисту all-file preflight перевірку delivery manifest: дозволені шляхи, поточні preimages, передані editor-state metadata та immutable staged blobs. Відхиляй missing/stale/dirty target до записів і повертай конкретні конфлікти. Це готова складова наступної recoverable delivery transaction; не застосовуй workspace-записи без окремо завершених recovery/group-evidence/editor gates, не видавай preflight за завершений S2. Publish code/receipt for coordinator integration, not a separate integration PR.",
+      "next_action": "Initial task for w09 in automation/w09-delivery-preflight; current self-selected task/scope and ready source SHAs are in docs/automation_runs/w09.json on that branch. Реалізуй чисту all-file preflight перевірку delivery manifest: дозволені шляхи, поточні preimages, передані editor-state metadata та immutable staged blobs. Відхиляй missing/stale/dirty target до записів і повертай конкретні конфлікти. Це готова складова наступної recoverable delivery transaction; не застосовуй workspace-записи без окремо завершених recovery/group-evidence/editor gates, не видавай preflight за завершений S2. After finishing or a real blocker, independently select the next ready roadmap implementation and publish a bounded code batch for coordinator integration.",
       "blocker": "",
       "evidence_ids": [],
       "affected_paths": [
@@ -2856,7 +2856,7 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Unassigned candidate after an existing worker frees its scope. No additional automation was created beyond the confirmed limit of10. Coordinator must check priority/dependencies and issue a new disjoint assignment before implementation. Перевір test_context, який оцінює довжину через повтори та просить модель порахувати. Виправ результати готовності: відрізняй фактичне приймання prompt, пошук синтетичних маркерів, недоступний token accounting і лише оцінку довжини. Не називай оцінку доведеним context limit. Без автоматичного завантаження моделі чи нового зовнішнього provider.",
+      "next_action": "Unassigned ready candidate for worker self-selection after checking current code, dependencies and peers' receipts. Record the chosen task/scope in the worker receipt and proceed on its own branch without waiting for a new coordinator generation. The team remains within the confirmed ten-task limit. Перевір test_context, який оцінює довжину через повтори та просить модель порахувати. Виправ результати готовності: відрізняй фактичне приймання prompt, пошук синтетичних маркерів, недоступний token accounting і лише оцінку довжини. Не називай оцінку доведеним context limit. Без автоматичного завантаження моделі чи нового зовнішнього provider.",
       "blocker": "",
       "evidence_ids": [],
       "affected_paths": [
@@ -2874,7 +2874,7 @@
         "GPU-19",
         "QA-01"
       ],
-      "next_action": "Unassigned candidate after an existing worker frees its scope. No additional automation was created beyond the confirmed limit of10. Coordinator must check priority/dependencies and issue a new disjoint assignment before implementation. Перевір validate_delivery/decode_png_worker і реалізуй окрему worker-side all-asset preflight для exact approved artifacts, digest, geometry та bounded decode. Збережи lightweight structural validation клієнта. Валідний decode не є visual quality, acceptance або payment. Лише синтетичні public PNG, без model download або private image transfer.",
+      "next_action": "Unassigned ready candidate for worker self-selection after checking current code, dependencies and peers' receipts. Record the chosen task/scope in the worker receipt and proceed on its own branch without waiting for a new coordinator generation. The team remains within the confirmed ten-task limit. Перевір validate_delivery/decode_png_worker і реалізуй окрему worker-side all-asset preflight для exact approved artifacts, digest, geometry та bounded decode. Збережи lightweight structural validation клієнта. Валідний decode не є visual quality, acceptance або payment. Лише синтетичні public PNG, без model download або private image transfer.",
       "blocker": "",
       "evidence_ids": [],
       "affected_paths": [
@@ -2896,11 +2896,11 @@
     }
   ],
   "coordination": {
-    "expected_ref": "50cb0309fa650b93179fcaeefe9f36537c5b8e13",
+    "expected_ref": "a54fa20ddb2712107a3e95768aa2cedb7c745650",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
-      "schema_version": 1,
+      "schema_version": 2,
       "team_id": "blackchpok-maxdev-v1",
       "state": "enabled",
       "owner_request_date": "2026-12-12",
@@ -2918,22 +2918,6 @@
       "requested_implementation_model": "gpt-6.3-astra preferred; available scheduled model may implement directly",
       "model_binding": "Scheduler does not expose a confirmed model pin. Prefer confirmed GPT-6.3 Astra when model selection/delegation exists; otherwise perform the authorized implementation directly using the available background model. Missing selector/delegation or an unreported model name alone must not pause development. Report actual or unconfirmed identity honestly.",
       "environment_binding": "Inherited settings; scheduler did not expose attached environment details. Rehydrate authorized source and verify actual capabilities.",
-      "coordinator_paths": [
-        "blackchpok_ide/main_window.py",
-        "blackchpok_ide/tabs.py",
-        "blackchpok_ide/agent.py",
-        "blackchpok_ide/i18n.py",
-        "blackchpok_ide/locale_uk_en.json",
-        "run_tests.py",
-        "tools/project_state.py",
-        "tools/test_project_state.py",
-        "AGENTS.md",
-        "docs/project_state.json",
-        "docs/PROJECT_STATUS.md",
-        "docs/MASTER_ROADMAP.md",
-        "docs/S1_RUNTIME_AND_RESULTS.md",
-        ".github/workflows/"
-      ],
       "assignments": [
         {
           "worker_key": "w01",
@@ -2943,24 +2927,36 @@
           "work_item": "S0-LOCAL-CHAIN-REQUEST-LIFETIME",
           "branch": "automation/w01-chain-lifetime",
           "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
-          "expected_head": "5687be97c5a532357446bd6867132468ee27da93",
-          "allowed_paths": [
+          "run_receipt_path": "docs/automation_runs/w01.json",
+          "depends_on": [
+            "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+          ],
+          "state": "ready",
+          "execution_profile": "public/synthetic review only; no new activation",
+          "next_action": "Реалізуй загальний строк читання локального HTTP-запиту від request line до body та зупинку очікуваного клієнтського I/O під час закриття review/serve. Збережи завершення вже прийнятих ledger-операцій, 8 слотів, exclusive listener, автентифікацію і non-daemon lifecycle. Перевір на синтетичному loopback; без публічного listener. Після цього самостійно обери наступний потрібний пакет запуску/встановлення за roadmap.",
+          "published_head": null,
+          "mission": "Самостійний запуск, зупинка, відновлення й встановлення IDE/chain/Light Node; доводь реальні локальні сценарії S0 до завершеної поведінки.",
+          "seed_work_item": "S0-LOCAL-CHAIN-REQUEST-LIFETIME",
+          "seed_paths": [
             "blackchpok_ide/chain_http.py",
             "blackchpok_ide/chain_server.py",
             "blackchpok_ide/swarm_p2p.py",
             "tests/test_ledger_audit.py",
             "tests/test_2fa_binding_protocol.py"
           ],
-          "run_receipt_path": "docs/automation_runs/w01.json",
-          "depends_on": [
-            "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
-          ],
-          "state": "ready",
-          "claimed_at": "2026-12-12T21:43:08+00:00",
-          "expires_at": "2026-12-13T01:28:08+00:00",
-          "execution_profile": "public/synthetic review only; no new activation",
-          "next_action": "Реалізуй загальний строк читання локального HTTP-запиту від request line до body та зупинку очікуваного клієнтського I/O під час закриття review/serve. Збережи завершення вже прийнятих ledger-операцій, 8 слотів, exclusive listener, автентифікацію і non-daemon lifecycle. Перевір на синтетичному loopback; без публічного listener. Після цього координатор може видати наступний пакет запуску/встановлення.",
-          "published_head": null
+          "authority": "persistent_until_reassigned_or_revoked",
+          "initial_grant": {
+            "claimed_at": "2026-12-12T21:43:08+00:00",
+            "expires_at": "2026-12-13T01:28:08+00:00",
+            "scope": "historical initial grant; superseded by autonomy policy"
+          },
+          "selection_mode": "self-directed; current task/scope/ready batches recorded in own branch receipt",
+          "integration_cursor": {
+            "last_integrated_source_sha": "5687be97c5a532357446bd6867132468ee27da93",
+            "last_integrated_batch_id": null,
+            "note": "Initial branch seed already in canonical history; no worker implementation batch integrated yet."
+          },
+          "initial_expected_head": "5687be97c5a532357446bd6867132468ee27da93"
         },
         {
           "worker_key": "w02",
@@ -2970,21 +2966,33 @@
           "work_item": "AUTO-W02-MESH-TIMEOUTS",
           "branch": "automation/w02-mesh-timeouts",
           "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
-          "expected_head": "5687be97c5a532357446bd6867132468ee27da93",
-          "allowed_paths": [
-            "blackchpok_ide/codemesh_transport.py",
-            "tests/test_codemesh_network.py"
-          ],
           "run_receipt_path": "docs/automation_runs/w02.json",
           "depends_on": [
             "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
           ],
           "state": "ready",
-          "claimed_at": "2026-12-12T21:43:08+00:00",
-          "expires_at": "2026-12-13T01:28:08+00:00",
           "execution_profile": "public/synthetic review only; no new activation",
           "next_action": "Перевір відсутність загального deadline у явному loopback CodeMesh listener. Реалізуй обмеження TLS handshake та керованих клієнтом HTTP-читань, щоб повільне з'єднання звільняло обробник. Збережи TLS, signed frames, disclosure/authentication, припинення і коректну зупинку. Без WAN-активації; лише синтетичний loopback.",
-          "published_head": null
+          "published_head": null,
+          "mission": "Надійний CodeMesh і peer transport: життєвий цикл з'єднань, discovery, обмеження ресурсів, передавання й відновлення; зберігай disclosure та review-only мережеві межі.",
+          "seed_work_item": "AUTO-W02-MESH-TIMEOUTS",
+          "seed_paths": [
+            "blackchpok_ide/codemesh_transport.py",
+            "tests/test_codemesh_network.py"
+          ],
+          "authority": "persistent_until_reassigned_or_revoked",
+          "initial_grant": {
+            "claimed_at": "2026-12-12T21:43:08+00:00",
+            "expires_at": "2026-12-13T01:28:08+00:00",
+            "scope": "historical initial grant; superseded by autonomy policy"
+          },
+          "selection_mode": "self-directed; current task/scope/ready batches recorded in own branch receipt",
+          "integration_cursor": {
+            "last_integrated_source_sha": "5687be97c5a532357446bd6867132468ee27da93",
+            "last_integrated_batch_id": null,
+            "note": "Initial branch seed already in canonical history; no worker implementation batch integrated yet."
+          },
+          "initial_expected_head": "5687be97c5a532357446bd6867132468ee27da93"
         },
         {
           "worker_key": "w03",
@@ -2994,21 +3002,33 @@
           "work_item": "AUTO-W03-MEMORY-CONTEXT",
           "branch": "automation/w03-memory-context",
           "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
-          "expected_head": "5687be97c5a532357446bd6867132468ee27da93",
-          "allowed_paths": [
-            "blackchpok_ide/memory_bridge.py",
-            "tests/test_context_policy.py"
-          ],
           "run_receipt_path": "docs/automation_runs/w03.json",
           "depends_on": [
             "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
           ],
           "state": "ready",
-          "claimed_at": "2026-12-12T21:43:08+00:00",
-          "expires_at": "2026-12-13T01:28:08+00:00",
           "execution_profile": "public/synthetic review only; no new activation",
-          "next_action": "Перевір _from_context та фактичний формат producer metadata: джерельний перегляд виявив рядки знаків питання як маркери епізодів/обмежень. Виправ відбір за структурованими kind/critical даними та підтвердженими legacy labels, обмеж доданий provenance-текст, збережи важливі constraints і виключи нерелевантні епізоди. Працюй із синтетичною локальною пам'яттю; якщо спостереження вже виправлено, обери погоджений актуальний дефект у цьому модулі.",
-          "published_head": null
+          "next_action": "Перевір _from_context та фактичний формат producer metadata: джерельний перегляд виявив рядки знаків питання як маркери епізодів/обмежень. Виправ відбір за структурованими kind/critical даними та підтвердженими legacy labels, обмеж доданий provenance-текст, збережи важливі constraints і виключи нерелевантні епізоди. Працюй із синтетичною локальною пам'яттю; якщо спостереження вже виправлено, самостійно обери актуальну незавершену поведінку за своєю місією.",
+          "published_head": null,
+          "mission": "Пам'ять, контекст, history/RAG і достовірна готовність локальної моделі; продовжуй S1 за фактичною потребою користувацького сценарію.",
+          "seed_work_item": "AUTO-W03-MEMORY-CONTEXT",
+          "seed_paths": [
+            "blackchpok_ide/memory_bridge.py",
+            "tests/test_context_policy.py"
+          ],
+          "authority": "persistent_until_reassigned_or_revoked",
+          "initial_grant": {
+            "claimed_at": "2026-12-12T21:43:08+00:00",
+            "expires_at": "2026-12-13T01:28:08+00:00",
+            "scope": "historical initial grant; superseded by autonomy policy"
+          },
+          "selection_mode": "self-directed; current task/scope/ready batches recorded in own branch receipt",
+          "integration_cursor": {
+            "last_integrated_source_sha": "5687be97c5a532357446bd6867132468ee27da93",
+            "last_integrated_batch_id": null,
+            "note": "Initial branch seed already in canonical history; no worker implementation batch integrated yet."
+          },
+          "initial_expected_head": "5687be97c5a532357446bd6867132468ee27da93"
         },
         {
           "worker_key": "w04",
@@ -3018,21 +3038,33 @@
           "work_item": "AUTO-W04-TOOL-BUDGET",
           "branch": "automation/w04-tool-budget",
           "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
-          "expected_head": "5687be97c5a532357446bd6867132468ee27da93",
-          "allowed_paths": [
-            "blackchpok_ide/tool_lazy.py",
-            "tests/test_tool_registry_budget.py"
-          ],
           "run_receipt_path": "docs/automation_runs/w04.json",
           "depends_on": [
             "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
           ],
           "state": "ready",
-          "claimed_at": "2026-12-12T21:43:08+00:00",
-          "expires_at": "2026-12-13T01:28:08+00:00",
           "execution_profile": "public/synthetic review only; no new activation",
           "next_action": "Перевір eager_schemas: перша завелика external schema не повинна безпідставно прибирати пізніші інструменти, які вміщуються у бюджет. Реалізуй детермінований добір із пріоритетом core/explicitly loaded/discovery tools; збережи точні бюджетні межі, дозволи та семантику виконання. Перевір конкретну втрату доступного інструмента, а не лише число тестів.",
-          "published_head": null
+          "published_head": null,
+          "mission": "Агент, інструменти, планування та виконання задач: доводь цикл створити/виправити/перевірити/скасувати/продовжити до працездатності.",
+          "seed_work_item": "AUTO-W04-TOOL-BUDGET",
+          "seed_paths": [
+            "blackchpok_ide/tool_lazy.py",
+            "tests/test_tool_registry_budget.py"
+          ],
+          "authority": "persistent_until_reassigned_or_revoked",
+          "initial_grant": {
+            "claimed_at": "2026-12-12T21:43:08+00:00",
+            "expires_at": "2026-12-13T01:28:08+00:00",
+            "scope": "historical initial grant; superseded by autonomy policy"
+          },
+          "selection_mode": "self-directed; current task/scope/ready batches recorded in own branch receipt",
+          "integration_cursor": {
+            "last_integrated_source_sha": "5687be97c5a532357446bd6867132468ee27da93",
+            "last_integrated_batch_id": null,
+            "note": "Initial branch seed already in canonical history; no worker implementation batch integrated yet."
+          },
+          "initial_expected_head": "5687be97c5a532357446bd6867132468ee27da93"
         },
         {
           "worker_key": "w05",
@@ -3042,21 +3074,33 @@
           "work_item": "AUTO-W05-FILES-NAVIGATION",
           "branch": "automation/w05-files-view",
           "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
-          "expected_head": "5687be97c5a532357446bd6867132468ee27da93",
-          "allowed_paths": [
-            "blackchpok_ide/project_results_view.py",
-            "tests/test_project_results.py"
-          ],
           "run_receipt_path": "docs/automation_runs/w05.json",
           "depends_on": [
             "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
           ],
           "state": "ready",
-          "claimed_at": "2026-12-12T21:43:08+00:00",
-          "expires_at": "2026-12-13T01:28:08+00:00",
           "execution_profile": "public/synthetic review only; no new activation",
-          "next_action": "Перевір 64 видимі рядки для контракту до128 retained artifacts. Реалізуй легку обмежену навігацію до решти збережених файлів без втрати selection, exact revision, dirty-buffer і refresh fences, не приховуй backend truncation. Збережи відновлення чатів із PR29. Запропонуй потрібні UA/EN ключі координатору; не редагуй загальний каталог.",
-          "published_head": null
+          "next_action": "Перевір 64 видимі рядки для контракту до128 retained artifacts. Реалізуй легку обмежену навігацію до решти збережених файлів без втрати selection, exact revision, dirty-buffer і refresh fences, не приховуй backend truncation. Збережи відновлення чатів із PR29. Додай потрібні UA/EN ключі у своїй гілці; познач перетин спільного каталогу для інтеграції.",
+          "published_head": null,
+          "mission": "Файли, редактор, результати, навігація й безпечне відновлення робочого простору; реалізовуй завершені користувацькі дії з UA/EN.",
+          "seed_work_item": "AUTO-W05-FILES-NAVIGATION",
+          "seed_paths": [
+            "blackchpok_ide/project_results_view.py",
+            "tests/test_project_results.py"
+          ],
+          "authority": "persistent_until_reassigned_or_revoked",
+          "initial_grant": {
+            "claimed_at": "2026-12-12T21:43:08+00:00",
+            "expires_at": "2026-12-13T01:28:08+00:00",
+            "scope": "historical initial grant; superseded by autonomy policy"
+          },
+          "selection_mode": "self-directed; current task/scope/ready batches recorded in own branch receipt",
+          "integration_cursor": {
+            "last_integrated_source_sha": "5687be97c5a532357446bd6867132468ee27da93",
+            "last_integrated_batch_id": null,
+            "note": "Initial branch seed already in canonical history; no worker implementation batch integrated yet."
+          },
+          "initial_expected_head": "5687be97c5a532357446bd6867132468ee27da93"
         },
         {
           "worker_key": "w06",
@@ -3066,22 +3110,34 @@
           "work_item": "AUTO-W06-STUDIO-CODE",
           "branch": "automation/w06-studio-code",
           "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
-          "expected_head": "5687be97c5a532357446bd6867132468ee27da93",
-          "allowed_paths": [
-            "blackchpok_ide/live_studio.py",
-            "blackchpok_ide/live_studio_state.py",
-            "tests/test_live_studio_state.py"
-          ],
           "run_receipt_path": "docs/automation_runs/w06.json",
           "depends_on": [
             "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
           ],
           "state": "ready",
-          "claimed_at": "2026-12-12T21:43:08+00:00",
-          "expires_at": "2026-12-13T01:28:08+00:00",
           "execution_profile": "public/synthetic review only; no new activation",
-          "next_action": "Додай chat-bound read-only відображення звичайної code-сесії CodeMesh у наявному embedded Studio на підставі справжніх snapshot-контрактів. Зараз MeshSession підтримує code і mixed, а Studio-підключення обмежене mixed; звір актуальний код. Розділяй pieces_verified, accepted, delivered і payment; без вигаданих станів. Host glue і нові переклади передай координатору; жодних окремих вікон.",
-          "published_head": null
+          "next_action": "Додай chat-bound read-only відображення звичайної code-сесії CodeMesh у наявному embedded Studio на підставі справжніх snapshot-контрактів. Зараз MeshSession підтримує code і mixed, а Studio-підключення обмежене mixed; звір актуальний код. Розділяй pieces_verified, accepted, delivered і payment; без вигаданих станів. Реалізуй потрібні host glue і нові переклади у своїй гілці; познач спільні файли для інтеграції. Жодних окремих вікон.",
+          "published_head": null,
+          "mission": "Embedded Live Studio та відображення реального перебігу code/mixed/media-задач; функціональні контроли, збережені чати, продуктивність і доступність.",
+          "seed_work_item": "AUTO-W06-STUDIO-CODE",
+          "seed_paths": [
+            "blackchpok_ide/live_studio.py",
+            "blackchpok_ide/live_studio_state.py",
+            "tests/test_live_studio_state.py"
+          ],
+          "authority": "persistent_until_reassigned_or_revoked",
+          "initial_grant": {
+            "claimed_at": "2026-12-12T21:43:08+00:00",
+            "expires_at": "2026-12-13T01:28:08+00:00",
+            "scope": "historical initial grant; superseded by autonomy policy"
+          },
+          "selection_mode": "self-directed; current task/scope/ready batches recorded in own branch receipt",
+          "integration_cursor": {
+            "last_integrated_source_sha": "5687be97c5a532357446bd6867132468ee27da93",
+            "last_integrated_batch_id": null,
+            "note": "Initial branch seed already in canonical history; no worker implementation batch integrated yet."
+          },
+          "initial_expected_head": "5687be97c5a532357446bd6867132468ee27da93"
         },
         {
           "worker_key": "w07",
@@ -3091,21 +3147,33 @@
           "work_item": "AUTO-W07-IMPACT-GATES",
           "branch": "automation/w07-impact-gates",
           "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
-          "expected_head": "5687be97c5a532357446bd6867132468ee27da93",
-          "allowed_paths": [
-            "blackchpok_ide/codemesh_impact.py",
-            "tests/test_codemesh_incremental.py"
-          ],
           "run_receipt_path": "docs/automation_runs/w07.json",
           "depends_on": [
             "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
           ],
           "state": "ready",
-          "claimed_at": "2026-12-12T21:43:08+00:00",
-          "expires_at": "2026-12-13T01:28:08+00:00",
           "execution_profile": "public/synthetic review only; no new activation",
           "next_action": "Перевір verification_plan: path-critical правила мають враховувати також уражені reverse dependencies, навіть якщо їхній risk tag normal. Реалізуй правильну ескалацію до необхідного повного gate за графом залежностей. Збережи frozen quality contract і remote-only виконання, не послаблюй перевірки. Це код планувальника перевірок, не роль для повторних запусків CI.",
-          "published_head": null
+          "published_head": null,
+          "mission": "Залежності, планування, інкрементальні зміни й quality contracts CodeMesh; реалізовуй відповідний runtime, а не роль повторного запуску тестів.",
+          "seed_work_item": "AUTO-W07-IMPACT-GATES",
+          "seed_paths": [
+            "blackchpok_ide/codemesh_impact.py",
+            "tests/test_codemesh_incremental.py"
+          ],
+          "authority": "persistent_until_reassigned_or_revoked",
+          "initial_grant": {
+            "claimed_at": "2026-12-12T21:43:08+00:00",
+            "expires_at": "2026-12-13T01:28:08+00:00",
+            "scope": "historical initial grant; superseded by autonomy policy"
+          },
+          "selection_mode": "self-directed; current task/scope/ready batches recorded in own branch receipt",
+          "integration_cursor": {
+            "last_integrated_source_sha": "5687be97c5a532357446bd6867132468ee27da93",
+            "last_integrated_batch_id": null,
+            "note": "Initial branch seed already in canonical history; no worker implementation batch integrated yet."
+          },
+          "initial_expected_head": "5687be97c5a532357446bd6867132468ee27da93"
         },
         {
           "worker_key": "w08",
@@ -3115,21 +3183,33 @@
           "work_item": "AUTO-W08-CAPACITY-FRESHNESS",
           "branch": "automation/w08-capacity-freshness",
           "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
-          "expected_head": "5687be97c5a532357446bd6867132468ee27da93",
-          "allowed_paths": [
-            "blackchpok_ide/codemesh_capacity.py",
-            "tests/test_provider_admission.py"
-          ],
           "run_receipt_path": "docs/automation_runs/w08.json",
           "depends_on": [
             "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
           ],
           "state": "ready",
-          "claimed_at": "2026-12-12T21:43:08+00:00",
-          "expires_at": "2026-12-13T01:28:08+00:00",
           "execution_profile": "public/synthetic review only; no new activation",
           "next_action": "Перевір CapacityMonitor.snapshot() при зупиненому sampling: cached availability має чесно відображати прострочене спостереження згідно admission lease. Реалізуй unavailable/recovery/owner-busy/stop переходи без розширення admission або прихованого запуску роботи. CPU sampling не є дозволом чи доказом GPU-готовності.",
-          "published_head": null
+          "published_head": null,
+          "mission": "Ресурси, provider admission, owner-first scheduling, готовність і відновлення виконання; показуй фактичні CPU/GPU/model capability без вигаданого доступу.",
+          "seed_work_item": "AUTO-W08-CAPACITY-FRESHNESS",
+          "seed_paths": [
+            "blackchpok_ide/codemesh_capacity.py",
+            "tests/test_provider_admission.py"
+          ],
+          "authority": "persistent_until_reassigned_or_revoked",
+          "initial_grant": {
+            "claimed_at": "2026-12-12T21:43:08+00:00",
+            "expires_at": "2026-12-13T01:28:08+00:00",
+            "scope": "historical initial grant; superseded by autonomy policy"
+          },
+          "selection_mode": "self-directed; current task/scope/ready batches recorded in own branch receipt",
+          "integration_cursor": {
+            "last_integrated_source_sha": "5687be97c5a532357446bd6867132468ee27da93",
+            "last_integrated_batch_id": null,
+            "note": "Initial branch seed already in canonical history; no worker implementation batch integrated yet."
+          },
+          "initial_expected_head": "5687be97c5a532357446bd6867132468ee27da93"
         },
         {
           "worker_key": "w09",
@@ -3139,29 +3219,41 @@
           "work_item": "AUTO-W09-DELIVERY-PREFLIGHT",
           "branch": "automation/w09-delivery-preflight",
           "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
-          "expected_head": "5687be97c5a532357446bd6867132468ee27da93",
-          "allowed_paths": [
-            "blackchpok_ide/codemesh_delivery.py",
-            "tests/test_codemesh.py"
-          ],
           "run_receipt_path": "docs/automation_runs/w09.json",
           "depends_on": [
             "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
           ],
           "state": "ready",
-          "claimed_at": "2026-12-12T21:43:08+00:00",
-          "expires_at": "2026-12-13T01:28:08+00:00",
           "execution_profile": "public/synthetic review only; no new activation",
           "next_action": "Реалізуй чисту all-file preflight перевірку delivery manifest: дозволені шляхи, поточні preimages, передані editor-state metadata та immutable staged blobs. Відхиляй missing/stale/dirty target до записів і повертай конкретні конфлікти. Це готова складова наступної recoverable delivery transaction; не застосовуй workspace-записи без окремо завершених recovery/group-evidence/editor gates, не видавай preflight за завершений S2.",
-          "published_head": null
+          "published_head": null,
+          "mission": "Збірка та доставка коду/медіа, editor preflight, recoverable apply і перевірювані результати; доводь складові S2/S3 до повного дозволеного сценарію.",
+          "seed_work_item": "AUTO-W09-DELIVERY-PREFLIGHT",
+          "seed_paths": [
+            "blackchpok_ide/codemesh_delivery.py",
+            "tests/test_codemesh.py"
+          ],
+          "authority": "persistent_until_reassigned_or_revoked",
+          "initial_grant": {
+            "claimed_at": "2026-12-12T21:43:08+00:00",
+            "expires_at": "2026-12-13T01:28:08+00:00",
+            "scope": "historical initial grant; superseded by autonomy policy"
+          },
+          "selection_mode": "self-directed; current task/scope/ready batches recorded in own branch receipt",
+          "integration_cursor": {
+            "last_integrated_source_sha": "5687be97c5a532357446bd6867132468ee27da93",
+            "last_integrated_batch_id": null,
+            "note": "Initial branch seed already in canonical history; no worker implementation batch integrated yet."
+          },
+          "initial_expected_head": "5687be97c5a532357446bd6867132468ee27da93"
         }
       ],
-      "integration_policy": "Workers publish code and their own run receipt in stable branches, optionally one draft PR to automation/agent-runtime. Coordinator alone assembles compatible changes, updates the central checkpoint, opens one coherent integration PR and merges after the applicable review/CI. Existing integration checkpoint gate remains unchanged.",
-      "lease_policy": "Delegated grants are advisory and expire within four hours. Worker takes a distinct per-run expected-head/non-forced lease in its own receipt before code edits. No concurrent shared-state writes, no idle heartbeat commits; ready/frozen heads remain unchanged until coordinator issues a new generation. Expiry never authorizes losing unpublished work.",
-      "validation_note": "Root separately checked unique workers/branches/receipts, existing exact production/test paths, disjoint worker paths and separation from reserved coordinator paths. Standard tools/project_state.py --check does not validate this delegated-assignment extension; each coordinator update must repeat these checks and verify live refs/dependencies.",
+      "integration_policy": "Workers self-select coherent implementation batches and publish code plus their own receipt on stable branches, optionally one draft PR to automation/agent-runtime. The coordinator alone writes canonical status/rules/workflows, pins each ready batch source SHA, reconciles runtime/UI overlaps, adds the required central checkpoint and merges one reviewed integration package after applicable CI. A moving worker branch does not authorize unreviewed newer commits; the existing integration checkpoint gate remains unchanged.",
+      "lease_policy": "Each active run acquires a <=4-hour expected-head, non-forced lease in its own branch receipt, respecting other live run nonces and unpublished work. Role assignments persist until reassigned/revoked; their old initial expiry is superseded. No idle heartbeat commits. An immutable ready source SHA remains available while the worker continues fast-forward on the same branch. CAS on one branch does not lock files across branches. initial_expected_head records branch creation only; each run must use a freshly observed live remote head for CAS, not require the seed to remain current.",
+      "validation_note": "Coordinator checks unique worker/branch/receipt identity, role revocation state, actual refs/dependencies and per-run lease ownership. Scope is advisory; inspect changed paths, overlaps and contracts at pinned SHAs rather than claiming disjoint file locks. Standard tools/project_state.py --check does not validate the automation-team extension, live runs, leases or GitHub results.",
       "authorization_limits": "User authorized this project automation team, code changes and checked integration. All existing actual-hardware acceptance, main/production/migration/payment and previously blocked full-document publication gates remain unchanged.",
       "notifications": "Short Ukrainian updates only for substantive published code, integration, changed blocker or required owner action. No repeated unchanged test/status reports.",
-      "completion_rule": "100% requires all canonical requirements/stages/gates and release acceptance with actual evidence. Then pause this team. For unchanged blocked work, reassign ready implementation or pause after two unsuccessful attempts; do not invent progress.",
+      "completion_rule": "100% requires all canonical requirements/stages/gates and actual release acceptance evidence, then pause the team. A worker independently selects other ready code when its initial task is done/blocked; no automatic self-pause after two attempts at one blocked task. Do not invent progress or busywork.",
       "runtime_observations": [
         {
           "worker_key": "w07",
@@ -3172,6 +3264,36 @@
           "resolution": "Coordinator removed that self-imposed model-only stop rule from all ten task prompts and re-enabled the worker. Astra remains preferred; direct execution by the available scheduled model is allowed. No later code execution is claimed by this setup record.",
           "observed_at": "2026-12-12T21:48:19+00:00"
         }
+      ],
+      "autonomy_authorized_at": "2026-12-12T21:56:45+00:00",
+      "autonomy_policy": {
+        "mode": "roadmap-driven self-directed implementation",
+        "user_instruction": "Ну вони самі вирішують що робити? Треба щоб була свобода дій",
+        "decisions_without_new_owner_approval": "Choose and refine ready roadmap tasks, priorities, architecture, necessary refactors and dependencies, implementation approach, focused verification and ordinary branch publication within existing project authorization. Initial work items and seed_paths are starting hints, not a permanent file or task cage.",
+        "task_selection": "First preserve/finish useful existing work; then choose the highest-value unblocked behavior by roadmap dependencies, broken user flows and integration needs. Prefer the role's mission, but take complementary ready work elsewhere when blocked or exhausted. Read peers' current receipts/PRs and record task, requirement/stage IDs, rationale, dependencies and actual changed paths in the worker's own receipt.",
+        "scope_policy": "Workers may edit the production, tests, UI glue, translations and supporting files necessary for a coherent implementation on their own isolated branches. Prefer complementary tasks and minimize overlap. Shared runtime paths are integration hotspots, not automatic edit prohibitions. Canonical checkpoint/rules/workflow files remain coordinator-owned.",
+        "overlap_policy": "Per-branch leases protect only that branch; self-selection is best-effort coordination, not a global file lock. If useful changes overlap, record the overlap and interface assumptions, do not overwrite peer branches, and let the coordinator reconcile compatible code at immutable SHAs. Do not duplicate an already active identical task when independent useful work is available.",
+        "continued_work": "A ready batch freezes its recorded SHA, not the entire worker branch. Preserve append-only ready_batches with base_sha, source_sha, affected_paths, task/roadmap IDs, checks and dependencies. A worker may continue by fast-forward commits on the same branch without waiting for a new generation. The coordinator pins the intended batch SHA, reviews exactly that range and integrates or explicitly supersedes it without consuming unreviewed newer commits. Keep predecessor batch dependencies explicit: a descendant of a rejected batch is not independent. Publish corrective descendants or separately based independent work without rewriting advertised history. The coordinator advances a per-worker integration_cursor only after checked integration.",
+        "blockage_policy": "A completed seed task, elapsed old assignment grant, missing preferred model or a batch awaiting integration is not a reason to pause. Choose another ready implementation. Pause only for explicit owner instruction, verified whole-project acceptance, or an actual access/environment/authorization blocker that prevents all useful authorized work; record the concrete requirement once and resume when it changes.",
+        "generation_policy": "Role authority persists until explicitly reassigned/revoked in the canonical registry. generation changes on reassignment/revocation, not every chosen task. A per-run branch lease remains time-bounded to at most four hours; inspect prior work and live refs before taking over an expired lease. Do not steal a live run or discard its changes."
+      },
+      "coordinator_owned_paths": [
+        "AGENTS.md",
+        "docs/project_state.json",
+        "docs/PROJECT_STATUS.md",
+        "docs/MASTER_ROADMAP.md",
+        "docs/S1_RUNTIME_AND_RESULTS.md",
+        ".github/workflows/",
+        "tools/project_state.py",
+        "tools/test_project_state.py"
+      ],
+      "integration_hotspots": [
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/tabs.py",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/i18n.py",
+        "blackchpok_ide/locale_uk_en.json",
+        "run_tests.py"
       ]
     }
   },
