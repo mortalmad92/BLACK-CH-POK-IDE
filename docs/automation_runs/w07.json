@@ -23,16 +23,48 @@
     "tests/test_codemesh_incremental.py"
   ],
   "overlap": "No peer receipt currently touches these paths; integration since seed changes operational docs only.",
-  "lease": {
-    "run_id": "c4c6a072007b4df0a38143e45c06e978",
-    "generation": 1,
-    "base_head": "5687be97c5a532357446bd6867132468ee27da93",
-    "scope": [
-      "blackchpok_ide/codemesh_impact.py",
-      "tests/test_codemesh_incremental.py"
-    ],
-    "started_at": "2026-12-12T22:45:06Z",
-    "expires_at": "2026-12-13T00:45:06Z"
-  },
-  "ready_batches": []
+  "lease": null,
+  "ready_batches": [
+    {
+      "batch_id": "w07-g1-impact-gates-01",
+      "task_id": "AUTO-W07-IMPACT-GATES",
+      "roadmap_ids": [
+        "S2",
+        "S4",
+        "GPU-15",
+        "GPU-14",
+        "GPU-10",
+        "QA-01"
+      ],
+      "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
+      "source_sha": "1f766738739bb61a0e52c858ccd945adfd998518",
+      "predecessor_batches": [],
+      "dependency_batches": [],
+      "affected_paths": [
+        "blackchpok_ide/codemesh_impact.py",
+        "tests/test_codemesh_incremental.py"
+      ],
+      "behavior": "Frozen remote-only verification planner now escalates to existing full required-gate policy when any transitive reverse dependency has a critical path (wallet/auth/security/migration/config/lockfile/sql), even when index risk is normal. Unrelated critical paths retain targeted plan. No acceptance or execution authority added.",
+      "checks": [
+        {
+          "name": "Remote exact source and tests file SHA readback",
+          "status": "pass",
+          "detail": "Verified branch readback source includes critical-path closure check and test file includes ImpactGateTests."
+        },
+        {
+          "name": "Three new regression methods",
+          "status": "authored_not_run",
+          "detail": "Direct/transitive critical dependency, unrelated critical, stale/unknown/scope limit; remote-only gates asserted."
+        },
+        {
+          "name": "Full imported unit suite, CI and actual Windows/Linux/macOS",
+          "status": "unavailable",
+          "detail": "No full checkout/test execution in this GitHub-only publication. Coordinator should run focused and CI checks before acceptance."
+        }
+      ],
+      "integration": "Coordinator cherry-pick/review exact code source SHA (not later receipt commit). Run test_codemesh_incremental.py and relevant CodeMesh/full CI; maintain frozen QualityContract and remote-only no-auto-PASS semantics. Not merged.",
+      "next_step": "Review complete analyzer provenance and graph coverage policy; implement next independent CodeMesh impact prerequisite after coordinator integration and verification."
+    }
+  ],
+  "next_action": "Review analyzer graph provenance and additional impact rules in own branch; peer tasks untouched."
 }
