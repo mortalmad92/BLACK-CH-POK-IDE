@@ -551,7 +551,7 @@ class EngineContext:
         while offset < total:
             chunk = tokens[offset:offset + batch_capacity]
             end = offset + len(chunk) >= total
-            if not self._decode_chunk(chunk, position, last_logits=last_logits and end):
+            if self.cancelled or not self._decode_chunk(chunk, position, last_logits=last_logits and end):
                 return False
             position += len(chunk)
             offset += len(chunk)
@@ -576,7 +576,7 @@ class EngineContext:
         finally:
             lib.llama_batch_free(batch)
         if code == 0:
-            return True
+            return not self.cancelled
         if code == _abi.DECODE_ABORTED:
             # ── Скасування: рушій лишив пораховані ubatch-і в пам'яті ─────
             # ``llama.h`` прямо каже: «aborted (processed ubatches will
@@ -593,19 +593,7 @@ class EngineContext:
                     LOG.debug("Синхронізація KV після скасування не вдалась",
                               exc_info=True)
             return False
-        # ── Решта кодів — ЦЕ ЗБІЙ, а не скасування ────────────────────────
-        # Раніше умова була ``code == DECODE_ABORTED or self.cancelled``:
-        # справжній збій під час скасування маскувався під «cancelled», і
-        # користувач не бачив справжньої причини. Тепер коди розрізняються.
-        if self.cancelled:
-            self._aborted = True
-            if self.cache is not None:
-                try:
-                    self.cache.resync()
-                except Exception:                    # noqa: BLE001
-                    LOG.debug("KV не синхронізовано після скасування",
-                              exc_info=True)
-            return False
+        # A real native error remains an error even if cancellation raced it.
         if self.cache is not None:
             try:
                 self.cache.clear()
@@ -678,6 +666,8 @@ class NativeEngine:
         self.context: EngineContext | None = None
         self._lock = threading.RLock()
         self._active_operation = ""
+        self._cancel_epoch = 0
+        self._cancel_lock = threading.Lock()
         self._description_snapshot: dict[str, Any] = {"loaded": False}
         self._formatter: Any = None
         #: Кеш діалекту інструментів: ``(id(моделі), Dialect)``. Рахуємо один
@@ -728,6 +718,23 @@ class NativeEngine:
     def model_path(self) -> str:
         model = self.model
         return str(model.path) if model else ""
+
+    def cancellation_ticket(self) -> int:
+        with self._cancel_lock:
+            return self._cancel_epoch
+
+    def request_cancel(self) -> bool:
+        """Cancel admitted work without waiting on the native lifetime lock."""
+        with self._cancel_lock:
+            self._cancel_epoch += 1
+            context = self.context
+            if context is not None:
+                context.cancel()
+            return context is not None
+
+    def _request_stopped(self, ticket: int, should_stop=None) -> bool:
+        return (self.cancellation_ticket() != ticket
+                or (should_stop is not None and bool(should_stop())))
 
     @contextmanager
     def _model_access(self, operation: str, *, wait: bool = True):
@@ -1024,9 +1031,30 @@ class NativeEngine:
                         should_stop: Callable[[], bool] | None = None,
                         stop: tuple[str, ...] | None = None,
                         known_tools: Iterable[str] | None = None) -> Iterator["StreamChunk"]:
+        ticket = self.cancellation_ticket()
+        def stopped():
+            return self._request_stopped(ticket, should_stop)
+
+        terminal = None
         with self._model_access("generate"):
-            yield from self._generate_stream_locked(messages,params=params,tools=tools,
-                should_stop=should_stop,stop=stop,known_tools=known_tools)
+            stream = self._generate_stream_locked(messages, params=params, tools=tools,
+                should_stop=stopped, stop=stop, known_tools=known_tools)
+            try:
+                for chunk in stream:
+                    if chunk.done:
+                        terminal = chunk
+                        break
+                    yield chunk
+            finally:
+                stream.close()
+        # A consumer may stop iterating immediately upon the terminal chunk.
+        # Release the lifetime lock and native generator BEFORE yielding it.
+        if terminal is not None:
+            if stopped():
+                terminal.finish_reason = "cancelled"
+                terminal.tool_calls = []
+                terminal.stats.cancelled = True
+            yield terminal
 
     @staticmethod
     @contextmanager
@@ -1117,7 +1145,7 @@ class NativeEngine:
                         add_bos=bool(tokenizer.adds_bos))
                     if not 0<vision_past<budget-1:
                         raise NativeInputError("Native vision prefill failed or exhausted context")
-                    tail=tokenizer.encode(" ",add_special=False) or [tokenizer.eos_token]
+                    tail=tokenizer.encode(" ",add_special=False) or [tokenizer.eos]
                     ok=context.decode(tail[:1],start_pos=vision_past,last_logits=True)
                     vision_past+=1
                     stats.prompt_tokens=vision_past
@@ -1130,7 +1158,8 @@ class NativeEngine:
             else:
                 ok = context.decode(fresh, start_pos=skip)
             stats.prefill_ms = (time.perf_counter() - prefill_started) * 1000.0
-            if not ok:
+            if not ok or context.cancelled or (should_stop is not None and should_stop()):
+                context.clear_cache()
                 stats.cancelled = True
                 stats.total_ms = (time.perf_counter() - started) * 1000.0
                 self._stats["generations"] += 1
@@ -1237,6 +1266,10 @@ class NativeEngine:
                             if shown:
                                 text_parts.append(shown)
                                 yield StreamChunk(text=shown)
+                    if context.cancelled or (should_stop is not None and should_stop()):
+                        stats.cancelled = True
+                        finish_reason = "cancelled"
+                        break
                     if matcher.stopped:
                         finish_reason = "stop"
                         stats.stopped_by = matcher.matched
@@ -1400,11 +1433,13 @@ class NativeEngine:
     # ── embeddings ────────────────────────────────────────────────────────
     def embed(self, texts: list[str], *, normalize: bool = True,
               batch_size: int = 8) -> list[list[float]]:
+        ticket = self.cancellation_ticket()
         with self._model_access("embed"):
-            return self._embed_locked(texts,normalize=normalize,batch_size=batch_size)
+            return self._embed_locked(texts, normalize=normalize, batch_size=batch_size,
+                                      should_stop=lambda: self._request_stopped(ticket))
 
     def _embed_locked(self, texts: list[str], *, normalize: bool = True,
-                      batch_size: int = 8) -> list[list[float]]:
+                      batch_size: int = 8, should_stop=None) -> list[list[float]]:
         """Локальні вектори тією самою моделлю (mean pooling).
 
         Чому mean pooling, а не «останній токен»: у генеративних моделях
@@ -1445,7 +1480,7 @@ class NativeEngine:
             self.lib.llama_set_embeddings(context.handle, True)
             try:
                 for text in texts:
-                    if context.cancelled:
+                    if context.cancelled or (should_stop is not None and should_stop()):
                         raise GenerationCancelled("Embeddings скасовано.")
                     if context.cache:
                         context.cache.clear()
@@ -1455,7 +1490,8 @@ class NativeEngine:
                     if not tokens:
                         vectors.append([0.0] * dim)
                         continue
-                    if not self._decode_all_outputs(context, tokens):
+                    if (not self._decode_all_outputs(context, tokens) or context.cancelled
+                            or (should_stop is not None and should_stop())):
                         raise GenerationCancelled("Embeddings скасовано.")
                     summed = [0.0] * dim
                     used = 0
@@ -1501,7 +1537,7 @@ class NativeEngine:
             lib.llama_batch_free(batch)
         if code == 0:
             return True
-        if code == _abi.DECODE_ABORTED or context.cancelled:
+        if code == _abi.DECODE_ABORTED:
             # Той самий розсинхрон, що й у звичайному decode: після аборту
             # рушій лишає пораховані ubatch-і, і мітку треба відновити.
             if context.cache is not None:
@@ -1564,12 +1600,15 @@ class NativeEngine:
                                 top_k=1, top_p=1.0, min_p=0.0,
                                 repeat_penalty=1.0).normalised()
         samples: list[dict[str, Any]] = []
+        ticket = self.cancellation_ticket()
+        def stopped():
+            return self._request_stopped(ticket, should_stop)
         for run in range(runs):
-            if should_stop is not None and should_stop():
+            if stopped():
                 raise GenerationCancelled("Benchmark cancelled")
             if self.context is not None and self.context.cache is not None:
                 self.context.cache.clear()
-            result = self.generate(prompt, params=params, should_stop=should_stop)
+            result = self.generate(prompt, params=params, should_stop=stopped)
             if result.finish_reason not in ("stop", "length") or result.stats.cancelled:
                 raise GenerationCancelled("Benchmark sample incomplete")
             payload = result.stats.to_dict()

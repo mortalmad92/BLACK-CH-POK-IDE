@@ -1774,3 +1774,69 @@ class NativeKVRecoveryTests(unittest.TestCase):
         cache = CacheManager(lib, 1, capacity=2)
         with self.assertRaises(CacheError):
             cache.prepare([1, 2, 3])
+
+
+class NativeCancellationTicketTests(unittest.TestCase):
+    def test_native_terminal_releases_lifetime_before_consumer_stops(self):
+        from blackchpok_ide.native.engine import NativeEngine, StreamChunk
+        engine = NativeEngine()
+        def chunks(*args, **kwargs):
+            yield StreamChunk(done=True, finish_reason="stop")
+        with patch.object(engine, "_generate_stream_locked", side_effect=chunks):
+            stream = engine.generate_stream("fixture")
+            self.assertTrue(next(stream).done)
+            self.assertEqual(engine._active_operation, "")
+            self.assertFalse(engine.unload())
+            stream.close()
+
+    def test_cancel_fences_admitted_but_not_future_requests(self):
+        from blackchpok_ide.native.api import NativeRuntime
+        from blackchpok_ide.native.engine import NativeEngine
+        engine = NativeEngine()
+        runtime = NativeRuntime(manager=Mock(), engine=engine)
+        first = runtime._enter("fixture")
+        native = engine.cancellation_ticket()
+        runtime.cancel_generation()
+        self.assertTrue(runtime._request_stopped(first))
+        self.assertNotEqual(engine.cancellation_ticket(), native)
+        second = runtime._enter("fixture")
+        self.assertFalse(runtime._request_stopped(second))
+        runtime._leave()
+        runtime._leave()
+
+    def test_api_terminal_releases_pending_and_nested_stream(self):
+        from blackchpok_ide.native.api import NativeRuntime
+        from blackchpok_ide.native.engine import StreamChunk
+        closed = []
+        def chunks(*args, **kwargs):
+            try:
+                yield StreamChunk(done=True, finish_reason="stop")
+            finally:
+                closed.append(True)
+        fake = SimpleNamespace(generate_stream=chunks, model_path="fixture")
+        runtime = NativeRuntime(manager=Mock(), engine=fake)
+        stream = runtime.generate_stream("fixture")
+        self.assertTrue(next(stream)["done"])
+        self.assertEqual(runtime._pending, 0)
+        self.assertEqual(closed, [True])
+        stream.close()
+
+    def test_missing_terminal_record_is_not_successful(self):
+        from blackchpok_ide.native.api import NativeRuntime
+        from blackchpok_ide.native.engine import StreamChunk
+        fake = SimpleNamespace(generate_stream=lambda *a, **kw: iter([StreamChunk(text="x")]))
+        runtime = NativeRuntime(manager=Mock(), engine=fake)
+        self.assertEqual(len(list(runtime.generate_stream("fixture"))), 1)
+        self.assertFalse(runtime._requests[-1].ok)
+        self.assertEqual(runtime._pending, 0)
+
+    def test_embedding_batch_cancellation_never_publishes_partial_vectors(self):
+        from blackchpok_ide.native.embeddings import EmbeddingService, EmbeddingUnavailable
+        stop = threading.Event()
+        fake = SimpleNamespace(loaded=True, embed=Mock(side_effect=lambda texts, **kw:
+                               [[1.0] for _ in texts]))
+        service = EmbeddingService(fake, model_tag="fixture")
+        with self.assertRaises(EmbeddingUnavailable):
+            service.encode(["x"] * 9, should_stop=stop.is_set,
+                           on_progress=lambda *args: stop.set())
+        fake.embed.assert_called_once()

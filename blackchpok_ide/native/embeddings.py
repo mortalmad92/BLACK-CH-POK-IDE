@@ -176,13 +176,23 @@ class EmbeddingService:
     # ── основна операція ──────────────────────────────────────────────────
     def encode(self, texts: Sequence[str], *,
                on_progress: Callable[[int, int], None] | None = None,
-               use_cache: bool = True) -> list[list[float]]:
+               use_cache: bool = True,
+               should_stop: Callable[[], bool] | None = None) -> list[list[float]]:
         """Порахувати вектори для списку текстів (з кешем)."""
         cleaned = [(text or "")[:MAX_TEXT] for text in texts]
         if not cleaned:
             return []
         guard = getattr(self.engine, "_lock", None)
+        ticket_fn = getattr(self.engine, "cancellation_ticket", None)
+        ticket = ticket_fn() if callable(ticket_fn) else None
+
+        def stopped():
+            return ((callable(ticket_fn) and ticket_fn() != ticket)
+                    or (should_stop is not None and should_stop()))
+
         with (guard if guard is not None else contextlib.nullcontext()):
+            if stopped():
+                raise EmbeddingUnavailable("Embedding request cancelled")
             if not self.ready:
                 raise EmbeddingUnavailable("Local embedding model is not loaded")
             model = getattr(self.engine, "model", None)
@@ -195,6 +205,8 @@ class EmbeddingService:
             hits = len(vectors) - len(missing)
 
             def check_model():
+                if stopped():
+                    raise EmbeddingUnavailable("Embedding request cancelled")
                 if (not self.ready or getattr(self.engine, "model", None) is not model
                         or getattr(self.engine, "context", None) is not context
                         or self.model_tag != tag):

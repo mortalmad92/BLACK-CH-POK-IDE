@@ -88,6 +88,7 @@ class NativeRuntime:
         self._requests: list[RequestStats] = []
         self._history_limit = 200
         self._pending = 0
+        self._cancel_epoch = 0
         self._closing = False
         self._lock = threading.RLock()
         self._hardware: HardwareProfile | None = None
@@ -284,11 +285,11 @@ class NativeRuntime:
         deadline = (time.monotonic() + float(timeout)) if timeout and timeout > 0 else 0.0
 
         def _stop() -> bool:
-            if self._closing or (should_stop is not None and should_stop()):
+            if self._request_stopped(ticket) or (should_stop is not None and should_stop()):
                 return True
             return bool(deadline) and time.monotonic() > deadline
 
-        self._enter("generate")
+        ticket = self._enter("generate")
         started = time.perf_counter()
         try:
             with self._dispatch_guard(expected_model):
@@ -305,7 +306,7 @@ class NativeRuntime:
             if deadline and time.monotonic() > deadline:
                 payload["timed_out"] = True
                 payload["timeout_s"] = float(timeout)
-            if payload.get("timed_out") or self._closing:
+            if payload.get("timed_out") or _stop():
                 payload["finish_reason"]="cancelled"
                 payload["tool_calls"]=[]
             if payload["finish_reason"] not in ("stop","tool_calls","function_call"):
@@ -345,67 +346,79 @@ class NativeRuntime:
         deadline = (time.monotonic() + float(timeout)) if timeout and timeout > 0 else 0.0
 
         def _stop() -> bool:
-            if self._closing or (should_stop is not None and should_stop()):
+            if self._request_stopped(ticket) or (should_stop is not None and should_stop()):
                 return True
             return bool(deadline) and time.monotonic() > deadline
 
-        self._enter("generate_stream")
+        ticket = self._enter("generate_stream")
         started = time.perf_counter()
-        finished = False
+        payload = None
         try:
             with self._dispatch_guard(expected_model):
-                stream=self.engine.generate_stream(
-                    messages,params=settings,tools=tools,should_stop=_stop,
+                stream = self.engine.generate_stream(
+                    messages, params=settings, tools=tools, should_stop=_stop,
                     known_tools=known_tools)
                 try:
                     for chunk in stream:
                         if not chunk.done:
-                            yield {"done":False,"text":chunk.text,"reasoning":chunk.reasoning}
+                            yield {"done": False, "text": chunk.text, "reasoning": chunk.reasoning}
                             continue
-                        finished=True
-                        reason=chunk.finish_reason or "incomplete"
-                        calls=chunk.tool_calls
-                        timed_out=bool(deadline and time.monotonic()>deadline)
-                        if timed_out or self._closing:
-                            reason="cancelled"
-                        if reason not in ("stop","tool_calls","function_call"):
-                            calls=[]
-                        self._generation=GenerationResult(
-                            text="",tokens=chunk.tokens,stats=chunk.stats,
-                            finish_reason=reason,tool_calls=calls,
-                            model=self.engine.model_path)
-                        payload={"done":True,"finish_reason":reason,
-                                 "stats":chunk.stats.to_dict(),"tool_calls":calls,
-                                 "tokens":chunk.tokens,"model":self._generation.model}
+                        reason = chunk.finish_reason or "incomplete"
+                        calls = chunk.tool_calls
+                        timed_out = bool(deadline and time.monotonic() > deadline)
+                        if timed_out or _stop():
+                            reason = "cancelled"
+                        if reason not in ("stop", "tool_calls", "function_call"):
+                            calls = []
+                        self._generation = GenerationResult(
+                            text="", tokens=chunk.tokens, stats=chunk.stats,
+                            finish_reason=reason, tool_calls=calls, model=self.engine.model_path)
+                        payload = {"done": True, "finish_reason": reason,
+                                   "stats": chunk.stats.to_dict(), "tool_calls": calls,
+                                   "tokens": chunk.tokens, "model": self._generation.model}
                         if timed_out:
-                            payload.update(timed_out=True,timeout_s=float(timeout))
-                        self._record("generate_stream",started,
-                                     error="" if reason in ("stop","tool_calls","function_call") else reason)
-                        yield payload
+                            payload.update(timed_out=True, timeout_s=float(timeout))
                         break
                 finally:
-                    close=getattr(stream,"close",None)
+                    close = getattr(stream, "close", None)
                     if callable(close):
                         close()
-        except EngineError as exc:
-            self._record("generate_stream", started, error=str(exc))
-            raise
+            if payload is None:
+                self._record("generate_stream", started, error="missing terminal chunk")
+            else:
+                if _stop():
+                    payload["finish_reason"] = "cancelled"
+                    payload["tool_calls"] = []
+                reason = payload["finish_reason"]
+                self._record("generate_stream", started,
+                             error="" if reason in ("stop", "tool_calls", "function_call") else reason)
         except GeneratorExit:
-            # Викликач покинув ітерацію — це нормальний шлях скасування,
-            # а не помилка. Фіксуємо в телеметрії й виходимо.
-            if not finished:
-                self._record("generate_stream", started, error="перервано")
+            self._record("generate_stream", started, error="перервано")
+            raise
+        except Exception as exc:
+            self._record("generate_stream", started, error=str(exc))
             raise
         finally:
             self._leave()
+        if payload is not None:
+            if self._request_stopped(ticket):
+                payload["finish_reason"] = "cancelled"
+                payload["tool_calls"] = []
+            yield payload
 
     def cancel_generation(self) -> dict[str, Any]:
         """Скасувати поточну генерацію (рушій зупинить обчислення)."""
-        context = self.engine.context
-        if context is None:
-            return {"cancelled": False, "reason": "модель не завантажена"}
-        context.cancel()
-        return {"cancelled": True}
+        with self._lock:
+            self._cancel_epoch += 1
+            if isinstance(self.engine, NativeEngine):
+                cancelled = self.engine.request_cancel()
+            else:
+                context = getattr(self.engine, "context", None)
+                cancelled = context is not None
+                if cancelled:
+                    context.cancel()
+        return {"cancelled": cancelled} if cancelled else {
+            "cancelled": False, "reason": "модель не завантажена"}
 
     # ── токени ────────────────────────────────────────────────────────────
     def tokenize(self, text: str, *, add_special: bool = True) -> dict[str, Any]:
@@ -451,17 +464,18 @@ class NativeRuntime:
         """Локальні вектори (без зовнішнього сервера)."""
         if isinstance(texts, str):
             texts = [texts]
-        self._enter("create_embeddings")
+        ticket = self._enter("create_embeddings")
         started = time.perf_counter()
         try:
             with self.engine._lock:
-                if self._closing or not self.engine.loaded:
+                if self._request_stopped(ticket) or not self.engine.loaded:
                     raise RuntimeError_("Local embedding model is unavailable")
                 if self._embedder is None:
                     self._embedder = EmbeddingService(self.engine)
                 service = self._embedder
-                vectors = service.encode(list(texts), use_cache=use_cache)
-                if self._closing:
+                vectors = service.encode(list(texts), use_cache=use_cache,
+                                         should_stop=lambda: self._request_stopped(ticket))
+                if self._request_stopped(ticket):
                     raise RuntimeError_("Native runtime is shutting down")
                 payload = {
                     "vectors": vectors,
@@ -610,10 +624,10 @@ class NativeRuntime:
         kwargs: dict[str, Any] = {"runs": max(1, runs), "max_tokens": max(1, max_tokens)}
         if prompt:
             kwargs["prompt"] = prompt
-        self._enter("benchmark")
+        ticket = self._enter("benchmark")
         started = time.perf_counter()
         try:
-            result = self.engine.benchmark(**kwargs, should_stop=lambda: self._closing)
+            result = self.engine.benchmark(**kwargs, should_stop=lambda: self._request_stopped(ticket))
             result["gpu"] = self.get_gpu_status().get("nvidia", [])
             result["memory"] = self.get_memory_status()
             self._record("benchmark", started)
@@ -653,7 +667,11 @@ class NativeRuntime:
             return SamplingParams.from_dict(params)
         return SamplingParams().normalised()
 
-    def _enter(self, operation: str) -> None:
+    def _request_stopped(self, ticket: int) -> bool:
+        with self._lock:
+            return self._closing or ticket != self._cancel_epoch
+
+    def _enter(self, operation: str) -> int:
         with self._lock:
             if self._closing:
                 raise RuntimeBusy("Native runtime is shutting down")
@@ -662,6 +680,7 @@ class NativeRuntime:
                     f"Черга запитів переповнена ({MAX_PENDING}). "
                     "Зачекай завершення поточної генерації.")
             self._pending += 1
+            return self._cancel_epoch
 
     def _leave(self) -> None:
         with self._lock:
