@@ -2,7 +2,7 @@
 
 Nested node_modules directories are intentionally excluded from a package's
 own inventory. Locked nested packages are checked separately by the caller.
-The separate tree inventory rejects unlocked package directories. Nonempty generated shim directories are rejected;
+The separate tree inventory rejects unlocked package directories. POSIX bin symlinks may be matched to audited manifests;
 runtime resolution is not certified.
 No network, execution, modification or persistent trust is provided here.
 """
@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
+import re
 import os
 import stat
 from dataclasses import dataclass
@@ -84,11 +86,45 @@ def compare_package(root: Path, key: str, inventory: dict[str, tuple[int, str]],
 
 
 
-def compare_tree(root: Path, keys: set[str], budget: ComparisonBudget) -> None:
+def approved_posix_shims(root: Path, key: str, inventory: dict[str, tuple[int, str]],
+                         budget: ComparisonBudget) -> dict[str, str]:
+    """Derive exact relative symlink targets from archive-matched manifests."""
+    package = root / key
+    size, digest = inventory["package.json"]
+    budget.visit(size)
+    raw = skill_security.read_bounded_bytes(package / "package.json", root, limit=size)
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise PermissionError("npm-installed-file-changed")
+    from .guardian_npm import _unique
+    manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+    bins = manifest.get("bin", {})
+    if isinstance(bins, str):
+        name = manifest.get("name", "")
+        if not isinstance(name, str):
+            raise PermissionError("npm-installed-invalid-bin")
+        bins = {name.rsplit("/", 1)[-1]: bins}
+    if not isinstance(bins, dict) or len(bins) > 256:
+        raise PermissionError("npm-installed-invalid-bin")
+    modules = package.parent.parent if package.parent.name.startswith("@") else package.parent
+    result = {}
+    for name, target in bins.items():
+        if (not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", name)
+                or not isinstance(target, str)):
+            raise PermissionError("npm-installed-invalid-bin")
+        target = target.removeprefix("./")
+        if target not in inventory:
+            raise PermissionError("npm-installed-invalid-bin")
+        shim = modules / ".bin" / name
+        result[shim.relative_to(root).as_posix()] = os.path.relpath(package / target, shim.parent)
+    return result
+
+
+def compare_tree(root: Path, keys: set[str], budget: ComparisonBudget, *,
+                 shims: dict[str, str] | None = None, defer_shims: bool = False) -> None:
     """Check top-level and nested node_modules against the exact lock paths.
 
     Inspect scope containers, not arbitrary source subdirectories. Empty .bin directories and hidden lock metadata are permitted;
-    nonempty .bin directories fail closed until shim provenance is verified. Reject linked containers even
+    nonempty .bin directories require exact approved POSIX symlinks. Reject linked containers even
     where their contents are excluded.
     """
     from .guardian_npm import _PACKAGE_PATH
@@ -115,12 +151,21 @@ def compare_tree(root: Path, keys: set[str], budget: ComparisonBudget) -> None:
                 if child.name == ".bin":
                     if not stat.S_ISDIR(info.st_mode):
                         raise PermissionError("npm-installed-invalid-container")
-                    # Generated launchers have no archive-backed provenance yet.
-                    # Fail closed rather than certify executable, unchecked shims.
-                    with os.scandir(path) as shims:
-                        if next(shims, None) is not None:
+                    with os.scandir(path) as launchers:
+                        for launcher in launchers:
                             budget.visit()
-                            raise PermissionError("npm-installed-unverified-shim")
+                            if defer_shims:
+                                continue
+                            candidate = Path(launcher.path)
+                            expected_target = (shims or {}).get(candidate.relative_to(root).as_posix())
+                            if (os.name == "nt" or expected_target is None
+                                    or not stat.S_ISLNK(candidate.lstat().st_mode)
+                                    or os.readlink(candidate) != expected_target):
+                                raise PermissionError("npm-installed-unverified-shim")
+                            target = skill_security.checked_skill_path(
+                                Path(os.path.abspath(candidate.parent / expected_target)), root)
+                            if not stat.S_ISREG(target.lstat().st_mode):
+                                raise PermissionError("npm-installed-unverified-shim")
                     continue
                 if child.name == ".package-lock.json":
                     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
