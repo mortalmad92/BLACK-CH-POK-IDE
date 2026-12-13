@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-18 NET-02 reject malformed wire payload types and nonfinite JSON floats.
 """Authenticated bounded CodeMesh wire messages (review/testnet only).
 
 Ed25519 authenticates messages; TLS is still required for confidentiality.
@@ -9,6 +11,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import math
 import re
 from dataclasses import asdict, dataclass
 from hashlib import sha256
@@ -30,7 +33,15 @@ def _strict_json(raw):
                 raise ValueError("Duplicate JSON key")
             result[key] = value
         return result
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("Nonfinite JSON number")
+        return number
+    if type(raw) is not bytes:
+        raise ValueError("Expected exact JSON bytes")
     return json.loads(raw.decode("ascii"), object_pairs_hook=pairs,
+                      parse_float=finite_float,
                       parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
 
 
@@ -52,7 +63,7 @@ class WireHeader:
         identifier(self.network)
         for value in (self.manifest, self.sender, self.recipient, self.body_digest):
             digest_value(value)
-        if self.kind not in KINDS:
+        if type(self.kind) is not str or self.kind not in KINDS:
             raise ValueError("Unsupported message kind")
         if type(self.nonce) is not str or not re.fullmatch(r"[0-9a-f]{32}", self.nonce):
             raise ValueError("Invalid nonce")
@@ -107,6 +118,8 @@ def open_frame(raw, *, network, manifest, recipient, trusted_keys, now,
             raise ValueError("Invalid frame shape")
         if canonical(data) != raw:
             raise ValueError("Noncanonical encoding")
+        if type(data["header"]) is not dict or type(data["body"]) is not str:
+            raise ValueError("Invalid header or body type")
         header = WireHeader(**data["header"])
         if (header.network != network or header.manifest != manifest
                 or header.recipient != recipient or header.sender not in trusted_keys
@@ -117,6 +130,8 @@ def open_frame(raw, *, network, manifest, recipient, trusted_keys, now,
         signature = data["signature"]
         if type(signature) is not str or not re.fullmatch(r"[0-9a-f]{128}", signature):
             raise ValueError("Invalid signature encoding")
+        if len(data["body"]) != 4*((header.body_size+2)//3):
+            raise ValueError("Body encoding size mismatch")
         body = base64.b64decode(data["body"], validate=True)
         if (len(body) != header.body_size or sha256(body).hexdigest() != header.body_digest
                 or base64.b64encode(body).decode("ascii") != data["body"]):

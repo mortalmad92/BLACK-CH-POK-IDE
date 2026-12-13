@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-14 validate typed candidate and reject Python keyword argument names.
 """Narrow independent functional oracle for pure integer expressions.
 
 Only a deliberately small Python expression grammar is accepted. No eval,
@@ -9,6 +11,7 @@ adapter for expression artifacts, not a general project correctness proof.
 from __future__ import annotations
 
 import ast
+import keyword
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 
@@ -52,11 +55,12 @@ class ExpressionContract:
 
     def __post_init__(self):
         if (type(self.args) is not tuple or not 1<=len(self.args)<=MAX_ARGS
+                or any(type(name) is not str for name in self.args)
                 or len(set(self.args))!=len(self.args)):
             raise ValueError("Invalid arguments")
         for name in self.args:
             identifier(name)
-            if not name.isascii() or not name.isidentifier():
+            if not name.isascii() or not name.isidentifier() or keyword.iskeyword(name):
                 raise ValueError("Invalid expression variable")
         if (type(self.cases) is not tuple or not 1<=len(self.cases)<=MAX_CASES
                 or any(type(c) is not IntegerCase or len(c.args)!=len(self.args) for c in self.cases)
@@ -106,7 +110,7 @@ class IntegerExpressionOracle:
         return self.contract.implementation
 
     def __call__(self,subject,context,stop):
-        if (type(subject) is not GateInput or stop() or
+        if (type(subject) is not GateInput or type(subject.body) is not bytes or stop() or
                 not 1<=len(subject.body)<=MAX_SOURCE or
                 sha256(subject.body).hexdigest()!=subject.artifact_digest):
             return "UNKNOWN"

@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: SEC-01 reject invalid or ambiguous Windows launcher target spelling.
 """Strict verification of a supported npm cmd-shim template (Node shebang only).
 
 Unknown versions, interpreters, path spellings and templates fail closed.
@@ -11,10 +13,14 @@ from . import skill_security
 
 def expected_windows_shims(target: str) -> dict[str, bytes]:
     """Return exact canonical cmd-shim templates for a simple Node executable."""
+    if type(target) is not str or not 1<=len(target)<=1024:
+        raise PermissionError("npm-installed-unverified-shim")
     target = target.replace("\\", "/")
     if not re.fullmatch(r"\.\./(?:@?[a-zA-Z0-9_.-]+/)+[a-zA-Z0-9_.-]+", target):
         raise PermissionError("npm-installed-unverified-shim")
-    if any(part in (".", "..") for part in target.split("/")[1:]):
+    if any(part in (".", "..") or part.endswith(".")
+           or re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])",part.split(".")[0],re.I)
+           for part in target.split("/")[1:]):
         raise PermissionError("npm-installed-unverified-shim")
     win = target.replace("/", "\\")
     cmd = (

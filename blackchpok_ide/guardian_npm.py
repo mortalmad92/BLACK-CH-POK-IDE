@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: SEC-01 reject unsafe dependency names, portable lock path aliases and nonstandard JSON constants.
 """Conservative npm lockfile policy for managed project launches.
 
 This validates metadata only, not the contents of installed dependencies.
@@ -18,6 +20,20 @@ MAX_LOCK_BYTES = skill_security.MAX_SKILL_BYTES
 MAX_PACKAGES = 2048
 _DEPENDENCY_FIELDS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
 _PACKAGE_PATH = re.compile(r"(?:node_modules/(?:@[a-z0-9_.-]+/)?[a-z0-9_.-]+)(?:/node_modules/(?:@[a-z0-9_.-]+/)?[a-z0-9_.-]+)*", re.I)
+
+
+_PACKAGE_NAME = re.compile(r"(?:@[a-z0-9_.-]+/)?[a-z0-9_.-]+", re.I)
+_DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])", re.I)
+
+
+def _safe_parts(value):
+    return all(part not in (".","..") and not part.endswith(".")
+               and not _DEVICE.fullmatch(part.split(".")[0])
+               for part in value.split("/"))
+
+
+def _reject_constant(value):
+    raise ValueError("Invalid JSON constant")
 
 
 def _unique(pairs):
@@ -53,6 +69,8 @@ def _integrity(value) -> bool:
 
 def lock_findings(root: Path, manifest: dict, *, lock_text: str | None = None) -> tuple[str, ...]:
     """Require registry-only locked dependencies when dependencies are declared."""
+    if type(manifest) is not dict:
+        return ("npm-invalid-manifest",)
     if manifest.get("workspaces"):
         return ("npm-workspaces-review-required",)
     for field in _DEPENDENCY_FIELDS:
@@ -60,6 +78,8 @@ def lock_findings(root: Path, manifest: dict, *, lock_text: str | None = None) -
         if not isinstance(values, dict):
             return ("npm-invalid-dependencies",)
         for name, spec in values.items():
+            if type(name) is not str or not _PACKAGE_NAME.fullmatch(name) or not _safe_parts(name):
+                return ("npm-invalid-dependencies",)
             # Restrict to ordinary registry version/range/tag specifications.
             if (not isinstance(spec, str) or not spec.strip()
                     or not re.fullmatch(r"[a-zA-Z0-9.*^~<>=| +_-]+", spec)):
@@ -72,7 +92,9 @@ def lock_findings(root: Path, manifest: dict, *, lock_text: str | None = None) -
         return ("npm-lock-required",) if any(manifest.get(k) for k in _DEPENDENCY_FIELDS) else ()
     try:
         raw = skill_security.read_bounded_text(lock, root) if lock_text is None else lock_text
-        data = json.loads(raw, object_pairs_hook=_unique)
+        if type(raw) is not str or len(raw.encode("utf-8")) > MAX_LOCK_BYTES:
+            return ("npm-lock-unavailable",)
+        data = json.loads(raw, object_pairs_hook=_unique, parse_constant=_reject_constant)
         if not isinstance(data, dict) or type(data.get("lockfileVersion")) is not int or data["lockfileVersion"] not in (2, 3):
             return ("npm-unsupported-lock",)
         packages = data.get("packages")
@@ -84,13 +106,15 @@ def lock_findings(root: Path, manifest: dict, *, lock_text: str | None = None) -
         for field in _DEPENDENCY_FIELDS:
             if main.get(field, {}) != manifest.get(field, {}):
                 return ("npm-lock-manifest-mismatch",)
+        seen = set()
         for key, item in packages.items():
             if key == "":
                 continue
             if not _PACKAGE_PATH.fullmatch(key) or not isinstance(item, dict):
                 return ("npm-unsafe-lock-path",)
-            if any(part in (".", "..") for part in key.split("/")):
+            if not _safe_parts(key) or key.casefold() in seen:
                 return ("npm-unsafe-lock-path",)
+            seen.add(key.casefold())
             if item.get("link") or item.get("inBundle"):
                 return ("npm-unverified-linked-package",)
             if not _registry_tarball(item.get("resolved")):

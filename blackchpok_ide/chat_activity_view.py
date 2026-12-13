@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-08 distinguish unknown outcomes from results, classify only explicit command records.
 """Bounded, read-only visual projection of the existing ActivityLedger.
 
 No raw prompt, arguments, command, path, result, call ID or model prose is
@@ -60,7 +62,7 @@ def result_group(row):
         return "captures"
     if name in CHECK_TOOLS:
         return "checks"
-    if name in ("run_command","terminal_run") or bool(row.get("command")):
+    if name in ("run_command","terminal_run") or (type(row.get("command")) is str and row["command"]):
         return "commands"
     if row.get("ok") is True and type(row.get("path")) is str and row["path"]:
         return "files"
@@ -68,6 +70,8 @@ def result_group(row):
 
 
 def summarize_outcomes(rows):
+    if not isinstance(rows,(list,tuple)):
+        raise ValueError("Expected local activity ledger rows")
     paths=set()
     captures=checks_ok=checks_bad=commands_ok=commands_bad=0
     source_passed=source_failed=source_unavailable=source_not_checked=0
@@ -75,8 +79,10 @@ def summarize_outcomes(rows):
         if not isinstance(row,dict):
             raise ValueError("Invalid activity record")
         status=row.get("ok")
-        if status is not True and status is not False:
+        if status is None:
             continue
+        if status is not True and status is not False:
+            raise ValueError("Invalid tool outcome")
         path=row.get("path")
         if status is True and type(path) is str and path:
             paths.add(path)

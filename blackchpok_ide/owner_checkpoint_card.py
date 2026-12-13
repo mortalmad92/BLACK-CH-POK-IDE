@@ -1,7 +1,10 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: SEC-01/02 bounded exact-file read, reject reparse and concurrently changed recovery inputs.
 """Portable, non-secret OWNER checkpoint cards and explicit recovery TXT import."""
 from __future__ import annotations
 import os
 import re
+import stat
 from pathlib import Path
 from . import recovery_phrase
 
@@ -9,6 +12,8 @@ HEADER = "BlackChpok OWNER checkpoint v1"
 
 
 def validate_pair(revision: str, digest: str) -> tuple[str, str]:
+    if type(revision) is not str or type(digest) is not str:
+        raise ValueError("Invalid OWNER checkpoint.")
     revision, digest = revision.strip().lower(), digest.strip().lower()
     if not re.fullmatch(r"[0-9a-f]{32}", revision) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ValueError("Invalid OWNER checkpoint.")
@@ -22,11 +27,26 @@ def format_card(revision: str, digest: str) -> str:
 
 def _read_text(path: Path) -> str:
     path = Path(path)
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("Expected a regular file.")
-    with path.open("rb") as stream:
+    before = path.lstat()
+    def valid(info):
+        return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                and not getattr(info, "st_file_attributes", 0) & 0x400)
+    def revision(info):
+        return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+    if not valid(before) or not 0 < before.st_size <= 8192:
+        raise ValueError("Expected a bounded regular file.")
+    flags = (os.O_RDONLY | getattr(os, "O_BINARY", 0)
+             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(os.open(path,flags),"rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if not valid(opened) or revision(opened)!=revision(before):
+            raise ValueError("File changed before read.")
         raw = stream.read(8193)
-    if len(raw) > 8192:
+        after = os.fstat(stream.fileno())
+    current = path.lstat()
+    if not valid(current) or revision(current)!=revision(after) or revision(after)!=revision(opened):
+        raise ValueError("File changed during read.")
+    if len(raw) > 8192 or len(raw)!=after.st_size:
         raise ValueError("File too large.")
     return raw.decode("utf-8-sig")
 
