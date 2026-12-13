@@ -74,6 +74,10 @@ class SkillsPanel(tk.Frame):
             wraplength=260,
         )
         self.hint.grid(row=3, column=0, sticky="ew", padx=(12, 8), pady=(0, 10))
+        widgets.Chip(actions, i18n.tr("guardian.import_zip"), self._import_skill_zip,
+                     font=theme.font(8)).pack(side="left", padx=(4, 0))
+        widgets.Chip(self, i18n.tr("guardian.center"), self._show_guardian_center,
+                     font=theme.font(8)).grid(row=7, column=0, sticky="w", padx=12, pady=(0, 8))
         widgets.Chip(self, i18n.tr("guardian.npm_audit"), self._audit_npm,
                      font=theme.font(8)).grid(row=4, column=0, sticky="w", padx=12, pady=(0, 8))
         widgets.Chip(self, i18n.tr("guardian.npm_installed_audit"),
@@ -84,6 +88,53 @@ class SkillsPanel(tk.Frame):
                      font=theme.font(8)).grid(row=6, column=0, sticky="w", padx=12, pady=(0, 8))
 
     # ── дії ────────────────────────────────────────────────────────────────
+    def _import_skill_zip(self) -> None:
+        from tkinter import filedialog, messagebox
+        from .guardian_skill_import import import_zip
+        from .guardian_launch import record_block
+        import zipfile
+        source = filedialog.askopenfilename(parent=self, title=i18n.tr("guardian.import_zip"),
+                                            filetypes=[("ZIP", "*.zip")])
+        if not source:
+            return
+        if not messagebox.askyesno("Guardian", i18n.tr("guardian.import_confirm"), parent=self):
+            return
+        try:
+            import_zip(self.book.root, Path(source))
+        except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, NotImplementedError):
+            record_block("skill-import", ("skill-import-blocked",))
+            messagebox.showwarning("Guardian", i18n.tr("guardian.import_blocked"), parent=self)
+        else:
+            self.book.reload()
+            self.refresh()
+            self._notify(i18n.tr("guardian.import_done"))
+
+    def _show_guardian_center(self) -> None:
+        from datetime import datetime
+        from .guardian_launch import recent_blocks
+        dialog = tk.Toplevel(self)
+        dialog.title(i18n.tr("guardian.center"))
+        dialog.transient(self.winfo_toplevel())
+        dialog.geometry("650x440")
+        tk.Label(dialog, text=i18n.tr("guardian.center_notice"), wraplength=600,
+                 justify="left").pack(fill="x", padx=12, pady=8)
+        area = tk.Text(dialog, wrap="word")
+        area.pack(fill="both", expand=True, padx=12, pady=8)
+
+        def refresh():
+            area.configure(state="normal")
+            area.delete("1.0", "end")
+            events = recent_blocks()
+            if not events:
+                area.insert("end", i18n.tr("guardian.center_empty"))
+            for timestamp, surface, findings in reversed(events):
+                area.insert("end", datetime.fromtimestamp(timestamp).isoformat(timespec="seconds")
+                            + " | " + surface + " | " + ", ".join(findings) + "\n")
+            area.configure(state="disabled")
+
+        tk.Button(dialog, text=i18n.tr("guardian.center_refresh"), command=refresh).pack(pady=8)
+        refresh()
+
     def _audit_npm(self, *, verify_installed: bool = False, install: bool = False) -> None:
         from tkinter import messagebox
         from queue import Empty, Queue
