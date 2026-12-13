@@ -304,6 +304,7 @@ class ToolRegistry:
         self.root = Path(root).resolve()
         self.confirm_commands = confirm_commands
         self.command_guard: Callable[[str], bool] | None = None
+        self.guardian_review: Callable[[str], bool] | None = None
         self._command_approval = threading.local()
         #: Вікно редактора: ``(шлях, текст, "open"|"write")``.
         #: Модель пише на диск, а цей гачок показує той самий текст у

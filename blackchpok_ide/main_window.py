@@ -360,6 +360,7 @@ class BlackChpokIDE(tk.Tk):
         self.registry = ToolRegistry(root, confirm_commands=settings.agent.confirm_commands)
         self.registry.on_editor = self._agent_show_file
         self.registry.command_guard = self._confirm_command
+        self.registry.guardian_review = self._confirm_guardian_tool
         # Збережений режим дозволів діє одразу після старту.
         self.permission_mode = permissions.normalise_mode(settings.agent.permission_mode)
         self.current_goal = ""
@@ -5740,6 +5741,59 @@ class BlackChpokIDE(tk.Tk):
         if not done.wait(timeout=600):
             return False
         return bool(answer["value"])
+
+    def _confirm_guardian_tool(self, snapshot: str) -> bool:
+        """Mandatory host-only review; never honor the autonomous bypass."""
+        def ask():
+            dialog = tk.Toplevel(self)
+            dialog.title(i18n.tr("guardian.tool_review_title"))
+            dialog.transient(self)
+            dialog.geometry("760x560")
+            tk.Label(dialog, text=i18n.tr("guardian.tool_review_notice"),
+                     wraplength=700, justify="left").pack(fill="x", padx=12, pady=8)
+            area = tk.Frame(dialog)
+            area.pack(fill="both", expand=True, padx=12, pady=8)
+            scroll = tk.Scrollbar(area)
+            scroll.pack(side="right", fill="y")
+            preview = tk.Text(area, wrap="word", yscrollcommand=scroll.set)
+            preview.pack(side="left", fill="both", expand=True)
+            scroll.configure(command=preview.yview)
+            preview.insert("1.0", snapshot)
+            preview.configure(state="disabled")
+            result = {"approved": False}
+
+            def accept():
+                result["approved"] = True
+                dialog.destroy()
+
+            actions = tk.Frame(dialog)
+            actions.pack(fill="x", padx=12, pady=8)
+            tk.Button(actions, text=i18n.tr("guardian.approve_once"), command=accept).pack(side="right")
+            tk.Button(actions, text=i18n.tr("guardian.reject"), command=dialog.destroy).pack(side="right", padx=8)
+            dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+            dialog.bind("<Escape>", lambda _event: dialog.destroy())
+            dialog.after(120000, dialog.destroy)
+            dialog.grab_set()
+            self.wait_window(dialog)
+            return result["approved"]
+
+        if threading.current_thread() is threading.main_thread():
+            return ask()
+        done = threading.Event()
+        answer = {"value": False}
+
+        def on_ui():
+            try:
+                if not done.is_set():
+                    answer["value"] = ask()
+            finally:
+                done.set()
+
+        self._ui_call(on_ui)
+        if not done.wait(timeout=125):
+            done.set()
+            return False
+        return answer["value"]
 
     def _ask_command(self, command: str) -> bool:
         return messagebox.askyesno(

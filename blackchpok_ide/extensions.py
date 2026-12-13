@@ -36,7 +36,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 from . import skills as skills_module
 
@@ -564,7 +564,8 @@ except Exception:
 
 
 def run_custom_tool(tool: CustomTool, arguments: dict[str, Any] | None = None,
-                    *, timeout: int = RUN_TIMEOUT) -> tuple[bool, str]:
+                    *, timeout: int = RUN_TIMEOUT,
+                    review: Callable[[str], bool] | None = None) -> tuple[bool, str]:
     """Виконати саморобний інструмент в ОКРЕМОМУ процесі.
 
     Повертає ``(успіх, текст)``. Процес ізольований навмисно: код написала
@@ -573,18 +574,34 @@ def run_custom_tool(tool: CustomTool, arguments: dict[str, Any] | None = None,
     import subprocess
     import sys
 
-    from .skill_security import custom_code_findings
-    findings = custom_code_findings(tool.code)
+    from .skill_security import custom_code_findings, MAX_SKILL_BYTES
+    import hashlib
+    code = tool.code
+    folder = str(tool.folder) if tool.folder else None
+    findings = custom_code_findings(code)
     if findings:
         return False, "Guardian: custom tool blocked (" + ", ".join(findings) + ")."
-    payload = json.dumps({"code": tool.code, "arguments": dict(arguments or {})},
+    if not tool.enabled or not callable(review):
+        return False, "Guardian: custom tool requires explicit human review."
+    payload = json.dumps({"code": code, "arguments": dict(arguments or {})},
                          ensure_ascii=False)
+    if len(payload.encode("utf-8")) > MAX_SKILL_BYTES:
+        return False, "Guardian: custom tool payload too large for review."
+    # Review the exact immutable process input, not a name or mutable file.
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    snapshot = "SHA-256: " + digest + "\nWorking directory: " + str(folder) + "\n\n" + payload
+    try:
+        approved = review(snapshot) is True
+    except Exception:
+        approved = False
+    if not approved:
+        return False, "Guardian: custom tool execution not approved."
     try:
         proc = subprocess.run(
-            [sys.executable, "-c", _RUNNER],
+            [sys.executable, "-I", "-c", _RUNNER],
             input=payload, text=True, encoding="utf-8", errors="replace",
             capture_output=True, timeout=max(5, int(timeout or RUN_TIMEOUT)),
-            cwd=str(tool.folder) if tool.folder else None,
+            cwd=folder,
         )
     except subprocess.TimeoutExpired:
         return False, (f"Інструмент «{tool.name}» не завершився за "

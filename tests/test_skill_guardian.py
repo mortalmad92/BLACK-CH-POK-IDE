@@ -121,6 +121,33 @@ class GuardianTests(unittest.TestCase):
         book.set_root(self.root)
         self.assertIsNone(book.get_approved("review"))
 
+    def test_custom_tool_requires_host_review_even_if_static_checks_pass(self):
+        from blackchpok_ide.extensions import CustomTool, run_custom_tool
+        tool = CustomTool(name="fixture", code="def run(**kwargs):\n    return 1")
+        with patch("subprocess.run") as spawn:
+            self.assertFalse(run_custom_tool(tool)[0])
+            self.assertFalse(run_custom_tool(tool, review=lambda _: False)[0])
+            self.assertFalse(run_custom_tool(tool, review=lambda _: 1)[0])
+            spawn.assert_not_called()
+
+    def test_approved_custom_tool_executes_reviewed_snapshot_only(self):
+        import json
+        from blackchpok_ide.extensions import CustomTool, run_custom_tool
+        from types import SimpleNamespace
+        tool = CustomTool(name="fixture", code="def run(**kwargs):\n    return 1")
+        original = tool.code
+
+        def approve(snapshot):
+            self.assertIn("SHA-256:", snapshot)
+            self.assertIn("return 1", snapshot)
+            tool.code = "def run(**kwargs):\n    return 2"
+            return True
+
+        with patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="1", stderr="")) as spawn:
+            self.assertTrue(run_custom_tool(tool, review=approve)[0])
+            self.assertEqual(json.loads(spawn.call_args.kwargs["input"])["code"], original)
+            self.assertIn("-I", spawn.call_args.args[0])
+
 
 if __name__ == "__main__":
     unittest.main()

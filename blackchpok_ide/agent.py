@@ -4546,7 +4546,16 @@ class AgentRunner:
                 + (f"Є такі: {known}."
                    if known else
                    "Власних інструментів ще немає — створи через create_tool."))
-        ok, text = extensions_module.run_custom_tool(tool, dict(data or {}))
+        host_review = getattr(self.registry, "guardian_review", None)
+
+        def review(snapshot):
+            if not callable(host_review) or self._cancel.is_set() or not self._turn_runtime_current():
+                return False
+            if host_review(snapshot) is not True:
+                return False
+            return not self._cancel.is_set() and self._turn_runtime_current()
+
+        ok, text = extensions_module.run_custom_tool(tool, dict(data or {}), review=review)
         self.extensions.record_run(tool.name, ok=ok, error="" if ok else text)
         return ToolResult(ok, text)
 

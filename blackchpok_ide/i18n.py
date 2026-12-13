@@ -649,3 +649,9 @@ _STRINGS.update({
     "guardian.skill_changed": {"uk": "Guardian: скіл змінено або заблоковано. Оновіть список.", "en": "Guardian: skill changed or blocked. Reload the list."},
     "guardian.skill_not_approved": {"uk": "Guardian: скіл не дозволено. Перевірте його в панелі скілів.", "en": "Guardian: skill not approved. Review it in the Skills panel."},
 })
+
+_STRINGS.update({
+    "guardian.tool_review_title": {"uk": "Guardian — запуск власного інструмента", "en": "Guardian — custom tool execution"},
+    "guardian.tool_review_notice": {"uk": "Код та аргументи нижче буде передано процесу. Статична перевірка не є ізоляцією: запускайте лише перевірений вами код.", "en": "The code and arguments below will be passed to the process. Static checks are not isolation: execute only code you have reviewed."},
+    "guardian.approve_once": {"uk": "Дозволити один запуск", "en": "Approve one execution"},
+})
