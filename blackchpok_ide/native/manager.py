@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-05 SEC-01 model lookup, mutation name/path admission and no-overwrite download publication.
 # Pass 70: strong HTTP resume validator and exclusive copy publication.
+# Pass 83: recover complete staged downloads, preserve rejected artifacts and no-overwrite rename.
 # Remaining: cross-process concurrent filesystem mutation, trusted full-content digests, runtime acceptance.
 """Менеджер моделей BLACKCHPOK: список, інспекція, завантаження, видалення.
 
@@ -59,9 +60,16 @@ def _model_filename(name: str) -> str:
         raise ModelManagerError("Invalid model filename")
     if name.split(".", 1)[0].upper() in (
             {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
-            | {f"{prefix}{i}" for prefix in ("COM", "LPT") for i in range(1, 10)}):
+            | {f"{prefix}{i}" for prefix in ("COM", "LPT") for i in range(1, 10)}
+            | {f"{prefix}{i}" for prefix in ("COM", "LPT") for i in "¹²³"}):
         raise ModelManagerError("Reserved model filename")
-    return name if name.lower().endswith(".gguf") else name + ".gguf"
+    filename = name if name.lower().endswith(".gguf") else name + ".gguf"
+    try:
+        if len(filename.encode("utf-8")) > 230:
+            raise ModelManagerError("Model filename exceeds portable length limit")
+    except UnicodeError as exc:
+        raise ModelManagerError("Invalid model filename encoding") from exc
+    return filename
 
 
 def _linked(path: Path) -> bool:
@@ -411,11 +419,12 @@ class ModelManager:
             raise ModelManagerError(f"Файл не знайдено: {target}")
         if target.suffix.lower() not in MODEL_SUFFIXES:
             raise ModelManagerError("Підтримуються лише файли .gguf.")
-        if not gguf.looks_like_gguf(target):
-            raise ModelManagerError(
-                f"{target.name} не є GGUF-файлом (немає магії GGUF).")
+        original = model_revision(target)
+        check = inspect_mod.verify_integrity(target)
+        if not check.get("ok") or model_revision(target) != original:
+            raise ModelManagerError("Local model failed structural preflight")
         self.folder.mkdir(parents=True, exist_ok=True)
-        destination = self.folder / target.name
+        destination = self.folder / _model_filename(target.name)
         if copy:
             if destination.exists() and destination.resolve() != target.resolve():
                 raise ModelManagerError(f"У теці моделей уже є {destination.name}.")
@@ -427,7 +436,8 @@ class ModelManager:
                 if on_progress:
                     on_progress(f"Копіюю {target.name}…")
                 _regular_unlinked(destination)
-                original = model_revision(target)
+                if model_revision(target) != original:
+                    raise ModelManagerError("Source model changed before copy")
                 expected = target.stat().st_size
                 stage = None
                 try:
@@ -493,9 +503,14 @@ class ModelManager:
         if destination.exists():
             raise ModelManagerError(f"Файл {clean} уже існує.")
         try:
-            source.rename(destination)
+            # os.rename replaces existing files on POSIX. Publish a new
+            # hardlink exclusively, then remove the old name.
+            os.link(source, destination)
+            source.unlink()
         except OSError as exc:
-            raise ModelManagerError(f"Не вдалось перейменувати: {exc}") from exc
+            raise ModelManagerError(f"Не вдалось перейменувати без перезапису: {exc}") from exc
+        with self._lock:
+            self._cache.clear()
         return self._describe(destination, None)
 
     # ── завантаження ──────────────────────────────────────────────────────
@@ -535,8 +550,12 @@ class ModelManager:
         if already and (previous.get("source") != identity
                         or not _strong_etag(previous.get("etag", ""))
                         or type(previous.get("total")) is not int
-                        or not already < previous["total"]):
+                        or not 0 < already <= previous["total"]):
             raise ModelManagerError("Partial download has no matching strong validator; file retained")
+        if already and already == previous["total"]:
+            # Recovery after a verified transfer could not be published.
+            # This does not assert cryptographic artifact authenticity.
+            return self._publish_download(part, destination, sidecar, already, on_status)
         total = 0
         try:
             request = urllib.request.Request(url, method="HEAD")
@@ -637,25 +656,29 @@ class ModelManager:
                 f"Файл обірвано: {written} з {total} байт. "
                 "Завантаження можна продовжити — .part збережено.")
 
-        # 2. Цілісність: магія GGUF + читабельні метадані.
-        check = inspect_mod.verify_integrity(part, expected_size=total)
-        if not check["ok"]:
-            # Пошкоджений файл НЕ можна докачати: він займає місце (на цій
-            # машині так лежало 945 МБ), а ``_scan`` його не бачить, бо
-            # фільтрує за ``.gguf``. Тому прибираємо одразу.
-            _drop_part(part, reason="пошкоджений файл")
-            sidecar.unlink(missing_ok=True)
-            raise ModelManagerError(
-                "Файл пошкоджено: " + "; ".join(check["problems"]))
+        return self._publish_download(part, destination, sidecar, written, on_status)
+
+    def _publish_download(self, part: Path, destination: Path, sidecar: Path,
+                          written: int, on_status=None) -> dict[str, Any]:
         _regular_unlinked(part)
+        _regular_unlinked(destination)
+        revision = model_revision(part)
+        check = inspect_mod.verify_integrity(part, expected_size=written)
+        if not check["ok"]:
+            # A conservative parser may reject a new format. Preserve the
+            # received artifact for explicit user review instead of deleting it.
+            raise ModelManagerError("GGUF failed structural validation; partial retained: "
+                                    + "; ".join(check["problems"]))
+        if model_revision(part) != revision:
+            raise ModelManagerError("Partial changed during validation; file retained")
         try:
-            # Atomic no-replace publication; retain the verified partial file
-            # when the destination exists or the filesystem lacks hardlinks.
             os.link(part, destination)
         except OSError as exc:
             raise ModelManagerError(f"Cannot publish model without replacing a file: {exc}") from exc
         part.unlink()
         sidecar.unlink(missing_ok=True)
+        with self._lock:
+            self._cache.clear()
         if on_status:
             on_status(f"Готово: {destination.name}")
         return {

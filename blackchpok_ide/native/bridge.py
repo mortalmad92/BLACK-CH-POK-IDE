@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-02/05 native terminal status, timeout and stream cleanup.
-# Remaining: full lifecycle admission, model identity, cancellation during prefill and physical GPU acceptance.
+# Pass 83: selection epochs, explicit alias resolution, honest timestamps and context ownership.
+# Remaining: direct runtime replacement races, native prefill deadlines and physical GPU acceptance.
 """Міст між наявним LLM-шаром IDE і власним рушієм.
 
 Завдання: дати ``LLMClient`` (який уміє лише HTTP) можливість працювати з
@@ -22,6 +23,8 @@ from __future__ import annotations
 
 import logging
 import os
+import uuid
+from contextlib import nullcontext
 import threading
 import time
 from pathlib import Path
@@ -42,6 +45,7 @@ _runtime: NativeRuntime | None = None
 _runtime_lock = threading.Lock()
 #: Модель, яку треба завантажити перед першим запитом (ставить UI).
 _pending_model: str = ""
+_selection_epoch = 0
 
 
 def is_embedded_url(url: str) -> bool:
@@ -63,17 +67,50 @@ def set_runtime(instance: NativeRuntime | None) -> None:
     """Підмінити екземпляр (тести, перезапуск рушія)."""
     global _runtime
     with _runtime_lock:
+        previous = _runtime
+        if previous is instance:
+            return
+        if isinstance(previous, NativeRuntime) and (
+                previous.engine.loaded or getattr(previous, "_pending", 0)
+                or getattr(previous.engine, "_active_operation", "")):
+            raise RuntimeBusy("Cannot replace a native runtime that still owns work or a model")
         _runtime = instance
 
 
 def remember_model(path_or_key: str) -> None:
     """Запам'ятати модель, яку треба завантажити за першої ж генерації."""
-    global _pending_model
-    _pending_model = (path_or_key or "").strip()
+    global _pending_model, _selection_epoch
+    with _runtime_lock:
+        _pending_model = (path_or_key or "").strip()
+        _selection_epoch += 1
+
+
+def _selection():
+    with _runtime_lock:
+        return _pending_model, _selection_epoch
+
+
+def _clear_selection(epoch: int) -> None:
+    global _pending_model, _selection_epoch
+    with _runtime_lock:
+        if epoch == _selection_epoch:
+            _pending_model = ""
+            _selection_epoch += 1
 
 
 def pending_model() -> str:
-    return _pending_model
+    return _selection()[0]
+
+
+def _resolve_target(rt, target: str) -> str:
+    """Resolve aliases through the real manager, including its ambiguity fence."""
+    if not target:
+        return ""
+    if isinstance(rt, NativeRuntime):
+        entry = rt.manager.get(target)
+        if entry is not None:
+            return str(Path(entry.path).resolve())
+    return target
 
 
 def same_model(loaded: str, wanted: str) -> bool:
@@ -104,37 +141,49 @@ def _ensure_loaded(model: str = "") -> NativeRuntime:
     не тримаються: нова замінює попередню.
     """
     rt = runtime()
-    target = (model or _pending_model or "").strip()
+    pending, epoch = _selection()
+    requested = (model or pending or "").strip()
+    target = _resolve_target(rt, requested)
     if rt.engine.loaded and (not target or same_model(rt.engine.model_path, target)):
+        if pending and requested == pending:
+            _clear_selection(epoch)
         return rt
     if not target:
         raise EngineError(
             "Вбудований рушій не має завантаженої моделі. "
             "Відкрий «Налаштування → AI Runtime» і натисни «Завантажити».")
     rt.load_model(target)
-    remember_model("")
+    if not pending or requested == pending:
+        _clear_selection(epoch)
     return rt
 
 
 def _dispatch_identity(rt,target):
     from .engine import NativeInputError
-    actual=str(rt.engine.model_path or "")
-    if not actual or (target and not same_model(actual,target)):
-        raise NativeInputError("Native model changed during request preparation")
-    # Freeze an explicit path rather than retaining a potentially ambiguous key.
-    return str(Path(actual).resolve())
+    resolved = _resolve_target(rt, target)
+    guard = getattr(rt.engine, "_lock", None)
+    with guard if guard is not None else nullcontext():
+        actual = str(rt.engine.model_path or "")
+        if not actual or (resolved and not same_model(actual, resolved)):
+            raise NativeInputError("Native model changed during request preparation")
+        return str(Path(actual).resolve())
 
 
 def prepare_context(model: str = "") -> int:
     """Load the selected local model before sizing an actual agent request."""
     rt = _ensure_loaded(model)
-    context = rt.engine.context
-    if context is None:
-        raise EngineError("Native model has no active context")
-    actual = int(context.n_ctx)
-    if actual <= 0:
-        raise EngineError("Native model has no usable context")
-    return actual
+    resolved = _resolve_target(rt, model)
+    guard = getattr(rt.engine, "_lock", None)
+    with guard if guard is not None else nullcontext():
+        if resolved and isinstance(rt, NativeRuntime) and not same_model(rt.engine.model_path, resolved):
+            raise EngineError("Native model changed before context measurement")
+        context = rt.engine.context
+        if context is None:
+            raise EngineError("Native model has no active context")
+        actual = int(context.n_ctx)
+        if actual <= 0:
+            raise EngineError("Native model has no usable context")
+        return actual
 
 
 def _params(temperature: float | None, max_tokens: int | None,
@@ -215,9 +264,9 @@ def chat(
     elif finish_reason in ("tool_calls","function_call") and not tool_calls:
         finish_reason="incomplete"
     payload = {
-        "id": f"native-{int(started * 1000)}",
+        "id": f"native-{uuid.uuid4().hex}",
         "object": "chat.completion",
-        "created": int(started),
+        "created": int(time.time()),
         "model": identity,
         "choices": [
             {
@@ -344,9 +393,9 @@ def chat_stream(
     if timed_out:
         usage["timed_out"]=True
     return {
-        "id": f"native-stream-{int(started * 1000)}",
+        "id": f"native-stream-{uuid.uuid4().hex}",
         "object": "chat.completion",
-        "created": int(started),
+        "created": int(time.time()),
         "model": identity,
         "choices": [
             {
@@ -372,8 +421,20 @@ def _strip_calls(text: str, tool_calls: Sequence[dict[str, Any]]) -> str:
 
     known = {str((call.get("function") or {}).get("name") or "") for call in tool_calls}
     known.discard("")
-    if extract_tool_calls(text, known=known or None):
-        return ""
+    if not known:
+        return text
+    # The native parser already strips admitted calls; never erase unrelated
+    # visible prose just because it contains a JSON example.
+    body = text.strip()
+    calls = extract_tool_calls(body, known=known)
+    if len(calls) == 1:
+        import json
+        try:
+            payload = json.loads(body)
+        except (ValueError, RecursionError):
+            return text
+        if isinstance(payload, dict) and calls[0].raw == json.dumps(payload, ensure_ascii=False):
+            return ""
     return text
 
 
@@ -423,7 +484,7 @@ def ping() -> tuple[bool, str]:
     # того, як міст отримав спільний екземпляр). Тоді чесно кажемо про
     # наявність моделей, але не вдаємо, що модель уже в пам'яті.
     models = list_models()
-    pending = _pending_model
+    pending = pending_model()
     if pending:
         return True, (f"Рушій готовий. Обрана модель «{Path(pending).stem}» "
                       f"завантажиться перед першим запитом.")
@@ -435,8 +496,9 @@ def ping() -> tuple[bool, str]:
 
 def load(path_or_key: str, **kwargs: Any) -> dict[str, Any]:
     """Завантажити модель у вбудований рушій."""
+    _, epoch = _selection()
     info = runtime().load_model(path_or_key, **kwargs)
-    remember_model("")
+    _clear_selection(epoch)
     return info
 
 

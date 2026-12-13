@@ -107,6 +107,7 @@ class MtmdVision:
             from ._bindings import _register_dll_dir
             from .embeddings import model_revision
             revision = model_revision(self.mmproj_path)
+            _register_dll_dir(self.runtime_dir)
             lib = ctypes.CDLL(str(dll_file))
             lib.mtmd_context_params_default.argtypes = []
             lib.mtmd_context_params_default.restype = _MtmdContextParams

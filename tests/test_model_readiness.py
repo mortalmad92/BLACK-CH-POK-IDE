@@ -2335,3 +2335,73 @@ class NativeLoadAndBatchAdmissionTests(unittest.TestCase):
         retry = _replace_ctx(initial, 512)
         self.assertEqual((retry.n_batch, retry.n_ubatch), (512, 512))
         self.assertEqual(initial.n_batch, 2048)
+
+
+class NativePublicationAndSelectionTests(unittest.TestCase):
+    def test_new_pending_selection_survives_previous_model_load(self):
+        from blackchpok_ide.native import bridge
+        fake = SimpleNamespace(engine=SimpleNamespace(loaded=False))
+        fake.load_model = Mock(side_effect=lambda target: bridge.remember_model("second"))
+        with patch.object(bridge, "_pending_model", "first"), \
+             patch.object(bridge, "_selection_epoch", 0), \
+             patch.object(bridge, "runtime", return_value=fake):
+            self.assertIs(bridge._ensure_loaded("first"), fake)
+            fake.load_model.assert_called_once_with("first")
+            self.assertEqual(bridge.pending_model(), "second")
+
+    def test_loaded_model_revision_change_refused_before_dispatch(self):
+        from blackchpok_ide.native import engine, api
+        from blackchpok_ide.native.embeddings import model_revision
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.gguf"
+            path.write_bytes(b"old")
+            rt_engine = engine.NativeEngine()
+            rt_engine.model = SimpleNamespace(path=path, revision=model_revision(path))
+            rt_engine.context = object()
+            runtime = api.NativeRuntime(manager=Mock(), engine=rt_engine)
+            path.write_bytes(b"changed")
+            with self.assertRaises(engine.NativeInputError):
+                with runtime._dispatch_guard(str(path)):
+                    self.fail("Changed model admitted")
+
+    def test_complete_staged_download_recovers_without_network(self):
+        from blackchpok_ide.native import manager
+        with tempfile.TemporaryDirectory() as folder:
+            url = "https://example.invalid/fixture.gguf"
+            partial = Path(folder) / "fixture.gguf.part"
+            NativeGGUFTensorLayoutTests.file(partial, [("weight", [1], 0, 0)], bytes(4))
+            sidecar = partial.with_suffix(".part.meta")
+            manager._write_resume_record(sidecar, {
+                "source": manager._url_identity(url), "final": manager._url_identity(url, redirected=True),
+                "etag": '"fixture"', "total": partial.stat().st_size,
+            })
+            with patch("urllib.request.urlopen") as request:
+                result = manager.ModelManager(folder).download(url)
+                request.assert_not_called()
+            self.assertTrue(Path(result["path"]).is_file())
+            self.assertFalse(partial.exists())
+            self.assertFalse(sidecar.exists())
+
+    def test_invalid_complete_partial_is_retained(self):
+        from blackchpok_ide.native import manager
+        with tempfile.TemporaryDirectory() as folder:
+            url = "https://example.invalid/fixture.gguf"
+            partial = Path(folder) / "fixture.gguf.part"
+            partial.write_bytes(b"unverified")
+            sidecar = partial.with_suffix(".part.meta")
+            manager._write_resume_record(sidecar, {
+                "source": manager._url_identity(url), "final": manager._url_identity(url, redirected=True),
+                "etag": '"fixture"', "total": partial.stat().st_size,
+            })
+            with patch("urllib.request.urlopen") as request:
+                with self.assertRaises(manager.ModelManagerError):
+                    manager.ModelManager(folder).download(url)
+                request.assert_not_called()
+            self.assertEqual(partial.read_bytes(), b"unverified")
+            self.assertTrue(sidecar.exists())
+
+    def test_bridge_preserves_prose_with_json_examples(self):
+        from blackchpok_ide.native import bridge
+        text = 'Example: {"tool":"read_file","arguments":{"path":"a"}}'
+        calls = [{"function": {"name": "read_file", "arguments": '{"path":"a"}'}}]
+        self.assertEqual(bridge._strip_calls(text, calls), text)

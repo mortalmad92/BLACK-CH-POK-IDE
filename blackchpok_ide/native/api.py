@@ -37,7 +37,7 @@ from typing import Any, Callable, Iterable, Iterator, Sequence
 from ..hardware import HardwareProfile, detect as detect_hardware
 from . import inspect as inspect_mod
 from ._bindings import NativeUnavailable
-from .embeddings import EmbeddingService, EmbeddingUnavailable
+from .embeddings import EmbeddingService, EmbeddingUnavailable, model_revision
 from .engine import (
     EngineError,
     GenerationCancelled,
@@ -258,15 +258,25 @@ class NativeRuntime:
     @contextmanager
     def _dispatch_guard(self,expected_model):
         """Recheck the selected model while retaining the engine lifetime lock."""
-        if expected_model is None:
+        native = isinstance(self.engine, NativeEngine)
+        if expected_model is None and not native:
             yield
             return
         from .bridge import same_model
         from .engine import NativeInputError
         with self.engine._lock:
-            actual=self.engine.model_path
-            if not actual or not same_model(actual,expected_model):
+            actual = self.engine.model_path
+            if expected_model is not None and (not actual or not same_model(actual, expected_model)):
                 raise NativeInputError("Native model changed before request dispatch")
+            if native:
+                revision = getattr(self.engine.model, "revision", "")
+                if actual and isinstance(revision, str) and revision:
+                    try:
+                        current = model_revision(actual)
+                    except (OSError, RuntimeError) as exc:
+                        raise NativeInputError("Loaded model file is no longer accessible") from exc
+                    if current != revision:
+                        raise NativeInputError("Loaded model file changed; reload before dispatch")
             yield
 
     # ── генерація ─────────────────────────────────────────────────────────
