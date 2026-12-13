@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-02 scoped review: reject incomplete model plans before enqueuing and bound parser input.
 """Планування роботи локальною моделлю: запит → нумерована черга кроків.
 
 Головна ідея: користувач пише ОДНЕ велике завдання, а зміст кроків визначає
@@ -35,6 +37,7 @@ LOG = logging.getLogger("blackchpok.task_planner")
 #: Скільки кроків просимо максимум. Більше — модель дробить роботу на
 #: мікроскопічні кроки, і черга перетворюється на шум.
 MAX_STEPS = 40
+MAX_PLAN_CHARS = 256 * 1024
 #: Скільки кроків достатньо для «звичайної» великої задачі.
 DEFAULT_STEPS = 10
 #: Межі довжини назви кроку в СЛОВАХ (вимога: 4–12 слів).
@@ -182,6 +185,9 @@ def plan_with_model(goal: str, llm_settings: Any, *, context: str = "",
         )
         result = client.chat(messages)
         raw = result.content or ""
+        from .agent_runtime import incomplete_reason
+        if incomplete_reason(getattr(result,"finish_reason","")):
+            return PlanResult(error="Модель не завершила план; повторіть планування.",raw=raw)
     except LLMError as exc:
         LOG.info("План не склався: %s", exc)
         return PlanResult(error=str(exc))
@@ -206,7 +212,11 @@ def parse_plan(raw: str, *, limit: int = MAX_STEPS) -> list[PlanStep]:
     із ключем ``steps``/``plan``/``tasks``, нумерований список і список із
     маркерами. Усе інше — нічого не повертаємо, і виклик вирішує сам.
     """
-    text = (raw or "").strip()
+    if type(limit) is not int or not 1<=limit<=256:
+        raise ValueError("Invalid plan step limit")
+    if type(raw) is not str or len(raw)>MAX_PLAN_CHARS:
+        return []
+    text=raw.strip()
     if not text:
         return []
 
@@ -226,7 +236,7 @@ def _json_candidates(text: str) -> Iterable[Any]:
         try:
             yield json.loads(candidate)
             return
-        except (json.JSONDecodeError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             continue
     # 2. Масив або об'єкт усередині тексту (модель додала пояснення).
     #
@@ -237,7 +247,7 @@ def _json_candidates(text: str) -> Iterable[Any]:
     for chunk in _balanced_chunks(_strip_fences(text)):
         try:
             yield json.loads(chunk)
-        except json.JSONDecodeError:
+        except (ValueError,RecursionError):
             continue
 
 

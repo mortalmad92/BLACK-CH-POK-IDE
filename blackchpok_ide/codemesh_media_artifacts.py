@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-19 bound decompression allocation per chunk and reject conflicting asset paths.
 """Bounded static PNG artifacts for multimodal review/testnet.
 
 Cheap container checks are not a decoder or proof of image quality.
@@ -85,13 +87,18 @@ def _validate_png_pixels(body, expected):
             if kind == b"IDAT":
                 if stream.eof:
                     raise ValueError("Unexpected data after PNG zlib stream")
-                pixels = stream.decompress(memoryview(body)[offset+8:offset+8+length],
-                                           limit-total+1)
-                if len(pixels) > limit-total or stream.unconsumed_tail or stream.unused_data:
-                    raise ValueError("PNG decoded byte budget or stream boundary exceeded")
-                if any(value > 4 for value in pixels[(-total) % stride::stride]):
-                    raise ValueError("Invalid PNG scanline filter")
-                total += len(pixels)
+                remaining=memoryview(body)[offset+8:offset+8+length]
+                while remaining:
+                    pixels=stream.decompress(remaining,min(256*1024,limit-total+1))
+                    if len(pixels)>limit-total or stream.unused_data:
+                        raise ValueError("PNG decoded byte budget or stream boundary exceeded")
+                    if any(value>4 for value in pixels[(-total)%stride::stride]):
+                        raise ValueError("Invalid PNG scanline filter")
+                    total+=len(pixels)
+                    tail=stream.unconsumed_tail
+                    if tail and not pixels and len(tail)==len(remaining):
+                        raise ValueError("PNG decoder made no progress")
+                    remaining=tail
             offset += length+12
     except zlib.error as exc:
         raise ValueError("Invalid PNG zlib stream") from exc
@@ -163,12 +170,22 @@ def validate_delivery(task,delivery,*,allowed_paths,read_blob):
             or len(delivery.assets)!=task.output_count
             or sum(a.media.size for a in delivery.assets)>task.max_output_bytes):
         return False
+    if type(allowed_paths) not in (tuple,list,set,frozenset) or len(allowed_paths)>4 or not callable(read_blob):
+        return False
     allowed=frozenset(safe_relative_path(p) for p in allowed_paths)
+    if len(allowed)!=len(allowed_paths):
+        return False
+    folded={p.casefold() for p in allowed}
+    if any("/".join(p.split("/")[:i]) in folded for p in folded for i in range(1,len(p.split("/")))):
+        return False
     if {a.path for a in delivery.assets}!=allowed:
         return False
     for asset in delivery.assets:
         if (asset.media.width,asset.media.height)!=(task.output_width,task.output_height):
             return False
-        if inspect_png(read_blob(asset.media.digest))!=asset.media:
+        try:
+            if inspect_png(read_blob(asset.media.digest))!=asset.media:
+                return False
+        except (OSError,ValueError,TypeError,KeyError):
             return False
     return True

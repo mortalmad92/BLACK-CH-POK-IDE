@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-02 QA-01 validate exact opened source and refuse stale syntax evidence.
 """Deterministic runtime checks; no natural-language intent classification."""
 from __future__ import annotations
 
@@ -107,6 +109,9 @@ def workspace_diagnostics(root: Path, paths: list[str]) -> list[Diagnostic]:
     seen = set()
     javascript_deadline = None
     for relative in paths:
+        if type(relative) is not str or not relative.strip():
+            diagnostics.append(Diagnostic("", "VALIDATION_ERROR", "Invalid source path"))
+            break
         if relative in seen:
             continue
         if len(seen) >= MAX_VALIDATION_PATHS:
@@ -135,15 +140,23 @@ def workspace_diagnostics(root: Path, paths: list[str]) -> list[Diagnostic]:
                 diagnostics.append(Diagnostic(relative, "VALIDATION_LIMIT",
                                               "Source exceeds syntax validation size limit"))
                 continue
-            with target.open("rb") as stream:
-                raw = stream.read(MAX_VALIDATION_BYTES + 1)
-            after = target.stat()
+            def revision(info):
+                return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+            flags=(os.O_RDONLY | getattr(os,"O_BINARY",0)
+                   | getattr(os,"O_NOFOLLOW",0) | getattr(os,"O_NONBLOCK",0))
+            with os.fdopen(os.open(target,flags),"rb") as stream:
+                opened=os.fstat(stream.fileno())
+                if not stat.S_ISREG(opened.st_mode) or revision(opened)!=revision(before):
+                    raise OSError("Source changed before validation")
+                raw=stream.read(MAX_VALIDATION_BYTES+1)
+                finished=os.fstat(stream.fileno())
+            after=target.stat()
             if len(raw) > MAX_VALIDATION_BYTES:
                 diagnostics.append(Diagnostic(relative, "VALIDATION_LIMIT",
                                               "Source exceeds syntax validation size limit"))
                 continue
-            if ((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
-                    != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)):
+            if (revision(before)!=revision(finished) or revision(finished)!=revision(after)
+                    or len(raw)!=after.st_size or (root/relative).resolve()!=target):
                 diagnostics.append(Diagnostic(relative, "VALIDATION_UNAVAILABLE",
                                               "Source changed during validation"))
                 continue
@@ -159,6 +172,9 @@ def workspace_diagnostics(root: Path, paths: list[str]) -> list[Diagnostic]:
             else:
                 # Python's compiler handles the source encoding declaration.
                 compile(raw, relative, "exec", dont_inherit=True)
+            if (root/relative).resolve()!=target or revision(target.stat())!=revision(after):
+                diagnostics.append(Diagnostic(relative, "VALIDATION_UNAVAILABLE",
+                                              "Source changed while syntax checker was running"))
         except SyntaxError as exc:
             diagnostics.append(Diagnostic(relative, "PYTHON_SYNTAX", exc.msg,
                                           exc.lineno or 0, exc.offset or 0))
@@ -180,7 +196,9 @@ def validation_feedback(diagnostics: list[Diagnostic]) -> str:
 
 def incomplete_reason(finish_reason: str) -> bool:
     """Provider protocol status, not words in the generated answer."""
-    return finish_reason.lower() in {
+    if not isinstance(finish_reason,str):
+        return True
+    return finish_reason.strip().lower() in {
         "length", "max_tokens", "max_output_tokens", "content_filter",
-        "safety", "cancelled", "incomplete", "error",
+        "safety", "cancelled", "canceled", "incomplete", "error", "max_length",
     }
