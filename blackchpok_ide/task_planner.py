@@ -1,6 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-02 request/parser/graph admission, dependency identity and bounded prompt projection.
-# Remaining: balanced-chunk parser complexity, line-format fallback and actual planner/queue integration under long local runs.
+# Scope: IDE-02 strict structured plan parser, dependency identity, bounded prompt and complete line-list admission.
+# Remaining: caller integration and long local model plan acceptance; audit normalization for distinct task semantics.
 """Планування роботи локальною моделлю: запит → нумерована черга кроків.
 
 Головна ідея: користувач пише ОДНЕ велике завдання, а зміст кроків визначає
@@ -240,10 +240,21 @@ def parse_plan(raw: str, *, limit: int = MAX_STEPS) -> list[PlanStep]:
 
 def _json_candidates(text: str) -> Iterable[Any]:
     """Усі JSON-фрагменти в тексті, які вдалось розібрати."""
+    def unique(pairs):
+        result={}
+        for key,value in pairs:
+            if key in result:
+                raise ValueError("Duplicate plan field")
+            result[key]=value
+        return result
+    def reject(value):
+        raise ValueError("Invalid plan constant")
+    def decode(value):
+        return json.loads(value,object_pairs_hook=unique,parse_constant=reject)
     # 1. Цілий текст як JSON.
     for candidate in (text, _strip_fences(text)):
         try:
-            yield json.loads(candidate)
+            yield decode(candidate)
             return
         except (ValueError, TypeError, RecursionError):
             continue
@@ -255,7 +266,7 @@ def _json_candidates(text: str) -> Iterable[Any]:
     # Тому шукаємо збалансовані дужки вручну.
     for chunk in _balanced_chunks(_strip_fences(text)):
         try:
-            yield json.loads(chunk)
+            yield decode(chunk)
         except (ValueError,RecursionError):
             continue
 
@@ -267,8 +278,7 @@ def _balanced_chunks(text: str) -> list[str]:
     підрахунок. Повертає фрагменти в порядку появи.
     """
     chunks: list[str] = []
-    opened = ""
-    depth = 0
+    stack=[]
     in_string = False
     escaped = False
     start = -1
@@ -281,26 +291,24 @@ def _balanced_chunks(text: str) -> list[str]:
             elif char == '"':
                 in_string = False
             continue
-        if char == '"':
+        if char == '"' and stack:
             in_string = True
             continue
         if char in "[{":
-            if depth == 0:
-                start = index
-                opened = char
-            depth += 1
-            continue
-        if char in "]}":
-            if depth == 0:
-                continue
-            depth -= 1
-            if depth == 0 and start >= 0:
-                closing_ok = (opened == "[" and char == "]") or \
-                             (opened == "{" and char == "}")
-                if closing_ok:
-                    chunks.append(text[start:index + 1])
-                start = -1
-    return chunks
+            if not stack:
+                start=index
+            stack.append(char)
+            if len(stack)>64:
+                return []
+        elif char in "]}" and stack:
+            if stack.pop()!=("[" if char=="]" else "{"):
+                return []
+            if not stack:
+                chunks.append(text[start:index+1])
+                if len(chunks)>64:
+                    return []
+                start=-1
+    return chunks if not stack else []
 
 
 def _strip_fences(text: str) -> str:
@@ -363,10 +371,11 @@ def _steps_from_lines(text: str, *, limit: int) -> list[PlanStep]:
         # «1. Назва — опис» розділяємо на назву й опис.
         body = match.group(1).strip()
         step = _step_from_title(body)
-        if step is not None:
-            steps.append(step)
-        if len(steps) >= limit:
-            break
+        if step is None:
+            return []
+        steps.append(step)
+        if len(steps)>limit:
+            return []
     return _finalise(steps)
 
 

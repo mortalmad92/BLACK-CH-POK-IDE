@@ -1,6 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-02 dispatch, receipt acceptance, task-validation path boundaries and scoped cleanup.
-# Remaining: async dispatch/result callbacks, retry and recovery integration; real local model acceptance pending.
+# Scope: IDE-02 dispatch, receipt acceptance, scoped file evidence and retry/recovery guards.
+# Remaining: bind asynchronous completion callbacks to exact dispatch identities in main_window and runner; verify physical local execution.
 """Виконавець плану: веде чергу крок за кроком реальними діями агента.
 
 Це «диригент» між трьома речами, які вже є в проєкті:
@@ -535,6 +535,8 @@ class QueueExecutor:
         self.current_id = ""
         if task is None:
             return
+        if not task.active or self.queue.running_id!=task.id:
+            return
         if task.operation_scope or task.result_files:
             # Keep actual partial effects even when the turn fails. Historical
             # text and a caller's guessed filenames cannot enter this ledger.
@@ -557,8 +559,10 @@ class QueueExecutor:
         if not ok:
             self._fail(task, error or answer or "крок завершився з помилкою")
             return
-        self.queue.set_stage(task.id, queue_engine.VERIFYING,
-                             step="перевіряю результат кроку")
+        if not self.queue.set_stage(task.id,queue_engine.VERIFYING,step="перевіряю результат кроку") or self.queue.storage_fault:
+            self.queue.mark_paused(task.id,"Verification state unavailable")
+            self._changed()
+            return
         if task.operation_scope:
             summary=queue_engine.sanitize_operation_summary(task.operation_summary)
             if summary["status"]!="available" or summary["pending"] or summary["uncertain"]:
@@ -600,12 +604,14 @@ class QueueExecutor:
         """
         if int(task.attempts or 0) >= self.max_attempts:
             return False
-        if self.on_run_step is None:
+        if self.on_run_step is None or self.queue.storage_fault or self.queue.paused or self.queue.running_id!=task.id or not task.active:
             return False
         task.attempts = int(task.attempts or 0) + 1
         task.add_history("retry", f"повтор {task.attempts} із підказкою: {reason[:120]}")
         self.current_id = task.id
-        self.queue.set_stage(task.id, queue_engine.RUNNING, step="повторюю з підказкою")
+        if not self.queue.set_stage(task.id,queue_engine.RUNNING,step="повторюю з підказкою") or self.queue.paused:
+            self._pause_uncertain_dispatch(task)
+            return True
         total = len([t for t in self.queue.tasks if t.number and t.chat_id==task.chat_id])
         prompt = task_planner.step_prompt(task, total=total)
         prompt += (
@@ -689,9 +695,8 @@ class QueueExecutor:
         for task in self.queue.tasks:
             if self.chat_id_provider is not None and (not chat or task.chat_id != chat):
                 continue
-            if task.status == queue_engine.PAUSED:
-                self.queue.retry(task.id)
-                changed = True
+            if task.status==queue_engine.PAUSED and self.queue.retry(task.id):
+                changed=True
         if changed:
             self._notify("Виконання продовжено.")
             self._changed()

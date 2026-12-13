@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-05/18 serialize sandbox ownership and check cancellation before returning output.
 """Controlled Linux-container testnet runner for a trusted local provider.
 
 No automatic Docker installation, daemon startup, arbitrary commands, mounts,
@@ -12,7 +14,7 @@ import re
 import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, Thread, Lock
 from time import monotonic
 from uuid import uuid4
 
@@ -96,6 +98,7 @@ class DockerSandbox:
         self._env={k:os.environ[k] for k in ("PATH","SYSTEMROOT","WINDIR","TEMP","TMP","HOME","USERPROFILE","APPDATA","LOCALAPPDATA") if k in os.environ}
         self._env["DOCKER_CONFIG"]=str(path.parent/"blackchpok-empty-docker-config")
         self._uncertain=None
+        self._run_lock=Lock()
 
     def _control(self,*args,timeout=5):
         return subprocess.run(self._prefix+list(args),stdin=subprocess.DEVNULL,
@@ -144,6 +147,14 @@ class DockerSandbox:
             raise BackendReleaseUncertain("Cannot confirm container removal") from None
 
     def run(self,body,stop):
+        if not self._run_lock.acquire(blocking=False):
+            raise RuntimeError("Sandbox already owns a backend slot")
+        try:
+            return self._run(body,stop)
+        finally:
+            self._run_lock.release()
+
+    def _run(self,body,stop):
         if type(body) is not bytes or not 1<=len(body)<=MAX_INPUT or not callable(stop):
             raise ValueError("Invalid bounded sandbox input")
         if self._uncertain is not None:
@@ -252,4 +263,6 @@ class DockerSandbox:
                     for pipe in (proc.stdin,proc.stdout):
                         if pipe is not None:
                             pipe.close()
+        if status=="completed" and stop():
+            return SandboxResult("canceled")
         return SandboxResult(status,bytes(output) if status=="completed" else b"")

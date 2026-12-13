@@ -1,6 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-02 graph admission, storage/recovery identity, guarded cleanup and plan replacement.
-# Remaining: cross-process persistence and dispatch atomicity, ordering, full cancellation and recovery caller integration.
+# Scope: IDE-02 queue admission, persistence, recovery-safe cleanup, ordering and cancellation guards.
+# Remaining: cross-process dispatch/result identity and atomic persistence; verify all legacy call sites before full acceptance.
 """Черга завдань агента: послідовне виконання запитів без ручного запуску.
 
 Ідея: користувач складає список задач («прогнати тести», «оновити README»),
@@ -1236,7 +1236,7 @@ class TaskQueue:
 
     def cancel(self, task_id: str) -> bool:
         task = self.get(task_id)
-        if task is None:
+        if task is None or task.status in (DONE,FAILED,CANCELLED) or self._storage_fault:
             return False
         # Активну задачу теж можна скасувати. Раніше тут стояло
         # ``if task.active: return False``, і кнопка «Скасувати» для
@@ -1301,10 +1301,10 @@ class TaskQueue:
 
     def move(self, task_id: str, delta: int) -> bool:
         task = self.get(task_id)
-        if task is None:
+        if task is None or task.status!=PENDING or self._storage_fault or type(delta) is not int:
             return False
-        index = self.tasks.index(task)
-        target = max(0, min(len(self.tasks) - 1, index + delta))
+        index=self.tasks.index(task)
+        target=max(0,min(len(self.tasks)-1,index+delta))
         if target == index:
             return False
         self.tasks.insert(target, self.tasks.pop(index))
@@ -1314,10 +1314,10 @@ class TaskQueue:
     def reorder(self, task_id: str, position: int) -> bool:
         """Поставити задачу на конкретну позицію (1 = початок черги)."""
         task = self.get(task_id)
-        if task is None:
+        if task is None or task.status!=PENDING or self._storage_fault or type(position) is not int:
             return False
-        index = self.tasks.index(task)
-        target = max(0, min(len(self.tasks) - 1, int(position) - 1))
+        index=self.tasks.index(task)
+        target=max(0,min(len(self.tasks)-1,position-1))
         if target == index:
             return False
         self.tasks.insert(target, self.tasks.pop(index))
