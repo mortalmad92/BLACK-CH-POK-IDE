@@ -124,6 +124,21 @@ Choose private trusted directories; the filesystem must support exclusive hard-l
 publication. No plaintext fallback, service-key conversion, live transfer,
 reward or network activation is added. Cross-platform runtime tests are pending.
 
+## Pinned peer monitoring and economic simulation (acceptance pending)
+
+    python -m blackchpok_light probe --host LAN_PEER_IP --public SERVICE_PUBLIC_HEX --watch --interval 60 --retry-interval 5 --samples 10
+    python -m blackchpok_light status --check-lease
+    python -m blackchpok_light simulate --minted-micro 1000000000000 --start-minute 0 --minutes 1440 --nodes 100
+
+Monitoring reconnects to the same pinned endpoint. Failed observations retry
+with bounded exponential backoff up to the normal interval. Use zero samples
+for continuous monitoring. Each successful observation is a fresh signature,
+not an authenticated service-duration or reward receipt. The optional lease
+check reports only whether the local guard port is available at that instant.
+The exact integer simulation models a hypothetical constant participant count;
+it does not issue CHPOK or validate identities. Runtime and physical network
+acceptance remain pending.
+
 Host singleton enforcement is cooperative, not Sybil resistance.
 No hardware fingerprint, IP address, or local process count can establish
 unique physical machines on a permissionless network. A separate independently

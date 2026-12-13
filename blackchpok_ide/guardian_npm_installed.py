@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: SEC-01 enforce installed comparison bounds, portable paths and exact bin declarations.
 """Read-only, bounded comparison of installed npm package files to audited archives.
 
 Nested node_modules directories are intentionally excluded from a package's
@@ -11,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import re
 import os
 import stat
@@ -33,6 +36,10 @@ class ComparisonBudget:
     bytes_read: int = 0
 
     def visit(self, size: int = 0) -> None:
+        if (type(size) is not int or size < 0
+                or type(self.deadline) not in (int,float)
+                or not math.isfinite(self.deadline)):
+            raise PermissionError("npm-installed-budget")
         self.entries += 1
         self.bytes_read += size
         if (self.entries > MAX_FILES or self.bytes_read > MAX_BYTES
@@ -43,8 +50,8 @@ class ComparisonBudget:
 def compare_package(root: Path, key: str, inventory: dict[str, tuple[int, str]],
                     budget: ComparisonBudget) -> None:
     """Reject missing, changed, extra or linked package-owned files."""
-    from .guardian_npm import _PACKAGE_PATH
-    if not _PACKAGE_PATH.fullmatch(key) or any(p in (".", "..") for p in key.split("/")):
+    from .guardian_npm import _PACKAGE_PATH, _safe_parts
+    if type(key) is not str or not _PACKAGE_PATH.fullmatch(key) or not _safe_parts(key):
         raise PermissionError("npm-unsafe-lock-path")
     package = skill_security.checked_skill_path(root / key, root)
     if not package.is_dir():
@@ -95,8 +102,11 @@ def approved_posix_shims(root: Path, key: str, inventory: dict[str, tuple[int, s
     raw = skill_security.read_bounded_bytes(package / "package.json", root, limit=size)
     if hashlib.sha256(raw).hexdigest() != digest:
         raise PermissionError("npm-installed-file-changed")
-    from .guardian_npm import _unique
-    manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+    from .guardian_npm import _unique, _reject_constant, _safe_parts
+    manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique,
+                          parse_constant=_reject_constant)
+    if type(manifest) is not dict:
+        raise PermissionError("npm-installed-invalid-bin")
     bins = manifest.get("bin", {})
     if isinstance(bins, str):
         name = manifest.get("name", "")
@@ -107,10 +117,13 @@ def approved_posix_shims(root: Path, key: str, inventory: dict[str, tuple[int, s
         raise PermissionError("npm-installed-invalid-bin")
     modules = package.parent.parent if package.parent.name.startswith("@") else package.parent
     result = {}
+    names = set()
     for name, target in bins.items():
-        if (not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", name)
+        if (type(name) is not str or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", name)
+                or not _safe_parts(name) or name.casefold() in names
                 or not isinstance(target, str)):
             raise PermissionError("npm-installed-invalid-bin")
+        names.add(name.casefold())
         target = target.removeprefix("./")
         if target not in inventory:
             raise PermissionError("npm-installed-invalid-bin")
@@ -127,10 +140,12 @@ def compare_tree(root: Path, keys: set[str], budget: ComparisonBudget, *,
     nonempty .bin directories require exact approved links or Windows templates. Reject linked containers even
     where their contents are excluded.
     """
-    from .guardian_npm import _PACKAGE_PATH
+    from .guardian_npm import _PACKAGE_PATH, _safe_parts
     expected = set(keys)
+    if any(type(key) is not str for key in expected) or len({key.casefold() for key in expected})!=len(expected):
+        raise PermissionError("npm-unsafe-lock-path")
     for key in expected:
-        if not _PACKAGE_PATH.fullmatch(key) or any(p in (".", "..") for p in key.split("/")):
+        if not _PACKAGE_PATH.fullmatch(key) or not _safe_parts(key):
             raise PermissionError("npm-unsafe-lock-path")
     seen = set()
     pending = [(root / "node_modules", 0)]

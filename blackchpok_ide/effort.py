@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-05 normalize persisted effort aliases and malformed settings without sending invalid values.
 """Рівні зусилля для reasoning-моделей і список моделей для вибору в чаті.
 
 Сучасні хмарні агенти (DeepSeek, OpenAI o-серія) мають параметр «наскільки
@@ -52,7 +54,10 @@ _BY_KEY: dict[str, EffortLevel] = {level.key: level for level in EFFORTS}
 
 def get(key: str) -> EffortLevel:
     """Рівень за ключем (типовий, якщо невідомий)."""
-    return _BY_KEY.get((key or "").strip().lower(), _BY_KEY[DEFAULT_EFFORT])
+    clean = key.strip().lower() if isinstance(key,str) else ""
+    if clean == "maximum":
+        clean = "max"
+    return _BY_KEY.get(clean, _BY_KEY[DEFAULT_EFFORT])
 
 
 def labels() -> list[str]:
@@ -66,7 +71,7 @@ def label_for(key: str) -> str:
 
 def key_for_label(label: str) -> str:
     """Зворотний пошук: підпис → ключ."""
-    clean = (label or "").strip()
+    clean = label.strip() if isinstance(label,str) else ""
     for level in EFFORTS:
         if level.label == clean:
             return level.key
@@ -106,7 +111,8 @@ def describe(key: str) -> str:
 
 def is_reasoning_provider(provider: str) -> bool:
     """Чи має провайдер сенс від «зусилля»."""
-    return (provider or "").lower() in {"deepseek", "openai", "anthropic", "gemini",
+    clean = provider.strip().lower() if isinstance(provider,str) else ""
+    return clean in {"deepseek", "openai", "anthropic", "gemini",
                                         "openrouter", "custom"}
 
 

@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: SEC-01 validate recovery input types and bound local phrase parsing; preserve legacy exact credentials.
 """Local 24-word recovery passphrases using BIP-39 English encoding.
 
 Word list: https://github.com/bitcoin/bips/blob/master/bip-0039/english.txt
@@ -158,11 +160,20 @@ def generate() -> str:
 def matches(phrase: str, confirmation: str) -> bool:
     # Only normalize confirmation whitespace. Return the original generated
     # phrase to the existing KDF, never alter old recovery credentials.
-    return isinstance(confirmation, str) and secrets.compare_digest(
-        phrase.encode("utf-8"), " ".join(confirmation.split()).encode("utf-8"))
+    if not isinstance(phrase,str) or not isinstance(confirmation,str):
+        return False
+    if len(phrase)>8192 or len(confirmation)>8192:
+        return False
+    try:
+        return secrets.compare_digest(
+            phrase.encode("utf-8"), " ".join(confirmation.split()).encode("utf-8"))
+    except UnicodeError:
+        return False
 
 
 def _words(phrase: str) -> tuple[str, ...]:
+    if type(phrase) is not str or len(phrase)>8192:
+        raise ValueError("Expected 24 English recovery words.")
     words = tuple(phrase.split())
     if len(words) != 24 or any(word not in WORDS for word in words):
         raise ValueError("Expected 24 English recovery words.")

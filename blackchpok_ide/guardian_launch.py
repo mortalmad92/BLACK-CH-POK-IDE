@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: SEC-01 bound supplied npm snapshots, reject invalid JSON constants and recheck shrinkwrap before launch.
 """Preflight for shell commands and detected development servers.
 
 Inspect the actual command and selected local launch inputs without executing
@@ -51,7 +53,10 @@ def npm_findings(root: Path, *, manifest_text: str | None = None) -> tuple[str, 
     try:
         source = (skill_security.read_bounded_text(root / "package.json", root)
                   if manifest_text is None else manifest_text)
-        data = json.loads(source, object_pairs_hook=_unique_object)
+        if type(source) is not str or len(source.encode("utf-8")) > skill_security.MAX_SKILL_BYTES:
+            return ("npm-manifest-unavailable",)
+        from .guardian_npm import _reject_constant
+        data = json.loads(source, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
         if not isinstance(data, dict):
             return ("npm-invalid-manifest",)
         scripts = data.get("scripts", {})
@@ -81,7 +86,12 @@ def npm_execution_findings(root: Path) -> tuple[str, ...]:
         if config.exists() or config.is_symlink():
             return ("npm-project-config-review-required",)
         lock = root / "package-lock.json"
+        shrinkwrap = root / "npm-shrinkwrap.json"
         modules = root / "node_modules"
+
+        def config_changed():
+            return (config.exists() or config.is_symlink()
+                    or shrinkwrap.exists() or shrinkwrap.is_symlink())
         manifest_text = skill_security.read_bounded_text(root / "package.json", root)
         findings = npm_findings(root, manifest_text=manifest_text)
         if findings:
@@ -94,7 +104,8 @@ def npm_execution_findings(root: Path) -> tuple[str, ...]:
                 return findings
             if modules.exists() or modules.is_symlink():
                 return ("npm-installed-unlocked-tree",)
-            if (config.exists() or config.is_symlink() or lock.exists() or lock.is_symlink()
+            if (config_changed() or lock.exists() or lock.is_symlink()
+                    or modules.exists() or modules.is_symlink()
                     or skill_security.read_bounded_text(root / "package.json", root) != manifest_text):
                 return ("npm-launch-input-changed",)
             return ()
@@ -105,14 +116,14 @@ def npm_execution_findings(root: Path) -> tuple[str, ...]:
         data = json.loads(lock_text, object_pairs_hook=_unique_object)
         packages = data["packages"]
         if set(packages) == {""} and not modules.exists() and not modules.is_symlink():
-            if (config.exists() or config.is_symlink()
+            if (config_changed() or modules.exists() or modules.is_symlink()
                     or skill_security.read_bounded_text(root / "package.json", root) != manifest_text
                     or skill_security.read_bounded_text(lock, root) != lock_text):
                 return ("npm-launch-input-changed",)
             return ()
         from .guardian_npm_artifacts import audit
         result = audit(root, verify_installed=True)
-        if (config.exists() or config.is_symlink()
+        if (config_changed()
                 or skill_security.read_bounded_text(root / "package.json", root) != manifest_text
                 or skill_security.read_bounded_text(lock, root) != lock_text):
             return ("npm-launch-input-changed",)
