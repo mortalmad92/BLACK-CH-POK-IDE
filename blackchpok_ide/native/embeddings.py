@@ -187,7 +187,8 @@ class EmbeddingService:
         ticket = ticket_fn() if callable(ticket_fn) else None
 
         def stopped():
-            return ((callable(ticket_fn) and ticket_fn() != ticket)
+            return (getattr(self.engine, "closing", False) is True
+                    or (callable(ticket_fn) and ticket_fn() != ticket)
                     or (should_stop is not None and should_stop()))
 
         with (guard if guard is not None else contextlib.nullcontext()):

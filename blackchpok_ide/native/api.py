@@ -225,6 +225,8 @@ class NativeRuntime:
             previous = getattr(self.engine, "model", None)
             try:
                 info = self.engine.load(entry.path, options, on_progress=on_progress)
+                if self._closing:
+                    raise RuntimeBusy("Native runtime is shutting down")
             finally:
                 if getattr(self.engine, "model", None) is not previous or not self.engine.loaded:
                     self._embedder = None
@@ -509,6 +511,9 @@ class NativeRuntime:
         with self._lock:
             info["requests"] = [self._as_dict(item) for item in self._requests[-20:]]
             info["pending"] = self._pending
+            info["closing"] = self._closing
+        if isinstance(self.engine, NativeEngine):
+            info["shutdown"] = self.engine.shutdown_status()
         return info
 
     def get_gpu_status(self) -> dict[str, Any]:
@@ -643,12 +648,19 @@ class NativeRuntime:
         """Зупинити рушій (викликається при виході з IDE)."""
         with self._lock:
             self._closing = True
-        self.cancel_generation()
+            self._cancel_epoch += 1
+        if isinstance(self.engine, NativeEngine):
+            self.engine.request_shutdown()
+        else:
+            self.cancel_generation()
         self._finish_shutdown()
 
     def _finish_shutdown(self) -> None:
         with self._lock:
             if not self._closing or self._pending:
+                return
+            if isinstance(self.engine, NativeEngine):
+                self._embedder = None
                 return
         if not self.engine._lock.acquire(blocking=False):
             return

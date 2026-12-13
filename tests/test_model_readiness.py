@@ -1840,3 +1840,52 @@ class NativeCancellationTicketTests(unittest.TestCase):
             service.encode(["x"] * 9, should_stop=stop.is_set,
                            on_progress=lambda *args: stop.set())
         fake.embed.assert_called_once()
+
+
+class NativeShutdownOwnershipTests(unittest.TestCase):
+    def test_shutdown_waits_for_direct_stream_and_closes_admission(self):
+        from blackchpok_ide.native.engine import NativeEngine, StreamChunk, EngineError
+        engine = NativeEngine()
+        engine.model = Mock()
+        context = SimpleNamespace(_lock=threading.RLock(), cancel=Mock(), free=Mock())
+        engine.context = context
+        model = engine.model
+        def chunks(*args, **kwargs):
+            yield StreamChunk(text="fixture")
+        with patch.object(engine, "_generate_stream_locked", side_effect=chunks):
+            stream = engine.generate_stream("fixture")
+            next(stream)
+            engine.request_shutdown()
+            self.assertTrue(engine.closing)
+            self.assertFalse(engine.wait_shutdown(0))
+            context.free.assert_not_called()
+            with self.assertRaises(EngineError):
+                engine.embed(["new"])
+            stream.close()
+            self.assertTrue(engine.wait_shutdown(2))
+            context.free.assert_called_once()
+            model.free.assert_called_once()
+            self.assertFalse(engine.loaded)
+            self.assertTrue(engine.shutdown_status()["released"])
+
+    def test_shutdown_failure_is_not_reported_as_resource_release(self):
+        from blackchpok_ide.native.engine import NativeEngine
+        engine = NativeEngine()
+        with patch.object(engine, "_unload_locked", side_effect=RuntimeError("fixture failure")):
+            engine.request_shutdown()
+            self.assertTrue(engine._shutdown_done.wait(2))
+            self.assertFalse(engine.wait_shutdown(0))
+            self.assertIn("fixture failure", engine.shutdown_status()["error"])
+            self.assertFalse(engine.shutdown_status()["released"])
+
+    def test_runtime_shutdown_closes_direct_engine_admission(self):
+        from blackchpok_ide.native.engine import NativeEngine, EngineError
+        from blackchpok_ide.native.api import NativeRuntime
+        engine = NativeEngine()
+        runtime = NativeRuntime(manager=Mock(), engine=engine)
+        runtime.shut_down()
+        self.assertTrue(engine.wait_shutdown(2))
+        with self.assertRaises(EngineError):
+            next(engine.generate_stream("fixture"))
+        with self.assertRaises(EngineError):
+            engine.benchmark()

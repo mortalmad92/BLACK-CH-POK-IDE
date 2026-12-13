@@ -668,6 +668,9 @@ class NativeEngine:
         self._active_operation = ""
         self._cancel_epoch = 0
         self._cancel_lock = threading.Lock()
+        self._shutdown_requested = threading.Event()
+        self._shutdown_done = threading.Event()
+        self._shutdown_error = ""
         self._description_snapshot: dict[str, Any] = {"loaded": False}
         self._formatter: Any = None
         #: Кеш діалекту інструментів: ``(id(моделі), Dialect)``. Рахуємо один
@@ -732,8 +735,53 @@ class NativeEngine:
                 context.cancel()
             return context is not None
 
+    @property
+    def closing(self) -> bool:
+        return self._shutdown_requested.is_set()
+
+    def request_shutdown(self) -> None:
+        """Close admission and release resources once the last owner leaves."""
+        with self._cancel_lock:
+            if self.closing:
+                return
+            self._shutdown_requested.set()
+            self._cancel_epoch += 1
+            context = self.context
+            if context is not None:
+                context.cancel()
+        # A request may own an RLock even when the caller is a reentrant
+        # callback. A separate owner waits for the full lifetime lock.
+        try:
+            worker = threading.Thread(target=self._shutdown_worker,
+                                      name="native-engine-shutdown", daemon=True)
+            worker.start()
+        except Exception as exc:
+            self._shutdown_error = str(exc) or type(exc).__name__
+            self._shutdown_done.set()
+            LOG.exception("Unable to start native shutdown")
+
+    def _shutdown_worker(self) -> None:
+        try:
+            with self._lock:
+                self._unload_locked()
+        except Exception as exc:
+            self._shutdown_error = str(exc) or type(exc).__name__
+            LOG.exception("Native shutdown failed")
+        finally:
+            self._shutdown_done.set()
+
+    def wait_shutdown(self, timeout: float = 0.0) -> bool:
+        """Bounded wait for callers that do not hold the engine lock."""
+        return self._shutdown_done.wait(max(0.0, timeout)) and not self._shutdown_error
+
+    def shutdown_status(self) -> dict[str, Any]:
+        done = self._shutdown_done.is_set()
+        return {"requested": self.closing, "finished": done,
+                "released": done and not self._shutdown_error,
+                "error": self._shutdown_error}
+
     def _request_stopped(self, ticket: int, should_stop=None) -> bool:
-        return (self.cancellation_ticket() != ticket
+        return (self.closing or self.cancellation_ticket() != ticket
                 or (should_stop is not None and bool(should_stop())))
 
     @contextmanager
@@ -743,6 +791,8 @@ class NativeEngine:
         if not acquired:
             raise EngineError("Native engine is busy; cancel the active request first")
         try:
+            if self.closing:
+                raise EngineError("Native engine is shutting down")
             # RLock admits the same thread: callbacks must not reenter native
             # generation or free the handles held by the outer request.
             if getattr(self,"_active_operation",""):
@@ -768,8 +818,13 @@ class NativeEngine:
         вдвічі й спроба повторюється — це краще, ніж показати користувачу
         помилку там, де вистачить меншого вікна.
         """
+        ticket = self.cancellation_ticket()
+        def check_cancelled():
+            if self._request_stopped(ticket):
+                raise GenerationCancelled("Model load cancelled")
+
         target = Path(path)
-        if not target.exists():
+        if not target.is_file():
             raise EngineError(f"Файл моделі не знайдено: {target}")
         settings = options or LoadOptions()
         lib = self.lib
@@ -797,6 +852,7 @@ class NativeEngine:
             settings.n_threads_batch = settings.n_threads
 
         with self._lock:
+            check_cancelled()
             self._unload_locked()
             report = None
             try:
@@ -815,13 +871,17 @@ class NativeEngine:
                 model = context = vision = None
                 committed = False
                 try:
+                    check_cancelled()
                     if on_progress:
                         on_progress(
                             f"Завантажую модель у пам'ять "
                             f"({settings.n_gpu_layers} шарів на GPU, ctx {attempt})…")
+                    check_cancelled()
                     model = LoadedModel(lib, target, _replace_ctx(settings, attempt),
                                         report=report)
+                    check_cancelled()
                     context = EngineContext(model)
+                    check_cancelled()
                     _mm = str(getattr(settings, "mmproj_path", "") or "").strip()
                     if not _mm:
                         _cands = sorted(Path(target).parent.glob(f"*{Path(target).stem.split('-Q')[0]}*mmproj*.gguf"))
@@ -832,16 +892,20 @@ class NativeEngine:
                         _mm,
                         getattr(model, "handle", 0) or 0,
                     )
+                    check_cancelled()
                     self.model, self.context, self._vision = model, context, vision
                     self._formatter = None
                     self._dialect_cache = None
                     info = self.describe()
                     LOG.info("Модель завантажена за %.1f с: %s",
                              model.load_ms / 1000.0, info["description"])
+                    check_cancelled()
                     self._stats["loads"] += 1
                     self.last_error = ""
                     committed = True
                     return info
+                except GenerationCancelled:
+                    raise
                 except (EngineError, NativeUnavailable) as exc:
                     last_error = exc
                 except BaseException as exc:
@@ -861,6 +925,7 @@ class NativeEngine:
                         if model is not None:
                             model.free()
                         gc.collect()
+                check_cancelled()
                 if attempt_index + 1 >= OOM_RETRIES or attempt <= MIN_CTX:
                     break
                 shrunk = max(MIN_CTX, attempt // 2)
@@ -1584,6 +1649,8 @@ class NativeEngine:
         if not self._lock.acquire(blocking=False):
             raise EngineError("Native engine is busy")
         try:
+            if self.closing:
+                raise EngineError("Native engine is shutting down")
             if self._active_operation:
                 raise EngineError("Native engine operation already active")
             return self._benchmark_locked(prompt=prompt, max_tokens=max_tokens,
