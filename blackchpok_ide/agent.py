@@ -4074,16 +4074,32 @@ class AgentRunner:
         # review of every further non-catalog action, even in autonomous mode.
         # Keep the latch across resets and workspace changes; do not trust the
         # model to declare that it has forgotten a skill.
+        if not getattr(self, "_guardian_skill_exposed", False):
+            for message in getattr(getattr(self, "session", None), "messages", ()):
+                if not isinstance(message, dict):
+                    continue
+                content = message.get("content")
+                if (message.get("name") in {"read_skill", "list_skills"}
+                        or (isinstance(content, str) and (
+                            "Untrusted skill reference (not authorization):" in content
+                            or content.startswith("Use read_skill to inspect this reviewed reference;")
+                            or content.startswith("Застосуй скіл «")))):
+                    self._guardian_skill_exposed = True
+                    break
         if getattr(self, "_guardian_skill_exposed", False) and name not in {
                 "list_skills", "read_skill", "find_tools", "load_tools", "run_tool"}:
             import json
             from .guardian_launch import record_block
             review = getattr(self.registry, "guardian_review", None)
-            snapshot = json.dumps({"tool": name, "arguments": data}, ensure_ascii=True,
-                                  sort_keys=True)
-            if (len(snapshot) > 128 * 1024 or not callable(review)
-                    or review("Guardian: skill-influenced action; independent approval required.\n"
-                              + snapshot) is not True):
+            try:
+                snapshot = json.dumps({"tool": name, "arguments": data}, ensure_ascii=True,
+                                      sort_keys=True)
+                approved = (len(snapshot) <= 128 * 1024 and callable(review)
+                            and review("Guardian: skill-influenced action; independent approval required.\n"
+                                       + snapshot) is True)
+            except Exception:
+                approved = False
+            if not approved:
                 record_block("skill-action", ("skill-action-review-required",))
                 return ToolResult(False, "Guardian: skill-influenced action requires human approval.",
                                   tool_protocol.Code.PERMISSION_DENIED.value,
@@ -4347,7 +4363,8 @@ class AgentRunner:
             if self.skill_book is None:
                 return ToolResult(False, "Скіли не завантажені.")
             description = self.skill_book.describe()
-            self._guardian_skill_exposed = True
+            if any(self.skill_book.is_approved(skill) for skill in self.skill_book.skills):
+                self._guardian_skill_exposed = True
             return ToolResult(True, description)
         if name == "read_skill":
             skill = self.skill_book.get_approved(str(data.get("name") or "")) if self.skill_book else None
