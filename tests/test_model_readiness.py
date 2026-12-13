@@ -976,3 +976,29 @@ class EphemeralHistoryTests(unittest.TestCase):
                 with self.assertRaises(llm_client.AttachmentError):
                     session._build_image_request(session.messages)
                 read.assert_not_called()
+
+
+class ContextHardCeilingTests(unittest.TestCase):
+    def test_measured_small_window_is_not_inflated(self):
+        from blackchpok_ide import context_budget as c
+        self.assertEqual(c.resolve_window(props_ctx=1024).tokens,1024)
+        self.assertEqual(c.resolve_window(props_ctx=4096,gguf_ctx=512).tokens,512)
+        self.assertEqual(c.resolve_window(gguf_ctx=768).tokens,768)
+
+    def test_all_working_modes_honor_small_hard_limits(self):
+        from blackchpok_ide import context_budget as c
+        for mode in ("max","fast","auto"):
+            for needed in (0,100000):
+                self.assertLessEqual(c.working_window(window=1024,mode=mode,needed=needed),1024)
+                self.assertLessEqual(c.working_window(window=32768,ceiling=1000,mode=mode,needed=needed),1000)
+
+    def test_small_budget_reserves_are_bounded_and_report_limitation(self):
+        from blackchpok_ide import context_budget as c
+        for size in (1,128,512,1024,2048):
+            budget=c.plan(size)
+            self.assertLessEqual(budget.effective,size)
+            self.assertLessEqual(budget.answer+budget.safety+budget.history+budget.payload,size)
+            if size<c.MIN_USABLE_WINDOW:
+                self.assertTrue(any("замалий" in note for note in budget.notes))
+        with patch.object(c,"WORKING_LIMIT_OFF",True):
+            self.assertEqual(c.plan(32768,ceiling=1024).effective,1024)

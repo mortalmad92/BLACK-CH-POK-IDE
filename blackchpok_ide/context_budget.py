@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: pass 56 IDE-02/05 context hard ceilings, measured small windows, and bounded reserves.
+# Remaining: request-level multimodal token accounting and model-specific acceptance.
 """Автоматичне регулювання контексту для БУДЬ-ЯКОЇ моделі.
 
 Навіщо окремий модуль. Реальний збій, який користувач бачив як «модель не
@@ -199,9 +202,9 @@ def working_window(*, needed: int = 0, window: int = 0,
     * ``room`` — мінімум місця під роботу;
     * ``margin_share`` — частка запасу на ріст роботи (за глибиною запиту).
 
-    Ніколи не повертає більше за ``window`` і за ``ceiling``; ніколи не
-    менше за :data:`MIN_USABLE_WINDOW` (менше — непрацездатна
-    конфігурація: самі схеми інструментів займають тисячі токенів).
+    Ніколи не повертає більше за ``window`` і за ``ceiling``.
+    Якщо межа менша за :data:`MIN_USABLE_WINDOW`, зберігаємо реальне
+    обмеження; непридатність для агента позначає `plan`.
     """
     total = max(0, int(window or 0))
     if total <= 0:
@@ -211,12 +214,13 @@ def working_window(*, needed: int = 0, window: int = 0,
     except (TypeError, ValueError):
         bound = 0
     top = min(total, bound) if bound > 0 else total
+    floor = min(MIN_USABLE_WINDOW,top)
 
     choice = str(mode or "auto").strip().lower()
     if choice in ("max", "full", "all"):
-        return max(MIN_USABLE_WINDOW, top)
+        return top
     if choice in ("fast", "fixed", "off"):
-        return max(MIN_USABLE_WINDOW, min(top, WORKING_WINDOW))
+        return max(floor, min(top, WORKING_WINDOW))
 
     # ── auto ──────────────────────────────────────────────────────────────
     want = max(0, int(needed or 0))
@@ -224,7 +228,7 @@ def working_window(*, needed: int = 0, window: int = 0,
         # Потреба НЕВІДОМА (бюджет рахували до запиту): обережне типове
         # число, як до 21.11.2026. Це окрема вісь — «не міряли», а не
         # «міряли й вийшло мало», тому вона не входить у монотонність.
-        return max(MIN_USABLE_WINDOW, min(top, WORKING_WINDOW))
+        return max(floor, min(top, WORKING_WINDOW))
     try:
         share = DEFAULT_MARGIN if margin_share is None else float(margin_share)
     except (TypeError, ValueError):
@@ -243,7 +247,7 @@ def working_window(*, needed: int = 0, window: int = 0,
     reserve = int(min(ANSWER_RESERVE_CAP, max(512, (pinned + variable)
                                               * ANSWER_SHARE)))
     target = pinned + variable + reserve
-    return max(MIN_USABLE_WINDOW, min(top, _snap_up(int(target) + 1)))
+    return max(floor, min(top, _snap_up(int(target) + 1)))
 
 
 
@@ -358,16 +362,15 @@ def resolve_window(*, settings: Any = None, props_ctx: int = 0,
     немає ``/props``: там вікно читається з контексту в пам'яті, і писати
     «сервер /props» означало б збрехати користувачу про походження числа.
     """
-    floor = MIN_USABLE_WINDOW
     if props_ctx and props_ctx > 0:
         tokens = int(props_ctx)
         # Модель не вміє більше за своє тренувальне вікно — не обманюємось.
         if gguf_ctx and gguf_ctx > 0:
             tokens = min(tokens, int(gguf_ctx))
-        return Window(tokens=max(floor, tokens),
+        return Window(tokens=tokens,
                       source=(source or "сервер /props"), measured=True)
     if gguf_ctx and gguf_ctx > 0:
-        return Window(tokens=max(floor, int(gguf_ctx)),
+        return Window(tokens=int(gguf_ctx),
                       source="метадані моделі", measured=True)
     requested = 0
     if settings is not None:
@@ -376,7 +379,7 @@ def resolve_window(*, settings: Any = None, props_ctx: int = 0,
         except (AttributeError, TypeError, ValueError):
             requested = 0
     if requested > 0:
-        return Window(tokens=max(floor, requested), source="налаштування IDE")
+        return Window(tokens=requested, source="налаштування IDE")
     # Нічого не відомо — беремо запас за розміром моделі. Велика модель
     # зазвичай має більше вікно, але обіцяти багато небезпечно.
     guess = 8192 if (model_params_b or 0) >= 7 else 16384
@@ -416,9 +419,10 @@ def plan(window: Window | int, *, system_tokens: int = 0,
                                ceiling=ceiling, fixed=system + tools,
                                room=room, margin_share=margin_share)
     if WORKING_LIMIT_OFF:
-        effective = total
-    answer = max(256, int(effective * ANSWER_SHARE))
-    safety = max(128, int(effective * SAFETY_SHARE))
+        # Disabling adaptive sizing is not permission to exceed a user ceiling.
+        effective = working_window(window=total,mode="max",ceiling=ceiling)
+    answer = min(max(256, int(effective * ANSWER_SHARE)), effective)
+    safety = min(max(128, int(effective * SAFETY_SHARE)),effective-answer)
     free = effective - answer - safety - system - tools
     if free < 256:
         # Схеми й система самі з'їли вікно: це чесна діагностика, а не
@@ -452,9 +456,9 @@ def plan(window: Window | int, *, system_tokens: int = 0,
         budget.notes.append(
             f"службові дані ({system + tools} токенів) майже з'їли вікно "
             f"{total}")
-    if total < MIN_USABLE_WINDOW:
+    if effective < MIN_USABLE_WINDOW:
         budget.notes.append(
-            f"вікно {total} замале для агентської роботи (мінімум "
+            f"робочий бюджет {effective} замалий для агентської роботи (мінімум "
             f"{MIN_USABLE_WINDOW})")
     return budget
 
