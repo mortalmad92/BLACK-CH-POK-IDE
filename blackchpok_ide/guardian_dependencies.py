@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: SEC-01 exact wheel snapshot read, bounded archive paths/directory entries and bounded staged directory inventory.
 """Bounded inspection of staged Python wheels; never extract or import them.
 
 Hash-pinned local installation binds pip to the scanned archive bytes.
@@ -68,12 +70,12 @@ def _review_startup_file(parts: tuple[str, ...], data: bytes) -> None:
 
 def review_wheel(path: Path) -> str:
     """Return SHA-256 of the exact archive inspected or raise on denial."""
+    path=Path(path)
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
             or getattr(info, "st_file_attributes", 0) & 0x400):
         raise PermissionError("wheel-not-regular")
-    with path.open("rb") as stream:
-        raw = stream.read(MAX_WHEEL + 1)
+    raw=skill_security.read_bounded_bytes(path,path.parent,limit=MAX_WHEEL)
     if not raw or len(raw) > MAX_WHEEL:
         raise PermissionError("wheel-size-limit")
     if endpoint_security.scan_findings(raw):
@@ -89,7 +91,7 @@ def review_wheel(path: Path) -> str:
         for member in members:
             name = member.orig_filename
             parts = name.rstrip("/").split("/")
-            if (not name or "\\" in name or ":" in name
+            if (not name or len(name)>4096 or len(parts)>64 or "\\" in name or ":" in name
                     or any(p in ("", ".", "..") or p.rstrip(" .") != p for p in parts)
                     or any(unicodedata.category(c).startswith("C") for c in name)):
                 raise PermissionError("wheel-unsafe-path")
@@ -108,8 +110,13 @@ def review_wheel(path: Path) -> str:
             mode = (member.external_attr >> 16) & 0xffff
             if stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR) or member.flag_bits & 1:
                 raise PermissionError("wheel-special-or-encrypted-entry")
+            kind=stat.S_IFMT(mode)
             if member.is_dir():
+                if member.file_size or kind not in (0,stat.S_IFDIR):
+                    raise PermissionError("wheel-invalid-directory")
                 continue
+            if kind not in (0,stat.S_IFREG):
+                raise PermissionError("wheel-invalid-file")
             total += member.file_size
             if member.file_size > MAX_MEMBER or total > MAX_EXPANDED:
                 raise PermissionError("wheel-expanded-size-limit")
@@ -135,8 +142,13 @@ def review_wheel(path: Path) -> str:
 
 
 def review_directory(folder: Path) -> list[tuple[Path, str]]:
-    files = list(folder.iterdir())
-    if not files or len(files) > MAX_WHEELS:
+    from itertools import islice
+    folder=Path(folder)
+    info=folder.lstat()
+    if not stat.S_ISDIR(info.st_mode) or getattr(info,"st_file_attributes",0)&0x400:
+        raise PermissionError("wheel-directory-invalid")
+    files=list(islice(folder.iterdir(),MAX_WHEELS+1))
+    if not files or len(files)>MAX_WHEELS:
         raise PermissionError("wheel-count-limit")
     reviewed = []
     total = 0

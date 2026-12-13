@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-08 protect narrow viewport drawing and avoid late events after widget destruction.
 """Compact action trace inside the existing chat activity dock.
 
 No independent polling, background worker, window or animation timer.
@@ -20,6 +22,7 @@ class ActivityRibbon(tk.Frame):
         super().__init__(master,bg=theme.BG_CARD,bd=0)
         self._view=None
         self._signature=None
+        self._closed=False
         self._summary=tk.StringVar(master=self)
         self._latest=tk.StringVar(master=self)
         self._outcomes=tk.StringVar(master=self)
@@ -76,7 +79,10 @@ class ActivityRibbon(tk.Frame):
         self._paint()
 
     def _destroyed(self,event):
-        if event.widget is self and self._lang_binding:
+        if event.widget is not self:
+            return
+        self._closed=True
+        if self._lang_binding:
             try:
                 self._language_root.unbind(i18n.LANGUAGE_CHANGED,self._lang_binding)
             except tk.TclError:
@@ -86,13 +92,12 @@ class ActivityRibbon(tk.Frame):
 
     def _paint(self):
         view=self._view
-        if view is None or not view.retained or not self.winfo_viewable():
+        if self._closed or view is None or not view.retained or not view.marks or not self.winfo_viewable():
             return
         width=max(1,self.canvas.winfo_width())
         signature=(view,width,i18n.get_lang(),theme.current_mode())
         if signature==self._signature:
             return
-        self._signature=signature
         self.configure(bg=theme.BG_CARD)
         self.summary.configure(bg=theme.BG_CARD,fg=theme.FG_BRIGHT)
         self.latest.configure(bg=theme.BG_CARD,fg=theme.FG_DIM)
@@ -127,7 +132,7 @@ class ActivityRibbon(tk.Frame):
         count=min(len(view.marks),max(1,(width-8)//32))
         marks=view.marks[-count:]
         spacing=min(42,max(1,(width-8)//count))
-        xs=[4+spacing//2+i*spacing for i in range(count)]
+        xs=[width//2] if count==1 else [4+spacing//2+i*spacing for i in range(count)]
         if count>1:
             c.create_line(xs[0],14,xs[-1],14,fill=theme.BORDER_SOFT,width=2)
         for x,mark in zip(xs,marks):
@@ -136,3 +141,4 @@ class ActivityRibbon(tk.Frame):
             c.create_text(x,14,text=GLYPHS[mark.category],fill=theme.FG,
                           font=theme.font(8,"bold"))
             c.create_text(x,30,text=OUTCOMES[mark.state],fill=color,font=theme.font(8))
+        self._signature=signature

@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: SEC-01 validate exact manifest JSON and recheck package inventory after shim staging.
 """Conservative staged npm installer: no npm process or lifecycle scripts.
 
 Only fresh, registry-locked trees are supported. Existing installations are
@@ -36,13 +38,15 @@ def install(root: Path) -> artifacts.AuditResult:
             return artifacts.AuditResult(False, 0, 0, "npm-project-config-review-required")
         manifest_text = skill_security.read_bounded_text(root / "package.json", root)
         lock_text = skill_security.read_bounded_text(root / "package-lock.json", root)
-        manifest = json.loads(manifest_text, object_pairs_hook=guardian_npm._unique)
+        manifest = json.loads(manifest_text, object_pairs_hook=guardian_npm._unique,
+                              parse_constant=guardian_npm._reject_constant)
         if not isinstance(manifest, dict):
             raise PermissionError("npm-invalid-manifest")
         findings = guardian_npm.lock_findings(root, manifest, lock_text=lock_text)
         if findings:
             raise PermissionError(findings[0])
-        packages = json.loads(lock_text, object_pairs_hook=guardian_npm._unique)["packages"]
+        packages = json.loads(lock_text, object_pairs_hook=guardian_npm._unique,
+                              parse_constant=guardian_npm._reject_constant)["packages"]
         entries = {key: item for key, item in packages.items() if key}
         total = len(entries)
         if not total or total > artifacts.MAX_ARTIFACTS:
@@ -107,6 +111,10 @@ def install(root: Path) -> artifacts.AuditResult:
                             output.write(data)
                 else:
                     candidate.symlink_to(target)
+            # A staged tree is private to this installer by contract; verify
+            # each package again after writing launchers before publishing.
+            for key, inventory in inventories.items():
+                compare_package(stage,key,inventory,budget)
             compare_tree(stage, set(entries), budget, shims=shims)
             if (destination.exists() or destination.is_symlink()
                     or config.exists() or config.is_symlink()

@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-14/15 deny stale or rolled-back cache evidence and malformed context before hashing.
 """Verifier-local exact-input PASS cache for deterministic checks only.
 
 The frozen gate implementation includes the cache policy. No cross-job
@@ -11,6 +13,7 @@ from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from contextlib import contextmanager
 import sqlite3
+from threading import Lock
 from time import time
 
 from .codemesh_protocol import canonical, commitment, digest_value, integer
@@ -58,7 +61,11 @@ class PassCache:
         self.manifest=digest_value(manifest)
         self.signer=signer
         self.verifier=public_key_hex(signer)
+        if not callable(clock):
+            raise ValueError("Expected trusted clock")
         self.clock=clock
+        self._clock_lock=Lock()
+        self._highwater=None
         with self._db() as db:
             db.execute("CREATE TABLE IF NOT EXISTS scope (id INTEGER PRIMARY KEY CHECK(id=1), manifest TEXT, verifier TEXT)")
             row=db.execute("SELECT manifest,verifier FROM scope WHERE id=1").fetchone()
@@ -85,7 +92,12 @@ class PassCache:
             db.close()
 
     def now(self):
-        return integer(int(self.clock()),0,2**63-301)
+        with self._clock_lock:
+            now=integer(int(self.clock()),0,2**63-301)
+            if self._highwater is not None and now<self._highwater:
+                raise ValueError("Cache clock rollback")
+            self._highwater=now
+            return now
 
     def read(self,key,ttl):
         digest_value(key)
@@ -102,7 +114,7 @@ class PassCache:
             if type(record.signature) is not str or len(record.signature)!=128:
                 return None
             self.signer.public_key().verify(bytes.fromhex(record.signature),record.message())
-            return record
+            return record if self.now()<record.expires else None
         except Exception:
             return None
 
@@ -144,16 +156,22 @@ class CachedGate:
         return self.profile.implementation
 
     def __call__(self,subject,context,stop):
-        if (type(subject) is not GateInput or subject.manifest_digest!=self.cache.manifest
+        from collections.abc import Mapping
+        if (type(subject) is not GateInput or type(subject.body) is not bytes
+                or not isinstance(context,Mapping) or subject.manifest_digest!=self.cache.manifest
                 or subject.verifier_key!=self.cache.verifier or stop()
                 or sha256(subject.body).hexdigest()!=subject.artifact_digest
                 or len(context)>256):
             return "UNKNOWN"
         total=0
         refs=[]
-        for digest,body in sorted(context.items()):
-            digest_value(digest)
-            if type(body) is not bytes:
+        items=tuple(context.items())
+        if len(items)>256 or any(type(d) is not str or type(b) is not bytes for d,b in items):
+            return "UNKNOWN"
+        for digest,body in sorted(items):
+            try:
+                digest_value(digest)
+            except ValueError:
                 return "UNKNOWN"
             total+=len(body)
             if total>MAX_CONTEXT or sha256(body).hexdigest()!=digest:
@@ -166,17 +184,30 @@ class CachedGate:
             cached=self.cache.read(key,self.profile.ttl)
         except sqlite3.Error:
             cached=None
-        if cached is not None and not stop():
+        except (ValueError,TypeError,OverflowError):
+            return "UNKNOWN"
+        try:
+            started=self.cache.now()
+        except (ValueError,TypeError,OverflowError):
+            return "UNKNOWN"
+        if cached is not None and not stop() and started<cached.expires:
             return GateVerdict("PASS",cached.expires)
-        started=self.cache.now()
         result=self.check(subject,context,stop)
         if result!="PASS" or stop():
             return "UNKNOWN" if stop() else result
         expires=started+self.profile.ttl
-        if self.cache.now()>=expires:
+        try:
+            if self.cache.now()>=expires:
+                return "UNKNOWN"
+        except (ValueError,TypeError,OverflowError):
             return "UNKNOWN"
         try:
             self.cache.record(key,self.profile.ttl,started=started)
         except sqlite3.Error:
             pass  # A fresh real check may still supply a bounded verdict.
-        return GateVerdict("PASS",expires)
+        except (ValueError,TypeError,OverflowError):
+            return "UNKNOWN"
+        try:
+            return GateVerdict("PASS",expires) if not stop() and self.cache.now()<expires else "UNKNOWN"
+        except (ValueError,TypeError,OverflowError):
+            return "UNKNOWN"
