@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05 SEC-01 classify actual URL authority instead of hostname substrings; validate request URL paths.
 """Адаптери провайдерів: справжні HTTP-протоколи, а не «всі схожі на OpenAI».
 
 Навіщо цей шар. Раніше програма надсилала ОДИН формат запиту (OpenAI
@@ -22,6 +24,7 @@
 from __future__ import annotations
 
 import json
+import ipaddress
 import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -38,7 +41,7 @@ EMBEDDED = "embedded"
 
 def is_embedded(base_url: str) -> bool:
     """Чи адреса означає вбудований рушій (``native://``, ``inproc://``)."""
-    low = (base_url or "").strip().lower()
+    low=base_url.strip().lower() if isinstance(base_url,str) else ""
     return low.startswith(("native://", "inproc://", "blackchpok://"))
 
 
@@ -70,31 +73,32 @@ def is_local_url(base_url: str) -> bool:
     діапазони. Свідомо НЕ робить DNS-резолву: адреса може бути недоступною,
     а питання тут — «куди ми йдемо», а не «чи відповідає воно».
     """
-    text = (base_url or "").strip().lower()
+    text=base_url.strip() if isinstance(base_url,str) else ""
     if not text:
         return False
     if is_embedded(text):
         return True
-    host = text
-    for prefix in ("http://", "https://", "ws://", "wss://", "file://"):
-        if host.startswith(prefix):
-            host = host[len(prefix):]
-            break
-    host = host.split("/")[0].split("?")[0].split("#")[0]
-    if "@" in host:                      # user:pass@host
-        host = host.rsplit("@", 1)[-1]
-    if host.startswith("["):             # [::1]:8080
-        host = host.split("]")[0] + "]"
-    elif ":" in host:                    # 127.0.0.1:8080
-        host = host.split(":")[0]
-    if host in LOCAL_HOSTS:
-        return True
-    return any(host.startswith(prefix) for prefix in LOCAL_PREFIXES)
+    try:
+        parsed=urllib.parse.urlsplit(text if "://" in text else "//"+text)
+        if parsed.scheme not in ("","http","https","ws","wss") or parsed.username is not None or parsed.password is not None:
+            return False
+        host=parsed.hostname
+        if not host:
+            return False
+        if host in LOCAL_HOSTS:
+            return True
+        address=ipaddress.ip_address(host)
+        if isinstance(address,ipaddress.IPv6Address) and address.ipv4_mapped:
+            address=address.ipv4_mapped
+        networks=("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","fc00::/7")
+        return address.is_loopback or any(address in ipaddress.ip_network(net) for net in networks)
+    except ValueError:
+        return False
 
 
 def is_cloud_url(base_url: str) -> bool:
     """Протилежність :func:`is_local_url` для непорожньої адреси."""
-    return bool((base_url or "").strip()) and not is_local_url(base_url)
+    return isinstance(base_url,str) and bool(base_url.strip()) and not is_local_url(base_url)
 
 
 def detect_style(base_url: str) -> str:
@@ -107,11 +111,16 @@ def detect_style(base_url: str) -> str:
     """
     if is_embedded(base_url):
         return EMBEDDED
-    low = (base_url or "").strip().lower()
-    if "anthropic.com" in low:
+    try:
+        text=base_url.strip() if isinstance(base_url,str) else ""
+        parsed=urllib.parse.urlsplit(text if "://" in text else "//"+text)
+        host=parsed.hostname
+    except ValueError:
+        return OPENAI
+    if host=="api.anthropic.com":
         return ANTHROPIC
-    if "generativelanguage.googleapis.com" in low:
-        return OPENAI if "/openai" in low else GEMINI
+    if host=="generativelanguage.googleapis.com":
+        return OPENAI if "openai" in parsed.path.lower().split("/") else GEMINI
     return OPENAI
 
 
@@ -176,8 +185,15 @@ class Adapter:
         appended to URLs, which can appear in errors, retry logs and proxies.
         Protocol query parameters such as Gemini's ``alt=sse`` are preserved.
         """
-        base = (base_url or "").strip().rstrip("/")
-        return f"{base}/{path}"
+        base=urllib.parse.urlsplit(base_url.strip())
+        route=urllib.parse.urlsplit(path)
+        if (base.scheme not in ("http","https") or not base.hostname
+                or base.username is not None or base.password is not None
+                or base.query or base.fragment or route.scheme or route.netloc or route.fragment
+                or route.path.startswith("/") or any(p in (".","..") for p in route.path.split("/"))):
+            raise ValueError("Invalid provider API route")
+        return urllib.parse.urlunsplit((base.scheme,base.netloc,
+            base.path.rstrip("/")+"/"+route.path,route.query,""))
 
 
 _OPENAI_ADAPTER = Adapter(

@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-07/19 bound routing trust scope and create request from measured observation without extending expiry.
 """Versioned multimodal task and capability contracts for CodeMesh review.
 
 Separate from v1 text patches: no changes to existing manifest identities,
@@ -58,7 +60,7 @@ class MediaTask:
         for v in (self.manifest,self.prompt_digest,self.rubric_digest):
             digest_value(v)
         identifier(self.piece)
-        if self.modality not in MODALITIES:
+        if type(self.modality) is not str or self.modality not in MODALITIES:
             raise ValueError("Unsupported modality")
         if (type(self.references) is not tuple or len(self.references)>MAX_IMAGES
                 or any(type(r) is not MediaRef for r in self.references)
@@ -110,7 +112,7 @@ class MediaCapability:
         for v in (self.peer,self.model,self.adapter,self.environment):
             digest_value(v)
         identifier(self.operator)
-        if self.modality not in MODALITIES:
+        if type(self.modality) is not str or self.modality not in MODALITIES:
             raise ValueError("Unsupported capability")
         for v in (self.input_images,self.output_images):
             integer(v,0,MAX_IMAGES)
@@ -173,6 +175,10 @@ def select_media_peer(task, observations, *, approved_capabilities,
     digest_value(benchmark)
     if now>=task.deadline:
         return None
+    if (type(approved_capabilities) not in (tuple,list,set,frozenset)
+            or type(excluded_operators) not in (tuple,list,set,frozenset)
+            or len(approved_capabilities)>4096 or len(excluded_operators)>4096):
+        raise ValueError("Invalid bounded media trust scope")
     approved=frozenset(digest_value(v) for v in approved_capabilities)
     excluded=frozenset(identifier(v) for v in excluded_operators)
     candidates=[]
@@ -208,6 +214,18 @@ class MediaRequest:
         identifier(self.attempt)
         integer(self.quote_micro,0,self.task.cap_micro)
         integer(self.expires,1,self.task.deadline)
+
+    @classmethod
+    def from_observation(cls,task,attempt,observation,*,now,remaining_micro):
+        """Build a review request from an already locally selected observation."""
+        if type(task) is not MediaTask or type(observation) is not MediaObservation:
+            raise ValueError("Invalid selected observation")
+        integer(now,0,2**63-1)
+        integer(remaining_micro,0,CAP_MICRO)
+        expiry=min(task.deadline,observation.expires)
+        if now>=expiry or not observation.spare_slots or observation.quality_bp<8000 or observation.reliability_bp<9000 or observation.quote_micro>remaining_micro:
+            raise ValueError("Selected observation no longer usable")
+        return cls(task,attempt,observation.capability,observation.quote_micro,expiry)
 
     @cached_property
     def digest(self):

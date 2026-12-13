@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-06 fit chat within actual available width and tolerate malformed display dimensions.
 """Адаптивні розміри чату й відповідей агента під реальний екран.
 
 Проблема, яку це вирішує: ширина колонки діалогу й «комфортна» кількість
@@ -56,6 +58,13 @@ class ChatMetrics:
                 f"{'вузько' if self.compact else ('широко' if self.roomy else 'норма')}")
 
 
+def _dimension(value,default=0):
+    try:
+        return max(0,min(100000,int(value)))
+    except (TypeError,ValueError,OverflowError):
+        return default
+
+
 def _clamp(value: int, low: int, high: int) -> int:
     if high < low:
         high = low
@@ -95,20 +104,20 @@ def chat_width_for(available_width: int, *, sidebar: int = 0, min_width: int = 0
     але не менше частки доступної ширини: інакше на маленькому екрані чат
     перетворюється на вузьку шпальту, а редактор забирає все.
     """
-    available = max(MIN_CHAT_WIDTH, int(available_width) - int(sidebar or 0))
+    available=max(1,_dimension(available_width)-_dimension(sidebar))
     comfort = COMFORT_LINE_CHARS * CHAR_PX
     wanted = _clamp(comfort, MIN_CHAT_WIDTH, MAX_CHAT_WIDTH)
     # На вузькому екрані комфортна ширина недосяжна — беремо частку місця.
     share = int(available * 0.46)
     width = min(wanted, max(share, int(available * 0.34)))
-    low = max(MIN_CHAT_WIDTH, int(min_width or 0))
-    high = int(max_width or 0) or MAX_CHAT_WIDTH
-    return _clamp(width, low, max(low, high))
+    high=min(available,_dimension(max_width) or MAX_CHAT_WIDTH)
+    low=min(high,max(MIN_CHAT_WIDTH,_dimension(min_width)))
+    return _clamp(width,low,high)
 
 
 def body_lines_for(view_height: int) -> int:
     """Скільки рядків максимум показувати в одній відповіді."""
-    height = max(0, int(view_height or 0))
+    height=_dimension(view_height)
     if height <= 0:
         return MIN_BODY_LINES * 2
     budget = int(height * BODY_HEIGHT_SHARE)
@@ -125,8 +134,15 @@ def metrics_for(
     max_width: int = 0,
 ) -> ChatMetrics:
     """Порахувати всі розміри діалогу за екраном, вікном і стрічкою."""
-    screen_w, screen_h = screen
-    win_w, win_h = window
+    def size(value,fallback):
+        if not isinstance(value,(list,tuple)) or len(value)!=2:
+            return fallback
+        return tuple(_dimension(v,d) for v,d in zip(value,fallback))
+    screen_w,screen_h=size(screen,(1920,1080))
+    screen_w=screen_w or 1920
+    screen_h=screen_h or 1080
+    win_w,win_h=size(window,(0,0))
+    feed_height=_dimension(feed_height)
     effective_w = min(screen_w, win_w) if win_w > 1 else screen_w
     # ``window`` — це ширина робочої області (без навігації), тож sidebar
     # віднімаємо лише коли вікна ще немає й рахуємо від екрана.
@@ -148,7 +164,8 @@ def metrics_for(
 
 def sidebar_width_for(screen_width: int, *, current: int = 264) -> int:
     """Ширина бічної панелі: на вузькому екрані вона має бути меншою."""
-    width = int(screen_width or 0)
+    width=_dimension(screen_width)
+    current=_dimension(current,264) or 264
     if width <= 0:
         return current
     if width < 1280:

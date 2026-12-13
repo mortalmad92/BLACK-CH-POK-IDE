@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-04/14 validate exact chunk boundaries and enforce request deadline around trusted worker execution.
 """Trusted worker-side role adapter for the controlled CodeMesh testnet.
 
 Only approved immutable request/blob grants are accepted. No arbitrary
@@ -10,7 +12,7 @@ from dataclasses import asdict
 from hashlib import sha256
 
 from .codemesh_execution import RemoteRequest
-from .codemesh_protocol import Manifest, canonical, digest_value, blob_digest
+from .codemesh_protocol import Manifest, canonical, digest_value, blob_digest, integer
 from .codemesh_transfer import TransferStore, MAX_CHUNK
 from .codemesh_verification import VerificationPlan, verify_piece
 from .codemesh_wire import _strict_json, public_key_hex
@@ -26,7 +28,9 @@ class WorkerRoleAdapter:
         key = public_key_hex(identity)
         if store.recipient!=key:
             raise ValueError("Worker identity mismatch")
-        if len(granted_requests)>4096 or len(plans)>2048 or len(registry)>128:
+        from collections.abc import Mapping
+        if (type(granted_requests) not in (tuple,list,set,frozenset) or not isinstance(plans,Mapping)
+                or not isinstance(registry,Mapping) or len(granted_requests)>4096 or len(plans)>2048 or len(registry)>128):
             raise ValueError("Adapter policy exceeds limits")
         self.manifest,self.store,self.identity = manifest,store,identity
         self.key = key
@@ -37,7 +41,9 @@ class WorkerRoleAdapter:
         if clock is None:
             from time import time
             clock = time
-        self.clock = clock
+        if not callable(clock):
+            raise ValueError("Expected trusted clock")
+        self.clock=clock
 
     def admit(self,request):
         if type(request) is not RemoteRequest:
@@ -77,7 +83,7 @@ class WorkerRoleAdapter:
                     return None
                 chunk,chunk_hash = self.store.read_chunk(digest,offset,
                                              authorized=request.blob_digests)
-                if sha256(chunk).hexdigest()!=chunk_hash:
+                if type(chunk) is not bytes or len(chunk)!=min(MAX_CHUNK,size-offset) or sha256(chunk).hexdigest()!=chunk_hash:
                     raise ValueError("Stored chunk corrupted")
                 chunks.append(chunk)
                 total += len(chunk)
@@ -102,13 +108,22 @@ class WorkerRoleAdapter:
         """Called by BackgroundExecutor only after local admission."""
         if not self.admit(request):
             raise PermissionError("Request not locally authorized")
+        original_stop=stop
+        def stop():
+            return original_stop() or int(self.clock())>=request.deadline
         blobs = self._read(request,stop)
         if blobs is None or stop():
             return b""
         if request.role=="coder":
             # Trusted callback owns model isolation, token limit, cancellation
             # acknowledgement and scoped context interpretation.
-            return self.coder(request,blobs,stop)
+            result=self.coder(request,blobs,stop)
+            if stop():
+                return b""
+            spec=next(p for p in self.manifest.pieces if p.piece_id==request.piece_id)
+            if type(result) is not bytes or not 1<=len(result)<=spec.max_bytes:
+                raise ValueError("Coder output exceeds piece contract")
+            return result
         # Coordinator uses the final reference for the canonical verifier
         # metadata. It is bound to the exact approved request digest.
         raw = blobs[request.blob_digests[-1]]
@@ -123,6 +138,10 @@ class WorkerRoleAdapter:
             raise PermissionError("Verifier metadata scope mismatch")
         digest_value(data["worker"])
         digest_value(data["artifact"])
+        if any(type(v) is not str for v in data["context"]) or len(set(data["context"]))!=len(data["context"]):
+            raise ValueError("Invalid verifier context references")
+        for digest in data["context"]:
+            digest_value(digest)
         expected = set(data["context"]) | {data["artifact"],request.blob_digests[-1]}
         if expected!=set(blobs):
             raise ValueError("Unexpected verification inputs")
@@ -150,4 +169,4 @@ class WorkerRoleAdapter:
         evidence = verify_piece(self.manifest,plan,attempt=request.attempt_id,
             inputs=request.input_digest,body=body,worker_key=data["worker"],
             signer=self.identity,registry=bound,stop=stop,clock=self.clock)
-        return b"" if evidence is None else canonical(asdict(evidence))
+        return b"" if evidence is None or stop() else canonical(asdict(evidence))

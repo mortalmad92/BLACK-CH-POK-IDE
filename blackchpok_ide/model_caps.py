@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-05 robust capability presentation, bounded metadata and consistent provider locality.
 """Можливості моделей: інструменти, міркування, зображення, голос.
 
 Моделі в хабі показуються з позначками, щоб користувач одразу бачив, що
@@ -108,14 +110,14 @@ class Capabilities:
 
     def icons(self) -> list[str]:
         """Позначки в сталому порядку."""
-        return [ICONS[key] for key in ORDER if self.flags.get(key)]
+        return [ICONS[key] for key in ORDER if key in ICONS and self.flags.get(key)]
 
     def icon_text(self) -> str:
         """Рядок позначок для списку (через пробіл)."""
         return " ".join(self.icons())
 
     def labels(self) -> list[str]:
-        return [LABELS[key] for key in ORDER if self.flags.get(key)]
+        return [LABELS[key] for key in ORDER if key in LABELS and self.flags.get(key)]
 
     def tooltip(self) -> str:
         found = self.labels()
@@ -161,7 +163,9 @@ def detect(
     сумісний візуальний проєктор. Без нього зір не працює, хоч би що
     було в назві.
     """
-    blob = _text_blob(name, model_id, filename, list(tags), description)
+    from itertools import islice
+    tags=tuple(islice((tags,) if isinstance(tags,str) else (tags or ()),256))
+    blob=_text_blob(name,model_id,filename,tags,description)[:131072]
     caps = Capabilities()
 
     # ── інструменти
@@ -255,8 +259,10 @@ def from_hit(hit: Any) -> Capabilities:
     stored = _get("capabilities", None)
     if isinstance(stored, dict) and stored:
         for key in ORDER:
-            if key in stored:
-                caps.flags[key] = bool(stored[key])
+            if type(stored.get(key)) is bool:
+                caps.flags[key]=stored[key]
+        if caps.has(VISION) and _get("path",None) is not None:
+            _verify_vision(caps,_get("path"))
     return caps
 
 
@@ -278,7 +284,7 @@ def speech_models() -> list[tuple[str, str]]:
 
 def is_speech_model(name: str) -> bool:
     """Чи це модель для мовлення (а не для чату)."""
-    return bool(_find_marker((name or "").lower(), AUDIO_MARKERS))
+    return isinstance(name,str) and bool(_find_marker(name.lower(), AUDIO_MARKERS))
 
 
 def split_icons(flags: Capabilities) -> str:
@@ -318,8 +324,8 @@ def resolve_tool_protocol(model_name: str, base_url: str = "") -> str:
     """
     m = str(model_name or "").strip().lower()
     u = str(base_url or "").strip().lower()
-    is_local = (not u) or ("127.0.0.1" in u) or ("localhost" in u) or ("0.0.0.0" in u)
-    if not is_local or any(k in u for k in ("googleapis.com", "openai.com", "anthropic.com", "openrouter.ai", "groq.com")):
+    from .provider_adapters import is_local_url
+    if u and not is_local_url(u):
         return "native_cloud"
     if any(fam in m for fam in TOOL_FAMILIES):
         return "local_jinja"
