@@ -9156,15 +9156,16 @@ class BlackChpokIDE(tk.Tk):
         self._reorder_panes(with_centre=(self._view == "workspace"))
 
     def attach_live_studio_session(self, session, *, chat_id=None) -> None:
-        """Attach an already provisioned mixed session on the UI thread."""
+        """Attach an already provisioned CodeMesh session on the UI thread."""
         if session is not None:
             from .codemesh_session import MeshSession
+            from .codemesh_coordinator import MeshCoordinator
             from .codemesh_mixed_coordinator import MixedCoordinator
-            if not isinstance(session, MeshSession) or not isinstance(session.coordinator, MixedCoordinator):
-                raise ValueError("Expected existing mixed session")
+            if not isinstance(session, MeshSession) or not isinstance(session.coordinator, (MeshCoordinator, MixedCoordinator)):
+                raise ValueError("Expected existing CodeMesh session")
         owner = (chat_id if chat_id is not None else self._active_chat_id()) if session is not None else ""
         if session is not None and (not isinstance(owner, str) or not owner):
-            raise ValueError("Mixed session requires a chat owner")
+            raise ValueError("CodeMesh session requires a chat owner")
         self._studio_session = session
         self._studio_session_chat = owner
         if hasattr(self, "live_studio"):
