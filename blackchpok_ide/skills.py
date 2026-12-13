@@ -150,6 +150,22 @@ def discover_skills(root: Path, *, blocked: Optional[list[Path]] = None) -> list
     return found
 
 
+def is_skill_path(root: Path, path: Path) -> bool:
+    """Recognize discovered skill trees, including lexical and resolved paths."""
+    try:
+        import os
+        base = Path(root).resolve()
+        candidate = Path(os.path.abspath(path))
+        resolved = candidate.resolve()
+        for directory in SEARCH_DIRS:
+            folder = base / directory
+            if candidate.is_relative_to(folder) or resolved.is_relative_to(folder.resolve()):
+                return True
+        return False
+    except (OSError, ValueError, RuntimeError):
+        return True
+
+
 SKILL_TEMPLATE = "---\nname: {name}\ndescription: {description}\n---\n\n{body}\n"
 
 
@@ -256,8 +272,8 @@ class SkillBook:
         import json
 
         try:
-            raw = self._state_path().read_text(encoding="utf-8")
-        except OSError:
+            raw = skill_security.read_bounded_text(self._state_path(), self.root)
+        except (OSError, ValueError, UnicodeError, RuntimeError):
             return
         try:
             data = json.loads(raw)
@@ -279,14 +295,25 @@ class SkillBook:
 
         path = self._state_path()
         try:
+            import tempfile
+            path = skill_security.checked_skill_path(path, self.root)
             path.parent.mkdir(parents=True, exist_ok=True)
-            # Атомарний запис: обірваний файл означав би втрату вибору.
-            temp = path.with_suffix(".json.tmp")
-            temp.write_text(json.dumps({"enabled": sorted(self.enabled)},
-                                       ensure_ascii=False, indent=1),
-                            encoding="utf-8")
-            temp.replace(path)
-        except OSError:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                             dir=path.parent, delete=False) as stream:
+                temp = Path(stream.name)
+                try:
+                    stream.write(json.dumps({"enabled": sorted(self.enabled)},
+                                            ensure_ascii=False, indent=1))
+                except Exception:
+                    stream.close()
+                    temp.unlink(missing_ok=True)
+                    raise
+            try:
+                skill_security.checked_skill_path(path, self.root)
+                temp.replace(path)
+            finally:
+                temp.unlink(missing_ok=True)
+        except (OSError, ValueError, RuntimeError):
             LOG.debug("Вибір скілів не збережено", exc_info=True)
 
     @staticmethod
@@ -336,8 +363,10 @@ class SkillBook:
             return None
         return skill
 
-    def approve_reviewed(self, reviewed: Skill) -> bool:
+    def approve_reviewed(self, reviewed: Skill | None) -> bool:
         """Called only by the human review UI after showing the complete text."""
+        if reviewed is None:
+            return False
         fresh = self.get(reviewed.name)
         if (fresh is None or not fresh.digest or self._identity(fresh) != self._identity(reviewed)
                 or fresh.review_text != reviewed.review_text):
