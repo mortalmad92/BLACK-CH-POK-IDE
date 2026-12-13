@@ -925,3 +925,54 @@ class GeminiBatchIsolationTests(unittest.TestCase):
             result=client.chat([{"role":"user","content":"inspect"}])
         self.assertEqual(result.tool_calls,[])
         self.assertEqual(result.finish_reason,"MAX_TOKENS")
+
+
+class EphemeralHistoryTests(unittest.TestCase):
+    def test_snapshot_restore_and_memory_evict_strip_provider_metadata(self):
+        from blackchpok_ide import agent
+        with tempfile.TemporaryDirectory() as folder:
+            session=agent.AgentSession(SimpleNamespace(),Path(folder))
+            message={"role":"assistant","content":"","tool_calls":[
+                {"id":"a","function":{"name":"read_file","arguments":"{}"},
+                 "_chpok_gemini_scope":"process",
+                 "extra_content":{"google":{"thought_signature":"private"},"other":{"keep":True}}}]}
+            session.messages=[message]
+            snapshot=session.snapshot()
+            call=snapshot[0]["tool_calls"][0]
+            self.assertNotIn("_chpok_gemini_scope",call)
+            self.assertEqual(call["extra_content"],{"other":{"keep":True}})
+            self.assertIn("google",message["tool_calls"][0]["extra_content"])
+            session.on_evict=Mock()
+            session._notify_evict([message])
+            self.assertEqual(session.on_evict.call_args.args[0],snapshot)
+            with patch.object(session,"trim"):
+                session.restore([message])
+            self.assertEqual(session.snapshot(),snapshot)
+
+    def test_visual_user_message_is_pinned_during_trimming(self):
+        from blackchpok_ide import agent
+        with tempfile.TemporaryDirectory() as folder:
+            session=agent.AgentSession(SimpleNamespace(),Path(folder))
+            older={"role":"user","content":"old"}
+            target={"role":"user","content":"inspect image"}
+            session.messages=[older,target,{"role":"assistant","content":"working"}]
+            session.pending_images=["draft.png"]
+            self.assertGreater(session._drop_oldest_block(),0)
+            self.assertIs(session.messages[0],target)
+            self.assertEqual(session._drop_oldest_block(),0)
+            session.pending_images=[]
+            session._image_target=target
+            self.assertEqual(session._drop_oldest_block(),0)
+            session.finish_image_turn()
+            self.assertGreater(session._drop_oldest_block(),0)
+
+    def test_image_count_rejected_before_reading_any_file(self):
+        from blackchpok_ide import agent,llm_client,provider_adapters
+        with tempfile.TemporaryDirectory() as folder:
+            session=agent.AgentSession(SimpleNamespace(),Path(folder))
+            session.messages=[{"role":"user","content":"inspect"}]
+            session.pending_images=[f"file-{i}.png" for i in range(provider_adapters.MAX_INLINE_IMAGES+1)]
+            with patch.object(llm_client,"image_message") as read:
+                with self.assertRaises(llm_client.AttachmentError):
+                    session._build_image_request(session.messages)
+                read.assert_not_called()

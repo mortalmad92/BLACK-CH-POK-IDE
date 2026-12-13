@@ -734,14 +734,37 @@ class AgentSession:
         # замінює її, коли відкривається інший чат (``attach_digest``).
 
     # ── знімок і відновлення (контекст належить ЧАТУ, не програмі) ─────────
+    @staticmethod
+    def _history_entry(message):
+        """Copy history without ephemeral provider continuation metadata."""
+        entry=dict(message)
+        calls=entry.get("tool_calls")
+        if isinstance(calls,list):
+            copied=[]
+            for original in calls:
+                if not isinstance(original,dict):
+                    continue
+                call=dict(original)
+                call.pop("_chpok_gemini_scope",None)
+                extra=call.get("extra_content")
+                if isinstance(extra,dict) and "google" in extra:
+                    extra=dict(extra)
+                    extra.pop("google")
+                    if extra:
+                        call["extra_content"]=extra
+                    else:
+                        call.pop("extra_content",None)
+                copied.append(call)
+            entry["tool_calls"]=copied
+        return entry
+
     def snapshot(self) -> list[dict[str, Any]]:
         """Копія поточних повідомлень — для збереження в записі чату.
 
-        Копія глибока на один рівень: список новий, а словники ті самі.
-        Цього досить, бо після знімка сесія або очищується, або наповнюється
-        НОВИМИ словниками (``add_user``/``add_assistant`` створюють їх заново).
+        Копія повідомлень і викликів інструментів без тимчасових сигнатур
+        провайдера, які мають лишатися лише у живій сесії.
         """
-        return [dict(item) for item in self.messages if isinstance(item, dict)]
+        return [self._history_entry(item) for item in self.messages if isinstance(item,dict)]
 
     def restore(self, messages: Any) -> int:
         """Замінити історію збереженим контекстом іншого чату.
@@ -780,7 +803,7 @@ class AgentSession:
                 value = item.get(key)
                 if isinstance(value, str) and value:
                     entry[key] = value
-            self.messages.append(entry)
+            self.messages.append(self._history_entry(entry))
             restored += 1
         # Відновлений контекст може перевищувати вікно поточної моделі.
         self.trim()
@@ -1014,6 +1037,14 @@ class AgentSession:
         """
         if len(self.messages) <= 1:
             return 0
+        # Do not evict the current visual request or its causal tool history.
+        # Stop trimming instead of retargeting an active attachment.
+        target=self._image_target
+        if target is None and self.pending_images:
+            target=next((item for item in reversed(self.messages)
+                         if item.get("role")=="user"),None)
+        if target is self.messages[0]:
+            return 0
         removed_chars = 0
         dropped: list[dict[str, Any]] = []
         first = self.messages.pop(0)
@@ -1043,7 +1074,7 @@ class AgentSession:
         if not callable(hook) or not messages:
             return
         try:
-            hook([dict(item) for item in messages if isinstance(item, dict)])
+            hook([self._history_entry(item) for item in messages if isinstance(item,dict)])
         except Exception:  # noqa: BLE001 - підрізання не має падати через пам'ять
             LOG.debug("Вивільнений контекст не збережено", exc_info=True)
 
@@ -1244,6 +1275,9 @@ class AgentSession:
         if index<0:
             raise llm_client.AttachmentError("Image request lost its original user message")
         prepared=dict(self._image_parts)
+        from .provider_adapters import MAX_INLINE_IMAGES
+        if len(set(prepared).union(paths))>MAX_INLINE_IMAGES:
+            raise llm_client.AttachmentError("Too many image attachments in the current turn")
         content=target.get("content")
         parts=list(content) if isinstance(content,list) else ([{"type":"text","text":str(content)}] if content else [])
         for blocks in prepared.values():
