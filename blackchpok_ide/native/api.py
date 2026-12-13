@@ -207,17 +207,23 @@ class NativeRuntime:
         entry = self.manager.get(path_or_key)
         if entry is None:
             raise RuntimeError_(f"Модель не знайдено: {path_or_key}")
-        report = inspect_mod.inspect(entry.path, profile=self.hardware(), ctx=ctx)
+        report = inspect_mod.inspect(entry.path, profile=self.hardware(refresh=True), ctx=ctx)
+        if report.error or report.is_vision_projector:
+            raise RuntimeError_(report.error or "Vision projector is not a standalone model")
+        if report.fits == "impossible" and gpu_layers is None and not self.engine.loaded:
+            raise RuntimeError_("Estimated placement exceeds available RAM/VRAM")
+        if report.fits == "impossible" and self.engine.loaded:
+            report.notes.append("Current model still owns memory; replacement may reclaim it.")
         options = LoadOptions(
-            n_ctx=int(ctx or report.suggested_ctx or 4096),
+            n_ctx=int(report.suggested_ctx or ctx or 4096),
             n_gpu_layers=int(report.suggested_gpu_layers if gpu_layers is None
                              else gpu_layers),
             n_batch=int(batch or report.suggested_batch or 512),
             n_ubatch=int(min(batch or report.suggested_batch or 512, 512)),
             n_threads=int(threads or report.suggested_threads or 0),
             flash_attn=flash_attn or "auto",
-            cache_type_k=cache_type or ("q8_0" if (ctx or 0) >= 32768 else (report.kv_cache_type or "q8_0")),
-            cache_type_v=cache_type or ("q8_0" if (ctx or 0) >= 32768 else (report.kv_cache_type or "q8_0")),
+            cache_type_k=cache_type or report.kv_cache_type or "q8_0",
+            cache_type_v=cache_type or report.kv_cache_type or "q8_0",
             offload_kqv=not report.kv_in_ram,
             mmproj_path=mmproj or entry.projector,
         )

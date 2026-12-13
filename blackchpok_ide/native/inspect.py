@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-05 SEC-01 structural integrity includes checked tensor extents.
-# Remaining: cryptographic artifact authenticity, hardware estimates and GPU acceptance.
+# Pass 86: coherent native placement estimates, independent RAM/VRAM and metadata geometry.
+# Remaining: architecture-specific cache allocation, cryptographic authenticity and GPU acceptance.
 """Діагностика моделі без завантаження ваг: метадані, quantization, прогнози.
 
 Модуль поєднує два джерела істини:
@@ -18,6 +19,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -34,8 +36,8 @@ RAM_RESERVE_GB = 3.0
 #: Частка вільної RAM, яку дозволяємо зайняти моделі.
 RAM_SHARE = 0.75
 #: Байтів на елемент KV-кешу для різних типів.
-KV_BYTES = {"f16": 2.0, "bf16": 2.0, "f32": 4.0, "q8_0": 1.0,
-            "q5_1": 0.75, "q5_0": 0.75, "q4_1": 0.625, "q4_0": 0.625,
+KV_BYTES = {"f16": 2.0, "bf16": 2.0, "f32": 4.0, "q8_0": 34 / 32,
+            "q5_1": 24 / 32, "q5_0": 22 / 32, "q4_1": 20 / 32, "q4_0": 18 / 32,
             "iq4_nl": 0.625}
 
 
@@ -57,6 +59,8 @@ class ModelReport:
     embedding_length: int = 0
     head_count: int = 0
     head_count_kv: int = 0
+    key_length: int = 0
+    value_length: int = 0
     vocab_size: int = 0
     tokenizer_model: str = ""
     parameter_count: int = 0
@@ -168,6 +172,10 @@ def inspect(path: str | Path, *, profile: HardwareProfile | None = None,
     report.embedding_length = meta.embedding_length
     report.head_count = meta.head_count
     report.head_count_kv = meta.head_count_kv
+    for field_name in ("key_length", "value_length"):
+        value = meta.get(f"{meta.architecture}.attention.{field_name}")
+        if type(value) is int and 0 < value <= 65536:
+            setattr(report, field_name, value)
     report.vocab_size = meta.vocab_size
     report.tokenizer_model = meta.tokenizer_model
     report.parameter_count = meta.parameter_count
@@ -191,160 +199,104 @@ def inspect(path: str | Path, *, profile: HardwareProfile | None = None,
 
 
 def kv_cache_gb(report: ModelReport, ctx: int, cache_type: str = "f16") -> float:
-    """Точний обсяг KV-кешу з метаданих моделі.
-
-    Формула llama.cpp: на кожен токен і шар зберігаються K і V по
-    ``head_count_kv * embedding_length / head_count`` елементів.
-    """
-    if not (report.layer_count and report.head_count and ctx > 0):
+    """Estimate dense KV storage, including quantization block overhead."""
+    if ctx <= 0:
         return 0.0
-    head_dim = report.embedding_length / max(report.head_count, 1)
-    kv_heads = min(report.head_count_kv or report.head_count, report.head_count)
-    elements = report.layer_count * kv_heads * head_dim * 2      # K + V
-    bytes_per_element = KV_BYTES.get(cache_type, 2.0)
-    return elements * ctx * bytes_per_element / GB
+    layers = report.layer_count or 48
+    heads = report.head_count or 32
+    kv_heads = report.head_count_kv or heads
+    head_dim = (report.embedding_length / heads) if report.embedding_length else 128
+    k = report.key_length or head_dim
+    v = report.value_length or head_dim
+    elements = layers * kv_heads * (k + v)
+    return elements * ctx * KV_BYTES.get(cache_type, 2.0) / GB
+
+
+def _ctx_candidates(context_train: int, want: int) -> list[int]:
+    if type(want) is not int or not 0 <= want <= 2_097_152:
+        raise ValueError("Invalid requested native context")
+    ceiling = min(context_train or 32768, 2_097_152)
+    ceiling = min(ceiling, want) if want else min(ceiling, 65536)
+    steps = {65536, 32768, 24576, 16384, 12288, 8192, 6144, 4096, 2048, 1024, 512, ceiling}
+    return sorted((value for value in steps if 0 < value <= ceiling), reverse=True)
 
 
 def predict(report: ModelReport, profile: HardwareProfile,
             *, ctx: int = 0) -> ModelReport:
-    """Заповнити прогнози розміщення моделі для заданого заліза."""
+    """Estimate model placement without pretending a capacity is a free-memory measurement."""
     report.weights_gb = report.file_size_gb
-    # Reports may be recalculated for another hardware profile.
-    report.vram_needed_gb = 0.0
-    report.ram_needed_gb = 0.0
+    report.vram_needed_gb = report.ram_needed_gb = report.kv_gb = 0.0
+    report.suggested_ctx = report.suggested_gpu_layers = report.suggested_batch = 0
+    report.kv_cache_type, report.kv_in_ram = "q8_0", False
+    report.fits = "unknown"
     report.overhead_gb = RUNTIME_OVERHEAD_GB
-    report.suggested_threads = max(2, min(profile.cpu_threads or 4, 16))
-
-    vram_budget = max(0.0, (profile.vram_gb or 0.0) - VRAM_RESERVE_GB)
-    ram_total = profile.ram_total_gb or 0.0
-    ram_budget = max(0.0, min(ram_total - RAM_RESERVE_GB, ram_total * RAM_SHARE))
-
+    report.suggested_threads = max(1, min(profile.cpu_threads or 4, 16))
+    # Remove only previous prediction messages, retaining parser diagnostics.
+    report.notes[:] = [note for note in report.notes if not note.startswith("[placement] ")]
+    def note(value):
+        report.notes.append("[placement] " + value)
     if report.is_vision_projector:
         report.fits = "projector"
-        report.notes.append("Це файл проєктора (mmproj), а не окрема модель.")
+        note("Це файл проєктора, а не окрема модель.")
         return report
-
-    # 1. Підбір контексту: найбільший, що лишає місце під ваги.
+    if not math.isfinite(report.weights_gb) or report.weights_gb <= 0 or report.error:
+        note("Немає достовірного розміру ваг.")
+        return report
+    if not (report.layer_count and report.head_count and report.embedding_length):
+        note("Неповна геометрія GGUF: використано консервативну оцінку KV.")
+    if report.architecture and any(token in report.architecture.lower()
+                                   for token in ("mamba", "rwkv", "qwen3next")):
+        note("Архітектурно-залежний кеш потребує нативної перевірки.")
+    vram_budget = profile.vram_budget_gb
+    ram_budget = profile.ram_budget_gb
     choices = _ctx_candidates(report.context_train, ctx)
-    chosen_ctx, chosen_cache, kv_in_ram = _pick_ctx(report, choices, vram_budget, ram_budget)
-    report.suggested_ctx = chosen_ctx
-    report.kv_cache_type = chosen_cache
-    report.kv_in_ram = kv_in_ram
-    report.kv_gb = kv_cache_gb(report, chosen_ctx, chosen_cache)
-    report.suggested_batch = 512 if vram_budget >= 8 else 256
+    layers = report.layer_count or 0
 
-    # 2. Скільки шарів покласти на GPU.
-    full_vram = report.weights_gb + report.kv_gb + report.overhead_gb
-    if vram_budget <= 0:
-        report.fits = "cpu"
-        report.suggested_gpu_layers = 0
-        report.ram_needed_gb = report.weights_gb + report.kv_gb + report.overhead_gb
-        report.notes.append("GPU не знайдено — генерація йтиме на CPU.")
-    elif full_vram <= vram_budget:
-        report.fits = "gpu"
-        # ``-1`` = «усі шари РАЗОМ із вихідним шаром». Передавати рівно
-        # ``layer_count`` не можна: у llama.cpp це число блоків
-        # трансформера, а lm_head лишається на CPU. Заміряно на 14B Q4_K_M
-        # (RTX 3060): 48 → 25.6 ток/с, ``-1`` → 31.2 ток/с.
-        report.suggested_gpu_layers = -1
-        report.vram_needed_gb = full_vram
-        report.ram_needed_gb = report.overhead_gb
-    else:
-        layers = _partial_layers(report, vram_budget)
-        report.suggested_gpu_layers = layers
-        # Any positive offload is hybrid, even when only a few layers fit.
-        # This is a placement estimate, not a guarantee of successful load.
-        if layers > 0:
-            report.fits = "hybrid"
-            share = layers / max(report.layer_count, 1)
-            gpu_kv = 0.0 if report.kv_in_ram else report.kv_gb * share
-            report.vram_needed_gb = (report.weights_gb * share + gpu_kv
-                                     + report.overhead_gb)
-            report.ram_needed_gb = (report.weights_gb * (1 - share)
-                                    + (report.kv_gb - gpu_kv)
-                                    + report.overhead_gb)
-            report.notes.append(
-                f"Модель не влазить у VRAM повністю: {layers} з "
-                f"{report.layer_count} шарів на GPU.")
-        elif report.weights_gb + report.kv_gb + report.overhead_gb <= ram_budget:
-            report.fits = "cpu"
-            report.suggested_gpu_layers = 0
-            report.ram_needed_gb = report.weights_gb + report.kv_gb + report.overhead_gb
-            report.notes.append("Замало VRAM для відчутного прискорення — режим CPU.")
-        else:
-            report.fits = "impossible"
-            report.ram_needed_gb = report.weights_gb + report.kv_gb + report.overhead_gb
-            report.notes.append(
-                f"Не вистачає пам'яті: потрібно ~{report.ram_needed_gb:.1f} ГБ, "
-                f"доступно ~{max(vram_budget, ram_budget):.1f} ГБ.")
-    if report.fits != "impossible" and report.ram_needed_gb > ram_budget > 0:
-        report.notes.append(
-            f"Прогноз RAM {report.ram_needed_gb:.1f} ГБ перевищує бюджет "
-            f"{ram_budget:.1f} ГБ — можливий swap.")
+    def estimate(context, gpu_layers, cache, in_ram):
+        share = 1.0 if gpu_layers == -1 else gpu_layers / max(layers, 1)
+        kv = kv_cache_gb(report, context, cache)
+        gpu_kv = 0.0 if in_ram else kv * share
+        gpu_need = report.weights_gb * share + gpu_kv + (report.overhead_gb if share else 0)
+        ram_need = report.weights_gb * (1 - share) + kv - gpu_kv + report.overhead_gb
+        return kv, gpu_need, ram_need
+
+    def accept(context, gpu_layers, cache, in_ram):
+        kv, gpu_need, ram_need = estimate(context, gpu_layers, cache, in_ram)
+        if gpu_need > vram_budget or ram_need > ram_budget:
+            return False
+        report.suggested_ctx = context
+        report.suggested_gpu_layers = gpu_layers
+        report.suggested_batch = min(context, 512 if gpu_layers and vram_budget >= 8 and not in_ram else 256)
+        report.kv_cache_type, report.kv_in_ram = cache, in_ram
+        report.kv_gb, report.vram_needed_gb, report.ram_needed_gb = kv, gpu_need, ram_need
+        report.fits = "gpu" if gpu_layers == -1 else "hybrid" if gpu_layers else "cpu"
+        return True
+
+    if vram_budget > 0:
+        for context in choices:
+            for cache, in_ram in (("q8_0", False), ("f16", False), ("q8_0", True)):
+                if accept(context, -1, cache, in_ram):
+                    return report
+        if layers > 1:
+            for context in choices:
+                kv = kv_cache_gb(report, context, "q8_0")
+                for in_ram in (False, True):
+                    cost = report.weights_gb + (0 if in_ram else kv)
+                    share = max(0.0, (vram_budget - report.overhead_gb) / cost)
+                    count = min(layers - 1, int(layers * share))
+                    if count and accept(context, count, "q8_0", in_ram):
+                        note(f"Частковий offload: {count} із {layers} шарів.")
+                        return report
+    for context in choices:
+        if accept(context, 0, "q8_0", False):
+            return report
+
+    report.fits = "impossible"
+    report.suggested_ctx = choices[-1]
+    report.suggested_batch = min(report.suggested_ctx, 256)
+    report.kv_gb, _, report.ram_needed_gb = estimate(report.suggested_ctx, 0, "q8_0", False)
+    note(f"Немає розміщення в межах бюджетів RAM {ram_budget:.1f} ГБ / VRAM {vram_budget:.1f} ГБ.")
     return report
-
-
-def _ctx_candidates(context_train: int, want: int) -> list[int]:
-    """Драбина контекстів: від більшого до меншого, з урахуванням тренування.
-
-    ВАЖЛИВО про явний ``want``. Раніше при заданому ``ctx`` поверталось
-    РІВНО ОДНЕ значення (``[min(want, ceiling)]``), і ``_pick_ctx`` фізично
-    не міг зменшити контекст: якщо він не влазив у VRAM, функція все одно
-    віддавала його ж як ``fallback``. Тобто «підбір під залізо» не працював
-    саме тоді, коли він найпотрібніший — коли користувач явно попросив
-    великий контекст (заміряно: запит 32768 при 12 ГБ VRAM давав 32768 же).
-
-    Тепер явний ``want`` — це СТЕЛЯ драбини: беремо найбільший із тих, що
-    не перевищують прохання. Хто просить менше за нижній щабель (напр.
-    3000), отримує рівно своє число.
-    """
-    ladder = [65536, 32768, 24576, 16384, 12288, 8192, 6144, 4096, 2048]
-    ceiling = context_train or 32768
-    steps = [value for value in ladder if value <= ceiling]
-    if want:
-        wanted = min(int(want), ceiling)
-        steps = [value for value in steps if value <= wanted]
-        if not steps or steps[0] < wanted:
-            steps = sorted({wanted, *steps}, reverse=True)
-        return steps
-    return steps or [2048]
-
-
-def _pick_ctx(report: ModelReport, choices: list[int],
-              vram_budget: float, ram_budget: float) -> tuple[int, str, bool]:
-    """Обрати контекст і тип KV-кешу, які реально влізають."""
-    fallback = choices[-1] if choices else 2048
-    # Спершу повністю у VRAM зі стиснутим кешем (дає більший контекст).
-    for cache in ("q8_0", "f16"):
-        for ctx in choices:
-            kv = kv_cache_gb(report, ctx, cache)
-            if report.weights_gb + kv + RUNTIME_OVERHEAD_GB <= vram_budget:
-                return ctx, cache, False
-    # Далі — ваги у VRAM, кеш у RAM (--no-kv-offload).
-    for ctx in choices:
-        kv = kv_cache_gb(report, ctx, "q8_0")
-        if report.weights_gb + RUNTIME_OVERHEAD_GB <= vram_budget and \
-                kv + RUNTIME_OVERHEAD_GB <= ram_budget:
-            return ctx, "q8_0", True
-    # Останнє: усе в RAM.
-    for ctx in choices:
-        kv = kv_cache_gb(report, ctx, "q8_0")
-        if report.weights_gb + kv + RUNTIME_OVERHEAD_GB <= ram_budget:
-            return ctx, "q8_0", False
-    return fallback, "q8_0", False
-
-
-def _partial_layers(report: ModelReport, vram_budget: float) -> int:
-    """Скільки шарів влазить у VRAM, якщо ваги не влазять повністю."""
-    if not report.layer_count:
-        return 0
-    per_layer = report.weights_gb / report.layer_count
-    if per_layer <= 0:
-        return 0
-    free = vram_budget - report.overhead_gb - report.kv_gb * 0.5
-    if free <= 0:
-        return 0
-    return max(0, min(report.layer_count, int(free / per_layer)))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
