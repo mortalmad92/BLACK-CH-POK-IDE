@@ -2405,3 +2405,44 @@ class NativePublicationAndSelectionTests(unittest.TestCase):
         text = 'Example: {"tool":"read_file","arguments":{"path":"a"}}'
         calls = [{"function": {"name": "read_file", "arguments": '{"path":"a"}'}}]
         self.assertEqual(bridge._strip_calls(text, calls), text)
+
+
+class HardwareObservationSafetyTests(unittest.TestCase):
+    def test_zero_free_memory_never_falls_back_to_total(self):
+        from blackchpok_ide.hardware import HardwareProfile, GpuInfo
+        profile = HardwareProfile(ram_total_gb=64, ram_available_gb=0,
+                                  ram_available_known=True,
+                                  gpus=[GpuInfo("GPU", 12, backend="cuda", vram_available_gb=0)])
+        self.assertEqual(profile.ram_budget_gb, 0)
+        self.assertEqual(profile.vram_budget_gb, 0)
+
+    def test_selected_backend_and_budget_belong_to_same_device(self):
+        from blackchpok_ide.hardware import HardwareProfile, GpuInfo
+        profile = HardwareProfile(gpus=[
+            GpuInfo("busy CUDA", 24, backend="cuda", vram_available_gb=1),
+            GpuInfo("free ROCm", 12, backend="rocm", vram_available_gb=10)])
+        self.assertEqual(profile.backend, "rocm")
+        self.assertEqual(profile.vram_budget_gb, 9)
+
+    def test_nvidia_observations_keep_identical_model_devices_distinct(self):
+        from blackchpok_ide import hardware
+        with patch.object(hardware, "_run", return_value=(
+                "GPU, 12288, 580.0, 1024, GPU-a\nGPU, 12288, 580.0, 8192, GPU-b")):
+            devices = hardware._merge_gpus(hardware._nvidia_gpus(), [])
+        self.assertEqual(len(devices), 2)
+        self.assertEqual(devices[1].vram_available_gb, 8)
+
+    def test_hardware_snapshot_refreshes_free_memory_without_aliasing(self):
+        from blackchpok_ide import hardware
+        with patch.object(hardware, "_CACHED_STATIC_HW", None), \
+             patch.object(hardware, "_cpu_name", return_value="CPU"), \
+             patch.object(hardware, "_windows_registry_gpus", return_value=[]), \
+             patch.object(hardware, "_memory_gb", return_value=(64, 32)), \
+             patch.object(hardware, "_nvidia_gpus", side_effect=[
+                 [hardware.GpuInfo("GPU", 12, backend="cuda", vram_available_gb=8)],
+                 [hardware.GpuInfo("GPU", 12, backend="cuda", vram_available_gb=3)]]):
+            first, second = hardware.detect(), hardware.detect()
+            self.assertEqual(first.vram_budget_gb, 7)
+            self.assertEqual(second.vram_budget_gb, 2)
+            first.gpus[0].vram_gb = 99
+            self.assertEqual(second.gpus[0].vram_gb, 12)

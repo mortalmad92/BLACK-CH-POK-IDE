@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05 hardware memory observations, selected device identity and snapshot isolation.
+# Remaining: AMD/Intel/native backend capability probe, model-specific fit and physical acceptance.
 """Визначення «заліза» і підбір моделі під нього.
 
 Модуль не залежить від tkinter і не потребує сторонніх бібліотек: усе
@@ -12,6 +15,9 @@
 from __future__ import annotations
 
 import ctypes
+import math
+import re
+import threading
 import logging
 import os
 import platform
@@ -65,6 +71,8 @@ class GpuInfo:
     vendor: str = ""          # nvidia | amd | intel | ""
     backend: str = ""         # cuda | rocm | vulkan | ""
     driver: str = ""
+    vram_available_gb: float | None = None
+    device_id: str = ""
 
 
 @dataclass
@@ -81,13 +89,26 @@ class HardwareProfile:
     gpus: list[GpuInfo] = field(default_factory=list)
     disk_free_gb: float = 0.0
     disk_total_gb: float = 0.0
+    ram_available_known: bool | None = None
+
+    @property
+    def ram_observed_gb(self) -> float:
+        if self.ram_available_known is True or self.ram_available_gb > 0:
+            return _finite_gb(self.ram_available_gb)
+        if self.ram_available_known is False:
+            return 0.0
+        # Backward compatibility for manually constructed capacity profiles.
+        return _finite_gb(self.ram_total_gb)
 
     # ── похідні величини ───────────────────────────────────────────────────
     @property
     def best_gpu(self) -> GpuInfo | None:
         if not self.gpus:
             return None
-        return max(self.gpus, key=lambda gpu: gpu.vram_gb)
+        usable = [gpu for gpu in self.gpus if gpu.backend in ("cuda", "rocm", "vulkan")]
+        if not usable:
+            return None
+        return max(usable, key=lambda gpu: (_gpu_available(gpu), _finite_gb(gpu.vram_gb)))
 
     @property
     def vram_gb(self) -> float:
@@ -109,26 +130,22 @@ class HardwareProfile:
     @property
     def backend(self) -> str:
         """Найшвидший доступний бекенд для llama.cpp."""
-        if self.has_cuda:
-            return "cuda"
-        if self.has_rocm:
-            return "rocm"
-        if self.has_vulkan:
-            return "vulkan"
-        return "cpu"
+        gpu = self.best_gpu
+        return gpu.backend if gpu else "cpu"
 
     @property
     def ram_budget_gb(self) -> float:
         """Скільки RAM можна віддати моделі, не загнавши систему у swap."""
-        ram = self.ram_available_gb or self.ram_total_gb
-        return round(max(0.0, min(ram - RAM_RESERVE_GB, ram * RAM_SHARE)), 1)
+        ram = self.ram_observed_gb
+        return math.floor(max(0.0, min(ram - RAM_RESERVE_GB, ram * RAM_SHARE)) * 10) / 10
 
     @property
     def vram_budget_gb(self) -> float:
         """Скільки VRAM можна віддати моделі після резерву на робочий стіл."""
-        if self.vram_gb <= 0:
+        gpu = self.best_gpu
+        if gpu is None:
             return 0.0
-        return round(max(0.0, self.vram_gb - VRAM_RESERVE_GB), 1)
+        return math.floor(max(0.0, _gpu_available(gpu) - VRAM_RESERVE_GB) * 10) / 10
 
     @property
     def usable_gb(self) -> float:
@@ -150,7 +167,7 @@ class HardwareProfile:
         """Один рядок для панелі стану."""
         gpu = self.best_gpu
         gpu_text = f"{gpu.name} {gpu.vram_gb:.0f} ГБ" if gpu and gpu.vram_gb else "без GPU"
-        ram = self.ram_available_gb or self.ram_total_gb
+        ram = self.ram_observed_gb
         return (
             f"{self.cpu_name or 'CPU'} · {ram:.0f} ГБ RAM · {gpu_text} · "
             f"до {self.usable_gb:.0f} ГБ під модель ({self.backend})"
@@ -174,6 +191,21 @@ class HardwareProfile:
 # ─────────────────────────────────────────────────────────────────────────────
 # Визначення заліза
 # ─────────────────────────────────────────────────────────────────────────────
+
+def _finite_gb(value) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return number if math.isfinite(number) and 0 <= number <= 1_048_576 else 0.0
+
+
+def _gpu_available(gpu: GpuInfo) -> float:
+    total = _finite_gb(gpu.vram_gb)
+    if gpu.vram_available_gb is None:
+        return total  # capacity estimate, not a free-memory observation
+    return min(total, _finite_gb(gpu.vram_available_gb))
+
 
 def _run(cmd: list[str], timeout: int = 8) -> str:
     """Запустити утиліту і повернути stdout (порожній рядок при помилці)."""
@@ -242,7 +274,16 @@ def _memory_gb() -> tuple[float, float]:
     elif sys.platform == "darwin":
         total = _run(["sysctl", "-n", "hw.memsize"]).strip()
         try:
-            return int(total) / GB, int(total) / GB * 0.75
+            total_gb = int(total) / GB
+            stats = _run(["vm_stat"])
+            page_size = re.search(r"page size of (\d+) bytes", stats)
+            free = re.search(r"Pages free:\s*(\d+)", stats)
+            speculative = re.search(r"Pages speculative:\s*(\d+)", stats)
+            available = 0.0
+            if page_size and free:
+                available = (int(page_size[1]) * (int(free[1])
+                             + (int(speculative[1]) if speculative else 0))) / GB
+            return total_gb, min(total_gb, available)
         except ValueError:
             pass
     else:
@@ -262,7 +303,7 @@ def _memory_gb() -> tuple[float, float]:
 
 def _nvidia_gpus() -> list[GpuInfo]:
     """Відеокарти NVIDIA через nvidia-smi (найточніші дані)."""
-    output = _run(["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader,nounits"])
+    output = _run(["nvidia-smi", "--query-gpu=name,memory.total,driver_version,memory.free,uuid", "--format=csv,noheader,nounits"])
     gpus: list[GpuInfo] = []
     for line in output.splitlines():
         parts = [part.strip() for part in line.split(",")]
@@ -275,10 +316,12 @@ def _nvidia_gpus() -> list[GpuInfo]:
         gpus.append(
             GpuInfo(
                 name=parts[0],
-                vram_gb=round(vram, 1),
+                vram_gb=_finite_gb(vram),
                 vendor="nvidia",
                 backend="cuda",
                 driver=parts[2] if len(parts) > 2 else "",
+                vram_available_gb=_finite_gb(parts[3]) / 1024 if len(parts) > 3 else None,
+                device_id=parts[4] if len(parts) > 4 else "",
             )
         )
     return gpus
@@ -350,18 +393,26 @@ def _windows_registry_gpus() -> list[GpuInfo]:
 
 def _merge_gpus(primary: Iterable[GpuInfo], secondary: Iterable[GpuInfo]) -> list[GpuInfo]:
     """Об'єднати списки GPU, віддаючи перевагу записам із відомим обсягом VRAM."""
-    merged: dict[str, GpuInfo] = {}
-    for gpu in [*secondary, *primary]:
-        key = gpu.name.lower()
-        previous = merged.get(key)
-        if previous is None or gpu.vram_gb > previous.vram_gb:
-            merged[key] = gpu
-        elif previous and not previous.driver and gpu.driver:
-            previous.driver = gpu.driver
-    return list(merged.values())
+    # Keep distinct measured devices even when their marketing names match.
+    measured = list(primary)
+    names = {gpu.name.casefold() for gpu in measured}
+    ids = set()
+    result = []
+    for gpu in measured:
+        if gpu.device_id and gpu.device_id in ids:
+            continue
+        if gpu.device_id:
+            ids.add(gpu.device_id)
+        result.append(gpu)
+    for gpu in secondary:
+        if gpu.name.casefold() not in names:
+            result.append(gpu)
+            names.add(gpu.name.casefold())
+    return result
 
 
 _CACHED_STATIC_HW: dict[str, Any] | None = None
+_HW_LOCK = threading.RLock()
 
 
 def detect(path: Path | str | None = None, *, force: bool = False) -> HardwareProfile:
@@ -371,31 +422,32 @@ def detect(path: Path | str | None = None, *, force: bool = False) -> HardwarePr
     ``force``  ......... ............? GPU/CPU ......? ............ ...?.
     """
     global _CACHED_STATIC_HW
-    first_run = _CACHED_STATIC_HW is None or force
-
-    if first_run:
-        registry_gpus = _windows_registry_gpus() if sys.platform == "win32" else []
-        gpus = _merge_gpus(_nvidia_gpus(), registry_gpus)
-        threads = os.cpu_count() or 0
-        _CACHED_STATIC_HW = {
-            "os_name": f"{platform.system()} {platform.release()}",
-            "arch": platform.machine(),
-            "cpu_name": _cpu_name(),
-            "cpu_cores": max(1, threads // 2) if threads else 0,
-            "cpu_threads": threads,
-            "gpus": gpus,
-        }
-
+    with _HW_LOCK:
+        first_run = _CACHED_STATIC_HW is None or force
+        if first_run:
+            registry_gpus = _windows_registry_gpus() if sys.platform == "win32" else []
+            threads = os.cpu_count() or 0
+            _CACHED_STATIC_HW = {
+                "os_name": f"{platform.system()} {platform.release()}",
+                "arch": platform.machine(),
+                "cpu_name": _cpu_name(),
+                "cpu_cores": 0,  # physical cores not measured by this probe
+                "cpu_threads": threads,
+                "gpus": registry_gpus,
+            }
+        snapshot = dict(_CACHED_STATIC_HW)
+    # Free VRAM is dynamic; never share mutable GPU objects with old snapshots.
+    gpus = _merge_gpus(_nvidia_gpus(), snapshot["gpus"])
     total_ram, available_ram = _memory_gb()
+    total_ram = _finite_gb(total_ram)
+    available_ram = min(total_ram, _finite_gb(available_ram))
     profile = HardwareProfile(
-        os_name=_CACHED_STATIC_HW["os_name"],
-        arch=_CACHED_STATIC_HW["arch"],
-        cpu_name=_CACHED_STATIC_HW["cpu_name"],
-        cpu_cores=_CACHED_STATIC_HW["cpu_cores"],
-        cpu_threads=_CACHED_STATIC_HW["cpu_threads"],
-        ram_total_gb=round(total_ram, 1),
-        ram_available_gb=round(available_ram, 1),
-        gpus=_CACHED_STATIC_HW["gpus"],
+        os_name=snapshot["os_name"], arch=snapshot["arch"],
+        cpu_name=snapshot["cpu_name"], cpu_cores=snapshot["cpu_cores"],
+        cpu_threads=snapshot["cpu_threads"],
+        ram_total_gb=total_ram, ram_available_gb=available_ram,
+        ram_available_known=bool(total_ram),
+        gpus=[GpuInfo(**asdict(gpu)) for gpu in gpus],
     )
 
     target = Path(path) if path else Path.home()
