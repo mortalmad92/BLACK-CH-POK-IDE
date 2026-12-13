@@ -371,6 +371,11 @@ class PieceJournal:
             db.execute("INSERT OR IGNORE INTO meta VALUES ('canceled','1')")
             db.execute("UPDATE pieces SET state='rejected',reason='canceled' WHERE state!='verified'")
 
+    def is_canceled(self):
+        """Read durable local denial without consulting a possibly faulty clock."""
+        with self._transaction() as db:
+            return bool(db.execute("SELECT 1 FROM meta WHERE key='canceled'").fetchone())
+
     def progress(self):
         with self._transaction() as db:
             canceled = bool(db.execute("SELECT 1 FROM meta WHERE key='canceled'").fetchone())

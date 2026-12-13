@@ -1,6 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: GPU-04/14 durable coordinator request/lease fences and cooperative cancellation.
-# Pass 94: retain cancellation reconciliation requests and prevent stale phase resurrection.
+# Pass 94–95: retain cancellation reconciliation requests, prevent stale phase resurrection and expose pending cleanup.
 # Remaining: multi-process orchestration, exact recovery and physical remote acceptance.
 """Bounded durable orchestration for CodeMesh testnet jobs.
 
@@ -422,13 +422,17 @@ class MeshCoordinator:
         def stop():
             return self._cancelled.is_set() or original_stop()
         try:
+            if self.journal.is_canceled():
+                self._cancelled.set()
+                return "paused"
             if stop() or int(self.clock())>=self.manifest.deadline:
                 return "paused"
             leases = self.journal.active_leases()
             live = {lease["attempt_id"] for lease in leases}
             with self._db() as db:
                 rows = db.execute("SELECT attempt FROM attempts WHERE phase NOT IN ('verified','failed','stale','cancel_pending')").fetchall()
-                db.executemany("UPDATE attempts SET phase='stale',candidate=NULL,verify_request=NULL WHERE attempt=?",
+                db.executemany("""UPDATE attempts SET phase='stale',candidate=NULL,verify_request=NULL
+                    WHERE attempt=? AND phase IN ('code_submit','code_poll','verify_submit','verify_poll')""",
                                [(key,) for (key,) in rows if key not in live])
             ready = self.journal.ready(limit=16)
             if ready:
@@ -487,7 +491,11 @@ class MeshCoordinator:
                         or request.role != ("verifier" if is_verify else "coder")):
                     raise PermissionError("Cancellation request scope mismatch")
                 report = self.client_for(request).cancel(request.digest)
-                if report.get("state") not in ("acknowledged","canceled","completed","failed"):
+                # Only explicit cleanup acknowledgment settles this control
+                # message; it is never proof that the backend has stopped.
+                if (report.get("job") != request.digest
+                        or report.get("payment_authorized") is not False
+                        or report.get("state") not in ("acknowledged","canceled")):
                     unconfirmed += 1
                     continue
                 with self._db() as db:
@@ -501,5 +509,10 @@ class MeshCoordinator:
         report = self.journal.progress()
         with self._db() as db:
             report["quote_remaining_micro"] = self._remaining(db)
+            if report["canceled"]:
+                report["remote_cancel_unconfirmed"] = db.execute(
+                    "SELECT COUNT(*) FROM attempts WHERE phase IN "
+                    "('code_submit','code_poll','verify_submit','verify_poll','cancel_pending')"
+                ).fetchone()[0]
         report["spend_authorized"] = False
         return report

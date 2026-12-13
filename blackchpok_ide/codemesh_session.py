@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: GPU-04/17 preserve durable cancellation across terminal worker exit and handle thread startup failure.
+# Scope: GPU-04/17 preserve durable cancellation and permit explicit retry of pending code cleanup.
 """Non-blocking session wrapper for the testnet coordinator.
 
 UI adapters can read the small progress snapshot without performing SQLite
@@ -71,7 +71,9 @@ class MeshSession:
             self._wake.set()
             if self._thread is None or self._finished:
                 if self._snapshot.get("state")=="canceled":
-                    return
+                    pending = self._snapshot.get("remote_cancel_unconfirmed")
+                    if not isinstance(self.coordinator, MeshCoordinator) or type(pending) is not int or pending <= 0:
+                        return
                 self._cancel_attempted=False
                 self._start_locked()
 

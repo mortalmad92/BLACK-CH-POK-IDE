@@ -128,6 +128,43 @@ class CodeMeshTests(unittest.TestCase):
         self.assertTrue(report["canceled"])
         self.assertFalse(report["spend_authorized"])
 
+    def test_coordinator_preserves_unconfirmed_cancel_across_reopen(self):
+        from dataclasses import asdict
+        from unittest.mock import Mock
+        from blackchpok_ide.codemesh_coordinator import MeshCoordinator
+        from blackchpok_ide.codemesh_execution import RemoteRequest
+        from blackchpok_ide.codemesh_protocol import canonical
+        lease = self.journal.lease("first", WORKER)
+        attempt = lease["attempt_id"]
+        request = RemoteRequest(self.manifest.digest,"first",attempt,
+                                lease["input_digest"],"coder",WORKER,D,
+                                (D,),1,0,lease["expires_at"])
+        client = Mock()
+        client.cancel.side_effect = [
+            {"job":request.digest,"state":"failed","payment_authorized":False},
+            {"job":request.digest,"state":"acknowledged","payment_authorized":False},
+        ]
+        def coordinator():
+            return MeshCoordinator(Path(self.tmp.name)/"coordinator.db",self.open_journal(),
+                inputs=lambda piece:(b"synthetic",),peers=lambda:(),
+                client_for=lambda req:client,allowed_keys=(WORKER,),
+                environment=D,clock=lambda:self.now)
+        first = coordinator()
+        with first._db() as db:
+            db.execute("INSERT INTO attempts VALUES (?,?,?,?,?,?,NULL,NULL)",
+                       (attempt,"first","code_poll",
+                        first._pack("coder",attempt,canonical(asdict(request))),b"{}",0))
+        self.assertEqual(first.cancel(),1)
+        self.assertFalse(first._set(attempt,"code_poll"))
+        self.assertEqual(first.progress()["remote_cancel_unconfirmed"],1)
+        reopened = coordinator()
+        self.now = 99
+        self.assertEqual(reopened.tick(),"paused")
+        self.assertEqual(reopened.progress()["remote_cancel_unconfirmed"],1)
+        self.assertEqual(reopened.cancel(),0)
+        self.assertEqual(reopened.progress()["remote_cancel_unconfirmed"],0)
+        self.assertEqual(client.cancel.call_count,2)
+
     def test_worker_cannot_attest_own_piece(self):
         lease = self.journal.lease("first", self.verifier)
         ev = self.evidence("first", lease["attempt_id"], blob_digest(b"ok"),
