@@ -5953,7 +5953,7 @@ class BlackChpokIDE(tk.Tk):
             return False
         try:
             operation_context = self.task_queue.prepare_operation_context(
-                task.id, Path(self.workspace), chat_id=owner or self._active_chat_id())
+                task.id, Path(self.settings.workspace), chat_id=owner or self._active_chat_id())
         except Exception as exc:
             message = i18n.tr("operation.binding_mismatch" if isinstance(exc, ValueError)
                               else "operation.storage_unavailable")
@@ -6719,7 +6719,7 @@ class BlackChpokIDE(tk.Tk):
             return False
         def path_key(value):
             return os.path.normcase(os.path.abspath(str(value or "")))
-        if not scope.get("workspace") or path_key(scope["workspace"]) != path_key(self.workspace):
+        if not scope.get("workspace") or path_key(scope["workspace"]) != path_key(self.settings.workspace):
             return False
         if scope.get("live") and scope.get("turn_id") != getattr(self.agent, "_project_turn_id", ""):
             return False
@@ -6951,7 +6951,7 @@ class BlackChpokIDE(tk.Tk):
                 self._pause_operation_task(task, i18n.tr("operation.storage_unavailable"))
                 return
             try:
-                bound = (Path(self.workspace).resolve() == Path(context.workspace).resolve()
+                bound = (Path(self.settings.workspace).resolve() == Path(context.workspace).resolve()
                          and self._active_chat_id() == context.chat_id)
             except (OSError, ValueError, RuntimeError):
                 bound = False
@@ -7320,7 +7320,7 @@ class BlackChpokIDE(tk.Tk):
             return
         if Path(text).suffix.lower() not in self._SITE_SUFFIXES:
             return
-        root = Path(self.workspace).resolve()
+        root = Path(self.settings.workspace).resolve()
         self._ui_call(self._open_site_for_agent, text, root)
 
     #: Розширення, які означають «це файл сайту».
@@ -7357,7 +7357,7 @@ class BlackChpokIDE(tk.Tk):
 
     def _open_site_for_agent(self, changed_path: str, root: Path) -> None:
         """Open the changed page, not an unrelated workspace index."""
-        if Path(self.workspace).resolve() != root:
+        if Path(self.settings.workspace).resolve() != root:
             return
         controller = getattr(self, "app", None)
         if controller is None:
@@ -7383,7 +7383,7 @@ class BlackChpokIDE(tk.Tk):
                                    ok: bool, detail: str) -> None:
         self._site_start_busy = False
         pending = getattr(self, "_site_pending", None)
-        if (controller is not self.app or Path(self.workspace).resolve() != root
+        if (controller is not self.app or Path(self.settings.workspace).resolve() != root
                 or pending is None or pending[1] != root):
             return
         if ok:
@@ -7544,7 +7544,7 @@ class BlackChpokIDE(tk.Tk):
                     # A save is not permission to start a process. Use the runtime's
                     # explicit decision and exact changed path instead.
                     if changed_path and auto_preview_allowed:
-                        root = Path(self.workspace).resolve()
+                        root = Path(self.settings.workspace).resolve()
                         target = (root / changed_path).resolve()
                         if target.is_relative_to(root) and target.is_file():
                             suffix = target.suffix.lower()
@@ -8314,7 +8314,7 @@ class BlackChpokIDE(tk.Tk):
         """
         if kind == "write" or len(content.encode("utf-8")) > project_result_actions.MAX_TEXT_BYTES:
             return
-        scope = {"workspace": str(getattr(self.agent, "_project_workspace", self.workspace)),
+        scope = {"workspace": str(getattr(self.agent, "_project_workspace", self.settings.workspace)),
                  "chat_id": str(getattr(self.agent, "_project_chat_id", "")),
                  "turn_id": str(getattr(self.agent, "_project_turn_id", "")),
                  "task_id": "", "dispatch_id": "", "live": True}
@@ -9010,7 +9010,7 @@ class BlackChpokIDE(tk.Tk):
         if any(k in low for k in ("покажи", "відкрий", "превю", "браузер")) and any(w in low for w in ("програм", "гру", "гра", "код", "скрипт", "файл", ".py", ".cpp", ".js")):
             from . import polyglot_live
             self._auto_show_preview()
-            ws = Path(self.workspace).resolve()
+            ws = Path(self.settings.workspace).resolve()
             exts = (".py", ".cpp", ".cc", ".c", ".rs", ".go", ".ts", ".js", ".mjs", ".php", ".ps1")
             cands = [f for f in ws.rglob("*") if f.is_file() and f.suffix.lower() in exts and ".venv" not in f.parts]
             if cands:
