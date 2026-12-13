@@ -2,10 +2,45 @@
 from __future__ import annotations
 
 from http.server import ThreadingHTTPServer
+import io
 import socket
 import threading
+from time import monotonic
 
 from . import chain_control
+
+
+class _RequestInput(io.RawIOBase):
+    """Bound every underlying read, including request line and header reads."""
+
+    def __init__(self, server, request):
+        super().__init__()
+        self.server = server
+        self.request = request
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        # On Windows cross-thread shutdown may leave select() waiting until
+        # its timeout. Poll only while receiving input, never during dispatch.
+        previous = self.request.gettimeout()
+        try:
+            while True:
+                remaining = self.server.remaining(self.request)
+                self.request.settimeout(min(0.15, remaining))
+                try:
+                    return self.request.recv_into(buffer)
+                except TimeoutError:
+                    continue
+        finally:
+            self.request.settimeout(previous)
+
+
+def install_bounded_input(handler):
+    if isinstance(handler.server, LocalChainHTTPServer):
+        handler.rfile.close()
+        handler.rfile = io.BufferedReader(_RequestInput(handler.server, handler.request))
 
 
 class LocalChainHTTPServer(ThreadingHTTPServer):
@@ -14,10 +49,14 @@ class LocalChainHTTPServer(ThreadingHTTPServer):
     # Drain in-flight local handlers before releasing process ownership.
     daemon_threads = False
     block_on_close = True
+    input_timeout = 5.0
 
     def __init__(self, server_address, *args, **kwargs):
         if server_address[0] != "127.0.0.1":
             raise ValueError("Local chain listener requires literal IPv4 loopback.")
+        self._input_lock = threading.Lock()
+        self._reading = {}
+        self._closing = False
         self._slots = threading.BoundedSemaphore(8)
         super().__init__(server_address, *args, **kwargs)
 
@@ -31,15 +70,47 @@ class LocalChainHTTPServer(ThreadingHTTPServer):
             self.shutdown_request(request)
             return
         try:
+            deadline = monotonic() + self.input_timeout
+            with self._input_lock:
+                if self._closing:
+                    self.shutdown_request(request)
+                    self._slots.release()
+                    return
+                self._reading[request] = deadline
             super().process_request(request, client_address)
         except BaseException:
+            self._discard_input(request)
             self._slots.release()
             raise
+
+    def remaining(self, request):
+        with self._input_lock:
+            remaining = self._reading.get(request, float("-inf")) - monotonic()
+            if self._closing or remaining <= 0:
+                raise TimeoutError("Local request input expired")
+            return remaining
+
+    def _discard_input(self, request):
+        with self._input_lock:
+            self._reading.pop(request, None)
+
+    def admit(self, request):
+        # Buffered input must still pass the deadline before dispatch.
+        with self._input_lock:
+            deadline = self._reading.pop(request, None)
+            return not self._closing and deadline is not None and monotonic() < deadline
+
+    def server_close(self):
+        with self._input_lock:
+            self._closing = True
+        # ThreadingMixIn joins admitted handlers outside the lock.
+        super().server_close()
 
     def process_request_thread(self, request, client_address):
         try:
             super().process_request_thread(request, client_address)
         finally:
+            self._discard_input(request)
             self._slots.release()
 
 
@@ -60,4 +131,6 @@ def control_response(handler, control, provider):
     raw = handler.rfile.read(length)
     if len(raw) != length:
         raise ValueError("Incomplete control request.")
+    if isinstance(handler.server, LocalChainHTTPServer) and not handler.server.admit(handler.request):
+        raise TimeoutError("Control input expired.")
     return control.respond(chain_control.decode(raw), provider)

@@ -57,10 +57,23 @@ class CapacityMonitor:
         self._stop=Event()
         self._thread=None
         self._good=0
+        self._observed_at=None
+        self._valid_for_s=3*self.policy.interval_ms/1000
         self._snapshot={"available":False,"reason":"not_started"}
+
+    def _expire_locked(self, now):
+        if self._observed_at is not None and (
+                now-self._observed_at>=self._valid_for_s
+                or (self._snapshot["available"] and not self.gate.capacity_current())):
+            self._good=0
+            self._observed_at=None
+            self.gate.set_spare_capacity(False)
+            # Do not present historical CPU/RAM values as current readings.
+            self._snapshot={"available":False,"reason":"observation_stale"}
 
     def snapshot(self):
         with self._lock:
+            self._expire_locked(monotonic())
             return dict(self._snapshot)
 
     def start(self):
@@ -76,6 +89,8 @@ class CapacityMonitor:
         self._stop.set()
         with self._lock:
             self.gate.set_spare_capacity(False)
+            self._good=0
+            self._observed_at=None
             self._snapshot={"available":False,"reason":"stopped"}
 
     def _observe(self):
@@ -91,18 +106,27 @@ class CapacityMonitor:
             reason=("owner_busy" if busy else "cpu_pressure"
                     if cpu>self.policy.max_cpu_percent else "memory_pressure"
                     if free<self.policy.min_free_mib else "idle")
-            self._good=min(self._good+1,self.policy.idle_samples) if reason=="idle" else 0
-            available=self._good>=self.policy.idle_samples
-            report={"available":available,"reason":"idle_grace" if reason=="idle" and not available else reason,
-                    "cpu_percent":cpu,"free_mib":free}
         except Exception:
-            self._good=0
-            report={"available":False,"reason":"observation_unavailable"}
+            reason="observation_unavailable"
         with self._lock:
             if self._stop.is_set():
                 return
-            self.gate.set_spare_capacity(report["available"],
-                valid_for_s=3*self.policy.interval_ms/1000)
+            now=monotonic()
+            self._expire_locked(now)
+            # Include time waiting for the monitor lock in the sample age.
+            if reason!="observation_unavailable" and now-started>self.policy.interval_ms/1000:
+                reason="observation_unavailable"
+            self._good=min(self._good+1,self.policy.idle_samples) if reason=="idle" else 0
+            available=self._good>=self.policy.idle_samples
+            if reason=="observation_unavailable":
+                self._observed_at=None
+                report={"available":False,"reason":reason}
+            else:
+                self._observed_at=now
+                report={"available":available,
+                        "reason":"idle_grace" if reason=="idle" and not available else reason,
+                        "cpu_percent":cpu,"free_mib":free}
+            self.gate.set_spare_capacity(available,valid_for_s=self._valid_for_s)
             self._snapshot=report
 
     def _loop(self):
@@ -112,4 +136,9 @@ class CapacityMonitor:
                 self._observe()
                 self._stop.wait(interval)
         finally:
-            self.gate.set_spare_capacity(False)
+            with self._lock:
+                self.gate.set_spare_capacity(False)
+                self._good=0
+                self._observed_at=None
+                self._snapshot={"available":False,"reason":
+                                "stopped" if self._stop.is_set() else "observation_unavailable"}
