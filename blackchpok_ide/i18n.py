@@ -652,6 +652,6 @@ _STRINGS.update({
 
 _STRINGS.update({
     "guardian.tool_review_title": {"uk": "Guardian — запуск власного інструмента", "en": "Guardian — custom tool execution"},
-    "guardian.tool_review_notice": {"uk": "Код та аргументи нижче буде передано процесу. Статична перевірка не є ізоляцією: запускайте лише перевірений вами код.", "en": "The code and arguments below will be passed to the process. Static checks are not isolation: execute only code you have reviewed."},
+    "guardian.tool_review_notice": {"uk": "Код та аргументи нижче буде передано ізольованому контейнеру. За відсутності налаштованого Sandbox виконання блокується.", "en": "The code and arguments below will be passed to an isolated container. Execution is blocked if the sandbox is not configured."},
     "guardian.approve_once": {"uk": "Дозволити один запуск", "en": "Approve one execution"},
 })

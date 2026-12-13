@@ -321,13 +321,23 @@ class SkillBook:
 
     def get_approved(self, name: str) -> Optional[Skill]:
         skill = self.get(name)
-        return skill if skill is not None and self.is_approved(skill) else None
+        from .endpoint_security import scan_findings
+        if skill is None or not self.is_approved(skill):
+            return None
+        if scan_findings(skill.review_text):
+            self._approved.discard(self._identity(skill))
+            self._apply_enabled()
+            return None
+        return skill
 
     def approve_reviewed(self, reviewed: Skill) -> bool:
         """Called only by the human review UI after showing the complete text."""
         fresh = self.get(reviewed.name)
         if (fresh is None or not fresh.digest or self._identity(fresh) != self._identity(reviewed)
                 or fresh.review_text != reviewed.review_text):
+            return False
+        from .endpoint_security import scan_findings
+        if scan_findings(fresh.review_text):
             return False
         self._approved.add(self._identity(fresh))
         self.enabled.add(fresh.name)

@@ -571,14 +571,11 @@ def run_custom_tool(tool: CustomTool, arguments: dict[str, Any] | None = None,
     Повертає ``(успіх, текст)``. Процес ізольований навмисно: код написала
     модель, і його помилка не має ламати IDE, а зациклення — вішати агента.
     """
-    import subprocess
-    import sys
-
+    from . import guardian_sandbox, endpoint_security
     from .skill_security import custom_code_findings, MAX_SKILL_BYTES
     import hashlib
     code = tool.code
-    folder = str(tool.folder) if tool.folder else None
-    findings = custom_code_findings(code)
+    findings = custom_code_findings(code) or endpoint_security.scan_findings(code)
     if findings:
         return False, "Guardian: custom tool blocked (" + ", ".join(findings) + ")."
     if not tool.enabled or not callable(review):
@@ -587,32 +584,12 @@ def run_custom_tool(tool: CustomTool, arguments: dict[str, Any] | None = None,
                          ensure_ascii=False)
     if len(payload.encode("utf-8")) > MAX_SKILL_BYTES:
         return False, "Guardian: custom tool payload too large for review."
-    # Review the exact immutable process input, not a name or mutable file.
     digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-    snapshot = "SHA-256: " + digest + "\nWorking directory: " + str(folder) + "\n\n" + payload
+    snapshot = "SHA-256: " + digest + "\nIsolated container; no project mounts or network.\n\n" + payload
     try:
         approved = review(snapshot) is True
     except Exception:
         approved = False
     if not approved:
         return False, "Guardian: custom tool execution not approved."
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-I", "-c", _RUNNER],
-            input=payload, text=True, encoding="utf-8", errors="replace",
-            capture_output=True, timeout=max(5, int(timeout or RUN_TIMEOUT)),
-            cwd=folder,
-        )
-    except subprocess.TimeoutExpired:
-        return False, (f"Інструмент «{tool.name}» не завершився за "
-                       f"{timeout} с — можливо, чекає на ввід або зациклився.")
-    except OSError as exc:
-        return False, f"Інструмент «{tool.name}» не запустився: {exc}"
-    out = (proc.stdout or "").strip()
-    err = (proc.stderr or "").strip()
-    if proc.returncode != 0:
-        detail = err or out or f"код виходу {proc.returncode}"
-        return False, f"Інструмент «{tool.name}» впав:\n{detail[-2000:]}"
-    if len(out) > MAX_OUTPUT:
-        out = out[:MAX_OUTPUT] + f"\n… (обрізано, усього {len(out)} символів)"
-    return True, out or f"Інструмент «{tool.name}» завершився без результату."
+    return guardian_sandbox.run(payload.encode("utf-8"), timeout=timeout)

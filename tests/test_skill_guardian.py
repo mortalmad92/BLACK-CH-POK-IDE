@@ -11,6 +11,9 @@ class GuardianTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
+        scanner = patch("blackchpok_ide.endpoint_security.scan_findings", return_value=())
+        self.addCleanup(scanner.stop)
+        scanner.start()
         self.root = Path(temp.name).resolve()
         self.path = self.root / ".agents" / "skills" / "review" / "SKILL.md"
         self.path.parent.mkdir(parents=True)
@@ -133,7 +136,6 @@ class GuardianTests(unittest.TestCase):
     def test_approved_custom_tool_executes_reviewed_snapshot_only(self):
         import json
         from blackchpok_ide.extensions import CustomTool, run_custom_tool
-        from types import SimpleNamespace
         tool = CustomTool(name="fixture", code="def run(**kwargs):\n    return 1")
         original = tool.code
 
@@ -143,10 +145,37 @@ class GuardianTests(unittest.TestCase):
             tool.code = "def run(**kwargs):\n    return 2"
             return True
 
-        with patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="1", stderr="")) as spawn:
+        with patch("blackchpok_ide.guardian_sandbox.run", return_value=(True, "1")) as run:
             self.assertTrue(run_custom_tool(tool, review=approve)[0])
-            self.assertEqual(json.loads(spawn.call_args.kwargs["input"])["code"], original)
-            self.assertIn("-I", spawn.call_args.args[0])
+            self.assertEqual(json.loads(run.call_args.args[0])["code"], original)
+
+    def test_amsi_denial_blocks_skill_review_and_custom_execution(self):
+        from blackchpok_ide.extensions import CustomTool, run_custom_tool
+        book = skills.SkillBook(self.root)
+        with patch("blackchpok_ide.endpoint_security.scan_findings", return_value=("amsi-admin-block",)):
+            self.assertFalse(book.approve_reviewed(book.get("review")))
+            with patch("blackchpok_ide.guardian_sandbox.run") as runner:
+                self.assertFalse(run_custom_tool(CustomTool(code="def run(**kwargs):\n    return 1"),
+                                                review=lambda _: True)[0])
+                runner.assert_not_called()
+
+    def test_no_sandbox_configuration_means_no_host_fallback(self):
+        from blackchpok_ide import guardian_sandbox
+        with patch.object(guardian_sandbox, "_CONFIG", ("", "", "")), patch("subprocess.run") as spawn:
+            self.assertFalse(guardian_sandbox.run(b"{}")[0])
+            spawn.assert_not_called()
+
+
+class EndpointPolicyTests(unittest.TestCase):
+    def test_windows_amsi_results_and_failure(self):
+        from blackchpok_ide import endpoint_security as endpoint
+        with patch.object(endpoint.sys, "platform", "win32"):
+            for result, expected in ((0, ()), (1, ()), (2, ("amsi-suspicious",)),
+                                     (0x4000, ("amsi-admin-block",)), (32768, ("amsi-malware",))):
+                with patch.object(endpoint, "_amsi_result", return_value=result):
+                    self.assertEqual(endpoint.scan_findings("ordinary text"), expected)
+            with patch.object(endpoint, "_amsi_result", side_effect=OSError):
+                self.assertEqual(endpoint.scan_findings("ordinary text"), ("amsi-unavailable",))
 
 
 if __name__ == "__main__":
