@@ -4555,7 +4555,9 @@ class AgentRunner:
                 return False
             return not self._cancel.is_set() and self._turn_runtime_current()
 
-        ok, text = extensions_module.run_custom_tool(tool, dict(data or {}), review=review)
+        ok, text = extensions_module.run_custom_tool(
+            tool, dict(data or {}), review=review,
+            stop=lambda: self._cancel.is_set() or not self._turn_runtime_current())
         self.extensions.record_run(tool.name, ok=ok, error="" if ok else text)
         return ToolResult(ok, text)
 

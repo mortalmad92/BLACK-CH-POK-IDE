@@ -537,35 +537,10 @@ RUN_TIMEOUT = 60
 #: Скільки символів результату повертаємо моделі (решта — обрізається).
 MAX_OUTPUT = 20000
 
-#: Скрипт-обгортка: виконується в ОКРЕМОМУ процесі. Ізоляція потрібна, бо
-#: код інструмента написала модель: помилка в ньому не має валити IDE, а
-#: зациклення — тримати головний потік.
-_RUNNER = r'''
-import json, sys, traceback
-payload = json.loads(sys.stdin.read() or "{}")
-code = payload.get("code") or ""
-arguments = payload.get("arguments") or {}
-namespace = {"__name__": "custom_tool"}
-try:
-    exec(compile(code, "<custom_tool>", "exec"), namespace)
-    func = namespace.get("run")
-    if not callable(func):
-        raise SystemExit("У коді немає функції run(**arguments).")
-    result = func(**arguments)
-    text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
-    sys.stdout.write(text if isinstance(text, str) else str(text))
-except SystemExit as exc:
-    sys.stderr.write(str(exc) or "Помилка інструмента")
-    raise SystemExit(2)
-except Exception:
-    sys.stderr.write(traceback.format_exc(limit=6))
-    raise SystemExit(3)
-'''
-
-
 def run_custom_tool(tool: CustomTool, arguments: dict[str, Any] | None = None,
                     *, timeout: int = RUN_TIMEOUT,
-                    review: Callable[[str], bool] | None = None) -> tuple[bool, str]:
+                    review: Callable[[str], bool] | None = None,
+                    stop: Callable[[], bool] | None = None) -> tuple[bool, str]:
     """Виконати саморобний інструмент в ОКРЕМОМУ процесі.
 
     Повертає ``(успіх, текст)``. Процес ізольований навмисно: код написала
@@ -592,4 +567,4 @@ def run_custom_tool(tool: CustomTool, arguments: dict[str, Any] | None = None,
         approved = False
     if not approved:
         return False, "Guardian: custom tool execution not approved."
-    return guardian_sandbox.run(payload.encode("utf-8"), timeout=timeout)
+    return guardian_sandbox.run(payload.encode("utf-8"), timeout=timeout, stop=stop)
