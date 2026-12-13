@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-06/08 scoped queue actions and visible storage/recovery blockers.
 """Центр завдань: нижня панель керування чергою локального агента.
 
 Це не «список задач», а робочий інструмент керування роботою:
@@ -316,6 +318,9 @@ class TaskCenter(tk.Frame):
         self._notify("Чергу поставлено на паузу.")
 
     def _resume(self) -> None:
+        if self.queue.storage_fault:
+            self._notify("Потрібне відновлення черги / Queue recovery required")
+            return
         if self.on_resume is not None:
             self.on_resume()
             return
@@ -347,7 +352,10 @@ class TaskCenter(tk.Frame):
         if self.on_clear is not None:
             self.on_clear()
             return
-        removed = self.queue.clear_finished()
+        chat=self._chat_id()
+        if self.chat_id_provider is not None and not chat:
+            return
+        removed=self.queue.clear_finished(chat)
         self._notify(f"Прибрано завершених кроків: {removed}")
         self.refresh()
 
@@ -380,7 +388,11 @@ class TaskCenter(tk.Frame):
         entry.grid(row=1, column=0, sticky="ew", padx=theme.SPACE_MD, ipady=5)
         entry.focus_set()
 
+        dialog_chat=self._chat_id()
         def submit(_event=None) -> None:
+            if self.queue.storage_fault or self._chat_id()!=dialog_chat or (self.chat_id_provider is not None and not dialog_chat):
+                self._notify("Черга або чат недоступні / Queue or chat unavailable")
+                return
             text = entry.get().strip()
             if not text:
                 return
@@ -459,7 +471,9 @@ class TaskCenter(tk.Frame):
     def _paint_stage(self, progress: dict[str, int]) -> None:
         """Короткий підпис того, що зараз відбувається."""
         active = next((t for t in self._visible_tasks() if t.active), None)
-        if active is not None:
+        if self.queue.storage_fault:
+            head,colour="Потрібне відновлення черги / Queue recovery required",theme.WARN
+        elif active is not None:
             text = task_executor.describe_status(active)
             head = f"{self._number(active)} · {text}"
             colour = theme.ACCENT
@@ -520,7 +534,9 @@ class TaskCenter(tk.Frame):
         except tk.TclError:
             return
         hint = ""
-        if self.executor is not None and self.executor.stopped:
+        if self.queue.storage_fault:
+            hint="Файл черги збережено. Відновіть його та перезапустіть IDE / Repair queue file and restart IDE."
+        elif self.executor is not None and self.executor.stopped:
             hint = "виконання зупинено"
         elif self.queue.paused:
             hint = "черга на паузі"
@@ -673,6 +689,8 @@ class TaskCenter(tk.Frame):
         widgets.context_menu(self, items, event)
 
     def _retry_id(self, task_id: str) -> None:
+        if not any(task.id==task_id for task in self._visible_tasks()):
+            return
         if self.on_retry is not None:
             self.on_retry(task_id)
             return
@@ -790,7 +808,8 @@ class TaskCenter(tk.Frame):
             names = []
             for dep in task.depends_on:
                 other = self.queue.get(dep)
-                if other is None:
+                if other is None or other.chat_id!=task.chat_id or other.id==task.id:
+                    names.append("Недоступна залежність / Unavailable prerequisite")
                     continue
                 label = f"{self._number(other)} {other.title[:40]}"
                 if other in blockers:

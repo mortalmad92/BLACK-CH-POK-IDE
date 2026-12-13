@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-05 normalize model configuration and avoid substring size misclassification.
 """Адаптер під конкретну модель: що вона вміє й як з нею говорити.
 
 Моделі в IDE різні: вбудований GGUF на 4k контексту, локальний сервер із
@@ -22,6 +24,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any
 
 from . import model_caps
@@ -122,7 +125,9 @@ def profile_for(
     додаємо текстову підказку формату — вона нешкідлива й підвищує шанс
     правильного виклику.
     """
-    name = (model or "").strip()
+    name=model.strip() if isinstance(model,str) else ""
+    if type(context_window) is not int or context_window<0:
+        context_window=0
     low = name.lower()
     try:
         style = provider_adapters.detect_style(base_url or "")
@@ -130,9 +135,11 @@ def profile_for(
         style = "openai"
 
     caps = model_caps.detect(name=name)
-    weak = _matches(low, _WEAK_TOOL_MARKERS)
+    # Numeric size markers must match a complete size, not e.g. 11.5B.
+    weak=next((marker for marker in _WEAK_TOOL_MARKERS
+               if (re.search(r"(?<![0-9.])"+re.escape(marker)+r"(?![0-9])",low)
+                   if marker[0].isdigit() else marker in low)),"")
     native_marker = _matches(low, _NATIVE_TOOL_FAMILIES)
-    embedded = style == provider_adapters.EMBEDDED
 
     # Малі моделі: native може бути, але схем багато — плутаються.
     max_tools = WEAK_MAX_TOOLS if weak else DEFAULT_MAX_TOOLS
@@ -147,7 +154,7 @@ def profile_for(
     elif native_marker:
         note = f"родина «{native_marker}» — нативний виклик"
     elif not caps.has(model_caps.TOOLS):
-        # Профіль нічого не знає про інструменти — підстрахуєм�ось текстом.
+        # Профіль нічого не знає про інструменти — підстрахуємося текстом.
         text_protocol = True
         note = "можливості невідомі — додано текстову підказку формату"
     else:
@@ -177,7 +184,8 @@ def text_tool_protocol(tool_names: list[str] | tuple[str, ...] = ()) -> str:
     Показуємо РІВНО один формат, а не три альтернативи: коли модель
     бачить вибір, вона змішує варіанти й виклик не розбирається.
     """
-    names = ", ".join(sorted(tool_names)[:12]) or "read_file, list_dir"
+    names=", ".join(sorted({name for name in tool_names if isinstance(name,str)
+                           and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",name)})[:12]) or "read_file, list_dir"
     return (
         "Як викликати інструмент (у тебе немає нативного виклику функцій):\n"
         "Напиши рівно один JSON-об'єкт у такому вигляді й нічого більше:\n"

@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: SEC-01 repair OAuth loopback binding, native token storage and conflict-safe encrypted Drive copies.
+# Scope: SEC-01 bound callback connection lifetime and reject authorization after deadline.
 """Explicit Google desktop OAuth / encrypted backup transport.
 
 Google login is never OWNER authorization. Old plaintext token caches are not
@@ -14,6 +14,7 @@ import hmac
 import json
 import re
 import secrets
+import socket
 import threading
 import time
 import urllib.parse
@@ -145,15 +146,34 @@ def sign_in_with_google(custom_client_id: str = "") -> dict[str,str]:
     challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
     state=secrets.token_urlsafe(32)
     box={}
+    deadline=time.monotonic()+120
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             self.request.settimeout(3)
             super().setup()
 
+        def handle(self):
+            # Socket idle timeout alone permits an endless slow request.
+            # A separate absolute connection deadline closes the read side.
+            def expire():
+                try:
+                    self.request.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            timer=threading.Timer(max(0.01,min(3,deadline-time.monotonic())),expire)
+            timer.daemon=True
+            timer.start()
+            try:
+                super().handle()
+            finally:
+                timer.cancel()
+
         def do_GET(self):
             accepted=False
             try:
+                if time.monotonic()>=deadline or box:
+                    raise ValueError()
                 target=urllib.parse.urlsplit(self.path)
                 if len(self.path)>8192 or target.scheme or target.netloc or target.path!="/oauth/callback":
                     raise ValueError()
@@ -195,7 +215,7 @@ def sign_in_with_google(custom_client_id: str = "") -> dict[str,str]:
         while not box and time.monotonic()<deadline:
             server.timeout=min(1,max(0.01,deadline-time.monotonic()))
             server.handle_request()
-        if not box.get("code"):
+        if not box.get("code") or time.monotonic()>=deadline:
             raise RuntimeError("Google authorization denied or timed out.")
         tok=_token_request({"code":box["code"],"client_id":cid,
             "code_verifier":verifier,"redirect_uri":redirect,

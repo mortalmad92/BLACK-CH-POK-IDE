@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-02 queue graph admission, persistence snapshot checks and recovery identity.
+# Scope: IDE-02 preserve interrupted tasks and expose queue storage fault to UI.
 """Черга завдань агента: послідовне виконання запитів без ручного запуску.
 
 Ідея: користувач складає список задач («прогнати тести», «оновити README»),
@@ -628,7 +628,9 @@ class TaskQueue:
         ``number``, ``detail``, ``goal``, ``depends_on`` і ``tools``
         заповнює планувальник: це дані плану, який склала локальна модель.
         """
-        text = (text or "").strip()
+        if self._storage_fault or not isinstance(text,str):
+            return None
+        text=text.strip()
         if not text:
             return None
         task = QueueTask(
@@ -700,6 +702,8 @@ class TaskQueue:
         крок N-1. Модель може скасувати це полем ``depends_on_previous:
         false``, якщо крок справді незалежний.
         """
+        if self._storage_fault:
+            return []
         from itertools import islice
         rows=list(islice(steps or (),257))
         if not rows or len(rows)>256:
@@ -848,9 +852,11 @@ class TaskQueue:
         return added
 
     def remove(self, task_id: str) -> bool:
+        if self._storage_fault:
+            return False
         for index, task in enumerate(self.tasks):
             if task.id == task_id:
-                if task.active:
+                if task.active or task.recovery_required:
                     return False
                 del self.tasks[index]
                 if task.status==DONE and not task.recovery_required:
@@ -869,12 +875,14 @@ class TaskQueue:
 
     def clear_finished(self, chat_id: str = "") -> int:
         """Прибрати завершені кроки. З ``chat_id`` — лише цього чату."""
-        keep = {PENDING, ANALYZING, RUNNING, VERIFYING}
+        if self._storage_fault:
+            return 0
+        keep = {PENDING, ANALYZING, RUNNING, VERIFYING, PAUSED}
         mine = str(chat_id or "").strip()
         before = len(self.tasks)
         kept: list[QueueTask] = []
         for task in self.tasks:
-            if task.status in keep:
+            if task.status in keep or task.recovery_required:
                 kept.append(task)
                 continue
             if mine and str(getattr(task, "chat_id", "") or "") != mine:
@@ -1138,7 +1146,8 @@ class TaskQueue:
     def mark_running(self, task_id: str) -> Optional[QueueTask]:
         """Почати виконання задачі (лічильник спроб зростає)."""
         task = self.get(task_id)
-        if task is None:
+        if (task is None or task.status!=PENDING or self.paused or self._storage_fault
+                or self.running_id or not self.is_ready(task)):
             return None
         task.status = RUNNING
         task.started_at = time.time()
@@ -1161,7 +1170,7 @@ class TaskQueue:
         task = self.get(task_id)
         if task is None:
             return False
-        if status not in (ANALYZING, RUNNING, VERIFYING):
+        if self.running_id!=task_id or not task.active or status not in (ANALYZING, RUNNING, VERIFYING):
             return False
         task.status = status
         if step:
@@ -1241,7 +1250,7 @@ class TaskQueue:
     def retry(self, task_id: str) -> bool:
         """Повернути задачу в чергу (невдалу, скасовану або призупинену)."""
         task = self.get(task_id)
-        if task is None or task.active:
+        if task is None or task.active or self._storage_fault:
             return False
         task.status = PENDING
         task.started_at = 0.0
@@ -1306,8 +1315,12 @@ class TaskQueue:
         self._changed()
         return True
 
+    @property
+    def storage_fault(self) -> bool:
+        return self._storage_fault
+
     def set_paused(self, paused: bool) -> None:
-        self.paused = bool(paused)
+        self.paused = self._storage_fault or bool(paused)
         self._changed()
 
     def toggle_paused(self) -> bool:

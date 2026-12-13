@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-02 validate chat ownership and operation receipt state before task acceptance.
+# Scope: IDE-02 dispatch and receipt acceptance fences, no resume while storage fault is latched.
 """Виконавець плану: веде чергу крок за кроком реальними діями агента.
 
 Це «диригент» між трьома речами, які вже є в проєкті:
@@ -396,7 +396,7 @@ class QueueExecutor:
             return None
         if self.chat_id_provider is not None and (not self.chat_id() or task.chat_id!=self.chat_id()):
             return None
-        if self.queue.paused or self.queue.running_id or self.queue._storage_fault:
+        if self.queue.paused or self.queue.running_id or self.queue.storage_fault:
             return None
         if self.busy:
             self._notify("Агент зайнятий — дочекаюсь завершення поточного кроку.")
@@ -421,8 +421,9 @@ class QueueExecutor:
             task.recovery_required=True
             self.queue.mark_paused(task.id,"Queue persistence unavailable")
             return None
-        self.queue.set_stage(task.id, queue_engine.ANALYZING,
-                             step="аналізую завдання кроку")
+        if not self.queue.set_stage(task.id,queue_engine.ANALYZING,step="аналізую завдання кроку") or self.queue.paused:
+            self.queue.mark_paused(task.id,"Queue dispatch not confirmed")
+            return None
         self.current_id = task.id
         self.stopped = False
         self._changed()
@@ -672,6 +673,9 @@ class QueueExecutor:
 
     def resume(self) -> bool:
         """Продовжити виконання після зупинки або паузи."""
+        if self.queue.storage_fault:
+            self._notify("Queue storage requires reconciliation / Потрібне відновлення черги")
+            return False
         changed = False
         self.stopped = False
         if self.queue.paused:

@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-06/08 scope visible queue and actions to active chat, retain input when storage unavailable.
 """Панель «Черга завдань»: список задач агента й керування виконанням.
 
 Задачі виконуються послідовно тим самим агентом. Панель нічого не знає про
@@ -40,7 +42,12 @@ class QueuePanel(tk.Frame):
         self._rows: dict[str, tk.Frame] = {}
         self._build()
         self.queue.on_change = self.refresh
+        self.bind("<Destroy>",self._destroyed,add="+")
         self.refresh()
+
+    def _destroyed(self,event):
+        if event.widget is self and self.queue.on_change==self.refresh:
+            self.queue.on_change=None
 
     # ── побудова ───────────────────────────────────────────────────────────
     def _build(self) -> None:
@@ -101,13 +108,17 @@ class QueuePanel(tk.Frame):
         if not text:
             self.entry.focus_set()
             return
-        self.entry.delete(0, "end")
+        if self.queue.storage_fault or (self.chat_id_provider is not None and not self._chat_id()):
+            self._notify("Черга або чат недоступні / Queue or chat unavailable")
+            return
         tasks = queue_engine.split_batch(text)
         added = 0
         chat_id = self._chat_id()
         for item in tasks:
-            if self.queue.add(item, chat_id=chat_id):
-                added += 1
+            if self.queue.add(item,chat_id=chat_id,origin=queue_engine.ORIGIN_USER):
+                added+=1
+        if added==len(tasks) and not self.queue.storage_fault:
+            self.entry.delete(0,"end")
         self._notify(f"Додано в чергу: {added}")
         self.refresh()
         # Бейдж у композері має оновитись одразу, інакше показує старе число.
@@ -132,6 +143,8 @@ class QueuePanel(tk.Frame):
         """Додати задачу ззовні (з чату або скіла)."""
         added = 0
         target = str(chat_id or self._chat_id())
+        if self.queue.storage_fault or (self.chat_id_provider is not None and not target):
+            return 0
         for item in queue_engine.split_batch(text):
             if self.queue.add(item, skill=skill, chat_id=target):
                 added += 1
@@ -140,12 +153,19 @@ class QueuePanel(tk.Frame):
         return added
 
     def _maybe_autorun(self) -> None:
-        if self.queue.paused or self.queue.running_id:
+        if self.queue.storage_fault or self.queue.paused or self.queue.running_id:
+            return
+        if self.chat_id_provider is not None and not self._chat_id():
             return
         if self.on_run_next:
             self.on_run_next()
 
     def _run_next(self) -> None:
+        if self.queue.storage_fault:
+            self._notify("Потрібне відновлення черги / Queue recovery required")
+            return
+        if self.chat_id_provider is not None and not self._chat_id():
+            return
         if self.queue.paused:
             self.queue.set_paused(False)
             self.refresh()
@@ -162,13 +182,18 @@ class QueuePanel(tk.Frame):
             self._maybe_autorun()
 
     def _clear_done(self) -> None:
-        removed = self.queue.clear_finished()
+        chat=self._chat_id()
+        if self.chat_id_provider is not None and not chat:
+            return
+        removed=self.queue.clear_finished(chat)
         self._notify(f"Прибрано завершених задач: {removed}")
         self.refresh()
 
     def _task_menu(self, task: queue_engine.QueueTask, event) -> None:
+        if task not in self._visible_tasks():
+            return
         items: list[tuple[str, Optional[Callable[[], None]]]] = []
-        if task.status in {DONE, FAILED, CANCELLED}:
+        if task.status in {DONE, FAILED, CANCELLED, queue_engine.PAUSED}:
             items.append(("Повторити", lambda: (self.queue.retry(task.id), self._maybe_autorun())))
         if task.status == PENDING:
             items.append(("Скасувати", lambda: self.queue.cancel(task.id)))
@@ -180,7 +205,14 @@ class QueuePanel(tk.Frame):
         widgets.context_menu(self, items, event)
 
     # ── малювання ──────────────────────────────────────────────────────────
+    def _visible_tasks(self):
+        chat=self._chat_id()
+        if self.chat_id_provider is None:
+            return list(self.queue.tasks)
+        return [t for t in self.queue.tasks if chat and t.chat_id==chat]
+
     def refresh(self) -> None:
+        tasks=self._visible_tasks()
         for row in self._rows.values():
             try:
                 row.destroy()
@@ -188,9 +220,10 @@ class QueuePanel(tk.Frame):
                 pass
         self._rows.clear()
 
-        counts = self.queue.counts()
-        self.count_label.configure(
-            text=f"{len(self.queue.tasks)} задач · готово {counts[DONE]} · чекає {counts[PENDING]}")
+        done=sum(t.status==DONE for t in tasks)
+        pending=sum(t.status==PENDING for t in tasks)
+        self.count_label.configure(text=("Відновлення / Recovery required" if self.queue.storage_fault
+            else f"{len(tasks)} задач · готово {done} · чекає {pending}"))
         self.pause_btn.configure(text="▶ Продовжити" if self.queue.paused else "⏸ Пауза")
         # Порожня підказка має зникати, щойно є задачі. Раніше умова
         # перевіряла ``winfo_ismapped()``: у прихованому вікні (і під час
@@ -202,12 +235,12 @@ class QueuePanel(tk.Frame):
             packed = bool(self.empty.winfo_manager())
         except tk.TclError:
             packed = False
-        if self.queue.tasks and packed:
+        if tasks and packed:
             self.empty.pack_forget()
-        elif not self.queue.tasks and not packed:
+        elif not tasks and not packed:
             self.empty.pack(anchor="w", padx=6, pady=10)
 
-        for index, task in enumerate(self.queue.tasks):
+        for index, task in enumerate(tasks):
             self._rows[task.id] = self._row(task, index)
 
     def _row(self, task: queue_engine.QueueTask, index: int) -> tk.Frame:
