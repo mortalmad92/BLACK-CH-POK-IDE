@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-06 safely restore invalid display size and profile preferences.
 """Готові профілі робочого простору.
 
 Профіль — це набір чисел для панелей (ширини, висоти) плюс те, які панелі
@@ -14,7 +16,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 
@@ -139,7 +141,7 @@ _BY_KEY = {profile.key: profile for profile in PROFILES}
 
 def get(key: str) -> LayoutProfile | None:
     """Профіль за ключем (або ``None``)."""
-    return _BY_KEY.get((key or "").strip().lower())
+    return _BY_KEY.get(key.strip().lower()) if isinstance(key,str) else None
 
 
 def for_window(width: int, height: int) -> LayoutProfile:
@@ -151,7 +153,9 @@ def for_window(width: int, height: int) -> LayoutProfile:
     try:
         width = int(width)
         height = int(height)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        return AI_AGENT
+    if width <= 0 or height <= 0:
         return AI_AGENT
     if width >= 2400 and height >= 1200:
         return WEB_DEV
@@ -170,7 +174,10 @@ def preferred_chat_width(profile: LayoutProfile, width: int) -> int:
     """
     if profile.key == "minimal":
         return profile.chat_width
-    total = max(0, int(width))
+    try:
+        total = max(0, int(width))
+    except (TypeError, ValueError, OverflowError):
+        return profile.chat_width
     return max(profile.chat_width, min(860, round(total * profile.chat_share)))
 
 
@@ -190,4 +197,5 @@ __all__ = [
     "for_window",
     "get",
     "labels",
+    "preferred_chat_width",
 ]

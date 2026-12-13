@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-15 escalate security-critical module changes and malformed dependency edge shapes.
 """Conservative incremental verification planning for remote CodeMesh runners.
 
 A dependency index is evidence only if produced from the exact approved
@@ -36,6 +38,7 @@ class IndexedFile:
             raise ValueError("Invalid risk tag")
         for values in (self.imports, self.tests):
             if (type(values) is not tuple or len(values)>MAX_NODES
+                    or any(type(value) is not str for value in values)
                     or len(set(values)) != len(values)):
                 raise ValueError("Invalid index edge collection")
         for name in self.imports:
@@ -89,6 +92,8 @@ def _critical_path(path):
                      "cargo.toml", "cargo.lock", "requirements.txt",
                      "dockerfile", "makefile", "tsconfig.json")
             or name.endswith((".lock", ".sql")) or name.startswith("requirements")
+            or name.startswith(("guardian_", "encrypted_", "wallet_", "ledger_", "chain_"))
+            or name in ("secrets.py","skill_security.py","endpoint_security.py","provider_admission.py")
             or any(part in path.casefold().split("/") for part in
                    ("wallet", "chain", "auth", "security", "migrations")))
 
@@ -147,7 +152,10 @@ def evidence_cache_key(*, policy, checker, toolchain, environment, test_plan,
     if type(inputs) is not tuple or not 1<=len(inputs)<=MAX_NODES:
         raise ValueError("Invalid input collection")
     seen = set()
-    for path, digest in inputs:
+    for item in inputs:
+        if type(item) is not tuple or len(item)!=2:
+            raise ValueError("Invalid input pair")
+        path,digest=item
         safe_relative_path(path)
         digest_value(digest)
         if path.casefold() in seen:

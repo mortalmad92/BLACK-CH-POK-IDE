@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-04/18 enforce exact typed acknowledgements and final consent/stop checks.
 """Thin consumer client for the scoped testnet service.
 
 Use from an IDE background thread, not a UI callback. Only networking, small
@@ -22,7 +24,9 @@ class ThinClient:
     def __init__(self, transport, *, authorized_jobs, authorized_blobs, privacy=None):
         if not isinstance(transport, TestnetClient):
             raise ValueError("Expected configured testnet transport")
-        if len(authorized_jobs)>4096 or len(authorized_blobs)>2048:
+        if (type(authorized_jobs) not in (tuple,list,set,frozenset)
+                or type(authorized_blobs) not in (tuple,list,set,frozenset)
+                or len(authorized_jobs)>4096 or len(authorized_blobs)>2048):
             raise ValueError("Scope budget exceeded")
         if privacy is not None and (type(privacy) is not DisclosurePolicy
                 or privacy.manifest != transport.manifest):
@@ -99,6 +103,8 @@ class ThinClient:
         offset = integer(reply.get("received"),0,size)
         if offset != size and offset % MAX_CHUNK:
             raise ValueError("Invalid resume offset")
+        if should_stop():
+            return False
         stream.seek(offset)
         while offset<size:
             if should_stop():
@@ -114,13 +120,18 @@ class ThinClient:
                 "offset":offset,"data":base64.b64encode(chunk).decode("ascii"),
                 "chunk_digest":sha256(chunk).hexdigest()}, request=request)
             offset += count
-            if (response.get("received") != offset
+            if (integer(response.get("received"),0,size) != offset
                     or response.get("complete") is not (offset==size)):
                 raise ValueError("Invalid transfer acknowledgement")
-        return True
+        if should_stop():
+            return False
+        self._disclosure(request)
+        return not should_stop()
 
     def result(self, job, *, should_stop=lambda:False):
         """Fetch and hash one bounded candidate; it is NOT accepted code."""
+        if should_stop():
+            return None
         status = self.status(job)
         if status["state"]!="completed":
             return None
@@ -131,10 +142,10 @@ class ThinClient:
                 return None
             body = self.transport.exchange("result",
                 canonical({"job":job,"offset":offset}))
-            if len(body)!=min(MAX_CHUNK,size-offset):
+            if type(body) is not bytes or len(body)!=min(MAX_CHUNK,size-offset):
                 raise ValueError("Unexpected result chunk size")
             chunks.append(body)
         result = b"".join(chunks)
         if sha256(result).hexdigest()!=status["digest"]:
             raise ValueError("Candidate result hash mismatch")
-        return result
+        return None if should_stop() else result

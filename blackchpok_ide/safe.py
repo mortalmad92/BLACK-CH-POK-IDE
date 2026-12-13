@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-02/06 serialize diagnostic registry updates and redact obvious credential patterns in failure messages.
 """Безпечний виклик зворотних викликів: падає — але лишає слід.
 
 Проблема, яку лікує модуль. Панелі IDE викликають колбеки оболонки
@@ -18,6 +20,9 @@
 from __future__ import annotations
 
 import logging
+from threading import RLock
+
+from .secrets import redact
 from typing import Any, Callable, Optional
 
 LOG = logging.getLogger("blackchpok.ui")
@@ -44,11 +49,11 @@ def call(
         return func(*args, **kwargs)
     except Exception as exc:  # noqa: BLE001 - навмисно ловимо все
         label = where or getattr(func, "__name__", "зворотний виклик")
-        LOG.warning("Збій у «%s»: %s", label, exc, exc_info=True)
+        LOG.warning("Збій у «%s»: %s: %s", redact(str(label)), type(exc).__name__, _failure_text(exc))
         record_failure(label, exc)
         if on_error is not None:
             try:
-                on_error(f"Не вдалось: {label} ({type(exc).__name__})")
+                on_error(f"Не вдалось: {redact(str(label))} ({type(exc).__name__})")
             except Exception:  # noqa: BLE001 - сама обробка не має падати
                 pass
         return default
@@ -78,6 +83,14 @@ MAX_REMEMBERED = 200
 _FAILURES: list[tuple[float, str, str, str]] = []
 #: Скільком підписникам уже сказали про збій.
 _LISTENERS: list[Callable[[int], None]] = []
+_FAILURE_LOCK = RLock()
+
+
+def _failure_text(exc):
+    try:
+        return " ".join(redact(str(exc)).split())[:200]
+    except Exception:
+        return type(exc).__name__
 
 
 def record_failure(where: str, exc: BaseException) -> None:
@@ -90,13 +103,15 @@ def record_failure(where: str, exc: BaseException) -> None:
     """
     import time
 
-    label = " ".join((where or "невідома дія").split())[:120]
+    label = " ".join(redact(str(where or "невідома дія")).split())[:120]
     kind = type(exc).__name__
-    text = " ".join(str(exc).split())[:200]
-    _FAILURES.append((time.time(), label, kind, text))
-    del _FAILURES[:-MAX_REMEMBERED]
-    count = len(_FAILURES)
-    for listener in list(_LISTENERS):
+    text = _failure_text(exc)
+    with _FAILURE_LOCK:
+        _FAILURES.append((time.time(), label, kind, text))
+        del _FAILURES[:-MAX_REMEMBERED]
+        count = len(_FAILURES)
+        listeners = tuple(_LISTENERS)
+    for listener in listeners:
         try:
             listener(count)
         except Exception:  # noqa: BLE001 - підписник не має ламати облік
@@ -105,30 +120,36 @@ def record_failure(where: str, exc: BaseException) -> None:
 
 def failures() -> list[tuple[float, str, str, str]]:
     """Останні приховані збої (найновіші в кінці)."""
-    return list(_FAILURES)
+    with _FAILURE_LOCK:
+        return list(_FAILURES)
 
 
 def failure_count() -> int:
     """Скільки прихованих збоїв сталося від старту."""
-    return len(_FAILURES)
+    with _FAILURE_LOCK:
+        return len(_FAILURES)
 
 
 def clear_failures() -> None:
     """Скинути реєстр (кнопка «Очистити» у вікні збоїв)."""
-    _FAILURES.clear()
+    with _FAILURE_LOCK:
+        _FAILURES.clear()
 
 
 def on_failure(listener: Callable[[int], None]) -> None:
     """Підписатись на збої: слухач отримує нову кількість."""
-    _LISTENERS.append(listener)
+    with _FAILURE_LOCK:
+        if listener not in _LISTENERS:
+            _LISTENERS.append(listener)
 
 
 def forget_listener(listener: Callable[[int], None]) -> None:
     """Відписатись (при закритті вікна)."""
-    try:
-        _LISTENERS.remove(listener)
-    except ValueError:
-        pass
+    with _FAILURE_LOCK:
+        try:
+            _LISTENERS.remove(listener)
+        except ValueError:
+            pass
 
 
 __all__ = [

@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: SEC-02 CHAIN-03 verify bounded exact archive reads and release temporary link before publication check.
 """Portable signed historical review archive. Never imports or activates state."""
 from __future__ import annotations
 
@@ -49,11 +51,10 @@ def decode_bundle(data: bytes) -> tuple[bytes, dict]:
 
 
 def _read_bundle(path: Path) -> bytes:
-    if (not path.name.endswith(".chpok-review.json")
-            or path.is_symlink() or not path.is_file()):
+    if not path.name.endswith(".chpok-review.json"):
         raise OSError("Review bundle unavailable.")
-    with path.open("rb") as stream:
-        return stream.read(MAX_BUNDLE_BYTES + 1)
+    from .skill_security import read_bounded_bytes
+    return read_bounded_bytes(path,path.parent,limit=MAX_BUNDLE_BYTES)
 
 
 def inspect_bundle(path: Path) -> dict:
@@ -91,12 +92,17 @@ def _publish_new_bundle(folder: Path, data: bytes) -> Path:
             stream.flush()
             os.fsync(stream.fileno())
         os.link(temporary, target)
+        temporary.unlink()
+        temporary = None
         if _read_bundle(target) != data:
             raise OSError("Review bundle publication uncertain.")
         return target
     finally:
         if temporary is not None:
-            temporary.unlink(missing_ok=True)
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def export_pinned_review(chain, folder: Path, *, consent: bool = False) -> Path:

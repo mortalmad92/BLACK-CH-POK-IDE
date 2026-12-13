@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-18/19 stop before remote status and validate exact media chunk length.
 """Thin consumer for one preprovisioned signed multimodal testnet job.
 
 Only transfer, bounded hashes and cheap PNG inspection on the consumer.
@@ -67,7 +69,10 @@ class MediaClient:
         while offset<blob.size:
             if stop():
                 return False
-            chunk=stream.read(min(MAX_CHUNK,blob.size-offset))
+            expected = min(MAX_CHUNK,blob.size-offset)
+            chunk=stream.read(expected)
+            if type(chunk) is not bytes or len(chunk)!=expected:
+                raise ValueError("Local media snapshot changed or incomplete")
             self.policy.authorize_chunk(recipient=self.transport.peer_key,
                 digest=digest,offset=offset,body=chunk)
             reply=self._control("blob",{"op":"put","digest":digest,"offset":offset,
@@ -93,6 +98,8 @@ class MediaClient:
 
     def result(self,*,stop=lambda:False):
         """Retrieve an unaccepted result; never fully decode pixels here."""
+        if stop():
+            return None
         report=self.status()
         if report["state"]!="completed":
             return None
@@ -124,6 +131,9 @@ class MediaClient:
                 if type(raw) is not bytes or len(raw)!=min(MAX_CHUNK,item["size"]-offset):
                     raise ValueError("Unexpected output chunk")
                 chunks.append(raw)
+            if stop():
+                return None
+            self.policy.authorize(recipient=self.transport.peer_key)
             body=b"".join(chunks)
             if sha256(body).hexdigest()!=item["digest"]:
                 raise ValueError("Output hash mismatch")
