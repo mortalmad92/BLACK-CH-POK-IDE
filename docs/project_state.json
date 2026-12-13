@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-13T08:21:55+00:00",
-  "last_code_sha": "ce03425c6436800d3ce088db0f3da6e65c1f2a7b",
+  "updated_at": "2026-12-13T08:26:00+00:00",
+  "last_code_sha": "4d1496edcacbe9d452aa9224146dc8803380d43b",
   "source_code_sha": "f4367bd54ef316be7d7047b288aa602dcee0055d",
   "integrated_code_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
   "code_provenance": {
@@ -17,10 +17,10 @@
   "work_branch": "integration/acceptance-20261213",
   "canonical_branch": "integration/design-and-blockchain",
   "pull_request": {
-    "number": 29,
-    "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/29",
-    "state": "merged",
-    "head": "automation/agent-runtime",
+    "number": 30,
+    "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/30",
+    "state": "open",
+    "head": "integration/acceptance-20261213",
     "base": "integration/design-and-blockchain"
   },
   "evidence": [
@@ -1828,6 +1828,30 @@
       "observed_at": "2026-12-13T08:21:55+00:00",
       "environment": "Windows, Python 3.12.14, isolated profiles, synthetic loopback",
       "summary": "Windows run_tests.py all -v: 999 discovered, 998 passed, 1 POSIX-only skip. Light Node 15 passed separately. ide_startup_smoke.py --windows-isolated confirmed window and normal close. Worker sources: W02 83afa7b, W03 b1a04cd, W05 9ab2d7a, W07 1f76673, W08 17338d2, W09 c1c8f22. No product changes in W01/W04/W06 source branches. Candidate adds W01 behavior. PR CI, real models, remote execution and platform acceptance outstanding."
+    },
+    {
+      "id": "windows-studio-budget-4d1496e",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "4d1496edcacbe9d452aa9224146dc8803380d43b",
+      "subject_tree_sha": "68e0fca6848e2ab7a05cab07b83f3bfb3f247fdf",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/4d1496edcacbe9d452aa9224146dc8803380d43b",
+      "scope": [
+        "S1",
+        "S2",
+        "IDE-02",
+        "IDE-03",
+        "IDE-08",
+        "GPU-17",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "skips": 0,
+      "observed_at": "2026-12-13T08:26:00+00:00",
+      "environment": "Windows, Python 3.12.14, isolated profiles",
+      "summary": "W04 and W06: 16 registry tests, 8 Studio state tests, 5 bilingual catalog tests, one new Tk code Studio test passed. IDE window smoke confirmed startup and close. Check CI on updated PR #30. No evidence of real model or WAN operation."
     }
   ],
   "requirements": [
@@ -2794,15 +2818,17 @@
     {
       "id": "AUTO-W04-TOOL-BUDGET",
       "title": "BlackChpok — інструменти агента",
-      "status": "todo",
+      "status": "review",
       "scope": [
         "S1",
         "IDE-03",
         "QA-01"
       ],
-      "next_action": "Initial task for w04 in automation/w04-tool-budget; current self-selected task/scope and ready source SHAs are in docs/automation_runs/w04.json on that branch. Перевір eager_schemas: перша завелика external schema не повинна безпідставно прибирати пізніші інструменти, які вміщуються у бюджет. Реалізуй детермінований добір із пріоритетом core/explicitly loaded/discovery tools; збережи точні бюджетні межі, дозволи та семантику виконання. Перевір конкретну втрату доступного інструмента, а не лише число тестів. After finishing or a real blocker, independently select the next ready roadmap implementation and publish a bounded code batch for coordinator integration.",
+      "next_action": "Verify PR #30 CI and review 4d1496edcacbe9d452aa9224146dc8803380d43b. Exercise real model contexts and code sessions before acceptance.",
       "blocker": "",
-      "evidence_ids": [],
+      "evidence_ids": [
+        "windows-studio-budget-4d1496e"
+      ],
       "affected_paths": [
         "blackchpok_ide/tool_lazy.py",
         "tests/test_tool_registry_budget.py"
@@ -2835,7 +2861,7 @@
     {
       "id": "AUTO-W06-STUDIO-CODE",
       "title": "BlackChpok — Live Studio",
-      "status": "todo",
+      "status": "review",
       "scope": [
         "S1",
         "S2",
@@ -2843,9 +2869,11 @@
         "GPU-17",
         "QA-01"
       ],
-      "next_action": "Initial task for w06 in automation/w06-studio-code; current self-selected task/scope and ready source SHAs are in docs/automation_runs/w06.json on that branch. Додай chat-bound read-only відображення звичайної code-сесії CodeMesh у наявному embedded Studio на підставі справжніх snapshot-контрактів. Зараз MeshSession підтримує code і mixed, а Studio-підключення обмежене mixed; звір актуальний код. Розділяй pieces_verified, accepted, delivered і payment; без вигаданих станів. Реалізуй потрібні host glue і нові переклади у своїй гілці; познач спільні файли для інтеграції. Жодних окремих вікон. After finishing or a real blocker, independently select the next ready roadmap implementation and publish a bounded code batch for coordinator integration.",
+      "next_action": "Verify PR #30 CI and review 4d1496edcacbe9d452aa9224146dc8803380d43b. Exercise real model contexts and code sessions before acceptance.",
       "blocker": "",
-      "evidence_ids": [],
+      "evidence_ids": [
+        "windows-studio-budget-4d1496e"
+      ],
       "affected_paths": [
         "blackchpok_ide/live_studio.py",
         "blackchpok_ide/live_studio_state.py",
@@ -2965,7 +2993,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "ce03425c6436800d3ce088db0f3da6e65c1f2a7b",
+    "expected_ref": "4d1496edcacbe9d452aa9224146dc8803380d43b",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
