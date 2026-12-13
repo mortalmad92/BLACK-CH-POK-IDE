@@ -241,5 +241,57 @@ class GuardianBundleTests(unittest.TestCase):
                                                    root=self.root, mode=permissions.FULL).allowed)
 
 
+class GuardianLaunchTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        scanner = patch("blackchpok_ide.endpoint_security.scan_findings", return_value=())
+        scanner.start()
+        self.addCleanup(scanner.stop)
+
+    def test_npm_lifecycle_hooks_block_before_managed_spawn(self):
+        import json
+        from blackchpok_ide import web_server
+        manifest = self.root / "package.json"
+        manifest.write_text(json.dumps({"scripts": {"dev": "vite", "predev": "powershell -EncodedCommand TEST"}}), encoding="utf-8")
+        recipe = web_server.Recipe(kind=web_server.NODE, command=["npm", "run", "dev"],
+                                   cwd=str(self.root), port=8765)
+        with patch("blackchpok_ide.web_server.subprocess.Popen") as spawn:
+            ok, message = web_server.DevServer(recipe).start()
+            self.assertFalse(ok)
+            self.assertIn("npm-script-blocked", message)
+            spawn.assert_not_called()
+
+    def test_npm_duplicate_manifest_and_normal_scripts(self):
+        from blackchpok_ide.guardian_launch import npm_findings
+        path = self.root / "package.json"
+        path.write_text('{"scripts":{"dev":"vite","dev":"other"}}', encoding="utf-8")
+        self.assertTrue(npm_findings(self.root))
+        path.write_text('{"scripts":{"dev":"vite","test":"vitest run"}}', encoding="utf-8")
+        self.assertEqual(npm_findings(self.root), ())
+
+    def test_python_entry_blocked_by_endpoint_scan_before_spawn(self):
+        from blackchpok_ide import web_server
+        (self.root / "app.py").write_text("print('synthetic fixture')", encoding="utf-8")
+        recipe = web_server.Recipe(kind=web_server.PYTHON, command=["python", "app.py"],
+                                   cwd=str(self.root), entry="app.py", port=8765)
+        with patch("blackchpok_ide.endpoint_security.scan_findings", side_effect=[(), ("amsi-malware",)]):
+            with patch("blackchpok_ide.web_server.subprocess.Popen") as spawn:
+                ok, message = web_server.DevServer(recipe).start()
+                self.assertFalse(ok)
+                self.assertIn("launch-entry-blocked", message)
+                spawn.assert_not_called()
+
+    def test_endpoint_scan_blocks_direct_command_before_spawn(self):
+        from blackchpok_ide.agent_tools import ToolRegistry, ToolError
+        registry = ToolRegistry(self.root)
+        with patch("blackchpok_ide.endpoint_security.scan_findings", return_value=("amsi-admin-block",)):
+            with patch("blackchpok_ide.agent_tools.subprocess.Popen") as spawn:
+                with self.assertRaises(ToolError):
+                    registry.run_command("python -m unittest")
+                spawn.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

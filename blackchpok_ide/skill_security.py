@@ -78,7 +78,7 @@ def checked_skill_path(path: Path, root: Path) -> Path:
     return candidate
 
 
-def read_skill_text(path: Path, root: Path) -> str:
+def read_bounded_text(path: Path, root: Path) -> str:
     candidate = checked_skill_path(path, root)
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     before = candidate.lstat()
@@ -99,7 +99,11 @@ def read_skill_text(path: Path, root: Path) -> str:
         raise PermissionError("skill-file-changed")
     if len(data) > MAX_SKILL_BYTES:
         raise PermissionError("skill-too-large")
-    text = data.decode("utf-8", errors="strict")
+    return data.decode("utf-8", errors="strict")
+
+
+def read_skill_text(path: Path, root: Path) -> str:
+    text = read_bounded_text(path, root)
     findings = skill_findings(text)
     if findings:
         raise PermissionError(",".join(findings))

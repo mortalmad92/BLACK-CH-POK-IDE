@@ -1038,12 +1038,19 @@ class ToolRegistry:
             raise ToolError("Користувач відхилив виконання команди.",
                             code=Code.PERMISSION_DENIED.value,
                             details={"not_executed": True})
+        from .guardian_launch import text_findings
+        effective_command = unwrap_shell_prefix(command)
+        findings = text_findings(effective_command)
+        if findings:
+            raise ToolError("Guardian: command preflight blocked (" + ", ".join(findings) + ").",
+                            code=Code.PERMISSION_DENIED.value,
+                            details={"not_executed": True, "guardian_blocked": True})
         timeout = max(5, min(int(timeout or 120), 900))
         try:
             # ``Popen`` замість ``run``: потрібен PID, щоб при таймауті
             # вбити ДЕРЕВО процесів, а не лише оболонку.
             proc = subprocess.Popen(
-                unwrap_shell_prefix(command),
+                effective_command,
                 shell=True,
                 cwd=str(workdir),
                 stdout=subprocess.PIPE,

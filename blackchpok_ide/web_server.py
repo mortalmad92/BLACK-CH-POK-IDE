@@ -503,10 +503,17 @@ class DevServer:
             return self._start_static()
         if not self.recipe.command:
             return False, self.recipe.reason or "Немає команди для запуску."
+        from .guardian_launch import managed_findings
+        command = tuple(self.recipe.command)
+        cwd = self.recipe.cwd or None
+        findings = managed_findings(command, Path(cwd or "."), kind=self.recipe.kind,
+                                    entry=self.recipe.entry)
+        if findings:
+            return False, "Guardian: managed launch blocked (" + ", ".join(findings) + ")."
         try:
             self.process = subprocess.Popen(
-                self.recipe.command,
-                cwd=self.recipe.cwd or None,
+                list(command),
+                cwd=cwd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
