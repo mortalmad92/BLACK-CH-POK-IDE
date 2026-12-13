@@ -2205,3 +2205,53 @@ class NativeChatBoundaryTests(unittest.TestCase):
         from blackchpok_ide import tool_dialect
         body = '<|DSML| invoke name="read_file"><|DSML| parameter name="path" string="true">a'
         self.assertEqual(tool_dialect.extract_native_calls(body, {"read_file"}), [])
+
+
+class NativeVisionLifecycleTests(unittest.TestCase):
+    def test_vision_uses_requested_bos_and_batch_without_expansion(self):
+        import ctypes
+        from blackchpok_ide.native import vision
+        projector = vision.MtmdVision(Path("."), "", 1)
+        lib = Mock()
+        projector.lib, projector.ctx = lib, 2
+        lib.mtmd_bitmap_init.return_value = 3
+        lib.mtmd_input_chunks_init.return_value = 4
+        lib.mtmd_tokenize.return_value = 0
+        def tokenize(ctx, chunks, inp, bitmaps, count):
+            data = ctypes.cast(inp, ctypes.POINTER(vision._MtmdInputText)).contents
+            self.assertFalse(data.add_special)
+            return 0
+        def evaluate(ctx, model, chunks, pos, seq, batch, last, past):
+            self.assertEqual(batch, 8)
+            ctypes.cast(past, ctypes.POINTER(ctypes.c_int32)).contents.value = 5
+            return 0
+        lib.mtmd_tokenize.side_effect = tokenize
+        lib.mtmd_helper_eval_chunks.side_effect = evaluate
+        with patch.object(vision, "_decode_to_rgb", return_value=(1, 1, b"abc")):
+            self.assertEqual(projector.eval_prompt_with_images(
+                context_handle=1, prompt=projector.marker, image_blobs=[b"fixture"],
+                n_batch=8, add_bos=False), 5)
+        lib.mtmd_input_chunks_free.assert_called_once()
+        lib.mtmd_bitmap_free.assert_called_once()
+
+    def test_cancel_before_vision_allocation(self):
+        from blackchpok_ide.native import vision
+        projector = vision.MtmdVision(Path("."), "", 1)
+        projector.lib, projector.ctx = Mock(), 2
+        self.assertEqual(projector.eval_prompt_with_images(
+            context_handle=1, prompt=projector.marker, image_blobs=[b"fixture"],
+            should_stop=lambda: True), -1)
+        projector.lib.mtmd_bitmap_init.assert_not_called()
+
+    def test_freed_vision_does_not_enter_backend(self):
+        from blackchpok_ide.native import vision
+        projector = vision.MtmdVision(Path("."), "", 1)
+        lib = Mock()
+        projector.lib, projector.ctx = lib, 2
+        projector.free()
+        projector.free()
+        self.assertFalse(projector.ready)
+        self.assertEqual(projector.eval_prompt_with_images(
+            context_handle=1, prompt=projector.marker, image_blobs=[b"fixture"]), -1)
+        lib.mtmd_free.assert_called_once()
+        lib.mtmd_bitmap_init.assert_not_called()

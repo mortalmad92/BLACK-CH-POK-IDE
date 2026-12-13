@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-05 SEC-01 bounded image admission/decoding and exact marker matching.
 # Pass 65: release partially initialized projector on marker/setup failure.
+# Pass 80: projector lifetime, exact library folder, bounded evaluation and cancellation.
 # Remaining: physical projector ABI, model-specific geometry and hardware acceptance.
 from __future__ import annotations
 
@@ -9,6 +10,8 @@ import ctypes
 import io
 import logging
 import os
+import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -87,27 +90,40 @@ class MtmdVision:
         self.lib: ctypes.CDLL | None = None
         self.ctx: int = 0
         self.marker: str = "<__media__>"
+        self._lock = threading.RLock()
         if self.mmproj_path and Path(self.mmproj_path).is_file() and self.model_handle:
             self._init_ctx()
 
     def _init_ctx(self) -> None:
-        dll_file = self.runtime_dir / "mtmd.dll"
+        name = ("mtmd.dll" if os.name == "nt" else
+                "libmtmd.dylib" if sys.platform == "darwin" else "libmtmd.so")
+        dll_file = self.runtime_dir / name
         if not dll_file.is_file():
             return
         try:
-            if hasattr(os, "add_dll_directory"):
-                os.add_dll_directory(str(self.runtime_dir))
+            dll_file = dll_file.resolve(strict=True)
+            if not dll_file.is_relative_to(self.runtime_dir):
+                raise ValueError("Vision library points outside native runtime")
+            from ._bindings import _register_dll_dir
+            from .embeddings import model_revision
+            revision = model_revision(self.mmproj_path)
             lib = ctypes.CDLL(str(dll_file))
+            lib.mtmd_context_params_default.argtypes = []
             lib.mtmd_context_params_default.restype = _MtmdContextParams
             lib.mtmd_init_from_file.argtypes = [ctypes.c_char_p, ctypes.c_void_p, _MtmdContextParams]
             lib.mtmd_init_from_file.restype = ctypes.c_void_p
             lib.mtmd_free.argtypes = [ctypes.c_void_p]
+            lib.mtmd_free.restype = None
+            lib.mtmd_default_marker.argtypes = []
             lib.mtmd_default_marker.restype = ctypes.c_char_p
             lib.mtmd_bitmap_init.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_ubyte)]
             lib.mtmd_bitmap_init.restype = ctypes.c_void_p
             lib.mtmd_bitmap_free.argtypes = [ctypes.c_void_p]
+            lib.mtmd_bitmap_free.restype = None
+            lib.mtmd_input_chunks_init.argtypes = []
             lib.mtmd_input_chunks_init.restype = ctypes.c_void_p
             lib.mtmd_input_chunks_free.argtypes = [ctypes.c_void_p]
+            lib.mtmd_input_chunks_free.restype = None
             lib.mtmd_tokenize.argtypes = [
                 ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(_MtmdInputText),
                 ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t,
@@ -124,9 +140,14 @@ class MtmdVision:
                 return
             self.lib = lib
             self.ctx = int(ctx)
+            if model_revision(self.mmproj_path) != revision:
+                raise ValueError("Vision projector changed during initialization")
             mk = lib.mtmd_default_marker()
-            if mk:
-                self.marker = mk.decode("utf-8", errors="replace")
+            if not mk or len(mk) > 1024:
+                raise ValueError("Invalid vision marker")
+            self.marker = mk.decode("utf-8", errors="strict")
+            if not self.marker.strip() or "\x00" in self.marker:
+                raise ValueError("Invalid vision marker")
             _vdbg(f"INIT_OK mmproj={Path(self.mmproj_path).name} marker={self.marker!r}")
         except Exception as exc:  # noqa: BLE001
             LOG.warning("Failed to initialize mtmd.dll vision: %s", exc)
@@ -135,15 +156,15 @@ class MtmdVision:
 
     @property
     def ready(self) -> bool:
-        return bool(self.lib and self.ctx)
+        with self._lock:
+            return bool(self.lib and self.ctx)
 
     def free(self) -> None:
-        if self.lib and self.ctx:
-            try:
+        with self._lock:
+            if self.lib and self.ctx:
                 self.lib.mtmd_free(ctypes.c_void_p(self.ctx))
-            except Exception:  # noqa: BLE001
-                pass
-        self.ctx = 0
+            self.ctx = 0
+            self.model_handle = 0
 
     def extract_images(self,messages: list[dict[str,Any]]) -> tuple[list[dict[str,Any]],list[bytes]]:
         from .. import provider_adapters as adapters
@@ -187,44 +208,71 @@ class MtmdVision:
             return b""
 
     def eval_prompt_with_images(
-        self, *, context_handle: int, prompt: str, image_blobs: list[bytes], n_batch: int = 512, add_bos: bool = True
+        self, *, context_handle: int, prompt: str, image_blobs: list[bytes],
+        n_batch: int = 512, add_bos: bool = True, should_stop=None
     ) -> int:
-        if (not self.ready or not context_handle or not image_blobs
-                or not self.marker or prompt.count(self.marker)!=len(image_blobs)):
+        with self._lock:
+            return self._eval_locked(context_handle=context_handle, prompt=prompt,
+                                     image_blobs=image_blobs, n_batch=n_batch,
+                                     add_bos=add_bos, should_stop=should_stop)
+
+    def _eval_locked(self, *, context_handle, prompt, image_blobs, n_batch, add_bos, should_stop):
+        from .. import provider_adapters as adapters
+        def stopped():
+            return should_stop is not None and bool(should_stop())
+        if (not self.ready or not context_handle or not isinstance(image_blobs, list)
+                or not 1 <= len(image_blobs) <= adapters.MAX_INLINE_IMAGES
+                or type(n_batch) is not int or not 1 <= n_batch <= 65536
+                or not isinstance(prompt, str) or "\x00" in prompt
+                or len(prompt.encode("utf-8")) > 32 * 1024 * 1024
+                or not self.marker or prompt.count(self.marker) != len(image_blobs)
+                or stopped()):
+            return -1
+        if (any(type(blob) is not bytes or not 0 < len(blob) <= adapters.MAX_INLINE_IMAGE_BYTES
+                for blob in image_blobs)
+                or sum(map(len, image_blobs)) > adapters.MAX_INLINE_TOTAL_BYTES):
             return -1
         lib = self.lib
         assert lib is not None
         bitmaps: list[int] = []
+        pixel_buffers = []
         chunks = 0
         try:
             for blob in image_blobs:
+                if stopped():
+                    return -1
                 w, h, rgb_bytes = _decode_to_rgb(blob)
-                if w <= 0 or h <= 0 or not rgb_bytes:
+                if w <= 0 or h <= 0 or len(rgb_bytes) != w * h * 3:
                     _vdbg(f"DECODE_FAIL bytes={len(blob)}")
                     return -1
                 _vdbg(f"DECODE_OK {w}x{h}")
                 arr = (ctypes.c_ubyte * len(rgb_bytes)).from_buffer_copy(rgb_bytes)
+                pixel_buffers.append(arr)
                 bmp = lib.mtmd_bitmap_init(w, h, arr)
                 if not bmp:
                     return -1
                 bitmaps.append(int(bmp))
+            if stopped():
+                return -1
             chunks = int(lib.mtmd_input_chunks_init() or 0)
             if not chunks:
                 return -1
-            inp = _MtmdInputText(text=prompt.encode("utf-8"), add_special=True, parse_special=True)
+            inp = _MtmdInputText(text=prompt.encode("utf-8"), add_special=bool(add_bos), parse_special=True)
             bmp_arr = (ctypes.c_void_p * len(bitmaps))(*[ctypes.c_void_p(b) for b in bitmaps])
             _rc = int(lib.mtmd_tokenize(ctypes.c_void_p(self.ctx), ctypes.c_void_p(chunks), ctypes.byref(inp), bmp_arr, len(bitmaps)))
             _vdbg(f"TOKENIZE rc={_rc} marker_in_prompt={self.marker in prompt}")
             if _rc != 0:
                 LOG.warning("mtmd_tokenize failed rc=%s",_rc)
                 return -1
+            if stopped():
+                return -1
             new_n_past = ctypes.c_int32(0)
-            _erc = int(lib.mtmd_helper_eval_chunks(ctypes.c_void_p(self.ctx), ctypes.c_void_p(context_handle), ctypes.c_void_p(chunks), 0, 0, max(64, int(n_batch or 512)), True, ctypes.byref(new_n_past)))
+            _erc = int(lib.mtmd_helper_eval_chunks(ctypes.c_void_p(self.ctx), ctypes.c_void_p(context_handle), ctypes.c_void_p(chunks), 0, 0, n_batch, True, ctypes.byref(new_n_past)))
             if _erc != 0:
                 LOG.warning('mtmd_helper_eval_chunks rc=%s', _erc)
                 return -1
             _vdbg(f"EVAL_OK new_n_past={new_n_past.value}")
-            return int(new_n_past.value)
+            return -1 if stopped() or new_n_past.value <= 0 else int(new_n_past.value)
         finally:
             if chunks:
                 try: lib.mtmd_input_chunks_free(ctypes.c_void_p(chunks))

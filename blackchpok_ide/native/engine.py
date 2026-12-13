@@ -905,7 +905,8 @@ class NativeEngine:
                             LOG.warning("Vision projector failed structural preflight; vision disabled")
                             _mm = ""
                     vision = MtmdVision(
-                        Path(self.runtime_dir) if getattr(self, "runtime_dir", None) else Path("userdata/runtime"),
+                        lib.folder if isinstance(getattr(lib, "folder", None), Path)
+                        else Path(getattr(self, "runtime_dir", "userdata/runtime")),
                         _mm,
                         getattr(model, "handle", 0) or 0,
                     )
@@ -1225,7 +1226,11 @@ class NativeEngine:
                     vision_past=vision.eval_prompt_with_images(
                         context_handle=context.handle,prompt=prompt,image_blobs=image_blobs,
                         n_batch=int(getattr(context.options,"n_batch",512) or 512),
-                        add_bos=bool(tokenizer.adds_bos))
+                        add_bos=bool(tokenizer.adds_bos),
+                        should_stop=lambda: bool(getattr(context, "cancelled", False))
+                        or (should_stop is not None and should_stop()))
+                    if getattr(context, "cancelled", False) or (should_stop is not None and should_stop()):
+                        raise GenerationCancelled("Native vision prefill cancelled")
                     if not 0<vision_past<budget-1:
                         raise NativeInputError("Native vision prefill failed or exhausted context")
                     tail=tokenizer.encode(" ",add_special=False) or [tokenizer.eos]
