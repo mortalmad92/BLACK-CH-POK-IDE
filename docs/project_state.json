@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-13T09:55:39+00:00",
-  "last_code_sha": "2d74246004b4d977efbb62ba18d0c42e0de2d0bd",
+  "updated_at": "2026-12-13T10:02:25+00:00",
+  "last_code_sha": "812525ef4b2801187a64282e0cfedf37884166b7",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -2066,6 +2066,30 @@
       "observed_at": "2026-12-13T09:55:39+00:00",
       "environment": "GitHub implementation; synthetic regression execution and GUI acceptance pending",
       "summary": "Session-only skill approvals bind the exact SHA-256 and path; changes, restart, disable or workspace switch revoke approval. Explicit host review binds custom tool code and arguments before process launch; no approval or rejection prevents spawning. Python isolated mode is not an OS sandbox. Attached files and arbitrary managed execution still require separate containment."
+    },
+    {
+      "id": "guardian-amsi-container",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "812525ef4b2801187a64282e0cfedf37884166b7",
+      "subject_tree_sha": "98e716d88460d4625544525d53ea7086eb4672a2",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/812525ef4b2801187a64282e0cfedf37884166b7",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T10:02:25+00:00",
+      "environment": "GitHub implementation; mocked regressions and physical backend acceptance pending",
+      "summary": "Windows AMSI approval checks fail closed on errors and suspicious results. Custom Python tools require explicitly provisioned local Docker isolation; no host fallback. Reuse CodeMesh resource/network/container cleanup constraints and propagate cancellation. Physical endpoint provider and container tests, general shell isolation and attached-file scanning remain open."
     }
   ],
   "requirements": [
@@ -3242,11 +3266,12 @@
         "IDE-02",
         "QA-01"
       ],
-      "next_action": "Verify exact candidate CI and physical review dialogs. Implement OS-backed containment, attached-file scanning, quarantine and managed process/dependency execution gates. Do not claim antivirus completeness.",
-      "blocker": "New synthetic tests and cross-platform CI pending; static checks and explicit review do not establish malware absence or OS isolation.",
+      "next_action": "Verify exact candidate CI; physically test AMSI and reviewed local container provisioning. Extend protection to attached files, managed project execution, dependencies, quarantine and tamper resistance.",
+      "blocker": "Physical Windows AMSI and Docker isolation acceptance unavailable; custom tools intentionally blocked without configured backend. General agent shell execution is not sandboxed.",
       "evidence_ids": [
         "guardian-static-first-layer",
-        "guardian-exact-human-review"
+        "guardian-exact-human-review",
+        "guardian-amsi-container"
       ],
       "affected_paths": [
         "blackchpok_ide/skill_security.py",
@@ -3259,7 +3284,12 @@
         "tests/test_skill_guardian.py",
         "run_tests.py",
         "blackchpok_ide/skills_panel.py",
-        "blackchpok_ide/i18n.py"
+        "blackchpok_ide/i18n.py",
+        "blackchpok_ide/endpoint_security.py",
+        "blackchpok_ide/guardian_sandbox.py",
+        "tools/guardian_sandbox/Dockerfile",
+        "tools/guardian_sandbox/guardian_harness.py",
+        "tools/guardian_sandbox/README.md"
       ]
     }
   ],
@@ -3276,7 +3306,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "2d74246004b4d977efbb62ba18d0c42e0de2d0bd",
+    "expected_ref": "812525ef4b2801187a64282e0cfedf37884166b7",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
