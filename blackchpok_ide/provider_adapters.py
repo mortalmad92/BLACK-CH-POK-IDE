@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-05 SEC-01 provider URL, payload, Anthropic SSE and Gemini function identity.
-# Remaining: native Gemini thought-signature roundtrip, multimodal limits and live compatibility.
+# Pass 45: bounded validated native inline image payloads; reject unsupported or silently discarded attachments.
+# Remaining: native Gemini thought-signature roundtrip and live compatibility; other provider request paths.
 """Адаптери провайдерів: справжні HTTP-протоколи, а не «всі схожі на OpenAI».
 
 Навіщо цей шар. Раніше програма надсилала ОДИН формат запиту (OpenAI
@@ -24,6 +25,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import re
 import ipaddress
@@ -287,7 +290,44 @@ def _tool_arguments(value):
     return value
 
 
-def _anthropic_blocks(content: Any) -> list[dict[str, Any]]:
+MAX_INLINE_IMAGE_BYTES=8*1024*1024
+MAX_INLINE_TOTAL_BYTES=16*1024*1024
+MAX_INLINE_IMAGES=16
+_INLINE_MEDIA=frozenset(("image/png","image/jpeg","image/webp","image/gif","image/bmp"))
+
+
+class InlineImageError(ValueError):
+    """Safe attachment diagnostic: never includes source image bytes or URLs."""
+
+
+def _inline_image(url, budget, *, media_types):
+    if not isinstance(url,str) or len(url)>4*((MAX_INLINE_IMAGE_BYTES+2)//3)+128:
+        raise InlineImageError("Inline image exceeds size limit or has invalid type")
+    header,separator,payload=url.partition(",")
+    if not separator or not header.startswith("data:") or not header.endswith(";base64"):
+        raise InlineImageError("Expected an inline base64 image; external URLs are not fetched")
+    media=header[5:-7].lower()
+    if media not in media_types or not payload:
+        raise InlineImageError("Unsupported or empty inline image")
+    if len(payload)>4*((MAX_INLINE_IMAGE_BYTES+2)//3):
+        raise InlineImageError("Inline image exceeds size limit")
+    if budget is not None and budget[0]>=MAX_INLINE_IMAGES:
+        raise InlineImageError("Too many inline images")
+    try:
+        raw=base64.b64decode(payload,validate=True)
+    except (ValueError,binascii.Error) as exc:
+        raise InlineImageError("Invalid inline image base64") from exc
+    if not raw or len(raw)>MAX_INLINE_IMAGE_BYTES:
+        raise InlineImageError("Invalid inline image size")
+    if budget is not None:
+        if budget[1]+len(raw)>MAX_INLINE_TOTAL_BYTES:
+            raise InlineImageError("Combined inline image limit exceeded")
+        budget[0]+=1
+        budget[1]+=len(raw)
+    return media,payload
+
+
+def _anthropic_blocks(content: Any, budget=None) -> list[dict[str, Any]]:
     """Частини повідомлення → блоки Anthropic.
 
     Наш внутрішній формат — OpenAI vision: список ``{"type": "text"}`` і
@@ -327,32 +367,14 @@ def _anthropic_blocks(content: Any) -> list[dict[str, Any]]:
                 url = holder
             if not url:
                 url = str(part.get("url") or "")
-            block = _anthropic_image(url)
-            if block is not None:
-                blocks.append(block)
+            blocks.append(_anthropic_image(url,budget))
     return blocks
 
 
-def _anthropic_image(url: str) -> Optional[dict[str, Any]]:
-    """``data:`` -URL → блок ``image`` Anthropic. None — якщо не data-URL.
-
-    Anthropic не приймає посилань на файли: лише base64 у тілі запиту.
-    Тому віддалений ``http(s)``-URL пропускаємо (краще без картинки, ніж
-    запит, який сервер відхилить).
-    """
-    clean = (url or "").strip()
-    if not clean.startswith("data:"):
-        return None
-    header, _, payload = clean.partition(",")
-    if not payload:
-        return None
-    media = header[len("data:"):].split(";")[0].strip() or "image/png"
-    if not media.startswith("image/"):
-        return None
-    return {
-        "type": "image",
-        "source": {"type": "base64", "media_type": media, "data": payload},
-    }
+def _anthropic_image(url: str,budget=None) -> dict[str, Any]:
+    """Convert validated inline image; never silently omit an attachment."""
+    media,payload=_inline_image(url,budget,media_types=_INLINE_MEDIA-{"image/bmp"})
+    return {"type":"image","source":{"type":"base64","media_type":media,"data":payload}}
 
 
 def anthropic_payload(messages: list[dict[str, Any]], *, model: str,
@@ -371,6 +393,7 @@ def anthropic_payload(messages: list[dict[str, Any]], *, model: str,
     """
     system_parts: list[str] = []
     converted: list[dict[str, Any]] = []
+    image_budget=[0,0]
     for message in messages or []:
         if not isinstance(message, dict):
             continue
@@ -392,7 +415,7 @@ def anthropic_payload(messages: list[dict[str, Any]], *, model: str,
                 }],
             })
             continue
-        blocks: list[dict[str, Any]] = _anthropic_blocks(content)
+        blocks: list[dict[str, Any]] = _anthropic_blocks(content,image_budget)
         calls = message.get("tool_calls")
         if isinstance(calls, list):
             for call in calls:
@@ -539,7 +562,7 @@ def anthropic_usage(data: dict[str, Any]) -> dict[str, int]:
 # Gemini: нативний API
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _gemini_parts(content: Any) -> list[dict[str, Any]]:
+def _gemini_parts(content: Any,budget=None) -> list[dict[str, Any]]:
     """Частини повідомлення → ``parts`` Gemini.
 
     Зображення Gemini приймає як ``inline_data`` (base64 у тілі запиту).
@@ -575,24 +598,14 @@ def _gemini_parts(content: Any) -> list[dict[str, Any]]:
                 url = holder
             if not url:
                 url = str(part.get("url") or "")
-            inline = _gemini_inline(url)
-            if inline is not None:
-                parts.append(inline)
+            parts.append(_gemini_inline(url,budget))
     return parts
 
 
-def _gemini_inline(url: str) -> Optional[dict[str, Any]]:
-    """``data:``-URL → ``inline_data`` Gemini (None — якщо не data-URL)."""
-    clean = (url or "").strip()
-    if not clean.startswith("data:"):
-        return None
-    header, _, payload = clean.partition(",")
-    if not payload:
-        return None
-    mime = header[len("data:"):].split(";")[0].strip() or "image/png"
-    if not mime.startswith("image/"):
-        return None
-    return {"inline_data": {"mime_type": mime, "data": payload}}
+def _gemini_inline(url: str,budget=None) -> dict[str, Any]:
+    """Convert validated inline image; never silently omit an attachment."""
+    mime,payload=_inline_image(url,budget,media_types=_INLINE_MEDIA)
+    return {"inline_data":{"mime_type":mime,"data":payload}}
 
 
 def gemini_payload(messages: list[dict[str, Any]], *,
@@ -602,6 +615,7 @@ def gemini_payload(messages: list[dict[str, Any]], *,
     """Наші повідомлення → ``generateContent`` Gemini."""
     system_parts: list[str] = []
     contents: list[dict[str, Any]] = []
+    image_budget=[0,0]
     for message in messages or []:
         if not isinstance(message, dict):
             continue
@@ -621,7 +635,7 @@ def gemini_payload(messages: list[dict[str, Any]], *,
                 }}],
             })
             continue
-        parts: list[dict[str, Any]] = _gemini_parts(content)
+        parts: list[dict[str, Any]] = _gemini_parts(content,image_budget)
         calls = message.get("tool_calls")
         if isinstance(calls, list):
             for call in calls:

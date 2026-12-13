@@ -1412,14 +1412,17 @@ class LLMClient:
         виклик починається з ``content_block_start`` із ``tool_use``.
         Тому збираємо виклики за ``index`` блоку, а не за ``tool_calls``.
         """
-        payload = provider_adapters.anthropic_payload(
-            messages,
-            model=self.model,
-            max_tokens=self.max_tokens if max_tokens is None else max_tokens,
-            temperature=self.temperature if temperature is None else temperature,
-            tools=tools,
-            stream=True,
-        )
+        try:
+            payload = provider_adapters.anthropic_payload(
+                messages,
+                model=self.model,
+                max_tokens=self.max_tokens if max_tokens is None else max_tokens,
+                temperature=self.temperature if temperature is None else temperature,
+                tools=tools,
+                stream=True,
+            )
+        except provider_adapters.InlineImageError as exc:
+            raise LLMError(str(exc)) from exc
         url = self.adapter.url(self.base_url, self.adapter.chat_path, self.api_key)
         request = urllib.request.Request(
             url, data=json.dumps(_inject_gemini_thought_sig(payload), ensure_ascii=False).encode("utf-8"),
@@ -1589,12 +1592,15 @@ class LLMClient:
         Кожна подія — повний фрагмент ``candidates[0].content.parts``;
         ``functionCall`` приходить цілком (не частинами, як в OpenAI).
         """
-        payload = provider_adapters.gemini_payload(
-            messages,
-            temperature=self.temperature if temperature is None else temperature,
-            max_tokens=self.max_tokens if max_tokens is None else max_tokens,
-            tools=tools,
-        )
+        try:
+            payload = provider_adapters.gemini_payload(
+                messages,
+                temperature=self.temperature if temperature is None else temperature,
+                max_tokens=self.max_tokens if max_tokens is None else max_tokens,
+                tools=tools,
+            )
+        except provider_adapters.InlineImageError as exc:
+            raise LLMError(str(exc)) from exc
         path = provider_adapters.gemini_chat_path(self.model, stream=True)
         url = self.adapter.url(self.base_url, path, self.api_key)
         request = urllib.request.Request(
@@ -1699,14 +1705,17 @@ class LLMClient:
         known_tools: Iterable[str] | None = None,
     ) -> "ChatResult":
         """Запит до ``/v1/messages`` Anthropic (справжній протокол)."""
-        payload = provider_adapters.anthropic_payload(
-            messages,
-            model=self.model,
-            max_tokens=self.max_tokens if max_tokens is None else max_tokens,
-            temperature=self.temperature if temperature is None else temperature,
-            tools=tools,
-            stream=False,
-        )
+        try:
+            payload = provider_adapters.anthropic_payload(
+                messages,
+                model=self.model,
+                max_tokens=self.max_tokens if max_tokens is None else max_tokens,
+                temperature=self.temperature if temperature is None else temperature,
+                tools=tools,
+                stream=False,
+            )
+        except provider_adapters.InlineImageError as exc:
+            raise LLMError(str(exc)) from exc
         data = self._request(self.adapter.chat_path, payload)
         if not isinstance(data, dict):
             raise LLMError(f"Неочікувана відповідь Anthropic: {str(data)[:300]}")
@@ -1745,12 +1754,15 @@ class LLMClient:
         known_tools: Iterable[str] | None = None,
     ) -> "ChatResult":
         """Запит до нативного ``generateContent`` Gemini."""
-        payload = provider_adapters.gemini_payload(
-            messages,
-            temperature=self.temperature if temperature is None else temperature,
-            max_tokens=self.max_tokens if max_tokens is None else max_tokens,
-            tools=tools,
-        )
+        try:
+            payload = provider_adapters.gemini_payload(
+                messages,
+                temperature=self.temperature if temperature is None else temperature,
+                max_tokens=self.max_tokens if max_tokens is None else max_tokens,
+                tools=tools,
+            )
+        except provider_adapters.InlineImageError as exc:
+            raise LLMError(str(exc)) from exc
         path = provider_adapters.gemini_chat_path(self.model)
         data = self._request(path, payload)
         if not isinstance(data, dict):

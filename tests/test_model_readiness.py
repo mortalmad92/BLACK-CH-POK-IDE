@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: pass 45 native provider attachment validation and no-request regression fixtures.
+# Remaining: other model readiness and runtime tests; actual provider compatibility.
 """Selected-runtime readiness with disposable HTTP/process fixtures; no model downloads."""
 import json
 import subprocess
@@ -561,3 +564,50 @@ class RuntimeAdoptionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NativeProviderImageTests(unittest.TestCase):
+    @staticmethod
+    def message(url):
+        return {"role":"user","content":[{"type":"image_url","image_url":{"url":url}}]}
+
+    def test_valid_inline_image_preserves_payload(self):
+        from blackchpok_ide import provider_adapters as p
+        messages=[self.message("data:image/png;base64,YWJj")]
+        a=p.anthropic_payload(messages,model="fixture",max_tokens=16)
+        g=p.gemini_payload(messages)
+        self.assertEqual(a["messages"][0]["content"][0]["source"]["data"],"YWJj")
+        self.assertEqual(g["contents"][0]["parts"][0]["inline_data"]["data"],"YWJj")
+
+    def test_invalid_attachments_never_silently_disappear(self):
+        from blackchpok_ide import provider_adapters as p
+        for url in ("https://fixture.invalid/a.png","data:image/png,abc",
+                    "data:image/png;base64,%%%","data:image/png;base64,",
+                    "data:text/plain;base64,YWJj"):
+            for builder in (lambda m:p.anthropic_payload(m,model="fixture",max_tokens=16),
+                            p.gemini_payload):
+                with self.subTest(url=url), self.assertRaises(p.InlineImageError):
+                    builder([self.message(url)])
+
+    def test_native_image_budget_spans_conversation(self):
+        from blackchpok_ide import provider_adapters as p
+        messages=[self.message("data:image/png;base64,YWJj") for _ in range(2)]
+        for builder in (lambda m:p.anthropic_payload(m,model="fixture",max_tokens=16),
+                        p.gemini_payload):
+            with patch.object(p,"MAX_INLINE_TOTAL_BYTES",5):
+                with self.assertRaises(p.InlineImageError):
+                    builder(messages)
+            with patch.object(p,"MAX_INLINE_IMAGES",1):
+                with self.assertRaises(p.InlineImageError):
+                    builder(messages)
+
+    def test_invalid_native_image_is_refused_before_network(self):
+        from blackchpok_ide import llm_client
+        for base in ("https://api.anthropic.com/v1",
+                     "https://generativelanguage.googleapis.com/v1beta"):
+            client=llm_client.LLMClient(base,model="fixture",api_key="fixture")
+            for method in (client.chat,client.chat_stream):
+                with patch.object(llm_client.urllib.request,"urlopen") as opened:
+                    with self.assertRaises(llm_client.LLMError):
+                        method([self.message("data:image/png;base64,%%%")])
+                    opened.assert_not_called()
