@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-19 validate local reviewer registry and exact request lifetime.
 """Modality-specific signed claims; not semantic proof or payment authority.
 
 A trusted independent reviewer must actually run the frozen rubric. A
@@ -96,12 +98,15 @@ def acceptance_preview(request,evidence,*,result_digest,reviewers,buyer,now,
     digest_value(buyer)
     integer(now,0,2**63-1)
     required=IMAGE_GATES if request.task.modality in IMAGE_OUTPUT else VISION_GATES
+    from collections.abc import Mapping
+    if not isinstance(reviewers,Mapping):
+        raise ValueError("Expected trusted local reviewer registry")
     trusted=reviewers.get(evidence.reviewer)
     accepted=bool(
         evidence.request==request.digest and evidence.result==result_digest
         and evidence.rubric==request.task.rubric_digest
         and now<min(request.expires,evidence.expires,request.task.deadline)
-        and evidence.expires<=request.task.deadline
+        and evidence.expires<=min(request.expires,request.task.deadline)
         and evidence.reviewer not in (buyer,request.capability.peer)
         and _independent_reviewer(trusted,request,evidence)
         and required.issubset(dict(evidence.outcomes))

@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: SEC-01 GPU-18 serialize credential operations across managers and verify exact stored key.
 """Local CodeMesh job-key lifecycle; no wallet keys or remote key release.
 
 The OS credential store is accessed only by an explicit trusted local host
@@ -9,11 +11,13 @@ from __future__ import annotations
 
 import base64
 import os
+import hmac
 from threading import Lock
 
 from .codemesh_protocol import digest_value
 
 SERVICE = "BlackChpokIDE.CodeMesh.Storage.v1"
+_CREDENTIAL_LOCK = Lock()
 # Deliberately reject generic/chained/third-party or file-based backends.
 NATIVE_BACKENDS = frozenset((
     ("keyring.backends.Windows", "WinVaultKeyring"),
@@ -70,7 +74,7 @@ class JobKeys:
         if not all(callable(getattr(backend,method,None)) for method in ("read","write","delete")):
             raise ValueError("Explicit credential adapter required")
         self._backend = backend
-        self._lock = Lock()
+        self._lock = _CREDENTIAL_LOCK
 
     @classmethod
     def native(cls):
@@ -102,7 +106,8 @@ class JobKeys:
                 raise KeyUnavailable("Job key already exists; open instead")
             raw = os.urandom(32)
             self._backend.write(account,base64.b64encode(raw).decode("ascii"))
-            if self._read(account)!=raw:
+            verified = self._read(account)
+            if verified is None or not hmac.compare_digest(verified,raw):
                 raise KeyUnavailable("Credential verification failed")
             return raw
 

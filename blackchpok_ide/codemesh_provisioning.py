@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: SEC-01 GPU-18 refuse open of writable-by-others databases and untrusted SQLite sidecar files.
 """Explicit local provisioning of encrypted CodeMesh testnet stores.
 
 The caller supplies a private application-owned root (not a workspace or
@@ -35,8 +37,8 @@ def _regular(path):
     if (not stat.S_ISREG(info.st_mode) or path.is_symlink() or info.st_nlink!=1
             or getattr(info,"st_file_attributes",0) & 0x400):
         raise ValueError("Unsafe database path")
-    if os.name=="posix" and info.st_uid!=os.getuid():
-        raise PermissionError("Database ownership mismatch")
+    if os.name=="posix" and (info.st_uid!=os.getuid() or info.st_mode & 0o022):
+        raise PermissionError("Database ownership or write permissions mismatch")
 
 
 class EncryptedJobStores:
@@ -71,7 +73,14 @@ class EncryptedJobStores:
     def _path(self,name):
         if name in self._opened:
             raise RuntimeError("Store already opened by this factory")
+        _directory(self.path)
         path = self.path/name
+        for suffix in ("-journal","-wal","-shm"):
+            sidecar=path.with_name(path.name+suffix)
+            if sidecar.exists() or sidecar.is_symlink():
+                if self._creating:
+                    raise FileExistsError("Unexpected database sidecar")
+                _regular(sidecar)
         if self._creating:
             # A new factory may provision each named store once.
             if path.exists() or path.is_symlink():

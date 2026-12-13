@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-12 validate local benchmark mapping and skip empty reputation lookups.
 """Role-specific reputation filter for controlled testnet scheduling.
 
 Live capacity/queue/transfer observations still require a trusted measurement
@@ -6,6 +8,7 @@ never adds a peer to the authorization set or permits private disclosure.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 from types import MappingProxyType
 
@@ -20,7 +23,8 @@ class ReputationRouter:
             raise ValueError("Expected local reputation book")
         integer(min_samples,1,30)
         integer(min_evaluators,1,16)
-        if (not benchmarks_by_role or not set(benchmarks_by_role).issubset(ROLES)
+        if (not isinstance(benchmarks_by_role,Mapping) or not benchmarks_by_role
+                or not set(benchmarks_by_role).issubset(ROLES)
                 or any(b not in book.benchmarks for b in benchmarks_by_role.values())):
             raise ValueError("Unapproved role benchmark")
         self.book=book
@@ -67,6 +71,8 @@ class ReputationRouter:
                     or entry[1].operator!=p.operator_id):
                 continue
             candidates.append((p,entry[0]))
+        if not candidates:
+            return ()
         scores=self.book.scores(tuple(identity for _,identity in candidates),
                                self.benchmarks[role])
         result=[]

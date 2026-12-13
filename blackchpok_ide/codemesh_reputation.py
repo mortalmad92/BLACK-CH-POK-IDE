@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-12 bound current signed reputation history and reject corrupted challenge records.
 """Local evidence-backed benchmark reputation, controlled testnet only.
 
 The local operator enrolls model/operator identities and trusted independent
@@ -256,7 +258,10 @@ class ReputationBook:
                            (assessment.challenge,)).fetchone()
             if row is None or row[1] is not None:
                 return False
-            challenge=Challenge(**json.loads(row[0]))
+            try:
+                challenge=Challenge(**json.loads(row[0]))
+            except (ValueError,TypeError,KeyError,RecursionError):
+                return False
             if (challenge.digest!=assessment.challenge or not challenge.issued<=now<challenge.deadline
                     or not self._valid(challenge,assessment)):
                 return False
@@ -295,20 +300,22 @@ class ReputationBook:
                    "evaluators":set()} for i in wanted}
         with self._db() as db:
             now=self._now(db)
-            rows=db.execute("SELECT digest,payload,assessment,recorded FROM challenges WHERE assessment IS NOT NULL AND issued>=?",
-                            (max(0,now-MAX_AGE),)).fetchall()
+            rows=db.execute("SELECT digest,payload,assessment,recorded FROM challenges WHERE assessment IS NOT NULL AND issued>=? LIMIT ?",
+                            (max(0,now-MAX_AGE),MAX_ROWS+1)).fetchall()
+            if len(rows)>MAX_ROWS:
+                raise ValueError("Reputation history exceeds local limit")
             denied={r[0] for r in db.execute("SELECT identity FROM quarantined")}
         for digest,raw,result,recorded in rows:
             try:
                 challenge=Challenge(**json.loads(raw))
                 if (challenge.identity not in wanted or challenge.benchmark!=benchmark
                         or challenge.digest!=digest or not challenge.issued<=recorded<challenge.deadline
-                        or recorded>now):
+                        or recorded>now or challenge.issued<max(0,now-MAX_AGE)):
                     continue
                 evidence=Assessment(**json.loads(result))
                 if not self._valid_cached(challenge,evidence):
                     continue
-            except (ValueError,TypeError,KeyError):
+            except (ValueError,TypeError,KeyError,RecursionError):
                 continue
             if evidence.outcome not in ("accepted","rejected","unavailable"):
                 continue
