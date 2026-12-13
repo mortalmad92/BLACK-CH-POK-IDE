@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-02 SEC-01 verify exact receipt record and workspace identity across session.
 """Private local operation receipts for one queued task.
 
 The caller establishes permissions before begin(), executes only owned permits,
@@ -134,14 +136,19 @@ def _write_new(path: Path, value) -> None:
 def _read_record(path: Path):
     identity = _private(path)
     flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-             | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0))
+             | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
+             | getattr(os,"O_NONBLOCK",0))
     fd = os.open(path, flags)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
-        if (info.st_dev, info.st_ino) != identity:
+        def revision(value):
+            return (value.st_dev,value.st_ino,value.st_size,value.st_mtime_ns,value.st_ctime_ns)
+        if (info.st_dev,info.st_ino)!=identity or not stat.S_ISREG(info.st_mode) or not 0<info.st_size<=4096:
             raise OSError("Operation record replaced")
-        raw = stream.read(4097)
-    if len(raw) > 4096 or _private(path) != identity:
+        raw=stream.read(4097)
+        after=os.fstat(stream.fileno())
+    if (len(raw)!=after.st_size or revision(info)!=revision(after)
+            or _private(path)!=identity or revision(path.lstat())!=revision(after)):
         raise OSError("Operation record unavailable")
     data = json.loads(raw)
     if _json(data) != raw:
@@ -171,6 +178,8 @@ class TaskOperationSession:
             self.workspace = Path(context.workspace).resolve(strict=True)
             if not self.workspace.is_dir():
                 raise OperationBlocked("scope_mismatch")
+            info=self.workspace.stat()
+            self._workspace_identity=(info.st_dev,info.st_ino)
             if context.profile is None:
                 from .config import app_data_dir
                 profile = app_data_dir()
@@ -244,7 +253,10 @@ class TaskOperationSession:
                 raise OperationBlocked("storage_unavailable")
         if _read_record(self._metadata_path) != self._metadata:
             raise OperationBlocked("storage_unavailable")
-        if Path(self.context.workspace).resolve(strict=True) != self.workspace:
+        if Path(self.context.workspace).resolve(strict=True)!=self.workspace:
+            raise OperationBlocked("scope_mismatch")
+        info=self.workspace.stat()
+        if not stat.S_ISDIR(info.st_mode) or (info.st_dev,info.st_ino)!=self._workspace_identity:
             raise OperationBlocked("scope_mismatch")
 
     @contextmanager

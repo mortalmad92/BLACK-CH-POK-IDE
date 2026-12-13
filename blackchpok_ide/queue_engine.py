@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-02 scoped queue graph admission, missing prerequisites and safe completed-task removal.
+# Scope: IDE-02 queue graph admission, persistence snapshot checks and recovery identity.
 """Черга завдань агента: послідовне виконання запитів без ручного запуску.
 
 Ідея: користувач складає список задач («прогнати тести», «оновити README»),
@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import math
 import logging
 import os
 import re
@@ -25,6 +26,8 @@ from .config import app_data_dir
 from . import project_results
 
 LOG = logging.getLogger("blackchpok.queue")
+MAX_QUEUE_BYTES=64*1024*1024
+MAX_QUEUE_TASKS=16384
 
 
 def sanitize_operation_summary(value: Any) -> dict[str, Any]:
@@ -262,8 +265,22 @@ class QueueTask:
     def from_dict(cls, data: dict[str, Any]) -> "QueueTask":
         known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
         clean = {key: value for key, value in (data or {}).items() if key in known}
-        if not str(clean.get("text") or "").strip():
+        if not isinstance(clean.get("text"),str) or not clean["text"].strip():
             raise ValueError("порожнє завдання")
+        if "id" in clean and (type(clean["id"]) is not str or not 1<=len(clean["id"])<=256):
+            raise ValueError("Invalid task identity")
+        if "chat_id" in clean and (type(clean["chat_id"]) is not str or len(clean["chat_id"])>256):
+            raise ValueError("Invalid chat identity")
+        if "status" in clean and clean["status"] not in STATUS_ORDER:
+            raise ValueError("Invalid task status")
+        if "depends_on" in clean and (type(clean["depends_on"]) is not list or any(type(d) is not str or not d for d in clean["depends_on"])):
+            raise ValueError("Invalid task dependencies")
+        if type(clean.get("attempts",0)) is not int or not 0<=clean.get("attempts",0)<=100000:
+            raise ValueError("Invalid attempt count")
+        for name in ("created_at","started_at","finished_at"):
+            value=clean.get(name,0)
+            if type(value) not in (int,float) or not math.isfinite(value) or value<0:
+                raise ValueError("Invalid task timestamp")
         # Дані зі старого queue.json можуть мати інші типи для нових полів.
         for name in ("depends_on", "tools", "files_changed"):
             value = clean.get(name)
@@ -314,6 +331,8 @@ class TaskQueue:
         self.paused: bool = False
         self.on_change: Optional[Callable[[], None]] = None
         self._save_lock = threading.RLock()
+        self._disk_revision=None
+        self._storage_fault=False
         self._load()
 
     # ── збереження ─────────────────────────────────────────────────────────
@@ -333,35 +352,79 @@ class TaskQueue:
         відновлення одного завдання відкидає ЛИШЕ його.
         """
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            data,revision=self._read_disk()
+        except FileNotFoundError:
             return
+        except (OSError,ValueError,TypeError,RecursionError):
+            self._storage_fault=True
+            self.paused=True
+            LOG.warning("Queue storage unavailable; original file retained")
+            return
+        self._disk_revision=revision
         # ``{"tasks": [...]}`` — типовий формат; інакше файл міг бути записаний
         # просто списком. Усе, що не словник і не список, ігноруємо.
         if isinstance(data, dict):
             raw = data.get("tasks")
-            if not isinstance(raw, list):
-                raw = []
+            if not isinstance(raw,list):
+                self._storage_fault=True
+                self.paused=True
+                return
         elif isinstance(data, list):
             raw = data
         else:
-            LOG.warning("queue.json має неочікуваний тип (%s) — черга порожня",
-                        type(data).__name__)
+            self._storage_fault=True
+            self.paused=True
             return
         restored: list[QueueTask] = []
+        seen=set()
+        if len(raw)>MAX_QUEUE_TASKS:
+            self._storage_fault=True
+            self.paused=True
+            return
         for item in raw:
             if not isinstance(item, dict):
                 # Не словник — не завдання. Раніше тут летів AttributeError.
                 LOG.warning("Пропущено запис черги неочікуваного типу: %s",
                             type(item).__name__)
+                self._storage_fault=True
                 continue
             try:
-                restored.append(QueueTask.from_dict(item))
-            except (TypeError, ValueError, AttributeError, KeyError):
-                continue
-        self.tasks = restored
-        if isinstance(data, dict):
-            self.paused = bool(data.get("paused"))
+                task=QueueTask.from_dict(item)
+                if task.id in seen:
+                    raise ValueError("Duplicate task ID")
+                seen.add(task.id)
+                restored.append(task)
+            except (TypeError,ValueError,AttributeError,KeyError,OverflowError):
+                self._storage_fault=True
+        self.tasks=restored
+        self.paused=self._storage_fault or (isinstance(data,dict) and bool(data.get("paused")))
+
+    def _revision(self):
+        try:
+            info=self.path.lstat()
+        except FileNotFoundError:
+            return None
+        return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+
+    def _read_disk(self):
+        from .skill_security import read_bounded_bytes
+        before=self._revision()
+        if before is None:
+            raise FileNotFoundError(self.path)
+        raw=read_bounded_bytes(self.path,self.path.parent,limit=MAX_QUEUE_BYTES)
+        after=self._revision()
+        if before!=after:
+            raise OSError("Queue changed during read")
+        def unique(pairs):
+            result={}
+            for key,value in pairs:
+                if key in result:
+                    raise ValueError("Duplicate queue field")
+                result[key]=value
+            return result
+        def reject(value):
+            raise ValueError("Invalid queue constant")
+        return json.loads(raw.decode("utf-8"),object_pairs_hook=unique,parse_constant=reject),after
 
     def save(self, *, strict: bool = False) -> bool:
         with self._save_lock:
@@ -372,7 +435,12 @@ class TaskQueue:
             try:
                 from .config import write_json_atomic
 
+                if self._storage_fault or self._revision()!=self._disk_revision:
+                    raise OSError("Queue storage requires reconciliation")
+                if len(self.tasks)>MAX_QUEUE_TASKS or len(json.dumps(payload,ensure_ascii=False,indent=2,default=str,allow_nan=False).encode("utf-8"))>MAX_QUEUE_BYTES:
+                    raise OSError("Queue storage limit")
                 write_json_atomic(self.path, payload)
+                self._disk_revision=self._revision()
                 if strict:
                     # Dispatch depends on this identity surviving a crash.
                     with self.path.open("r+b") as stream:
@@ -385,10 +453,11 @@ class TaskQueue:
                             os.close(fd)
                 self._mark_own_disk_write()
                 return True
-            except OSError as exc:
-                LOG.warning("Не вдалось зберегти чергу: %s", exc)
+            except (OSError,ValueError,TypeError,RecursionError) as exc:
+                self.paused=True
+                LOG.warning("Не вдалось зберегти чергу: %s", type(exc).__name__)
                 if strict:
-                    raise
+                    raise OSError("Queue persistence unavailable") from exc
                 return False
 
     def prepare_operation_context(self, task_id: str, workspace: Path, *, chat_id: str):
@@ -414,6 +483,7 @@ class TaskQueue:
                 raise ValueError("Operation task scope is missing")
             previous = (task.operation_scope, task.operation_workspace, task.operation_chat_id,
                         task.operation_dispatch_id, task.operation_summary)
+            previous_chat=task.chat_id
             if create:
                 task.operation_scope = uuid.uuid4().hex
                 task.operation_workspace = str(root)
@@ -428,6 +498,7 @@ class TaskQueue:
                 # abandon an existing task's receipts after a persistence failure.
                 (task.operation_scope, task.operation_workspace, task.operation_chat_id,
                  task.operation_dispatch_id, task.operation_summary) = previous
+                task.chat_id=previous_chat
                 raise
             return OperationContext(task.operation_scope, task.id, chat_id, root,
                                     task.operation_dispatch_id, create=create,
@@ -530,7 +601,6 @@ class TaskQueue:
             pass
 
     def _changed(self) -> None:
-        self._mark_own_disk_write()
         self.save()
         if self.on_change:
             try:
@@ -958,29 +1028,46 @@ class TaskQueue:
 
     def _hot_sync_disk(self) -> int:
         """Hot-reload newly appended external tasks from queue.json without losing RAM state."""
-        try:
-            if not self.path or not self.path.exists():
+        with self._save_lock:
+            if self._storage_fault:
                 return 0
-            mtime = self.path.stat().st_mtime
-            last_m = getattr(self, "_last_disk_mtime", 0.0)
-            if mtime <= last_m:
+            try:
+                if self._revision()==self._disk_revision:
+                    return 0
+                raw,revision=self._read_disk()
+                items=raw if isinstance(raw,list) else raw.get("tasks") if isinstance(raw,dict) else None
+                if type(items) is not list or len(items)>MAX_QUEUE_TASKS:
+                    raise ValueError("Invalid external queue")
+                known={t.id for t in self.tasks}
+                seen=set()
+                added=[]
+                for item in items:
+                    if type(item) is not dict or type(item.get("id")) is not str or item["id"] in seen:
+                        raise ValueError("Invalid external task identity")
+                    tid=item["id"]
+                    seen.add(tid)
+                    if tid not in known:
+                        task=QueueTask.from_dict(item)
+                        # External append cannot import prior acceptance or
+                        # a worker's receipts into the running IDE.
+                        if (task.status!=PENDING or task.recovery_required
+                                or task.operation_scope or task.attempts or task.result_files):
+                            raise ValueError("External task is not a fresh request")
+                        added.append(task)
+                if not known.issubset(seen) or len(self.tasks)+len(added)>MAX_QUEUE_TASKS:
+                    raise ValueError("External queue is not append-only")
+                if self._revision()!=revision:
+                    raise OSError("External queue changed")
+                self._disk_revision=revision
+                if added:
+                    self.tasks.extend(added)
+                    self._changed()
+                return len(added)
+            except (OSError,ValueError,TypeError,AttributeError,KeyError,OverflowError,RecursionError):
+                self.paused=True
+                self._storage_fault=True
+                LOG.warning("External queue requires reconciliation; no automatic dispatch")
                 return 0
-            self._last_disk_mtime = mtime
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-            items = raw if isinstance(raw, list) else raw.get("tasks", [])
-            known = {t.id for t in self.tasks}
-            added = 0
-            for item in items:
-                tid = str(item.get("id") or "")
-                if tid and tid not in known:
-                    self.tasks.append(QueueTask.from_dict(item))
-                    known.add(tid)
-                    added += 1
-            if added:
-                self._changed()
-            return added
-        except Exception:
-            return 0
 
     def next_pending(self, *, chat_id: str = "") -> Optional[QueueTask]:
         self._hot_sync_disk()
@@ -999,7 +1086,7 @@ class TaskQueue:
         в іншій теці. Порожній ``chat_id`` — без обмеження (усі задачі),
         як було раніше.
         """
-        if self.paused or self.running_id:
+        if self.paused or self.running_id or self._storage_fault:
             return None
         mine = str(chat_id or "").strip()
 

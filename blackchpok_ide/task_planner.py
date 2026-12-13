@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-02 reject incomplete graphs and preserve original dependency numbering through deduplication.
+# Scope: IDE-02 graph parsing and strict dependency fields; retain distinct work on same file.
 """Планування роботи локальною моделлю: запит → нумерована черга кроків.
 
 Головна ідея: користувач пише ОДНЕ велике завдання, а зміст кроків визначає
@@ -333,9 +333,11 @@ def _steps_from_json(data: Any, *, limit: int) -> list[PlanStep]:
         detail = item.get("detail") or item.get("description") or item.get("what") or ""
         if not isinstance(title,str) or not isinstance(detail,str):
             return []
-        step = _step_from_title(title, detail=detail,
-                                tools=item.get("tools"),
-                                depends=item.get("depends_on", item.get("deps")))
+        try:
+            step=_step_from_title(title,detail=detail,tools=item.get("tools"),
+                                  depends=item.get("depends_on",item.get("deps")))
+        except ValueError:
+            return []
         if step is None:
             return []
         steps.append(step)
@@ -422,21 +424,25 @@ def _clean_depends(value: Any) -> list[int]:
     """Номери залежностей: приймаємо 1, "1", [1,2], "1,2"."""
     if value is None:
         return []
-    if isinstance(value, (int, float)):
-        items: list[Any] = [value]
-    elif isinstance(value, str):
-        items = re.findall(r"\d+", value)
-    elif isinstance(value, (list, tuple)):
-        items = list(value)
+    if type(value) is int:
+        items=[value]
+    elif isinstance(value,str) and re.fullmatch(r"\s*\d{1,3}(?:\s*,\s*\d{1,3})*\s*",value):
+        items=value.split(",")
+    elif isinstance(value,(list,tuple)) and len(value)<=256:
+        items=value
     else:
-        return []
-    numbers: list[int] = []
+        raise ValueError("Invalid dependency field")
+    numbers=[]
     for item in items:
-        try:
-            number = int(str(item).strip())
-        except (TypeError, ValueError):
-            continue
-        if number > 0 and number not in numbers:
+        if type(item) is int:
+            number=item
+        elif type(item) is str and re.fullmatch(r"\d{1,3}",item.strip()):
+            number=int(item)
+        else:
+            raise ValueError("Invalid dependency number")
+        if not 1<=number<=256:
+            raise ValueError("Dependency number outside plan")
+        if number not in numbers:
             numbers.append(number)
     return numbers
 
@@ -444,7 +450,7 @@ def _clean_depends(value: Any) -> list[int]:
 def _finalise(steps: list[PlanStep]) -> list[PlanStep]:
     """Прибрати дублікати й самопосилання, відновити порядок за залежностями."""
     unique: list[PlanStep] = []
-    seen: dict[str,int] = {}
+    seen: dict[tuple[str,str],int] = {}
     seen_meaning: dict[tuple[str, tuple[str, ...]], int] = {}
     remap: dict[int,int] = {}
     original_dependencies: list[list[int]] = []
@@ -463,11 +469,12 @@ def _finalise(steps: list[PlanStep]) -> list[PlanStep]:
         # Порівнюємо ЗМІСТ: дієслово + згадані файли. Якщо збігається —
         # лишаємо перший крок, а докладніший опис переносимо в нього.
         meaning = _meaning_key(step.title)
-        duplicate=seen.get(key)
+        identity=(key,step.detail)
+        duplicate=seen.get(identity)
         # Same file and verb alone do not prove duplicate work: auth and
         # billing may both be edits of app.py. Merge semantic variants only
         # when the actual normalized detail also matches.
-        if duplicate is None:
+        if duplicate is None and step.detail:
             candidate=seen_meaning.get(meaning)
             if candidate is not None and unique[candidate].detail==step.detail:
                 duplicate=candidate
@@ -478,10 +485,10 @@ def _finalise(steps: list[PlanStep]) -> list[PlanStep]:
             first.tools=list(dict.fromkeys(first.tools+step.tools))[:6]
             original_dependencies[duplicate].extend(step.depends_on)
             remap[number]=duplicate+1
-            seen[key]=duplicate
+            seen[identity]=duplicate
             continue
         seen_meaning[meaning]=len(unique)
-        seen[key]=len(unique)
+        seen[identity]=len(unique)
         remap[number]=len(unique)+1
         unique.append(PlanStep(step.title,step.detail,list(step.tools),[]))
         original_dependencies.append(list(step.depends_on))
