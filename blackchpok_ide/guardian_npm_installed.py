@@ -124,7 +124,7 @@ def compare_tree(root: Path, keys: set[str], budget: ComparisonBudget, *,
     """Check top-level and nested node_modules against the exact lock paths.
 
     Inspect scope containers, not arbitrary source subdirectories. Empty .bin directories and hidden lock metadata are permitted;
-    nonempty .bin directories require exact approved POSIX symlinks. Reject linked containers even
+    nonempty .bin directories require exact approved links or Windows templates. Reject linked containers even
     where their contents are excluded.
     """
     from .guardian_npm import _PACKAGE_PATH
@@ -158,9 +158,12 @@ def compare_tree(root: Path, keys: set[str], budget: ComparisonBudget, *,
                                 continue
                             candidate = Path(launcher.path)
                             expected_target = (shims or {}).get(candidate.relative_to(root).as_posix())
-                            if (os.name == "nt" or expected_target is None
-                                    or not stat.S_ISLNK(candidate.lstat().st_mode)
-                                    or os.readlink(candidate) != expected_target):
+                            if os.name == "nt":
+                                from .guardian_npm_shims import verify_windows_shim
+                                expected_target = verify_windows_shim(candidate, root, shims or {}, budget)
+                            elif (expected_target is None
+                                  or not stat.S_ISLNK(candidate.lstat().st_mode)
+                                  or os.readlink(candidate) != expected_target):
                                 raise PermissionError("npm-installed-unverified-shim")
                             target = skill_security.checked_skill_path(
                                 Path(os.path.abspath(candidate.parent / expected_target)), root)
