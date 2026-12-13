@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: LIGHT-01/05 pinned peer reconnection monitor with bounded exponential retry and finite sample option.
+# Scope: LIGHT-01/05 exclusive service identity publication and verified private reads; existing reachability monitor.
 """Standalone challenge/response transport prototype for BlackChpok Light Node.
 
 Proof of possession and point-in-time reachability only. This is not DHT,
@@ -60,28 +60,15 @@ def init_key(path: Path) -> str:
     key = Ed25519PrivateKey.generate()
     seed = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
                              serialization.NoEncryption())
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-    with os.fdopen(os.open(path, flags, 0o600), "wb") as stream:
-        stream.write(seed)
-        stream.flush()
-        os.fsync(stream.fileno())
+    from .file_io import publish_new
+    publish_new(path,seed)
     return public_hex(key)
 
 
 def load_key(path: Path):
-    path = Path(path)
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
-        raise OSError("Existing service identity required.")
-    with os.fdopen(os.open(path, flags), "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_size != 32
-                or info.st_nlink != 1 or getattr(info, "st_file_attributes", 0) & 0x400):
-            raise ValueError("Invalid identity file.")
-        if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
-            raise PermissionError("Identity file must be private (0600).")
-        seed = stream.read(33)
-    if len(seed) != 32:
+    from .file_io import read_bytes
+    seed=read_bytes(path,limit=32,private=True)
+    if len(seed)!=32:
         raise ValueError("Invalid identity file.")
     return Ed25519PrivateKey.from_private_bytes(seed)
 

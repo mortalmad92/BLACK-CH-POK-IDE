@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: SEC-01 IDE-05: publish complete telemetry integrity key without overwriting; deny reparse points.
+# Scope: SEC-01 IDE-05 use verified bounded telemetry key read; retain DPAPI and no regeneration over history.
 """Independent local TPS integrity-key lifecycle, not a wallet credential.
 
 Never use chain paths, cloud vaults, native wallet enrollment or real rewards.
@@ -66,16 +66,15 @@ def _decode(raw):
 
 def _load_or_create(directory: Path) -> bytes:
     path = directory / _KEY
-    flags = (getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-             | getattr(os, "O_NOINHERIT", 0) | getattr(os, "O_NONBLOCK", 0))
     if os.path.lexists(path):
-        _private(path.lstat())
-        fd = os.open(path, os.O_RDONLY | flags)
-        with os.fdopen(fd, "rb") as stream:
-            _private(os.fstat(stream.fileno()))
-            raw = stream.read(8193)
-        if len(raw) > 8192:
-            raise ValueError("Telemetry key too large")
+        from .skill_security import read_bounded_bytes
+        before=path.lstat()
+        _private(before)
+        raw=read_bounded_bytes(path,directory,limit=8192)
+        after=path.lstat()
+        _private(after)
+        if (before.st_dev,before.st_ino,before.st_mtime_ns,before.st_size)!=(after.st_dev,after.st_ino,after.st_mtime_ns,after.st_size):
+            raise PermissionError("Telemetry key changed")
         return _decode(raw)
     # Never generate a replacement key if authenticated history exists.
     if os.path.lexists(directory / _RECORD):

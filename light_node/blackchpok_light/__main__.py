@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: LIGHT-01/03 reject special-file draft inputs and verify stable bounded read.
+# Scope: LIGHT-03 use independent verified reader for offline draft verification and return explicit invalid result.
 """Independent CLI: identity initialization, reachability service and economics."""
 from __future__ import annotations
 
@@ -135,26 +135,12 @@ def main(argv=None):
                         raise ValueError("Duplicate draft field.")
                     result[key]=value
                 return result
-            import os
-            import stat
-            before=args.file.lstat()
-            if (not stat.S_ISREG(before.st_mode) or not 0<before.st_size<=8192
-                    or getattr(before,"st_file_attributes",0)&0x400):
-                raise ValueError("Expected bounded regular draft file.")
-            flags=(os.O_RDONLY|getattr(os,"O_BINARY",0)
-                   |getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_NONBLOCK",0))
-            def revision(info):
-                return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
-            with os.fdopen(os.open(args.file,flags),"rb") as stream:
-                opened=os.fstat(stream.fileno())
-                if not stat.S_ISREG(opened.st_mode) or revision(opened)!=revision(before):
-                    raise ValueError("Draft file changed.")
-                raw=stream.read(8193)
-                after=os.fstat(stream.fileno())
-            if (revision(opened)!=revision(after) or revision(after)!=revision(args.file.lstat())
-                    or len(raw)!=after.st_size):
-                raise ValueError("Draft file changed.")
-            valid=verify_draft(json.loads(raw,object_pairs_hook=unique))
+            from .file_io import read_bytes
+            try:
+                raw=read_bytes(args.file,limit=8192)
+                valid=verify_draft(json.loads(raw,object_pairs_hook=unique))
+            except (OSError,ValueError,TypeError,RecursionError):
+                valid=False
             emit({"status":"DRAFT_SIGNATURE_VERIFIED" if valid else "DRAFT_INVALID",
                   "activation_authorized":False,"broadcast_allowed":False})
             return 0 if valid else 2

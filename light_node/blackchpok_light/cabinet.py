@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: LIGHT-03 exact micro-unit amount entry and local signature verification before showing review draft.
+# Scope: LIGHT-03 require opened wallet identity before signing, export verified review-only JSON without overwriting.
 """Small optional Tk wallet cabinet; all secrets stay local.
 
 Live balance and broadcast remain unavailable until a verified chain API
@@ -156,6 +156,9 @@ def run(path: Path) -> int:
     ttk.Entry(frame, textvariable=amount).pack(fill="x")
 
     def review() -> None:
+        if not addr.get().startswith("chpok1"):
+            messagebox.showerror("Wallet","Спочатку відкрийте гаманець / Open wallet first.",parent=root)
+            return
         try:
             units = wallet.parse_amount(amount.get())
         except ValueError:
@@ -190,6 +193,26 @@ def run(path: Path) -> int:
             output.pack(fill="both", expand=True)
             output.insert("1.0", json.dumps(result, indent=2, ensure_ascii=False))
             output.configure(state="disabled")
+
+            def save_draft():
+                target=filedialog.asksaveasfilename(parent=dialog,defaultextension=".json",
+                    filetypes=[("JSON","*.json")],title="Чернетка / Review draft")
+                if not target:
+                    return
+                try:
+                    from .file_io import publish_new,read_bytes
+                    raw=json.dumps(result,indent=2,ensure_ascii=False).encode("utf-8")
+                    if not wallet.verify_draft(result):
+                        raise ValueError("Invalid draft")
+                    publish_new(Path(target),raw)
+                    if read_bytes(Path(target),limit=8192)!=raw:
+                        raise ValueError("Draft readback mismatch")
+                except (OSError,ValueError,TypeError) as exc:
+                    messagebox.showerror("Wallet","Не збережено / Save refused.\n"+str(exc),parent=dialog)
+                    return
+                messagebox.showinfo("Wallet","Чернетку збережено / Review draft saved.",parent=dialog)
+
+            ttk.Button(dialog,text="Зберегти JSON / Save JSON",command=save_draft).pack(pady=8)
         except (ValueError, OSError, TypeError, PermissionError) as exc:
             messagebox.showerror(
                 "Wallet",

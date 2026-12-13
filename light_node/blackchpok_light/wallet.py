@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: LIGHT-03 exact decimal conversion and offline verification of review-only transfer drafts.
+# Scope: LIGHT-03 independent verified encrypted wallet reads, exclusive publication and existing offline draft verification.
 """Separate encrypted spending-key foundation; no balance or transfer authority.
 
 A draft is not a transaction and cannot be broadcast to the legacy chain.
@@ -12,9 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 import secrets
-import tempfile
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -40,26 +38,8 @@ def address(key):
 
 
 def _publish_new(path: Path, raw: bytes) -> None:
-    """Publish complete encrypted bytes exclusively; never overwrite a wallet."""
-    path = Path(path)
-    if path.is_symlink() or path.parent.is_symlink():
-        raise ValueError("Unsupported key path.")
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".wallet-",
-                                         delete=False) as stream:
-            temporary = Path(stream.name)
-            stream.write(raw)
-            stream.flush()
-            os.fsync(stream.fileno())
-        # No fallback to a nonexclusive copy or replacement on unsupported FS.
-        os.link(temporary, path)
-    finally:
-        if temporary is not None:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
+    from .file_io import publish_new
+    publish_new(path,raw)
 
 
 def create(path: Path, password: str) -> str:
@@ -74,28 +54,9 @@ def create(path: Path, password: str) -> str:
 
 
 def _read_encrypted(path: Path) -> bytes:
-    path = Path(path)
-    if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
-        raise OSError("Existing wallet required.")
-    flags = (os.O_RDONLY | getattr(os, "O_BINARY", 0)
-             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
-    with os.fdopen(os.open(path, flags), "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                or not 0 < info.st_size <= 8192
-                or getattr(info, "st_file_attributes", 0) & 0x400):
-            raise ValueError("Invalid wallet file.")
-        if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
-            raise PermissionError("Private wallet file permissions required.")
-        raw = stream.read(8193)
-        after = os.fstat(stream.fileno())
-        current = path.lstat()
-        def revision(value):
-            return (value.st_dev, value.st_ino, value.st_size,
-                    value.st_mtime_ns, value.st_ctime_ns)
-        if revision(info) != revision(after) or revision(after) != revision(current):
-            raise OSError("Wallet changed during read.")
-    if len(raw) != info.st_size or not raw.startswith(b"-----BEGIN ENCRYPTED PRIVATE KEY-----"):
+    from .file_io import read_bytes
+    raw=read_bytes(path,limit=8192,private=True)
+    if not raw.startswith(b"-----BEGIN ENCRYPTED PRIVATE KEY-----"):
         raise ValueError("Encrypted wallet required.")
     return raw
 
