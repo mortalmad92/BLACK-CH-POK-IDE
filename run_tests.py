@@ -61,6 +61,7 @@ GROUPS = {
         "test_local_agent_probe.py",
         "test_native_library_discovery.py",
         "test_native_memory_prediction.py",
+        "test_pcmm_durability.py",
         "test_model_readiness.py",
         "test_project_results.py",
         "test_polyglot_live.py",
