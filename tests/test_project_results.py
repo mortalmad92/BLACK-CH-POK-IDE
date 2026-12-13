@@ -106,12 +106,12 @@ class ProjectResultTests(unittest.TestCase):
         panel.show_history([])
         callbacks = Queue()
         host = SimpleNamespace(
-            chat_store=store, chat=panel, workspace=self.workspace,
+            chat_store=store, chat=panel, settings=SimpleNamespace(workspace=self.workspace),
             agent=SimpleNamespace(busy=False, _project_turn_id=self.runner._project_turn_id,
                                   _project_chat_id=chat.id),
             file_tree=Mock(), chat_list=Mock(), task_queue=Mock(), tabs=Mock(), app=Mock(),
             _ui_call=lambda f, *args: callbacks.put(lambda: f(*args)),
-            _apply_workspace=lambda path: setattr(host, "workspace", path),
+            _apply_workspace=lambda path: setattr(host.settings, "workspace", path),
             _autonomous_other_project=Mock(return_value=False), open_path=Mock(),
             _load_chat_context=Mock(), _save_chat_context=Mock(), _close_project_gate=Mock(),
             _hide_welcome=Mock(), _sync_chat_title=Mock(), _sync_chat_model=Mock(),
@@ -214,7 +214,7 @@ class ProjectResultTests(unittest.TestCase):
         self.assertIsNone(other.project_result)
         host.open_chat(owner.id)
         finish = callbacks.get(timeout=3)
-        host.workspace = self.root
+        host.settings.workspace = self.root
         finish()
         self.assertEqual(host.chat._project_result_rows[0].status, "unavailable")
 
@@ -243,8 +243,8 @@ class ProjectResultTests(unittest.TestCase):
         self.write()
         owner = host.chat_store.active()
         owner.workspace = "."
-        host.workspace = Path.cwd()
-        event = dict(self.runner._emit.call_args.kwargs, workspace=str(host.workspace))
+        host.settings.workspace = Path.cwd()
+        event = dict(self.runner._emit.call_args.kwargs, workspace=str(host.settings.workspace))
         host._present_project_result(event)
         self.assertEqual(host.chat._project_result_rows[0].status, "current")
         restored = Chat.from_dict(owner.to_dict())

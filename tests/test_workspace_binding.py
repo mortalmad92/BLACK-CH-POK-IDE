@@ -118,7 +118,7 @@ class OperationDispatchBindingTests(unittest.TestCase):
         self.queue = queue_engine.TaskQueue(root / "profile" / "queue.json")
         self.task = self.queue.add("Inspect project", chat_id="one")
         self.window = SimpleNamespace(
-            task_queue=self.queue, workspace=self.workspace,
+            task_queue=self.queue, settings=SimpleNamespace(workspace=self.workspace),
             _active_chat_id=lambda: "one", _chat_folder_ready=lambda: True,
             agent=SimpleNamespace(busy=False), chat=SimpleNamespace(_send=Mock(return_value=True)),
             set_status=Mock(), _update_queue_badge=Mock(),
@@ -311,7 +311,7 @@ class ProjectResultHostTests(unittest.TestCase):
         self.tabs.open_file = lambda path, **kwargs: EditorTabs.open_file(self.tabs, path, **kwargs)
         self.workers = []
         self.ui_callbacks = []
-        self.window = SimpleNamespace(workspace=self.workspace, chat=self.chat, app=None,
+        self.window = SimpleNamespace(settings=SimpleNamespace(workspace=self.workspace), chat=self.chat, app=None,
             agent=SimpleNamespace(_project_turn_id="turn-one"), _active_chat_id=lambda: "one",
             tabs=self.tabs, task_queue=SimpleNamespace(get=Mock(return_value=None)),
             _ui_call=lambda function, *args: self.ui_callbacks.append((function, args)),
