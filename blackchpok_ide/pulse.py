@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-08 isolate animation timers by actual Tk interpreter/window identity and preserve per-state indicator style.
 """Анімовані індикатори для списку справ: крапки й пульсуючі кільця.
 
 Агент описує свою роботу крок за кроком, і користувач має бачити, що саме
@@ -61,9 +63,11 @@ class _Ticker:
             self._subscribers.remove(callback)
         except ValueError:
             pass
+        if not self._subscribers:
+            self.stop()
 
     def start(self) -> None:
-        if self._job is None:
+        if self._job is None and self._subscribers:
             self._schedule()
 
     def stop(self) -> None:
@@ -88,15 +92,15 @@ class _Ticker:
                 callback(self._phase)
             except tk.TclError:
                 # Віджет знищено — тихо знімаємо його з обліку.
-                self._subscribers.remove(callback)
-        if self._subscribers:
+                self.remove(callback)
+        if self._subscribers and self._job is None:
             self._schedule()
         else:
             self._phase = 0.0
 
 
 #: Тікери за ключем вікна: одне вікно — один таймер.
-_TICKERS: dict[str, _Ticker] = {}
+_TICKERS: dict[tk.Misc, _Ticker] = {}
 
 
 def ticker_for(master: tk.Misc) -> Optional[_Ticker]:
@@ -105,7 +109,7 @@ def ticker_for(master: tk.Misc) -> Optional[_Ticker]:
         root = master.winfo_toplevel()
         if not root.winfo_exists():
             return None
-        key = str(root)
+        key=root
     except (tk.TclError, AttributeError):
         return None
     existing = _TICKERS.get(key)
@@ -136,7 +140,7 @@ def ticker_for(master: tk.Misc) -> Optional[_Ticker]:
 def forget_ticker(master: tk.Misc) -> None:
     """Прибрати тікер вікна (виклик при закритті)."""
     try:
-        key = str(master.winfo_toplevel())
+        key=master.winfo_toplevel()
     except (tk.TclError, AttributeError):
         return
     ticker = _TICKERS.pop(key, None)
@@ -183,7 +187,8 @@ class PulseDot(tk.Canvas):
         #: копії змінений колір однієї крапки змінював би ВСІ крапки
         #: застосунку (словник оголошено на класі).
         self._COLOURS = dict(type(self)._COLOURS)
-        self._state = state
+        self._state=state if isinstance(state,str) and state in self._COLOURS else self.IDLE
+        self._COLOURS[self._state]=self._colour
         self._ring = self.create_oval(0, 0, 0, 0, outline=self._colour, width=1,
                                       state="hidden")
         self._core = self.create_oval(0, 0, 0, 0, outline="", fill=self._colour,
@@ -199,7 +204,7 @@ class PulseDot(tk.Canvas):
         return self._state
 
     def set_state(self, state: str) -> None:
-        if state not in self._COLOURS:
+        if not isinstance(state,str) or state not in self._COLOURS:
             state = self.IDLE
         if state == self._state:
             return
@@ -244,7 +249,7 @@ class PulseDot(tk.Canvas):
             self.coords(self._ring, centre - ring_r, centre - ring_r,
                         centre + ring_r, centre + ring_r)
             core_colour = blend(self._colour, self._bg, phase * 0.25)
-            self.itemconfigure(self._core, fill=core_colour)
+            self.itemconfigure(self._core,fill=core_colour,outline="",width=0)
             self.coords(self._core, centre - core_r, centre - core_r,
                         centre + core_r, centre + core_r)
             return
@@ -252,13 +257,13 @@ class PulseDot(tk.Canvas):
         self.itemconfigure(self._ring, state="hidden")
         if self._state == self.DONE:
             core_r = max(2.5, size * 0.24)
-            self.itemconfigure(self._core, fill=self._colour)
+            self.itemconfigure(self._core,fill=self._colour,outline="",width=0)
             self.coords(self._core, centre - core_r, centre - core_r,
                         centre + core_r, centre + core_r)
             return
         if self._state == self.FAILED:
             core_r = max(2.5, size * 0.26)
-            self.itemconfigure(self._core, fill=self._colour)
+            self.itemconfigure(self._core,fill=self._colour,outline="",width=0)
             self.coords(self._core, centre - core_r, centre - core_r,
                         centre + core_r, centre + core_r)
             return
