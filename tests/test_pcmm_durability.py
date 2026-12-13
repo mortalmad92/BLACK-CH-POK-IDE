@@ -189,6 +189,76 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
         self.assertEqual(self.store.one("SELECT COUNT(*) FROM feedback")[0], 0)
         self.assertEqual(repo.get(memory.id).confidence, memory.confidence)
 
+    def test_supersession_rejects_missing_target_self_and_cycle(self):
+        from blackchpok_ide.pcmm.repository import MemoryRepository
+        repo = MemoryRepository(self.store)
+        first = repo.remember("alpha").memory
+        second = repo.remember("beta").memory
+        self.assertFalse(repo.supersede(first.id, "missing"))
+        self.assertFalse(repo.supersede(first.id, first.id))
+        self.assertTrue(repo.supersede(first.id, second.id))
+        self.assertFalse(repo.supersede(second.id, first.id))
+        self.assertTrue(repo.get(second.id).is_active)
+        self.assertEqual(repo.get(first.id).superseded_by, second.id)
+
+    def test_supersession_rolls_back_when_link_fails(self):
+        from blackchpok_ide.pcmm.repository import MemoryRepository
+        repo = MemoryRepository(self.store)
+        first = repo.remember("alpha").memory
+        second = repo.remember("beta").memory
+        with patch.object(repo, "add_link", return_value=False):
+            with self.assertRaises(StoreError):
+                repo.supersede(first.id, second.id)
+        self.assertTrue(repo.get(first.id).is_active)
+        self.assertEqual(repo.links(first.id)["out"], [])
+
+    def test_resolution_rejects_invalid_winner_and_is_not_repeatable(self):
+        from blackchpok_ide.pcmm.repository import MemoryRepository
+        repo = MemoryRepository(self.store)
+        first = repo.remember("alpha").memory
+        second = repo.remember("beta").memory
+        repo._record_contradiction(first.id, second.id, "fixture")
+        key = repo.contradictions()[0]["id"]
+        self.assertFalse(repo.resolve_contradiction(key, keep="missing"))
+        self.assertTrue(repo.resolve_contradiction(key, keep=first.id))
+        confidence = repo.get(first.id).confidence
+        self.assertFalse(repo.resolve_contradiction(key, keep=first.id))
+        self.assertEqual(repo.get(first.id).confidence, confidence)
+        self.assertEqual(repo.get(second.id).superseded_by, first.id)
+
+    def test_resolution_rolls_back_loser_if_winner_update_fails(self):
+        from blackchpok_ide.pcmm.repository import MemoryRepository
+        repo = MemoryRepository(self.store)
+        first = repo.remember("alpha").memory
+        second = repo.remember("beta").memory
+        repo._record_contradiction(first.id, second.id, "fixture")
+        key = repo.contradictions()[0]["id"]
+        with patch.object(repo, "update", side_effect=StoreError("fixture")):
+            with self.assertRaises(StoreError):
+                repo.resolve_contradiction(key, keep=first.id)
+        self.assertTrue(repo.get(second.id).is_active)
+        self.assertEqual(len(repo.contradictions()), 1)
+        self.assertEqual(repo.links(second.id)["out"], [])
+
+    def test_consolidation_rolls_back_prior_success_on_later_failure(self):
+        from blackchpok_ide.pcmm.models import Memory
+        from blackchpok_ide.pcmm.repository import MemoryRepository
+        repo = MemoryRepository(self.store)
+        for stamp in (1, 2, 3):
+            repo.save(Memory(content="same memory", created_at=stamp),
+                      check_duplicates=False)
+        original = repo.supersede
+        calls = []
+        def fail_second(*args, **kwargs):
+            calls.append(args)
+            return original(*args, **kwargs) if len(calls) == 1 else False
+        with patch.object(repo, "supersede", side_effect=fail_second):
+            with self.assertRaises(StoreError):
+                repo.consolidate()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(repo.stats()["active"], 3)
+        self.assertEqual(repo.stats()["links"], 0)
+
     def test_snapshot_operations_refuse_active_transaction(self):
         with self.store.transaction():
             with self.assertRaises(StoreError):

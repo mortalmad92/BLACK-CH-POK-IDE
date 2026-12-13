@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-04/05 QA-01 serialized duplicate detection, revision history and content/vector edits.
-# Remaining: consolidation, supersession graph consistency and full concurrency acceptance.
+# Pass 111: atomic supersession and contradiction resolution; consolidated changes commit together.
+# Remaining: legacy graph repair, bounded large-store consolidation and full concurrency acceptance.
 """Сховище спогадів: запис, пошук, зв'язки, консолідація, відновлення.
 
 Рівень вище за :mod:`.store` (який відповідає лише за SQLite). Тут —
@@ -308,22 +309,29 @@ class MemoryRepository:
 
     def supersede(self, old_id: str, new_id: str, *, reason: str = "",
                   actor: str = "agent") -> bool:
-        """Позначити старий спогад заміненим новим (без видалення)."""
+        """Replace an active record with another active record atomically."""
+        if not old_id or not new_id or old_id == new_id:
+            return False
         now = time.time()
         with self.store.transaction() as conn:
-            cursor = conn.execute(
+            old, new = self.get(old_id), self.get(new_id)
+            if old is None or new is None or not new.is_active:
+                return False
+            if old.superseded_by or not old.is_active:
+                return False
+            conn.execute(
                 "UPDATE memories SET superseded_by = ?, valid_to = ?, updated_at = ? "
                 "WHERE id = ?",
                 (new_id, now, now, old_id),
             )
-            if cursor.rowcount == 0:
-                return False
+            if not self.add_link(old_id, new_id, "supersedes", 0.9,
+                                 actor=actor, quiet=True):
+                raise StoreError("Failed to record supersession link")
             conn.execute(
                 "INSERT INTO memory_events (memory_id, action, detail, actor, at) "
                 "VALUES (?,?,?,?,?)",
                 (old_id, "supersede", f"{new_id}: {reason}"[:300], actor, now),
             )
-        self.add_link(old_id, new_id, "supersedes", 0.9, actor=actor, quiet=True)
         return True
 
     def forget(self, memory_id: str, *, confirm: bool = False,
@@ -465,26 +473,29 @@ class MemoryRepository:
 
     def resolve_contradiction(self, contradiction_id: int, *, keep: str,
                               resolution: str = "", actor: str = "user") -> bool:
-        """Вирішити конфлікт: ``keep`` — id спогаду, який лишається істинним."""
-        row = self.store.one("SELECT * FROM contradictions WHERE id = ?",
-                             (contradiction_id,))
-        if row is None:
-            return False
-        left, right = str(row["left_id"]), str(row["right_id"])
-        loser = right if keep == left else left
-        winner = keep if keep in (left, right) else left
+        """Resolve once, only for an explicitly selected active participant."""
         with self.store.transaction() as conn:
+            row = self.store.one("SELECT * FROM contradictions WHERE id = ?",
+                                 (contradiction_id,))
+            if row is None or row["resolved"]:
+                return False
+            left, right = str(row["left_id"]), str(row["right_id"])
+            if keep not in (left, right) or left == right:
+                return False
+            loser = right if keep == left else left
+            winner = self.get(keep)
+            if winner is None or not winner.is_active:
+                return False
+            if not self.supersede(loser, keep, reason=resolution or "вирішено конфлікт",
+                                  actor=actor):
+                return False
+            if self.update(keep, confidence=min(1.0, winner.confidence + 0.15),
+                           reason="вирішено на користь цього факту", actor=actor) is None:
+                raise StoreError("Contradiction winner disappeared")
             conn.execute(
                 "UPDATE contradictions SET resolved = 1, resolution = ? WHERE id = ?",
-                (resolution or f"лишено {winner}", contradiction_id),
+                (resolution or f"лишено {keep}", contradiction_id),
             )
-        self.supersede(loser, winner, reason=resolution or "вирішено конфлікт",
-                       actor=actor)
-        # Переможець стає впевненішим: конфлікт вирішено на його користь.
-        memory = self.get(winner)
-        if memory is not None:
-            self.update(winner, confidence=min(1.0, memory.confidence + 0.15),
-                        reason="вирішено на користь цього факту", actor=actor)
         return True
 
     def consolidate(self, *, dry_run: bool = False, actor: str = "system") -> dict[str, Any]:
@@ -493,11 +504,19 @@ class MemoryRepository:
         нічого не видаляється: дублікати зливаються у найстаріший запис
         (він стає «канонічним»), решта позначається заміненими.
         """
+        # Serialize the complete plan and publication, including nested writes.
+        # A dry run remains non-mutating.
+        with self.store.transaction():
+            return self._consolidate(dry_run=dry_run, actor=actor)
+
+    def _consolidate(self, *, dry_run: bool, actor: str) -> dict[str, Any]:
         report: dict[str, Any] = {
             "merged": [], "superseded": [], "contradictions": 0, "dry_run": dry_run,
         }
         rows = self.store.query(
-            "SELECT * FROM memories WHERE superseded_by = '' ORDER BY created_at ASC")
+            "SELECT * FROM memories WHERE superseded_by = '' "
+            "AND (valid_to = 0 OR valid_to > ?) ORDER BY created_at ASC, id ASC",
+            (time.time(),))
         memories = [Memory.from_row(row) for row in rows]
         canonical: dict[str, Memory] = {}
         for memory in memories:
@@ -520,11 +539,19 @@ class MemoryRepository:
             if not dry_run:
                 merged = merge_contents([twin, memory])
                 if merged and merged != twin.content:
-                    self.update(twin.id, content=merged,
-                                confidence=min(1.0, max(twin.confidence,
-                                                        memory.confidence) + 0.05),
-                                reason="консолідація дублікатів", actor=actor)
-                self.supersede(memory.id, twin.id, reason="дублікат", actor=actor)
+                    updated = self.update(twin.id, content=merged,
+                                          confidence=min(1.0, max(twin.confidence,
+                                                                  memory.confidence) + 0.05),
+                                          reason="консолідація дублікатів", actor=actor)
+                    if updated is None:
+                        raise StoreError("Canonical memory disappeared")
+                    # Subsequent merges must use the updated canonical content.
+                    for canonical_key, candidate in canonical.items():
+                        if candidate.id == twin.id:
+                            canonical[canonical_key] = updated
+                    twin = updated
+                if not self.supersede(memory.id, twin.id, reason="дублікат", actor=actor):
+                    raise StoreError("Failed to supersede duplicate")
                 report["superseded"].append(memory.id)
 
         # Суперечності шукаємо лише серед активних і лише серед тих самих типів.
@@ -537,8 +564,9 @@ class MemoryRepository:
                     if contradiction_score(left.content, right.content) >= CONTRADICTION_THRESHOLD:
                         report["contradictions"] += 1
                         if not dry_run:
-                            self.add_link(left.id, right.id, "contradicts", 0.6,
-                                          actor=actor, quiet=True)
+                            if not self.add_link(left.id, right.id, "contradicts", 0.6,
+                                                 actor=actor, quiet=True):
+                                raise StoreError("Failed to record consolidation conflict")
                             self._record_contradiction(
                                 left.id, right.id, "схожа тема, інший зміст")
         return report
