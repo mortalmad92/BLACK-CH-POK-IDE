@@ -751,6 +751,26 @@ class GuardianInstalledNpmTests(unittest.TestCase):
         with patch.object(self.scanner, "fetch_archive", side_effect=fetch):
             self.assertEqual(self.audit().reason, "npm-installed-unlocked-package")
 
+    def test_earlier_package_modified_during_later_fetch_is_rejected(self):
+        import json
+        import shutil
+        second = self.root / "node_modules" / "second"
+        shutil.copytree(self.package, second)
+        lock_path = self.root / "package-lock.json"
+        lock = json.loads(lock_path.read_text(encoding="utf-8"))
+        item = dict(lock["packages"]["node_modules/fixture"])
+        item["resolved"] = "https://registry.npmjs.org/second/-/second-1.0.0.tgz"
+        lock["packages"]["node_modules/second"] = item
+        lock_path.write_text(json.dumps(lock), encoding="utf-8")
+
+        def fetch(url, *args):
+            if "/second/" in url:
+                self.source.write_bytes(b"module.exports = 2;")
+            return self.raw
+
+        with patch.object(self.scanner, "fetch_archive", side_effect=fetch):
+            self.assertEqual(self.audit().reason, "npm-installed-file-changed")
+
     def test_budget_exhaustion_is_not_success(self):
         from blackchpok_ide import guardian_npm_installed
         with patch.object(guardian_npm_installed, "MAX_BYTES", 1):
