@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-13T11:29:44+00:00",
-  "last_code_sha": "6afe12ec21290d62bd3f5171fe10a5faa49438da",
+  "updated_at": "2026-12-13T11:33:46+00:00",
+  "last_code_sha": "95d5f01e2fab49ab2e34c74f2fab824dd75f6bef",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -2274,6 +2274,30 @@
       "observed_at": "2026-12-13T11:29:44+00:00",
       "environment": "GitHub implementation; five synthetic regression fixtures pending execution",
       "summary": "IDE setup stages catalog Python wheel downloads, inspects bounded archive and member bytes, uses Windows AMSI buffer scans, rejects unsafe entries and executable pth, then requests hash-pinned offline pip install with no dependency resolution at install step. Removed automatic break-system-packages fallback. Download resolver itself is not sandboxed; publisher authentication, vulnerability audit, transitive source resolution hardening and other package manager paths remain open."
+    },
+    {
+      "id": "guardian-wheel-path-startup-policy",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "95d5f01e2fab49ab2e34c74f2fab824dd75f6bef",
+      "subject_tree_sha": "a72632a53f0727b68010376d04cbd1cdda1f4b41",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/95d5f01e2fab49ab2e34c74f2fab824dd75f6bef",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T11:33:46+00:00",
+      "environment": "GitHub source implementation; three new synthetic regression methods not yet executed",
+      "summary": "Reject normalized portable path collisions, file/directory conflicts, reserved Windows device names, Python startup hooks, active pth and direct dependency references in staged wheel metadata. Legitimate packages with these features may require a separately reviewed installation policy. Metadata check occurs after download, not before dependency resolution."
     }
   ],
   "requirements": [
@@ -3450,8 +3474,8 @@
         "IDE-02",
         "QA-01"
       ],
-      "next_action": "Verify exact candidate CI and test real approved wheel setup in disposable environment. Harden dependency resolution, extend package-manager and OS containment controls; physically test AMSI, Sandbox and quarantine UI.",
-      "blocker": "Wheel setup tests and physical acceptance pending. Download resolver and arbitrary shell not sandboxed; no full supply-chain guarantee. Local holding area is not OS quarantine.",
+      "next_action": "Verify exact candidate CI; test real wheel staging and install in a disposable environment. Add containment for dependency resolution and other package manager paths, followed by physical endpoint and UI acceptance.",
+      "blocker": "Exact candidate CI and physical installation acceptance pending. Resolver not sandboxed; no full supply-chain guarantee. Strict startup-file policy can block legitimate packages; do not silently bypass. Local holding area is not OS quarantine.",
       "evidence_ids": [
         "guardian-static-first-layer",
         "guardian-exact-human-review",
@@ -3463,7 +3487,8 @@
         "guardian-amsi-ci-recovery",
         "guardian-quarantine-relocation",
         "guardian-quarantine-ci",
-        "guardian-wheel-staging"
+        "guardian-wheel-staging",
+        "guardian-wheel-path-startup-policy"
       ],
       "affected_paths": [
         "blackchpok_ide/skill_security.py",
@@ -3506,7 +3531,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "6afe12ec21290d62bd3f5171fe10a5faa49438da",
+    "expected_ref": "95d5f01e2fab49ab2e34c74f2fab824dd75f6bef",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
