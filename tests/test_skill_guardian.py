@@ -603,14 +603,14 @@ class GuardianNpmArchiveTests(unittest.TestCase):
         self.addCleanup(scanner.stop)
 
     @staticmethod
-    def archive(extra=None):
+    def archive(extra=None, *, manifest=b'{"name":"fixture","version":"1.0.0"}'):
         import base64
         import hashlib
         import io
         import tarfile
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-            for name, data in [("package/package.json", b'{"name":"fixture","version":"1.0.0"}'),
+            for name, data in [("package/package.json", manifest),
                                ("package/index.js", b"module.exports = 1;")]:
                 info = tarfile.TarInfo(name)
                 info.size = len(data)
@@ -758,6 +758,28 @@ class GuardianInstalledNpmTests(unittest.TestCase):
         (modules / ".bin").mkdir()
         (modules / ".package-lock.json").write_text("{}", encoding="utf-8")
         self.assertTrue(self.audit().ok)
+
+    def test_posix_archive_declared_bin_link_is_accepted_but_wrong_target_is_not(self):
+        import os
+        import json
+        if os.name == "nt":
+            self.skipTest("Windows generated launchers are not yet supported")
+        manifest = b'{"name":"fixture","version":"1.0.0","bin":{"fixture":"index.js"}}'
+        (self.package / "package.json").write_bytes(manifest)
+        raw, integrity = GuardianNpmArchiveTests.archive(manifest=manifest)
+        lock_path = self.root / "package-lock.json"
+        lock = json.loads(lock_path.read_text(encoding="utf-8"))
+        lock["packages"]["node_modules/fixture"]["integrity"] = integrity
+        lock_path.write_text(json.dumps(lock), encoding="utf-8")
+        shims = self.root / "node_modules" / ".bin"
+        shims.mkdir()
+        launcher = shims / "fixture"
+        launcher.symlink_to("../fixture/index.js")
+        with patch.object(self.scanner, "fetch_archive", return_value=raw):
+            self.assertTrue(self.audit().ok)
+            launcher.unlink()
+            launcher.symlink_to("../fixture/package.json")
+            self.assertEqual(self.audit().reason, "npm-installed-unverified-shim")
 
     def test_nonempty_bin_fails_closed_at_each_dependency_level(self):
         for modules in (self.root / "node_modules", self.package / "node_modules"):
