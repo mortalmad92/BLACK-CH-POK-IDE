@@ -126,6 +126,37 @@ class WorkspaceDockTests(unittest.TestCase):
         self.root.update()
         self.assertIs(ui.live_studio, studio)
 
+    def test_code_studio_is_read_only_and_chat_scoped(self):
+        from blackchpok_ide import theme, i18n
+        from blackchpok_ide.live_studio import LiveStudio
+        from blackchpok_ide.codemesh_session import MeshSession
+        from blackchpok_ide.codemesh_coordinator import MeshCoordinator
+        from unittest.mock import patch
+        theme.Theme(self.root)
+        active = ["a"]
+        panel = LiveStudio(self.root, queue=SimpleNamespace(tasks=[], paused=False),
+                           chat_id_provider=lambda: active[0], on_close=Mock())
+        panel.pack(fill="both", expand=True)
+        self.root.deiconify()
+        self.root.update()
+        session = MeshSession(object.__new__(MeshCoordinator))
+        session._publish("pieces_verified", dict(total=3, counts={"verified": 3}))
+        panel.attach_session(session, chat_id="a")
+        panel._source.set("mixed")
+        for lang in ("uk", "en"):
+            with patch.object(i18n, "_CURRENT_LANG", lang):
+                panel._language_changed()
+                panel.refresh()
+                self.assertIn("3 / 3", panel._summary.get())
+                self.assertIn(i18n.tr("studio.code_verified"), panel._detail.get())
+                self.assertEqual(panel._cost.get(), "")
+                self.assertEqual(len(panel.canvas.find_all()), 1)
+        active[0] = "b"
+        panel.refresh()
+        self.assertNotIn("3 / 3", panel._summary.get())
+        self.assertEqual(panel._source.get(), "local")
+        self.assertIsNone(session._thread)
+
     def test_live_studio_bilingual_and_chat_scoped(self):
         from blackchpok_ide import theme, i18n, queue_engine as q
         from blackchpok_ide.live_studio import LiveStudio
@@ -2161,6 +2192,45 @@ class WorkspaceDockTests(unittest.TestCase):
             self.assertEqual(records[0].source_check, "passed")
             view.destroy()
 
+    def test_project_results_navigation_reaches_all_retained_revisions(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from blackchpok_ide import i18n, theme
+        from blackchpok_ide.project_results import FileArtifact, MAX_FILES
+        from blackchpok_ide.project_results_view import ProjectResultsView, MAX_VISIBLE_FILES
+
+        theme.Theme(self.root)
+        records = tuple(FileArtifact(f"src/file{n}.py", "present", "a" * 64, 8)
+                        for n in range(MAX_FILES))
+        actions = Mock()
+        with patch.object(i18n, "_CURRENT_LANG", "en"):
+            view = ProjectResultsView(self.root, on_action=actions)
+            view.set_results(records, truncated=True)
+            self.assertEqual(len(view.file_list.get_children()), MAX_VISIBLE_FILES)
+            view.next_button.invoke()
+            self.assertIs(view.selected_artifact, records[MAX_VISIBLE_FILES])
+            self.assertTrue(view.select_path(records[-1].path))
+            view.buttons["open"].invoke()
+            actions.assert_called_once_with(records[-1], "open")
+            view.show_text("old revision")
+            view.set_busy(True)
+            view.previous_button.invoke()
+            self.assertFalse(view.select_path(records[0].path))
+            self.assertIs(view.selected_artifact, records[-1])
+            view.set_busy(False)
+            view.set_results(tuple(reversed(records)), truncated=True)
+            self.assertIs(view.selected_artifact, records[-1])
+            self.assertIn("old revision", view.content.get("1.0", "end-1c"))
+            changed = replace(records[-1], status="stale")
+            view.set_results((changed,) + records[:-1], truncated=True)
+            self.assertIs(view.selected_artifact, changed)
+            self.assertNotIn("old revision", view.content.get("1.0", "end-1c"))
+            self.assertIn(i18n.tr("result.latest_retained"), view._count.get())
+            view.clear()
+            self.assertIsNone(view.selected_artifact)
+            self.assertTrue(view.next_button.instate(["disabled"]))
+            view.destroy()
+
     def test_project_results_embedded_draft_language_stale_and_bounded_content(self):
         from dataclasses import replace
         from unittest.mock import patch
@@ -2181,7 +2251,7 @@ class WorkspaceDockTests(unittest.TestCase):
             view.set_results(records, task_status="paused", truncated=True)
             self.root.update()
             self.assertEqual(len(view.file_list.get_children()), MAX_VISIBLE_FILES)
-            self.assertIn(i18n.tr("result.truncated_files", count=MAX_VISIBLE_FILES),
+            self.assertIn(i18n.tr("result.file_range", first=1, last=MAX_VISIBLE_FILES, total=len(records)),
                           view._count.get())
             self.assertIn(i18n.tr("result.latest_retained"), view._count.get())
             view.show_draft("src/file0.py", "print('чернетка 🐈')\n" * MAX_TEXT_BYTES)

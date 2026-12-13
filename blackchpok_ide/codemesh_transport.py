@@ -12,7 +12,9 @@ import base64
 from http.client import HTTPSConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import ssl
-from time import time
+from socket import SHUT_RDWR, socket
+from threading import Timer
+from time import monotonic, time
 
 from .codemesh_protocol import canonical, digest_value, integer
 from .codemesh_wire import MAX_BODY, MAX_FRAME, open_frame, public_key_hex, seal, _strict_json
@@ -174,8 +176,49 @@ def testnet_handler(*, identity, manifest, trusted_keys, replay_store, authorize
         protocol_version = "HTTP/1.0"
 
         def setup(self):
+            # One absolute incoming budget, including TLS negotiation, request
+            # line, headers and body. Buffered readline/read may otherwise
+            # renew a socket inactivity timeout on every received byte.
+            budget = getattr(self.server, "request_timeout", 5)
+            self._input_deadline = monotonic() + budget
+            self.request.settimeout(budget)
+            self._input_timer = Timer(budget, self._abort_input)
+            self._input_timer.daemon = True
+            self._input_timer.start()
+            try:
+                self.request.do_handshake()
+                super().setup()
+            except BaseException:
+                self._stop_input_timer()
+                raise
+
+        def _abort_input(self):
+            # Interrupt only this accepted socket, never the listener or an
+            # already admitted backend. shutdown wakes blocked TLS reads.
+            try:
+                # Bypass SSLSocket.shutdown: it clears _sslobj while the
+                # handler may be inside an OpenSSL read or handshake.
+                socket.shutdown(self.request, SHUT_RDWR)
+            except OSError:
+                pass
+
+        def _stop_input_timer(self):
+            self._input_timer.cancel()
+            self._input_timer.join()
+
+        def _finish_input(self):
+            # Join before admission so a racing timer cannot close a socket
+            # after a successfully accepted request has started dispatch.
+            self._stop_input_timer()
+            if monotonic() >= self._input_deadline:
+                raise TimeoutError("Incoming request deadline exceeded")
             self.request.settimeout(5)
-            super().setup()
+
+        def finish(self):
+            try:
+                super().finish()
+            finally:
+                self._stop_input_timer()
 
         def log_message(self, fmt, *args):
             # Never log private request bodies/identity metadata.
@@ -211,6 +254,7 @@ def testnet_handler(*, identity, manifest, trusted_keys, replay_store, authorize
                 if len(raw) != size:
                     self._reply(400)
                     return
+                self._finish_input()
                 now = int(time())
                 header, body = open_frame(raw, network="testnet", manifest=manifest,
                     recipient=key, trusted_keys=trust, now=now)
@@ -228,23 +272,30 @@ def testnet_handler(*, identity, manifest, trusted_keys, replay_store, authorize
                 self._reply(200, response)
             except (ValueError, PermissionError):
                 self._reply(403)
+            except OSError:
+                # The peer disconnected or the incoming deadline fired.
+                self.close_connection = True
             except Exception:
                 self._reply(503)
 
     return Handler
 
 
-def loopback_server(port, tls, handler):
+def loopback_server(port, tls, handler, *, request_timeout=5):
     """Manual loopback-only TLS listener; caller owns serve/stop lifecycle.
 
-    Single connection at a time by design. Public WAN admission/rate limits,
-    slow-client total deadlines and certificate management are not implemented.
+    Single connection at a time by design. Incoming TLS/HTTP has a total
+    deadline; dispatch is trusted local work and is not forcibly interrupted.
+    Public WAN admission/rate limits and certificate management are not implemented.
     """
     if not isinstance(tls, ssl.SSLContext) or tls.protocol != ssl.PROTOCOL_TLS_SERVER:
         raise ValueError("Explicit TLS server context required")
     if type(port) is not int or not 0 <= port <= 65535:
         raise ValueError("Invalid listener port")
+    if type(request_timeout) not in (int, float) or not 0 < request_timeout <= 15:
+        raise ValueError("Invalid incoming request timeout")
     server = HTTPServer(("127.0.0.1", port), handler, bind_and_activate=False)
+    server.request_timeout = request_timeout
     try:
         server.server_bind()
         server.socket = tls.wrap_socket(server.socket, server_side=True,

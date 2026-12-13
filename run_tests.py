@@ -51,6 +51,7 @@ GROUPS = {
     "runtime": (
         "test_agent_runtime.py",
         "test_context_policy.py",
+        "test_transcript_recall.py",
         "test_file_evidence.py",
         "test_foreground_server.py",
         "test_runner_dispatch.py",

@@ -12,6 +12,9 @@ from blackchpok_ide.codemesh_protocol import (
 from blackchpok_ide.codemesh_journal import PieceJournal
 from blackchpok_ide.codemesh_execution import ExecutionPeer, select_peer, plan_request
 from blackchpok_ide.codemesh_assembly import ByteEdit, assemble_file
+from blackchpok_ide.codemesh_delivery import (
+    ChangedFile, DeliveryManifest, EditorFileState, preflight_delivery,
+)
 
 D = "a" * 64
 WORKER = "b" * 64
@@ -145,6 +148,127 @@ class CodeMeshTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             assemble_file("src/a.py", base, [replace(a, preimage_digest=D)],
                           allowed_pieces=("first",))
+
+
+
+class DeliveryPreflightTests(unittest.TestCase):
+    def fixture(self, paths=("src/a.py", "src/b.py")):
+        current = {p: ("before " + p).encode() for p in paths}
+        bodies = {p: ("after " + p).encode() for p in paths}
+        h = lambda value: sha256(value).hexdigest()
+        files = tuple(ChangedFile(p, h(current[p]), h(bodies[p]), len(bodies[p]))
+                      for p in sorted(paths))
+        delivery = DeliveryManifest(D, WORKER, ASSEMBLER, files)
+        staged = {h(body): body for body in bodies.values()}
+        editor = {p: EditorFileState(False) for p in paths}
+        return delivery, current, staged, editor
+
+    def check(self, delivery, current, staged, editor, **kwargs):
+        args = dict(expected_delivery_digest=delivery.digest,
+                    allowed_paths=tuple(f.path for f in delivery.files),
+                    read_current=current.get, editor_states=editor,
+                    read_staged=staged.get)
+        args.update(kwargs)
+        return preflight_delivery(delivery, **args)
+
+    def test_all_files_ready_and_exact_staged_snapshot(self):
+        delivery, current, staged, editor = self.fixture()
+        first = delivery.files[0]
+        editor[first.path] = EditorFileState(True, False, first.before, "rev-7")
+        result = self.check(delivery, current, staged, editor)
+        self.assertTrue(result.ok)
+        self.assertEqual(result.delivery_digest, delivery.digest)
+        self.assertEqual(tuple(f.entry for f in result.files), delivery.files)
+        self.assertEqual(result.files[0].editor.revision, "rev-7")
+        expected = staged[first.after]
+        staged[first.after] = b"substituted"
+        self.assertEqual(result.files[0].staged_body, expected)
+        self.assertEqual(current[first.path], b"before src/a.py")
+
+    def test_rejects_all_partial_results_and_reports_multiple_paths(self):
+        delivery, current, staged, editor = self.fixture()
+        a, b = delivery.files
+        current[a.path] = b"changed on disk"
+        editor[b.path] = EditorFileState(True, True, b.before, "rev-8")
+        staged.pop(b.after)
+        result = self.check(delivery, current, staged, editor)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.files, ())
+        self.assertEqual({(c.path, c.reason) for c in result.conflicts},
+                         {(a.path, "current_stale"), (b.path, "editor_dirty"),
+                          (b.path, "staged_missing")})
+
+    def test_missing_and_stale_editor_state_fail_closed(self):
+        delivery, current, staged, editor = self.fixture()
+        a, b = delivery.files
+        editor.pop(a.path)
+        editor[b.path] = EditorFileState(True, False, D, "rev-9")
+        result = self.check(delivery, current, staged, editor)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.files, ())
+        self.assertEqual({(c.path, c.reason) for c in result.conflicts},
+                         {(a.path, "editor_state_missing"), (b.path, "editor_stale")})
+        with self.assertRaises(ValueError):
+            EditorFileState(False, True)
+        with self.assertRaises(ValueError):
+            EditorFileState(True, False, D)
+
+    def test_missing_and_tampered_bytes_fail_closed(self):
+        delivery, current, staged, editor = self.fixture()
+        a, b = delivery.files
+        current.pop(a.path)
+        staged[b.after] = b"X" * b.size  # same length, wrong digest
+        result = self.check(delivery, current, staged, editor)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.files, ())
+        self.assertEqual({(c.path, c.reason) for c in result.conflicts},
+                         {(a.path, "current_missing"), (b.path, "staged_mismatch")})
+
+    def test_unapproved_and_ambiguous_paths_are_never_read(self):
+        for paths in (("Src/a.py", "src/b.py"), ("src/a", "src/a/b.py")):
+            with self.subTest(paths=paths):
+                delivery, current, staged, editor = self.fixture(paths)
+                def forbidden(_):
+                    self.fail("ambiguous path reached a read adapter")
+                result = self.check(delivery, current, staged, editor,
+                                    read_current=forbidden, read_staged=forbidden)
+                self.assertEqual(result.files, ())
+                self.assertEqual({c.reason for c in result.conflicts}, {"path_alias"})
+                self.assertEqual({c.path for c in result.conflicts}, set(paths))
+        delivery, current, staged, editor = self.fixture()
+        result = self.check(delivery, current, staged, editor,
+                            allowed_paths=(), read_current=forbidden, read_staged=forbidden)
+        self.assertEqual({c.reason for c in result.conflicts}, {"not_allowed"})
+        self.assertFalse(result.ok)
+
+    def test_manifest_binding_and_read_errors(self):
+        delivery, current, staged, editor = self.fixture()
+        def forbidden(_):
+            self.fail("mismatched manifest reached a read adapter")
+        result = self.check(delivery, current, staged, editor,
+                            expected_delivery_digest=D,
+                            read_current=forbidden, read_staged=forbidden)
+        self.assertEqual(result.files, ())
+        self.assertEqual([(c.path, c.reason) for c in result.conflicts],
+                         [(None, "manifest_mismatch")])
+        def unreadable(_):
+            raise PermissionError("test adapter error")
+        result = self.check(delivery, current, staged, editor,
+                            read_current=unreadable, read_staged=unreadable)
+        self.assertFalse(result.ok)
+        self.assertEqual(len(result.conflicts), 4)
+        self.assertEqual({c.reason for c in result.conflicts},
+                         {"current_unreadable", "staged_unreadable"})
+
+    def test_mutable_inputs_are_not_accepted(self):
+        delivery, current, staged, editor = self.fixture()
+        a, b = delivery.files
+        current[a.path] = bytearray(current[a.path])
+        staged[b.after] = bytearray(staged[b.after])
+        result = self.check(delivery, current, staged, editor)
+        self.assertFalse(result.ok)
+        self.assertEqual({(c.path, c.reason) for c in result.conflicts},
+                         {(a.path, "current_invalid"), (b.path, "staged_invalid")})
 
 
 if __name__ == "__main__":
