@@ -504,6 +504,42 @@ class GuardianNpmLockTests(unittest.TestCase):
         (self.root / "npm-shrinkwrap.json").write_text("{}", encoding="utf-8")
         self.assertEqual(npm_findings(self.root), ("npm-shrinkwrap-review-required",))
 
+    def test_failed_installed_audit_blocks_direct_and_managed_launch(self):
+        from blackchpok_ide import web_server
+        from blackchpok_ide.agent_tools import ToolRegistry, ToolError
+        from blackchpok_ide.guardian_npm_artifacts import AuditResult
+        self.write_lock()
+        recipe = web_server.Recipe(kind=web_server.NODE, command=["npm", "run", "dev"],
+                                   cwd=str(self.root), port=8765)
+        with patch("blackchpok_ide.guardian_npm_artifacts.audit",
+                   return_value=AuditResult(False, 0, 1, "npm-installed-file-changed")) as audit:
+            with patch("subprocess.Popen") as spawn:
+                with self.assertRaises(ToolError):
+                    ToolRegistry(self.root).run_command("npm run dev")
+                ok, message = web_server.DevServer(recipe).start()
+                self.assertFalse(ok)
+                self.assertIn("npm-installed-file-changed", message)
+                spawn.assert_not_called()
+            self.assertEqual(audit.call_count, 2)
+            audit.assert_called_with(self.root, verify_installed=True)
+
+    def test_execution_requires_installed_review_not_archive_only(self):
+        from blackchpok_ide.guardian_launch import npm_execution_findings
+        from blackchpok_ide.guardian_npm_artifacts import AuditResult
+        self.write_lock()
+        with patch("blackchpok_ide.guardian_npm_artifacts.audit") as audit:
+            audit.return_value = AuditResult(True, 1, 1, "npm-archives-reviewed")
+            self.assertEqual(npm_execution_findings(self.root), ("npm-installed-review-required",))
+            audit.return_value = AuditResult(True, 1, 1, "npm-installed-files-reviewed")
+            self.assertEqual(npm_execution_findings(self.root), ())
+
+    def test_unlocked_installed_tree_blocks_even_without_declared_dependencies(self):
+        from blackchpok_ide.guardian_launch import npm_execution_findings
+        (self.root / "package.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(npm_execution_findings(self.root), ())
+        (self.root / "node_modules").mkdir()
+        self.assertEqual(npm_execution_findings(self.root), ("npm-installed-unlocked-tree",))
+
     def test_direct_npm_install_and_unlocked_run_do_not_spawn(self):
         from blackchpok_ide.agent_tools import ToolRegistry, ToolError
         registry = ToolRegistry(self.root)
