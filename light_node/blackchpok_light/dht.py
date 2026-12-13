@@ -1,5 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: NET-01 LIGHT-05 strict bencode and public unicast candidate filtering, bounded frontier.
+# Scope: NET-01 LIGHT-05 strict bounded datagrams, compact hints and bounded send/receive work.
+# Remaining: DNS deadline, authenticated peer admission and real dual-stack network tests.
 """Zero-Server Decentralized Peer Discovery via BitTorrent Mainline DHT.
 
 Kademlia UDP (BEP-5) with dual-stack IPv4 + IPv6 compact format (BEP-32).
@@ -42,6 +43,10 @@ PEER_V4 = 6    # 4 ip + 2 port
 PEER_V6 = 18   # 16 ip + 2 port
 
 
+MAX_DATAGRAM = 4096
+MAX_COMPACT_PEERS = 128
+
+
 def bencode(val: Any) -> bytes:
     if type(val) is int:
         return f"i{val}e".encode("ascii")
@@ -64,7 +69,8 @@ def bencode(val: Any) -> bytes:
 
 
 def bdecode(data: bytes, idx: int = 0, depth: int = 0) -> tuple[Any, int]:
-    if depth > 24 or idx < 0 or idx >= len(data):
+    if (type(data) is not bytes or len(data) > MAX_DATAGRAM or depth > 24
+            or type(idx) is not int or idx < 0 or idx >= len(data)):
         raise ValueError("Unexpected end of bencode data")
     ch = data[idx : idx + 1]
     if ch == b"i":
@@ -117,7 +123,7 @@ def _is_global(ip: str) -> bool:
 def parse_compact_nodes_v4(compact: bytes) -> list[tuple[str, int]]:
     """Parse BEP-5 IPv4 compact node info (26 bytes each)."""
     nodes: list[tuple[str, int]] = []
-    if len(compact) % NODE_V4 != 0:
+    if type(compact) is not bytes or len(compact) > MAX_DATAGRAM or len(compact) % NODE_V4 != 0:
         return nodes
     for off in range(0, len(compact), NODE_V4):
         try:
@@ -133,7 +139,7 @@ def parse_compact_nodes_v4(compact: bytes) -> list[tuple[str, int]]:
 def parse_compact_nodes_v6(compact: bytes) -> list[tuple[str, int]]:
     """Parse BEP-32 IPv6 compact node info (38 bytes each)."""
     nodes: list[tuple[str, int]] = []
-    if len(compact) % NODE_V6 != 0:
+    if type(compact) is not bytes or len(compact) > MAX_DATAGRAM or len(compact) % NODE_V6 != 0:
         return nodes
     for off in range(0, len(compact), NODE_V6):
         try:
@@ -149,7 +155,9 @@ def parse_compact_nodes_v6(compact: bytes) -> list[tuple[str, int]]:
 def parse_compact_peers(values: list[bytes]) -> list[str]:
     """Parse mixed IPv4 (6-byte) and IPv6 (18-byte) compact peer values."""
     peers: list[str] = []
-    for entry in values:
+    if not isinstance(values, (list, tuple)):
+        return peers
+    for entry in values[:MAX_COMPACT_PEERS]:
         if not isinstance(entry, bytes):
             continue
         try:
@@ -305,6 +313,7 @@ class MainlineDhtClient:
                 frontier = [ep for ep in dict.fromkeys(frontier)
                             if ep not in attempted and ep not in batch][:128]
                 pending: dict[tuple[tuple[str, int], bytes], bool] = {}
+                deadline = time.monotonic() + timeout
 
                 for ep in batch:
                     # Failed sends still consume this scan's attempt budget
@@ -324,13 +333,16 @@ class MainlineDhtClient:
                         }
                     )
                     try:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        sock.settimeout(remaining)
                         sock.sendto(query, ep)
                         queried.add(ep)
                         pending[(ep, tid)] = True
                     except OSError:
                         continue
 
-                deadline = time.monotonic() + timeout
                 packets = 0
                 while pending and packets < 128:
                     remaining = deadline - time.monotonic()
@@ -338,13 +350,14 @@ class MainlineDhtClient:
                         break
                     sock.settimeout(remaining)
                     try:
-                        pkt, addr = sock.recvfrom(4096)
+                        pkt, addr = sock.recvfrom(MAX_DATAGRAM + 1)
                     except socket.timeout:
                         break
                     except OSError:
                         break
                     packets += 1
-
+                    if len(pkt) > MAX_DATAGRAM:
+                        continue
                     try:
                         msg, end = bdecode(pkt)
                         norm = _normalize_addr(addr)
@@ -398,6 +411,7 @@ class MainlineDhtClient:
                         token = result.get(b"token")
                         if (
                             announce is True
+                            and time.monotonic() < deadline
                             and isinstance(token, bytes)
                             and 0 < len(token) <= 256
                         ):
@@ -416,6 +430,7 @@ class MainlineDhtClient:
                                 }
                             )
                             try:
+                                sock.settimeout(max(0.001, deadline - time.monotonic()))
                                 sock.sendto(announce_msg, norm)
                             except OSError:
                                 pass

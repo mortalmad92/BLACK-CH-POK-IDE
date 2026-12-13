@@ -1,5 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: NET-01 avoid busy-spin on immediate timeout; retain bounded cancellation polling.
+# Scope: NET-01 bounded cancellation polling, strict datagram admission and successful-send counters.
+# Remaining: OS DNS deadline, authenticated peer admission and physical network tests.
 """Zero-Server Decentralized Peer Discovery via BitTorrent Mainline DHT (Kademlia UDP, BEP-5).
 Public DHT endpoints are untrusted discovery hints, not authenticated peers.
 The network info hash is public; remote routers may retain announced endpoints.
@@ -27,6 +28,10 @@ DHT_BOOTSTRAP_ROUTERS = (
 BLACKCHPOK_NETWORK_INFO_HASH = hashlib.sha1(b"blackchpok-chain-mainnet-v3-chpok-discovery").digest()
 
 
+MAX_DATAGRAM = 4096
+MAX_COMPACT_PEERS = 128
+
+
 def bencode(val: Any) -> bytes:
     if type(val) is int:
         return f"i{val}e".encode("ascii")
@@ -49,7 +54,8 @@ def bencode(val: Any) -> bytes:
 
 
 def bdecode(data: bytes, idx: int = 0, depth: int = 0) -> tuple[Any, int]:
-    if type(data) is not bytes or depth > 24 or idx<0 or idx >= len(data):
+    if (type(data) is not bytes or len(data) > MAX_DATAGRAM or depth > 24
+            or type(idx) is not int or idx < 0 or idx >= len(data)):
         raise ValueError("Unexpected end of bencode data")
     ch = data[idx : idx + 1]
     if ch == b"i":
@@ -95,7 +101,7 @@ def _public(ip):
 
 
 def parse_compact_nodes(compact: bytes) -> list[tuple[str, int]]:
-    if type(compact) is not bytes or len(compact)%26:
+    if type(compact) is not bytes or len(compact) > MAX_DATAGRAM or len(compact)%26:
         return []
     nodes: list[tuple[str, int]] = []
     for off in range(0, len(compact) - 25, 26):
@@ -108,7 +114,9 @@ def parse_compact_nodes(compact: bytes) -> list[tuple[str, int]]:
 
 def parse_compact_peers(values: list[bytes]) -> list[str]:
     peers: list[str] = []
-    for entry in values:
+    if not isinstance(values, (list, tuple)):
+        return peers
+    for entry in values[:MAX_COMPACT_PEERS]:
         if isinstance(entry, bytes) and len(entry) == 6:
             ip = socket.inet_ntoa(entry[:4])
             port = struct.unpack("!H", entry[4:6])[0]
@@ -137,6 +145,7 @@ class MainlineDhtClient:
             raise ValueError("Invalid DHT scan bounds")
         peers = set()
         contacted = set()
+        queried = set()
         responded = set()
         frontier = []
         for host, port in DHT_BOOTSTRAP_ROUTERS:
@@ -157,19 +166,22 @@ class MainlineDhtClient:
                     break
                 frontier=list(dict.fromkeys(ep for ep in frontier if ep not in contacted and ep not in batch))[:128]
                 pending = {}
+                deadline = time.monotonic() + timeout
                 for ep in batch:
                     contacted.add(ep)
                     tid = os.urandom(8)
                     query = bencode({"t": tid, "y": b"q", "q": b"get_peers",
                         "a": {"id": self.node_id, "info_hash": self.info_hash}})
                     try:
-                        if cancelled():
+                        remaining = deadline - time.monotonic()
+                        if cancelled() or remaining <= 0:
                             break
+                        sock.settimeout(remaining)
                         sock.sendto(query, ep)
+                        queried.add(ep)
                         pending[(ep, tid)] = True
                     except OSError:
                         continue
-                deadline = time.monotonic() + timeout
                 packets = 0
                 while pending and packets < 128 and not cancelled():
                     remaining = deadline - time.monotonic()
@@ -179,7 +191,7 @@ class MainlineDhtClient:
                     sock.settimeout(wait)
                     started=time.monotonic()
                     try:
-                        pkt, addr = sock.recvfrom(4096)
+                        pkt, addr = sock.recvfrom(MAX_DATAGRAM + 1)
                     except socket.timeout:
                         if time.monotonic()-started<wait*0.5:
                             break
@@ -187,6 +199,8 @@ class MainlineDhtClient:
                     except OSError:
                         break
                     packets += 1
+                    if len(pkt) > MAX_DATAGRAM:
+                        continue
                     try:
                         msg, end = bdecode(pkt)
                         if (end != len(pkt) or not isinstance(msg, dict) or msg.get(b"y") != b"r"
@@ -208,12 +222,15 @@ class MainlineDhtClient:
                             frontier.extend(ep for ep in parse_compact_nodes(nodes) if ep not in contacted)
                         frontier=list(dict.fromkeys(frontier))[:128]
                         token = result.get(b"token")
-                        if announce is True and not cancelled() and isinstance(token, bytes) and 0 < len(token) <= 256:
+                        if (announce is True and not cancelled() and time.monotonic() < deadline
+                                and isinstance(token, bytes) and 0 < len(token) <= 256):
+                            sock.settimeout(max(0.001, deadline - time.monotonic()))
                             sock.sendto(bencode({"t": os.urandom(8), "y": b"q",
                                 "q": b"announce_peer", "a": {"id": self.node_id,
                                 "implied_port": 0, "info_hash": self.info_hash,
                                 "port": self.service_port, "token": token}}), addr)
                     except (ValueError, TypeError, OSError, RecursionError):
                         continue
-        return {"nodes_queried": len(contacted), "dht_nodes_responded": len(responded),
+        return {"nodes_queried": len(queried), "nodes_attempted": len(contacted),
+                "dht_nodes_responded": len(responded),
                 "peers": sorted(peers)[:512], "reachability_verified": False}

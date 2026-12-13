@@ -418,8 +418,6 @@ class LightDhtTests(unittest.TestCase):
                         self.assertEqual(messages[1][b"a"][b"port"], 39931)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TransportDeadlineTests(unittest.TestCase):
@@ -438,3 +436,58 @@ class TransportDeadlineTests(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 transport._read_exact(sock,3,deadline=3.0)
         sock.recv.assert_not_called()
+
+
+class DhtDatagramAdmissionTests(unittest.TestCase):
+    def test_public_decoders_refuse_oversized_and_nonbyte_input(self):
+        from blackchpok_ide import dht_discovery
+        from light_node.blackchpok_light import dht
+        for module in (dht, dht_discovery):
+            with self.subTest(module=module.__name__):
+                for raw in (b"4096:" + b"x" * 4096, bytearray(b"i1e"), "i1e"):
+                    with self.assertRaises(ValueError):
+                        module.bdecode(raw)
+
+    def test_compact_public_helpers_are_bounded(self):
+        from blackchpok_ide import dht_discovery
+        from light_node.blackchpok_light import dht
+        entry = socket.inet_aton("8.8.8.8") + struct.pack("!H", 6881)
+        for module in (dht, dht_discovery):
+            self.assertEqual(module.parse_compact_peers(None), [])
+            self.assertEqual(len(module.parse_compact_peers([entry] * 1000)), 128)
+        self.assertEqual(dht.parse_compact_nodes_v4(None), [])
+        self.assertEqual(dht.parse_compact_nodes_v6("invalid"), [])
+        self.assertEqual(dht_discovery.parse_compact_nodes(b"x" * 26 * 200), [])
+
+    def test_ide_failed_send_does_not_count_as_queried(self):
+        from blackchpok_ide import dht_discovery as dht
+        from unittest.mock import MagicMock
+        sock = MagicMock()
+        sock.__enter__.return_value = sock
+        sock.sendto.side_effect = OSError("fixture")
+        with patch.object(dht, "DHT_BOOTSTRAP_ROUTERS", (("fixture", 6881),)), \
+             patch.object(dht.socket, "gethostbyname", return_value="8.8.8.8"), \
+             patch.object(dht.socket, "socket", return_value=sock):
+            result = dht.MainlineDhtClient().discover_and_announce(max_hops=1)
+        self.assertEqual(result["nodes_attempted"], 1)
+        self.assertEqual(result["nodes_queried"], 0)
+        self.assertEqual(result["dht_nodes_responded"], 0)
+        sock.recvfrom.assert_not_called()
+
+    def test_light_rejects_oversized_datagram_before_decoding(self):
+        from light_node.blackchpok_light import dht
+        from unittest.mock import MagicMock
+        sock = MagicMock()
+        sock.recvfrom.side_effect = [(b"x" * (dht.MAX_DATAGRAM + 1), ("8.8.8.8", 6881)),
+                                     socket.timeout()]
+        with patch.object(dht, "_resolve_bootstrap", return_value=([("8.8.8.8", 6881)], "resolved")), \
+             patch.object(dht.socket, "socket", return_value=sock), \
+             patch.object(dht, "bdecode") as decode:
+            result = dht.MainlineDhtClient()._scan_family(socket.AF_INET, 0.1, 1, False)
+        decode.assert_not_called()
+        self.assertEqual(result["dht_nodes_responded"], 0)
+        sock.close.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()
