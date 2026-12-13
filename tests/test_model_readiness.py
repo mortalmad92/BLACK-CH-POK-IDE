@@ -1502,6 +1502,7 @@ class NativeRecoveryBoundaryTests(unittest.TestCase):
             vision = Mock()
             vision.free.side_effect = lambda: released.append("vision")
             with patch.object(engine.inspect_mod, "inspect", return_value=Mock(layer_count=1, context_train=4096)), \
+                 patch.object(engine.inspect_mod, "verify_integrity", return_value={"ok": True}), \
                  patch.object(engine, "LoadedModel", return_value=model), \
                  patch.object(engine, "EngineContext", return_value=context), \
                  patch.object(engine, "MtmdVision", return_value=vision), \
@@ -1944,3 +1945,76 @@ class NativeGGUFMetadataBoundsTests(unittest.TestCase):
                          struct.pack("<IQ", 8, 2) + item * 2), kv=1)
             self.assertEqual(gguf.read_meta(path).vocab_size, 2)
             self.assertEqual(gguf.read_meta(path, keep_arrays=True).values["tokenizer.ggml.tokens"], ["a", "a"])
+
+
+class NativeGGUFTensorLayoutTests(unittest.TestCase):
+    @staticmethod
+    def file(path, tensors, data=b"", alignment=32):
+        import struct
+        header = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), 1)
+        key = b"general.alignment"
+        header += struct.pack("<Q", len(key)) + key + struct.pack("<II", 4, alignment)
+        for name, dims, kind, offset in tensors:
+            name = name.encode()
+            header += struct.pack("<Q", len(name)) + name
+            header += struct.pack("<I", len(dims))
+            header += b"".join(struct.pack("<Q", dim) for dim in dims)
+            header += struct.pack("<IQ", kind, offset)
+        if alignment:
+            header += bytes((-len(header)) % alignment)
+        path.write_bytes(header + data)
+
+    def test_exact_quantized_tensor_extent_is_accepted(self):
+        from blackchpok_ide.native import gguf, inspect as inspect_mod
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.gguf"
+            self.file(path, [("weight", [256], 12, 0)], bytes(144))
+            meta = gguf.read_meta(path, validate_layout=True)
+            self.assertTrue(meta.layout_verified)
+            self.assertEqual(meta.tensor_data_bytes, 144)
+            result = inspect_mod.verify_integrity(path)
+            self.assertTrue(result["ok"])
+            self.assertFalse(result["content_authenticated"])
+
+    def test_header_only_and_truncated_weight_fail_integrity(self):
+        from blackchpok_ide.native import inspect as inspect_mod
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.gguf"
+            self.file(path, [("weight", [256], 12, 0)], bytes(143))
+            self.assertFalse(inspect_mod.verify_integrity(path)["ok"])
+            self.file(path, [("weight", [256], 12, 0)])
+            self.assertFalse(inspect_mod.verify_integrity(path)["ok"])
+
+    def test_overlaps_invalid_dimensions_and_types_are_rejected(self):
+        from blackchpok_ide.native import gguf
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.gguf"
+            cases = (
+                [("a", [16], 0, 0), ("b", [16], 0, 32)],
+                [("a", [31], 2, 0)],
+                [("a", [16], 999, 0)],
+                [("a", [0], 0, 0)],
+                [("a", [16], 0, 1)],
+                [("a", [16], 0, 0), ("a", [16], 0, 64)],
+            )
+            for tensors in cases:
+                with self.subTest(tensors=tensors):
+                    self.file(path, tensors, bytes(128))
+                    with self.assertRaises(gguf.GgufError):
+                        gguf.read_meta(path, validate_layout=True)
+
+    def test_invalid_candidate_does_not_evict_working_model(self):
+        from blackchpok_ide.native import engine
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.gguf"
+            path.write_bytes(b"not gguf")
+            runtime = engine.NativeEngine()
+            runtime._lib = Mock()
+            model, context = Mock(), Mock()
+            runtime.model, runtime.context = model, context
+            with self.assertRaises(engine.NativeInputError):
+                runtime.load(path, engine.LoadOptions(n_ctx=512))
+            self.assertIs(runtime.model, model)
+            self.assertIs(runtime.context, context)
+            model.free.assert_not_called()
+            context.free.assert_not_called()

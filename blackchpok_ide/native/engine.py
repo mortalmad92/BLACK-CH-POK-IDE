@@ -853,6 +853,13 @@ class NativeEngine:
 
         with self._lock:
             check_cancelled()
+            revision = model_revision(target)
+            check = inspect_mod.verify_integrity(target)
+            if not check.get("ok"):
+                raise NativeInputError("GGUF preflight failed: " + "; ".join(check.get("problems", [])))
+            if model_revision(target) != revision:
+                raise NativeInputError("GGUF changed during preflight")
+            check_cancelled()
             self._unload_locked()
             report = None
             try:
@@ -877,8 +884,12 @@ class NativeEngine:
                             f"Завантажую модель у пам'ять "
                             f"({settings.n_gpu_layers} шарів на GPU, ctx {attempt})…")
                     check_cancelled()
+                    if model_revision(target) != revision:
+                        raise NativeInputError("GGUF changed after preflight")
                     model = LoadedModel(lib, target, _replace_ctx(settings, attempt),
                                         report=report)
+                    if model_revision(target) != revision:
+                        raise NativeInputError("GGUF changed during native load")
                     check_cancelled()
                     context = EngineContext(model)
                     check_cancelled()
@@ -887,6 +898,11 @@ class NativeEngine:
                         _cands = sorted(Path(target).parent.glob(f"*{Path(target).stem.split('-Q')[0]}*mmproj*.gguf"))
                         if _cands:
                             _mm = str(_cands[0])
+                    if _mm:
+                        projector = inspect_mod.verify_integrity(Path(_mm))
+                        if not projector.get("ok"):
+                            LOG.warning("Vision projector failed structural preflight; vision disabled")
+                            _mm = ""
                     vision = MtmdVision(
                         Path(self.runtime_dir) if getattr(self, "runtime_dir", None) else Path("userdata/runtime"),
                         _mm,
@@ -904,7 +920,7 @@ class NativeEngine:
                     self.last_error = ""
                     committed = True
                     return info
-                except GenerationCancelled:
+                except (GenerationCancelled, NativeInputError):
                     raise
                 except (EngineError, NativeUnavailable) as exc:
                     last_error = exc

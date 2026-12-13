@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-05 SEC-01 GGUF metadata bounds, type admission and file identity.
-# Remaining: tensor directory/extent validation, cache durability and physical model compatibility.
+# Pass 75: checked tensor directory, quantized extents and native admission.
+# Remaining: cache durability, full content authenticity and physical model compatibility.
 """Читання метаданих GGUF-файлу.
 
 Навіщо власний читач, якщо є ``llama_model_meta_*``: щоб показати
@@ -65,6 +66,22 @@ _MAX_KEYS = 100_000
 _MAX_STRING = 16 * 1024 * 1024
 _MAX_KEY = 1024
 
+# On-disk GGML type IDs: (elements per block, bytes per block).
+# Upstream ggml/include/ggml.h and ggml/src/ggml-common.h.
+_TENSOR_BLOCKS = {
+    0: (1, 4), 1: (1, 2), 2: (32, 18), 3: (32, 20),
+    6: (32, 22), 7: (32, 24), 8: (32, 34), 9: (32, 36),
+    10: (256, 84), 11: (256, 110), 12: (256, 144),
+    13: (256, 176), 14: (256, 210), 15: (256, 292),
+    16: (256, 66), 17: (256, 74), 18: (256, 98),
+    19: (256, 50), 20: (32, 18), 21: (256, 110),
+    22: (256, 82), 23: (256, 136), 24: (1, 1),
+    25: (1, 2), 26: (1, 4), 27: (1, 8), 28: (1, 8),
+    29: (256, 56), 30: (1, 2), 34: (256, 54),
+    35: (256, 66), 39: (32, 17), 40: (64, 36),
+    41: (128, 18), 42: (64, 18), 43: (1, 1),
+}
+
 def _positive_int(value: Any) -> int:
     if type(value) is int:
         return value if 0 < value < 1 << 63 else 0
@@ -92,6 +109,8 @@ class GgufMeta:
     values: dict[str, Any] = field(default_factory=dict)
     #: Розміри масивів для великих полів (словник, мерджі) — без самих даних.
     array_lengths: dict[str, int] = field(default_factory=dict)
+    layout_verified: bool = False
+    tensor_data_bytes: int = 0
 
     # ── зручні поля ────────────────────────────────────────────────────────
     def get(self, key: str, default: Any = None) -> Any:
@@ -325,8 +344,58 @@ def _open_regular(path: Path) -> BinaryIO:
         raise
 
 
-def read_meta(path: str | Path, *, keep_arrays: bool = False) -> GgufMeta:
-    """Read v2/v3 metadata within explicit work and memory budgets."""
+def _validate_tensor_layout(reader: _Reader, meta: GgufMeta, file_size: int) -> None:
+    alignment = meta.get("general.alignment", 32)
+    if (type(alignment) is not int or not 1 <= alignment <= 1 << 20
+            or alignment & (alignment - 1)):
+        raise GgufError("Invalid GGUF tensor alignment")
+    if not meta.tensor_count:
+        raise GgufError("GGUF has no tensor weights")
+    names: set[str] = set()
+    spans: list[tuple[int, int]] = []
+    for _ in range(meta.tensor_count):
+        name = reader.string(limit=_MAX_KEY, strict=True)
+        if not name or "\x00" in name or name in names:
+            raise GgufError("Invalid or duplicate GGUF tensor name")
+        names.add(name)
+        reader.retain(128)
+        rank = reader.u32()
+        if not 1 <= rank <= 4:
+            raise GgufError("Invalid GGUF tensor rank")
+        dims = [reader.u64() for _ in range(rank)]
+        if any(not 0 < dim < 1 << 63 for dim in dims):
+            raise GgufError("Invalid GGUF tensor dimension")
+        elements = math.prod(dims)
+        if elements >= 1 << 63:
+            raise GgufError("GGUF tensor element count exceeds signed range")
+        kind, offset = reader.u32(), reader.u64()
+        block = _TENSOR_BLOCKS.get(kind)
+        if block is None:
+            raise GgufError(f"Unsupported GGUF tensor storage type: {kind}")
+        block_elements, block_bytes = block
+        if dims[0] % block_elements:
+            raise GgufError("GGUF quantized row is not block aligned")
+        length = elements // block_elements * block_bytes
+        if offset % alignment or length > file_size or offset > file_size - length:
+            raise GgufError("GGUF tensor offset or extent exceeds file bounds")
+        spans.append((offset, offset + length))
+    data_start = (reader.pos + alignment - 1) // alignment * alignment
+    if data_start > file_size:
+        raise GgufError("GGUF tensor data section is truncated")
+    previous_end = 0
+    for start, end in sorted(spans):
+        if start < previous_end:
+            raise GgufError("GGUF tensor data extents overlap")
+        if end > file_size - data_start:
+            raise GgufError("GGUF tensor data is truncated")
+        previous_end = end
+    meta.layout_verified = True
+    meta.tensor_data_bytes = sum(end - start for start, end in spans)
+
+
+def read_meta(path: str | Path, *, keep_arrays: bool = False,
+              validate_layout: bool = False) -> GgufMeta:
+    """Read v2/v3 metadata and optionally verify tensor data extents."""
     target = Path(path)
     meta = GgufMeta(path=str(target))
     with _open_regular(target) as handle:
@@ -372,6 +441,8 @@ def read_meta(path: str | Path, *, keep_arrays: bool = False) -> GgufMeta:
                 continue
             reader.retain(count * 40)
             meta.values[key] = [_read_scalar(reader, item_type) for _ in range(count)]
+        if validate_layout:
+            _validate_tensor_layout(reader, meta, initial.st_size)
         stamp = _stat_identity(initial)
         if (_stat_identity(os.fstat(handle.fileno())) != stamp
                 or _stat_identity(target.stat()) != stamp):
@@ -379,10 +450,11 @@ def read_meta(path: str | Path, *, keep_arrays: bool = False) -> GgufMeta:
     return meta
 
 
-def read_meta_safe(path: str | Path, *, keep_arrays: bool = False) -> GgufMeta:
+def read_meta_safe(path: str | Path, *, keep_arrays: bool = False,
+                   validate_layout: bool = False) -> GgufMeta:
     """Те саме, але помилки не кидають виняток, а лягають у ``values['_error']``."""
     try:
-        return read_meta(path, keep_arrays=keep_arrays)
+        return read_meta(path, keep_arrays=keep_arrays, validate_layout=validate_layout)
     except (GgufError, OSError) as exc:
         return GgufMeta(path=str(path), values={"_error": str(exc)})
 

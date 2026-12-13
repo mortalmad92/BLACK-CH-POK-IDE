@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05 SEC-01 structural integrity includes checked tensor extents.
+# Remaining: cryptographic artifact authenticity, hardware estimates and GPU acceptance.
 """Діагностика моделі без завантаження ваг: метадані, quantization, прогнози.
 
 Модуль поєднує два джерела істини:
@@ -392,13 +395,18 @@ def verify_integrity(path: str | Path, *, expected_size: int = 0,
     if not gguf.looks_like_gguf(target):
         result["problems"].append("Немає магії GGUF — це не файл моделі або він обірваний.")
         return result
-    meta = gguf.read_meta_safe(target)
+    meta = gguf.read_meta_safe(target, validate_layout=True)
     if "_error" in meta.values:
         result["problems"].append(f"Метадані не читаються: {meta.values['_error']}")
         return result
     result["architecture"] = meta.architecture
     result["quant"], result["layers"] = meta.quant, meta.layer_count
     result["tensors"] = meta.tensor_count
+    result["layout_verified"] = meta.layout_verified
+    result["tensor_data_bytes"] = meta.tensor_data_bytes
+    result["content_authenticated"] = False
+    if not meta.layout_verified:
+        result["problems"].append("Tensor layout was not verified.")
     if meta.tensor_count <= 0:
         result["problems"].append("У файлі немає тензорів — ваги не завантажені.")
     result["ok"] = not result["problems"]
