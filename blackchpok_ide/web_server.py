@@ -506,8 +506,12 @@ class DevServer:
         from .guardian_launch import managed_findings, record_block
         command = tuple(self.recipe.command)
         cwd = self.recipe.cwd or None
-        findings = managed_findings(command, Path(cwd or "."), kind=self.recipe.kind,
-                                    entry=self.recipe.entry)
+        launch_env = self._env()
+        from .guardian_npm import environment_findings
+        findings = environment_findings(launch_env) if self.recipe.kind == NODE else ()
+        if not findings:
+            findings = managed_findings(command, Path(cwd or "."), kind=self.recipe.kind,
+                                        entry=self.recipe.entry)
         if findings:
             record_block("managed-launch", findings)
             return False, "Guardian: managed launch blocked (" + ", ".join(findings) + ")."
@@ -522,7 +526,7 @@ class DevServer:
                 encoding="utf-8",
                 errors="replace",
                 bufsize=1,
-                env=self._env(),
+                env=launch_env,
                 creationflags=_no_window(),
             )
         except FileNotFoundError:
