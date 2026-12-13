@@ -209,6 +209,20 @@ class CandidateCompletionTests(unittest.TestCase):
         self.assertEqual((outcome.status, outcome.output), ("canceled", b""))
         self.assertIsNotNone(self.gate.try_remote(64))
 
+    def test_final_policy_can_read_state_without_deadlock(self):
+        observed = []
+        def read_state():
+            observed.append(self.executor.state(self.request.digest))
+        # A daemon thread prevents a regressed lock from hanging the suite.
+        outcomes = []
+        thread = threading.Thread(target=lambda: outcomes.append(
+            self.run_candidate(read_state)), daemon=True)
+        thread.start()
+        thread.join(2)
+        self.assertFalse(thread.is_alive(), "Final policy callback deadlocked")
+        self.assertEqual(observed, ["running"])
+        self.assertEqual(outcomes[0].status, "completed")
+
     def test_backend_exception_requires_confirmed_release(self):
         def execute(request, should_stop):
             raise RuntimeError("synthetic uncertain backend termination")

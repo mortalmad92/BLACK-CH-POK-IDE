@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: GPU-05/18 recheck final authorization, explicit clock fault, release never-started backend.
+# Scope: GPU-05/18 final authorization outside executor lock, explicit clock fault, release never-started backend.
 # Remaining: consent and publication cannot be atomic across external policy adapters; actual backend stop confirmation.
 """Owner-first bounded background execution adapter (review/testnet).
 
@@ -196,6 +196,9 @@ class BackgroundExecutor:
             self._active = None
 
     def _publish_candidate(self, request, key, lease, output, permitted):
+        # Local policy callbacks can reenter cancel(), stop() or state().
+        # Never execute them under the non-reentrant executor lock.
+        allowed = permitted()
         # Serialize publication with cancel()/stop(). An accepted cancel
         # cannot be followed by a completed outcome for the same request.
         # The gate separately serializes actual release with owner demand.
@@ -204,7 +207,7 @@ class BackgroundExecutor:
                 status = "canceled"
             elif self._now() >= request.deadline:
                 status = "expired"
-            elif not permitted():
+            elif not allowed:
                 status = "canceled"
             elif not self.gate.complete_remote(lease):
                 status = "canceled"
@@ -273,14 +276,15 @@ class BackgroundExecutor:
             backend_returned = False
             output = self.execute(request, should_stop)
             backend_returned = True
-            if should_stop():
-                self._finish(key, "expired" if self._now() >= request.deadline
-                             else "canceled")
-            elif type(output) is not bytes or not 1 <= len(output) <= MAX_OUTPUT:
-                self._finish(key, "failed")
+            if type(output) is not bytes or not 1 <= len(output) <= MAX_OUTPUT:
+                if should_stop():
+                    self._finish(key, "expired" if self._now() >= request.deadline
+                                 else "canceled")
+                else:
+                    self._finish(key, "failed")
             else:
-                # Final should_stop checked consent; publication checks cancel,
-                # deadline and owner gate again under the respective locks.
+                # Exactly one final policy callback, then check cancellation,
+                # deadline and owner gate under the respective locks.
                 self._publish_candidate(request,key,lease,output,permitted)
         finally:
             if backend_returned:
