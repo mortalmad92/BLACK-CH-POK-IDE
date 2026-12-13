@@ -303,5 +303,57 @@ class GuardianLaunchTests(unittest.TestCase):
                 spawn.assert_not_called()
 
 
+class GuardianQuarantineTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name).resolve()
+        self.root = base / "workspace"
+        self.profile = base / "profile"
+        self.profile.mkdir()
+        self.entry = self.root / ".agents" / "skills" / "fixture" / "SKILL.md"
+        self.entry.parent.mkdir(parents=True)
+        self.clean = "---\nname: fixture\n---\nRead the project tests and inspect the relevant code before reporting evidence."
+        self.entry.write_text(self.clean, encoding="utf-8")
+        self.attachment = self.entry.parent / "fixture.bin"
+        self.attachment.write_bytes(b"synthetic fixture")
+
+    def test_relocation_preserves_bytes_and_origin_and_excludes_skill(self):
+        import json
+        from blackchpok_ide.guardian_quarantine import relocate_blocked
+        record = relocate_blocked(self.root, self.entry, profile=self.profile)
+        self.assertFalse(self.entry.parent.exists())
+        self.assertEqual((record / "bundle.blocked" / "fixture.bin").read_bytes(), b"synthetic fixture")
+        receipt = json.loads((record / "receipt.json").read_text(encoding="utf-8"))
+        self.assertEqual(receipt["original"], str(self.entry.parent))
+        self.assertEqual(skills.discover_skills(self.root), [])
+
+    def test_fresh_clean_bundle_is_not_relocated(self):
+        from blackchpok_ide.guardian_quarantine import relocate_blocked
+        self.attachment.unlink()
+        with self.assertRaises(PermissionError):
+            relocate_blocked(self.root, self.entry, profile=self.profile)
+        self.assertTrue(self.entry.exists())
+
+    def test_rename_failure_preserves_original_and_never_copies(self):
+        from blackchpok_ide.guardian_quarantine import relocate_blocked
+        with patch("blackchpok_ide.guardian_quarantine.os.rename", side_effect=OSError("fixture")):
+            with self.assertRaises(OSError):
+                relocate_blocked(self.root, self.entry, profile=self.profile)
+        self.assertEqual(self.attachment.read_bytes(), b"synthetic fixture")
+        self.assertEqual(list((self.profile / "guardian-quarantine").iterdir()), [])
+
+    def test_unrelated_path_and_workspace_quarantine_are_denied(self):
+        from blackchpok_ide.guardian_quarantine import relocate_blocked
+        unrelated = self.root / "SKILL.md"
+        unrelated.write_text("fixture", encoding="utf-8")
+        with self.assertRaises(PermissionError):
+            relocate_blocked(self.root, unrelated, profile=self.profile)
+        with self.assertRaises(PermissionError):
+            relocate_blocked(self.root, self.entry, profile=self.root)
+        self.assertTrue(self.entry.exists())
+        self.assertTrue(unrelated.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

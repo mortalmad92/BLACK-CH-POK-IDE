@@ -659,3 +659,11 @@ _STRINGS.update({
 _STRINGS.update({
     "guardian.blocked_bundles": {"uk": "Guardian: заблоковані пакети (до 256): {count}. Файли залишено на диску; виконання через Skills заборонено.", "en": "Guardian: blocked bundles (up to 256): {count}. Files remain on disk; use through Skills is denied."},
 })
+
+_STRINGS.update({
+    "guardian.quarantine_title": {"uk": "Guardian — переміщення заблокованого пакета", "en": "Guardian — relocate blocked bundle"},
+    "guardian.quarantine_action": {"uk": "Перемістити в карантин", "en": "Move to quarantine"},
+    "guardian.quarantine_confirm": {"uk": "Перемістити весь пакет з {path} у локальне сховище поза проєктом? Файли не видаляються. Це не системний антивірусний карантин.", "en": "Move the entire bundle from {path} into local storage outside the project? Files are not deleted. This is not OS antivirus quarantine."},
+    "guardian.quarantine_failed": {"uk": "Guardian: переміщення не підтверджено. Перевірте стан файлів; автоматичного копіювання або видалення немає.", "en": "Guardian: relocation not confirmed. Inspect file state; no automatic copying or deletion is performed."},
+    "guardian.quarantine_saved": {"uk": "Guardian: пакет переміщено до {path}. Збережено запис походження.", "en": "Guardian: bundle relocated to {path}. Origin receipt retained."},
+})

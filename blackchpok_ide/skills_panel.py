@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import skills as skills_module, theme, widgets, i18n
+from . import guardian_quarantine
+from .config import app_data_dir
 
 
 class SkillsPanel(tk.Frame):
@@ -196,12 +198,35 @@ class SkillsPanel(tk.Frame):
             tk.Label(self.list_host, text=i18n.tr("guardian.blocked_bundles", count=len(self.book.blocked)),
                      bg=theme.BG_ALT, fg=theme.FG_DIM, wraplength=250,
                      justify="left").pack(anchor="w", padx=6, pady=6)
+            for entry in self.book.blocked:
+                card = tk.Frame(self.list_host, bg=theme.BG_CARD)
+                card.pack(fill="x", padx=2, pady=2)
+                tk.Label(card, text=str(entry.parent), bg=theme.BG_CARD, fg=theme.FG,
+                         wraplength=250, justify="left").pack(anchor="w", padx=6, pady=2)
+                widgets.Chip(card, i18n.tr("guardian.quarantine_action"),
+                             lambda path=entry: self._relocate_blocked(path),
+                             font=theme.font(8)).pack(anchor="w", padx=6, pady=2)
         if not skills:
             tk.Label(self.list_host, text="Скілів не знайдено.", bg=theme.BG_ALT, fg=theme.FG_FAINT,
                      font=theme.font(9)).pack(anchor="w", padx=6, pady=10)
             return
         for skill in skills:
             self._skill_card(skill)
+
+    def _relocate_blocked(self, entry: Path) -> None:
+        from tkinter import messagebox
+        if not messagebox.askyesno(i18n.tr("guardian.quarantine_title"),
+                                   i18n.tr("guardian.quarantine_confirm", path=str(entry.parent)),
+                                   parent=self):
+            return
+        try:
+            record = guardian_quarantine.relocate_blocked(self.book.root, entry, profile=app_data_dir())
+        except (OSError, ValueError, RuntimeError):
+            self._notify(i18n.tr("guardian.quarantine_failed"))
+        else:
+            self._notify(i18n.tr("guardian.quarantine_saved", path=str(record)))
+        self.book.reload()
+        self.refresh()
 
     def _skill_card(self, skill: skills_module.Skill) -> None:
         card = tk.Frame(self.list_host, bg=theme.BG_CARD, bd=0, highlightthickness=1,
