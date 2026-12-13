@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: CHAIN-01 drain review workers before releasing native control credential; audit does not create profile.
 """Standalone BlackChpok Chain process (no IDE or Tk event loop required).
 
 The local relay is intentionally not a public internet service. Historical
@@ -13,6 +15,7 @@ from pathlib import Path
 import threading
 from .chain_client import HEALTH_PROTOCOL, read_chain_health
 import signal
+from contextlib import contextmanager
 
 from . import chain_process, ledger_audit, swarm_mesh, chain_control
 from .chain_http import LocalChainHTTPServer as ReviewHTTPServer, control_response, install_bounded_input
@@ -65,14 +68,26 @@ def review_handler(directory: Path, control=None):
     return ReviewHandler
 
 
-def _review_server(directory: Path, port: int, *, authenticated: bool = False) -> int:
-    stop = threading.Event()
+@contextmanager
+def _stop_signals(stop):
+    """Restore caller's signal handlers after standalone service shutdown."""
+    previous = []
     def request_stop(*_):
         stop.set()
-    signal.signal(signal.SIGINT, request_stop)
-    if hasattr(signal, "SIGTERM"):
-        signal.signal(signal.SIGTERM, request_stop)
-    with ReviewHTTPServer(("127.0.0.1", port), review_handler(directory)) as server:
+    try:
+        for name in ("SIGINT","SIGTERM"):
+            sig = getattr(signal,name,None)
+            if sig is not None:
+                previous.append((sig,signal.signal(sig,request_stop)))
+        yield
+    finally:
+        for sig,handler in reversed(previous):
+            signal.signal(sig,handler)
+
+
+def _review_server(directory: Path, port: int, *, authenticated: bool = False) -> int:
+    stop = threading.Event()
+    with _stop_signals(stop), ReviewHTTPServer(("127.0.0.1", port), review_handler(directory)) as server:
         # Bind before publishing the native session credential. A failed bind
         # must not rotate a running server's credential.
         lease = chain_control.native_session(server.server_port) if authenticated else nullcontext(None)
@@ -84,8 +99,12 @@ def _review_server(directory: Path, port: int, *, authenticated: bool = False) -
                               "url": f"http://127.0.0.1:{server.server_port}/health",
                               "authenticated_control": key is not None,
                               "activation_authorized": False}), flush=True)
-            while not stop.is_set():
-                server.handle_request()
+            try:
+                while not stop.is_set():
+                    server.handle_request()
+            finally:
+                # Drain all admitted workers before native_session exits.
+                server.server_close()
     return 0
 
 
@@ -107,7 +126,7 @@ def main(argv=None) -> int:
         report = read_chain_health(args.port)
         print(json.dumps(report, indent=2, sort_keys=True))
         return 0 if report["status"] == "RUNNING" else 2
-    directory = swarm_mesh.default_chain_dir()
+    directory = swarm_mesh.default_chain_dir(create=False)
     if args.mode == "audit":
         report = ledger_audit.audit_file(directory / "chpok_ledger.json")
         print(json.dumps(report, indent=2, sort_keys=True))
@@ -140,22 +159,18 @@ def main(argv=None) -> int:
             print(json.dumps({"status": "START_BLOCKED", "code": "BIND_FAILED"}))
             return 2
         stop = threading.Event()
-        def request_stop(*_):
-            stop.set()
-        signal.signal(signal.SIGINT, request_stop)
-        if hasattr(signal, "SIGTERM"):
-            signal.signal(signal.SIGTERM, request_stop)
-        print(json.dumps({"status": "RUNNING", "mode": "LOCAL_RELAY",
-                          "url": f"http://127.0.0.1:{engine.port}",
-                          "gpu_worker": False, "authenticated_control": args.authenticated,
-                          "activation_authorized": False}), flush=True)
-        while not stop.wait(0.5):
-            if not engine.is_running():
-                print(json.dumps({"status": "STOPPED", "code": "LISTENER_UNAVAILABLE"}))
-                return 2
-            if getattr(chain, "_ledger_recovery_required", False):
-                print(json.dumps({"status": "STOPPED", "code": "RECOVERY_REQUIRED"}))
-                return 2
+        with _stop_signals(stop):
+            print(json.dumps({"status": "RUNNING", "mode": "LOCAL_RELAY",
+                              "url": f"http://127.0.0.1:{engine.port}",
+                              "gpu_worker": False, "authenticated_control": args.authenticated,
+                              "activation_authorized": False}), flush=True)
+            while not stop.wait(0.5):
+                if not engine.is_running():
+                    print(json.dumps({"status": "STOPPED", "code": "LISTENER_UNAVAILABLE"}))
+                    return 2
+                if getattr(chain, "_ledger_recovery_required", False):
+                    print(json.dumps({"status": "STOPPED", "code": "RECOVERY_REQUIRED"}))
+                    return 2
         return 0
     except KeyboardInterrupt:
         return 0

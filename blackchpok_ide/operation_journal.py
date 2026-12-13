@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-02 reject untrusted SQLite sidecars and expose bounded read-only unresolved operation IDs.
 """Local, review-only operation receipt primitive for agent recovery.
 
 One database per stable local task scope, outside the Git workspace.
@@ -112,6 +114,16 @@ class OperationJournal:
     def _check_file(self):
         if self._file_identity() != self._identity:
             raise PermissionError("Operation journal replaced; recovery required")
+        for suffix in ("-journal","-wal","-shm"):
+            path=self.path.with_name(self.path.name+suffix)
+            try:
+                info=path.lstat()
+            except FileNotFoundError:
+                continue
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1
+                    or getattr(info,"st_file_attributes",0)&0x400
+                    or (os.name=="posix" and (info.st_uid!=os.getuid() or info.st_mode&0o077))):
+                raise PermissionError("Untrusted operation journal sidecar")
 
     @contextmanager
     def _transaction(self):
@@ -120,6 +132,7 @@ class OperationJournal:
         db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True,
                              timeout=2.0, isolation_level=None)
         try:
+            db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
             self._check_file()
@@ -135,7 +148,7 @@ class OperationJournal:
             db.close()
 
     def _check_scope(self, db):
-        if db.execute("SELECT version, scope FROM metadata").fetchall() != [(1, self.scope)]:
+        if db.execute("SELECT version, scope FROM metadata LIMIT 2").fetchall() != [(1, self.scope)]:
             raise ValueError("Journal version or scope mismatch")
 
     @staticmethod
@@ -204,10 +217,31 @@ class OperationJournal:
                 "UPDATE operations SET state=?, evidence=? WHERE id=? AND claim=? AND state='pending'",
                 (state, evidence_id, operation_id, token)).rowcount == 1
 
+    def unresolved(self, *, limit: int = 100) -> tuple[tuple[str, Receipt], ...]:
+        """Read-only recovery candidates; never return claim tokens or retry.
+
+        Caller must reconcile the exact operation independently. Pending can
+        still be active; this list does not infer interruption.
+        """
+        if type(limit) is not int or not 1<=limit<=MAX_OPERATIONS:
+            raise ValueError("Invalid recovery query limit")
+        with self._transaction() as db:
+            self._check_scope(db)
+            rows=db.execute("SELECT id,state,evidence FROM operations WHERE state!='confirmed' ORDER BY id LIMIT ?",(limit,)).fetchall()
+            result=[]
+            for operation_id,state,evidence in rows:
+                _opaque(operation_id)
+                if state not in ("pending","uncertain") or evidence is not None:
+                    raise ValueError("Invalid recovery receipt")
+                result.append((operation_id,Receipt(state)))
+            return tuple(result)
+
     def summary(self) -> Summary:
         """Bounded aggregate for a future trusted Studio snapshot adapter."""
         with self._transaction() as db:
             self._check_scope(db)
             counts = dict(db.execute("SELECT state,COUNT(*) FROM operations GROUP BY state"))
+            if set(counts)-{"pending","confirmed","uncertain"} or sum(counts.values())>MAX_OPERATIONS:
+                raise ValueError("Invalid journal summary")
             return Summary(counts.get("pending", 0), counts.get("confirmed", 0),
                            counts.get("uncertain", 0))

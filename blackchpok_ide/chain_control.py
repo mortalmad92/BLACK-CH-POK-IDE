@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: CHAIN-01 SEC-01 strict authenticated response framing and persistent clock fault fence.
 """Authenticated read-only local control protocol.
 
 A fresh 256-bit key is stored in the native per-user credential store for each
@@ -12,6 +14,7 @@ import hashlib
 import hmac
 import http.client
 import json
+import math
 import re
 import secrets
 import threading
@@ -84,9 +87,11 @@ def _unique(pairs):
 
 
 def decode(raw: bytes) -> dict:
-    if not 0 < len(raw) <= MAX_BODY:
+    if type(raw) is not bytes or not 0 < len(raw) <= MAX_BODY:
         raise ValueError("Invalid control message size.")
-    result = json.loads(raw, object_pairs_hook=_unique)
+    def invalid_constant(value):
+        raise ValueError("Invalid control JSON constant.")
+    result = json.loads(raw, object_pairs_hook=_unique, parse_constant=invalid_constant)
     if type(result) is not dict:
         raise ValueError("Invalid control object.")
     return result
@@ -107,6 +112,8 @@ class ControlSession:
         self._seen = {}
         self._wall = time.time()
         self._mono = time.monotonic()
+        self._last_mono = self._mono
+        self._clock_fault = False
 
     def respond(self, request: dict, provider) -> dict:
         if type(request) is not dict or set(request) != {"body", "mac"}:
@@ -115,7 +122,7 @@ class ControlSession:
         if (type(body) is not dict or set(body) != {"protocol", "action", "nonce", "timestamp"}
                 or body["protocol"] != PROTOCOL or body["action"] != "status"
                 or not isinstance(body["nonce"], str) or not HEX64.fullmatch(body["nonce"])
-                or type(body["timestamp"]) is not int
+                or type(body["timestamp"]) is not int or not 0 <= body["timestamp"] <= 2**63-1
                 or not isinstance(mac, str) or not HEX64.fullmatch(mac)
                 or not hmac.compare_digest(mac, _mac(self._key, "REQUEST", body))):
             raise PermissionError("Invalid control authentication.")
@@ -123,8 +130,12 @@ class ControlSession:
             now, monotonic = time.time(), time.monotonic()
             # Detect wall clock discontinuities instead of silently reopening
             # a previous timestamp window after a backward clock adjustment.
-            if abs((now - self._wall) - (monotonic - self._mono)) > 5:
+            if (self._clock_fault or not math.isfinite(now) or not math.isfinite(monotonic)
+                    or monotonic < self._last_mono
+                    or abs((now - self._wall) - (monotonic - self._mono)) > 5):
+                self._clock_fault = True
                 raise PermissionError("Control clock changed; restart required.")
+            self._last_mono = monotonic
             if abs(now - body["timestamp"]) > WINDOW:
                 raise PermissionError("Expired control request.")
             self._seen = {n: expiry for n, expiry in self._seen.items() if expiry > monotonic}
@@ -139,6 +150,10 @@ class ControlSession:
 
 
 def verify_response(key: bytes, request: dict, response: dict) -> dict:
+    if (type(request) is not dict or type(request.get("body")) is not dict
+            or not isinstance(request["body"].get("nonce"),str)
+            or not HEX64.fullmatch(request["body"]["nonce"])):
+        raise PermissionError("Invalid control request binding.")
     if type(response) is not dict or set(response) != {"body", "mac"}:
         raise PermissionError("Invalid control response.")
     body, mac = response["body"], response["mac"]
@@ -164,10 +179,14 @@ def secure_status(port: int = 39930) -> dict:
         response = connection.getresponse()
         if response.status != 200 or response.getheader("Content-Type", "").split(";")[0] != "application/json":
             raise PermissionError("Control request refused.")
-        size = int(response.getheader("Content-Length", "0"))
+        lengths = response.headers.get_all("Content-Length", [])
+        if (response.headers.get_all("Transfer-Encoding", []) or len(lengths)!=1
+                or not lengths[0].isascii() or not lengths[0].isdigit() or len(lengths[0])>5):
+            raise ValueError("Invalid control response framing.")
+        size = int(lengths[0])
         if not 0 < size <= MAX_BODY:
             raise ValueError("Control response too large.")
-        data = response.read(size + 1)
+        data = response.read(size)
         if len(data) != size:
             raise ValueError("Incomplete control response.")
         return verify_response(key, request, decode(data))
