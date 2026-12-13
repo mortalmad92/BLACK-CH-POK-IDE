@@ -46,6 +46,21 @@ class ToolRegistryBudgetTests(unittest.TestCase):
                          (["special_tool"], ["missing"]))
         self.assertIn("special_tool", names(router.eager_schemas()))
 
+    def test_optional_tools_fit_after_mandatory_and_discovery(self):
+        import json
+        router = LazyToolRouter()
+        large, small = "mcp__demo__aaa", "mcp__demo__zzz"
+        schemas = [schema(n) for n in ("read_file", large, small, "special_tool")]
+        def count(raw):
+            return 500 if json.loads(raw)["function"]["name"] == large else 10
+        budget = 10 * (len(CONTROL_TOOLS) + 2)
+        router.update(schemas, budget_tokens=budget, token_counter=count)
+        self.assertEqual(names(router.eager_schemas()), set(CONTROL_TOOLS) | {"read_file", small})
+        router.activate(["special_tool"])
+        self.assertEqual(names(router.eager_schemas()), set(CONTROL_TOOLS) | {"read_file", "special_tool"})
+        self.assertTrue(router.knows(large))
+        self.assertTrue(router.knows(small))
+
     def test_removed_tool_is_not_retained(self):
         router = LazyToolRouter()
         router.update([schema("read_file"), schema("special_tool")],

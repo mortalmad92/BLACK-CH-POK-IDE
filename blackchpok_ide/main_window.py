@@ -4813,7 +4813,10 @@ class BlackChpokIDE(tk.Tk):
             self._ensure_pending_chat()
         if not self.chat_store.active():
             return
-        self.chat_store.append(role, text)
+        if getattr(getattr(getattr(self, "agent", None), "state", None), "private", False):
+            self.chat_store.append(role, text, meta={"private": True})
+        else:
+            self.chat_store.append(role, text)
         # Контекст агента зберігаємо разом із повідомленням: навіть якщо
         # програму закриють посеред роботи, розмова відновиться повністю.
         chat_id = self._active_chat_id()
@@ -4877,6 +4880,8 @@ class BlackChpokIDE(tk.Tk):
         (ширший фрагмент розмови з індексом за змістом).
         """
         try:
+            from .transcript_recall import TranscriptRecall
+            runner.transcript_recall = TranscriptRecall(self.chat_store)
             existing = getattr(runner, "memory_bridge", None)
             if existing is None:
                 runner.memory_bridge = memory_bridge.MemoryBridge(self.memory)
@@ -9156,15 +9161,16 @@ class BlackChpokIDE(tk.Tk):
         self._reorder_panes(with_centre=(self._view == "workspace"))
 
     def attach_live_studio_session(self, session, *, chat_id=None) -> None:
-        """Attach an already provisioned mixed session on the UI thread."""
+        """Attach an already provisioned CodeMesh session on the UI thread."""
         if session is not None:
             from .codemesh_session import MeshSession
+            from .codemesh_coordinator import MeshCoordinator
             from .codemesh_mixed_coordinator import MixedCoordinator
-            if not isinstance(session, MeshSession) or not isinstance(session.coordinator, MixedCoordinator):
-                raise ValueError("Expected existing mixed session")
+            if not isinstance(session, MeshSession) or not isinstance(session.coordinator, (MeshCoordinator, MixedCoordinator)):
+                raise ValueError("Expected existing CodeMesh session")
         owner = (chat_id if chat_id is not None else self._active_chat_id()) if session is not None else ""
         if session is not None and (not isinstance(owner, str) or not owner):
-            raise ValueError("Mixed session requires a chat owner")
+            raise ValueError("CodeMesh session requires a chat owner")
         self._studio_session = session
         self._studio_session_chat = owner
         if hasattr(self, "live_studio"):
