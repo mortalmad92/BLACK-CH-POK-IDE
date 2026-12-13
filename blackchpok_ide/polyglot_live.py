@@ -460,7 +460,8 @@ class PolyglotLiveServer:
             findings=guardian_launch.text_findings(source)
             if findings:
                 guardian_launch.record_block("polyglot-source",findings)
-                raise PermissionError("Guardian refused source")
+                # Only fixed Guardian rule identifiers, not source text.
+                raise PermissionError("Guardian refused source: "+",".join(findings))
             ext=target.suffix.lower()
             if ext in (".bat",".json"):
                 raise ValueError("This format has no guarded direct runner; use managed terminal")

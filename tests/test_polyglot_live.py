@@ -107,7 +107,8 @@ class PolyglotApprovalTests(unittest.TestCase):
         self.assertEqual(self.server.snapshot()["code"],"")
         self.assertNotEqual(self.server.url,old_url)
 
-    def test_dependencies_reaudited_after_native_approval(self):
+    @patch("blackchpok_ide.endpoint_security.scan_findings",return_value=())
+    def test_dependencies_reaudited_after_native_approval(self,platform_scan):
         script=self.root/"main.js"
         script.write_text("console.log('fixture');",encoding="utf-8")
         (self.root/"package.json").write_text("{}",encoding="utf-8")
@@ -127,7 +128,8 @@ class PolyglotApprovalTests(unittest.TestCase):
             spawn.assert_not_called()
         self.assertIn("Guardian refused dependencies",self.server.snapshot()["output"])
 
-    def test_changed_interpreter_revision_requires_new_approval(self):
+    @patch("blackchpok_ide.endpoint_security.scan_findings",return_value=())
+    def test_changed_interpreter_revision_requires_new_approval(self,platform_scan):
         self.server.notify_file_changed(self.root,self.path)
         self.server._cancel.clear()
         with patch.object(self.server,"_interpreter_revision",side_effect=[(1,),(2,)]), \
@@ -145,7 +147,8 @@ class PolyglotApprovalTests(unittest.TestCase):
             self.assertFalse(self.server.execute_current())
             execute.assert_not_called()
 
-    def test_permission_revoked_during_second_audit_refuses_launch(self):
+    @patch("blackchpok_ide.endpoint_security.scan_findings",return_value=())
+    def test_permission_revoked_during_second_audit_refuses_launch(self,platform_scan):
         self.server.notify_file_changed(self.root,self.path)
         self.server._cancel.clear()
         active=True
@@ -204,3 +207,42 @@ class PolyglotApprovalTests(unittest.TestCase):
             child.symlink_to(script)
             with self.assertRaises(PermissionError):
                 self.server._source(alias,alias/"linked.py")
+
+
+    def test_platform_scanner_unavailable_or_blocking_refuses_before_approval(self):
+        from unittest.mock import Mock
+        for rule in ("amsi-unavailable","amsi-admin-block","amsi-malware","amsi-suspicious"):
+            with self.subTest(rule=rule):
+                self.server.notify_file_changed(self.root,self.path)
+                self.server._cancel.clear()
+                approve=Mock(return_value=True)
+                with patch("blackchpok_ide.endpoint_security.scan_findings",return_value=(rule,)) as scan, \
+                        patch("blackchpok_ide.polyglot_live.guardian_launch.record_block") as record, \
+                        patch.object(self.server,"_executable") as interpreter, \
+                        patch.object(self.server,"_run_process") as spawn:
+                    self.server._run_lock.acquire()
+                    self.server._execute(self.server._generation,self.root.resolve(),self.path.resolve(),
+                                         self.server._raw,approve,False,lambda root: True)
+                    scan.assert_called_once()
+                    record.assert_called_once_with("polyglot-source",(rule,))
+                    interpreter.assert_not_called()
+                    approve.assert_not_called()
+                    spawn.assert_not_called()
+                self.assertIn(rule,self.server.snapshot()["output"])
+
+    def test_static_source_gate_not_bypassed_by_clean_platform_scanner(self):
+        from unittest.mock import Mock
+        self.server.notify_file_changed(self.root,self.path)
+        self.server._cancel.clear()
+        approve=Mock(return_value=True)
+        with patch("blackchpok_ide.skill_security.command_findings",return_value=("fixture-static-block",)), \
+                patch("blackchpok_ide.endpoint_security.scan_findings",return_value=()) as scan, \
+                patch("blackchpok_ide.polyglot_live.guardian_launch.record_block"), \
+                patch.object(self.server,"_run_process") as spawn:
+            self.server._run_lock.acquire()
+            self.server._execute(self.server._generation,self.root.resolve(),self.path.resolve(),
+                                 self.server._raw,approve,False,lambda root: True)
+            scan.assert_not_called()
+            approve.assert_not_called()
+            spawn.assert_not_called()
+        self.assertIn("fixture-static-block",self.server.snapshot()["output"])
