@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: LIGHT-01/03: headless verified backup and restore commands with local password prompt.
+# Scope: LIGHT-01/02/06 ECON-01 expose exact simulation and reject service/lease port conflict.
 """Independent CLI: identity initialization, reachability service and economics."""
 from __future__ import annotations
 
@@ -63,6 +63,12 @@ def main(argv=None):
     budget.add_argument("--minted-micro", type=int, required=True)
     budget.add_argument("--nodes", type=int, required=True)
 
+    simulation = commands.add_parser("simulate", help="Exact proposed interval budget (no rewards)")
+    simulation.add_argument("--minted-micro", type=int, required=True)
+    simulation.add_argument("--start-minute", type=int, default=0)
+    simulation.add_argument("--minutes", type=int, required=True)
+    simulation.add_argument("--nodes", type=int, required=True)
+
     status = commands.add_parser("status", help="Emit local diagnostics (no network, no rewards)")
 
     args = parser.parse_args(argv)
@@ -73,6 +79,11 @@ def main(argv=None):
         if args.command == "forecast":
             from .economics import forecast
             emit(forecast(args.minted_micro, args.nodes))
+            return 0
+
+        if args.command == "simulate":
+            from .economics import simulate_interval
+            emit(simulate_interval(args.minted_micro, args.start_minute, args.minutes, args.nodes))
             return 0
 
         if args.command == "status":
@@ -145,6 +156,9 @@ def main(argv=None):
             from .singleton import host_lease
             from . import metrics
 
+            from .singleton import LOCK_PORT
+            if args.port == LOCK_PORT:
+                raise ValueError("Service port reserved for host lease.")
             key = transport.load_key(args.key)
             with host_lease(), transport.make_server(args.host, args.port, key) as server:
                 bound_port = server.server_address[1]

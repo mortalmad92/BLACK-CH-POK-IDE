@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: SEC-01 native DPAPI ABI and System32 DLL resolution, strict ciphertext decoding and redaction.
 """Безпечне зберігання секретів: шифрування ключів через Windows DPAPI.
 
 Проблема. ``settings.json`` зберігав ``api_key`` ВІДКРИТИМ текстом. Ключ
@@ -54,9 +56,20 @@ if IS_WINDOWS:
                     ("pbData", ctypes.POINTER(ctypes.c_char))]
 
     try:
-        _crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
-        _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    except OSError:                              # pragma: no cover - без crypt32
+        _crypt32 = ctypes.WinDLL("crypt32.dll", use_last_error=True, winmode=0x800)
+        _kernel32 = ctypes.WinDLL("kernel32.dll", use_last_error=True, winmode=0x800)
+        pointer = ctypes.POINTER(_DataBlob)
+        _crypt32.CryptProtectData.argtypes = [
+            pointer, wintypes.LPCWSTR, pointer, ctypes.c_void_p,
+            ctypes.c_void_p, wintypes.DWORD, pointer]
+        _crypt32.CryptProtectData.restype = wintypes.BOOL
+        _crypt32.CryptUnprotectData.argtypes = [
+            pointer, ctypes.c_void_p, pointer, ctypes.c_void_p,
+            ctypes.c_void_p, wintypes.DWORD, pointer]
+        _crypt32.CryptUnprotectData.restype = wintypes.BOOL
+        _kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        _kernel32.LocalFree.restype = ctypes.c_void_p
+    except (OSError, AttributeError):                              # pragma: no cover - без crypt32
         _crypt32 = None
         _kernel32 = None
 else:                                            # pragma: no cover - не Windows
@@ -79,7 +92,7 @@ def redact(text: str) -> str:
 
     if not text:
         return ""
-    cleaned = re.sub(r"(Bearer\s+)[A-Za-z0-9._\-]{6,}", r"\1•••", text)
+    cleaned = re.sub(r"(Bearer\s+)[A-Za-z0-9._~+/=\-]{6,}", r"\1•••", text, flags=re.IGNORECASE)
     cleaned = re.sub(r"\bsk-[A-Za-z0-9._\-]{6,}", "sk-•••", cleaned)
     cleaned = re.sub(r"\b(api[_-]?key[\"'=:\s]+)[A-Za-z0-9._\-]{6,}",
                      r"\1•••", cleaned, flags=re.IGNORECASE)
@@ -130,8 +143,10 @@ def encrypt(secret: str) -> str:
                         ctypes.get_last_error())
             return ""
         blob = _from_blob(data_out)
-    except (OSError, AttributeError, ctypes.ArgumentError) as exc:
-        LOG.warning("Шифрування ключа не вдалось: %s", exc)
+        if not blob:
+            return ""
+    except (OSError, AttributeError, ctypes.ArgumentError, UnicodeError, ValueError) as exc:
+        LOG.warning("Шифрування ключа не вдалось: %s", type(exc).__name__)
         return ""
     return PREFIX + base64.b64encode(blob).decode("ascii")
 
@@ -149,9 +164,14 @@ def decrypt(value: str) -> str:
         LOG.warning("DPAPI недоступний: збережений ключ не прочитано")
         return ""
     try:
-        raw = base64.b64decode(text[len(PREFIX):].encode("ascii"))
-    except (ValueError, TypeError) as exc:
-        LOG.warning("Зашифрований ключ пошкоджено: %s", exc)
+        encoded = text[len(PREFIX):]
+        if not encoded or len(encoded) > 1024 * 1024:
+            raise ValueError("Invalid encrypted secret length")
+        raw = base64.b64decode(encoded.encode("ascii"), validate=True)
+        if not raw:
+            raise ValueError("Empty encrypted secret")
+    except (ValueError, TypeError):
+        LOG.warning("Зашифрований ключ пошкоджено")
         return ""
     try:
         data_in = _to_blob(raw)
@@ -168,8 +188,8 @@ def decrypt(value: str) -> str:
                         ctypes.get_last_error())
             return ""
         blob = _from_blob(data_out)
-    except (OSError, AttributeError, ctypes.ArgumentError) as exc:
-        LOG.warning("Розшифрування ключа не вдалось: %s", exc)
+    except (OSError, AttributeError, ctypes.ArgumentError, ValueError) as exc:
+        LOG.warning("Розшифрування ключа не вдалось: %s", type(exc).__name__)
         return ""
     try:
         return blob.decode("utf-8")

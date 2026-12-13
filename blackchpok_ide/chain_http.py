@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: CHAIN-01 NET-02 aggregate request size bound across header and body reads.
 """Bounded local HTTP transport shared by standalone chain server modes."""
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ class _RequestInput(io.RawIOBase):
         super().__init__()
         self.server = server
         self.request = request
+        self.received = 0
 
     def readable(self):
         return True
@@ -30,7 +33,12 @@ class _RequestInput(io.RawIOBase):
                 remaining = self.server.remaining(self.request)
                 self.request.settimeout(min(0.15, remaining))
                 try:
-                    return self.request.recv_into(buffer)
+                    count = self.request.recv_into(buffer)
+                    self.received += count
+                    # Bound aggregate input, not only individual HTTP lines.
+                    if self.received > 65536 + chain_control.MAX_BODY:
+                        raise OSError("Local request size exceeded")
+                    return count
                 except TimeoutError:
                     continue
         finally:
