@@ -90,6 +90,36 @@ class CodeMeshTests(unittest.TestCase):
         self.assertTrue(self.journal.fail("first", current["attempt_id"], "failed"))
         self.assertEqual(self.journal.ready(), ())
 
+    def test_durable_journal_clock_refuses_rollback_after_reopen(self):
+        self.assertIsNotNone(self.journal.lease("first", WORKER, ttl=10))
+        self.now = 200
+        self.assertEqual(self.journal.active_leases(), ())
+        self.now = 101
+        reopened = self.open_journal()
+        with self.assertRaises(PermissionError):
+            reopened.lease("first", WORKER)
+        self.now = 200
+        self.assertIsNotNone(reopened.lease("first", WORKER))
+
+    def test_journal_rejects_invalid_clock_type(self):
+        self.now = True
+        with self.assertRaises(PermissionError):
+            self.journal.ready()
+
+    def test_persisted_coordinator_request_requires_exact_canonical_object(self):
+        from dataclasses import asdict
+        from blackchpok_ide.codemesh_coordinator import _decode_request
+        from blackchpok_ide.codemesh_execution import RemoteRequest
+        from blackchpok_ide.codemesh_protocol import canonical
+        request = RemoteRequest(self.manifest.digest,"first","attempt",D,"coder",
+                                WORKER,D,(D,),1,0,200)
+        raw = canonical(asdict(request))
+        self.assertEqual(_decode_request(raw), request)
+        for malformed in (raw+b" ", b'{"blob_digests":"invalid"}',
+                          b'{"blob_digests":[],"blob_digests":[]}', []):
+            with self.assertRaises((ValueError,TypeError)):
+                _decode_request(malformed)
+
     def test_worker_cannot_attest_own_piece(self):
         lease = self.journal.lease("first", self.verifier)
         ev = self.evidence("first", lease["attempt_id"], blob_digest(b"ok"),

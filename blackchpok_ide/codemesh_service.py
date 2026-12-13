@@ -65,7 +65,7 @@ class GrantedService:
         return enrolled[0]
 
     def _grant(self, request):
-        if int(self.executor.clock()) >= request.deadline:
+        if self.executor._now() >= request.deadline:
             raise PermissionError("Job expired")
         return self.policy.authorize(request, recipient=self.store.recipient)
 
@@ -161,7 +161,7 @@ class GrantedService:
             self._grant(request)
             if (self.executor.state(request.digest) is None
                     and self.store.claim_job(request.digest, request.deadline,
-                                             now=int(self.executor.clock()))):
+                                             now=self.executor._now())):
                 self.executor.submit(request,token_cap=128, authorized=self._active)
             return self._status(request.digest)
         if header.kind in ("status","cancel","result"):

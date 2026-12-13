@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: GPU-04/14/18 durable lease clock, bounded local trust policy and cancellation fence.
+# Remaining: database rollback resistance, full evidence lifecycle and physical acceptance.
 """Durable, bounded CodeMesh staging journal; review-only.
 
 Stores opaque candidate bytes, not executable files. No sandbox, transport,
@@ -9,6 +12,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import asdict
 import json
+import math
 import sqlite3
 from time import time
 from uuid import uuid4
@@ -19,6 +23,7 @@ from .codemesh_protocol import (
 )
 
 from .codemesh_storage import StorageCodec
+from .codemesh_wire import validate_trusted_keys
 
 MAX_STORAGE = 64 * 1024 * 1024
 
@@ -33,10 +38,10 @@ class PieceJournal:
         self.manifest_digest = manifest.digest
         self._codec = StorageCodec(manifest=self.manifest_digest,store_kind="piece-journal",key=storage_key)
         self.specs = {p.piece_id: p for p in manifest.pieces}
-        self.trusted_keys = frozenset(digest_value(key) for key in trusted_keys)
-        self.environments = frozenset(digest_value(key) for key in allowed_environments)
-        if not self.trusted_keys or not self.environments:
-            raise ValueError("Missing local trust policy")
+        self.trusted_keys = validate_trusted_keys(trusted_keys)
+        self.environments = validate_trusted_keys(allowed_environments)
+        if not callable(clock):
+            raise ValueError("Expected trusted journal clock")
         self.clock = clock
         self.dependents = {key: [] for key in self.specs}
         for piece in manifest.pieces:
@@ -79,6 +84,7 @@ class PieceJournal:
     def _transaction(self):
         db = sqlite3.connect(self.path, timeout=2.0, isolation_level=None)
         try:
+            db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
             yield db
@@ -89,8 +95,24 @@ class PieceJournal:
         finally:
             db.close()
 
-    def _now(self):
-        return integer(int(self.clock()), 0, 2**63 - 1)
+    def _now(self, db):
+        """Advance a durable clock fence before using time-sensitive evidence."""
+        value = self.clock()
+        if (type(value) not in (int, float) or not 0 <= value < 2**63 - 1
+                or not math.isfinite(value)):
+            raise PermissionError("Invalid journal clock")
+        now = int(value)
+        row = db.execute("SELECT value FROM meta WHERE key='clock_high_water'").fetchone()
+        if row is not None:
+            try:
+                previous = integer(int(row[0]), 0, 2**63 - 1)
+            except (ValueError, TypeError, OverflowError) as exc:
+                raise PermissionError("Invalid journal clock fence") from exc
+            if now < previous:
+                raise PermissionError("Journal clock rollback")
+        db.execute("""INSERT INTO meta VALUES ('clock_high_water',?)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (str(now),))
+        return now
 
     def _expire(self, db, now):
         expired_leases = db.execute("""UPDATE pieces SET state=CASE WHEN count>=? THEN 'rejected' ELSE 'missing' END,
@@ -178,7 +200,7 @@ class PieceJournal:
         if piece_id not in self.specs:
             raise ValueError("Unknown piece")
         with self._transaction() as db:
-            now=self._now()
+            now=self._now(db)
             self._expire(db,now)
             if now>=self.manifest.deadline or db.execute("SELECT 1 FROM meta WHERE key='canceled'").fetchone():
                 return None
@@ -187,7 +209,7 @@ class PieceJournal:
     def active_leases(self):
         """Recover current live leases after client restart."""
         with self._transaction() as db:
-            now = self._now()
+            now = self._now(db)
             self._expire(db,now)
             if now>=self.manifest.deadline or db.execute("SELECT 1 FROM meta WHERE key='canceled'").fetchone():
                 return ()
@@ -202,7 +224,7 @@ class PieceJournal:
         if piece_id not in self.specs:
             raise ValueError("Unknown piece")
         with self._transaction() as db:
-            now = self._now()
+            now = self._now(db)
             self._expire(db,now)
             if now>=self.manifest.deadline or db.execute("SELECT 1 FROM meta WHERE key='canceled'").fetchone():
                 return None
@@ -227,7 +249,7 @@ class PieceJournal:
     def ready(self, limit=16):
         integer(limit, 1, 64)
         with self._transaction() as db:
-            now = self._now()
+            now = self._now(db)
             self._expire(db, now)
             if now >= self.manifest.deadline:
                 return ()
@@ -254,7 +276,7 @@ class PieceJournal:
         if piece_id not in self.specs:
             raise ValueError("Unknown piece")
         with self._transaction() as db:
-            now = self._now()
+            now = self._now(db)
             self._expire(db, now)
             if now >= self.manifest.deadline or db.execute(
                     "SELECT 1 FROM meta WHERE key='canceled'").fetchone():
@@ -296,8 +318,11 @@ class PieceJournal:
         if len(blob) > spec.max_bytes:
             return False
         with self._transaction() as db:
-            now = self._now()
+            now = self._now(db)
             self._expire(db, now)
+            if now >= self.manifest.deadline or db.execute(
+                    "SELECT 1 FROM meta WHERE key='canceled'").fetchone():
+                return False
             row = db.execute("""SELECT state,attempt,worker,until_ts,inputs,reason,content
                                 FROM pieces WHERE id=?""", (piece_id,)).fetchone()
             if (row[0] != "leased" or row[1] != attempt or now >= row[3]
@@ -331,7 +356,7 @@ class PieceJournal:
         identifier(attempt)
         identifier(reason)
         with self._transaction() as db:
-            self._expire(db, self._now())
+            self._expire(db, self._now(db))
             result = db.execute("""UPDATE pieces SET
                 state=CASE WHEN count>=? THEN 'rejected' ELSE 'missing' END,
                 attempt=NULL,worker=NULL,until_ts=NULL,inputs=NULL,content=NULL,
@@ -348,7 +373,7 @@ class PieceJournal:
 
     def progress(self):
         with self._transaction() as db:
-            self._expire(db, self._now())
+            self._expire(db, self._now(db))
             counts = dict(db.execute("SELECT state,COUNT(*) FROM pieces GROUP BY state"))
             return {"total": len(self.specs), "counts": counts,
                     "canceled": bool(db.execute(
@@ -388,7 +413,7 @@ class PieceJournal:
         """Return a persistent, fenced assembly challenge once all pieces pass."""
         digest_value(assembler_key)
         with self._transaction() as db:
-            now = self._now()
+            now = self._now(db)
             self._expire(db,now)
             verified = self._verified_entries(db, now)
             if verified is None:
@@ -423,7 +448,7 @@ class PieceJournal:
             return None
         artifact=group_delivery_digest(delivery,final_tree_digest)
         with self._transaction() as db:
-            now=self._now()
+            now=self._now(db)
             self._expire(db,now)
             verified=self._verified_entries(db,now)
             row=db.execute("SELECT value FROM meta WHERE key='assembly'").fetchone()
@@ -481,7 +506,7 @@ class PieceJournal:
         if expected_piece_root is not None:
             digest_value(expected_piece_root)
         with self._transaction() as db:
-            now = self._now()
+            now = self._now(db)
             self._expire(db,now)
             verified = self._verified_entries(db, now)
             row = db.execute("SELECT value FROM meta WHERE key='assembly'").fetchone()
