@@ -14,12 +14,12 @@ Production authorization: **not_granted**. No production activation, migration, 
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-13T08:43:49+00:00`.
+- Оновлено: `2026-12-13T08:50:03+00:00`.
 - Гілка роботи: `integration/long-chat-memory`; канонічна інтеграція: `integration/design-and-blockchain`.
-- Остання база коду продукту: `c2b0d7067f860a7669b0b7ff6d8ff07550a681e1`; інтегрована база: `3674f431badbf67828e6059fc5ea75a5bbd9f9d1`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
+- Остання база коду продукту: `226ada6f64f3831fbc4b534426544f0ae3e9500e`; інтегрована база: `3674f431badbf67828e6059fc5ea75a5bbd9f9d1`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `5b25bfbb8e3a5a1a3bddcfc345eaee55ae0222e0`.
 - Digest критеріїв §1–8.1: `b89a57cbf3e47e99aefa2182eb655217cb95f10241f0994d2ceac9d58c198a67`.
-- [PR #30](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/30): `merged`.
+- [PR #31](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/31): `open`.
 
 CI snapshot `3674f431badb`: 13 successful, 0 failed, 0 cancelled, 0 pending. Observed `2026-12-13T08:43:49+00:00`. This records PR #30 integration. Check new long-chat candidate CI separately.
 
@@ -252,13 +252,14 @@ CI snapshot `3674f431badb`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | [merge-pr30](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/30) | `3674f431badbf67828e6059fc5ea75a5bbd9f9d1` | S0, S1, IDE-03, IDE-08, QA-01, CHAIN-01; git | recorded; skips=unknown | Verified identical source and merge trees. All 16 PR jobs and four post-merge workflows succeeded. No main activation. |
 | [ci-pr30-merge](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3674f431badbf67828e6059fc5ea75a5bbd9f9d1) | `3674f431badbf67828e6059fc5ea75a5bbd9f9d1` | QA-01; Windows, Linux, macOS | passed; skips=unknown | Post-merge workflows 49087533720, 49087533736, 49087533757 and 49087533767 succeeded. No full macOS desktop acceptance. |
 | [local-transcript-c2b0d70](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/c2b0d7067f860a7669b0b7ff6d8ff07550a681e1) | `c2b0d7067f860a7669b0b7ff6d8ff07550a681e1` | IDE-02, IDE-04, IDE-05, QA-01, S1; Windows | recorded; skips=0 | Six transcript regressions and isolated Tk startup/close succeeded. tools.long_chat_smoke reproduced the early port after reopening 1201 messages at 8192, 16384 and 32768 configured tokens only when enabled. Not a saturated-window or full agent acceptance test. |
+| [relay-ephemeral-226ada6](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/226ada6f64f3831fbc4b534426544f0ae3e9500e) | `226ada6f64f3831fbc4b534426544f0ae3e9500e` | S0, CHAIN-01, QA-01; Windows | recorded; skips=0 | PR #31 job 151000144432 failed starting first port=0 listener. Random selection could collide. OS-assigned ephemeral loopback port now recorded before native control. Five relay tests passed and exact bind conflict regression passed 25 consecutive runs. Recheck new full Windows CI. |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `c2b0d7067f860a7669b0b7ff6d8ff07550a681e1`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `226ada6f64f3831fbc4b534426544f0ae3e9500e`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume

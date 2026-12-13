@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-13T08:43:49+00:00",
-  "last_code_sha": "c2b0d7067f860a7669b0b7ff6d8ff07550a681e1",
+  "updated_at": "2026-12-13T08:50:03+00:00",
+  "last_code_sha": "226ada6f64f3831fbc4b534426544f0ae3e9500e",
   "source_code_sha": "5b25bfbb8e3a5a1a3bddcfc345eaee55ae0222e0",
   "integrated_code_sha": "3674f431badbf67828e6059fc5ea75a5bbd9f9d1",
   "code_provenance": {
@@ -17,10 +17,10 @@
   "work_branch": "integration/long-chat-memory",
   "canonical_branch": "integration/design-and-blockchain",
   "pull_request": {
-    "number": 30,
-    "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/30",
-    "state": "merged",
-    "head": "integration/acceptance-20261213",
+    "number": 31,
+    "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/31",
+    "state": "open",
+    "head": "integration/long-chat-memory",
     "base": "integration/design-and-blockchain"
   },
   "evidence": [
@@ -1917,6 +1917,26 @@
       "observed_at": "2026-12-13T08:43:49+00:00",
       "environment": "Windows CPU, Python 3.12.14, llama-cpp-python 0.3.18, Qwen2.5-0.5B-Instruct Q4_K_M, synthetic chat only",
       "summary": "Six transcript regressions and isolated Tk startup/close succeeded. tools.long_chat_smoke reproduced the early port after reopening 1201 messages at 8192, 16384 and 32768 configured tokens only when enabled. Not a saturated-window or full agent acceptance test."
+    },
+    {
+      "id": "relay-ephemeral-226ada6",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "226ada6f64f3831fbc4b534426544f0ae3e9500e",
+      "subject_tree_sha": "a461fd490f54ae2a7825e7080f740ecb30011344",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/226ada6f64f3831fbc4b534426544f0ae3e9500e",
+      "scope": [
+        "S0",
+        "CHAIN-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "skips": 0,
+      "observed_at": "2026-12-13T08:50:03+00:00",
+      "environment": "Python 3.12.14 isolated local relay fixtures",
+      "summary": "PR #31 job 151000144432 failed starting first port=0 listener. Random selection could collide. OS-assigned ephemeral loopback port now recorded before native control. Five relay tests passed and exact bind conflict regression passed 25 consecutive runs. Recheck new full Windows CI."
     }
   ],
   "requirements": [
@@ -2831,7 +2851,8 @@
       "evidence_ids": [
         "local-http-static-f436",
         "windows-acceptance-ce03425",
-        "merge-pr30"
+        "merge-pr30",
+        "relay-ephemeral-226ada6"
       ],
       "affected_paths": [
         "blackchpok_ide/chain_http.py",
@@ -3071,7 +3092,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "c2b0d7067f860a7669b0b7ff6d8ff07550a681e1",
+    "expected_ref": "226ada6f64f3831fbc4b534426544f0ae3e9500e",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
