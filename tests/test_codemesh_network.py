@@ -146,7 +146,7 @@ class LoopbackTLSRegression(unittest.TestCase):
         self.client_tls = ssl.create_default_context(cafile=str(certfile))
         self.path = self.root/"transfer.sqlite"
 
-    def listening(self, store, authorize, dispatch):
+    def listening(self, store, authorize, dispatch, **options):
         from contextlib import contextmanager
         from threading import Thread
         from blackchpok_ide.codemesh_transport import loopback_server, testnet_handler
@@ -156,7 +156,7 @@ class LoopbackTLSRegression(unittest.TestCase):
             handler = testnet_handler(identity=self.provider,manifest=D,
                 trusted_keys={self.a},replay_store=store,authorize=authorize,
                 dispatch=dispatch)
-            server = loopback_server(0,self.server_tls,handler)
+            server = loopback_server(0,self.server_tls,handler,**options)
             thread = Thread(target=server.serve_forever,kwargs={"poll_interval":0.02},daemon=True)
             thread.start()
             try:
@@ -210,6 +210,66 @@ class LoopbackTLSRegression(unittest.TestCase):
             with self.assertRaises(ConnectionError):
                 self.transport(port,identity=Ed25519PrivateKey.generate()).exchange("status",body)
             self.assertEqual(calls,[body])
+
+    def test_slow_handshake_releases_listener(self):
+        import socket
+        from time import monotonic
+        from blackchpok_ide.codemesh_protocol import canonical
+
+        store = TransferStore(self.path, manifest=D, recipient=self.b)
+        calls = []
+        body = canonical({"job": D})
+        with self.listening(store, lambda h, b: b == body,
+                            lambda h, b: calls.append(b) or b"ok",
+                            request_timeout=0.6) as port:
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as stalled:
+                stalled.sendall(b"\x16")  # Incomplete TLS record.
+                started = monotonic()
+                self.assertEqual(self.transport(port).exchange("status", body), b"ok")
+                self.assertLess(monotonic()-started, 3)
+        self.assertEqual(calls, [body])
+
+    def test_trickled_http_line_headers_and_body_release_listener(self):
+        import socket
+        from threading import Event, Thread
+        from time import monotonic, time
+        from blackchpok_ide.codemesh_protocol import canonical
+        from blackchpok_ide.codemesh_transport import PATH, MEDIA
+
+        body = canonical({"job": D})
+        store = TransferStore(self.path, manifest=D, recipient=self.b)
+        calls = []
+        _, raw = seal(self.buyer, network="testnet", manifest=D,
+                      recipient=self.b, kind="status", body=body, now=int(time()))
+        start = ("POST " + PATH + " HTTP/1.0\r\n").encode("ascii")
+        headers = ("Content-Type: " + MEDIA + "\r\nContent-Length: "
+                   + str(len(raw)) + "\r\n\r\n").encode("ascii")
+        for prefix in (b"P", start+b"X-Slow: ", start+headers+raw[:1]):
+            with self.subTest(prefix=prefix[:12]):
+                with self.listening(store, lambda h,b: b==body,
+                                    lambda h,b: calls.append(b) or b"ok",
+                                    request_timeout=0.8) as port:
+                    with socket.create_connection(("127.0.0.1",port),timeout=3) as tcp:
+                        with self.client_tls.wrap_socket(tcp,server_hostname="127.0.0.1") as slow:
+                            slow.sendall(prefix)
+                            stop = Event()
+                            def trickle():
+                                try:
+                                    while not stop.wait(0.05):
+                                        slow.sendall(b"x")
+                                except OSError:
+                                    pass
+                            thread = Thread(target=trickle, daemon=True)
+                            thread.start()
+                            try:
+                                begun = monotonic()
+                                self.assertEqual(self.transport(port).exchange("status",body),b"ok")
+                                self.assertLess(monotonic()-begun,3)
+                            finally:
+                                stop.set()
+                                thread.join(3)
+                                self.assertFalse(thread.is_alive())
+        self.assertEqual(calls,[body]*3)
 
     def test_actual_tls_replay_rejected_after_listener_restart(self):
         from time import time
