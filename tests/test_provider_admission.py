@@ -132,6 +132,18 @@ class ProviderAdmissionTests(unittest.TestCase):
         self.assertFalse(self.gate.complete_remote(new))
         self.assertTrue(self.gate.local_ready(ticket))
 
+    def test_reenable_requires_fresh_observation_without_releasing_backend(self):
+        self.enable()
+        lease = self.gate.try_remote(64)
+        self.gate.configure(enabled=False, cancellation_verified=True)
+        self.assertTrue(lease.stop_requested)
+        self.gate.configure(enabled=True, cancellation_verified=True)
+        self.assertFalse(self.gate.capacity_current())
+        self.assertTrue(self.gate.finish_remote(lease))
+        self.assertIsNone(self.gate.try_remote(64))
+        self.gate.set_spare_capacity(True)
+        self.assertIsNotNone(self.gate.try_remote(64))
+
     def test_invalid_config_rejected(self):
         for kwargs in ({"token_cap": True}, {"token_cap": 1025},
                        {"idle_grace_s": float("nan")}, {"idle_grace_s": -1}):
@@ -339,6 +351,26 @@ class CapacityMonitorTests(unittest.TestCase):
         self.assertEqual(self.observe()["reason"], "idle_grace")
         self.now += 1
         self.assertTrue(self.observe()["available"])
+
+    def test_backwards_sample_clock_does_not_publish_capacity(self):
+        self.idle()
+        lease = self.gate.try_remote(64)
+        def rollback():
+            self.now -= 1
+            return self.reading
+        self.monitor.sample = rollback
+        self.assertEqual(self.observe(),
+                         {"available":False,"reason":"observation_unavailable"})
+        self.assertTrue(lease.stop_requested)
+
+    def test_overlapping_samples_do_not_count_as_idle_streak(self):
+        self.monitor._observe_lock.acquire()
+        try:
+            self.monitor._observe()
+            self.assertEqual(self.monitor.snapshot()["reason"],"not_started")
+        finally:
+            self.monitor._observe_lock.release()
+        self.assertEqual(self.observe()["reason"],"idle_grace")
 
     def test_owner_busy_invalid_observation_and_stop_fail_closed(self):
         self.idle()

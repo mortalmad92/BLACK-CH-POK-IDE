@@ -1,5 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: GPU-05 single clock sample for expiration before fresh capacity observation.
+# Scope: GPU-05 policy transitions invalidate stale capacity and fence owner-first admission.
+# Remaining: physical CPU/GPU cancellation and resource accounting acceptance.
 """Owner-first admission gate for the future shared execution scheduler.
 
 Review-only: no runtime hooks, threads, model loading, wallet or network access.
@@ -95,6 +96,10 @@ class OwnerFirstAdmission:
             self._enabled = enabled
             self._cancellation_verified = cancellation_verified
             if not enabled or not cancellation_verified:
+                # Revocation invalidates the observation, not the live lease.
+                # Explicit re-enable requires a fresh capacity observation.
+                self._spare = False
+                self._capacity_until = None
                 self._cancel_locked()
 
     def set_spare_capacity(self, available: bool, *, valid_for_s: float | None = None) -> None:
