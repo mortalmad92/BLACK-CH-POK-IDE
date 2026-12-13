@@ -709,6 +709,7 @@ class NativeEngine:
             "path": str(lib.path),
             "system": lib.system_info(),
             "supports_gpu_offload": lib.supports_gpu_offload,
+            "abi_verified": bool(getattr(lib, "abi_verified", False)),
             "devices": [device.to_dict() for device in lib.devices],
         }
 

@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05 SEC-01 native library selection, required exports, one-time backend ownership.
+# Remaining: trusted binary manifests, native ABI probe and physical cross-platform acceptance.
 """Завантаження llama.cpp як бібліотеки та прив'язка сигнатур.
 
 Головна ідея: BLACKCHPOK IDE НЕ запускає сторонній застосунок і не потребує
@@ -29,8 +32,19 @@ from . import _abi
 LOG = logging.getLogger("blackchpok.native.bindings")
 
 #: Імена бібліотек рушія, які мають лежати в одній теці.
-LLAMA_DLL = "llama.dll" if os.name == "nt" else "libllama.so"
-GGML_DLLS = ("ggml.dll", "ggml-base.dll") if os.name == "nt" else ("libggml.so",)
+if os.name == "nt":
+    LLAMA_DLL = "llama.dll"
+    GGML_DLLS = ("ggml.dll", "ggml-base.dll")
+elif sys.platform == "darwin":
+    LLAMA_DLL = "libllama.dylib"
+    GGML_DLLS = ("libggml.dylib", "libggml-base.dylib")
+else:
+    LLAMA_DLL = "libllama.so"
+    GGML_DLLS = ("libggml.so", "libggml-base.so")
+
+# The cookie returned by add_dll_directory must live as long as native code.
+_DLL_DIRECTORY_HANDLES: dict[str, object] = {}
+_DLL_DIRECTORY_LOCK = threading.Lock()
 
 
 class NativeUnavailable(RuntimeError):
@@ -93,12 +107,28 @@ def find_library(root: Path | None = None) -> Path | None:
         # only server files must not hide an installed portable native DLL.
         bases = [runtime_dir(), *(folder / "runtime" for folder in data_roots())]
     for base in dict.fromkeys(bases):
-        candidate = base / LLAMA_DLL
-        if candidate.is_file():
-            return candidate
+        base = base.resolve()
+        if not base.is_dir():
+            continue
+        def within_root(candidate: Path) -> Path | None:
+            if not candidate.is_file():
+                return None
+            resolved = candidate.resolve()
+            if not resolved.is_relative_to(base):
+                raise NativeUnavailable("Native library points outside selected runtime root")
+            return resolved
+        direct = within_root(base / LLAMA_DLL)
+        if direct is not None:
+            return direct
+        candidates = set()
         for hit in base.rglob(LLAMA_DLL):
-            if hit.is_file():
-                return hit
+            resolved = within_root(hit)
+            if resolved is not None:
+                candidates.add(resolved)
+            if len(candidates) > 1:
+                raise NativeUnavailable("Ambiguous native runtime; select an explicit library folder")
+        if candidates:
+            return next(iter(candidates))
     return None
 
 
@@ -112,14 +142,17 @@ def _register_dll_dir(folder: Path) -> None:
     """
     if os.name != "nt":
         return
-    folder_text = str(folder)
-    try:
-        os.add_dll_directory(folder_text)
-    except (AttributeError, OSError):
-        LOG.debug("add_dll_directory недоступний", exc_info=True)
-    current = os.environ.get("PATH", "")
-    if folder_text not in current.split(os.pathsep):
-        os.environ["PATH"] = folder_text + os.pathsep + current
+    folder_text = str(folder.resolve())
+    with _DLL_DIRECTORY_LOCK:
+        if folder_text not in _DLL_DIRECTORY_HANDLES:
+            try:
+                _DLL_DIRECTORY_HANDLES[folder_text] = os.add_dll_directory(folder_text)
+            except (AttributeError, OSError):
+                LOG.debug("add_dll_directory недоступний", exc_info=True)
+        # Retained for the installed backend's own dependency loader.
+        current = os.environ.get("PATH", "")
+        if folder_text not in current.split(os.pathsep):
+            os.environ["PATH"] = folder_text + os.pathsep + current
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -263,8 +296,35 @@ def _bind(lib: ctypes.CDLL, name: str, restype: object, argtypes: list[object]) 
     return True
 
 
+_REQUIRED_EXPORTS = frozenset({
+    "llama_backend_init", "llama_model_default_params", "llama_context_default_params",
+    "llama_sampler_chain_default_params", "llama_model_load_from_file", "llama_model_free",
+    "llama_init_from_model", "llama_free", "llama_model_get_vocab",
+    "llama_vocab_n_tokens", "llama_vocab_is_eog", "llama_vocab_bos", "llama_vocab_eos",
+    "llama_vocab_get_add_bos", "llama_tokenize", "llama_token_to_piece",
+    "llama_batch_init", "llama_batch_free", "llama_decode", "llama_n_ctx", "llama_n_batch",
+    "llama_set_abort_callback", "llama_get_memory", "llama_memory_clear",
+    "llama_memory_seq_rm", "llama_memory_seq_pos_max", "llama_model_desc",
+    "llama_model_n_params", "llama_model_n_layer", "llama_model_n_ctx_train",
+    "llama_model_chat_template", "llama_model_meta_count", "llama_model_meta_key_by_index",
+    "llama_model_meta_val_str_by_index", "llama_chat_apply_template",
+    "llama_sampler_chain_init", "llama_sampler_chain_add", "llama_sampler_init_greedy",
+    "llama_sampler_init_dist", "llama_sampler_init_top_k", "llama_sampler_init_top_p",
+    "llama_sampler_init_min_p", "llama_sampler_init_temp", "llama_sampler_init_penalties",
+    "llama_sampler_sample", "llama_sampler_accept", "llama_sampler_free",
+    "llama_set_embeddings", "llama_get_embeddings_ith", "llama_get_embeddings_seq",
+    "llama_model_n_embd",
+})
+
+
+def _require_exports(bound) -> None:
+    missing = sorted(_REQUIRED_EXPORTS.difference(bound))
+    if missing:
+        raise NativeUnavailable("Native runtime missing required exports: " + ", ".join(missing))
+
+
 class LlamaLibrary:
-    """Завантажені бібліотеки рушія + перевірка ABI.
+    """Завантажені бібліотеки рушія + перевірка наявності експортів.
 
     Один екземпляр на процес: ``backend_init`` у llama.cpp глобальний, а
     повторне завантаження DLL у той самий процес Windows не звільняє
@@ -281,8 +341,9 @@ class LlamaLibrary:
                 "Бібліотеку llama.dll не знайдено. Встанови рушій у розділі "
                 "«AI Runtime» або поклади збірку llama.cpp у userdata/runtime."
             )
-        self.path = library
-        self.folder = library.parent
+        self.path = library.resolve(strict=True)
+        self.folder = self.path.parent
+        library = self.path
         _register_dll_dir(self.folder)
         try:
             self.lib = ctypes.WinDLL(str(library)) if os.name == "nt" else ctypes.CDLL(str(library))
@@ -294,8 +355,11 @@ class LlamaLibrary:
         self._ggml_libs: list[ctypes.CDLL] = []
         for name in GGML_DLLS:
             candidate = self.folder / name
-            if not candidate.exists():
+            if not candidate.is_file():
                 continue
+            candidate = candidate.resolve()
+            if not candidate.is_relative_to(self.folder):
+                raise NativeUnavailable("GGML dependency points outside selected runtime folder")
             try:
                 self._ggml_libs.append(
                     ctypes.WinDLL(str(candidate)) if os.name == "nt"
@@ -318,20 +382,12 @@ class LlamaLibrary:
             else:
                 self.missing.append(name)
 
-        # Сумісність ABI: розмір структури, яку повертає сама бібліотека,
-        # мусить збігатися з нашим описом. Інакше поля «з'їдуть».
-        try:
-            actual = ctypes.sizeof(self._bound["llama_model_default_params"].restype)
-            expected = ctypes.sizeof(_abi.LlamaModelParams)
-            if actual != expected:                   # pragma: no cover - інша версія
-                raise NativeUnavailable(
-                    f"Несумісна версія llama.dll: llama_model_params має "
-                    f"{actual} байт, очікували {expected}."
-                )
-        except KeyError as exc:                      # pragma: no cover
-            raise NativeUnavailable(
-                "llama.dll не має llama_model_default_params — це не llama.cpp."
-            ) from exc
+        _require_exports(self._bound)
+        # ctypes.sizeof(restype) only reads our own Python type declaration.
+        # It cannot establish the ABI layout of the installed binary.
+        self.abi_verified = False
+        self._backend_lock = threading.RLock()
+        self._initialized = False
 
         self._devices: list[BackendDevice] = []
         self._backends_loaded = False
@@ -339,7 +395,14 @@ class LlamaLibrary:
 
     # ── життєвий цикл ──────────────────────────────────────────────────────
     def backend_init(self) -> None:
-        """Підняти ggml-бекенди (CPU, CUDA) і llama backend."""
+        """Initialize once; keep the native logging callback alive."""
+        with self._backend_lock:
+            if self._initialized:
+                return
+            self._backend_init_locked()
+            self._initialized = True
+
+    def _backend_init_locked(self) -> None:
         if not self._backends_loaded:
             loader = self._bound.get("ggml_backend_load_all_from_path")
             load_all = self._bound.get("ggml_backend_load_all")
@@ -348,8 +411,10 @@ class LlamaLibrary:
             if loader is not None:
                 loader(str(self.folder).encode("utf-8"))
             count = self._bound.get("ggml_backend_dev_count")
-            if (count is None or count() == 0) and load_all is not None:
-                load_all()
+            if loader is None and load_all is not None:
+                LOG.warning("Runtime has no explicit backend-directory loader; using built-in backends only")
+            if count is not None and int(count()) == 0:
+                LOG.warning("No native backend devices registered in selected runtime")
             self._backends_loaded = True
             self._devices = self._probe_devices()
             LOG.info("Бекенди рушія: %s", ", ".join(d.name for d in self._devices) or "немає")
@@ -381,7 +446,10 @@ class LlamaLibrary:
         if count is None or get is None or name_of is None:
             return []
         devices: list[BackendDevice] = []
-        for index in range(int(count())):
+        total_devices = int(count())
+        if not 0 <= total_devices <= 1024:
+            raise NativeUnavailable("Native backend returned an invalid device count")
+        for index in range(total_devices):
             handle = get(index)
             if not handle:
                 continue
@@ -450,6 +518,10 @@ def load_library(root: Path | None = None) -> LlamaLibrary:
     with LlamaLibrary._lock:
         if LlamaLibrary._instance is None:
             LlamaLibrary._instance = LlamaLibrary(root)
+        elif root is not None:
+            requested = find_library(root)
+            if requested is None or requested != LlamaLibrary._instance.path:
+                raise NativeUnavailable("Changing the loaded native runtime requires an IDE restart")
         return LlamaLibrary._instance
 
 
@@ -463,9 +535,10 @@ def library_ready(root: Path | None = None) -> bool:
 
 
 def reset_library() -> None:
-    """Забути завантажений екземпляр (для тестів і після перевстановлення)."""
+    """A live native backend cannot safely be replaced inside this process."""
     with LlamaLibrary._lock:
-        LlamaLibrary._instance = None
+        if LlamaLibrary._instance is not None:
+            raise NativeUnavailable("Restart the IDE before replacing the native runtime")
 
 
 def verify_symbols(names: Iterable[str]) -> list[str]:

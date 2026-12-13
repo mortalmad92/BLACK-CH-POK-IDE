@@ -2119,3 +2119,41 @@ class NativeSamplerSafetyTests(unittest.TestCase):
             sampler.sample(3)
         lib.llama_sampler_sample.assert_not_called()
         lib.llama_sampler_free.assert_called_once_with(1)
+
+
+class NativeBindingAdmissionTests(unittest.TestCase):
+    def test_explicit_native_root_rejects_ambiguous_nested_binaries(self):
+        from blackchpok_ide.native import _bindings as bindings
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("one", "two"):
+                (root / name).mkdir()
+                (root / name / bindings.LLAMA_DLL).touch()
+            with self.assertRaises(bindings.NativeUnavailable):
+                bindings.find_library(root)
+            direct = root / bindings.LLAMA_DLL
+            direct.touch()
+            self.assertEqual(bindings.find_library(root), direct.resolve())
+
+    def test_required_export_failure_has_exact_missing_symbols(self):
+        from blackchpok_ide.native import _bindings as bindings
+        bound = dict.fromkeys(bindings._REQUIRED_EXPORTS, object())
+        bound.pop("llama_decode")
+        with self.assertRaisesRegex(bindings.NativeUnavailable, "llama_decode"):
+            bindings._require_exports(bound)
+
+    def test_loaded_library_cannot_be_silently_reset(self):
+        from blackchpok_ide.native import _bindings as bindings
+        with patch.object(bindings.LlamaLibrary, "_instance", object()):
+            with self.assertRaises(bindings.NativeUnavailable):
+                bindings.reset_library()
+
+    def test_backend_initialization_is_idempotent(self):
+        from blackchpok_ide.native import _bindings as bindings
+        lib = bindings.LlamaLibrary.__new__(bindings.LlamaLibrary)
+        lib._backend_lock = threading.RLock()
+        lib._initialized = False
+        with patch.object(lib, "_backend_init_locked") as initialize:
+            lib.backend_init()
+            lib.backend_init()
+            initialize.assert_called_once()
