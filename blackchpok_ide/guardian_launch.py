@@ -61,17 +61,35 @@ def npm_execution_findings(root: Path) -> tuple[str, ...]:
     if findings:
         return findings
     try:
+        # npm configuration can alter script execution and module resolution.
+        # Project configuration is untrusted until a dedicated policy exists.
+        config = root / ".npmrc"
+        if config.exists() or config.is_symlink():
+            return ("npm-project-config-review-required",)
         lock = root / "package-lock.json"
         modules = root / "node_modules"
+        manifest_text = skill_security.read_bounded_text(root / "package.json", root)
+        manifest = json.loads(manifest_text, object_pairs_hook=_unique_object)
+        from .guardian_npm import lock_findings
         if not lock.exists() and not lock.is_symlink():
+            findings = lock_findings(root, manifest)
+            if findings:
+                return findings
             return ("npm-installed-unlocked-tree",) if modules.exists() or modules.is_symlink() else ()
-        data = json.loads(skill_security.read_bounded_text(lock, root),
-                          object_pairs_hook=_unique_object)
+        lock_text = skill_security.read_bounded_text(lock, root)
+        findings = lock_findings(root, manifest, lock_text=lock_text)
+        if findings:
+            return findings
+        data = json.loads(lock_text, object_pairs_hook=_unique_object)
         packages = data["packages"]
         if set(packages) == {""} and not modules.exists() and not modules.is_symlink():
             return ()
         from .guardian_npm_artifacts import audit
         result = audit(root, verify_installed=True)
+        if (config.exists() or config.is_symlink()
+                or skill_security.read_bounded_text(root / "package.json", root) != manifest_text
+                or skill_security.read_bounded_text(lock, root) != lock_text):
+            return ("npm-launch-input-changed",)
         return () if result.ok and result.reason == "npm-installed-files-reviewed" else (
             result.reason if not result.ok else "npm-installed-review-required",
         )
