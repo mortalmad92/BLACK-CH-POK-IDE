@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-06 invalidate stale automatic glyphs and bound interpreter-specific image cache.
 """BlackChpok IDE 3.0.0."""
 from __future__ import annotations
 from PIL import ImageTk
@@ -77,7 +79,9 @@ def get_icon(name: str, color: str = "#CBD5E1", size: int = 16, *,
             from . import theme
             base_hex = theme.FG_DIM
     # PhotoImages belong to a Tcl interpreter, not to the process.
-    key = (root, name, base_hex, size)
+    if type(size) is not int or not 1<=size<=256:
+        raise ValueError("Icon size outside supported range")
+    key=(root,name,base_hex,size)
     if root is not None and not getattr(root, "_blackchpok_icon_cache_bound", False):
         def drop_root_cache(event):
             if event.widget is root:
@@ -87,7 +91,11 @@ def get_icon(name: str, color: str = "#CBD5E1", size: int = 16, *,
         root.bind("<Destroy>", drop_root_cache, add="+")
         root._blackchpok_icon_cache_bound = True
     if key not in _CACHE:
-        _CACHE[key] = ImageTk.PhotoImage(render_icon(name, base_hex, size), master=root)
+        with render_icon(name,base_hex,size) as raster:
+            _CACHE[key]=ImageTk.PhotoImage(raster,master=root)
+        if len(_CACHE)>1024:
+            # Widget-owned references remain valid; only evict cached entries.
+            _CACHE.pop(next(iter(_CACHE)))
     return _CACHE[key]
 
 GLYPH_MAP.update({
@@ -163,12 +171,20 @@ def install_global_tk_hook() -> None:
             return
         txt = str(kw.get("text") or "")
         if not txt:
+            if getattr(self,"_vec_locked",False):
+                kw["image"]=""
+                self._vec_locked=False
+                self._vec_img_ref=None
             return
         gname, rest = resolve_glyph(txt.lstrip())
         if not gname and len(txt.strip()) >= 1:
             ch = txt.strip()
             if ch in GLYPH_MAP:
                 gname, rest = GLYPH_MAP[ch], txt.strip()[1:].strip()
+        if not gname and getattr(self,"_vec_locked",False):
+            kw["image"]=""
+            self._vec_locked=False
+            self._vec_img_ref=None
         if gname:
             in_hdr = "headerbar" in str(self).lower()
             sz = 16 if rest else (22 if in_hdr else 18)

@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-06 discard obsolete speech results, restore polling after stop and fence concurrent recording.
 """Віджет голосового керування: кнопка мікрофона й стан запису.
 
 Малює кнопку **🎙** у рядку композера. Натискання запускає запис у
@@ -40,13 +42,15 @@ class VoiceButton(tk.Frame):
         self.on_text = on_text
         self.on_status = on_status
         self._bg = bg
-        self._busy = False
+        self._busy=False
+        self._closed=False
+        self._generation=0
         self._thread: Optional[threading.Thread] = None
         self._elapsed = 0.0
         self._blink = 0
         self._after: Optional[str] = None
         #: Результати з фонового потоку → головний потік.
-        self._results: "queue.Queue[voice.SpeechResult]" = queue.Queue()
+        self._results: "queue.Queue[tuple[int, voice.SpeechResult]]" = queue.Queue()
         self._pump_job: Optional[str] = None
         self._build()
         # Кнопка живе в композері й знищується разом із чатом. Без зняття
@@ -60,7 +64,14 @@ class VoiceButton(tk.Frame):
     def _on_destroy(self, event=None) -> None:
         if event is not None and getattr(event, "widget", self) is not self:
             return
+        self._closed=True
         self.stop()
+        if self._pump_job is not None:
+            try:
+                self.after_cancel(self._pump_job)
+            except (tk.TclError,ValueError):
+                pass
+            self._pump_job=None
 
     # ── побудова ───────────────────────────────────────────────────────────
     def _build(self) -> None:
@@ -83,6 +94,10 @@ class VoiceButton(tk.Frame):
     # ── запис ──────────────────────────────────────────────────────────────
     def toggle(self) -> None:
         if self._busy:
+            self.stop()
+            return
+        if self._closed or (self._thread is not None and self._thread.is_alive()):
+            self._notify("Попередній запис ще завершується.")
             return
         engine = voice.best_engine(self.voice_settings.whisper_dir)
         if not engine:
@@ -91,27 +106,33 @@ class VoiceButton(tk.Frame):
         self.start()
 
     def start(self) -> None:
-        if self._busy:
+        if self._closed or self._busy or (self._thread is not None and self._thread.is_alive()):
             return
-        self._busy = True
+        self._generation+=1
+        self._busy=True
         self._elapsed = 0.0
         self.button.configure(text="■", fg=theme.ERROR)
         self._notify("Слухаю… говори зараз")
         self._tick()
 
         settings = self.voice_settings
-        thread = threading.Thread(target=self._work, args=(settings,), daemon=True)
-        self._thread = thread
-        thread.start()
+        thread=threading.Thread(target=self._work,args=(settings,self._generation),daemon=True)
+        self._thread=thread
+        try:
+            thread.start()
+        except Exception:
+            self._thread=None
+            self.stop()
+            self._notify("Не вдалося запустити розпізнавання.")
 
-    def _work(self, settings: voice.VoiceSettings) -> None:
+    def _work(self,settings:voice.VoiceSettings,generation:int) -> None:
         """Фоновий потік: запис і розпізнавання. Tk тут не чіпаємо."""
         try:
-            result = voice.listen(settings, on_tick=self._on_tick)
+            result=voice.listen(settings,on_tick=lambda elapsed:self._on_tick(elapsed,generation))
         except Exception as exc:  # noqa: BLE001 - інтерфейс не має падати
             result = voice.SpeechResult(False, detail=f"{type(exc).__name__}: {exc}")
         # Лише черга — жодних викликів tkinter із цього потоку.
-        self._results.put(result)
+        self._results.put((generation,result))
 
     # ── місток «потік → інтерфейс» ─────────────────────────────────────────
     def _start_pump(self) -> None:
@@ -133,15 +154,17 @@ class VoiceButton(tk.Frame):
         self._pump_job = None
         while True:
             try:
-                result = self._results.get_nowait()
+                generation,result=self._results.get_nowait()
             except queue.Empty:
                 break
-            self._finish(result)
+            if not self._closed and self._busy and generation==self._generation:
+                self._finish(result)
         self._schedule_pump()
 
-    def _on_tick(self, elapsed: float) -> None:
-        """Зворотний виклик із потоку запису — лише число."""
-        self._elapsed = elapsed
+    def _on_tick(self,elapsed:float,generation:int) -> None:
+        """Worker updates only the current recording timer."""
+        if generation==self._generation:
+            self._elapsed=elapsed
 
     def _tick(self) -> None:
         """Оновити напис на кнопці (головний потік)."""
@@ -182,7 +205,7 @@ class VoiceButton(tk.Frame):
     def _timer_alive(self) -> bool:
         """Чи можна ще планувати ``after`` (віджет існує й вікно живе)."""
         try:
-            return bool(self.winfo_exists())
+            return not self._closed and bool(self.winfo_exists())
         except Exception:  # noqa: BLE001 - віджет уже знищено
             return False
 
@@ -198,19 +221,24 @@ class VoiceButton(tk.Frame):
         return self._busy
 
     def stop(self) -> None:
-        self._busy = False
+        # The underlying recognizer has no cancel API yet. Discard its result
+        # and prevent a new recording until the existing thread actually exits.
+        was_busy=self._busy
+        self._generation+=1
+        self._busy=False
         if self._after is not None:
             try:
                 self.after_cancel(self._after)
             except (tk.TclError, ValueError):
                 pass
             self._after = None
-        if self._pump_job is not None:
+        if not self._closed:
             try:
-                self.after_cancel(self._pump_job)
-            except (tk.TclError, ValueError):
+                self.button.configure(text="🎙",fg=theme.FG_DIM)
+            except tk.TclError:
                 pass
-            self._pump_job = None
+            if was_busy:
+                self._notify("Результат запису скасовано; розпізнавач завершує роботу.")
 
 
 __all__ = ["VoiceButton"]

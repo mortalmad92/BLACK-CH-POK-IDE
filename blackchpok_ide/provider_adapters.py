@@ -1,6 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-05 SEC-01 URL and payload handling, strict tool arguments, Anthropic streaming event validation.
-# Remaining: Gemini streaming tool-call identity and thought-signature integration, multimodal bounds and live API compatibility.
+# Scope: IDE-05 SEC-01 provider URL, payload, Anthropic SSE and Gemini function identity.
+# Remaining: native Gemini thought-signature roundtrip, multimodal limits and live compatibility.
 """Адаптери провайдерів: справжні HTTP-протоколи, а не «всі схожі на OpenAI».
 
 Навіщо цей шар. Раніше програма надсилала ОДИН формат запиту (OpenAI
@@ -717,8 +717,10 @@ def gemini_result_split(
     texts: list[str] = []
     thoughts: list[str] = []
     calls: list[dict[str, Any]] = []
-    candidates = data.get("candidates") or []
-    first = candidates[0] if candidates and isinstance(candidates[0], dict) else {}
+    candidates=data.get("candidates") or []
+    if type(candidates) is not list or len(candidates)>1 or any(type(c) is not dict for c in candidates):
+        raise ValueError("Expected single Gemini candidate")
+    first=candidates[0] if candidates else {}
     for part in ((first.get("content") or {}).get("parts") or []):
         if not isinstance(part, dict):
             continue
@@ -733,8 +735,11 @@ def gemini_result_split(
             arguments=_tool_arguments(call.get("args"))
             if not isinstance(call.get("name"),str) or not call["name"]:
                 raise ValueError("Incomplete provider tool call")
+            identity=call.get("id")
+            if identity is not None and (type(identity) is not str or not 1<=len(identity)<=256):
+                raise ValueError("Invalid Gemini function identity")
             calls.append({
-                "id": f"call_{len(calls)}",
+                "id": identity or f"call_{len(calls)}",
                 "type": "function",
                 "function": {
                     "name": str(call.get("name") or ""),

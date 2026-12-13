@@ -1,6 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-05 IDE-02 Anthropic streaming assembly requires terminal event and complete tool blocks.
-# Remaining: entire OpenAI/Gemini/embedded transport, retry, cancellation, context budgeting, native runtime and callers; only Anthropic SSE assembly reviewed in pass 28.
+# Scope: IDE-02/05 Anthropic, Gemini and OpenAI SSE terminal state, tool identity and argument integrity.
+# Remaining: nonstreaming, embedded runtime, retry/cancellation, native Gemini thought signatures, context budget and caller integration.
 """Клієнт до LLM без зовнішніх залежностей (лише stdlib).
 
 Три протоколи в одному клієнті — вибір за адресою (див.
@@ -1626,8 +1626,8 @@ class LLMClient:
                         continue
                     try:
                         data = json.loads(chunk)
-                    except json.JSONDecodeError:
-                        continue
+                    except json.JSONDecodeError as exc:
+                        raise LLMError("Invalid Gemini stream JSON") from exc
                     if not isinstance(data, dict):
                         continue
                     saw_event = True
@@ -1636,7 +1636,10 @@ class LLMClient:
                         raise LLMError(f"Gemini: {secrets.redact(str(detail))}")
                     if data.get("usageMetadata"):
                         usage = provider_adapters.gemini_usage(data)
-                    text, found, reason, thought = provider_adapters.gemini_result_split(data)
+                    try:
+                        text,found,reason,thought=provider_adapters.gemini_result_split(data)
+                    except (ValueError,TypeError,RecursionError) as exc:
+                        raise LLMError("Invalid Gemini stream event") from exc
                     if reason:
                         finish_reason = reason
                     if thought:
@@ -1647,6 +1650,15 @@ class LLMClient:
                         pieces.append(text)
                         guard.feed(text)
                     for call in found:
+                        if len(calls)>=128:
+                            raise LLMError("Gemini tool call budget exceeded")
+                        # Older Gemini responses omit provider IDs. Generated IDs
+                        # must be unique across the whole stream, not each chunk.
+                        identity=call["id"]
+                        if re.fullmatch(r"call_[0-9]+",identity):
+                            call["id"]=f"call_{len(calls)}"
+                        if any(old["id"]==call["id"] for old in calls):
+                            raise LLMError("Duplicate Gemini tool identity")
                         calls.append(call)
         except urllib.error.HTTPError as exc:
             detail = secrets.redact(
@@ -1663,6 +1675,8 @@ class LLMClient:
             return self._chat_gemini(messages, tools=tools,
                                      temperature=temperature,
                                      max_tokens=max_tokens)
+        if finish_reason.upper()!="STOP":
+            return ChatResult("".join(pieces),[],finish_reason=finish_reason or "incomplete",usage=usage or None)
         guard.flush(final=not calls)
         streamed = "".join(pieces)
         streamed = tool_dialect.strip_dsml(streamed)
@@ -1886,9 +1900,11 @@ class LLMClient:
                         break
                     try:
                         data = json.loads(chunk)
-                    except json.JSONDecodeError:
-                        continue
-                    saw_event = True
+                    except json.JSONDecodeError as exc:
+                        raise LLMError("Invalid OpenAI stream JSON") from exc
+                    if type(data) is not dict or data.get("error"):
+                        raise LLMError("Invalid OpenAI stream response")
+                    saw_event=True
                     # Останній чанк стріму несе usage (коли попросили
                     # stream_options.include_usage) — без нього статистика
                     # токенів завжди нульова.
@@ -1928,17 +1944,27 @@ class LLMClient:
                     for item in delta.get("tool_calls") or ():
                         if not isinstance(item, dict):
                             continue
-                        index = int(item.get("index") or 0)
+                        index=item.get("index",0)
+                        if type(index) is not int or not 0<=index<128:
+                            raise LLMError("Invalid streamed tool index")
                         slot = tool_calls.setdefault(
                             index, {"id": "", "name": "", "arguments": ""})
                         if item.get("id"):
-                            slot["id"] = str(item["id"])
+                            identity=item["id"]
+                            if type(identity) is not str or len(identity)>256 or (slot["id"] and slot["id"]!=identity):
+                                raise LLMError("Conflicting streamed tool identity")
+                            slot["id"]=identity
                         function = item.get("function") or {}
                         if function.get("name"):
-                            slot["name"] = str(function["name"])
+                            name=function["name"]
+                            if type(name) is not str or len(name)>256 or (slot["name"] and slot["name"]!=name):
+                                raise LLMError("Conflicting streamed tool name")
+                            slot["name"]=name
                         if function.get("arguments"):
-                            piece = str(function["arguments"])
-                            slot["arguments"] += piece
+                            piece=function["arguments"]
+                            if type(piece) is not str or len(slot["arguments"])+len(piece)>262144:
+                                raise LLMError("Invalid streamed tool arguments")
+                            slot["arguments"]+=piece
                             # ── Живий показ правки ────────────────────────
                             # Аргументи приходять шматками, і ``content``
                             # у них — це код. Віддаємо назву інструмента й
@@ -1988,12 +2014,18 @@ class LLMClient:
             # не роблячи прихованого другого запиту.
             raise LLMError("Сервер не повернув ні стрім, ні звичайну відповідь.")
 
-        content = "".join(pieces)
+        content="".join(pieces)
+        if finish_reason not in ("stop","tool_calls","function_call"):
+            return ChatResult(content,[],finish_reason=finish_reason or "incomplete",usage=stream_usage or None)
         normalised: list[dict[str, Any]] = []
         for index in sorted(tool_calls):
             slot = tool_calls[index]
             if not slot.get("name"):
-                continue
+                raise LLMError("Incomplete streamed tool identity")
+            try:
+                slot["arguments"]=json.dumps(provider_adapters._tool_arguments(slot["arguments"]),ensure_ascii=False,allow_nan=False)
+            except (ValueError,TypeError,RecursionError) as exc:
+                raise LLMError("Invalid final streamed tool arguments") from exc
             normalised.append({
                 "id": slot.get("id") or f"call_{index}",
                 "type": "function",

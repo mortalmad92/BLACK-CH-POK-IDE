@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-06 correct outside-click ownership and expose every command via keyboard pagination.
 """Спливне меню композера: слэш-команди й вибір режиму дозволів.
 
 Малюється як окреме вікно поверх вікна IDE над полем введення — так само,
@@ -34,6 +36,9 @@ class CommandMenu(tk.Toplevel):
         self._rows: list[tk.Frame] = []
         self._min_width = 420
         self._outside_bid: Optional[str] = None
+        self._outside_owner=master.winfo_toplevel()
+        self._offset=0
+        self.bind("<Destroy>",self._destroyed,add="+")
         self.withdraw()
         self.overrideredirect(True)
         widgets.register_popover(self)
@@ -84,10 +89,11 @@ class CommandMenu(tk.Toplevel):
             except tk.TclError:
                 pass
         self._rows.clear()
-        self.items = items[:MAX_ROWS]
-        self.selected = 0
-        for index, (label, hint, icon, _payload) in enumerate(self.items):
-            self._rows.append(self._row(index, label, hint, icon))
+        self.items=list(items)
+        self.selected=0
+        self._offset=0
+        for index,(label,hint,icon,_payload) in enumerate(self.items[:MAX_ROWS]):
+            self._rows.append(self._row(index,label,hint,icon))
         self.header.configure(text=header)
 
     def _row(self, index: int, label: str, hint: str, icon: str) -> tk.Frame:
@@ -114,7 +120,7 @@ class CommandMenu(tk.Toplevel):
 
     def _paint(self) -> None:
         for index, row in enumerate(self._rows):
-            active = index == self.selected
+            active=index+self._offset==self.selected
             bg = theme.BG_ACTIVE if active else theme.BG_INPUT
             fg = theme.FG_BRIGHT if active else theme.FG
             for widget in row.winfo_children():
@@ -140,7 +146,15 @@ class CommandMenu(tk.Toplevel):
     def move(self, step: int) -> str:
         if not self.items:
             return "break"
-        self.selected = (self.selected + step) % len(self.items)
+        self.selected=(self.selected+step)%len(self.items)
+        if not self._offset<=self.selected<self._offset+MAX_ROWS:
+            self._offset=min(self.selected,max(0,len(self.items)-MAX_ROWS))
+            for row in self._rows:
+                row.destroy()
+            self._rows.clear()
+            for index in range(self._offset,min(len(self.items),self._offset+MAX_ROWS)):
+                label,hint,icon,_=self.items[index]
+                self._rows.append(self._row(index,label,hint,icon))
         self._paint()
         return "break"
 
@@ -155,7 +169,12 @@ class CommandMenu(tk.Toplevel):
             on_choose(payload)
         return "break"
 
+    def _destroyed(self,event):
+        if event.widget is self:
+            self._unbind_outside_close()
+
     def close(self) -> None:
+        self._unbind_outside_close()
         try:
             self.withdraw()
         except tk.TclError:
@@ -177,8 +196,8 @@ class CommandMenu(tk.Toplevel):
             # порожнім.
             self.deiconify()
             self.update_idletasks()
-            width = max(self._min_width, widget.winfo_width())
-            height = max(120, self.winfo_reqheight())
+            width=min(max(self._min_width,widget.winfo_width()),max(1,self.winfo_screenwidth()-16))
+            height=min(max(120,self.winfo_reqheight()),max(1,self.winfo_screenheight()-16))
             x = widget.winfo_rootx()
             y = widget.winfo_rooty() - height - 4
             if y < 0:
@@ -207,7 +226,7 @@ class CommandMenu(tk.Toplevel):
         if self._outside_bid is not None:
             return
         try:
-            self._outside_bid = self.winfo_toplevel().bind(
+            self._outside_bid=self._outside_owner.bind(
                 "<Button-1>", self._on_any_click, add="+")
         except tk.TclError:
             self._outside_bid = None
@@ -233,7 +252,7 @@ class CommandMenu(tk.Toplevel):
         if self._outside_bid is None:
             return
         try:
-            self.winfo_toplevel().unbind("<Button-1>", self._outside_bid)
+            self._outside_owner.unbind("<Button-1>",self._outside_bid)
         except tk.TclError:
             pass
         self._outside_bid = None
