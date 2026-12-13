@@ -1,6 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-02 queue recovery, strict completion persistence and fail-closed dispatch.
-# Remaining: cross-process atomicity, hot-sync reconciliation and full queue mutation/caller audit.
+# Scope: IDE-02 graph admission, recovery and actual dispatch/stage persistence result.
+# Remaining: cross-process atomicity, hot-sync reconciliation and complete mutation/caller audit.
 """Черга завдань агента: послідовне виконання запитів без ручного запуску.
 
 Ідея: користувач складає список задач («прогнати тести», «оновити README»),
@@ -1168,8 +1168,12 @@ class TaskQueue:
         task.result = ""
         task.attempts = int(getattr(task, "attempts", 0) or 0) + 1
         task.add_history("start", f"спроба {task.attempts}")
-        self.running_id = task_id
-        self._changed()
+        self.running_id=task_id
+        if not self._changed():
+            task.status=PAUSED
+            task.recovery_required=True
+            self.running_id=""
+            return None
         return task
 
     def set_stage(self, task_id: str, status: str, *, step: str = "") -> bool:
@@ -1188,8 +1192,7 @@ class TaskQueue:
         if step:
             task.current_step = " ".join(step.split())[:200]
             task.add_history(status, step)
-        self._changed()
-        return True
+        return self._changed()
 
     def mark_done(self, task_id: str, result: str = "") -> bool:
         with self._save_lock:

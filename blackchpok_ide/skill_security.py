@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: SEC-01 stable bounded file read across Windows short paths and POSIX root aliases; preserve link rejection.
+# Scope: SEC-01 native Windows handle identity and no-reparse bounded reads; POSIX revision checks retained.
 """BlackChpok Guardian: bounded static checks for untrusted skill text and commands.
 
 This is a conservative first-line policy, not a malware verdict, sandbox, or
@@ -100,10 +100,76 @@ def checked_skill_path(path: Path, root: Path) -> Path:
     return candidate
 
 
+def _windows_read_handle(path):
+    """Open a disk file without following the final reparse point.
+
+    Compare native handle metadata, not CRT fstat against path lstat.
+    Deny write/delete sharing throughout the read.
+    """
+    import ctypes
+    from ctypes import wintypes as w
+    import msvcrt
+
+    class FileInfo(ctypes.Structure):
+        _fields_=[("attributes",w.DWORD),("created",w.FILETIME),
+                  ("accessed",w.FILETIME),("written",w.FILETIME),
+                  ("volume",w.DWORD),("size_hi",w.DWORD),("size_lo",w.DWORD),
+                  ("links",w.DWORD),("index_hi",w.DWORD),("index_lo",w.DWORD)]
+
+    api=ctypes.WinDLL("kernel32.dll",use_last_error=True,winmode=0x800)
+    api.CreateFileW.argtypes=[w.LPCWSTR,w.DWORD,w.DWORD,ctypes.c_void_p,w.DWORD,w.DWORD,w.HANDLE]
+    api.CreateFileW.restype=w.HANDLE
+    api.GetFileInformationByHandle.argtypes=[w.HANDLE,ctypes.POINTER(FileInfo)]
+    api.GetFileInformationByHandle.restype=w.BOOL
+    api.GetFileType.argtypes=[w.HANDLE]
+    api.GetFileType.restype=w.DWORD
+    api.CloseHandle.argtypes=[w.HANDLE]
+    api.CloseHandle.restype=w.BOOL
+    handle=api.CreateFileW(str(path),0x80000000,1,None,3,0x00200000,None)
+    if handle==ctypes.c_void_p(-1).value or handle is None:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        info=FileInfo()
+        if api.GetFileType(handle)!=1 or not api.GetFileInformationByHandle(handle,ctypes.byref(info)):
+            raise PermissionError("skill-not-regular")
+        if info.attributes & (0x10|0x400) or info.links!=1:
+            raise PermissionError("skill-not-regular")
+        identity=(info.volume,info.index_hi,info.index_lo,
+                  (info.size_hi<<32)|info.size_lo,
+                  info.written.dwHighDateTime,info.written.dwLowDateTime,
+                  info.links,info.attributes)
+        fd=msvcrt.open_osfhandle(handle,os.O_RDONLY|os.O_BINARY)
+        handle=None
+        return fd,identity
+    finally:
+        if handle is not None:
+            api.CloseHandle(handle)
+
+
+def _read_windows(candidate,path,root,limit):
+    fd,identity=_windows_read_handle(candidate)
+    with os.fdopen(fd,"rb") as stream:
+        if identity[3]>limit:
+            raise PermissionError("file-size-limit")
+        data=stream.read(limit+1)
+        selected=checked_skill_path(path,root)
+        if selected!=candidate:
+            raise PermissionError("skill-file-changed")
+        second,current=_windows_read_handle(selected)
+        try:
+            if current!=identity or len(data)!=identity[3] or len(data)>limit:
+                raise PermissionError("skill-file-changed")
+        finally:
+            os.close(second)
+    return data
+
+
 def read_bounded_bytes(path: Path, root: Path, *, limit: int) -> bytes:
     if type(limit) is not int or not 0<=limit<=256*1024*1024:
         raise ValueError("Invalid file read budget")
-    candidate = checked_skill_path(path, root)
+    candidate=checked_skill_path(path,root)
+    if os.name=="nt":
+        return _read_windows(candidate,path,root,limit)
     def revision(info):
         return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns,info.st_nlink)
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)

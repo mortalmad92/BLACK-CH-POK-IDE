@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: NET-01 bound DHT parsing, enforce unicast IPv4 candidates and retain unqueried frontier.
+# Scope: NET-01 avoid busy-spin on immediate timeout; retain bounded cancellation polling.
 """Zero-Server Decentralized Peer Discovery via BitTorrent Mainline DHT (Kademlia UDP, BEP-5).
 Public DHT endpoints are untrusted discovery hints, not authenticated peers.
 The network info hash is public; remote routers may retain announced endpoints.
@@ -175,10 +175,14 @@ class MainlineDhtClient:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         break
-                    sock.settimeout(min(remaining,0.25))
+                    wait=min(remaining,0.25)
+                    sock.settimeout(wait)
+                    started=time.monotonic()
                     try:
                         pkt, addr = sock.recvfrom(4096)
                     except socket.timeout:
+                        if time.monotonic()-started<wait*0.5:
+                            break
                         continue
                     except OSError:
                         break

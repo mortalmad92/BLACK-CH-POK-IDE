@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: GPU-05/14/18 retain uncertain backend lease on failure and fence publication against clock rollback or consent.
+# Scope: GPU-05/18 single final authorization and explicit clock fault, release never-started backend.
 """Owner-first bounded background execution adapter (review/testnet).
 
 No actual GPU or OS sandbox implementation here. A trusted backend adapter
@@ -77,7 +77,7 @@ class BackgroundExecutor:
     def _now(self):
         with self._clock_lock:
             if self._clock_fault:
-                return 2**63-1
+                raise RuntimeError("Executor clock unavailable")
             try:
                 value=self.clock()
                 if type(value) not in (int,float) or not math.isfinite(value) or not 0<=value<2**63-1:
@@ -86,9 +86,9 @@ class BackgroundExecutor:
                     raise ValueError("Executor clock rollback")
                 self._last_now=value
                 return int(value)
-            except Exception:
+            except Exception as exc:
                 self._clock_fault=True
-                return 2**63-1
+                raise RuntimeError("Executor clock unavailable") from exc
 
     def start(self):
         with self._lock:
@@ -111,8 +111,12 @@ class BackgroundExecutor:
             raise ValueError("Expected local authorization callback")
         key = request.digest
         with self._lock:
+            try:
+                now=self._now()
+            except RuntimeError:
+                return False
             if (self._thread is None or not self._thread.is_alive() or self._stopping.is_set()
-                    or self._now() >= request.deadline):
+                    or now>=request.deadline):
                 return False
             if key in self._states or key in self._acknowledged or len(self._acknowledged)>=16384:
                 return False  # A duplicate is not another inference.
@@ -272,10 +276,9 @@ class BackgroundExecutor:
             elif type(output) is not bytes or not 1 <= len(output) <= MAX_OUTPUT:
                 self._finish(key, "failed")
             else:
-                if not permitted():
-                    self._finish(key,"canceled")
-                else:
-                    self._publish_candidate(request,key,lease,output)
+                # Final should_stop checked consent; publication checks cancel,
+                # deadline and owner gate again under the respective locks.
+                self._publish_candidate(request,key,lease,output)
         finally:
             if backend_returned:
                 # Candidate publication may already have released this lease.

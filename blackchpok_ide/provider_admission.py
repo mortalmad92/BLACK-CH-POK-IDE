@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: GPU-05/06 owner-first deny remote work on invalid or rolled-back clock without releasing active backend.
+# Scope: GPU-05 single clock sample for expiration before fresh capacity observation.
 """Owner-first admission gate for the future shared execution scheduler.
 
 Review-only: no runtime hooks, threads, model loading, wallet or network access.
@@ -106,16 +106,18 @@ class OwnerFirstAdmission:
         with self._lock:
             # A new observation must not revive a running lease that
             # crossed the previous observation's deadline without polling.
-            self._capacity_current_locked()
-            now = self._now_locked()
+            now=self._now_locked()
+            self._expire_capacity_locked(now)
             self._spare = available and now is not None
             self._capacity_until = now+valid_for_s if self._spare and valid_for_s is not None else None
             if not self._spare:
                 self._cancel_locked()
 
     def _capacity_current_locked(self) -> bool:
-        now = self._now_locked()
-        if now is None or (self._capacity_until is not None and now >= self._capacity_until):
+        return self._expire_capacity_locked(self._now_locked())
+
+    def _expire_capacity_locked(self,now):
+        if now is None or (self._capacity_until is not None and now>=self._capacity_until):
             self._spare = False
             self._cancel_locked()
         return self._spare

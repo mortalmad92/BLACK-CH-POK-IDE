@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: SEC-01 reject unsafe dependency names, portable lock path aliases and nonstandard JSON constants.
+# Scope: SEC-01 reject path-prefix aliases and ASCII-confusable package names; preserve project-specific denial.
 """Conservative npm lockfile policy for managed project launches.
 
 This validates metadata only, not the contents of installed dependencies.
@@ -19,11 +19,11 @@ from . import skill_security
 MAX_LOCK_BYTES = skill_security.MAX_SKILL_BYTES
 MAX_PACKAGES = 2048
 _DEPENDENCY_FIELDS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
-_PACKAGE_PATH = re.compile(r"(?:node_modules/(?:@[a-z0-9_.-]+/)?[a-z0-9_.-]+)(?:/node_modules/(?:@[a-z0-9_.-]+/)?[a-z0-9_.-]+)*", re.I)
+_PACKAGE_PATH = re.compile(r"(?:node_modules/(?:@[a-z0-9_.-]+/)?[a-z0-9_.-]+)(?:/node_modules/(?:@[a-z0-9_.-]+/)?[a-z0-9_.-]+)*", re.I|re.ASCII)
 
 
-_PACKAGE_NAME = re.compile(r"(?:@[a-z0-9_.-]+/)?[a-z0-9_.-]+", re.I)
-_DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])", re.I)
+_PACKAGE_NAME = re.compile(r"(?:@[a-z0-9_.-]+/)?[a-z0-9_.-]+", re.I|re.ASCII)
+_DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])", re.I|re.ASCII)
 
 
 def _safe_parts(value):
@@ -106,8 +106,9 @@ def lock_findings(root: Path, manifest: dict, *, lock_text: str | None = None) -
         for field in _DEPENDENCY_FIELDS:
             if main.get(field, {}) != manifest.get(field, {}):
                 return ("npm-lock-manifest-mismatch",)
-        seen = set()
-        for key, item in packages.items():
+        seen=set()
+        prefixes={}
+        for key,item in packages.items():
             if key == "":
                 continue
             if not _PACKAGE_PATH.fullmatch(key) or not isinstance(item, dict):
@@ -115,6 +116,12 @@ def lock_findings(root: Path, manifest: dict, *, lock_text: str | None = None) -
             if not _safe_parts(key) or key.casefold() in seen:
                 return ("npm-unsafe-lock-path",)
             seen.add(key.casefold())
+            parts=key.split("/")
+            for depth in range(1,len(parts)+1):
+                prefix="/".join(parts[:depth])
+                alias=prefix.casefold()
+                if prefixes.setdefault(alias,prefix)!=prefix:
+                    return ("npm-unsafe-lock-path",)
             if item.get("link") or item.get("inBundle"):
                 return ("npm-unverified-linked-package",)
             if not _registry_tarball(item.get("resolved")):
@@ -140,17 +147,15 @@ def environment_findings(env: dict[str, str]) -> tuple[str, ...]:
 
 def direct_command_findings(command: str, root: Path, *, env: dict[str, str] | None = None) -> tuple[str, ...]:
     """Recognize common direct npm invocations; not a general shell parser."""
-    match = re.match(r"^\s*npm(?:\.cmd|\.exe)?\s+([a-z-]+)(?:\s|$)", command, re.I)
+    match = re.match(r"^\s*npm(?:\.cmd|\.exe)?\s+([a-z-]+)(?:\s|$)", command, re.I|re.ASCII)
     if not match:
         return ()
-    if env is not None:
-        findings = environment_findings(env)
-        if findings:
-            return findings
-    action = match.group(1).lower()
+    action=match.group(1).lower()
     if action in {"install", "i", "ci", "add", "update", "up", "upgrade", "exec", "x", "rebuild"}:
         return ("npm-install-review-required",)
     if action in {"run", "run-script", "start", "test", "restart", "stop"}:
         from .guardian_launch import npm_execution_findings
-        return npm_execution_findings(root)
-    return ()
+        findings=npm_execution_findings(root)
+        if findings:
+            return findings
+    return environment_findings(env) if env is not None else ()
