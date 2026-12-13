@@ -11,6 +11,23 @@ from blackchpok_ide.live_studio_state import (
 
 
 class LiveStudioStateTests(unittest.TestCase):
+    def test_code_session_totals_are_bounded_and_do_not_create_nodes(self):
+        from blackchpok_ide.live_studio_state import code_snapshot
+        report = dict(total=4, counts=dict(verified=1, leased=2, rejected=1),
+                      state="waiting", quote_committed_micro=4, secret="private")
+        view = code_snapshot(report)
+        self.assertEqual((view.total, view.done, view.active, view.failed), (4, 1, 2, 1))
+        self.assertEqual(view.nodes, ())
+        self.assertIsNone(view.quote_micro)
+        self.assertNotIn("private", repr(view))
+        self.assertEqual(code_snapshot(dict(state="error")).state, "error")
+        self.assertEqual(code_snapshot(dict(report, canceled=True)).state, "canceled")
+        for invalid in (dict(total=True), dict(total=2049), dict(counts={"verified": True}),
+                        dict(counts={"missing": 5}), dict(counts={"unknown": 4}),
+                        dict(state="pieces_verified")):
+            with self.assertRaises(ValueError):
+                code_snapshot(dict(report, **invalid))
+
     def test_cached_receipts_are_chat_scoped_and_do_not_complete_a_task(self):
         recovering = q.QueueTask("private task text", chat_id="one", status=q.PENDING,
                                 recovery_required=True)

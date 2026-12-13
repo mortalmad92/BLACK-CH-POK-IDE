@@ -109,6 +109,36 @@ def local_snapshot(queue, chat_id):
                           "paused" if queue.paused else "observed",len(mine)>MAX_ROWS)
 
 
+def code_snapshot(report):
+    """Project journal counts only. A count never identifies an individual piece."""
+    from .codemesh_protocol import MAX_PIECES
+    if type(report) is not dict:
+        raise ValueError("Expected code session snapshot")
+    state = report.get("state")
+    if type(state) is not str or state not in (
+            "waiting", "network_wait", "paused", "blocked", "stopped", "error",
+            "canceled", "pieces_verified", "rejected", "terminal"):
+        state = "observed"
+    if "counts" not in report and "total" not in report:
+        return StudioSnapshot("code", None, 0, 0, 0, (),
+                              state if state in ("error", "stopped") else "unavailable")
+    counts, total = report.get("counts"), report.get("total")
+    allowed = ("verified", "leased", "missing", "rejected")
+    if (type(total) is not int or not 1 <= total <= MAX_PIECES
+            or type(counts) is not dict or len(counts) > len(allowed)
+            or any(type(k) is not str or k not in allowed or type(v) is not int
+                   or not 0 <= v <= total for k, v in counts.items())
+            or sum(counts.values()) != total):
+        raise ValueError("Invalid code progress counts")
+    done = counts.get("verified", 0)
+    if report.get("canceled") is True:
+        state = "canceled"
+    if state == "pieces_verified" and done != total:
+        raise ValueError("Inconsistent code progress")
+    return StudioSnapshot("code", total, done, counts.get("leased", 0),
+                          counts.get("rejected", 0), (), state)
+
+
 def mixed_snapshot(report):
     """Validate the bounded numeric projection; never trust a raw remote payload."""
     if type(report) is not dict:
