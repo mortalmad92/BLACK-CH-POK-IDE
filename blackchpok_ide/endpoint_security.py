@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: Fail closed on invalid scanner input and malformed Unicode.
 """Windows AMSI integration. A clean response is not proof of safety."""
 from __future__ import annotations
 
@@ -55,13 +57,22 @@ def scan_findings(text: str | bytes) -> tuple[str, ...]:
     On other OSes, no platform scanner is implemented here. Static rules and
     explicit review still apply; this result does not certify content.
     """
+    if not isinstance(text, (str, bytes)):
+        return ("amsi-invalid-input",)
     if sys.platform != "win32":
         return ()
     if isinstance(text, bytes):
         if not text or len(text) > 64 * 1024 * 1024:
             return ("amsi-invalid-input",)
-    elif "\x00" in text or len(text) > 128 * 1024:
-        return ("amsi-invalid-input",)
+    else:
+        # Windows scans UTF-16 text. Reject malformed Unicode rather than
+        # handing a truncated or invalid string to the platform API.
+        if "\x00" in text or len(text) > 128 * 1024:
+            return ("amsi-invalid-input",)
+        try:
+            text.encode("utf-16-le", errors="strict")
+        except UnicodeError:
+            return ("amsi-invalid-input",)
     try:
         result = _amsi_result(text)
     except _AmsiApiError as exc:

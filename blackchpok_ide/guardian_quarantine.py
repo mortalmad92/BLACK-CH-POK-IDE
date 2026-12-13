@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: Classify outside-root requests as denied and persist completed quarantine status.
 """Owner-initiated relocation of blocked skill bundles.
 
 This is a local holding area, not an OS-enforced antivirus quarantine. Never
@@ -26,7 +28,10 @@ def relocate_blocked(root: Path, entry: Path, *, profile: Path) -> Path:
     """
     root = Path(root).resolve(strict=True)
     entry = Path(os.path.abspath(entry))
-    relative = entry.relative_to(root)
+    try:
+        relative = entry.relative_to(root)
+    except ValueError as exc:
+        raise PermissionError("not-a-skill-bundle") from exc
     if entry.name != skills.SKILL_FILE or not any(
         relative.parent.parent == Path(directory) for directory in skills.SEARCH_DIRS
     ):
@@ -79,5 +84,15 @@ def relocate_blocked(root: Path, entry: Path, *, profile: Path) -> Path:
             except OSError:
                 pass
         raise
+    # The original receipt is retained if this final status update fails.
+    # The completed move must not be reported as a failed relocation.
+    try:
+        data = {"version": 1, "original": str(source),
+                "recorded_at": datetime.now(timezone.utc).isoformat(),
+                "state": "relocated", "payload": destination.name}
+        from .config import write_text_atomic
+        write_text_atomic(receipt, json.dumps(data, ensure_ascii=False, indent=2))
+    except Exception:
+        LOG.warning("Guardian relocation completed; receipt finalization unavailable")
     LOG.warning("Guardian relocated blocked skill bundle")
     return record

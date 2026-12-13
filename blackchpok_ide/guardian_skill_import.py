@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: Reject ambiguous archive entries and file-directory collisions before staging.
 """Import downloaded text-only Skill ZIPs without executing or trusting them."""
 from __future__ import annotations
 
@@ -28,21 +30,37 @@ def import_zip(root: Path, source: Path) -> Path:
             raise PermissionError("bundle-entry-limit")
         records = {}
         seen = set()
+        files = set()
+        directories = set()
         expanded = 0
         for member in members:
-            name = member.filename
+            # orig_filename preserves embedded NULs which ZipInfo.filename
+            # may truncate before policy checks.
+            name = member.orig_filename
             parts = _portable_parts(name)
             original = name.rstrip("/").split("/")
             if len(parts) > skill_security.MAX_BUNDLE_DEPTH + 2 or parts in seen:
                 raise PermissionError("bundle-invalid-name")
             seen.add(parts)
+            parents = {parts[:index] for index in range(1, len(parts))}
+            if parents & files or (not member.is_dir() and parts in directories):
+                raise PermissionError("bundle-file-directory-conflict")
+            directories.update(parents)
+            if member.is_dir():
+                directories.add(parts)
+            else:
+                files.add(parts)
             mode = member.external_attr >> 16
             if stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR):
                 raise PermissionError("bundle-executable-or-opaque-attachment")
             if member.flag_bits & 1:
                 raise PermissionError("bundle-encrypted")
             if member.is_dir():
+                if member.file_size or stat.S_IFMT(mode) == stat.S_IFREG:
+                    raise PermissionError("bundle-invalid-directory")
                 continue
+            if stat.S_IFMT(mode) == stat.S_IFDIR:
+                raise PermissionError("bundle-invalid-file")
             if Path(original[-1]).suffix.lower() not in skill_security._TEXT_ATTACHMENTS:
                 raise PermissionError("bundle-executable-or-opaque-attachment")
             expanded += member.file_size
@@ -65,6 +83,7 @@ def import_zip(root: Path, source: Path) -> Path:
         slug = re.sub(r"[^a-zA-Z0-9_-]", "-", source.stem)[:50].strip("-") or "skill"
         base = skill_security.checked_skill_path(root / skills.SEARCH_DIRS[0], root)
         base.mkdir(parents=True, exist_ok=True)
+        base = skill_security.checked_skill_path(base, root)
         # Stage outside discoverable skill directories.
         staging = skill_security.checked_skill_path(root / ".agents", root)
         with tempfile.TemporaryDirectory(prefix=".guardian-import-", dir=staging) as folder:

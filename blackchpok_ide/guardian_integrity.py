@@ -1,8 +1,11 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: Protect lexical installed paths as well as resolved security modules.
 """Protect the running Guardian's code from direct IDE file tools.
 
 Not an OS ACL or a defense against arbitrary host shell execution. Separate
 development checkouts are intentionally not protected by this live-path check.
 """
+import os
 from pathlib import Path
 
 _PACKAGE = Path(__file__).resolve().parent
@@ -16,10 +19,15 @@ _PROTECTED = tuple(_PACKAGE / name for name in _NAMES)
 def protected_write(path: Path | str) -> bool:
     """Reject direct modifications to live security files and their ancestors."""
     try:
-        target = Path(path).resolve()
+        lexical = Path(os.path.abspath(path))
+        target = lexical.resolve()
         for protected in _PROTECTED:
-            if target == protected or target in protected.parents:
-                return True
+            # Guard both the installed directory entry and the resolved
+            # object, including installations that contain symbolic links.
+            for candidate in (protected, protected.resolve()):
+                if any(item == candidate or item in candidate.parents
+                       for item in (lexical, target)):
+                    return True
         if target.is_file():
             for protected in _PROTECTED:
                 if protected.is_file() and target.samefile(protected):

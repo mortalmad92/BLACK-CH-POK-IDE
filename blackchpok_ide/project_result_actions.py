@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: Enforce bounded diff work for all supported line separator formats.
 """Bounded worker-side inspection of an exact recorded file revision.
 
 No path discovery, execution, task acceptance or Tk calls belong here. The
@@ -54,15 +56,15 @@ def inspect_file(workspace: Path, artifact: FileArtifact, action: str) -> FileIn
                 latest = project_results.verify_artifact(root, current)
                 reason = "diff_unavailable" if latest.status == "current" else "action_unavailable"
                 return FileInspection(latest, action, reason=reason)
-            if sum(part.count("\n") for part in pair) > MAX_DIFF_LINES:
-                return FileInspection(current, action, reason="diff_unavailable")
-            # SequenceMatcher can be quadratic on source with many repeated
-            # lines. Reject excessively large comparisons before constructing it.
+            # splitlines also recognizes CR-only files and Unicode line
+            # separators. Count the same lines that the diff will consume.
             before, after = pair
-            if len(before.splitlines()) * len(after.splitlines()) > 2_000_000:
+            old_lines = before.splitlines(keepends=True)
+            new_lines = after.splitlines(keepends=True)
+            if (len(old_lines) + len(new_lines) > MAX_DIFF_LINES
+                    or len(old_lines) * len(new_lines) > 2_000_000):
                 return FileInspection(current, action, reason="diff_unavailable")
-            lines = difflib.unified_diff(before.splitlines(keepends=True),
-                                        after.splitlines(keepends=True),
+            lines = difflib.unified_diff(old_lines, new_lines,
                                         fromfile=current.path + " (before)",
                                         tofile=current.path + " (after)", n=3)
             chunks: list[str] = []
