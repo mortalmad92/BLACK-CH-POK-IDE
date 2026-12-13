@@ -178,6 +178,8 @@ def audit(root: Path, *, verify_installed: bool = False) -> AuditResult:
         budget = ComparisonBudget(deadline=deadline)
         if verify_installed:
             compare_tree(root, set(packages) - {""}, budget)
+        inventories = {}
+        inventory_entries = 0
         for url, integrity in sorted(items):
             raw = fetch_archive(url, deadline, remaining)
             if len(raw) > remaining:
@@ -185,6 +187,10 @@ def audit(root: Path, *, verify_installed: bool = False) -> AuditResult:
             remaining -= len(raw)
             inventory = review_archive(raw, integrity)
             if verify_installed:
+                inventory_entries += len(inventory)
+                if inventory_entries > 50000:
+                    raise PermissionError("npm-installed-budget")
+                inventories[(url, integrity)] = inventory
                 for key, item in packages.items():
                     if key and (item['resolved'], item['integrity']) == (url, integrity):
                         compare_package(root, key, inventory, budget)
@@ -192,6 +198,13 @@ def audit(root: Path, *, verify_installed: bool = False) -> AuditResult:
             if monotonic() >= deadline:
                 raise PermissionError("npm-audit-budget")
         if verify_installed:
+            # Recheck every package after the last network fetch. A package
+            # checked early may have been modified while fetching later ones.
+            for key, item in sorted(packages.items()):
+                if key:
+                    compare_package(root, key,
+                                    inventories[(item["resolved"], item["integrity"])],
+                                    budget)
             compare_tree(root, set(packages) - {""}, budget)
         if (skill_security.read_bounded_text(root / "package.json", root) != manifest_text
                 or skill_security.read_bounded_text(root / "package-lock.json", root) != lock_text
