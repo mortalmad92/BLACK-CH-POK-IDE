@@ -80,6 +80,31 @@ class WorkspaceBindingTests(unittest.TestCase):
         self.assertFalse(workspace_matches(self.root / "missing", self.root / "missing"))
 
 
+    def test_scoped_case_event_uses_active_settings_workspace(self):
+        """A live agent event must not fall through Tk's tkapp __getattr__."""
+        from blackchpok_ide.main_window import BlackChpokIDE
+
+        # Exercise the actual Tk subclass without starting a GUI/mainloop.
+        window = BlackChpokIDE.__new__(BlackChpokIDE)
+        window.settings = SimpleNamespace(workspace=str(self.a))
+        window.agent = SimpleNamespace(_project_turn_id="turn-one")
+        window._active_chat_id = lambda: "chat-one"
+        window._plan_step_active = False
+        window.case_book = Mock()
+        event = SimpleNamespace(
+            kind="status", text="Agent started",
+            data={"workspace": str(self.a), "chat_id": "chat-one",
+                  "task_id": "", "dispatch_id": "", "turn_id": "turn-one"},
+        )
+        window._case_on_event(event)
+        window.case_book.add_step.assert_called_once_with("Agent started")
+
+        # After switching projects, an old event cannot mutate the new case.
+        window.settings.workspace = str(self.b)
+        window._case_on_event(event)
+        window.case_book.add_step.assert_called_once()
+
+
 class OperationDispatchBindingTests(unittest.TestCase):
     def setUp(self):
         from blackchpok_ide.main_window import BlackChpokIDE
