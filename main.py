@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: CLI stream recovery, workspace errors, self-check result and temporary directory.
 """Точка входу BlackChpok IDE.
 
 Запуск з коду:      python main.py [папка]
@@ -23,12 +25,13 @@ def _ensure_stdio() -> None:
     міг друкувати результати. Заодно переводимо потоки на UTF-8, інакше
     український текст у консолі Windows перетворюється на «кракозябри».
     """
-    if sys.stdout is not None and sys.stderr is not None:
-        for stream in (sys.stdout, sys.stderr):
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
             try:
                 stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
             except (AttributeError, ValueError, OSError):
                 pass
+    if sys.stdout is not None and sys.stderr is not None:
         return
     try:
         from blackchpok_ide.config import app_data_dir
@@ -82,7 +85,7 @@ def run_selftest() -> int:
     check("інструмент list_dir", listing.ok and len(listing.output) > 0)
 
     tree = registry.call("project_tree", {"depth": 1})
-    check("інструмент project_tree", tree.ok and "├──" in tree.output or "└──" in tree.output)
+    check("інструмент project_tree", tree.ok and ("├──" in tree.output or "└──" in tree.output))
 
     unknown = registry.call("no_such_tool", {})
     check("невідомий інструмент відхилено", not unknown.ok)
@@ -157,13 +160,14 @@ def run_selftest() -> int:
     from blackchpok_ide import queue_engine
     from blackchpok_ide import skills as skills_mod
 
-    queue_file = Path(tempfile.mkdtemp()) / "queue.json"
-    task_queue = queue_engine.TaskQueue(queue_file)
-    task = task_queue.add("перевірити проєкт")
-    task_queue.mark_running(task.id)
-    task_queue.mark_done(task.id, "готово")
-    check("черга завдань", task_queue.counts()[queue_engine.DONE] == 1,
-          task_queue.summary())
+    with tempfile.TemporaryDirectory() as temporary:
+        queue_file = Path(temporary) / "queue.json"
+        task_queue = queue_engine.TaskQueue(queue_file)
+        task = task_queue.add("перевірити проєкт")
+        task_queue.mark_running(task.id)
+        task_queue.mark_done(task.id, "готово")
+        check("черга завдань", task_queue.counts()[queue_engine.DONE] == 1,
+              task_queue.summary())
     check("розбір списку задач",
           queue_engine.split_batch("- a\n- b\n2. c") == ["a", "b", "c"])
 
@@ -289,8 +293,12 @@ def main(argv: list[str] | None = None) -> int:
     # directory. Let run() restore the saved project under the IDE lock.
     _ws_arg = str(args.workspace or "")
     if _ws_arg:
-        folder = Path(_ws_arg).resolve()
-        if not folder.is_dir():
+        try:
+            folder = Path(_ws_arg).resolve()
+            exists = folder.is_dir()
+        except (OSError, ValueError, RuntimeError) as exc:
+            parser.error(f"Invalid or inaccessible workspace: {exc}")
+        if not exists:
             parser.error(f"Workspace does not exist: {folder}")
         _ide_dir = Path(__file__).resolve().parent
         if folder == _ide_dir or _ide_dir in folder.parents:

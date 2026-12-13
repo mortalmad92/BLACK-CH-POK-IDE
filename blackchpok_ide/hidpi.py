@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: Check native DPI results, preserve non-Windows scaling, reject nonfinite DPI.
 """Чіткий рендер на HiDPI у Windows.
 
 Проблема, яку це вирішує. Tk за замовчуванням не оголошує себе
@@ -17,6 +19,7 @@ DPI-обізнаним, тому Windows масштабує намальован
 
 from __future__ import annotations
 
+import math
 import sys
 
 #: Типове припущення Tk, коли DPI невідомий.
@@ -45,15 +48,17 @@ def enable() -> bool:
         try:
             # PROCESS_PER_MONITOR_DPI_AWARE = 2 — вікно чітке на кожному
             # моніторі окремо, зокрема при переміщенні між ними.
-            ctypes.windll.shcore.SetProcessDpiAwareness(2)
-            _enabled = True
-            return True
+            if ctypes.windll.shcore.SetProcessDpiAwareness(2) == 0:
+                _enabled = True
+                return True
         except (AttributeError, OSError):
             pass
         try:
-            ctypes.windll.user32.SetProcessDPIAware()
-            _enabled = True
-            return True
+            _enabled = bool(ctypes.windll.user32.SetProcessDPIAware())
+            if not _enabled:
+                # A manifest or an earlier component may have set awareness.
+                _enabled = bool(ctypes.windll.user32.IsProcessDPIAware())
+            return _enabled
         except (AttributeError, OSError):
             return False
     except Exception:  # noqa: BLE001 - відсутність ctypes не має ламати старт
@@ -66,7 +71,7 @@ def scale_for(dpi: float) -> float:
         value = float(dpi)
     except (TypeError, ValueError):
         return 1.0
-    if value <= 0:
+    if not math.isfinite(value) or value <= 0:
         return 1.0
     return value / BASE_DPI
 
@@ -84,12 +89,26 @@ def apply_scaling(root) -> float:
             import ctypes
 
             hwnd = root.winfo_id() if root is not None else 0
+            from ctypes import wintypes
+
             if hwnd:
-                dpi = float(ctypes.windll.user32.GetDpiForWindow(hwnd)) or BASE_DPI
+                get_dpi = ctypes.windll.user32.GetDpiForWindow
+                get_dpi.argtypes = [wintypes.HWND]
+                get_dpi.restype = wintypes.UINT
+                dpi = float(get_dpi(hwnd)) or BASE_DPI
             else:
                 dpi = float(ctypes.windll.user32.GetDpiForSystem()) or BASE_DPI
         except Exception:  # noqa: BLE001 - лишаємось на 96 DPI
             dpi = BASE_DPI
+    else:
+        # Tk already knows the display scaling on Linux/macOS. Do not
+        # replace it with a hard-coded Windows DPI assumption.
+        try:
+            return scale_for(float(root.tk.call("tk", "scaling")) * 72.0)
+        except (AttributeError, TypeError, ValueError, RuntimeError):
+            return 1.0
+        except Exception:  # Tk can disappear during shutdown.
+            return 1.0
     points_per_pixel = dpi / 72.0
     try:
         root.tk.call("tk", "scaling", points_per_pixel)

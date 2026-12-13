@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: Honor console VT failures and avoid ANSI escapes in redirected startup logs.
 """Clean, colorized, deduplicated terminal output formatter for BlackChpok IDE 3.1.0."""
 
 from __future__ import annotations
@@ -54,8 +56,7 @@ def _enable_win_vt() -> bool:
         h = k32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
         mode = ctypes.c_ulong()
         if k32.GetConsoleMode(h, ctypes.byref(mode)):
-            k32.SetConsoleMode(h, mode.value | 0x0004)
-            return True
+            return bool(k32.SetConsoleMode(h, mode.value | 0x0004))
     except Exception:
         pass
     return False
@@ -126,8 +127,18 @@ class DeduplicatingStreamHandler(logging.StreamHandler):
         super().emit(record)
 
 
+def _console_color_enabled() -> bool:
+    stream = sys.stdout
+    if stream is None or not hasattr(stream, "isatty"):
+        return False
+    try:
+        return bool(stream.isatty()) and _enable_win_vt()
+    except (OSError, ValueError):
+        return False
+
+
 def setup_clean_terminal_logging(level: int = logging.INFO) -> None:
-    use_color = _enable_win_vt() and hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
+    use_color = _console_color_enabled()
     handler = DeduplicatingStreamHandler(sys.stdout, cooldown_sec=5.0)
     handler.setFormatter(CleanCliFormatter(use_color=use_color))
     from .config import _RedactSecrets
@@ -148,7 +159,7 @@ def setup_clean_terminal_logging(level: int = logging.INFO) -> None:
 def print_startup_banner(chain_address: str = "", measured_tps: float | None = None,
                          samples: int = 0, *, chain_height: int | None = None) -> None:
     """Render caller-supplied chain state, never instantiate a live wallet."""
-    use_color = _enable_win_vt()
+    use_color = _console_color_enabled()
     c1 = "\033[96m" if use_color else ""
     c2 = "\033[92m" if use_color else ""
     dim = "\033[90m" if use_color else ""

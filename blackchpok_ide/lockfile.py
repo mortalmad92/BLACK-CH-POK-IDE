@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: Bound PID conversions and tolerate damaged timestamps without losing legacy PID protection.
 """OS-managed single-instance guard for the IDE profile.
 
 The stable .guard inode is never removed; OS releases its lock on process
@@ -8,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import sys
 import stat
@@ -38,7 +41,8 @@ def _pid_alive(pid: int) -> bool:
     надсилає сигнал. Тому використовуємо ``OpenProcess`` через ctypes,
     а поза Windows — звичайний ``os.kill`` із сигналом 0.
     """
-    if pid <= 0:
+    # PID conversion must not wrap on Windows or overflow os.kill on POSIX.
+    if pid <= 0 or pid > (0xFFFFFFFF if os.name == "nt" else 0x7FFFFFFF):
         return False
     if os.name == "nt":
         import ctypes
@@ -87,8 +91,11 @@ class LockInfo:
 
     def describe(self) -> str:
         when = ""
-        if self.started:
-            when = time.strftime("%H:%M:%S", time.localtime(self.started))
+        if self.started and math.isfinite(self.started):
+            try:
+                when = time.strftime("%H:%M:%S", time.localtime(self.started))
+            except (OSError, OverflowError, ValueError):
+                pass  # Malformed informational metadata must not crash startup.
         parts = [f"PID {self.pid}"]
         if when:
             parts.append(f"з {when}")
@@ -120,9 +127,16 @@ def _read_path(path: Path) -> Optional[LockInfo]:
     if not isinstance(data, dict):
         return None
     try:
+        started = float(data.get("started") or 0.0)
+        if not math.isfinite(started):
+            started = 0.0
+    except (TypeError, ValueError, OverflowError):
+        # Preserve a valid legacy PID even if its timestamp is corrupted.
+        started = 0.0
+    try:
         return LockInfo(
             pid=int(data.get("pid") or 0),
-            started=float(data.get("started") or 0.0),
+            started=started,
             workspace=str(data.get("workspace") or ""),
             exe=str(data.get("exe") or ""),
         )

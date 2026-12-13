@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: Release native descriptor after interrupted acquisition; preserve interruption semantics.
 """Non-blocking OS-managed lock for local wallet checkpoint transactions.
 
 The stable file contains no credentials. Never unlink it on release: replacing
@@ -40,9 +42,13 @@ def wallet_process_lock(path: Path):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         else:
             raise OSError("Unsupported operating system.")
-    except Exception:
+    except BaseException as exc:
         if fd is not None:
             os.close(fd)
+        # An interrupted acquisition must release its descriptor as well,
+        # but KeyboardInterrupt/SystemExit must not become a busy-lock error.
+        if not isinstance(exc, Exception):
+            raise
         raise WalletProcessLockError("Wallet transaction lock busy or unavailable.") from None
     try:
         yield
