@@ -179,8 +179,12 @@ class SwarmP2PEngine:
         authenticated_control: bool = False,
     ) -> None:
         self.node = node
-        self.port = int(port) if int(port) > 0 else random.randint(25000, 62000)
         self.relay_only = relay_only is True
+        # Local port zero requests an atomic ephemeral bind. Picking a random
+        # number in user space can select a busy or OS-reserved port.
+        self.port = int(port)
+        if self.port < 0 or (not self.relay_only and self.port == 0):
+            self.port = random.randint(25000, 62000)
         self.authenticated_control = authenticated_control is True
         if self.authenticated_control and not self.relay_only:
             raise ValueError("Authenticated control requires local relay mode.")
@@ -428,7 +432,7 @@ class SwarmP2PEngine:
             try:
                 self._server = server_type(("127.0.0.1", cand_port), _SwarmHandler)
                 self._server.timeout = 0.15
-                self.port = cand_port
+                self.port = self._server.server_port
                 break
             except OSError:
                 continue
