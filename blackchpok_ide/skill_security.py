@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: SEC-01 bounded normalization and scan lines, exact source revision including link metadata, portable skill aliases.
 """BlackChpok Guardian: bounded static checks for untrusted skill text and commands.
 
 This is a conservative first-line policy, not a malware verdict, sandbox, or
@@ -38,16 +40,26 @@ def _normalize(text: str) -> str:
 
 
 def command_findings(command: str) -> tuple[str, ...]:
+    if type(command) is not str:
+        return ("invalid-command",)
     if len(command) > MAX_COMMAND_CHARS:
         return ("command-too-large",)
     if any(unicodedata.category(c) == "Cf" or (ord(c) < 32 and c not in "\t\r\n") for c in command):
         return ("hidden-control-character",)
-    value = _normalize(command)
+    value=_normalize(command)
+    if len(value)>MAX_COMMAND_CHARS or any(len(line)>16384 for line in value.splitlines()):
+        return ("command-scan-budget",)
     return tuple(key for key, pattern in _COMMAND_PATTERNS if pattern.search(value))
 
 
 def skill_findings(text: str) -> tuple[str, ...]:
-    if len(text.encode("utf-8")) > MAX_SKILL_BYTES:
+    if type(text) is not str or len(text)>MAX_SKILL_BYTES:
+        return ("skill-invalid-or-too-large",)
+    try:
+        size=len(text.encode("utf-8"))
+    except UnicodeError:
+        return ("skill-invalid-encoding",)
+    if size>MAX_SKILL_BYTES:
         return ("skill-too-large",)
     # UTF-8 BOM at the beginning is a legitimate editor convention.
     value = text.removeprefix("\ufeff")
@@ -79,25 +91,28 @@ def checked_skill_path(path: Path, root: Path) -> Path:
 
 
 def read_bounded_bytes(path: Path, root: Path, *, limit: int) -> bytes:
+    if type(limit) is not int or not 0<=limit<=256*1024*1024:
+        raise ValueError("Invalid file read budget")
     candidate = checked_skill_path(path, root)
+    def revision(info):
+        return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns,info.st_nlink,info.st_mode,getattr(info,"st_file_attributes",0))
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     before = candidate.lstat()
-    if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+    if not stat.S_ISREG(before.st_mode) or before.st_nlink!=1 or getattr(before,"st_file_attributes",0)&0x400:
         raise PermissionError("skill-not-regular")
     with os.fdopen(os.open(candidate, flags), "rb") as stream:
         opened = os.fstat(stream.fileno())
         if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
-                or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)):
+                or revision(opened)!=revision(before)):
             raise PermissionError("skill-file-changed")
         if opened.st_size > limit:
             raise PermissionError("file-size-limit")
         data = stream.read(limit + 1)
         after = os.fstat(stream.fileno())
-        if (after.st_size, after.st_mtime_ns) != (opened.st_size, opened.st_mtime_ns):
+        if revision(after)!=revision(opened):
             raise PermissionError("skill-file-changed")
     current = checked_skill_path(candidate, root).lstat()
-    if (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) != (
-            after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+    if revision(current)!=revision(after):
         raise PermissionError("skill-file-changed")
     if len(data) > limit or len(data) != after.st_size:
         raise PermissionError("file-size-limit-or-changed")
@@ -125,7 +140,13 @@ _CUSTOM_CALLS = frozenset({"eval", "exec", "compile", "__import__", "os.system",
 
 
 def custom_code_findings(code: str) -> tuple[str, ...]:
-    if len(code.encode("utf-8")) > MAX_SKILL_BYTES:
+    if type(code) is not str or len(code)>MAX_SKILL_BYTES:
+        return ("custom-code-invalid-or-too-large",)
+    try:
+        size=len(code.encode("utf-8"))
+    except UnicodeError:
+        return ("custom-code-invalid",)
+    if size>MAX_SKILL_BYTES:
         return ("custom-code-too-large",)
     try:
         tree = ast.parse(code)
@@ -173,7 +194,8 @@ def read_skill_bundle(path: Path, root: Path) -> tuple[str, str, str]:
     """Return entry text, complete review snapshot, and canonical hash input."""
     entry = checked_skill_path(path, root)
     main = read_skill_text(entry, root)
-    records = {entry.name: main}
+    records={entry.name:main}
+    folded={unicodedata.normalize("NFC",entry.name).casefold()}
     count = 0
     size = len(main.encode("utf-8"))
     pending = [(entry.parent, 0)]
@@ -202,7 +224,12 @@ def read_skill_bundle(path: Path, root: Path) -> tuple[str, str, str]:
                 size += len(content.encode("utf-8"))
                 if size > MAX_SKILL_BYTES:
                     raise PermissionError("bundle-size-limit")
-                records[item.relative_to(entry.parent).as_posix()] = content
+                name=item.relative_to(entry.parent).as_posix()
+                alias=unicodedata.normalize("NFC",name).casefold()
+                if alias in folded:
+                    raise PermissionError("bundle-path-alias")
+                folded.add(alias)
+                records[name]=content
     ordered = sorted(records.items())
     identity = json.dumps(ordered, ensure_ascii=False, separators=(",", ":"))
     review = "\n\n".join("=== FILE: " + name + " ===\n" + content for name, content in ordered)

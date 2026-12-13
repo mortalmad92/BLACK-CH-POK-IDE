@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-18 fail closed on local clock rollback and durable revocation capacity exhaustion.
 """Fail-closed disclosure grants for CodeMesh review/testnet.
 
 This is a local consent boundary, NOT a TEE or an automatic secret scanner.
@@ -54,10 +56,10 @@ class RevocationStore:
         self.manifest = digest_value(manifest)
         with self._db() as db:
             db.execute("CREATE TABLE IF NOT EXISTS scope (id INTEGER PRIMARY KEY CHECK(id=1), manifest TEXT NOT NULL)")
-            row = db.execute("SELECT manifest FROM scope WHERE id=1").fetchone()
-            if row is None:
+            rows=db.execute("SELECT id,manifest FROM scope LIMIT 2").fetchall()
+            if not rows:
                 db.execute("INSERT INTO scope VALUES (1,?)",(self.manifest,))
-            elif row[0]!=self.manifest:
+            elif rows!=[(1,self.manifest)]:
                 raise ValueError("Revocation database scope mismatch")
             db.execute("CREATE TABLE IF NOT EXISTS revoked (request TEXT PRIMARY KEY, expires INTEGER NOT NULL)")
 
@@ -65,6 +67,7 @@ class RevocationStore:
     def _db(self):
         db = sqlite3.connect(self.path,timeout=1,isolation_level=None)
         try:
+            db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
             yield db
@@ -90,6 +93,8 @@ class RevocationStore:
     def is_revoked(self,request_digest):
         digest_value(request_digest)
         with self._db() as db:
+            if db.execute("SELECT COUNT(*) FROM revoked").fetchone()[0]>=MAX_REVOKED:
+                return True  # Saturation must not reopen consent in another process.
             return db.execute("SELECT 1 FROM revoked WHERE request=?",(request_digest,)).fetchone() is not None
 
 
@@ -103,7 +108,7 @@ class BlobDisclosure:
     def __post_init__(self):
         digest_value(self.digest)
         integer(self.size, 1, MAX_BLOB)
-        if self.classification not in CLASSES:
+        if type(self.classification) is not str or self.classification not in CLASSES:
             raise ValueError("Unknown disclosure classification")
         count = (self.size + MAX_CHUNK - 1) // MAX_CHUNK
         if type(self.chunks) is not tuple or len(self.chunks) != count:
@@ -172,6 +177,7 @@ class DisclosurePolicy:
         self._lock = Lock()
         self._denied = set()
         self._closed = False
+        self._last_now=None
 
     def revoke(self, request_digest):
         """Local consent withdrawal. In-flight bytes cannot be recalled."""
@@ -196,6 +202,14 @@ class DisclosurePolicy:
 
     def _check_revocation(self, request_digest):
         with self._lock:
+            try:
+                now=integer(int(self._clock()),0,2**63-1)
+                if self._last_now is not None and now<self._last_now:
+                    raise ValueError("Clock rollback")
+                self._last_now=now
+            except Exception as exc:
+                self._closed=True
+                raise PermissionError("Disclosure clock unavailable") from exc
             if self._closed or request_digest in self._denied:
                 raise PermissionError("Disclosure consent withdrawn")
             if self._revocations is not None:
@@ -206,12 +220,12 @@ class DisclosurePolicy:
                     raise PermissionError("Revocation state unavailable") from exc
                 if denied:
                     raise PermissionError("Disclosure consent withdrawn")
+            return now
 
     def authorize(self, request, *, recipient):
         if type(request) is not RemoteRequest:
             raise PermissionError("Explicit approved request required")
-        now = integer(int(self._clock()), 0, 2**63-1)
-        self._check_revocation(request.digest)
+        now=self._check_revocation(request.digest)
         grant = self._grants.get(request.digest)
         if (grant is None or request.manifest_digest!=self.manifest
                 or request.peer_key!=recipient or grant.recipient!=recipient
@@ -224,6 +238,8 @@ class DisclosurePolicy:
         return grant
 
     def authorize_blob(self, request, *, recipient, digest, size):
+        digest_value(digest)
+        integer(size,1,MAX_BLOB)
         grant = self.authorize(request,recipient=recipient)
         for blob in grant.blobs:
             if blob.digest==digest and blob.size==size:

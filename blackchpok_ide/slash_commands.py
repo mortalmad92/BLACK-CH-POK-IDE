@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-02/06 remove duplicate skill alias, reject ambiguous double-slash commands and non-text input.
 """Слэш-команди композера: «/файл», «/ціль», «/план», «/дозвіл» тощо.
 
 Команди — це швидкий спосіб зробити дію просто з поля введення, не
@@ -34,7 +36,7 @@ class SlashCommand:
 
     def matches(self, text: str) -> bool:
         """Чи введений текст є цією командою (з аргументом або без)."""
-        clean = (text or "").strip().lstrip("/").lower()
+        clean=text.strip().removeprefix("/").lower() if isinstance(text,str) else ""
         if not clean:
             return False
         head = clean.split()[0] if clean.split() else ""
@@ -43,7 +45,7 @@ class SlashCommand:
 
     def argument_of(self, text: str) -> str:
         """Аргумент після назви команди."""
-        clean = (text or "").strip().lstrip("/")
+        clean=text.strip().removeprefix("/") if isinstance(text,str) else ""
         parts = clean.split(maxsplit=1)
         return parts[1].strip() if len(parts) > 1 else ""
 
@@ -79,7 +81,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
     SlashCommand("експорт", "Завантажити журнал сесії", GROUP_COMMANDS,
                  aliases=("export",), icon="↧", order=80),
     SlashCommand("скіли", "Перелік скілів агента", GROUP_COMMANDS,
-                 aliases=("skills", "скіл"), icon="✦", order=90),
+                 aliases=("skills",), icon="✦", order=90),
     SlashCommand("скіл", "Надіслати скіл агенту", GROUP_COMMANDS,
                  aliases=(), takes_argument=True, icon="✧", order=110),
     SlashCommand("стоп", "Зупинити агента", GROUP_COMMANDS,
@@ -93,20 +95,23 @@ COMMANDS: tuple[SlashCommand, ...] = (
 _BY_NAME: dict[str, SlashCommand] = {}
 for _command in COMMANDS:
     for _alias in (_command.name, *_command.aliases):
-        _BY_NAME[_alias.lower()] = _command
+        key=_alias.lower()
+        if key in _BY_NAME:
+            raise ValueError("Duplicate slash command alias")
+        _BY_NAME[key]=_command
 
 
 def is_slash(text: str) -> bool:
     """Чи починається введене зі слеша."""
-    return (text or "").lstrip().startswith("/")
+    return isinstance(text,str) and text.lstrip().startswith("/") and not text.lstrip().startswith("//")
 
 
 def find(text: str) -> Optional[SlashCommand]:
     """Знайти команду, яку ввів користувач."""
-    clean = (text or "").strip()
-    if not clean.startswith("/"):
+    if not is_slash(text):
         return None
-    head = clean.lstrip("/").split()[0].lower() if clean.lstrip("/").split() else ""
+    clean=text.strip()[1:].split(maxsplit=1)
+    head=clean[0].lower() if clean else ""
     return _BY_NAME.get(head)
 
 

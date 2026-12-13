@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-05/06 SEC-01 bounded exact image reads, pixel and thumbnail budgets, cache identity; GIF preview needs Pillow.
 """Малі іконки зображень: прев'ю прикріплених файлів у композері.
 
 Навіщо окремий модуль. Донедавну смуга прикріплень показувала лише рядок
@@ -26,6 +28,8 @@ from __future__ import annotations
 
 import io
 import logging
+import struct
+import warnings
 from pathlib import Path
 from typing import Any, Optional
 
@@ -37,6 +41,9 @@ THUMB_PX = 44
 
 #: Скільки іконок тримаємо в кеші панелі (більше — кеш чиститься).
 CACHE_LIMIT = 64
+MAX_IMAGE_BYTES=32*1024*1024
+MAX_IMAGE_PIXELS=24_000_000
+MAX_IMAGE_SIDE=16384
 
 
 def _suffix(path: Path) -> str:
@@ -60,11 +67,39 @@ def can_show(path: Path | str) -> bool:
     малюнок смуги.
     """
     target = Path(path)
-    if _suffix(target) in (".png", ".gif"):
+    if _suffix(target)==".png":
         return True
-    if _suffix(target) in (".jpg", ".jpeg", ".webp", ".bmp"):
+    if _suffix(target) in (".gif",".jpg",".jpeg",".webp",".bmp"):
         return pillow_available()
     return False
+
+
+def _size_allowed(width,height):
+    return 0<width<=MAX_IMAGE_SIDE and 0<height<=MAX_IMAGE_SIDE and width*height<=MAX_IMAGE_PIXELS
+
+
+def _read_image(target):
+    from .skill_security import read_bounded_bytes
+    return read_bounded_bytes(target,target.parent,limit=MAX_IMAGE_BYTES)
+
+
+def _preview(raw,max_px):
+    try:
+        from PIL import Image
+        with warnings.catch_warnings():
+            warnings.simplefilter("error",Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(raw),formats=("PNG","GIF","JPEG","WEBP","BMP")) as image:
+                if not _size_allowed(*image.size):
+                    return None
+                with image.convert("RGBA") as copy:
+                    copy.thumbnail((max_px,max_px))
+                    with io.BytesIO() as buffer:
+                        copy.save(buffer,format="PNG")
+                        return buffer.getvalue()
+    except ImportError:
+        return None
+    except (OSError,ValueError,MemoryError,Image.DecompressionBombError,Image.DecompressionBombWarning):
+        return None
 
 
 def preview_png_bytes(path: Path | str, max_px: int = THUMB_PX) -> Optional[bytes]:
@@ -75,22 +110,11 @@ def preview_png_bytes(path: Path | str, max_px: int = THUMB_PX) -> Optional[byte
     не порожнє місце.
     """
     try:
-        from PIL import Image
-    except Exception:                                    # noqa: BLE001
+        if type(max_px) is not int or not 1<=max_px<=512:
+            return None
+        return _preview(_read_image(Path(path)),max_px)
+    except (OSError,ValueError,TypeError):
         return None
-    target = Path(path)
-    try:
-        with Image.open(target) as image:
-            # RGBA — найбезпечніший режим: палітра, CMYK і 16-бітний PNG
-            # конвертуються без втрати прозорості.
-            copy = image.convert("RGBA")
-            copy.thumbnail((max(1, int(max_px)), max(1, int(max_px))))
-            buffer = io.BytesIO()
-            copy.save(buffer, format="PNG")
-    except (OSError, ValueError, MemoryError) as exc:
-        LOG.debug("Мініатюру %s не створено: %s", target, exc)
-        return None
-    return buffer.getvalue()
 
 
 def _fit_step(width: int, height: int, max_px: int) -> int:
@@ -101,17 +125,20 @@ def _fit_step(width: int, height: int, max_px: int) -> int:
         return 1
     # ``subsample`` приймає лише ціле: беремо найменший крок, за якого
     # результат усе ще більший за межу, і додаємо одиницю.
-    return min(64, max(2, longest // limit + 1))
+    return (longest+limit-1)//limit
 
 
-def _photo_from_tk(widget: Any, target: Path, max_px: int):
-    """Завантажити PNG/GIF напряму через Tk (без Pillow)."""
+def _photo_from_tk(widget: Any, raw: bytes, max_px: int):
+    """PNG fallback for installations without Pillow, with bounded geometry."""
     import tkinter as tk
-
+    if (len(raw)<33 or raw[:8]!=b"\x89PNG\r\n\x1a\n"
+            or raw[8:16]!=b"\x00\x00\x00\x0dIHDR"
+            or not _size_allowed(*struct.unpack(">II",raw[16:24]))):
+        return None
     try:
-        photo = tk.PhotoImage(master=widget, file=str(target))
+        photo=tk.PhotoImage(master=widget,data=raw,format="png")
     except tk.TclError as exc:
-        LOG.debug("Tk не прочитав %s: %s", target, exc)
+        LOG.debug("Tk image decode failed: %s", type(exc).__name__)
         return None
     step = _fit_step(photo.width(), photo.height(), max_px)
     if step <= 1:
@@ -119,7 +146,7 @@ def _photo_from_tk(widget: Any, target: Path, max_px: int):
     try:
         return photo.subsample(step, step)
     except tk.TclError:
-        return photo
+        return None
 
 
 def _photo_from_png_bytes(widget: Any, data: bytes):
@@ -143,21 +170,25 @@ def load(widget: Any, path: Path | str, *, max_px: int = THUMB_PX,
     інтерпретатору Tk, і після ``destroy()`` глобальний кеш віддавав би
     «мертві» картинки (у тестах це виглядає як випадкове падіння).
     """
-    target = Path(path)
+    target=Path(path)
+    if type(max_px) is not int or not 1<=max_px<=512:
+        return None
     try:
-        stamp = target.stat().st_mtime_ns
+        info=target.lstat()
+        stamp=(info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
     except OSError:
         return None
-    key = (str(target), stamp, int(max_px))
+    key=(str(target.absolute()),stamp,max_px,id(widget.tk))
     if cache is not None and key in cache:
         return cache[key]
-    photo = None
-    if _suffix(target) in (".png", ".gif"):
-        photo = _photo_from_tk(widget, target, max_px)
-    if photo is None:
-        data = preview_png_bytes(target, max_px)
-        if data:
-            photo = _photo_from_png_bytes(widget, data)
+    try:
+        raw=_read_image(target)
+    except (OSError,ValueError):
+        return None
+    data=_preview(raw,max_px)
+    photo=_photo_from_png_bytes(widget,data) if data else None
+    if photo is None and not pillow_available() and _suffix(target)==".png":
+        photo=_photo_from_tk(widget,raw,max_px)
     if cache is not None and photo is not None:
         if len(cache) >= CACHE_LIMIT:
             cache.clear()

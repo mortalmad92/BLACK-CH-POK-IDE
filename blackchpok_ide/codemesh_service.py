@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-18 verify local request enrollment and refresh consent immediately before durable dispatch or result access.
 """Bind authenticated testnet frames to explicit local job and blob grants.
 
 No public discovery, real-wallet spending, arbitrary shell or filesystem
@@ -41,7 +43,8 @@ class GrantedService:
                 or type(policy) is not DisclosurePolicy
                 or policy.manifest != store.manifest):
             raise ValueError("Expected trusted executor, store and exact policy")
-        if len(job_grants)>4096:
+        from collections.abc import Mapping
+        if not isinstance(job_grants,Mapping) or len(job_grants)>4096:
             raise ValueError("Grant budget exceeded")
         self.executor, self.store, self.policy = executor, store, policy
         jobs = {}
@@ -50,7 +53,9 @@ class GrantedService:
                     or request.manifest_digest != store.manifest
                     or request.peer_key != store.recipient):
                 raise ValueError("Invalid local job enrollment")
-            jobs[request.digest] = (request, digest_value(sender))
+            if request.digest in jobs:
+                raise ValueError("Duplicate enrolled request")
+            jobs[request.digest]=(request,digest_value(sender))
         self.jobs = MappingProxyType(jobs)
 
     def _enrolled(self, header, key):
@@ -116,6 +121,7 @@ class GrantedService:
             if type(data["data"]) is not str or len(data["data"]) > 175000:
                 raise ValueError("Invalid bounded chunk")
             raw = base64.b64decode(data["data"], validate=True)
+            digest_value(data["chunk_digest"])
             if (sha256(raw).hexdigest() != data["chunk_digest"]
                     or not blob.verify_chunk(data["offset"], raw)):
                 raise PermissionError("Chunk outside grant")
@@ -152,6 +158,7 @@ class GrantedService:
             if size != request.input_bytes:
                 return canonical({"job":request.digest,"state":"deferred",
                                   "payment_authorized":False})
+            self._grant(request)
             if (self.executor.state(request.digest) is None
                     and self.store.claim_job(request.digest, request.deadline,
                                              now=int(self.executor.clock()))):
@@ -174,11 +181,14 @@ class GrantedService:
                 offset = data["offset"]
                 if offset>=len(outcome.output) or offset%MAX_CHUNK:
                     raise ValueError("Invalid result offset")
+                self._grant(self._enrolled(header,key))
                 return outcome.output[offset:offset+MAX_CHUNK]
             return self._status(key)
         data = self._blob_control(header,body)
         digest, op = data["digest"], data["op"]
-        allowed = self._enrolled(header, data["job"]).blob_digests
+        request=self._enrolled(header,data["job"])
+        self._grant(request)
+        allowed=request.blob_digests
         if op=="begin":
             return canonical({"received":self.store.begin(digest,data["size"],authorized=allowed)})
         raw = base64.b64decode(data["data"],validate=True)

@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-14 validate Merkle leaves and require nonempty bounded verification gate scope.
 """CodeMesh v1 review protocol: immutable scopes and signed remote evidence.
 
 No live dispatch, filesystem apply, or wallet authority. A signature binds a
@@ -154,11 +156,17 @@ def topological_order(pieces):
 
 def merkle_root(entries):
     """Commit to ordered logical IDs and exact piece/evidence digests."""
-    if not 1 <= len(entries) <= MAX_PIECES:
+    if type(entries) not in (list,tuple) or not 1<=len(entries)<=MAX_PIECES:
         raise ValueError("Invalid entry count")
     seen = set()
     leaves = []
-    for key, content, evidence in sorted(entries):
+    normalized=[]
+    for item in entries:
+        if type(item) not in (list,tuple) or len(item)!=3:
+            raise ValueError("Invalid Merkle leaf")
+        key,content,evidence=item
+        normalized.append((identifier(key),digest_value(content),digest_value(evidence)))
+    for key, content, evidence in sorted(normalized):
         identifier(key)
         if key in seen:
             raise ValueError("Duplicate leaf")
@@ -228,6 +236,10 @@ def verify_evidence(evidence, *, manifest, subject, attempt, artifact,
             if gate in outcomes or status not in ("PASS", "FAIL", "UNKNOWN", "N/A"):
                 return False
             outcomes[gate] = status
+        if type(required_gates) not in (tuple,list,set,frozenset) or not 1<=len(required_gates)<=MAX_GATES:
+            return False
+        for gate in required_gates:
+            identifier(gate)
         if any(outcomes.get(gate) != "PASS" for gate in required_gates):
             return False
         if any(value in ("FAIL", "UNKNOWN") for value in outcomes.values()):
@@ -245,7 +257,7 @@ def verify_evidence(evidence, *, manifest, subject, attempt, artifact,
 
 def execution_location(mode, role, *, local_authorized=False):
     """No implicit heavy local fallback for a network consumer."""
-    if mode not in ("local", "hybrid", "network") or role not in ROLES:
+    if type(mode) is not str or type(role) is not str or mode not in ("local","hybrid","network") or role not in ROLES:
         raise ValueError("Unknown mode or role")
     if type(local_authorized) is not bool:
         raise ValueError("Invalid authorization")
