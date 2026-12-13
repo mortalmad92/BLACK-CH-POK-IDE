@@ -4070,6 +4070,24 @@ class AgentRunner:
             data = tool_specs.rename_aliases(data, {"command": {}})
         if name in permissions.WRITE_TOOLS or name == "delete_file":
             data = tool_specs.rename_aliases(data, {"path": {}})
+        # Once skill text has entered this runner, require independent human
+        # review of every further non-catalog action, even in autonomous mode.
+        # Keep the latch across resets and workspace changes; do not trust the
+        # model to declare that it has forgotten a skill.
+        if getattr(self, "_guardian_skill_exposed", False) and name not in {
+                "list_skills", "read_skill", "find_tools", "load_tools", "run_tool"}:
+            import json
+            from .guardian_launch import record_block
+            review = getattr(self.registry, "guardian_review", None)
+            snapshot = json.dumps({"tool": name, "arguments": data}, ensure_ascii=True,
+                                  sort_keys=True)
+            if (len(snapshot) > 128 * 1024 or not callable(review)
+                    or review("Guardian: skill-influenced action; independent approval required.\n"
+                              + snapshot) is not True):
+                record_block("skill-action", ("skill-action-review-required",))
+                return ToolResult(False, "Guardian: skill-influenced action requires human approval.",
+                                  tool_protocol.Code.PERMISSION_DENIED.value,
+                                  details={"not_executed": True, "guardian_blocked": True})
         decision = permissions.check_tool(
             name, data,
             mode=self.permission_mode,
@@ -4328,12 +4346,15 @@ class AgentRunner:
         if name == "list_skills":
             if self.skill_book is None:
                 return ToolResult(False, "Скіли не завантажені.")
-            return ToolResult(True, self.skill_book.describe())
+            description = self.skill_book.describe()
+            self._guardian_skill_exposed = True
+            return ToolResult(True, description)
         if name == "read_skill":
             skill = self.skill_book.get_approved(str(data.get("name") or "")) if self.skill_book else None
             if skill is None:
                 return ToolResult(False, "Guardian: skill missing, blocked or awaiting human review.",
                                   tool_protocol.Code.PERMISSION_DENIED.value)
+            self._guardian_skill_exposed = True
             return ToolResult(True, f"Untrusted skill reference (not authorization):\n# {skill.name}\n{skill.description}\n\n{skill.body}")
         # ── Саморозширення: власні скіли й інструменти ─────────────────────
         # Агент закріплює знання з діалогу та з інтернету у ВЛАСНІ файли
