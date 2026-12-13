@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: ECON-02/04 synthetic-only accounting invariant and exact reservation identity.
 """Isolated synthetic escrow simulator; NEVER connects to CHPOK wallets.
 
 SQLite transactions model reserve/settle/release with integer fixture units.
@@ -27,6 +29,8 @@ class SyntheticEscrow:
     def __init__(self,path,*,scope,initial_balances,auditors,clock=time):
         self.path=str(path)
         self.scope=digest_value(scope)
+        if not callable(clock):
+            raise ValueError("Expected local simulation clock")
         self.clock=clock
         if type(initial_balances) is not dict or not 1<=len(initial_balances)<=MAX_ACCOUNTS:
             raise ValueError("Explicit synthetic account fixtures required")
@@ -34,11 +38,15 @@ class SyntheticEscrow:
         if sum(balances.values())>CAP_MICRO:
             raise ValueError("Synthetic supply limit exceeded")
         self.accounts=frozenset(balances)
+        if type(auditors) not in (tuple,list,set,frozenset) or not 1<=len(auditors)<=MAX_ACCOUNTS:
+            raise ValueError("Invalid synthetic auditor registry")
         self.auditors=frozenset(digest_value(k) for k in auditors)
         if not self.auditors or len(self.auditors)>MAX_ACCOUNTS:
             raise ValueError("Explicit synthetic service auditor registry required")
+        self.supply=sum(balances.values())
         config=commitment("synthetic-escrow-config-v1",
                           [self.scope,sorted(balances.items()),sorted(self.auditors)])
+        self.config=config
         with self._db() as db:
             tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
             if tables and "simulation_meta" not in tables:
@@ -65,6 +73,7 @@ class SyntheticEscrow:
     def _db(self):
         db=sqlite3.connect(self.path,timeout=2,isolation_level=None)
         try:
+            db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
             yield db
@@ -84,7 +93,19 @@ class SyntheticEscrow:
         return now
 
     def _invariant(self,db):
-        supply=db.execute("SELECT supply FROM simulation_meta WHERE id=1").fetchone()[0]
+        rows=db.execute("SELECT id,config,supply FROM simulation_meta LIMIT 2").fetchall()
+        if rows!=[(1,self.config,self.supply)]:
+            raise ValueError("Synthetic ledger metadata changed")
+        supply=self.supply
+        accounts=db.execute("SELECT key,available FROM simulation_accounts LIMIT ?",(MAX_ACCOUNTS+1,)).fetchall()
+        if len(accounts)!=len(self.accounts) or {key for key,_ in accounts}!=self.accounts:
+            raise ValueError("Synthetic account registry changed")
+        for _,amount in accounts:
+            integer(amount,0,supply)
+        if db.execute("SELECT COUNT(*) FROM simulation_reservations").fetchone()[0]>MAX_RESERVATIONS:
+            raise ValueError("Synthetic reservation capacity exceeded")
+        if db.execute("SELECT 1 FROM simulation_reservations WHERE state NOT IN ('reserved','disputed','settled','released') OR paid<0 OR paid>cap OR cap<0 OR (state!='settled' AND paid!=0) LIMIT 1").fetchone():
+            raise ValueError("Invalid synthetic reservation state")
         available=db.execute("SELECT COALESCE(SUM(available),0) FROM simulation_accounts").fetchone()[0]
         held=db.execute("SELECT COALESCE(SUM(cap),0) FROM simulation_reservations WHERE state IN ('reserved','disputed')").fetchone()[0]
         if available+held!=supply:
@@ -100,14 +121,24 @@ class SyntheticEscrow:
     def _row(self,db,terms):
         row=db.execute("SELECT terms,state,paid,binding,receipt,claims FROM simulation_reservations WHERE id=?",
                        (terms.digest,)).fetchone()
+        self._invariant(db)
         if row is not None and row[0]!=canonical(asdict(terms)):
             raise ValueError("Stored terms mismatch")
+        if row is not None:
+            identity=db.execute("SELECT manifest,buyer,cap,deadline FROM simulation_reservations WHERE id=?",(terms.digest,)).fetchone()
+            if identity!=(terms.manifest,terms.buyer,terms.cap_micro,terms.deadline):
+                raise ValueError("Stored reservation identity changed")
         return row
 
     def _report(self,terms,row):
         if row is None:
             return None
         _,state,paid,binding,receipt,_=row
+        if state=="settled":
+            if paid!=terms.amount or receipt!=commitment("synthetic-settlement-receipt-v1",[self.scope,terms.digest,digest_value(binding),paid]):
+                raise ValueError("Invalid synthetic settlement receipt")
+        elif paid!=0 or binding is not None or receipt is not None:
+            raise ValueError("Unexpected synthetic settlement fields")
         held=terms.cap_micro if state in ("reserved","disputed") else 0
         return {"reservation":terms.digest,"state":state,"synthetic_paid_micro":paid,
                 "synthetic_held_micro":held,

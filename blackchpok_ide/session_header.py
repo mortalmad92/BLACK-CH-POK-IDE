@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-06/08 clear obsolete status and retain full-access warning after mode change.
 """Заголовок робочої області: сесія, режим, модель, завдання, вид.
 
 Це «верхня смуга» центральної області — те місце, де користувач бачить
@@ -179,14 +181,18 @@ class SessionHeader(tk.Frame):
             self.on_workspace()
 
     def _set_view(self, view: str) -> None:
-        self._view = view
+        if view not in ("chat","workspace"):
+            return
+        self._view=view
         self.view_switch.select(view)
         if self.on_view is not None:
             self.on_view(view)
 
     def set_view(self, view: str) -> None:
         """Показати активний вид, не викликаючи колбека."""
-        self._view = view
+        if view not in ("chat","workspace"):
+            return
+        self._view=view
         self.view_switch.select(view)
 
     # ── стан ───────────────────────────────────────────────────────────────
@@ -198,15 +204,15 @@ class SessionHeader(tk.Frame):
 
     def set_status(self, state: str, tooltip: str = "") -> None:
         self.status_dot.set_state(state)
-        if tooltip:
-            self.task_label.configure(text=tooltip)
-            self.task_label.configure(fg=theme.FG_DIM if state != "error" else theme.ERROR)
+        self.task_label.configure(text=tooltip or "")
+        self.task_label.configure(fg=theme.ERROR if state in ("error","failed") else theme.FG_DIM)
 
     def set_mode(self, key: str) -> None:
         mode = modes.get(key)
         try:
             self.mode_label.configure(text=f"{mode.icon} {mode.label} ▾",
-                                      fg=theme.FG if key != modes.CHAT else theme.FG_DIM)
+                                      fg=theme.WARN if getattr(self,"_permission",None)==permissions.FULL
+                                      else theme.FG if key!=modes.CHAT else theme.FG_DIM)
         except tk.TclError:
             pass
 
@@ -219,7 +225,7 @@ class SessionHeader(tk.Frame):
         parts: list[str] = []
         if autonomous:
             parts.append("∞ автономно")
-        if queue_count > 0:
+        if type(queue_count) is int and queue_count>0:
             parts.append(f"≡ {queue_count}")
         text = "  ".join(parts) if parts else "◎ Чат"
         try:
@@ -241,9 +247,10 @@ class SessionHeader(tk.Frame):
             pass
 
     def set_permission(self, mode: str) -> None:
+        self._permission=permissions.normalise_mode(mode)
         try:
             self.mode_label.configure(
-                fg=theme.WARN if mode == permissions.FULL else theme.FG_DIM)
+                fg=theme.WARN if self._permission==permissions.FULL else theme.FG_DIM)
         except tk.TclError:
             pass
 

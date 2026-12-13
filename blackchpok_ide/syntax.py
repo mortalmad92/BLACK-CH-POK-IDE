@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-06 quote-specific tokens, bounded long-line processing and SQL case-insensitive highlighting.
 """Підсвітка синтаксису для tkinter.Text без зовнішніх залежностей.
 
 Працює інкрементально: перемальовує лише видимий діапазон рядків, тому
@@ -189,7 +191,7 @@ _TOKEN_CACHE: dict[str, re.Pattern[str]] = {}
 
 
 def _word_pattern(words: Iterable[str]) -> str:
-    items = sorted({w for w in words if w}, key=len, reverse=True)
+    items = sorted({w for w in words if w}, key=lambda word:(-len(word),word))
     return "|".join(re.escape(word) for word in items)
 
 
@@ -218,15 +220,18 @@ class Highlighter:
             for quote in lang.triple_strings:
                 parts.append(("string", rf"{re.escape(quote)}(?:.|\n)*?{re.escape(quote)}"))
         if lang.strings:
-            quotes = "".join(re.escape(q) for q in lang.strings)
-            parts.append(("string", rf"[{quotes}](?:\\.|[^\\\n{quotes}])*[{quotes}]?"))
+            for quote in lang.strings:
+                escaped=re.escape(quote)
+                if lang.name=="json":
+                    parts.append(("key",rf"{escaped}(?:\\.|[^\\\n{escaped}])*{escaped}(?=\s*:)"))
+                parts.append(("string",rf"{escaped}(?:\\.|[^\\\n{escaped}])*{escaped}?"))
         if lang.decorator:
             parts.append(("decorator", rf"{re.escape(lang.decorator)}[A-Za-z_][\w.]*"))
         parts.append(("number", r"\b(?:0[xX][0-9a-fA-F]+|\d+\.\d*(?:[eE][+-]?\d+)?|\d+)\b"))
         parts.append(("function", r"\b([A-Za-z_]\w*)(?=\s*\()"))
         parts.append(("self", r"\b(self|cls|this|super)\b"))
         source = "|".join(f"(?P<{group}{i}>{pattern})" for i, (group, pattern) in enumerate(parts))
-        self._pattern = re.compile(source, re.MULTILINE)
+        self._pattern=re.compile(source,re.MULTILINE | (re.IGNORECASE if lang.name in ("sql","shell") else 0))
         self._groups: list[tuple[str, str]] = []
         for i, (group, _pattern) in enumerate(parts):
             self._groups.append((f"{group}{i}", group))
@@ -234,7 +239,7 @@ class Highlighter:
     def spans(self, text: str) -> list[tuple[int, int, str]]:
         """Список (початок, кінець, тег) у координатах рядка."""
         found: list[tuple[int, int, str]] = []
-        if self.lang.name == "plain":
+        if self.lang.name=="plain" or not isinstance(text,str) or len(text)>32768:
             return found
         for match in self._pattern.finditer(text):
             for group_name, tag in self._groups:
@@ -248,8 +253,6 @@ class Highlighter:
             found.extend(_markdown_spans(text))
         if self.lang.name == "html":
             found.extend(_html_spans(text))
-        if self.lang.name == "json":
-            found.extend(_json_spans(text))
         found.sort(key=lambda item: (item[0], -item[1]))
         # прибираємо перекриття: перший (найдовший) тег перемагає
         result: list[tuple[int, int, str]] = []
@@ -334,8 +337,8 @@ def apply_highlight(text: tk.Text, filename: str, first: str, last: str) -> None
         text.tag_remove(tag, first, last)
     if highlighter.lang.name == "plain":
         return
-    start_line = int(first.split(".")[0])
-    end_line = int(last.split(".")[0])
+    start_line=int(text.index(first).split(".")[0])
+    end_line=min(int(text.index(last).split(".")[0]),int(text.index("end-1c").split(".")[0]))
     for line_no in range(start_line, end_line + 1):
         line_start = f"{line_no}.0"
         line_end = f"{line_no}.end"
