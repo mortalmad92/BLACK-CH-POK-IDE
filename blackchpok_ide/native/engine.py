@@ -37,11 +37,10 @@ import os
 import threading
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
-from . import _abi
 from . import _abi, gguf, inspect as inspect_mod
 from .vision import MtmdVision
 from ._bindings import LlamaLibrary, NativeUnavailable, load_library
@@ -248,6 +247,29 @@ class LoadOptions:
     #: MTP-шари (speculative) — вмикаємо лише якщо модель їх має.
     load_mtp: bool = True
 
+    def validated(self) -> "LoadOptions":
+        """Validate before C integer conversion or eviction of a working model."""
+        bounds = {"n_ctx": (0, 2_097_152), "n_gpu_layers": (-1, 65536),
+                  "n_batch": (1, 65536), "n_ubatch": (1, 65536),
+                  "n_threads": (0, 1024), "n_threads_batch": (0, 1024)}
+        for name, (low, high) in bounds.items():
+            value = getattr(self, name)
+            if type(value) is not int or not low <= value <= high:
+                raise NativeInputError(f"Invalid native load option: {name}")
+        if self.flash_attn not in _abi.FLASH_ATTN:
+            raise NativeInputError("Invalid native flash attention mode")
+        for name in ("cache_type_k", "cache_type_v"):
+            if getattr(self, name) not in _abi.GGML_TYPE:
+                raise NativeInputError(f"Invalid native KV cache type: {name}")
+        for name in ("offload_kqv", "embeddings", "use_mmap", "use_mlock",
+                     "verify_tensors", "load_mtp"):
+            if type(getattr(self, name)) is not bool:
+                raise NativeInputError(f"Invalid native boolean option: {name}")
+        if not isinstance(self.mmproj_path, str) or "\x00" in self.mmproj_path:
+            raise NativeInputError("Invalid native projector path")
+        batch = min(self.n_batch, self.n_ctx) if self.n_ctx else self.n_batch
+        return replace(self, n_batch=batch, n_ubatch=min(self.n_ubatch, batch))
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "n_ctx": self.n_ctx,
@@ -262,6 +284,10 @@ class LoadOptions:
             "offload_kqv": self.offload_kqv,
             "mmproj_path": self.mmproj_path,
             "embeddings": self.embeddings,
+            "use_mmap": self.use_mmap,
+            "use_mlock": self.use_mlock,
+            "verify_tensors": self.verify_tensors,
+            "load_mtp": self.load_mtp,
         }
 
 
@@ -348,7 +374,7 @@ class LoadedModel:
                  *, report: inspect_mod.ModelReport | None = None) -> None:
         self.lib = lib
         self.path = Path(path)
-        self.options = options
+        self.options = options.validated()
         self.report = report
         self.handle = 0
         self.vocab = 0
@@ -469,7 +495,7 @@ class EngineContext:
     def __init__(self, model: LoadedModel) -> None:
         self.model = model
         self.lib = model.lib
-        self.options = model.options
+        self.options = model.options.validated()
         self.handle = 0
         self.cache: CacheManager | None = None
         self._lock = threading.RLock()
@@ -488,9 +514,11 @@ class EngineContext:
         lib = self.lib
         options = self.options
         ctx_params = lib.llama_context_default_params()
+        if options.n_ctx <= 0:
+            raise NativeInputError("Native context must have explicit positive capacity")
         ctx_params.n_ctx = int(options.n_ctx)
-        ctx_params.n_batch = int(options.n_batch)
-        ctx_params.n_ubatch = int(min(options.n_ubatch, options.n_batch))
+        ctx_params.n_batch = min(options.n_batch, options.n_ctx)
+        ctx_params.n_ubatch = min(options.n_ubatch, ctx_params.n_batch)
         ctx_params.n_seq_max = 1
         ctx_params.n_threads = int(options.n_threads or max(1, os.cpu_count() or 4))
         ctx_params.n_threads_batch = int(options.n_threads_batch or ctx_params.n_threads)
@@ -536,15 +564,20 @@ class EngineContext:
         with self._lock:
             if not self.handle:
                 raise EngineError("Native context has been released")
-            if start_pos < 0 or start_pos + len(tokens) > self.n_ctx:
+            if (type(start_pos) is not int or not isinstance(tokens, (list, tuple))
+                    or start_pos < 0 or start_pos + len(tokens) > self.n_ctx):
                 raise NativeInputError("Decode exceeds native context capacity")
+            vocab = self.model.tokenizer
+            if vocab is None or any(type(token) is not int or not 0 <= token < vocab.size
+                                    for token in tokens):
+                raise NativeInputError("Decode contains invalid token IDs")
             return self._decode_locked(tokens, start_pos=start_pos, last_logits=last_logits)
 
     def _decode_locked(self, tokens, *, start_pos, last_logits):
         if not tokens:
             return True
         batch_capacity = int(self.lib.llama_n_batch(self.handle))
-        if batch_capacity <= 0:
+        if not 0 < batch_capacity <= 65536:
             raise EngineError("Native batch capacity is invalid")
         position = start_pos
         total = len(tokens)
@@ -563,9 +596,8 @@ class EngineContext:
         lib = self.lib
         count = len(tokens)
         batch = lib.llama_batch_init(count, 0, 1)
-        if not batch.token:
-            raise EngineError("Не вдалось виділити пакет токенів.")
         try:
+            _validate_batch(batch, count)
             for index, token in enumerate(tokens):
                 batch.token[index] = token
                 batch.pos[index] = position + index
@@ -828,8 +860,16 @@ class NativeEngine:
         target = Path(path)
         if not target.is_file():
             raise EngineError(f"Файл моделі не знайдено: {target}")
-        settings = options or LoadOptions()
-        lib = self.lib
+        if options is not None and not isinstance(options, LoadOptions):
+            raise NativeInputError("Invalid native load options")
+        settings = (options or LoadOptions()).validated()
+        revision = model_revision(target)
+        check = inspect_mod.verify_integrity(target)
+        if not check.get("ok"):
+            raise NativeInputError("GGUF preflight failed: " + "; ".join(check.get("problems", [])))
+        if model_revision(target) != revision:
+            raise NativeInputError("GGUF changed during preflight")
+        check_cancelled()
         # ── КОНТЕКСТ ЗА РЕАЛЬНОЮ ПАМ'ЯТТЮ, А НЕ ФІКСОВАНІ 4096 ───────────
         # Вимога користувача (21.11.2026): «а збільшити контекст за допомогою
         # великої кількості RAM, яка є в мене на комп'ютері, не варіант?».
@@ -850,18 +890,16 @@ class NativeEngine:
                 target, gpu_layers=settings.n_gpu_layers)
             LOG.info("Контекст підібрано за пам'яттю: %s токенів", settings.n_ctx)
         if not settings.n_threads:
-            settings.n_threads = max(2, min(os.cpu_count() or 4, 16))
+            settings.n_threads = max(1, min(os.cpu_count() or 4, 16))
+        if not settings.n_threads_batch:
             settings.n_threads_batch = settings.n_threads
+        settings = settings.validated()
 
         with self._lock:
             check_cancelled()
-            revision = model_revision(target)
-            check = inspect_mod.verify_integrity(target)
-            if not check.get("ok"):
-                raise NativeInputError("GGUF preflight failed: " + "; ".join(check.get("problems", [])))
+            lib = self.lib
             if model_revision(target) != revision:
-                raise NativeInputError("GGUF changed during preflight")
-            check_cancelled()
+                raise NativeInputError("GGUF changed during load preparation")
             self._unload_locked()
             report = None
             try:
@@ -1535,7 +1573,7 @@ class NativeEngine:
                            _abi.POOLING["cls"], _abi.POOLING["last"]):
             raise NativeInputError("Unsupported native embedding pooling mode")
         batch_capacity = int(self.lib.llama_n_batch(context.handle))
-        if batch_capacity <= 0:
+        if not 0 < batch_capacity <= 65536:
             raise NativeInputError("Invalid native embedding batch capacity")
         # Кеш префікса (KV) розмови знищується embeddings-роботою: кожен
         # текст декодується з позиції 0, інакше приховані стани прийшли б із
@@ -1595,10 +1633,13 @@ class NativeEngine:
         """Декодувати промпт так, щоб рушій віддав прихований стан КОЖНОГО токена."""
         lib = self.lib
         count = len(tokens)
+        if (not 0 < count <= min(65536, context.n_ctx)
+                or any(type(token) is not int or not 0 <= token < context.model.tokenizer.size
+                       for token in tokens)):
+            raise NativeInputError("Invalid embedding token batch")
         batch = lib.llama_batch_init(count, 0, 1)
-        if not batch.token:
-            raise EngineError("Не вдалось виділити пакет токенів.")
         try:
+            _validate_batch(batch, count)
             for index, token in enumerate(tokens):
                 batch.token[index] = token
                 batch.pos[index] = index
@@ -1734,6 +1775,15 @@ class StreamChunk:
         return bool(self.tool_calls)
 
 
+def _validate_batch(batch, count: int) -> None:
+    """Do not dereference a partially allocated native token batch."""
+    if (not 0 < count <= 65536 or not batch.token or not batch.pos
+            or not batch.n_seq_id or not batch.seq_id or not batch.logits):
+        raise EngineError("Native token batch allocation incomplete")
+    if any(not batch.seq_id[index] for index in range(count)):
+        raise EngineError("Native token batch sequence allocation incomplete")
+
+
 def _replace_ctx(options: LoadOptions, n_ctx: int) -> LoadOptions:
     """Копія параметрів із новим контекстом (для повторної спроби)."""
     return LoadOptions(
@@ -1753,7 +1803,7 @@ def _replace_ctx(options: LoadOptions, n_ctx: int) -> LoadOptions:
         use_mlock=options.use_mlock,
         verify_tensors=options.verify_tensors,
         load_mtp=options.load_mtp,
-    )
+    ).validated()
 
 
 def _normalise(vector: list[float]) -> list[float]:

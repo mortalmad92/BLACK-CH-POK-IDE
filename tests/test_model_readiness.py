@@ -2289,3 +2289,49 @@ class NativeEmbeddingResourceTests(unittest.TestCase):
         self.assertAlmostEqual(cosine([1e-300, 1e-300], [-1e-300, -1e-300]), -1.0)
         self.assertEqual(cosine([float("nan")], [1.0]), 0.0)
         self.assertEqual(top_k([1.0], iter([("a", [-1.0]), ("b", [1.0])]), 1), [("b", 1.0)])
+
+
+class NativeLoadAndBatchAdmissionTests(unittest.TestCase):
+    def test_load_options_are_validated_and_copied_before_native_access(self):
+        from blackchpok_ide.native import engine
+        options = engine.LoadOptions(n_ctx=512, n_batch=1024, n_ubatch=768)
+        result = options.validated()
+        self.assertEqual((result.n_batch, result.n_ubatch), (512, 512))
+        self.assertEqual((options.n_batch, options.n_ubatch), (1024, 768))
+        for invalid in (engine.LoadOptions(n_ctx=-1), engine.LoadOptions(n_batch=2**32),
+                        engine.LoadOptions(n_threads=True), engine.LoadOptions(cache_type_k="unknown")):
+            with self.assertRaises(engine.NativeInputError):
+                invalid.validated()
+
+    def test_invalid_load_options_do_not_evict_model_or_touch_backend(self):
+        from blackchpok_ide.native import engine
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "model.gguf"
+            path.touch()
+            runtime = engine.NativeEngine()
+            runtime.model, runtime.context = Mock(), Mock()
+            with patch.object(engine, "load_library") as library:
+                with self.assertRaises(engine.NativeInputError):
+                    runtime.load(path, engine.LoadOptions(n_batch=-1))
+                library.assert_not_called()
+                runtime.model.free.assert_not_called()
+                runtime.context.free.assert_not_called()
+
+    def test_incomplete_batch_is_freed_before_decode(self):
+        from blackchpok_ide.native import engine
+        context = engine.EngineContext.__new__(engine.EngineContext)
+        context.lib = Mock()
+        context.handle = 1
+        batch = SimpleNamespace(token=None)
+        context.lib.llama_batch_init.return_value = batch
+        with self.assertRaises(engine.EngineError):
+            context._decode_chunk([1], 0, last_logits=True)
+        context.lib.llama_batch_free.assert_called_once_with(batch)
+        context.lib.llama_decode.assert_not_called()
+
+    def test_retry_context_clamps_batch_without_mutating_caller(self):
+        from blackchpok_ide.native.engine import LoadOptions, _replace_ctx
+        initial = LoadOptions(n_ctx=4096, n_batch=2048, n_ubatch=1024)
+        retry = _replace_ctx(initial, 512)
+        self.assertEqual((retry.n_batch, retry.n_ubatch), (512, 512))
+        self.assertEqual(initial.n_batch, 2048)

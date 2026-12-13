@@ -313,7 +313,7 @@ _REQUIRED_EXPORTS = frozenset({
     "llama_sampler_init_min_p", "llama_sampler_init_temp", "llama_sampler_init_penalties",
     "llama_sampler_sample", "llama_sampler_accept", "llama_sampler_free",
     "llama_set_embeddings", "llama_get_embeddings_ith", "llama_get_embeddings_seq",
-    "llama_model_n_embd",
+    "llama_model_n_embd", "llama_pooling_type",
 })
 
 
