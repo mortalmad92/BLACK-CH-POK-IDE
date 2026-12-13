@@ -150,7 +150,9 @@ class ProjectResultsView(tk.Frame):
         self.content.tag_configure("hint", foreground=theme.FG_DIM)
         self.content.bind("<Tab>", self._focus_next)
         self.content.bind("<Shift-Tab>", self._focus_previous)
-        self.content.bind("<ISO_Left_Tab>", self._focus_previous)
+        # Windows Tk rejects the X11 keysym during window construction.
+        if self.tk.call("tk", "windowingsystem") == "x11":
+            self.content.bind("<ISO_Left_Tab>", self._focus_previous)
         self.bind("<Configure>", self._resize, add="+")
         self.bind("<Destroy>", self._destroyed, add="+")
         self._language_root = self.winfo_toplevel()

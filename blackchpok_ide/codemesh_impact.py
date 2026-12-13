@@ -121,7 +121,7 @@ def verification_plan(index, changed, *, expected_snapshot, max_scope=MAX_SCOPE)
                 if len(affected)>max_scope:
                     return full("impact_scope_exceeds_budget")
                 queue.append(dependent)
-    if len(affected)>max_scope or any(index.by_path[p].risk in ("critical","unknown")
+    if len(affected)>max_scope or any(_critical_path(p) or index.by_path[p].risk in ("critical","unknown")
                                      for p in affected):
         return full("critical_dependency")
     tests = set()

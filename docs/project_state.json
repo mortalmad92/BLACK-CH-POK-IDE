@@ -1,26 +1,26 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-12T21:12:27+00:00",
-  "last_code_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
-  "source_code_sha": "f4367bd54ef316be7d7047b288aa602dcee0055d",
-  "integrated_code_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
+  "updated_at": "2026-12-13T08:50:03+00:00",
+  "last_code_sha": "226ada6f64f3831fbc4b534426544f0ae3e9500e",
+  "source_code_sha": "5b25bfbb8e3a5a1a3bddcfc345eaee55ae0222e0",
+  "integrated_code_sha": "3674f431badbf67828e6059fc5ea75a5bbd9f9d1",
   "code_provenance": {
-    "source_sha": "f4367bd54ef316be7d7047b288aa602dcee0055d",
-    "integrated_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
-    "source_tree_sha": "70e2a3d6dfb60d619a2cb95c3d2e1acf19f6704e",
-    "integrated_tree_sha": "70e2a3d6dfb60d619a2cb95c3d2e1acf19f6704e",
+    "source_sha": "5b25bfbb8e3a5a1a3bddcfc345eaee55ae0222e0",
+    "integrated_sha": "3674f431badbf67828e6059fc5ea75a5bbd9f9d1",
+    "source_tree_sha": "3f70699125277c9f713571f178ec3989107d5420",
+    "integrated_tree_sha": "3f70699125277c9f713571f178ec3989107d5420",
     "evidence_ids": [
-      "merge-pr29"
+      "merge-pr30"
     ]
   },
-  "work_branch": "automation/agent-runtime",
+  "work_branch": "integration/long-chat-memory",
   "canonical_branch": "integration/design-and-blockchain",
   "pull_request": {
-    "number": 29,
-    "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/29",
-    "state": "merged",
-    "head": "automation/agent-runtime",
+    "number": 31,
+    "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/31",
+    "state": "open",
+    "head": "integration/long-chat-memory",
     "base": "integration/design-and-blockchain"
   },
   "evidence": [
@@ -1774,6 +1774,169 @@
       "observed_at": "2026-12-12T21:12:27+00:00",
       "environment": "GitHub Actions isolated synthetic profiles and real Windows/Linux window lifecycle smoke; no real local-model/GPU, full macOS GUI or release acceptance.",
       "summary": "Root verified all four integration-push workflows and all 13 jobs completed successfully: runtime49026455073, CodeMesh49026455025, portable security49026454984 and handoff49026454994. All five source workflows/16 jobs also passed before merge; three-platform catalog evidence belongs to that source candidate and applies through exact source/merge tree equality. No pending integration job remains. The one Windows POSIX-only skip and outstanding actual model/GPU/full macOS GUI/release acceptance remain explicit."
+    },
+    {
+      "id": "source-w05-pagination-9ab2",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "af37e628b2cc93c576899fadad5e92d6628b732b",
+      "subject_tree_sha": "09343b8d60316a5cac1c25cfe7fb6d7abdcf5bbf",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/af37e628b2cc93c576899fadad5e92d6628b732b",
+      "scope": [
+        "S1",
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "AUTO-W05-FILES-NAVIGATION"
+      ],
+      "platforms": [
+        "source-review"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-12T22:25:34+00:00",
+      "environment": "GitHub source-only review; local checkout unavailable (DNS); no Tk or platform tests executed.",
+      "summary": "Pinned worker w05 source 9ab2d7a64ff30bf14f45ef83e9f5d7f26fe14fae reviewed against the unchanged canonical product paths. Candidate includes 128 retained artifacts in 64-row pages, exact path/revision selection and busy-state navigation guards, UA/EN strings and regression cases. Worker history preserved; branch-local lease receipt omitted from integration tree. Runtime CI and review remain required."
+    },
+    {
+      "id": "windows-acceptance-ce03425",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "ce03425c6436800d3ce088db0f3da6e65c1f2a7b",
+      "subject_tree_sha": "c092829447db8f94e4abda9803d9d8177052335e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/ce03425c6436800d3ce088db0f3da6e65c1f2a7b",
+      "scope": [
+        "CHAIN-01",
+        "GPU-05",
+        "GPU-11",
+        "GPU-14",
+        "GPU-15",
+        "IDE-04",
+        "IDE-06",
+        "IDE-08",
+        "LIGHT-01",
+        "NET-02",
+        "P0",
+        "QA-01",
+        "S0",
+        "S1",
+        "S2"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "skips": 1,
+      "observed_at": "2026-12-13T08:21:55+00:00",
+      "environment": "Windows, Python 3.12.14, isolated profiles, synthetic loopback",
+      "summary": "Windows run_tests.py all -v: 999 discovered, 998 passed, 1 POSIX-only skip. Light Node 15 passed separately. ide_startup_smoke.py --windows-isolated confirmed window and normal close. Worker sources: W02 83afa7b, W03 b1a04cd, W05 9ab2d7a, W07 1f76673, W08 17338d2, W09 c1c8f22. No product changes in W01/W04/W06 source branches. Candidate adds W01 behavior. PR CI, real models, remote execution and platform acceptance outstanding."
+    },
+    {
+      "id": "windows-studio-budget-4d1496e",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "4d1496edcacbe9d452aa9224146dc8803380d43b",
+      "subject_tree_sha": "68e0fca6848e2ab7a05cab07b83f3bfb3f247fdf",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/4d1496edcacbe9d452aa9224146dc8803380d43b",
+      "scope": [
+        "S1",
+        "S2",
+        "IDE-02",
+        "IDE-03",
+        "IDE-08",
+        "GPU-17",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "skips": 0,
+      "observed_at": "2026-12-13T08:26:00+00:00",
+      "environment": "Windows, Python 3.12.14, isolated profiles",
+      "summary": "W04 and W06: 16 registry tests, 8 Studio state tests, 5 bilingual catalog tests, one new Tk code Studio test passed. IDE window smoke confirmed startup and close. Check CI on updated PR #30. No evidence of real model or WAN operation."
+    },
+    {
+      "id": "merge-pr30",
+      "kind": "integration",
+      "outcome": "recorded",
+      "subject_sha": "3674f431badbf67828e6059fc5ea75a5bbd9f9d1",
+      "subject_tree_sha": "3f70699125277c9f713571f178ec3989107d5420",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/30",
+      "scope": [
+        "S0",
+        "S1",
+        "IDE-03",
+        "IDE-08",
+        "QA-01",
+        "CHAIN-01"
+      ],
+      "platforms": [
+        "git"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T08:43:49+00:00",
+      "environment": "GitHub expected-head merge into integration/design-and-blockchain",
+      "summary": "Verified identical source and merge trees. All 16 PR jobs and four post-merge workflows succeeded. No main activation."
+    },
+    {
+      "id": "ci-pr30-merge",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "3674f431badbf67828e6059fc5ea75a5bbd9f9d1",
+      "subject_tree_sha": "3f70699125277c9f713571f178ec3989107d5420",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3674f431badbf67828e6059fc5ea75a5bbd9f9d1",
+      "scope": [
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T08:43:49+00:00",
+      "environment": "GitHub Actions, platform-specific scopes",
+      "summary": "Post-merge workflows 49087533720, 49087533736, 49087533757 and 49087533767 succeeded. No full macOS desktop acceptance."
+    },
+    {
+      "id": "local-transcript-c2b0d70",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "c2b0d7067f860a7669b0b7ff6d8ff07550a681e1",
+      "subject_tree_sha": "81bc34721d310bbae67d349744d7786d63894599",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/c2b0d7067f860a7669b0b7ff6d8ff07550a681e1",
+      "scope": [
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "skips": 0,
+      "observed_at": "2026-12-13T08:43:49+00:00",
+      "environment": "Windows CPU, Python 3.12.14, llama-cpp-python 0.3.18, Qwen2.5-0.5B-Instruct Q4_K_M, synthetic chat only",
+      "summary": "Six transcript regressions and isolated Tk startup/close succeeded. tools.long_chat_smoke reproduced the early port after reopening 1201 messages at 8192, 16384 and 32768 configured tokens only when enabled. Not a saturated-window or full agent acceptance test."
+    },
+    {
+      "id": "relay-ephemeral-226ada6",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "226ada6f64f3831fbc4b534426544f0ae3e9500e",
+      "subject_tree_sha": "a461fd490f54ae2a7825e7080f740ecb30011344",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/226ada6f64f3831fbc4b534426544f0ae3e9500e",
+      "scope": [
+        "S0",
+        "CHAIN-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "skips": 0,
+      "observed_at": "2026-12-13T08:50:03+00:00",
+      "environment": "Python 3.12.14 isolated local relay fixtures",
+      "summary": "PR #31 job 151000144432 failed starting first port=0 listener. Random selection could collide. OS-assigned ephemeral loopback port now recorded before native control. Five relay tests passed and exact bind conflict regression passed 25 consecutive runs. Recheck new full Windows CI."
     }
   ],
   "requirements": [
@@ -2442,8 +2605,10 @@
         "IDE-08"
       ],
       "next_action": "When a supported connected local-model environment is available, run the bounded create/repair/check/cancel/restart/editor/preview scenario and record exact model, OS, outputs, screenshots and responsiveness evidence.",
-      "blocker": "No connected real local-model / target desktop environment is available in this coding session. Synthetic fixtures and CI cannot replace this S1 acceptance.",
-      "evidence_ids": []
+      "blocker": "Local CPU recall checked with a small model. Full create/repair/cancel/restart and GPU acceptance remain unverified.",
+      "evidence_ids": [
+        "local-transcript-c2b0d70"
+      ]
     },
     {
       "id": "S0-RESIDUAL-INVENTORY",
@@ -2458,7 +2623,7 @@
         "NET-02",
         "QA-01"
       ],
-      "next_action": "Legacy reward admission, IDE DHT diagnostics and the separate Light Node DHT opt-in are integrated. The focused read-only continuation found S0-LOCAL-CHAIN-REQUEST-LIFETIME, a reachable loopback availability/shutdown gap; implement that bounded task next. Then resume remaining sharing/admission/disclosure inventory. Private legacy discovery helpers remain dormant by current caller tracing and are not established as an active public disclosure route. Do not repeat completed patches or claim the entire S0 audit accepted.",
+      "next_action": "Initial S0 fixes belong to w01 (local chain request lifetime) and w02 (CodeMesh transport deadlines). Read their current receipts and avoid duplicating the same active behavior. Workers may independently continue remaining ready sharing/admission/disclosure implementation under the autonomy policy; the coordinator integrates results. Earlier reward/DHT patches remain done. No full S0 acceptance is claimed.",
       "blocker": "",
       "evidence_ids": [
         "local-admission-b295",
@@ -2656,7 +2821,7 @@
         "IDE-08",
         "QA-01"
       ],
-      "next_action": "After the remaining S0 baseline work, prepare one explicitly approved synthetic/public-only code-job delivery to existing UTF-8 files. Reuse DeliveryManifest, immutable blobs and current independent group evidence. Bind exact workspace/chat/task, approved paths, disk preimages and editor buffer state; reject dirty/stale targets. Add a recoverable multi-file commit with durable preimages, idempotency, interruption recovery and rollback that never overwrites later user edits. Project real committed states into the existing editor/results/embedded Studio with UK/EN messages. Keep pieces verified, group accepted and files delivered distinct. Do not broaden to binary/rename/delete/discovery/settlement or call this complete S2 acceptance; real provider/model/verifier and full-tree acceptance remain required.",
+      "next_action": "Worker w09 starts with pure all-file delivery preflight and may continue the necessary recoverable transaction and editor integration under the autonomy policy. Preserve current group-evidence, recovery, workspace/chat/task/path/preimage/buffer and prerequisite gates, durable preimages, idempotency and recovery that never overwrites later user edits. Preflight alone does not authorize writes, payment or S2 acceptance. The coordinator owns checked integration and acceptance records.",
       "blocker": "",
       "evidence_ids": [
         "delivery-static-3355"
@@ -2674,17 +2839,20 @@
     {
       "id": "S0-LOCAL-CHAIN-REQUEST-LIFETIME",
       "title": "Bound client request lifetime and drain the local chain listener on shutdown",
-      "status": "todo",
+      "status": "done",
       "scope": [
         "S0",
         "P0",
         "NET-02",
         "QA-01"
       ],
-      "next_action": "Claim the listed paths, then implement a shared absolute budget for client-driven request reads (request line, headers and body) in explicitly started loopback review/serve modes. On shutdown, interrupt outstanding client I/O while safely draining any already accepted ledger operation; preserve exclusive listener ownership, authenticated native-session lifecycle and fail-closed routing. Do not solve this by abandoning handler threads. Use disposable synthetic profiles for partial headers, trickling bodies, eight-slot exhaustion/recovery, close during a pending read and normal authenticated control afterward. This is a read-only identified gap; no patch or runtime demonstration is present yet.",
+      "next_action": "Integrated in PR #30. Track broader acceptance in the roadmap.",
       "blocker": "",
       "evidence_ids": [
-        "local-http-static-f436"
+        "local-http-static-f436",
+        "windows-acceptance-ce03425",
+        "merge-pr30",
+        "relay-ephemeral-226ada6"
       ],
       "affected_paths": [
         "blackchpok_ide/chain_http.py",
@@ -2692,10 +2860,226 @@
         "blackchpok_ide/swarm_p2p.py",
         "tests/test_ledger_audit.py",
         "tests/test_2fa_binding_protocol.py"
+      ],
+      "delegated_worker": "w01"
+    },
+    {
+      "id": "AUTO-W02-MESH-TIMEOUTS",
+      "title": "BlackChpok — мережевий транспорт",
+      "status": "done",
+      "scope": [
+        "S0",
+        "P0",
+        "NET-02",
+        "QA-01"
+      ],
+      "next_action": "Integrated in PR #30. Track broader acceptance in the roadmap.",
+      "blocker": "",
+      "evidence_ids": [
+        "windows-acceptance-ce03425",
+        "merge-pr30"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/codemesh_transport.py",
+        "tests/test_codemesh_network.py"
+      ],
+      "delegated_worker": "w02"
+    },
+    {
+      "id": "AUTO-W03-MEMORY-CONTEXT",
+      "title": "BlackChpok — пам’ять і контекст",
+      "status": "done",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "QA-01"
+      ],
+      "next_action": "Integrated in PR #30. Track broader acceptance in the roadmap.",
+      "blocker": "",
+      "evidence_ids": [
+        "windows-acceptance-ce03425",
+        "merge-pr30"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/memory_bridge.py",
+        "tests/test_context_policy.py"
+      ],
+      "delegated_worker": "w03"
+    },
+    {
+      "id": "AUTO-W04-TOOL-BUDGET",
+      "title": "BlackChpok — інструменти агента",
+      "status": "done",
+      "scope": [
+        "S1",
+        "IDE-03",
+        "QA-01"
+      ],
+      "next_action": "Integrated in PR #30. Track broader acceptance in the roadmap.",
+      "blocker": "",
+      "evidence_ids": [
+        "windows-studio-budget-4d1496e",
+        "merge-pr30"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/tool_lazy.py",
+        "tests/test_tool_registry_budget.py"
+      ],
+      "delegated_worker": "w04"
+    },
+    {
+      "id": "AUTO-W05-FILES-NAVIGATION",
+      "title": "BlackChpok — файлові результати",
+      "status": "done",
+      "scope": [
+        "S1",
+        "IDE-06",
+        "IDE-08",
+        "QA-01"
+      ],
+      "next_action": "Integrated in PR #30. Track broader acceptance in the roadmap.",
+      "blocker": "",
+      "evidence_ids": [
+        "source-w05-pagination-9ab2",
+        "windows-acceptance-ce03425",
+        "merge-pr30"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/i18n.py",
+        "blackchpok_ide/project_results_view.py",
+        "tests/test_workspace_dock.py"
+      ],
+      "delegated_worker": "w05"
+    },
+    {
+      "id": "AUTO-W06-STUDIO-CODE",
+      "title": "BlackChpok — Live Studio",
+      "status": "done",
+      "scope": [
+        "S1",
+        "S2",
+        "IDE-08",
+        "GPU-17",
+        "QA-01"
+      ],
+      "next_action": "Integrated in PR #30. Track broader acceptance in the roadmap.",
+      "blocker": "",
+      "evidence_ids": [
+        "windows-studio-budget-4d1496e",
+        "merge-pr30"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/live_studio.py",
+        "blackchpok_ide/live_studio_state.py",
+        "tests/test_live_studio_state.py"
+      ],
+      "delegated_worker": "w06"
+    },
+    {
+      "id": "AUTO-W07-IMPACT-GATES",
+      "title": "BlackChpok — залежності коду",
+      "status": "done",
+      "scope": [
+        "S2",
+        "GPU-15",
+        "GPU-14",
+        "QA-01"
+      ],
+      "next_action": "Integrated in PR #30. Track broader acceptance in the roadmap.",
+      "blocker": "",
+      "evidence_ids": [
+        "windows-acceptance-ce03425",
+        "merge-pr30"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/codemesh_impact.py",
+        "tests/test_codemesh_incremental.py"
+      ],
+      "delegated_worker": "w07"
+    },
+    {
+      "id": "AUTO-W08-CAPACITY-FRESHNESS",
+      "title": "BlackChpok — ресурси провайдера",
+      "status": "done",
+      "scope": [
+        "S1",
+        "S2",
+        "GPU-05",
+        "QA-01"
+      ],
+      "next_action": "Integrated in PR #30. Track broader acceptance in the roadmap.",
+      "blocker": "",
+      "evidence_ids": [
+        "windows-acceptance-ce03425",
+        "merge-pr30"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/codemesh_capacity.py",
+        "tests/test_provider_admission.py"
+      ],
+      "delegated_worker": "w08"
+    },
+    {
+      "id": "AUTO-W09-DELIVERY-PREFLIGHT",
+      "title": "BlackChpok — доставка CodeMesh",
+      "status": "done",
+      "scope": [
+        "S2",
+        "GPU-11",
+        "IDE-06",
+        "QA-01"
+      ],
+      "next_action": "Integrated in PR #30. Track broader acceptance in the roadmap.",
+      "blocker": "",
+      "evidence_ids": [
+        "windows-acceptance-ce03425",
+        "merge-pr30"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/codemesh_delivery.py",
+        "tests/test_codemesh.py"
+      ],
+      "delegated_worker": "w09"
+    },
+    {
+      "id": "NEXT-MODEL-CONTEXT-EVIDENCE",
+      "title": "BlackChpok — контекст моделі",
+      "status": "review",
+      "scope": [
+        "S1",
+        "IDE-05",
+        "QA-01"
+      ],
+      "next_action": "Verify long-chat PR CI, then measure paraphrase retrieval, conflicting decisions, large transcripts and sustained 16k/32k usage on target systems.",
+      "blocker": "",
+      "evidence_ids": [
+        "local-transcript-c2b0d70"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/model_verify.py",
+        "tests/test_model_readiness.py"
+      ]
+    },
+    {
+      "id": "NEXT-MEDIA-DELIVERY-PREFLIGHT",
+      "title": "BlackChpok — перевірка зображень",
+      "status": "todo",
+      "scope": [
+        "S2",
+        "S3",
+        "GPU-19",
+        "QA-01"
+      ],
+      "next_action": "Unassigned ready candidate for worker self-selection after checking current code, dependencies and peers' receipts. Record the chosen task/scope in the worker receipt and proceed on its own branch without waiting for a new coordinator generation. The team remains within the confirmed ten-task limit. Перевір validate_delivery/decode_png_worker і реалізуй окрему worker-side all-asset preflight для exact approved artifacts, digest, geometry та bounded decode. Збережи lightweight structural validation клієнта. Валідний decode не є visual quality, acceptance або payment. Лише синтетичні public PNG, без model download або private image transfer.",
+      "blocker": "",
+      "evidence_ids": [],
+      "affected_paths": [
+        "blackchpok_ide/codemesh_media_artifacts.py",
+        "tests/test_codemesh_media.py"
       ]
     }
   ],
-  "active_work_item": "S0-LOCAL-CHAIN-REQUEST-LIFETIME",
+  "active_work_item": "NEXT-MODEL-CONTEXT-EVIDENCE",
   "partial_work": [
     {
       "work_item": "DOCS-PUBLISH-FULL",
@@ -2708,9 +3092,420 @@
     }
   ],
   "coordination": {
-    "expected_ref": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
+    "expected_ref": "226ada6f64f3831fbc4b534426544f0ae3e9500e",
     "force_push_allowed": false,
-    "claim": null
+    "claim": null,
+    "automation_team": {
+      "schema_version": 2,
+      "team_id": "blackchpok-maxdev-v1",
+      "state": "enabled",
+      "owner_request_date": "2026-12-12",
+      "verified_active_task_limit": 10,
+      "configured_active_tasks": 10,
+      "coordinator": {
+        "owner": "blackchpok-maxdev-v1/coordinator",
+        "schedule_title": "BlackChpok — інтеграція",
+        "role_marker": "TEAM_ROLE=coordinator",
+        "branch": "automation/agent-runtime",
+        "target_branch": "integration/design-and-blockchain"
+      },
+      "cadence": "hourly; scheduling does not establish execution or prevent overlap",
+      "timezone": "Europe/Kiev",
+      "requested_implementation_model": "gpt-6.3-astra preferred; available scheduled model may implement directly",
+      "model_binding": "Scheduler does not expose a confirmed model pin. Prefer confirmed GPT-6.3 Astra when model selection/delegation exists; otherwise perform the authorized implementation directly using the available background model. Missing selector/delegation or an unreported model name alone must not pause development. Report actual or unconfirmed identity honestly.",
+      "environment_binding": "Inherited settings; scheduler did not expose attached environment details. Rehydrate authorized source and verify actual capabilities.",
+      "assignments": [
+        {
+          "worker_key": "w01",
+          "assignment_id": "blackchpok-maxdev-v1-w01-g1",
+          "generation": 1,
+          "owner": "blackchpok-maxdev-v1/w01",
+          "work_item": "S0-LOCAL-CHAIN-REQUEST-LIFETIME",
+          "branch": "automation/w01-chain-lifetime",
+          "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
+          "run_receipt_path": "docs/automation_runs/w01.json",
+          "depends_on": [
+            "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+          ],
+          "state": "ready",
+          "execution_profile": "public/synthetic review only; no new activation",
+          "next_action": "Реалізуй загальний строк читання локального HTTP-запиту від request line до body та зупинку очікуваного клієнтського I/O під час закриття review/serve. Збережи завершення вже прийнятих ledger-операцій, 8 слотів, exclusive listener, автентифікацію і non-daemon lifecycle. Перевір на синтетичному loopback; без публічного listener. Після цього самостійно обери наступний потрібний пакет запуску/встановлення за roadmap.",
+          "published_head": null,
+          "mission": "Самостійний запуск, зупинка, відновлення й встановлення IDE/chain/Light Node; доводь реальні локальні сценарії S0 до завершеної поведінки.",
+          "seed_work_item": "S0-LOCAL-CHAIN-REQUEST-LIFETIME",
+          "seed_paths": [
+            "blackchpok_ide/chain_http.py",
+            "blackchpok_ide/chain_server.py",
+            "blackchpok_ide/swarm_p2p.py",
+            "tests/test_ledger_audit.py",
+            "tests/test_2fa_binding_protocol.py"
+          ],
+          "authority": "persistent_until_reassigned_or_revoked",
+          "initial_grant": {
+            "claimed_at": "2026-12-12T21:43:08+00:00",
+            "expires_at": "2026-12-13T01:28:08+00:00",
+            "scope": "historical initial grant; superseded by autonomy policy"
+          },
+          "selection_mode": "self-directed; current task/scope/ready batches recorded in own branch receipt",
+          "integration_cursor": {
+            "last_integrated_source_sha": "5687be97c5a532357446bd6867132468ee27da93",
+            "last_integrated_batch_id": null,
+            "note": "Initial branch seed already in canonical history; no worker implementation batch integrated yet."
+          },
+          "initial_expected_head": "5687be97c5a532357446bd6867132468ee27da93"
+        },
+        {
+          "worker_key": "w02",
+          "assignment_id": "blackchpok-maxdev-v1-w02-g1",
+          "generation": 1,
+          "owner": "blackchpok-maxdev-v1/w02",
+          "work_item": "AUTO-W02-MESH-TIMEOUTS",
+          "branch": "automation/w02-mesh-timeouts",
+          "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
+          "run_receipt_path": "docs/automation_runs/w02.json",
+          "depends_on": [
+            "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+          ],
+          "state": "ready",
+          "execution_profile": "public/synthetic review only; no new activation",
+          "next_action": "Перевір відсутність загального deadline у явному loopback CodeMesh listener. Реалізуй обмеження TLS handshake та керованих клієнтом HTTP-читань, щоб повільне з'єднання звільняло обробник. Збережи TLS, signed frames, disclosure/authentication, припинення і коректну зупинку. Без WAN-активації; лише синтетичний loopback.",
+          "published_head": null,
+          "mission": "Надійний CodeMesh і peer transport: життєвий цикл з'єднань, discovery, обмеження ресурсів, передавання й відновлення; зберігай disclosure та review-only мережеві межі.",
+          "seed_work_item": "AUTO-W02-MESH-TIMEOUTS",
+          "seed_paths": [
+            "blackchpok_ide/codemesh_transport.py",
+            "tests/test_codemesh_network.py"
+          ],
+          "authority": "persistent_until_reassigned_or_revoked",
+          "initial_grant": {
+            "claimed_at": "2026-12-12T21:43:08+00:00",
+            "expires_at": "2026-12-13T01:28:08+00:00",
+            "scope": "historical initial grant; superseded by autonomy policy"
+          },
+          "selection_mode": "self-directed; current task/scope/ready batches recorded in own branch receipt",
+          "integration_cursor": {
+            "last_integrated_source_sha": "5687be97c5a532357446bd6867132468ee27da93",
+            "last_integrated_batch_id": null,
+            "note": "Initial branch seed already in canonical history; no worker implementation batch integrated yet."
+          },
+          "initial_expected_head": "5687be97c5a532357446bd6867132468ee27da93"
+        },
+        {
+          "worker_key": "w03",
+          "assignment_id": "blackchpok-maxdev-v1-w03-g1",
+          "generation": 1,
+          "owner": "blackchpok-maxdev-v1/w03",
+          "work_item": "AUTO-W03-MEMORY-CONTEXT",
+          "branch": "automation/w03-memory-context",
+          "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
+          "run_receipt_path": "docs/automation_runs/w03.json",
+          "depends_on": [
+            "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+          ],
+          "state": "ready",
+          "execution_profile": "public/synthetic review only; no new activation",
+          "next_action": "Перевір _from_context та фактичний формат producer metadata: джерельний перегляд виявив рядки знаків питання як маркери епізодів/обмежень. Виправ відбір за структурованими kind/critical даними та підтвердженими legacy labels, обмеж доданий provenance-текст, збережи важливі constraints і виключи нерелевантні епізоди. Працюй із синтетичною локальною пам'яттю; якщо спостереження вже виправлено, самостійно обери актуальну незавершену поведінку за своєю місією.",
+          "published_head": null,
+          "mission": "Пам'ять, контекст, history/RAG і достовірна готовність локальної моделі; продовжуй S1 за фактичною потребою користувацького сценарію.",
+          "seed_work_item": "AUTO-W03-MEMORY-CONTEXT",
+          "seed_paths": [
+            "blackchpok_ide/memory_bridge.py",
+            "tests/test_context_policy.py"
+          ],
+          "authority": "persistent_until_reassigned_or_revoked",
+          "initial_grant": {
+            "claimed_at": "2026-12-12T21:43:08+00:00",
+            "expires_at": "2026-12-13T01:28:08+00:00",
+            "scope": "historical initial grant; superseded by autonomy policy"
+          },
+          "selection_mode": "self-directed; current task/scope/ready batches recorded in own branch receipt",
+          "integration_cursor": {
+            "last_integrated_source_sha": "b1a04cd56b39f7473eec91cb665747e4097659ea",
+            "last_integrated_batch_id": "w03-g1-memory-context-01",
+            "note": "PR #30 incorporated product and test paths. Local lease receipts stayed on worker branches."
+          },
+          "initial_expected_head": "5687be97c5a532357446bd6867132468ee27da93"
+        },
+        {
+          "worker_key": "w04",
+          "assignment_id": "blackchpok-maxdev-v1-w04-g1",
+          "generation": 1,
+          "owner": "blackchpok-maxdev-v1/w04",
+          "work_item": "AUTO-W04-TOOL-BUDGET",
+          "branch": "automation/w04-tool-budget",
+          "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
+          "run_receipt_path": "docs/automation_runs/w04.json",
+          "depends_on": [
+            "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+          ],
+          "state": "ready",
+          "execution_profile": "public/synthetic review only; no new activation",
+          "next_action": "Перевір eager_schemas: перша завелика external schema не повинна безпідставно прибирати пізніші інструменти, які вміщуються у бюджет. Реалізуй детермінований добір із пріоритетом core/explicitly loaded/discovery tools; збережи точні бюджетні межі, дозволи та семантику виконання. Перевір конкретну втрату доступного інструмента, а не лише число тестів.",
+          "published_head": null,
+          "mission": "Агент, інструменти, планування та виконання задач: доводь цикл створити/виправити/перевірити/скасувати/продовжити до працездатності.",
+          "seed_work_item": "AUTO-W04-TOOL-BUDGET",
+          "seed_paths": [
+            "blackchpok_ide/tool_lazy.py",
+            "tests/test_tool_registry_budget.py"
+          ],
+          "authority": "persistent_until_reassigned_or_revoked",
+          "initial_grant": {
+            "claimed_at": "2026-12-12T21:43:08+00:00",
+            "expires_at": "2026-12-13T01:28:08+00:00",
+            "scope": "historical initial grant; superseded by autonomy policy"
+          },
+          "selection_mode": "self-directed; current task/scope/ready batches recorded in own branch receipt",
+          "integration_cursor": {
+            "last_integrated_source_sha": "5687be97c5a532357446bd6867132468ee27da93",
+            "last_integrated_batch_id": null,
+            "note": "Initial branch seed already in canonical history; no worker implementation batch integrated yet."
+          },
+          "initial_expected_head": "5687be97c5a532357446bd6867132468ee27da93"
+        },
+        {
+          "worker_key": "w05",
+          "assignment_id": "blackchpok-maxdev-v1-w05-g1",
+          "generation": 1,
+          "owner": "blackchpok-maxdev-v1/w05",
+          "work_item": "AUTO-W05-FILES-NAVIGATION",
+          "branch": "automation/w05-files-view",
+          "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
+          "run_receipt_path": "docs/automation_runs/w05.json",
+          "depends_on": [
+            "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+          ],
+          "state": "ready",
+          "execution_profile": "public/synthetic review only; no new activation",
+          "next_action": "Перевір 64 видимі рядки для контракту до128 retained artifacts. Реалізуй легку обмежену навігацію до решти збережених файлів без втрати selection, exact revision, dirty-buffer і refresh fences, не приховуй backend truncation. Збережи відновлення чатів із PR29. Додай потрібні UA/EN ключі у своїй гілці; познач перетин спільного каталогу для інтеграції.",
+          "published_head": null,
+          "mission": "Файли, редактор, результати, навігація й безпечне відновлення робочого простору; реалізовуй завершені користувацькі дії з UA/EN.",
+          "seed_work_item": "AUTO-W05-FILES-NAVIGATION",
+          "seed_paths": [
+            "blackchpok_ide/project_results_view.py",
+            "tests/test_project_results.py"
+          ],
+          "authority": "persistent_until_reassigned_or_revoked",
+          "initial_grant": {
+            "claimed_at": "2026-12-12T21:43:08+00:00",
+            "expires_at": "2026-12-13T01:28:08+00:00",
+            "scope": "historical initial grant; superseded by autonomy policy"
+          },
+          "selection_mode": "self-directed; current task/scope/ready batches recorded in own branch receipt",
+          "integration_cursor": {
+            "last_integrated_source_sha": "9ab2d7a64ff30bf14f45ef83e9f5d7f26fe14fae",
+            "last_integrated_batch_id": "w05-files-navigation-01",
+            "note": "PR #30 incorporated product and test paths. Local lease receipts stayed on worker branches."
+          },
+          "initial_expected_head": "5687be97c5a532357446bd6867132468ee27da93"
+        },
+        {
+          "worker_key": "w06",
+          "assignment_id": "blackchpok-maxdev-v1-w06-g1",
+          "generation": 1,
+          "owner": "blackchpok-maxdev-v1/w06",
+          "work_item": "AUTO-W06-STUDIO-CODE",
+          "branch": "automation/w06-studio-code",
+          "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
+          "run_receipt_path": "docs/automation_runs/w06.json",
+          "depends_on": [
+            "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+          ],
+          "state": "ready",
+          "execution_profile": "public/synthetic review only; no new activation",
+          "next_action": "Додай chat-bound read-only відображення звичайної code-сесії CodeMesh у наявному embedded Studio на підставі справжніх snapshot-контрактів. Зараз MeshSession підтримує code і mixed, а Studio-підключення обмежене mixed; звір актуальний код. Розділяй pieces_verified, accepted, delivered і payment; без вигаданих станів. Реалізуй потрібні host glue і нові переклади у своїй гілці; познач спільні файли для інтеграції. Жодних окремих вікон.",
+          "published_head": null,
+          "mission": "Embedded Live Studio та відображення реального перебігу code/mixed/media-задач; функціональні контроли, збережені чати, продуктивність і доступність.",
+          "seed_work_item": "AUTO-W06-STUDIO-CODE",
+          "seed_paths": [
+            "blackchpok_ide/live_studio.py",
+            "blackchpok_ide/live_studio_state.py",
+            "tests/test_live_studio_state.py"
+          ],
+          "authority": "persistent_until_reassigned_or_revoked",
+          "initial_grant": {
+            "claimed_at": "2026-12-12T21:43:08+00:00",
+            "expires_at": "2026-12-13T01:28:08+00:00",
+            "scope": "historical initial grant; superseded by autonomy policy"
+          },
+          "selection_mode": "self-directed; current task/scope/ready batches recorded in own branch receipt",
+          "integration_cursor": {
+            "last_integrated_source_sha": "5687be97c5a532357446bd6867132468ee27da93",
+            "last_integrated_batch_id": null,
+            "note": "Initial branch seed already in canonical history; no worker implementation batch integrated yet."
+          },
+          "initial_expected_head": "5687be97c5a532357446bd6867132468ee27da93"
+        },
+        {
+          "worker_key": "w07",
+          "assignment_id": "blackchpok-maxdev-v1-w07-g1",
+          "generation": 1,
+          "owner": "blackchpok-maxdev-v1/w07",
+          "work_item": "AUTO-W07-IMPACT-GATES",
+          "branch": "automation/w07-impact-gates",
+          "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
+          "run_receipt_path": "docs/automation_runs/w07.json",
+          "depends_on": [
+            "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+          ],
+          "state": "ready",
+          "execution_profile": "public/synthetic review only; no new activation",
+          "next_action": "Перевір verification_plan: path-critical правила мають враховувати також уражені reverse dependencies, навіть якщо їхній risk tag normal. Реалізуй правильну ескалацію до необхідного повного gate за графом залежностей. Збережи frozen quality contract і remote-only виконання, не послаблюй перевірки. Це код планувальника перевірок, не роль для повторних запусків CI.",
+          "published_head": null,
+          "mission": "Залежності, планування, інкрементальні зміни й quality contracts CodeMesh; реалізовуй відповідний runtime, а не роль повторного запуску тестів.",
+          "seed_work_item": "AUTO-W07-IMPACT-GATES",
+          "seed_paths": [
+            "blackchpok_ide/codemesh_impact.py",
+            "tests/test_codemesh_incremental.py"
+          ],
+          "authority": "persistent_until_reassigned_or_revoked",
+          "initial_grant": {
+            "claimed_at": "2026-12-12T21:43:08+00:00",
+            "expires_at": "2026-12-13T01:28:08+00:00",
+            "scope": "historical initial grant; superseded by autonomy policy"
+          },
+          "selection_mode": "self-directed; current task/scope/ready batches recorded in own branch receipt",
+          "integration_cursor": {
+            "last_integrated_source_sha": "1f766738739bb61a0e52c858ccd945adfd998518",
+            "last_integrated_batch_id": "w07-g1-impact-gates-01",
+            "note": "PR #30 incorporated product and test paths. Local lease receipts stayed on worker branches."
+          },
+          "initial_expected_head": "5687be97c5a532357446bd6867132468ee27da93"
+        },
+        {
+          "worker_key": "w08",
+          "assignment_id": "blackchpok-maxdev-v1-w08-g1",
+          "generation": 1,
+          "owner": "blackchpok-maxdev-v1/w08",
+          "work_item": "AUTO-W08-CAPACITY-FRESHNESS",
+          "branch": "automation/w08-capacity-freshness",
+          "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
+          "run_receipt_path": "docs/automation_runs/w08.json",
+          "depends_on": [
+            "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+          ],
+          "state": "ready",
+          "execution_profile": "public/synthetic review only; no new activation",
+          "next_action": "Перевір CapacityMonitor.snapshot() при зупиненому sampling: cached availability має чесно відображати прострочене спостереження згідно admission lease. Реалізуй unavailable/recovery/owner-busy/stop переходи без розширення admission або прихованого запуску роботи. CPU sampling не є дозволом чи доказом GPU-готовності.",
+          "published_head": null,
+          "mission": "Ресурси, provider admission, owner-first scheduling, готовність і відновлення виконання; показуй фактичні CPU/GPU/model capability без вигаданого доступу.",
+          "seed_work_item": "AUTO-W08-CAPACITY-FRESHNESS",
+          "seed_paths": [
+            "blackchpok_ide/codemesh_capacity.py",
+            "tests/test_provider_admission.py"
+          ],
+          "authority": "persistent_until_reassigned_or_revoked",
+          "initial_grant": {
+            "claimed_at": "2026-12-12T21:43:08+00:00",
+            "expires_at": "2026-12-13T01:28:08+00:00",
+            "scope": "historical initial grant; superseded by autonomy policy"
+          },
+          "selection_mode": "self-directed; current task/scope/ready batches recorded in own branch receipt",
+          "integration_cursor": {
+            "last_integrated_source_sha": "17338d28d72c0342b96a31eb1d3b8d7e213e09a1",
+            "last_integrated_batch_id": "w08-atomic-candidate-completion-02",
+            "note": "PR #30 incorporated product and test paths. Local lease receipts stayed on worker branches."
+          },
+          "initial_expected_head": "5687be97c5a532357446bd6867132468ee27da93"
+        },
+        {
+          "worker_key": "w09",
+          "assignment_id": "blackchpok-maxdev-v1-w09-g1",
+          "generation": 1,
+          "owner": "blackchpok-maxdev-v1/w09",
+          "work_item": "AUTO-W09-DELIVERY-PREFLIGHT",
+          "branch": "automation/w09-delivery-preflight",
+          "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
+          "run_receipt_path": "docs/automation_runs/w09.json",
+          "depends_on": [
+            "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+          ],
+          "state": "ready",
+          "execution_profile": "public/synthetic review only; no new activation",
+          "next_action": "Реалізуй чисту all-file preflight перевірку delivery manifest: дозволені шляхи, поточні preimages, передані editor-state metadata та immutable staged blobs. Відхиляй missing/stale/dirty target до записів і повертай конкретні конфлікти. Це готова складова наступної recoverable delivery transaction; не застосовуй workspace-записи без окремо завершених recovery/group-evidence/editor gates, не видавай preflight за завершений S2.",
+          "published_head": null,
+          "mission": "Збірка та доставка коду/медіа, editor preflight, recoverable apply і перевірювані результати; доводь складові S2/S3 до повного дозволеного сценарію.",
+          "seed_work_item": "AUTO-W09-DELIVERY-PREFLIGHT",
+          "seed_paths": [
+            "blackchpok_ide/codemesh_delivery.py",
+            "tests/test_codemesh.py"
+          ],
+          "authority": "persistent_until_reassigned_or_revoked",
+          "initial_grant": {
+            "claimed_at": "2026-12-12T21:43:08+00:00",
+            "expires_at": "2026-12-13T01:28:08+00:00",
+            "scope": "historical initial grant; superseded by autonomy policy"
+          },
+          "selection_mode": "self-directed; current task/scope/ready batches recorded in own branch receipt",
+          "integration_cursor": {
+            "last_integrated_source_sha": "c1c8f226794ae93e4aa063a6bcc9c75875787b49",
+            "last_integrated_batch_id": "w09-g1-delivery-preflight-01",
+            "note": "PR #30 incorporated product and test paths. Local lease receipts stayed on worker branches."
+          },
+          "initial_expected_head": "5687be97c5a532357446bd6867132468ee27da93"
+        }
+      ],
+      "integration_policy": "Workers self-select coherent implementation batches and publish code plus their own receipt on stable branches, optionally one draft PR to automation/agent-runtime. The coordinator alone writes canonical status/rules/workflows, pins each ready batch source SHA, reconciles runtime/UI overlaps, adds the required central checkpoint and merges one reviewed integration package after applicable CI. A moving worker branch does not authorize unreviewed newer commits; the existing integration checkpoint gate remains unchanged.",
+      "lease_policy": "Each active run acquires a <=4-hour expected-head, non-forced lease in its own branch receipt, respecting other live run nonces and unpublished work. Role assignments persist until reassigned/revoked; their old initial expiry is superseded. No idle heartbeat commits. An immutable ready source SHA remains available while the worker continues fast-forward on the same branch. CAS on one branch does not lock files across branches. initial_expected_head records branch creation only; each run must use a freshly observed live remote head for CAS, not require the seed to remain current.",
+      "validation_note": "Coordinator checks unique worker/branch/receipt identity, role revocation state, actual refs/dependencies and per-run lease ownership. Scope is advisory; inspect changed paths, overlaps and contracts at pinned SHAs rather than claiming disjoint file locks. Standard tools/project_state.py --check does not validate the automation-team extension, live runs, leases or GitHub results.",
+      "authorization_limits": "User authorized this project automation team, code changes and checked integration. All existing actual-hardware acceptance, main/production/migration/payment and previously blocked full-document publication gates remain unchanged.",
+      "notifications": "Short Ukrainian updates only for substantive published code, integration, changed blocker or required owner action. No repeated unchanged test/status reports.",
+      "completion_rule": "100% requires all canonical requirements/stages/gates and actual release acceptance evidence, then pause the team. A worker independently selects other ready code when its initial task is done/blocked; no automatic self-pause after two attempts at one blocked task. Do not invent progress or busywork.",
+      "runtime_observations": [
+        {
+          "worker_key": "w07",
+          "scheduled_for": "2026-12-12T21:47:00+00:00",
+          "started_at": "2026-12-12T21:43:40.686596+00:00",
+          "completed_at": "2026-12-12T21:43:53.673533+00:00",
+          "result": "Initial scheduled run reported unavailable list_agent_models/collaboration tools, made no code change and paused under the overly strict model prerequisite. This is not a verified absence of GitHub editing capability.",
+          "resolution": "Coordinator removed that self-imposed model-only stop rule from all ten task prompts and re-enabled the worker. Astra remains preferred; direct execution by the available scheduled model is allowed. No later code execution is claimed by this setup record.",
+          "observed_at": "2026-12-12T21:48:19+00:00"
+        }
+      ],
+      "autonomy_authorized_at": "2026-12-12T21:56:45+00:00",
+      "autonomy_policy": {
+        "mode": "roadmap-driven self-directed implementation",
+        "user_instruction": "Ну вони самі вирішують що робити? Треба щоб була свобода дій",
+        "decisions_without_new_owner_approval": "Choose and refine ready roadmap tasks, priorities, architecture, necessary refactors and dependencies, implementation approach, focused verification and ordinary branch publication within existing project authorization. Initial work items and seed_paths are starting hints, not a permanent file or task cage.",
+        "task_selection": "First preserve/finish useful existing work; then choose the highest-value unblocked behavior by roadmap dependencies, broken user flows and integration needs. Prefer the role's mission, but take complementary ready work elsewhere when blocked or exhausted. Read peers' current receipts/PRs and record task, requirement/stage IDs, rationale, dependencies and actual changed paths in the worker's own receipt.",
+        "scope_policy": "Workers may edit the production, tests, UI glue, translations and supporting files necessary for a coherent implementation on their own isolated branches. Prefer complementary tasks and minimize overlap. Shared runtime paths are integration hotspots, not automatic edit prohibitions. Canonical checkpoint/rules/workflow files remain coordinator-owned.",
+        "overlap_policy": "Per-branch leases protect only that branch; self-selection is best-effort coordination, not a global file lock. If useful changes overlap, record the overlap and interface assumptions, do not overwrite peer branches, and let the coordinator reconcile compatible code at immutable SHAs. Do not duplicate an already active identical task when independent useful work is available.",
+        "continued_work": "A ready batch freezes its recorded SHA, not the entire worker branch. Preserve append-only ready_batches with base_sha, source_sha, affected_paths, task/roadmap IDs, checks and dependencies. A worker may continue by fast-forward commits on the same branch without waiting for a new generation. The coordinator pins the intended batch SHA, reviews exactly that range and integrates or explicitly supersedes it without consuming unreviewed newer commits. Keep predecessor batch dependencies explicit: a descendant of a rejected batch is not independent. Publish corrective descendants or separately based independent work without rewriting advertised history. The coordinator advances a per-worker integration_cursor only after checked integration.",
+        "blockage_policy": "A completed seed task, elapsed old assignment grant, missing preferred model or a batch awaiting integration is not a reason to pause. Choose another ready implementation. Pause only for explicit owner instruction, verified whole-project acceptance, or an actual access/environment/authorization blocker that prevents all useful authorized work; record the concrete requirement once and resume when it changes.",
+        "generation_policy": "Role authority persists until explicitly reassigned/revoked in the canonical registry. generation changes on reassignment/revocation, not every chosen task. A per-run branch lease remains time-bounded to at most four hours; inspect prior work and live refs before taking over an expired lease. Do not steal a live run or discard its changes."
+      },
+      "coordinator_owned_paths": [
+        "AGENTS.md",
+        "docs/project_state.json",
+        "docs/PROJECT_STATUS.md",
+        "docs/MASTER_ROADMAP.md",
+        "docs/S1_RUNTIME_AND_RESULTS.md",
+        ".github/workflows/",
+        "tools/project_state.py",
+        "tools/test_project_state.py"
+      ],
+      "integration_hotspots": [
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/tabs.py",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/i18n.py",
+        "blackchpok_ide/locale_uk_en.json",
+        "run_tests.py"
+      ],
+      "pending_integration": {
+        "candidate_code_sha": "af37e628b2cc93c576899fadad5e92d6628b732b",
+        "base_sha": "49cd9f1221afacf9c4526ca3d651382319204b35",
+        "state": "awaiting_exact_head_ci",
+        "batches": [
+          {
+            "worker_key": "w05",
+            "batch_id": "w05-files-navigation-01",
+            "source_sha": "9ab2d7a64ff30bf14f45ef83e9f5d7f26fe14fae",
+            "receipt_head": "4275edc12de852e3c4427ed5b325caaba3402076"
+          }
+        ],
+        "next_action": "Open or find the integration PR and check exact head CI/review; keep cursor unchanged until merge."
+      }
+    }
   },
   "release_acceptance": {
     "status": "open"
@@ -2720,20 +3515,15 @@
     "note": "No production activation, migration, live rewards/transfers or main merge is granted by this progress record."
   },
   "ci_snapshot": {
-    "subject_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
-    "observed_at": "2026-12-12T21:12:27+00:00",
+    "subject_sha": "3674f431badbf67828e6059fc5ea75a5bbd9f9d1",
+    "observed_at": "2026-12-13T08:43:49+00:00",
     "successful_jobs": 13,
     "failed_jobs": 0,
     "cancelled_jobs": 0,
     "pending_jobs": 0,
     "evidence_ids": [
-      "ci-linux-a3a9",
-      "ci-windows-a3a9",
-      "ci-macos-security-a3a9",
-      "ci-snapshot-a3a9",
-      "ci-source-f436",
-      "ci-i18n-f436"
+      "ci-pr30-merge"
     ],
-    "note": "Latest product-code integration passed all four push workflows/13 jobs; the source PR passed all five workflows/16 jobs including the three-platform bilingual catalog. Exact source/integration tree equality is recorded. Later documentation-only handoff commits do not change this product baseline. Windows has one explicit POSIX-only test skip. Actual-model/GPU, full macOS GUI and release acceptance remain separate. Recheck live refs, PR and CI before new work."
+    "note": "This records PR #30 integration. Check new long-chat candidate CI separately."
   }
 }

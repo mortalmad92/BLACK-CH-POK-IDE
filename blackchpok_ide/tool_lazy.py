@@ -468,11 +468,16 @@ class LazyToolRouter:
         self._all = fresh
         self._rebuild_cards(specs or {})
 
-        total_tokens = self._cost(list(fresh.values()), token_counter)
+        # Cache estimates, not the caller's potentially model-bound counter.
+        self._schema_costs = {name: self._cost([item], token_counter)
+                              for name, item in fresh.items()}
+        total_tokens = sum(self._schema_costs.values())
         over_count = len(fresh) > self._max_eager
         over_budget = bool(budget_tokens) and total_tokens > int(budget_tokens)
         self._lazy = not force_full and (over_count or over_budget)
         self._budget = int(budget_tokens or 0)
+        self._discovery_cost = (self._cost(control_schemas(), token_counter)
+                                if self._lazy and self._budget > 0 else 0)
         if force_full and (over_count or over_budget):
             why = []
             if over_budget:
@@ -580,12 +585,11 @@ class LazyToolRouter:
         selected = list(mandatory)
         remaining = self._budget
         if remaining > 0:
-            for name in mandatory:
-                remaining -= self._cost([self._all[name]], None)
+            remaining -= self._discovery_cost + sum(self._schema_costs[n] for n in mandatory)
             for name in external:
-                cost = self._cost([self._all[name]], None)
-                if remaining - cost < 0:
-                    break
+                cost = self._schema_costs[name]
+                if cost > remaining:
+                    continue
                 selected.append(name)
                 remaining -= cost
         else:

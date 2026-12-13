@@ -179,8 +179,12 @@ class SwarmP2PEngine:
         authenticated_control: bool = False,
     ) -> None:
         self.node = node
-        self.port = int(port) if int(port) > 0 else random.randint(25000, 62000)
         self.relay_only = relay_only is True
+        # Local port zero requests an atomic ephemeral bind. Picking a random
+        # number in user space can select a busy or OS-reserved port.
+        self.port = int(port)
+        if self.port < 0 or (not self.relay_only and self.port == 0):
+            self.port = random.randint(25000, 62000)
         self.authenticated_control = authenticated_control is True
         if self.authenticated_control and not self.relay_only:
             raise ValueError("Authenticated control requires local relay mode.")
@@ -259,6 +263,7 @@ class SwarmP2PEngine:
             def setup(self):
                 self.request.settimeout(5)
                 super().setup()
+                install_bounded_input(self)
 
             def _send_json(self, code: int, obj: Any) -> None:
                 body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -269,6 +274,8 @@ class SwarmP2PEngine:
                 self.wfile.write(body)
 
             def do_GET(self) -> None:
+                if engine_ref.relay_only and not self.server.admit(self.request):
+                    return
                 if self.path == "/health" and engine_ref.relay_only:
                     self._send_json(200, engine_ref._relay_health())
                     return
@@ -310,6 +317,8 @@ class SwarmP2PEngine:
                     try:
                         response = control_response(self, engine_ref._control_session,
                                                     engine_ref._relay_health)
+                    except TimeoutError:
+                        return
                     except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
                         self._send_json(403, {"error": "Control request refused"})
                         return
@@ -328,7 +337,12 @@ class SwarmP2PEngine:
                     self._send_json(413, {"error": "Payload too large (max 256 KB)"})
                     return
                 try:
-                    data = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                    raw = self.rfile.read(length)
+                    if len(raw) != length:
+                        raise ValueError("Incomplete request body")
+                    if engine_ref.relay_only and not self.server.admit(self.request):
+                        return
+                    data = json.loads(raw.decode("utf-8")) if length else {}
                 except (ValueError, RecursionError):
                     self._send_json(400, {"error": "Invalid JSON body"})
                     return
@@ -405,7 +419,7 @@ class SwarmP2PEngine:
             def log_message(self, _fmt: str, *_args: Any) -> None:
                 return
 
-        from .chain_http import LocalChainHTTPServer
+        from .chain_http import LocalChainHTTPServer, install_bounded_input
         if self.relay_only:
             server_type = LocalChainHTTPServer
         else:
@@ -418,7 +432,7 @@ class SwarmP2PEngine:
             try:
                 self._server = server_type(("127.0.0.1", cand_port), _SwarmHandler)
                 self._server.timeout = 0.15
-                self.port = cand_port
+                self.port = self._server.server_port
                 break
             except OSError:
                 continue

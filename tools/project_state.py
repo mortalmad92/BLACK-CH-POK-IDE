@@ -496,6 +496,8 @@ def main(argv=None):
     try:
         if args.check or args.resume:
             state, _roadmap = check()
+            if args.resume and hasattr(sys.stdout, "reconfigure"):
+                sys.stdout.reconfigure(encoding="utf-8")
             print(resume(state) if args.resume else "Project state OK: 47 requirements, 8 stages, 5 gates; generated dashboard is current.")
         else:
             roadmap = read_roadmap(ROOT / ROADMAP_PATH)

@@ -126,6 +126,37 @@ class WorkspaceDockTests(unittest.TestCase):
         self.root.update()
         self.assertIs(ui.live_studio, studio)
 
+    def test_code_studio_is_read_only_and_chat_scoped(self):
+        from blackchpok_ide import theme, i18n
+        from blackchpok_ide.live_studio import LiveStudio
+        from blackchpok_ide.codemesh_session import MeshSession
+        from blackchpok_ide.codemesh_coordinator import MeshCoordinator
+        from unittest.mock import patch
+        theme.Theme(self.root)
+        active = ["a"]
+        panel = LiveStudio(self.root, queue=SimpleNamespace(tasks=[], paused=False),
+                           chat_id_provider=lambda: active[0], on_close=Mock())
+        panel.pack(fill="both", expand=True)
+        self.root.deiconify()
+        self.root.update()
+        session = MeshSession(object.__new__(MeshCoordinator))
+        session._publish("pieces_verified", dict(total=3, counts={"verified": 3}))
+        panel.attach_session(session, chat_id="a")
+        panel._source.set("mixed")
+        for lang in ("uk", "en"):
+            with patch.object(i18n, "_CURRENT_LANG", lang):
+                panel._language_changed()
+                panel.refresh()
+                self.assertIn("3 / 3", panel._summary.get())
+                self.assertIn(i18n.tr("studio.code_verified"), panel._detail.get())
+                self.assertEqual(panel._cost.get(), "")
+                self.assertEqual(len(panel.canvas.find_all()), 1)
+        active[0] = "b"
+        panel.refresh()
+        self.assertNotIn("3 / 3", panel._summary.get())
+        self.assertEqual(panel._source.get(), "local")
+        self.assertIsNone(session._thread)
+
     def test_live_studio_bilingual_and_chat_scoped(self):
         from blackchpok_ide import theme, i18n, queue_engine as q
         from blackchpok_ide.live_studio import LiveStudio

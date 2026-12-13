@@ -9,7 +9,7 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 from . import theme, i18n
-from .live_studio_state import local_snapshot, mixed_snapshot
+from .live_studio_state import code_snapshot, local_snapshot, mixed_snapshot
 
 SESSION_STATES = frozenset(("no_chat","limit","unavailable","observed","paused",
     "blocked","error","canceled","mixed_claims_complete","network_wait",
@@ -94,11 +94,12 @@ class LiveStudio(tk.Frame):
         """Explicit local host attachment; never start or stop a session here."""
         if session is not None:
             from .codemesh_session import MeshSession
+            from .codemesh_coordinator import MeshCoordinator
             from .codemesh_mixed_coordinator import MixedCoordinator
-            if not isinstance(session,MeshSession) or not isinstance(session.coordinator,MixedCoordinator):
-                raise ValueError("Expected existing mixed session")
+            if not isinstance(session,MeshSession) or not isinstance(session.coordinator, (MeshCoordinator, MixedCoordinator)):
+                raise ValueError("Expected existing CodeMesh session")
         if session is not None and (not isinstance(chat_id,str) or not chat_id):
-            raise ValueError("Mixed session requires a chat owner")
+            raise ValueError("CodeMesh session requires a chat owner")
         self._session=session
         self._session_chat=chat_id if session is not None else ""
         self._source.set("local")
@@ -150,7 +151,9 @@ class LiveStudio(tk.Frame):
             if not available:
                 self._source.set("local")
             if self._source.get()=="mixed" and available:
-                snapshot=mixed_snapshot(self._session.snapshot())
+                from .codemesh_coordinator import MeshCoordinator
+                project = code_snapshot if isinstance(self._session.coordinator, MeshCoordinator) else mixed_snapshot
+                snapshot=project(self._session.snapshot())
             else:
                 snapshot=local_snapshot(self.queue,owner)
         except (ValueError,TypeError,AttributeError,KeyError,RuntimeError):
@@ -182,6 +185,15 @@ class LiveStudio(tk.Frame):
             if snapshot.total is not None else i18n.tr("studio.unknown_total"))
         self._progress.configure(maximum=max(1,snapshot.total or 0),value=snapshot.done)
         detail=i18n.tr("studio.session."+(snapshot.state if snapshot.state in SESSION_STATES else "default"))
+        if snapshot.source=="code":
+            if snapshot.total is not None:
+                self._summary.set(i18n.tr("studio.code_counts", done=snapshot.done,
+                    total=snapshot.total, leased=snapshot.active, rejected=snapshot.failed))
+            if snapshot.state=="pieces_verified":
+                detail=i18n.tr("studio.code_verified")
+            if snapshot.state=="canceled":
+                detail+=" "+i18n.tr("studio.remote_cancel_unknown")
+            detail=i18n.tr("studio.testnet_detail",detail=detail)
         if snapshot.source=="mixed":
             if snapshot.state=="canceled":
                 detail+=" "+(i18n.tr("studio.remote_cancel_unknown")
@@ -198,6 +210,8 @@ class LiveStudio(tk.Frame):
         else:
             self._cost.set("")
         empty_message=detail if snapshot.total is None or snapshot.state=="no_chat" else None
+        if snapshot.source=="code" and snapshot.total is not None:
+            empty_message=i18n.tr("studio.code_aggregate")
         self._draw(snapshot.nodes,empty_message=empty_message)
         if scope!=self._graph_scope:
             self._reset_viewport()
