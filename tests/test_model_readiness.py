@@ -1104,4 +1104,43 @@ class RequestBudgetAdmissionTests(unittest.TestCase):
         with self.assertRaises(agent.ContextBudgetError):
             agent.AgentRunner._limit_request_answer(runner,[{"role":"user","content":"x"*1024}],None,2048)
         runner.session.context_limit=0
-        self.assertIsNone(agent.AgentRunner._limit_request_answer(runner,messages,None,None))
+        self.assertIsNone(agent.AgentRunner._limit_request_answer(runner,messages,None,None,default=None))
+
+
+class ContextTelemetryBoundaryTests(unittest.TestCase):
+    def test_scaled_breakdown_matches_measured_total_for_small_values(self):
+        from blackchpok_ide import context_stats as s
+        for target in range(1,30):
+            for weights in ((1,1,0),(10,9,1),(100,0,10)):
+                result=s.ContextBreakdown(*weights).scaled(target)
+                self.assertEqual(result.estimated_total,target)
+                self.assertEqual(result.total_tokens,target)
+                self.assertGreaterEqual(result.messages_tokens,0)
+
+    def test_missing_usage_does_not_reuse_previous_measurement(self):
+        from blackchpok_ide import context_stats as s
+        stats=s.ContextStats()
+        stats.add(s.StepStats(prompt_tokens=100))
+        stats.update_breakdown(system_prompt="fixture")
+        stats.add(s.StepStats())
+        self.assertEqual(stats.last_prompt_tokens,0)
+        self.assertEqual(stats.breakdown.total_tokens,0)
+
+    def test_multimodal_stats_exclude_encoded_bytes(self):
+        from blackchpok_ide import context_stats as s,context_budget as c
+        messages=[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,"+"A"*100000}}]}]
+        with patch.object(s,"_TOKEN_COUNTER",side_effect=AssertionError("encoded bytes counted")) as counter:
+            self.assertEqual(s.estimate_messages(messages),c.IMAGE_TOKEN_RESERVE+c.PER_MESSAGE_OVERHEAD)
+            counter.assert_not_called()
+
+    def test_trimming_does_not_convert_structured_content_to_text(self):
+        from blackchpok_ide import agent
+        with tempfile.TemporaryDirectory() as folder:
+            session=agent.AgentSession(SimpleNamespace(),Path(folder))
+            parts=[{"type":"text","text":"x"*1000},{"type":"image_url","image_url":{"url":"fixture"}}]
+            target={"role":"user","content":"y"*1000}
+            session.messages=[{"role":"user","content":parts},target]
+            session.pending_images=["fixture.png"]
+            session._clip_oversized_messages(10)
+            self.assertIs(session.messages[0]["content"],parts)
+            self.assertEqual(target["content"],"y"*1000)

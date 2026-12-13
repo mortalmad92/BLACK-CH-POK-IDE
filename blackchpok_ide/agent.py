@@ -1140,8 +1140,10 @@ class AgentSession:
         if budget <= 0 or budget >= 10**8:
             return
         for message in self.messages:
-            body = str(message.get("content") or "")
-            if not body:
+            body=message.get("content")
+            # Do not turn structured image parts into a truncated string or
+            # silently remove the active visual user's instructions.
+            if not isinstance(body,str) or not body or message is self._visual_pin():
                 continue
             share = self._tokens_in(body)
             if share <= budget:
@@ -1164,12 +1166,15 @@ class AgentSession:
         запит, і без нього стискання недораховувало його токени.
         """
         total = 0
-        for message in [self.system_message(), *self.messages]:
-            body = str(message.get("content") or "")
-            total += self._tokens_in(body)
-        tail = self.context_tail()
+        messages=[self.system_message(),*self.messages]
+        tail=self.context_tail()
         if tail is not None:
-            total += self._tokens_in(str(tail.get("content") or ""))
+            messages.append(tail)
+        total=context_budget.estimate_request_tokens(messages,counter=current_token_counter())
+        # Prepared images live outside history. Count pending and cached
+        # identities once; encoded bytes must never reach the text tokenizer.
+        image_paths=set(getattr(self,"pending_images",()))|set(getattr(self,"_image_parts",{}))
+        total+=len(image_paths)*context_budget.IMAGE_TOKEN_RESERVE
         if with_tools:
             total += self._tools_tokens()
         return total + getattr(self, "_recall_reserve", 0)

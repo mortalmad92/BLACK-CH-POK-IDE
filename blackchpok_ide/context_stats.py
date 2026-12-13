@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-02/05 QA-01 context breakdown and multimodal request accounting.
+# Remaining: provider-specific vision token measurement, telemetry validation and physical UI acceptance.
 """Статистика контексту: кроки, токени, швидкість і заповнення вікна.
 
 Дані беруться з відповідей сервера моделі, а не вигадуються:
@@ -190,14 +193,14 @@ class ContextBreakdown:
         estimate = self.estimated_total
         if target <= 0 or estimate <= 0:
             return self
-        if abs(estimate - target) <= max(4, target * 0.02):
-            return ContextBreakdown(self.system_tokens, self.tools_tokens,
-                                    self.messages_tokens, target)
-        factor = target / estimate
-        system = int(round(self.system_tokens * factor))
-        tools = int(round(self.tools_tokens * factor))
-        messages = max(0, target - system - tools)
-        return ContextBreakdown(system, tools, messages, target)
+        # Integer largest-remainder allocation preserves the measured total
+        # even for small totals and avoids creating a negative remainder.
+        weights=(self.system_tokens,self.tools_tokens,self.messages_tokens)
+        divisions=[divmod(value*target,estimate) for value in weights]
+        parts=[quotient for quotient,_ in divisions]
+        for index in sorted(range(3),key=lambda i:divisions[i][1],reverse=True)[:target-sum(parts)]:
+            parts[index]+=1
+        return ContextBreakdown(*parts,target)
 
     @property
     def parts(self) -> list[tuple[str, int]]:
@@ -285,13 +288,13 @@ class ContextStats:
     def add(self, step: StepStats) -> None:
         self.steps.append(step)
         self.tool_calls += max(0, int(step.tool_calls))
-        if step.prompt_tokens:
-            # Останній запит — найкраща оцінка поточного розміру контексту,
-            # бо історія лише додається.
-            self.last_prompt_tokens = step.prompt_tokens
-            # Частини теж мають відповідати останньому запиту.
-            if self.breakdown.estimated_total:
-                self.breakdown = self.breakdown.scaled(step.prompt_tokens)
+        # Do not label the previous request's measurement as the current one
+        # when the new provider response lacks usage.
+        self.last_prompt_tokens = max(0,step.prompt_tokens)
+        if self.last_prompt_tokens and self.breakdown.estimated_total:
+            self.breakdown = self.breakdown.scaled(self.last_prompt_tokens)
+        elif not self.last_prompt_tokens:
+            self.breakdown = ContextBreakdown()
 
     def update_breakdown(self, *, system_prompt: str = "", tools: Iterable[Any] = (),
                          messages: Iterable[dict[str, Any]] = ()) -> ContextBreakdown:
@@ -494,11 +497,7 @@ def estimate_is_exact() -> bool:
 
 def estimate_messages(messages: Iterable[dict[str, Any]]) -> int:
     """Оцінити розмір списку повідомлень у токенах (для планування)."""
-    total = 0
-    for message in messages or []:
-        total += estimate_tokens(str(message.get("content") or ""))
-        total += 4  # службові токени ролі й роздільників
-    return total
+    return context_budget.estimate_request_tokens(messages or (),counter=_TOKEN_COUNTER)
 
 
 def parse_usage(result: Any) -> StepStats:
