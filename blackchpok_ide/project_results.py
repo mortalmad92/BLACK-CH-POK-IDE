@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-08 validate untrusted projection types and refuse malformed evidence without exceptions.
 """Bounded local file results from actual executor observations.
 
 These records describe file revisions, not task acceptance or permission to
@@ -52,7 +54,8 @@ class FileArtifact:
     before_sha256: str = ""
 
     def __post_init__(self):
-        if (not _valid_path(self.path) or self.state not in STATES
+        if (any(type(value) is not str for value in (self.state,self.status,self.origin,self.source_check,self.before_state))
+                or not _valid_path(self.path) or self.state not in STATES
                 or self.status not in STATUSES or self.origin not in ORIGINS
                 or self.source_check not in SOURCE_CHECKS
                 or self.before_state not in {"", "present", "missing", "unavailable"}
@@ -127,7 +130,7 @@ def source_check(details: dict) -> str:
     """Classify executor validation, without interpreting its display text."""
     if details.get("operation_replayed") is True:
         value = details.get("operation_recorded_source_check")
-        return value if value in SOURCE_CHECKS else "not_checked"
+        return value if type(value) is str and value in SOURCE_CHECKS else "not_checked"
     validation = details.get("validation")
     if not isinstance(validation, dict):
         return "not_checked"
@@ -136,7 +139,7 @@ def source_check(details: dict) -> str:
     if validation.get("ok") is False:
         diagnostics = validation.get("diagnostics")
         if (isinstance(diagnostics, list) and diagnostics
-                and all(isinstance(item, dict) and item.get("code") in
+                and all(isinstance(item, dict) and isinstance(item.get("code"),str) and item.get("code") in
                         {"PYTHON_SYNTAX", "JSON_SYNTAX", "JAVASCRIPT_SYNTAX"}
                         for item in diagnostics)):
             return "failed"
@@ -174,7 +177,7 @@ def artifact_from_details(tool: str, ok: bool, details: Any) -> FileArtifact | N
     state = details.get("after_state")
     before = (details.get("operation_recorded_before_state") if restored
               else details.get("before_state"))
-    if state not in {"present", "missing"} or before not in {"present", "missing"}:
+    if type(state) is not str or type(before) is not str or state not in {"present","missing"} or before not in {"present","missing"}:
         return unconfirmed_artifact(path)
     try:
         return FileArtifact(
@@ -217,10 +220,10 @@ def verify_artifact(workspace: Path, artifact: FileArtifact, *, max_bytes: int =
 
 def _verify_artifact(workspace: Path, artifact: FileArtifact, *, max_bytes: int) -> tuple[FileArtifact, int]:
     parse_artifacts((artifact,))
-    if artifact.state == "unavailable":
-        return replace(artifact, status="unavailable"), 0
-    if type(max_bytes) is not int or not 0 <= max_bytes <= MAX_FILE_BYTES:
+    if type(max_bytes) is not int or not 0<=max_bytes<=MAX_FILE_BYTES:
         raise ValueError("Invalid verification budget")
+    if artifact.state=="unavailable":
+        return replace(artifact,status="unavailable"),0
     try:
         current = file_evidence.snapshot(workspace, artifact.path, max_bytes=max_bytes)
     except (OSError, ValueError, RuntimeError):

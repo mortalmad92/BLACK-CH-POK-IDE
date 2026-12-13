@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-02 reject malformed or incomplete classifier output, preserve exact restriction semantics.
 """Provider-neutral semantic routing. The model proposes; policy stays in Python."""
 from __future__ import annotations
 
@@ -59,7 +61,9 @@ class Decision:
 
 def parse_decision(raw: str) -> Decision:
     """Reject malformed or partial decisions rather than guessing their meaning."""
-    body = raw.strip()
+    if type(raw) is not str or len(raw)>16384:
+        raise ValueError("Invalid decision input")
+    body=raw.strip()
     if body.startswith("```json\n") and body.endswith("\n```"):
         body = body[8:-4].strip()
     if len(body) > 8192:
@@ -72,7 +76,9 @@ def parse_decision(raw: str) -> Decision:
                 raise ValueError("Duplicate decision key")
             out[key] = value
         return out
-    obj = json.loads(body, object_pairs_hook=unique_object)
+    def reject_constant(value):
+        raise ValueError("Invalid decision constant")
+    obj=json.loads(body,object_pairs_hook=unique_object,parse_constant=reject_constant)
     keys = {"intent", "goal", "restrictions", "needs_tools", "continuation"}
     if not isinstance(obj, dict) or not keys <= set(obj) <= keys | {"steps", "requirements"}:
         raise ValueError("Invalid decision fields")
@@ -90,6 +96,10 @@ def parse_decision(raw: str) -> Decision:
     requirements = obj.get("requirements", [])
     if not isinstance(requirements, list) or len(requirements) > len(Requirement):
         raise ValueError("Invalid evidence requirements")
+    if (any(type(item) is not str for item in obj["restrictions"]+requirements)
+            or len(set(obj["restrictions"]))!=len(obj["restrictions"])
+            or len(set(requirements))!=len(requirements)):
+        raise ValueError("Invalid decision identifiers")
     return Decision(Intent(obj["intent"]), obj["goal"],
                     frozenset(Restriction(item) for item in obj["restrictions"]),
                     obj["needs_tools"], obj["continuation"], tuple(steps),
@@ -99,7 +109,7 @@ def parse_decision(raw: str) -> Decision:
 def legacy_restrictions(labels: Sequence[str]) -> frozenset[Restriction]:
     typed = {item.value: item for item in Restriction}
     return frozenset(typed.get(label) or LEGACY_LABELS[label]
-                     for label in labels if label in typed or label in LEGACY_LABELS)
+                     for label in labels if isinstance(label,str) and (label in typed or label in LEGACY_LABELS))
 
 
 def standalone_probe(text: str) -> Decision | None:
@@ -120,9 +130,11 @@ def standalone_probe(text: str) -> Decision | None:
     if words and words[0] in {"ну", "well"} and len(words) > 1 and words[1] in greetings:
         words = words[1:]
     greeted = False
-    while words and words[0] in greetings:
-        greeted = True
-        words.pop(0)
+    offset=0
+    while offset<len(words) and words[offset] in greetings:
+        greeted=True
+        offset+=1
+    words=words[offset:]
     remainder = " ".join(words)
     if not (remainder in probes or (greeted and not remainder)):
         return None
@@ -173,10 +185,8 @@ def classify(client: Any, text: str, recent: Sequence[str] = (),
         [{"role": "system", "content": system},
          {"role": "user", "content": json.dumps(data, ensure_ascii=False)}],
         tools=None, temperature=0.0, max_tokens=384)
-    if result.tool_calls or str(result.finish_reason or "").lower() in {
-        "length", "max_tokens", "max_output_tokens", "content_filter",
-        "safety", "cancelled", "error", "incomplete",
-    }:
+    from .agent_runtime import incomplete_reason
+    if result.tool_calls or incomplete_reason(result.finish_reason or ""):
         raise ValueError("Incomplete or non-text routing response")
     return parse_decision(result.content)
 
@@ -223,6 +233,8 @@ def blocked_action(restrictions: frozenset[Restriction], name: str, *,
     """
     if not restrictions:
         return ""
+    if type(name) is not str:
+        return "restricted_capability_unknown"
     rules = (
         (Restriction.NO_COMMANDS, name in _COMMANDS or is_test),
         (Restriction.NO_TESTS, is_test or name == "run_tests"),

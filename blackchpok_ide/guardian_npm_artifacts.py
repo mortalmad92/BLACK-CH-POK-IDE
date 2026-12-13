@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: SEC-01 strict archive member and manifest validation, bounded registry framing and final input checks.
 """Explicit registry archive audit. No npm process, extraction or installation.
 
 An archive audit verifies the bytes returned for a lockfile snapshot. An
@@ -41,7 +43,7 @@ class AuditResult:
 
 
 def review_archive(raw: bytes, integrity: str) -> dict[str, tuple[int, str]]:
-    if not raw or len(raw) > MAX_ARCHIVE:
+    if type(raw) is not bytes or not raw or len(raw)>MAX_ARCHIVE:
         raise PermissionError("npm-archive-size")
     if not guardian_npm._integrity(integrity):
         raise PermissionError("npm-archive-integrity-invalid")
@@ -63,7 +65,9 @@ def review_archive(raw: bytes, integrity: str) -> dict[str, tuple[int, str]]:
         for index, member in enumerate(archive):
             if index >= MAX_MEMBERS:
                 raise PermissionError("npm-member-limit")
-            parts = _portable_parts(member.name)
+            if len(member.name)>4096 or member.name.count("/")>64 or member.size<0:
+                raise PermissionError("npm-member-size")
+            parts=_portable_parts(member.name)
             if parts[0] != "package" or (len(parts) == 1 and not member.isdir()):
                 raise PermissionError("npm-archive-root")
             if parts in names or (not member.isdir() and parts in directories):
@@ -74,6 +78,8 @@ def review_archive(raw: bytes, integrity: str) -> dict[str, tuple[int, str]]:
             names.add(parts)
             directories.update(parents)
             if member.isdir():
+                if member.size:
+                    raise PermissionError("npm-special-member")
                 directories.add(parts)
                 continue
             if not member.isfile() or member.issparse() or member.size > MAX_ARCHIVE:
@@ -95,7 +101,7 @@ def review_archive(raw: bytes, integrity: str) -> dict[str, tuple[int, str]]:
             if parts == ("package", "package.json"):
                 if len(data) > skill_security.MAX_SKILL_BYTES:
                     raise PermissionError("npm-package-manifest-size")
-                manifest = json.loads(data.decode("utf-8"), object_pairs_hook=guardian_npm._unique)
+                manifest = json.loads(data.decode("utf-8"), object_pairs_hook=guardian_npm._unique,parse_constant=guardian_npm._reject_constant)
                 if not isinstance(manifest, dict):
                     raise PermissionError("npm-package-manifest-invalid")
                 scripts = manifest.get("scripts", {})
@@ -133,8 +139,12 @@ def fetch_archive(url: str, deadline: float, remaining: int) -> bytes:
         response = connection.getresponse()
         if response.status != 200 or response.getheader("Content-Encoding", "identity") != "identity":
             raise PermissionError("npm-registry-response")
-        declared = response.getheader("Content-Length")
-        if declared is not None and (not declared.isdecimal() or int(declared) > limit):
+        lengths=response.headers.get_all("Content-Length",[])
+        transfers=response.headers.get_all("Transfer-Encoding",[])
+        if len(lengths)>1 or (lengths and transfers) or (transfers and transfers!=["chunked"]):
+            raise PermissionError("npm-registry-response")
+        declared=lengths[0] if lengths else None
+        if declared is not None and (not declared.isascii() or not declared.isdecimal() or len(declared)>9 or int(declared)>limit):
             raise PermissionError("npm-archive-size")
         data = bytearray()
         while True:
@@ -146,6 +156,8 @@ def fetch_archive(url: str, deadline: float, remaining: int) -> bytes:
             data.extend(block)
             if len(data) > limit:
                 raise PermissionError("npm-archive-size")
+        if monotonic()>=deadline or (declared is not None and len(data)!=int(declared)):
+            raise PermissionError("npm-registry-response")
         return bytes(data)
     finally:
         connection.close()
@@ -157,7 +169,7 @@ def audit(root: Path, *, verify_installed: bool = False) -> AuditResult:
     try:
         root = Path(root).resolve(strict=True)
         manifest_text = skill_security.read_bounded_text(root / "package.json", root)
-        manifest = json.loads(manifest_text, object_pairs_hook=guardian_npm._unique)
+        manifest = json.loads(manifest_text, object_pairs_hook=guardian_npm._unique,parse_constant=guardian_npm._reject_constant)
         if not isinstance(manifest, dict):
             return AuditResult(False, 0, 0, "npm-invalid-manifest")
         lock_text = skill_security.read_bounded_text(root / "package-lock.json", root)
@@ -167,7 +179,7 @@ def audit(root: Path, *, verify_installed: bool = False) -> AuditResult:
         # Validate and use the same immutable snapshot, then check for edits.
         if skill_security.read_bounded_text(root / "package-lock.json", root) != lock_text:
             return AuditResult(False, 0, 0, "npm-lock-changed")
-        packages = json.loads(lock_text, object_pairs_hook=guardian_npm._unique)["packages"]
+        packages = json.loads(lock_text, object_pairs_hook=guardian_npm._unique,parse_constant=guardian_npm._reject_constant)["packages"]
         items = {(item["resolved"], item["integrity"]) for key, item in packages.items() if key}
         total = len(items)
         if not total or total > MAX_ARTIFACTS:
@@ -211,7 +223,7 @@ def audit(root: Path, *, verify_installed: bool = False) -> AuditResult:
                             raise PermissionError("npm-installed-ambiguous-bin")
                         shims[name] = target
             compare_tree(root, set(packages) - {""}, budget, shims=shims)
-        if (skill_security.read_bounded_text(root / "package.json", root) != manifest_text
+        if (monotonic()>=deadline or skill_security.read_bounded_text(root / "package.json", root) != manifest_text
                 or skill_security.read_bounded_text(root / "package-lock.json", root) != lock_text
                 or (root / "npm-shrinkwrap.json").exists()
                 or (root / "npm-shrinkwrap.json").is_symlink()):
@@ -226,5 +238,5 @@ def audit(root: Path, *, verify_installed: bool = False) -> AuditResult:
             reason = "npm-audit-blocked"
         return AuditResult(False, checked, total, reason)
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, EOFError,
-            tarfile.TarError, http.client.HTTPException, zlib.error):
+            tarfile.TarError,http.client.HTTPException,zlib.error,RecursionError,OverflowError):
         return AuditResult(False, checked, total, "npm-audit-unavailable")
