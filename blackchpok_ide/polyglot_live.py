@@ -1,5 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: SEC-01 IDE-06 replace automatic execution with syntax-only notification and native per-revision approval; capability URL, origin checks, argv launch and bounded output.
+# Pass 39: generation-bound browser commands and capability revocation on context changes.
 # Remaining: Full native UI and compiler/GUI acceptance, child-process containment, dependency and workspace transition audit. Batch and unavailable native interpreters require managed terminal.
 from __future__ import annotations
 import hashlib
@@ -52,17 +53,17 @@ pre{margin:0;padding:10px 12px;overflow:auto;max-height:46vh;line-height:1.45;wh
 <pre id="out" class="out-ok">Готово до запуску...</pre></div>
 <div class="panel"><div class="phead"><span>ЖИВИЙ КОД У РЕАЛЬНОМУ ЧАСІ</span><span id="lines">0 рядків</span></div>
 <pre id="code"></pre></div></div><script>
-let lastRev=-1;function esc(s){return String(s||'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
-async function poll(){try{const r=await fetch('api/state');const d=await r.json();if(d.rev!==lastRev){lastRev=d.rev;
+let lastRev=-1,lastGeneration=-1;function esc(s){return String(s||'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
+async function poll(){try{const r=await fetch('api/state');const d=await r.json();if(d.rev!==lastRev){lastRev=d.rev;lastGeneration=d.generation;
 document.getElementById('lang').textContent=d.lang||'Code';document.getElementById('file').textContent=d.rel_path||'Немає файлу';
 document.getElementById('meta').textContent=d.status||'';document.getElementById('rc').textContent=d.rc_text||'';
 const outEl=document.getElementById('out');outEl.className=d.ok?'out-ok':'out-err';outEl.textContent=d.output||'(порожній вивід)';
 const arr=(d.code||'').split('\\n');document.getElementById('lines').textContent=arr.length+' рядків';
 document.getElementById('code').innerHTML=arr.map((ln,i)=>'<span class="ln">'+String(i+1).padStart(3,' ')+'</span>'+esc(ln)).join('\\n');
 document.getElementById('autoBtn').textContent='Автоперевірка: '+(d.auto_run?'ON':'OFF')}}catch(e){}}
-async function triggerRun(g){await fetch('api/run?gui='+(g?'1':'0'),{method:'POST'});setTimeout(poll,150)}
-async function toggleAuto(){await fetch('api/toggle_auto',{method:'POST'});setTimeout(poll,100)}
-async function stopRun(){await fetch('api/stop',{method:'POST'});setTimeout(poll,100)}
+async function triggerRun(g){await fetch('api/run?gui='+(g?'1':'0')+'&generation='+lastGeneration,{method:'POST'});setTimeout(poll,150)}
+async function toggleAuto(){await fetch('api/toggle_auto?generation='+lastGeneration,{method:'POST'});setTimeout(poll,100)}
+async function stopRun(){await fetch('api/stop?generation='+lastGeneration,{method:'POST'});setTimeout(poll,100)}
 setInterval(poll,450);poll();</script></body></html>"""
 MAX_SOURCE_BYTES=skill_security.MAX_SKILL_BYTES
 MAX_OUTPUT_BYTES=64*1024
@@ -77,7 +78,7 @@ class PolyglotLiveServer:
     """
 
     def __init__(self) -> None:
-        self._lock=threading.Lock()
+        self._lock=threading.RLock()
         self._run_lock=threading.Lock()
         self._cancel=threading.Event()
         self._httpd: Optional[ThreadingHTTPServer]=None
@@ -112,7 +113,6 @@ class PolyglotLiveServer:
                 return self.url
             owner=self
             token=secrets.token_urlsafe(32)
-            prefix="/"+token+"/"
 
             class Handler(BaseHTTPRequestHandler):
                 def setup(self):
@@ -139,40 +139,56 @@ class PolyglotLiveServer:
                         self.wfile.write(body)
 
                 def do_GET(self):
-                    if not self._valid_host() or owner._token!=token:
-                        self._send(403)
-                        return
-                    if self.path==prefix+"api/state":
-                        payload=json.dumps(owner.snapshot(),ensure_ascii=False).encode("utf-8")
-                        self._send(200,payload,"application/json; charset=utf-8")
-                    elif self.path==prefix:
-                        self._send(200,_HTML_PAGE.encode("utf-8"),"text/html; charset=utf-8")
-                    else:
-                        self._send(404)
+                    with owner._lock:
+                        prefix="/"+owner._token+"/"
+                        if not self._valid_host() or not owner._token or not self.path.startswith(prefix):
+                            response=(403,)
+                        elif self.path==prefix+"api/state":
+                            payload=json.dumps(owner.snapshot(),ensure_ascii=False).encode("utf-8")
+                            response=(200,payload,"application/json; charset=utf-8")
+                        elif self.path==prefix:
+                            response=(200,_HTML_PAGE.encode("utf-8"),"text/html; charset=utf-8")
+                        else:
+                            response=(404,)
+                    self._send(*response)
 
                 def do_POST(self):
-                    origin=f"http://127.0.0.1:{owner._port}"
-                    lengths=self.headers.get_all("Content-Length",[])
-                    if (not self._valid_host() or owner._token!=token
-                            or self.headers.get_all("Origin",[])!=[origin]
-                            or self.headers.get_all("Transfer-Encoding",[])
-                            or lengths not in ([],["0"])):
-                        self._send(403)
-                        return
-                    path=urlsplit(self.path)
-                    if path.path==prefix+"api/run" and path.query in ("gui=0","gui=1"):
-                        accepted=owner.execute_current(allow_gui=path.query=="gui=1")
-                        self._send(204 if accepted else 409)
-                    elif self.path==prefix+"api/toggle_auto":
-                        with owner._lock:
-                            owner._auto_run=not owner._auto_run
-                            owner._rev+=1
-                        self._send(204)
-                    elif self.path==prefix+"api/stop":
-                        owner._cancel.set()
-                        self._send(204)
-                    else:
-                        self._send(404)
+                    with owner._lock:
+                        origin=f"http://127.0.0.1:{owner._port}"
+                        prefix="/"+owner._token+"/"
+                        lengths=self.headers.get_all("Content-Length",[])
+                        if (not self._valid_host() or not owner._token
+                                or not self.path.startswith(prefix)
+                                or self.headers.get_all("Origin",[])!=[origin]
+                                or self.headers.get_all("Transfer-Encoding",[])
+                                or lengths not in ([],["0"])):
+                            status=403
+                        else:
+                            try:
+                                path=urlsplit(self.path)
+                            except ValueError:
+                                status=400
+                            else:
+                                generation=f"generation={owner._generation}"
+                                if path.path==prefix+"api/run":
+                                    if path.query not in ("gui=0&"+generation,"gui=1&"+generation):
+                                        status=409
+                                    else:
+                                        accepted=owner.execute_current(allow_gui=path.query.startswith("gui=1&"))
+                                        status=204 if accepted else 409
+                                elif path.path in (prefix+"api/toggle_auto",prefix+"api/stop"):
+                                    if path.query!=generation:
+                                        status=409
+                                    else:
+                                        if path.path.endswith("toggle_auto"):
+                                            owner._auto_run=not owner._auto_run
+                                            owner._rev+=1
+                                        else:
+                                            owner._cancel.set()
+                                        status=204
+                                else:
+                                    status=404
+                    self._send(status)
 
             server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
             self._httpd=server
@@ -206,7 +222,7 @@ class PolyglotLiveServer:
     def snapshot(self) -> dict:
         with self._lock:
             f,ws=self._current_file,self._workspace
-            return {"rev":self._rev,"lang":CODE_EXTS.get(f.suffix.lower(),"Code") if f else "Live Runner",
+            return {"rev":self._rev,"generation":self._generation,"lang":CODE_EXTS.get(f.suffix.lower(),"Code") if f else "Live Runner",
                     "rel_path":str(f.relative_to(ws)) if f and ws else "",
                     "status":self._status,"output":self._output,"rc_text":self._rc_text,
                     "ok":self._ok,"auto_run":self._auto_run,"code":self._code[:40000]}
@@ -247,6 +263,8 @@ class PolyglotLiveServer:
         with self._lock:
             self._cancel.set()
             self._generation+=1
+            if self._token:
+                self._token=secrets.token_urlsafe(32)
             self._workspace=self._current_file=self._authorize=None
             self._raw=b""
             self._code=""
@@ -288,6 +306,9 @@ class PolyglotLiveServer:
                 raise PermissionError("Run selection expired")
         if self._source(root,target)[2]!=raw:
             raise PermissionError("Source changed; request new approval")
+        with self._lock:
+            if self._cancel.is_set() or generation!=self._generation:
+                raise PermissionError("Run selection expired during source verification")
 
     @staticmethod
     def _executable(name,root):
@@ -461,6 +482,13 @@ def get_polyglot_live() -> PolyglotLiveServer:
         if _POLYGLOT_SINGLETON is None:
             _POLYGLOT_SINGLETON=PolyglotLiveServer()
         return _POLYGLOT_SINGLETON
+
+
+def clear_polyglot_selection():
+    """Revoke preview capability without starting a server on UI transitions."""
+    with _SINGLETON_LOCK:
+        if _POLYGLOT_SINGLETON is not None:
+            _POLYGLOT_SINGLETON.clear_selection()
 
 
 def close_polyglot_live():

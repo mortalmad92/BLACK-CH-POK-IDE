@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.request import Request,urlopen
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 
 from blackchpok_ide.polyglot_live import PolyglotLiveServer
 
@@ -50,3 +51,44 @@ class PolyglotApprovalTests(unittest.TestCase):
         self.path.write_text("print('changed')\n",encoding="utf-8")
         with self.assertRaises(PermissionError):
             self.server._current(generation,self.root.resolve(),self.path.resolve(),old)
+
+    def test_old_capability_cannot_read_new_selection(self):
+        old_url=self.server.notify_file_changed(self.root,self.path)
+        self.server.clear_selection()
+        new_url=self.server.notify_file_changed(self.root,self.path)
+        self.assertNotEqual(old_url,new_url)
+        with self.assertRaises(HTTPError) as blocked:
+            urlopen(old_url+"api/state",timeout=3)
+        self.assertEqual(blocked.exception.code,403)
+        with urlopen(new_url+"api/state",timeout=3) as response:
+            self.assertIn(b"fixture",response.read())
+
+    def test_stale_browser_command_cannot_launch_or_stop_new_selection(self):
+        url=self.server.notify_file_changed(self.root,self.path)
+        old_generation=self.server.snapshot()["generation"]
+        self.server.notify_file_changed(self.root,self.path)
+        parts=urlsplit(url)
+        headers={"Origin":f"{parts.scheme}://{parts.netloc}"}
+        with patch.object(self.server,"execute_current") as run:
+            for route in ("run?gui=0&","stop?","toggle_auto?"):
+                request=Request(url+"api/"+route+f"generation={old_generation}",
+                                data=b"",method="POST",headers=headers)
+                with self.assertRaises(HTTPError) as blocked:
+                    urlopen(request,timeout=3)
+                self.assertEqual(blocked.exception.code,409)
+            run.assert_not_called()
+        self.assertTrue(self.server.snapshot()["auto_run"])
+
+    def test_selection_revocation_during_source_read_is_rejected(self):
+        self.server.notify_file_changed(self.root,self.path)
+        generation=self.server._generation
+        raw=self.server._raw
+        self.server._cancel.clear()
+        original=self.server._source
+        def revoke(*args):
+            result=original(*args)
+            self.server.clear_selection()
+            return result
+        with patch.object(self.server,"_source",side_effect=revoke):
+            with self.assertRaises(PermissionError):
+                self.server._current(generation,self.root.resolve(),self.path.resolve(),raw)

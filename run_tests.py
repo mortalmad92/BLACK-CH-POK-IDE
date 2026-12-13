@@ -63,6 +63,7 @@ GROUPS = {
         "test_native_memory_prediction.py",
         "test_model_readiness.py",
         "test_project_results.py",
+        "test_polyglot_live.py",
         "test_semantic_router.py",
         "test_structured_orchestrator.py",
         "test_task_lifecycle.py",

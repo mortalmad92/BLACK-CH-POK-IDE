@@ -4158,6 +4158,8 @@ class BlackChpokIDE(tk.Tk):
         if not self.chat_store.clear_messages(chat.id):
             self.set_status("Не вдалося очистити чат.")
             return
+        from .polyglot_live import clear_polyglot_selection
+        clear_polyglot_selection()
         self.chat_store.set_status(chat.id, "idle")
         self.chat.show_history([])
         self._load_chat_context(chat.id)
@@ -4255,6 +4257,8 @@ class BlackChpokIDE(tk.Tk):
 
     def _after_chats_cleared(self, removed: int) -> None:
         """Усі чати видалено: очистити стрічку, заголовок і чергу."""
+        from .polyglot_live import clear_polyglot_selection
+        clear_polyglot_selection()
         try:
             self.chat.reset()
         except (tk.TclError, AttributeError):
@@ -4454,6 +4458,8 @@ class BlackChpokIDE(tk.Tk):
         # встигли перемкнути вікно після натискання «Новий чат».
         if not chat_store.same_folder(str(self.settings.workspace or ""), bound):
             self._apply_workspace(Path(bound))
+        from .polyglot_live import clear_polyglot_selection
+        clear_polyglot_selection()
         chat = self.chat_store.create(workspace=str(Path(bound).resolve()),
                                       model=self.settings.llm.model)
         self._pending_chat = False
@@ -4520,6 +4526,8 @@ class BlackChpokIDE(tk.Tk):
             self._save_chat_context(previous)
         self._pending_chat = False
         self._pending_workspace = ""
+        from .polyglot_live import clear_polyglot_selection
+        clear_polyglot_selection()
         self.chat_store.set_active(chat_id)
         self._close_project_gate()
         self._hide_welcome()          # оверлей стартового екрана ховаємо
@@ -5679,6 +5687,8 @@ class BlackChpokIDE(tk.Tk):
             note = "Чат перенесено в архів."
 
         if active:
+            from .polyglot_live import clear_polyglot_selection
+            clear_polyglot_selection()
             # Контекст закритого чату більше не потрібен у сесії агента:
             # інакше наступний чат починався б із чужої історії.
             try:
@@ -8092,6 +8102,8 @@ class BlackChpokIDE(tk.Tk):
         folder = Path(folder)
         if not folder.is_dir():
             return
+        from .polyglot_live import clear_polyglot_selection
+        clear_polyglot_selection()
         self._last_project_dir = str(folder)
         self.settings.remember_workspace(str(folder))
         self.settings.save()
@@ -9092,7 +9104,7 @@ class BlackChpokIDE(tk.Tk):
         """Mandatory host-side approval; no autonomous or browser bypass."""
         def active(root):
             try:
-                return (not getattr(self,"_closing",False)
+                return (bool(chat_scope) and not getattr(self,"_closing",False)
                         and self._active_chat_id()==chat_scope
                         and Path(self.settings.workspace).resolve()==root
                         and Path(self.registry.root).resolve()==root
