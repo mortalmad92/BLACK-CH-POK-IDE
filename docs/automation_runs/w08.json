@@ -5,25 +5,35 @@
   "assignment_id": "blackchpok-maxdev-v1-w08-g1",
   "generation": 1,
   "branch": "automation/w08-capacity-freshness",
-  "task_id": "AUTO-W08-CAPACITY-FRESHNESS",
+  "task_id": "AUTO-W08-ATOMIC-CANDIDATE-COMPLETION",
   "roadmap_ids": [
     "S2",
-    "GPU-04",
-    "GPU-06",
+    "GPU-05",
     "GPU-16",
     "QA-01"
   ],
-  "rationale": "A stalled CPU sampler advertises cached availability indefinitely; expiry followed by fresh capacity can also revive a still-running remote lease that never polled during the gap. Make snapshot, recovery streak and gate refresh fail closed without releasing active backend slots.",
+  "rationale": "BackgroundExecutor currently checks stop and subsequently publishes success without atomic ordering against owner demand or accepted cancel. Fence success at actual backend release and terminal state publication; avoid claiming canceled work succeeded.",
   "dependencies": [
-    "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+    "w08-capacity-freshness-01"
   ],
   "scope_paths": [
-    "blackchpok_ide/codemesh_capacity.py",
     "blackchpok_ide/provider_admission.py",
+    "blackchpok_ide/codemesh_background.py",
     "tests/test_provider_admission.py"
   ],
-  "overlap": "No observed peer receipt touches these paths. Canonical changes since seed are docs only.",
-  "lease": null,
+  "overlap": "No peer receipt lists these paths; prior W08 batch remains predecessor.",
+  "lease": {
+    "run_id": "w08-27e23deea51e4ebea30c50e12f9f1db6",
+    "generation": 1,
+    "base_head": "8aa15e5e0ab0ffbb7f061755eb2a831b0515da19",
+    "scope": [
+      "blackchpok_ide/provider_admission.py",
+      "blackchpok_ide/codemesh_background.py",
+      "tests/test_provider_admission.py"
+    ],
+    "started_at": "2026-12-13T00:04:49Z",
+    "expires_at": "2026-12-13T03:04:49Z"
+  },
   "ready_batches": [
     {
       "batch_id": "w08-capacity-freshness-01",
