@@ -1171,6 +1171,7 @@ class NativeEngine:
         settings = (params or SamplingParams()).normalised()
         if stop:
             settings.stop = tuple(stop) + tuple(settings.stop)
+            settings = settings.normalised()
 
         vision = getattr(self, "_vision", None)
         image_blobs: list[bytes] = []
@@ -1296,26 +1297,7 @@ class NativeEngine:
                     try:
                         token = chain.sample(context.handle, -1)
                     except GrammarUnsupported as exc:
-                        # Ця збірка рушія не обробила граматику. Краще
-                        # продовжити без обмеження й СКАЗАТИ про це, ніж
-                        # втратити весь процес IDE на C++-винятку.
-                        LOG.warning("%s", exc)
-                        grammar_fallback = str(exc)
-                        chain.free()
-                        settings.grammar = ""
-                        chain = SamplerChain(self.lib, settings,
-                                             n_vocab=tokenizer.size,
-                                             vocab=self.model.vocab if self.model else 0)
-                        try:
-                            token = chain.sample(context.handle, -1)
-                        except OSError as inner:
-                            # Навіть без граматики семплер не працює —
-                            # контекст уже зіпсовано винятком рушія.
-                            stats.cancelled = True
-                            finish_reason = "error"
-                            grammar_fallback = (
-                                f"Рушій зіпсував контекст після граматики: {inner}")
-                            break
+                        raise EngineError("Native grammar failed; constrained generation aborted") from exc
                     if tokenizer.is_eog(token):
                         finish_reason = "stop"
                         stats.stopped_by = tokenizer.token_text(token, skip_special=False)
@@ -1323,16 +1305,7 @@ class NativeEngine:
                     try:
                         chain.accept(token)
                     except GrammarUnsupported as exc:
-                        # ``accept`` падає на «літеральних» граматиках у цій
-                        # збірці. Токен уже вибрано — приймаємо його й
-                        # переходимо на ланцюжок без граматики.
-                        LOG.warning("%s", exc)
-                        grammar_fallback = str(exc)
-                        chain.free()
-                        settings.grammar = ""
-                        chain = SamplerChain(self.lib, settings,
-                                             n_vocab=tokenizer.size,
-                                             vocab=self.model.vocab if self.model else 0)
+                        raise EngineError("Native grammar failed; constrained generation aborted") from exc
                     produced.append(token)
                     piece = decoder.push(token)
                     if piece:

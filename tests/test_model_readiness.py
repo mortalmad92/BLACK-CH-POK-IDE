@@ -2064,3 +2064,58 @@ class NativeGGUFCacheSafetyTests(unittest.TestCase):
                 self.assertTrue(gguf._META_CACHE_DIRTY)
                 self.assertEqual(cache.read_bytes(), b"old")
                 self.assertEqual(list(Path(folder).iterdir()), [cache])
+
+
+class NativeSamplerSafetyTests(unittest.TestCase):
+    def test_normalization_is_finite_and_request_local(self):
+        from blackchpok_ide.native.sampling import SamplingParams
+        original = SamplingParams(temperature=float("nan"), repeat_penalty=0,
+                                  seed=2**80, stop=["END", "END"])
+        result = original.normalised()
+        self.assertEqual(result.temperature, 0.7)
+        self.assertEqual(result.repeat_penalty, 1.0)
+        self.assertTrue(0 <= result.seed < 0xffffffff)
+        self.assertEqual(result.stop, ("END",))
+        self.assertEqual(original.seed, 2**80)
+
+    def test_stop_matcher_uses_earliest_match_and_latches(self):
+        from blackchpok_ide.native.sampling import StopMatcher
+        matcher = StopMatcher(("LATE", "EARLY"))
+        self.assertEqual(matcher.feed("ok EAR"), "ok ")
+        self.assertEqual(matcher.feed("LY hidden LATE"), "")
+        self.assertEqual(matcher.matched, "EARLY")
+        self.assertEqual(matcher.feed("never show"), "")
+        self.assertEqual(matcher.flush(), "")
+
+    def test_null_child_sampler_frees_parent_without_native_add(self):
+        from blackchpok_ide.native.sampling import SamplerChain, SamplingParams
+        lib = Mock()
+        lib.llama_sampler_chain_init.return_value = 1
+        lib.llama_sampler_init_greedy.return_value = 0
+        with self.assertRaises(RuntimeError):
+            SamplerChain(lib, SamplingParams(temperature=0, repeat_penalty=1))
+        lib.llama_sampler_chain_add.assert_not_called()
+        lib.llama_sampler_free.assert_called_once_with(1)
+
+    def test_grammar_initialization_failure_never_uses_unconstrained_sampler(self):
+        from blackchpok_ide.native.sampling import SamplerChain, SamplingParams, GrammarUnsupported
+        lib = Mock()
+        lib.llama_sampler_chain_init.return_value = 1
+        lib.llama_sampler_init_grammar.return_value = 0
+        with self.assertRaises(GrammarUnsupported):
+            SamplerChain(lib, SamplingParams(grammar="root ::= [A]", temperature=0),
+                         vocab=2, n_vocab=10)
+        lib.llama_sampler_init_greedy.assert_not_called()
+        lib.llama_sampler_free.assert_called_once_with(1)
+
+    def test_released_sampler_never_enters_native_backend(self):
+        from blackchpok_ide.native.sampling import SamplerChain, SamplingParams
+        lib = Mock()
+        lib.llama_sampler_chain_init.return_value = 1
+        lib.llama_sampler_init_greedy.return_value = 2
+        sampler = SamplerChain(lib, SamplingParams(temperature=0, repeat_penalty=1))
+        sampler.free()
+        with self.assertRaises(RuntimeError):
+            sampler.sample(3)
+        lib.llama_sampler_sample.assert_not_called()
+        lib.llama_sampler_free.assert_called_once_with(1)
