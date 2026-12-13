@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-02 reject malformed runtime evidence without turning interrupted observations into acceptance.
 """Language-independent turn states and conservative execution evidence."""
 from __future__ import annotations
 
@@ -64,16 +66,27 @@ def collect(observations: Iterable[Any]) -> Evidence:
     restored_paths = set()
     revisions: dict[str, str] = {}
     readbacks: dict[str, str] = {}
-    for item in observations:
-        if item is None or getattr(item, "duplicate", False):
+    for index,item in enumerate(observations):
+        if item is None or getattr(item,"duplicate",False) is True:
             continue
         name = str(getattr(item, "name", ""))
         arguments = getattr(item, "arguments", {})
-        key = (name, json.dumps(arguments, sort_keys=True, ensure_ascii=False,
-                                default=str))
-        details = getattr(item, "details", None) or {}
+        try:
+            key = (name,json.dumps(arguments,sort_keys=True,ensure_ascii=False,
+                                   default=str,allow_nan=False))
+        except (TypeError,ValueError,RecursionError,OverflowError):
+            pending[("malformed",index)]="invalid_observation"
+            continue
+        details = getattr(item, "details", None)
+        if details is None:
+            details={}
+        if not isinstance(details,dict) or type(getattr(item,"ok",None)) is not bool:
+            pending[("malformed",index)]="invalid_observation"
+            continue
         effective = str(details.get("effective_tool") or name)
         path = details.get("changed_path")
+        if details.get("change_verified") is False or details.get("changed") is False:
+            path=None
         restored = (
             effective in {"write_file", "edit_file", "append_file", "delete_file"}
             and getattr(item, "ok", False)
@@ -118,7 +131,7 @@ def collect(observations: Iterable[Any]) -> Evidence:
             if effective == "read_file":
                 read_path = details.get("read_path")
                 digest = details.get("read_sha256")
-                if isinstance(read_path, str) and digest and revisions.get(read_path) == digest:
+                if isinstance(read_path,str) and isinstance(digest,str) and digest and revisions.get(read_path)==digest:
                     readbacks[read_path] = digest
             if effective not in _SUPPORT_TOOLS:
                 successful += 1

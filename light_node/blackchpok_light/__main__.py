@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: LIGHT-01/03 offline signed-draft verification command and refuse echoed password fallback.
+# Scope: LIGHT-01/03 reject special-file draft inputs and verify stable bounded read.
 """Independent CLI: identity initialization, reachability service and economics."""
 from __future__ import annotations
 
@@ -135,9 +135,26 @@ def main(argv=None):
                         raise ValueError("Duplicate draft field.")
                     result[key]=value
                 return result
-            with args.file.open("rb") as stream:
+            import os
+            import stat
+            before=args.file.lstat()
+            if (not stat.S_ISREG(before.st_mode) or not 0<before.st_size<=8192
+                    or getattr(before,"st_file_attributes",0)&0x400):
+                raise ValueError("Expected bounded regular draft file.")
+            flags=(os.O_RDONLY|getattr(os,"O_BINARY",0)
+                   |getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_NONBLOCK",0))
+            def revision(info):
+                return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+            with os.fdopen(os.open(args.file,flags),"rb") as stream:
+                opened=os.fstat(stream.fileno())
+                if not stat.S_ISREG(opened.st_mode) or revision(opened)!=revision(before):
+                    raise ValueError("Draft file changed.")
                 raw=stream.read(8193)
-            valid=0<len(raw)<=8192 and verify_draft(json.loads(raw,object_pairs_hook=unique))
+                after=os.fstat(stream.fileno())
+            if (revision(opened)!=revision(after) or revision(after)!=revision(args.file.lstat())
+                    or len(raw)!=after.st_size):
+                raise ValueError("Draft file changed.")
+            valid=verify_draft(json.loads(raw,object_pairs_hook=unique))
             emit({"status":"DRAFT_SIGNATURE_VERIFIED" if valid else "DRAFT_INVALID",
                   "activation_authorized":False,"broadcast_allowed":False})
             return 0 if valid else 2

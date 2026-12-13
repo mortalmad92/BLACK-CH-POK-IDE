@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-02 scoped queue graph admission, missing prerequisites and safe completed-task removal.
 """Черга завдань агента: послідовне виконання запитів без ручного запуску.
 
 Ідея: користувач складає список задач («прогнати тести», «оновити README»),
@@ -596,8 +598,16 @@ class TaskQueue:
             if same and task.status == PENDING:
                 continue
             keep.append(task)
-        self.tasks = keep
-        added = self.add_steps(steps, chat_id=clean_chat, goal=goal)
+        previous=self.tasks
+        self.tasks=keep
+        try:
+            added=self.add_steps(steps,chat_id=clean_chat,goal=goal)
+        except BaseException:
+            self.tasks=previous
+            raise
+        if not added:
+            self.tasks=previous
+            return []
         if added:
             # Новий план починається з 01. Без цього номери продовжувались
             # із попереднього плану (перевірено: замість 1,2 — 2,3), і
@@ -620,8 +630,17 @@ class TaskQueue:
         крок N-1. Модель може скасувати це полем ``depends_on_previous:
         false``, якщо крок справді незалежний.
         """
-        rows = list(steps or ())
-        if not rows:
+        from itertools import islice
+        rows=list(islice(steps or (),257))
+        if not rows or len(rows)>256:
+            return []
+        # Validate every original row before mutating the live queue. Skipping
+        # malformed rows would silently renumber their dependents.
+        if any(not isinstance(row,(str,dict)) for row in rows):
+            return []
+        if any(not isinstance(row if isinstance(row,str) else row.get("text"),str)
+               or not (row if isinstance(row,str) else row["text"]).strip()
+               for row in rows):
             return []
         created: list[QueueTask] = []
         # Нумерація продовжує НАЯВНИЙ план цього чату (дозапис кроків після
@@ -651,7 +670,6 @@ class TaskQueue:
                 tools=[str(t) for t in (data.get("tools") or []) if str(t).strip()],
             )
             created.append(task)
-            self.tasks.append(task)
         # Тепер, коли всі id відомі, прив'язуємо залежності за номерами.
         for offset, task in enumerate(created):
             source = rows[offset] if offset < len(rows) else None
@@ -660,19 +678,34 @@ class TaskQueue:
             deps: list[str] = []
             if isinstance(explicit, (list, tuple)):
                 for item in explicit:
-                    index = 0
-                    try:
-                        index = int(item)
-                    except (TypeError, ValueError):
-                        continue
-                    if 1 <= index <= len(created):
-                        deps.append(created[index - 1].id)
+                    if type(item) is int:
+                        index=item
+                    elif type(item) is str and re.fullmatch(r"[0-9]{1,3}",item.strip()):
+                        index=int(item)
+                    else:
+                        return []
+                    if not 1<=index<=len(created) or index==offset+1:
+                        return []
+                    deps.append(created[index-1].id)
             else:
-                keep_chain = bool(data.get("depends_on_previous", True))
-                if keep_chain and offset > 0:
-                    deps.append(created[offset - 1].id)
-            task.depends_on = deps
+                if explicit is not None:
+                    return []
+                keep_chain=data.get("depends_on_previous",True)
+                if type(keep_chain) is not bool:
+                    return []
+                if keep_chain and offset>0:
+                    deps.append(created[offset-1].id)
+            task.depends_on=list(dict.fromkeys(deps))
+        # Reject cycles rather than dropping prerequisites to make work runnable.
+        pending={t.id:set(t.depends_on) for t in created}
+        while pending:
+            ready={key for key,deps in pending.items() if not deps}
+            if not ready:
+                LOG.warning("Rejected cyclic task plan")
+                return []
+            pending={key:deps-ready for key,deps in pending.items() if key not in ready}
         if created:
+            self.tasks.extend(created)
             self._changed()
         return created
 
@@ -750,9 +783,19 @@ class TaskQueue:
                 if task.active:
                     return False
                 del self.tasks[index]
+                if task.status==DONE and not task.recovery_required:
+                    self._forget_completed_dependencies({task.id:task.chat_id})
                 self._changed()
                 return True
         return False
+
+    def _forget_completed_dependencies(self, completed):
+        # Explicit deletion of a confirmed completed prerequisite may detach
+        # it from the graph. Failed, unknown and cross-chat IDs remain blocked.
+        for task in self.tasks:
+            task.depends_on=[dep for dep in task.depends_on
+                             if not (isinstance(dep,str) and dep in completed
+                                     and completed[dep]==task.chat_id)]
 
     def clear_finished(self, chat_id: str = "") -> int:
         """Прибрати завершені кроки. З ``chat_id`` — лише цього чату."""
@@ -766,7 +809,11 @@ class TaskQueue:
                 continue
             if mine and str(getattr(task, "chat_id", "") or "") != mine:
                 kept.append(task)
-        self.tasks = kept
+        kept_ids={task.id for task in kept}
+        completed={task.id:task.chat_id for task in self.tasks
+                   if task.id not in kept_ids and task.status==DONE and not task.recovery_required}
+        self.tasks=kept
+        self._forget_completed_dependencies(completed)
         removed = before - len(self.tasks)
         if removed:
             self._changed()
@@ -837,13 +884,23 @@ class TaskQueue:
             other = self.get(str(dep_id))
             if other is None or other.id == task.id:
                 continue
-            if other.status != DONE:
+            if other.status != DONE or other.recovery_required:
                 blockers.append(other)
         return blockers
 
     def is_ready(self, task: QueueTask) -> bool:
         """Чи можна брати задачу: усі її залежності вже завершені."""
-        return not self.blocked_by(task)
+        return not self.invalid_dependencies(task) and not self.blocked_by(task)
+
+    def invalid_dependencies(self,task: QueueTask) -> bool:
+        """Unknown, self or foreign-chat prerequisites cannot authorize work."""
+        for dep in getattr(task,"depends_on",[]) or []:
+            if type(dep) is not str or not dep or dep==task.id:
+                return True
+            other=self.get(dep)
+            if other is None or other.chat_id!=task.chat_id:
+                return True
+        return False
 
     def dependents_of(self, task_id: str) -> list[QueueTask]:
         """Задачі, які чекають на цю (для каскадного скасування)."""
@@ -894,7 +951,7 @@ class TaskQueue:
                 continue
             if mine and task.chat_id and task.chat_id != mine:
                 continue
-            if any(blocker.status in (FAILED, CANCELLED)
+            if self.invalid_dependencies(task) or any(blocker.status in (FAILED, CANCELLED)
                    for blocker in self.blocked_by(task)):
                 result.append(task)
         return result
@@ -976,7 +1033,7 @@ class TaskQueue:
         return [t for t in self.tasks
                 if t.status == PENDING
                 and (not mine or not t.chat_id or t.chat_id == mine)
-                and self.blocked_by(t)]
+                and not self.is_ready(t)]
 
     def pending_of(self, origin: str) -> list[QueueTask]:
         """Усі задачі в черзі від заданого автора (у порядку виконання)."""

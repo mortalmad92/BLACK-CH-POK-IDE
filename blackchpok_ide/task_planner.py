@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-02 scoped review: reject incomplete model plans before enqueuing and bound parser input.
+# Scope: IDE-02 reject incomplete graphs and preserve original dependency numbering through deduplication.
 """Планування роботи локальною моделлю: запит → нумерована черга кроків.
 
 Головна ідея: користувач пише ОДНЕ велике завдання, а зміст кроків визначає
@@ -221,10 +221,13 @@ def parse_plan(raw: str, *, limit: int = MAX_STEPS) -> list[PlanStep]:
         return []
 
     for data in _json_candidates(text):
-        steps = _steps_from_json(data, limit=limit)
-        if steps:
-            return steps
+        if isinstance(data,(list,dict)):
+            # A structured plan is an indivisible graph. Never salvage an
+            # unrelated inner fragment after rejecting its original graph.
+            return _steps_from_json(data,limit=limit)
 
+    if _strip_fences(text).startswith(("[","{")):
+        return []
     steps = _steps_from_lines(text, limit=limit)
     return steps
 
@@ -314,26 +317,28 @@ def _steps_from_json(data: Any, *, limit: int) -> list[PlanStep]:
             # Один крок, поданий як об'єкт.
             if data.get("title") or data.get("text"):
                 items = [data]
-    if not items:
+    if not items or len(items)>limit:
         return []
     steps: list[PlanStep] = []
     for item in items:
         if isinstance(item, str):
             step = _step_from_title(item)
-            if step is not None:
-                steps.append(step)
+            if step is None:
+                return []
+            steps.append(step)
             continue
         if not isinstance(item, dict):
-            continue
+            return []
         title = item.get("title") or item.get("text") or item.get("step") or item.get("name")
         detail = item.get("detail") or item.get("description") or item.get("what") or ""
-        step = _step_from_title(str(title or ""), detail=str(detail or ""),
+        if not isinstance(title,str) or not isinstance(detail,str):
+            return []
+        step = _step_from_title(title, detail=detail,
                                 tools=item.get("tools"),
                                 depends=item.get("depends_on", item.get("deps")))
-        if step is not None:
-            steps.append(step)
-        if len(steps) >= limit:
-            break
+        if step is None:
+            return []
+        steps.append(step)
     return _finalise(steps)
 
 
@@ -439,12 +444,17 @@ def _clean_depends(value: Any) -> list[int]:
 def _finalise(steps: list[PlanStep]) -> list[PlanStep]:
     """Прибрати дублікати й самопосилання, відновити порядок за залежностями."""
     unique: list[PlanStep] = []
-    seen: set[str] = set()
+    seen: dict[str,int] = {}
     seen_meaning: dict[tuple[str, tuple[str, ...]], int] = {}
-    for step in steps:
+    remap: dict[int,int] = {}
+    original_dependencies: list[list[int]] = []
+    for number,step in enumerate(steps,1):
         key = _norm_key(step.title)
-        if not key or key in seen:
-            continue
+        if not key:
+            return []
+        if any(type(dep) is not int or not 1<=dep<=len(steps) or dep==number
+               for dep in step.depends_on):
+            return []
         # ── Смисловий дубль ────────────────────────────────────────────────
         # Модель часто повторює ту саму роботу іншими словами:
         # «Створити файл greeting.py» і «Створити файл greeting.py» (різні
@@ -453,23 +463,37 @@ def _finalise(steps: list[PlanStep]) -> list[PlanStep]:
         # Порівнюємо ЗМІСТ: дієслово + згадані файли. Якщо збігається —
         # лишаємо перший крок, а докладніший опис переносимо в нього.
         meaning = _meaning_key(step.title)
-        if meaning in seen_meaning:
-            first = unique[seen_meaning[meaning]]
-            if len(step.detail) > len(first.detail):
-                first.detail = step.detail
-            LOG.info("Смисловий дубль кроку: %r ≈ %r", step.title, first.title)
+        duplicate=seen.get(key)
+        # Same file and verb alone do not prove duplicate work: auth and
+        # billing may both be edits of app.py. Merge semantic variants only
+        # when the actual normalized detail also matches.
+        if duplicate is None:
+            candidate=seen_meaning.get(meaning)
+            if candidate is not None and unique[candidate].detail==step.detail:
+                duplicate=candidate
+        if duplicate is not None:
+            first=unique[duplicate]
+            if len(step.detail)>len(first.detail):
+                first.detail=step.detail
+            first.tools=list(dict.fromkeys(first.tools+step.tools))[:6]
+            original_dependencies[duplicate].extend(step.depends_on)
+            remap[number]=duplicate+1
+            seen[key]=duplicate
             continue
-        seen_meaning[meaning] = len(unique)
-        seen.add(key)
-        unique.append(step)
+        seen_meaning[meaning]=len(unique)
+        seen[key]=len(unique)
+        remap[number]=len(unique)+1
+        unique.append(PlanStep(step.title,step.detail,list(step.tools),[]))
+        original_dependencies.append(list(step.depends_on))
     if not unique:
         return []
-    total = len(unique)
-    for position, step in enumerate(unique, start=1):
-        # Самопосилання й номери поза межами — прибираємо: інакше задача
-        # чекала б сама на себе й ніколи не запускалась.
-        step.depends_on = [n for n in step.depends_on if 1 <= n <= total and n != position]
-    return order_by_dependencies(unique)
+    for position,step in enumerate(unique,1):
+        step.depends_on=sorted({remap[n] for n in original_dependencies[position-1]
+                                if remap[n]!=position})
+    try:
+        return order_by_dependencies(unique,strict=True)
+    except ValueError:
+        return []
 
 
 #: Дієслова, за якими визначаємо «що саме робить крок».
@@ -516,7 +540,7 @@ def _norm_key(title: str) -> str:
     return re.sub(r"[^\wа-яїієґ ]+", "", (title or "").lower()).strip()
 
 
-def order_by_dependencies(steps: list[PlanStep]) -> list[PlanStep]:
+def order_by_dependencies(steps: list[PlanStep], *, strict: bool = False) -> list[PlanStep]:
     """Стабільне топологічне сортування кроків за їхніми залежностями.
 
     Після сортування номери в ``depends_on`` ПЕРЕРАХОВУЮТЬСЯ під новий
@@ -558,6 +582,8 @@ def order_by_dependencies(steps: list[PlanStep]) -> list[PlanStep]:
     # (від уже впорядкованих вони залишаться, на себе — зникнуть).
     leftover = [index for index in range(total) if index not in ordered]
     if leftover:
+        if strict:
+            raise ValueError("Cyclic plan dependencies")
         LOG.info("Цикл у залежностях плану (%d кроків) — розриваю", len(leftover))
         ordered.extend(leftover)
 
