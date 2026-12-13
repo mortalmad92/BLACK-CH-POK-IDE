@@ -2255,3 +2255,37 @@ class NativeVisionLifecycleTests(unittest.TestCase):
             context_handle=1, prompt=projector.marker, image_blobs=[b"fixture"]), -1)
         lib.mtmd_free.assert_called_once()
         lib.mtmd_bitmap_init.assert_not_called()
+
+
+class NativeEmbeddingResourceTests(unittest.TestCase):
+    def test_oversized_request_never_reaches_native_engine(self):
+        from blackchpok_ide.native.embeddings import EmbeddingService, EmbeddingUnavailable, MAX_REQUEST_TEXTS
+        fake = SimpleNamespace(loaded=True, embed=Mock())
+        service = EmbeddingService(fake, model_tag="fixture")
+        with self.assertRaises(EmbeddingUnavailable):
+            service.encode(["x"] * (MAX_REQUEST_TEXTS + 1))
+        fake.embed.assert_not_called()
+
+    def test_cache_retention_preserves_shared_database_tables(self):
+        import sqlite3
+        from blackchpok_ide.native import embeddings
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "shared.db"
+            fake = SimpleNamespace(loaded=True, embed=Mock(side_effect=lambda texts, **kw:
+                                   [[float(ord(text[0])), 1.0] for text in texts]))
+            with patch.object(embeddings, "MAX_CACHE_ROWS", 2):
+                service = embeddings.EmbeddingService(fake, path, model_tag="fixture")
+                with sqlite3.connect(path) as conn:
+                    conn.execute("CREATE TABLE unrelated (value TEXT)")
+                    conn.execute("INSERT INTO unrelated VALUES ('retain')")
+                service.encode(["a", "b", "c"])
+                self.assertEqual(service.stats()["cached_vectors"], 2)
+                with sqlite3.connect(path) as conn:
+                    self.assertEqual(conn.execute("SELECT value FROM unrelated").fetchone()[0], "retain")
+
+    def test_cosine_remains_finite_for_extreme_vectors(self):
+        from blackchpok_ide.native.embeddings import cosine, top_k
+        self.assertAlmostEqual(cosine([1e300, 1e300], [1e300, 1e300]), 1.0)
+        self.assertAlmostEqual(cosine([1e-300, 1e-300], [-1e-300, -1e-300]), -1.0)
+        self.assertEqual(cosine([float("nan")], [1.0]), 0.0)
+        self.assertEqual(top_k([1.0], iter([("a", [-1.0]), ("b", [1.0])]), 1), [("b", 1.0)])

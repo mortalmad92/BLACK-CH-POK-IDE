@@ -1,7 +1,8 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-05/QA-01 embedding cache key alignment, revision and batch validation.
 # Pass 66: atomic vector/tag handoff to downstream memory consumers.
-# Remaining: cache retention, backend vector semantics and physical acceptance.
+# Pass 81: bounded requests, vector cache retention and stable similarity.
+# Remaining: separate embedding context, cross-process storage quota and physical acceptance.
 """Локальний embedding-сервіс із кешем на диску.
 
 Навіщо окремий шар поверх :meth:`NativeEngine.embed`:
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import heapq
 import json
 import logging
 import math
@@ -39,6 +41,12 @@ LOG = logging.getLogger("blackchpok.native.embeddings")
 MAX_TEXT = 4000
 #: Розмір батчу за замовчуванням.
 BATCH = 8
+MAX_REQUEST_TEXTS = 256
+MAX_VECTOR_VALUES = 4 * 1024 * 1024
+MAX_CACHE_ROWS = 4096
+MAX_CACHE_BYTES = 64 * 1024 * 1024
+MAX_CACHE_AGE = 30 * 86400
+MAX_VECTOR_JSON = 4_000_000
 
 
 def text_hash(text: str) -> str:
@@ -95,6 +103,7 @@ class EmbeddingService:
         self._db_path = Path(db_path) if db_path else None
         self._lock = threading.RLock()
         self._dim = 0
+        self._dim_tag = ""
         self._stats = {"computed": 0, "cached": 0, "batches": 0, "errors": 0}
         if self._db_path is not None:
             self._init_db()
@@ -117,12 +126,17 @@ class EmbeddingService:
         else:
             return "none"
         capacity = getattr(getattr(self.engine, "context", None), "n_ctx", 0)
-        namespace = ("mean-v2", revision, self._model_tag, self.normalize, capacity)
+        namespace = ("embedding-v3", revision, self._model_tag, self.normalize, capacity)
         return hashlib.sha256(repr(namespace).encode("utf-8", "surrogatepass")).hexdigest()
 
     @property
     def dimension(self) -> int:
-        return self._dim
+        try:
+            tag = self.model_tag
+        except EmbeddingUnavailable:
+            return 0
+        with self._lock:
+            return self._dim if self._dim_tag == tag and self.ready else 0
 
     @property
     def ready(self) -> bool:
@@ -148,7 +162,26 @@ class EmbeddingService:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_embed_model ON embed_cache(model, dim)"
             )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_embed_created ON embed_cache(created_at, key)"
+            )
+            self._prune(conn, time.time())
             conn.commit()
+
+    @staticmethod
+    def _prune(conn, now: float) -> None:
+        """Bound logical cache size without vacuuming a shared memory database."""
+        conn.execute("DELETE FROM embed_cache WHERE created_at < ? OR length(vector) > ?",
+                     (now - MAX_CACHE_AGE, MAX_VECTOR_JSON))
+        conn.execute(
+            "DELETE FROM embed_cache WHERE key IN ("
+            "SELECT key FROM (SELECT key, "
+            "ROW_NUMBER() OVER (ORDER BY created_at DESC, key DESC) AS rn, "
+            "SUM(length(vector)) OVER (ORDER BY created_at DESC, key DESC "
+            "ROWS UNBOUNDED PRECEDING) AS bytes_used FROM embed_cache) "
+            "WHERE rn > ? OR bytes_used > ?)",
+            (MAX_CACHE_ROWS, MAX_CACHE_BYTES),
+        )
 
     @contextlib.contextmanager
     def _connect(self) -> "Iterator[sqlite3.Connection]":
@@ -179,7 +212,17 @@ class EmbeddingService:
                use_cache: bool = True,
                should_stop: Callable[[], bool] | None = None) -> list[list[float]]:
         """Порахувати вектори для списку текстів (з кешем)."""
-        cleaned = [(text or "")[:MAX_TEXT] for text in texts]
+        if (isinstance(texts, str) or not isinstance(texts, Sequence)
+                or len(texts) > MAX_REQUEST_TEXTS):
+            raise EmbeddingUnavailable("Embedding input count exceeds request limit")
+        if any(not isinstance(text, str) for text in texts):
+            raise EmbeddingUnavailable("Embedding inputs must be text")
+        cleaned = [text[:MAX_TEXT] for text in texts]
+        try:
+            for text in cleaned:
+                text.encode("utf-8", "strict")
+        except UnicodeError as exc:
+            raise EmbeddingUnavailable("Invalid Unicode embedding input") from exc
         if not cleaned:
             return []
         guard = getattr(self.engine, "_lock", None)
@@ -228,6 +271,8 @@ class EmbeddingService:
                 hits = 0
                 compute(missing)
             check_model()
+            if sum(len(v) for v in vectors if v is not None) > MAX_VECTOR_VALUES:
+                raise EmbeddingUnavailable("Embedding response exceeds vector budget")
             if any(v is None for v in vectors) or len({len(v) for v in vectors}) != 1:
                 raise EmbeddingUnavailable("Inconsistent embedding dimensions")
             if use_cache and missing:
@@ -235,6 +280,7 @@ class EmbeddingService:
                             tag, [cleaned[i] for i in missing])
             with self._lock:
                 self._dim = len(vectors[0])
+                self._dim_tag = tag
                 self._stats["cached"] += hits
             return vectors
 
@@ -270,6 +316,8 @@ class EmbeddingService:
             with self._lock:
                 self._stats["batches"] += 1
                 self._stats["computed"] += len(produced)
+            if sum(len(v) for v in out) + sum(len(v) for v in produced) > MAX_VECTOR_VALUES:
+                raise EmbeddingUnavailable("Embedding response exceeds vector budget")
             out.extend(produced)
             if on_progress is not None:
                 on_progress(min(total, start + len(chunk)), total)
@@ -280,19 +328,21 @@ class EmbeddingService:
         result: list[list[float] | None] = [None] * len(keys)
         try:
             with self._connect() as conn:
-                for start in range(0, len(keys), 400):
-                    part = keys[start:start + 400]
+                values = 0
+                for start in range(0, len(keys), 16):
+                    part = keys[start:start + 16]
                     marks = ",".join("?" * len(part))
                     rows = conn.execute(
                         f"SELECT key, dim, vector FROM embed_cache "
-                        f"WHERE model = ? AND key IN ({marks})",
-                        [tag, *part],
+                        f"WHERE model = ? AND created_at >= ? AND length(vector) <= ? "
+                        f"AND key IN ({marks})",
+                        [tag, time.time() - MAX_CACHE_AGE, MAX_VECTOR_JSON, *part],
                     ).fetchall()
                     by_key = {}
                     for key, dim, raw in rows:
                         if type(dim) is not int or not 0 < dim <= 65536:
                             continue
-                        if not isinstance(raw, str) or len(raw) > 4_000_000:
+                        if not isinstance(raw, str) or len(raw) > MAX_VECTOR_JSON:
                             continue
                         try:
                             vector = _valid_vector(json.loads(raw), dim)
@@ -302,7 +352,11 @@ class EmbeddingService:
                             by_key[key] = vector
                     for offset, key in enumerate(part):
                         if key in by_key:
-                            result[start + offset] = list(by_key[key])
+                            vector = by_key[key]
+                            values += len(vector)
+                            if values > MAX_VECTOR_VALUES:
+                                raise EmbeddingUnavailable("Cached embeddings exceed vector budget")
+                            result[start + offset] = list(vector)
         except sqlite3.Error as exc:                 # pragma: no cover - рідко
             LOG.warning("Кеш векторів недоступний: %s", exc)
         return result
@@ -314,9 +368,9 @@ class EmbeddingService:
         for key, vector, text in zip(keys, vectors, texts):
             if not vector:
                 continue
-            rows.append((key, tag, len(vector),
-                         json.dumps(vector, allow_nan=False),
-                         now))
+            raw = json.dumps(vector, allow_nan=False, separators=(",", ":"))
+            if len(raw) <= MAX_VECTOR_JSON:
+                rows.append((key, tag, len(vector), raw, now))
         if not rows:
             return
         try:
@@ -326,6 +380,7 @@ class EmbeddingService:
                     "(key, model, dim, vector, created_at) VALUES (?,?,?,?,?)",
                     rows,
                 )
+                self._prune(conn, now)
                 conn.commit()
         except sqlite3.Error as exc:                 # pragma: no cover
             LOG.warning("Не вдалось зберегти вектори: %s", exc)
@@ -356,7 +411,7 @@ class EmbeddingService:
         data.update(
             {
                 "model": tag,
-                "dim": self._dim if ready else 0,
+                "dim": self.dimension if ready else 0,
                 "ready": ready,
                 "db": str(self._db_path) if self._db_path else "",
             }
@@ -396,26 +451,27 @@ def encode_tagged_one(embedder, text: str) -> tuple[list[float], str]:
 
 def cosine(left: Sequence[float], right: Sequence[float]) -> float:
     """Косинусна схожість; 0.0 для різних розмірностей (не «тихо» 1.0)."""
-    if not left or not right or len(left) != len(right):
+    a, b = _valid_vector(left), _valid_vector(right)
+    if a is None or b is None or len(a) != len(b):
         return 0.0
-    dot = 0.0
-    na = 0.0
-    nb = 0.0
-    for a, b in zip(left, right):
-        dot += a * b
-        na += a * a
-        nb += b * b
-    if na <= 0.0 or nb <= 0.0:
+    scale_a, scale_b = max(map(abs, a)), max(map(abs, b))
+    if not scale_a or not scale_b:
         return 0.0
-    return dot / ((na ** 0.5) * (nb ** 0.5))
+    a = [v / scale_a for v in a]
+    b = [v / scale_b for v in b]
+    denominator = math.sqrt(math.fsum(v*v for v in a) * math.fsum(v*v for v in b))
+    if not denominator:
+        return 0.0
+    return max(-1.0, min(1.0, math.fsum(x*y for x, y in zip(a, b)) / denominator))
 
 
 def top_k(query: Sequence[float], vectors: Iterable[tuple[str, Sequence[float]]],
           k: int = 10) -> list[tuple[str, float]]:
-    """Найближчі сусіди за косинусом."""
-    scored = [(key, cosine(query, vector)) for key, vector in vectors]
-    scored.sort(key=lambda item: item[1], reverse=True)
-    return scored[:max(0, k)]
+    """Bound ranking memory to k entries instead of materializing the corpus."""
+    if k <= 0:
+        return []
+    return heapq.nlargest(k, ((key, cosine(query, vector)) for key, vector in vectors),
+                          key=lambda item: item[1])
 
 
 __all__ = [

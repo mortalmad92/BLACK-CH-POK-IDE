@@ -475,7 +475,7 @@ class NativeRuntime:
                 if self._embedder is None:
                     self._embedder = EmbeddingService(self.engine)
                 service = self._embedder
-                vectors = service.encode(list(texts), use_cache=use_cache,
+                vectors = service.encode(texts, use_cache=use_cache,
                                          should_stop=lambda: self._request_stopped(ticket))
                 if self._request_stopped(ticket):
                     raise RuntimeError_("Native runtime is shutting down")

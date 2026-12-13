@@ -32,6 +32,7 @@ import ctypes
 import copy
 import gc
 import logging
+import math
 import os
 import threading
 import time
@@ -45,7 +46,7 @@ from . import _abi, gguf, inspect as inspect_mod
 from .vision import MtmdVision
 from ._bindings import LlamaLibrary, NativeUnavailable, load_library
 from .kv import CacheManager
-from .embeddings import model_revision
+from .embeddings import MAX_REQUEST_TEXTS, MAX_VECTOR_VALUES, model_revision
 from .sampling import (
     GrammarUnsupported,
     SamplerChain,
@@ -1519,11 +1520,23 @@ class NativeEngine:
         tokenizer = model.tokenizer
         if model is None or context is None or tokenizer is None:
             raise EngineError("Модель не завантажена.")
+        if (not isinstance(texts, (list, tuple)) or len(texts) > MAX_REQUEST_TEXTS
+                or any(not isinstance(text, str) or len(text) > 65536 for text in texts)):
+            raise NativeInputError("Invalid native embedding inputs")
+        if not texts:
+            return []
         del batch_size
         vectors: list[list[float]] = []
         dim = int(self.lib.llama_model_n_embd(model.handle)) or 0
-        if dim <= 0:
-            raise EngineError("Модель не віддає розмірність прихованих станів.")
+        if not 0 < dim <= 65536 or dim * len(texts) > MAX_VECTOR_VALUES:
+            raise NativeInputError("Native embedding output exceeds dimension budget")
+        pooling = int(self.lib.llama_pooling_type(context.handle))
+        if pooling not in (_abi.POOLING["none"], _abi.POOLING["mean"],
+                           _abi.POOLING["cls"], _abi.POOLING["last"]):
+            raise NativeInputError("Unsupported native embedding pooling mode")
+        batch_capacity = int(self.lib.llama_n_batch(context.handle))
+        if batch_capacity <= 0:
+            raise NativeInputError("Invalid native embedding batch capacity")
         # Кеш префікса (KV) розмови знищується embeddings-роботою: кожен
         # текст декодується з позиції 0, інакше приховані стани прийшли б із
         # чужого контексту. Це НЕМОЖЛИВО обійти в межах одного контексту,
@@ -1545,37 +1558,37 @@ class NativeEngine:
                         raise GenerationCancelled("Embeddings скасовано.")
                     if context.cache:
                         context.cache.clear()
-                    tokens = tokenizer.encode(text or "", add_special=True)
-                    if len(tokens) > context.n_ctx:
-                        tokens = tokens[: context.n_ctx]
-                    if not tokens:
-                        vectors.append([0.0] * dim)
-                        continue
+                    tokens = tokenizer.encode(text, add_special=True)
+                    if not tokens or len(tokens) > min(context.n_ctx, batch_capacity):
+                        raise NativeInputError("Embedding text does not fit one native batch")
                     if (not self._decode_all_outputs(context, tokens) or context.cancelled
                             or (should_stop is not None and should_stop())):
                         raise GenerationCancelled("Embeddings скасовано.")
-                    summed = [0.0] * dim
-                    used = 0
-                    for index in range(len(tokens)):
-                        raw = self.lib.llama_get_embeddings_ith(context.handle, index)
+                    if pooling == _abi.POOLING["none"]:
+                        summed = [0.0] * dim
+                        for index in range(len(tokens)):
+                            if context.cancelled or (should_stop is not None and should_stop()):
+                                raise GenerationCancelled("Embeddings скасовано.")
+                            raw = self.lib.llama_get_embeddings_ith(context.handle, index)
+                            if not raw:
+                                raise EngineError("Native token embedding output missing")
+                            for position in range(dim):
+                                summed[position] += float(raw[position])
+                        vector = [value / len(tokens) for value in summed]
+                    else:
+                        raw = self.lib.llama_get_embeddings_seq(context.handle, 0)
                         if not raw:
-                            continue
-                        for position in range(dim):
-                            summed[position] += float(raw[position])
-                        used += 1
-                    if not used:
-                        seq = self.lib.llama_get_embeddings_seq(context.handle, 0)
-                        if seq:
-                            summed = [float(seq[position]) for position in range(dim)]
-                            used = 1
-                    if not used:
-                        raise EngineError("Native model returned no embedding outputs")
-                    vector = [value / used for value in summed]
+                            raise EngineError("Native pooled embedding output missing")
+                        vector = [float(raw[position]) for position in range(dim)]
+                    if not all(math.isfinite(value) for value in vector):
+                        raise EngineError("Native model returned non-finite embedding")
                     vectors.append(_normalise(vector) if normalize else vector)
             finally:
-                self.lib.llama_set_embeddings(context.handle, False)
-                if context.cache:
-                    context.cache.clear()
+                try:
+                    self.lib.llama_set_embeddings(context.handle, bool(context.options.embeddings))
+                finally:
+                    if context.cache:
+                        context.cache.clear()
         return vectors
 
     def _decode_all_outputs(self, context: "EngineContext", tokens: list[int]) -> bool:
@@ -1745,10 +1758,12 @@ def _replace_ctx(options: LoadOptions, n_ctx: int) -> LoadOptions:
 
 def _normalise(vector: list[float]) -> list[float]:
     """L2-нормалізація: косинус тоді дорівнює скалярному добутку."""
-    total = sum(value * value for value in vector) ** 0.5
-    if total <= 0:
+    scale = max(map(abs, vector), default=0.0)
+    if not scale:
         return vector
-    return [value / total for value in vector]
+    scaled = [value / scale for value in vector]
+    total = math.sqrt(math.fsum(value * value for value in scaled))
+    return [value / total for value in scaled]
 
 
 __all__ = [
