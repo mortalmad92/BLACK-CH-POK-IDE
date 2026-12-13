@@ -446,7 +446,8 @@ class MemoryStore:
                         if mode is None or mode[0].lower() != "delete":
                             raise StoreError("Cannot finalize standalone backup")
                         self._validate_snapshot(backup_conn)
-                    with stage.open("rb") as stream:
+                    # Windows FlushFileBuffers requires a writable handle.
+                    with stage.open("r+b") as stream:
                         os.fsync(stream.fileno())
                     # Atomic no-replace publication on filesystems supporting
                     # hard links. No unsafe overwrite fallback.

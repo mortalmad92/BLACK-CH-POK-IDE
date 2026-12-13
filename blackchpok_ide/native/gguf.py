@@ -447,9 +447,13 @@ def read_meta(path: str | Path, *, keep_arrays: bool = False,
         if validate_layout:
             _validate_tensor_layout(reader, meta, initial.st_size)
         stamp = _stat_identity(initial)
-        if (_stat_identity(os.fstat(handle.fileno())) != stamp
-                or _stat_identity(target.stat()) != stamp):
-            raise GgufError("GGUF file changed during metadata read")
+        # Compare handle observations with handle observations. On Windows
+        # path stat and fstat can expose differing file identity/timestamps
+        # for the same object. Reopen the named path to fence replacement.
+        with _open_regular(target) as current:
+            if (_stat_identity(os.fstat(handle.fileno())) != stamp
+                    or _stat_identity(os.fstat(current.fileno())) != stamp):
+                raise GgufError("GGUF file changed during metadata read")
     return meta
 
 
@@ -499,10 +503,9 @@ def _cache_path() -> Path:
 def _fingerprint(path: Path) -> str:
     """Cooperative file revision, never a content authentication proof."""
     try:
-        info = path.stat()
-        if not stat.S_ISREG(info.st_mode):
-            return ""
-    except OSError:
+        with _open_regular(path) as handle:
+            info = os.fstat(handle.fileno())
+    except (OSError, GgufError):
         return ""
     return ":".join(map(str, _stat_identity(info)))
 

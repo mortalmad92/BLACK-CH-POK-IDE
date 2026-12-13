@@ -1,5 +1,6 @@
 """Disposable SQLite regressions for NEUROMESH durability."""
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from pathlib import Path
@@ -24,7 +25,7 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
                     nested.execute("INSERT INTO stats VALUES ('inner',2,2)")
                 raise ValueError("fixture")
         self.assertEqual(self.store.query("SELECT key FROM stats"), [])
-        with sqlite3.connect(self.path) as reader:
+        with closing(sqlite3.connect(self.path)) as reader:
             self.assertEqual(reader.execute("SELECT key FROM stats").fetchall(), [])
 
     def test_nested_failure_can_be_caught_without_losing_outer_work(self):
@@ -44,7 +45,7 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
                 self.store.close()
         self.store.execute("INSERT INTO stats VALUES ('uncommitted',1,1)")
         self.store.close()
-        with sqlite3.connect(self.path) as reader:
+        with closing(sqlite3.connect(self.path)) as reader:
             self.assertEqual(reader.execute("SELECT key FROM stats").fetchall(), [])
 
     def test_failed_migration_rolls_back_schema_and_version(self):
@@ -54,7 +55,7 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
                                        "INVALID SQL")}, clear=False):
             with self.assertRaises(StoreError):
                 MemoryStore(other)
-        with sqlite3.connect(other) as reader:
+        with closing(sqlite3.connect(other)) as reader:
             self.assertEqual(reader.execute("PRAGMA user_version").fetchone()[0], 0)
             self.assertIsNone(reader.execute(
                 "SELECT name FROM sqlite_master WHERE name='transient'").fetchone())
@@ -78,14 +79,12 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
         self.assertEqual([r[0] for r in self.store.query("SELECT key FROM stats")], ["saved"])
         safety = list(self.path.parent.glob("memory.db.before-restore-*.db"))
         self.assertEqual(len(safety), 1)
-        from contextlib import closing
         with closing(sqlite3.connect(safety[0])) as reader:
             self.assertEqual(reader.execute("SELECT key FROM stats ORDER BY key").fetchall(),
                              [("later",), ("saved",)])
 
     def test_restore_rejects_unrelated_database_without_modifying_live(self):
         other = self.path.with_name("unrelated.db")
-        from contextlib import closing
         with closing(sqlite3.connect(other)) as conn:
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             conn.execute("CREATE TABLE unrelated(value INTEGER)")
@@ -107,11 +106,11 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
 
     def test_newer_schema_is_not_silently_opened(self):
         self.store.close()
-        with sqlite3.connect(self.path) as conn:
+        with closing(sqlite3.connect(self.path)) as conn, conn:
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION+1}")
         with self.assertRaises(StoreError):
             MemoryStore(self.path)
-        with sqlite3.connect(self.path) as reader:
+        with closing(sqlite3.connect(self.path)) as reader:
             self.assertEqual(reader.execute("PRAGMA user_version").fetchone()[0],
                              SCHEMA_VERSION+1)
 

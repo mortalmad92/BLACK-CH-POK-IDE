@@ -2021,6 +2021,16 @@ class NativeGGUFTensorLayoutTests(unittest.TestCase):
 
 
 class NativeGGUFCacheSafetyTests(unittest.TestCase):
+    def test_metadata_revision_uses_consistent_descriptor_observations(self):
+        from blackchpok_ide.native import gguf
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.gguf"
+            NativeGGUFMetadataBoundsTests.fixture(path)
+            # The reader must not mix path-stat and descriptor-stat identity.
+            with patch.object(Path, "stat", side_effect=AssertionError("mixed stat APIs")):
+                self.assertEqual(gguf.read_meta(path).tensor_count, 1)
+                self.assertTrue(gguf._fingerprint(path))
+
     def test_poisoned_cache_reparses_real_metadata(self):
         from blackchpok_ide.native import gguf
         with tempfile.TemporaryDirectory() as folder:
@@ -2268,6 +2278,7 @@ class NativeEmbeddingResourceTests(unittest.TestCase):
 
     def test_cache_retention_preserves_shared_database_tables(self):
         import sqlite3
+        from contextlib import closing
         from blackchpok_ide.native import embeddings
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "shared.db"
@@ -2275,12 +2286,12 @@ class NativeEmbeddingResourceTests(unittest.TestCase):
                                    [[float(ord(text[0])), 1.0] for text in texts]))
             with patch.object(embeddings, "MAX_CACHE_ROWS", 2):
                 service = embeddings.EmbeddingService(fake, path, model_tag="fixture")
-                with sqlite3.connect(path) as conn:
+                with closing(sqlite3.connect(path)) as conn, conn:
                     conn.execute("CREATE TABLE unrelated (value TEXT)")
                     conn.execute("INSERT INTO unrelated VALUES ('retain')")
                 service.encode(["a", "b", "c"])
                 self.assertEqual(service.stats()["cached_vectors"], 2)
-                with sqlite3.connect(path) as conn:
+                with closing(sqlite3.connect(path)) as conn:
                     self.assertEqual(conn.execute("SELECT value FROM unrelated").fetchone()[0], "retain")
 
     def test_cosine_remains_finite_for_extreme_vectors(self):
