@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-13T11:17:50+00:00",
-  "last_code_sha": "097f2d50652fac6a93fb2d431de9d15140c90377",
+  "updated_at": "2026-12-13T11:29:44+00:00",
+  "last_code_sha": "6afe12ec21290d62bd3f5171fe10a5faa49438da",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -2228,6 +2228,52 @@
       "observed_at": "2026-12-13T11:17:50+00:00",
       "environment": "GitHub source implementation; four synthetic relocation regressions added, execution pending",
       "summary": "Owner-confirmed move of freshly blocked skill bundle into a private profile holding directory outside the workspace, with recovery receipt and no copying/deleting payload or automatic restoration. Refuse workspace overlap, unrelated paths, clean bundles and failed atomic moves. Not OS-enforced quarantine."
+    },
+    {
+      "id": "guardian-quarantine-ci",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "45737b523f119192c6fffc32c946cce54cace2b3",
+      "subject_tree_sha": "f440383989581fe3be0cd6764a4d716e966ae5d9",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/45737b523f119192c6fffc32c946cce54cace2b3/checks",
+      "scope": [
+        "S0",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T11:29:44+00:00",
+      "environment": "GitHub exact-head checks API",
+      "summary": "All 40 reported checks completed successfully. Physical quarantine UI, AMSI and container isolation remain unverified."
+    },
+    {
+      "id": "guardian-wheel-staging",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "6afe12ec21290d62bd3f5171fe10a5faa49438da",
+      "subject_tree_sha": "78210b3e36fecd6096181cf6307ec0cbf71c5ffd",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/6afe12ec21290d62bd3f5171fe10a5faa49438da",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T11:29:44+00:00",
+      "environment": "GitHub implementation; five synthetic regression fixtures pending execution",
+      "summary": "IDE setup stages catalog Python wheel downloads, inspects bounded archive and member bytes, uses Windows AMSI buffer scans, rejects unsafe entries and executable pth, then requests hash-pinned offline pip install with no dependency resolution at install step. Removed automatic break-system-packages fallback. Download resolver itself is not sandboxed; publisher authentication, vulnerability audit, transitive source resolution hardening and other package manager paths remain open."
     }
   ],
   "requirements": [
@@ -3404,8 +3450,8 @@
         "IDE-02",
         "QA-01"
       ],
-      "next_action": "Verify exact candidate CI and physical Guardian dialogs, AMSI and Docker acceptance. Continue dependency download and OS containment controls; distinguish local relocation from system quarantine.",
-      "blocker": "New relocation checks pending; physical AMSI/Docker and UI acceptance unavailable. Local holding area is not an OS-enforced quarantine; general shell and imported dependencies remain incompletely contained.",
+      "next_action": "Verify exact candidate CI and test real approved wheel setup in disposable environment. Harden dependency resolution, extend package-manager and OS containment controls; physically test AMSI, Sandbox and quarantine UI.",
+      "blocker": "Wheel setup tests and physical acceptance pending. Download resolver and arbitrary shell not sandboxed; no full supply-chain guarantee. Local holding area is not OS quarantine.",
       "evidence_ids": [
         "guardian-static-first-layer",
         "guardian-exact-human-review",
@@ -3415,7 +3461,9 @@
         "guardian-amsi-ci-failure",
         "guardian-amsi-fixture-audit",
         "guardian-amsi-ci-recovery",
-        "guardian-quarantine-relocation"
+        "guardian-quarantine-relocation",
+        "guardian-quarantine-ci",
+        "guardian-wheel-staging"
       ],
       "affected_paths": [
         "blackchpok_ide/skill_security.py",
@@ -3439,7 +3487,9 @@
         "blackchpok_ide/guardian_launch.py",
         "blackchpok_ide/web_server.py",
         "tests/test_operation_dispatch.py",
-        "blackchpok_ide/guardian_quarantine.py"
+        "blackchpok_ide/guardian_quarantine.py",
+        "blackchpok_ide/guardian_dependencies.py",
+        "blackchpok_ide/env_setup.py"
       ]
     }
   ],
@@ -3456,7 +3506,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "097f2d50652fac6a93fb2d431de9d15140c90377",
+    "expected_ref": "6afe12ec21290d62bd3f5171fe10a5faa49438da",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
