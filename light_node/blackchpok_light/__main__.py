@@ -1,12 +1,11 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: LIGHT-01/02/06 ECON-01 expose exact simulation and reject service/lease port conflict.
+# Scope: LIGHT-01/02/05 expose pinned-peer reconnect monitoring and opt-in lease diagnostic.
 """Independent CLI: identity initialization, reachability service and economics."""
 from __future__ import annotations
 
 import argparse
 import json
 from pathlib import Path
-import time
 
 __version__ = "0.1.1"
 
@@ -35,7 +34,11 @@ def main(argv=None):
     check.add_argument("--host", default="127.0.0.1")
     check.add_argument("--port", type=int, default=39931)
     check.add_argument("--public", required=True)
-    check.add_argument("--watch", action="store_true", help="Observe reachability every 60 seconds; no rewards")
+    check.add_argument("--watch", action="store_true", help="Monitor a pinned peer; no rewards")
+    check.add_argument("--interval", type=int, default=60)
+    check.add_argument("--retry-interval", type=int, default=5)
+    check.add_argument("--samples", type=int, default=0,
+                       help="Limit watch attempts; zero means continuous")
 
     bench = commands.add_parser("benchmark", help="Measure a pinned peer link (not ISP speed)")
     bench.add_argument("--host", default="127.0.0.1")
@@ -69,7 +72,8 @@ def main(argv=None):
     simulation.add_argument("--minutes", type=int, required=True)
     simulation.add_argument("--nodes", type=int, required=True)
 
-    status = commands.add_parser("status", help="Emit local diagnostics (no network, no rewards)")
+    status = commands.add_parser("status", help="Emit local diagnostics (no external network, no rewards)")
+    status.add_argument("--check-lease", action="store_true", help="Check local singleton port availability")
 
     args = parser.parse_args(argv)
     if hasattr(args, "port") and not 1 <= args.port <= 65535:
@@ -98,6 +102,9 @@ def main(argv=None):
                 "reward_eligible": False,
                 "activation_authorized": False,
             }
+            if args.check_lease:
+                from .singleton import lease_status
+                payload["singleton_lease"] = lease_status()
             emit(payload)
             return 0
 
@@ -182,23 +189,21 @@ def main(argv=None):
         import re
         if not re.fullmatch(r"[0-9a-f]{64}", args.public):
             raise ValueError("Pinned peer identity required.")
-        while True:
-            start = time.monotonic()
-            try:
-                emit(transport.probe(args.host, args.port, args.public))
-            except (OSError, ValueError, InvalidSignature):
-                emit(
-                    {
-                        "status": "REACHABILITY_UNCONFIRMED",
-                        "reward_eligible": False,
-                        "activation_authorized": False,
-                    }
-                )
-                if not args.watch:
-                    return 2
-            if not args.watch:
-                return 0
-            time.sleep(max(0, 60 - (time.monotonic() - start)))
+        if args.watch:
+            last_ok = False
+            for report in transport.watch_peer(
+                    args.host, args.port, args.public, interval=args.interval,
+                    retry_interval=args.retry_interval, samples=args.samples):
+                emit(report)
+                last_ok = report["status"] == "REACHABILITY_VERIFIED"
+            return 0 if last_ok else 2
+        try:
+            emit(transport.probe(args.host, args.port, args.public))
+        except (OSError, ValueError, InvalidSignature):
+            emit({"status": "REACHABILITY_UNCONFIRMED",
+                  "reward_eligible": False, "activation_authorized": False})
+            return 2
+        return 0
 
     except KeyboardInterrupt:
         return 0

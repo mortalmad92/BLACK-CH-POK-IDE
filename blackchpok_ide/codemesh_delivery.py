@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-11/14 reject aliased edit scopes before staging and validate patch input types.
 """Contract-scoped multi-file assembly for remote staging (review/testnet).
 
 This module processes text snapshots, not a live user workspace. It creates
@@ -58,6 +60,8 @@ class ScopeContract:
                 raise ValueError("Ambiguous path or file base")
         if len(files)>MAX_FILES:
             raise ValueError("Too many scoped files")
+        if _aliased_paths({path for path,_ in files.values()}):
+            raise ValueError("Aliased or conflicting scoped paths")
 
     @cached_property
     def digest(self):
@@ -78,6 +82,8 @@ def decode_edits(piece,raw):
         if (type(item) is not dict or set(item)!={"path","base_digest","start",
                                                  "end","preimage_digest","replacement"}):
             raise ValueError("Unexpected edit shape")
+        if type(item["replacement"]) is not str:
+            raise ValueError("Invalid replacement encoding")
         replacement = base64.b64decode(item["replacement"],validate=True)
         if base64.b64encode(replacement).decode("ascii")!=item["replacement"]:
             raise ValueError("Noncanonical replacement")
@@ -139,7 +145,8 @@ def prepare_delivery(manifest, contract, *, piece_root, pieces, read_base, emit)
         raise PermissionError("Scope contract mismatch")
     digest_value(piece_root)
     expected = {p.piece_id for p in manifest.pieces}
-    if set(pieces)!=expected or {s.piece for s in contract.scopes}!=expected:
+    if (not isinstance(pieces,Mapping) or len(pieces)!=len(expected)
+            or set(pieces)!=expected or {s.piece for s in contract.scopes}!=expected):
         raise ValueError("Missing or unexpected pieces/scopes")
     scopes = {}
     for scope in contract.scopes:
@@ -148,6 +155,8 @@ def prepare_delivery(manifest, contract, *, piece_root, pieces, read_base, emit)
     total_patch = 0
     for spec in manifest.pieces:
         raw = pieces[spec.piece_id]
+        if type(raw) is not bytes:
+            raise ValueError("Invalid accepted patch bytes")
         total_patch += len(raw)
         if len(raw)>spec.max_bytes or total_patch>MAX_DELIVERY:
             raise ValueError("Patch budget exceeded")

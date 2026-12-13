@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: LIGHT-04 SEC-01: validate pinned peer before dialing and enforce private service-key file.
+# Scope: LIGHT-01/05 pinned peer reconnection monitor with bounded exponential retry and finite sample option.
 """Standalone challenge/response transport prototype for BlackChpok Light Node.
 
 Proof of possession and point-in-time reachability only. This is not DHT,
@@ -137,6 +137,44 @@ def probe(host: str, port: int, expected_public: str) -> dict:
             "round_trip_ms": round((time.monotonic() - start) * 1000, 2),
             "observation_sha256": hashlib.sha256(nonce + response).hexdigest(),
             "reward_eligible": False, "activation_authorized": False}
+
+
+def watch_peer(host: str, port: int, expected_public: str, *,
+               interval: int = 60, retry_interval: int = 5,
+               samples: int = 0):
+    """Yield fresh signed observations, with bounded retry after disconnection.
+
+    Zero samples means explicitly continuous monitoring. Each attempt creates
+    a new connection to the same pinned endpoint; DHT hints are never dialed.
+    Counters are diagnostic only, not duration or reward evidence.
+    """
+    from cryptography.exceptions import InvalidSignature
+    if not isinstance(expected_public, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_public):
+        raise ValueError("Pinned peer identity required.")
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("Invalid peer port.")
+    if (type(interval) is not int or not 1 <= interval <= 3600
+            or type(retry_interval) is not int or not 1 <= retry_interval <= interval
+            or type(samples) is not int or not 0 <= samples <= 100000):
+        raise ValueError("Invalid monitoring bounds.")
+    attempt = failures = 0
+    while samples == 0 or attempt < samples:
+        started = time.monotonic()
+        attempt += 1
+        try:
+            report = probe(host, port, expected_public)
+        except (OSError, ValueError, InvalidSignature):
+            failures += 1
+            report = {"status": "REACHABILITY_UNCONFIRMED", "reconnected": False}
+            delay = min(interval, retry_interval * 2 ** min(failures - 1, 12))
+        else:
+            report["reconnected"] = failures > 0
+            failures = 0
+            delay = interval
+        yield dict(report, attempt=attempt, consecutive_failures=failures,
+                   reward_eligible=False, activation_authorized=False)
+        if samples == 0 or attempt < samples:
+            time.sleep(max(0, delay - (time.monotonic() - started)))
 
 
 def benchmark(host: str, port: int, expected_public: str, attempts: int = 3) -> dict:
