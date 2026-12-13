@@ -838,3 +838,48 @@ class GeminiContinuationTests(unittest.TestCase):
             result=client.chat_stream([{"role":"user","content":"inspect"}])
         self.assertEqual(result.tool_calls[0]["id"],"call_42")
         self.assertEqual(result.tool_calls[0]["extra_content"]["google"]["thought_signature"],"fixture")
+
+
+class GeminiScopedMetadataTests(unittest.TestCase):
+    def test_provider_switch_strips_metadata_without_mutating_history(self):
+        from blackchpok_ide import llm_client
+        old=llm_client.LLMClient("https://generativelanguage.googleapis.com/v1beta/openai",model="gemini-a")
+        call={"id":"call_1","function":{"name":"read_file","arguments":"{}"},
+              "_chpok_gemini_scope":old._gemini_scope(),
+              "extra_content":{"google":{"thought_signature":"opaque"},"other":{"keep":True}}}
+        messages=[{"role":"assistant","tool_calls":[call]}]
+        same=old._scoped_messages(messages)[0]["tool_calls"][0]
+        self.assertEqual(same["extra_content"]["google"]["thought_signature"],"opaque")
+        self.assertNotIn("_chpok_gemini_scope",same)
+        for client in (llm_client.LLMClient("https://generativelanguage.googleapis.com/v1beta/openai",model="gemini-b"),
+                       llm_client.LLMClient("https://generativelanguage.googleapis.com/v1beta",model="gemini-a"),
+                       llm_client.LLMClient("http://127.0.0.1:8080/v1",model="gemini-a")):
+            scoped=client._scoped_messages(messages)[0]["tool_calls"][0]
+            self.assertNotIn("google",scoped["extra_content"])
+            self.assertEqual(scoped["extra_content"]["other"],{"keep":True})
+        self.assertEqual(call["extra_content"]["google"]["thought_signature"],"opaque")
+
+    def test_openai_compatible_plain_reply_retains_scoped_signature(self):
+        from blackchpok_ide import llm_client
+        client=llm_client.LLMClient("https://generativelanguage.googleapis.com/v1beta/openai",model="fixture")
+        response={"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"read_file","arguments":"{}"},"extra_content":{"google":{"thought_signature":"opaque"}}}]},"finish_reason":"tool_calls"}]}
+        with patch.object(client,"_request",return_value=response):
+            result=client.chat([{"role":"user","content":"fixture"}])
+        self.assertEqual(result.tool_calls[0]["_chpok_gemini_scope"],client._gemini_scope())
+        self.assertEqual(client._scoped_messages([result.message()])[0]["tool_calls"][0]["extra_content"]["google"]["thought_signature"],"opaque")
+        plain=llm_client._parse_plain(json.dumps(response),gemini_scope=client._gemini_scope())
+        self.assertEqual(plain.tool_calls[0]["extra_content"]["google"]["thought_signature"],"opaque")
+
+    def test_unscoped_signature_never_reaches_provider(self):
+        from blackchpok_ide import llm_client
+        client=llm_client.LLMClient("https://generativelanguage.googleapis.com/v1beta/openai",model="fixture")
+        message={"role":"assistant","tool_calls":[{"id":"a","extra_content":{"google":{"thought_signature":"old"}}}]}
+        self.assertNotIn("extra_content",client._scoped_messages([message])[0]["tool_calls"][0])
+
+    def test_simple_stream_checks_images_before_request(self):
+        from blackchpok_ide import llm_client
+        client=llm_client.LLMClient("http://127.0.0.1:8080/v1",model="fixture")
+        with patch.object(llm_client.urllib.request,"urlopen") as opened:
+            with self.assertRaises(llm_client.AttachmentError):
+                list(client.stream([NativeProviderImageTests.message("data:image/png;base64,%%%")]))
+            opened.assert_not_called()

@@ -22,7 +22,9 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import urllib.parse
 
 import logging
 import re
@@ -834,7 +836,17 @@ def _safe_call(callback: Callable[..., None], *args: Any) -> None:
         LOG.debug("Колбек стрімінгу впав", exc_info=True)
 
 
-def _parse_plain(body: str) -> "ChatResult":
+def _gemini_compat_signature(call):
+    google=provider_adapters.gemini_call_metadata(call)
+    if "thought_signature" not in google:
+        return None
+    try:
+        return provider_adapters.checked_gemini_signature(google["thought_signature"])
+    except ValueError as exc:
+        raise LLMError("Invalid Gemini continuation metadata") from exc
+
+
+def _parse_plain(body: str, *, gemini_scope=None) -> "ChatResult":
     """Розібрати звичайну (не-SSE) відповідь сервера у :class:`ChatResult`."""
     try:
         data = json.loads(body)
@@ -860,6 +872,11 @@ def _parse_plain(body: str) -> "ChatResult":
                 "arguments": function.get("arguments", "{}"),
             },
         })
+        if gemini_scope:
+            signature=_gemini_compat_signature(call)
+            if signature is not None:
+                normalised[-1]['extra_content']={'google':{'thought_signature':signature}}
+                normalised[-1]['_chpok_gemini_scope']=gemini_scope
     # ── Службовий протокол у ``content`` ─────────────────────────────────
     # Ця гілка спрацьовує, коли сервер ПРОІГНОРУВАВ ``stream: true`` і
     # віддав звичайний JSON одним тілом. Тут ``content`` іде прямо в чат,
@@ -943,6 +960,63 @@ class LLMClient:
     def style(self) -> str:
         """Протокол провайдера: ``openai`` | ``anthropic`` | ``gemini``."""
         return self.adapter.style
+
+    def _gemini_scope(self):
+        """Bind opaque continuation metadata to the selected API and model."""
+        try:
+            parsed=urllib.parse.urlsplit(self.base_url)
+        except ValueError:
+            return None
+        if parsed.scheme!="https" or parsed.hostname!="generativelanguage.googleapis.com":
+            return None
+        return hashlib.sha256(json.dumps([self.base_url,self.model,self.style],ensure_ascii=True).encode()).hexdigest()
+
+    def _scoped_messages(self,messages):
+        scope=self._gemini_scope()
+        result=[]
+        total=0
+        for message in messages:
+            if not isinstance(message,dict) or not isinstance(message.get("tool_calls"),list):
+                result.append(message)
+                continue
+            calls=[]
+            for original in message["tool_calls"]:
+                if not isinstance(original,dict):
+                    calls.append(original)
+                    continue
+                call=dict(original)
+                previous=call.pop("_chpok_gemini_scope",None)
+                extra=call.get("extra_content")
+                if isinstance(extra,dict) and "google" in extra:
+                    extra=dict(extra)
+                    google=extra.pop("google")
+                    if scope and previous==scope and isinstance(google,dict):
+                        selected={}
+                        if "thought_signature" in google:
+                            signature=_gemini_compat_signature(original)
+                            total+=len(signature)
+                            if total>2*1024*1024:
+                                raise LLMError("Gemini signature budget exceeded")
+                            selected["thought_signature"]=signature
+                        if self.style==provider_adapters.GEMINI and "native_call_id" in google:
+                            selected["native_call_id"]=google["native_call_id"]
+                        if selected:
+                            extra["google"]=selected
+                    if extra:
+                        call["extra_content"]=extra
+                    else:
+                        call.pop("extra_content",None)
+                calls.append(call)
+            result.append(dict(message,tool_calls=calls))
+        return result
+
+    def _stamp_native_calls(self,calls):
+        scope=self._gemini_scope()
+        if scope:
+            for call in calls:
+                if provider_adapters.gemini_call_metadata(call):
+                    call["_chpok_gemini_scope"]=scope
+        return calls
 
     # ── HTTP ───────────────────────────────────────────────────────────────
     def _open(self, url: str, payload: dict[str, Any] | None, *, method: str = "POST"):
@@ -1151,6 +1225,7 @@ class LLMClient:
             raise LLMError("Модель не вибрана. Відкрий Налаштування → Модель і натисни «Оновити список».")
         if self.style not in (provider_adapters.ANTHROPIC,provider_adapters.GEMINI):
             validate_request_images(messages)
+        messages=self._scoped_messages(messages)
         # Preserve image input for the explicitly selected provider. A local
         # request must never silently disclose images to a cloud API.
         payload: dict[str, Any] = {
@@ -1222,6 +1297,12 @@ class LLMClient:
                     },
                 }
             )
+            scope=self._gemini_scope()
+            if scope:
+                signature=_gemini_compat_signature(call)
+                if signature is not None:
+                    normalised[-1]['extra_content']={'google':{'thought_signature':signature}}
+                    normalised[-1]['_chpok_gemini_scope']=scope
         if not normalised and tools and content:
             # Малі локальні моделі часто пишуть виклик інструмента текстом
             # (```json {"name": ..., "arguments": {...}} ```) замість
@@ -1667,7 +1748,7 @@ class LLMClient:
         streamed = tool_dialect.strip_pseudo_calls(streamed)
         return ChatResult(
             content=streamed,
-            tool_calls=calls,
+            tool_calls=self._stamp_native_calls(calls),
             finish_reason=finish_reason,
             usage=usage or None,
             reasoning="".join(thoughts),
@@ -1761,7 +1842,7 @@ class LLMClient:
         content = tool_dialect.strip_pseudo_calls(content)
         return ChatResult(
             content=content,
-            tool_calls=calls,
+            tool_calls=self._stamp_native_calls(calls),
             finish_reason=stop,
             usage=usage,
             reasoning=thought,
@@ -1805,6 +1886,7 @@ class LLMClient:
         if self.style not in (provider_adapters.ANTHROPIC,provider_adapters.GEMINI):
             validate_request_images(messages)
 
+        messages=self._scoped_messages(messages)
         # ── Не-OpenAI протокол: інший формат стріму ───────────────────────
         # Anthropic і Gemini віддають зовсім інші SSE-події, тому окремі гілки.
         # Раніше тут завжди формувався OpenAI-payload: до Anthropic ішов
@@ -1949,6 +2031,12 @@ class LLMClient:
                             if type(identity) is not str or len(identity)>256 or (slot["id"] and slot["id"]!=identity):
                                 raise LLMError("Conflicting streamed tool identity")
                             slot["id"]=identity
+                        if self._gemini_scope():
+                            signature=_gemini_compat_signature(item)
+                            if signature is not None:
+                                if slot.get("thought_signature",signature)!=signature:
+                                    raise LLMError("Conflicting Gemini streamed signature")
+                                slot["thought_signature"]=signature
                         function = item.get("function") or {}
                         if function.get("name"):
                             name=function["name"]
@@ -2002,7 +2090,7 @@ class LLMClient:
         if plain_body:
             # Сервер проігнорував stream. Розбираємо те, що вже отримали —
             # повторний запит подвоїв би навантаження й витрати токенів.
-            return _parse_plain(plain_body[0])
+            return _parse_plain(plain_body[0],gemini_scope=self._gemini_scope())
 
         if not saw_event:
             # Порожній потік без жодної події: чесно повідомляємо про це,
@@ -2029,6 +2117,9 @@ class LLMClient:
                     "arguments": slot.get("arguments") or "{}",
                 },
             })
+            if 'thought_signature' in slot:
+                normalised[-1]['extra_content']={'google':{'thought_signature':slot['thought_signature']}}
+                normalised[-1]['_chpok_gemini_scope']=self._gemini_scope()
         if not normalised and tools and content:
             recovered = extract_tool_calls(content, tools, known_tools)
             if recovered:
@@ -2098,6 +2189,8 @@ class LLMClient:
 
     def stream(self, messages: list[dict[str, Any]], **kwargs: Any) -> Iterator[str]:
         """Простий стрімінг (без tool calling) для коротких відповідей."""
+        validate_request_images(messages)
+        messages=self._scoped_messages(messages)
         payload = {
             "model": self.model,
             "messages": messages,
