@@ -102,11 +102,27 @@ def lock_findings(root: Path, manifest: dict, *, lock_text: str | None = None) -
     return ()
 
 
-def direct_command_findings(command: str, root: Path) -> tuple[str, ...]:
+def environment_findings(env: dict[str, str]) -> tuple[str, ...]:
+    """Deny inherited npm/Node execution overrides; never log their values."""
+    for key, value in env.items():
+        name = key.casefold()
+        if value and (name.startswith("npm_config_") or name in {
+                "node_options", "node_path", "node_repl_external_module",
+                "ld_preload", "ld_library_path", "dyld_insert_libraries",
+                "dyld_library_path", "bash_env", "env"}):
+            return ("npm-environment-review-required",)
+    return ()
+
+
+def direct_command_findings(command: str, root: Path, *, env: dict[str, str] | None = None) -> tuple[str, ...]:
     """Recognize common direct npm invocations; not a general shell parser."""
     match = re.match(r"^\s*npm(?:\.cmd|\.exe)?\s+([a-z-]+)(?:\s|$)", command, re.I)
     if not match:
         return ()
+    if env is not None:
+        findings = environment_findings(env)
+        if findings:
+            return findings
     action = match.group(1).lower()
     if action in {"install", "i", "ci", "add", "update", "up", "upgrade", "exec", "x", "rebuild"}:
         return ("npm-install-review-required",)
