@@ -1,9 +1,15 @@
 ﻿#requires -Version 7.0
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: reliable native exit handling and optional interactive pause.
 $ErrorActionPreference = 'Stop'
-$Host.UI.RawUI.WindowTitle = 'BlackChpok IDE 3.1.0 (PowerShell 7.7.0)'
+# Native command failure is handled explicitly below, even with PS 7.3+.
+$PSNativeCommandUseErrorActionPreference = $false
 
-[Console]::InputEncoding  = [System.Text.UTF8Encoding]::new($false)
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+try { $Host.UI.RawUI.WindowTitle = 'BlackChpok IDE' } catch {}
+try {
+    [Console]::InputEncoding  = [System.Text.UTF8Encoding]::new($false)
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+} catch {}
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 $env:PYTHONUTF8 = '1'
@@ -11,28 +17,25 @@ $env:PYTHONIOENCODING = 'utf-8'
 
 Set-Location -LiteralPath $PSScriptRoot
 
-# Фіксуємо шрифт Consolas для консолі (щоб кирилиця в UTF-8 відображалась коректно)
-try {
-    New-Item -Path 'HKCU:\Console' -Force | Out-Null
-    Set-ItemProperty -Path 'HKCU:\Console' -Name 'FaceName' -Type String -Value 'Consolas' -ErrorAction SilentlyContinue
-    Set-ItemProperty -Path 'HKCU:\Console' -Name 'FontFamily' -Type DWord -Value 54 -ErrorAction SilentlyContinue
-} catch {}
-
-$pyExe = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
-if (-not (Test-Path -LiteralPath $pyExe)) {
-    $pyExe = 'python'
+$venvPython = if ($IsWindows) { '.venv/Scripts/python.exe' } else { '.venv/bin/python' }
+$pyExe = Join-Path $PSScriptRoot $venvPython
+if (-not (Test-Path -LiteralPath $pyExe -PathType Leaf)) {
+    $names = if ($IsWindows) { @('python.exe', 'python3.exe') } else { @('python3', 'python') }
+    $command = Get-Command -Name $names -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if (-not $command) {
+        [Console]::Error.WriteLine('[!] Python 3.11+ not found.')
+        exit 1
+    }
+    $pyExe = $command.Source
 }
 
 & $pyExe -X utf8 (Join-Path $PSScriptRoot 'main.py') @args
 $exitCode = $LASTEXITCODE
-
 if ($exitCode -ne 0) {
-    Write-Host ''
-    Write-Host "[!] BlackChpok IDE exited with code $exitCode." -ForegroundColor Red
-    $diagLog = Join-Path $PSScriptRoot 'diagnostic_report.log'
-    if (Test-Path -LiteralPath $diagLog) {
-        Get-Content -LiteralPath $diagLog -Encoding UTF8
+    [Console]::Error.WriteLine("[!] BlackChpok IDE exited with code $exitCode.")
+    if ($env:BLACKCHPOK_PAUSE_ON_ERROR -eq '1' -and -not [Console]::IsInputRedirected) {
+        try { Read-Host 'Press Enter to exit' | Out-Null } catch {}
     }
-    Read-Host 'Press Enter to exit'
-    exit $exitCode
 }
+exit $exitCode

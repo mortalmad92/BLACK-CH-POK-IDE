@@ -1,7 +1,9 @@
 @echo off
+rem CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+rem Scope: correct nested errorlevel handling, interpreter validation and scoped build cleanup.
 setlocal enableextensions
 chcp 65001 >nul
-cd /d "%~dp0"
+cd /d "%~dp0" || exit /b 1
 
 echo ============================================
 echo   BlackChpok IDE - збірка .exe
@@ -12,18 +14,24 @@ set "PY=%~dp0.venv\Scripts\python.exe"
 if not exist "%PY%" (
   echo [1/4] .venv не знайдено - створюю...
   where py >nul 2>nul
-  if %errorlevel%==0 (
-    py -m venv .venv
-  ) else (
+  if errorlevel 1 (
     python -m venv .venv
+  ) else (
+    py -3 -m venv .venv
   )
+  if errorlevel 1 goto :venv_error
 )
-if not exist "%PY%" (
-  echo ПОМИЛКА: потрібен Python 3.11+ ^(python.org^).
-  pause
-  exit /b 1
-)
+if not exist "%PY%" goto :venv_error
+"%PY%" -c "import sys; sys.exit(sys.version_info < (3, 11))"
+if errorlevel 1 goto :venv_error
+goto :pyinstaller
 
+:venv_error
+echo ПОМИЛКА: потрібен робочий Python 3.11+ ^(python.org^).
+pause
+exit /b 1
+
+:pyinstaller
 echo [1/4] Перевіряю PyInstaller...
 "%PY%" -m PyInstaller --version >nul 2>nul
 if errorlevel 1 (
@@ -51,9 +59,8 @@ if errorlevel 1 (
 )
 
 echo.
-echo [3/4] Чищу попередні артефакти...
-if exist "%~dp0build" rmdir /s /q "%~dp0build"
-if exist "%~dp0dist" rmdir /s /q "%~dp0dist"
+echo [3/4] Підготовка збірки...
+rem PyInstaller --clean handles its own build data. Do not erase entire dist/build trees.
 
 echo.
 echo [4/4] Збираю BlackChpok.exe (це може зайняти 1-3 хвилини)...
@@ -81,3 +88,4 @@ echo   Запуск: dist\BlackChpok\BlackChpok.exe "C:\шлях\до\проєк
 echo   Перевірка без вікна: dist\BlackChpok\BlackChpok.exe --selftest
 echo.
 pause
+exit /b 0

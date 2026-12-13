@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: explicit interpreter discovery, exit propagation, no stale log dump.
 set -euo pipefail
 
-cd "$(dirname "$0")"
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 export PYTHONUTF8=1
 export PYTHONIOENCODING=utf-8
 
@@ -9,20 +11,16 @@ if [ -x ".venv/bin/python" ]; then
     PY_EXE=".venv/bin/python"
 elif command -v python3 >/dev/null 2>&1; then
     PY_EXE="python3"
-else
+elif command -v python >/dev/null 2>&1; then
     PY_EXE="python"
+else
+    printf '%s\n' '[!] Python 3.11+ not found.' >&2
+    exit 1
 fi
 
-set +e
-"$PY_EXE" -X utf8 main.py "$@"
-EXIT_CODE=$?
-set -e
-
-if [ $EXIT_CODE -ne 0 ]; then
-    echo ""
-    echo "[!] BlackChpok IDE exited with code $EXIT_CODE."
-    if [ -f "diagnostic_report.log" ]; then
-        cat "diagnostic_report.log"
-    fi
-    exit $EXIT_CODE
+EXIT_CODE=0
+"$PY_EXE" -X utf8 main.py "$@" || EXIT_CODE=$?
+if [ "$EXIT_CODE" -ne 0 ]; then
+    printf '[!] BlackChpok IDE exited with code %s.\n' "$EXIT_CODE" >&2
 fi
+exit "$EXIT_CODE"

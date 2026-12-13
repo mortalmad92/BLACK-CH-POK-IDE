@@ -1,22 +1,32 @@
 @echo off
+rem CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+rem Scope: propagate native exit codes; isolate environment; avoid persistent console changes.
+setlocal enableextensions disabledelayedexpansion
 chcp 65001 >nul
-set PYTHONUTF8=1
-set PYTHONIOENCODING=utf-8
-cd /d "%~dp0"
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
+cd /d "%~dp0" || exit /b 1
 
 where pwsh.exe >nul 2>&1
-if %ERRORLEVEL% EQU 0 (
-    pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0run_ide.ps1" %*
-    exit /b %ERRORLEVEL%
-)
+if errorlevel 1 goto :fallback
+pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0run_ide.ps1" %*
+exit /b %ERRORLEVEL%
 
-:: Резервний запуск, якщо PowerShell 7 не знайдено
-reg add "HKCU\Console" /v "FaceName" /t REG_SZ /d "Consolas" /f >nul 2>&1
-reg add "HKCU\Console" /v "FontFamily" /t REG_DWORD /d 54 /f >nul 2>&1
-".venv\Scripts\python.exe" -X utf8 "main.py" %*
-if %ERRORLEVEL% NEQ 0 (
-    echo.
-    echo [!] BlackChpok IDE exited with code %ERRORLEVEL%.
-    if exist "%~dp0diagnostic_report.log" type "%~dp0diagnostic_report.log"
-    pause
+:fallback
+set "PY=%~dp0.venv\Scripts\python.exe"
+if exist "%PY%" goto :launch
+where python.exe >nul 2>&1
+if errorlevel 1 (
+    echo [!] Python 3.11+ not found. Run install.bat first. 1>&2
+    exit /b 1
 )
+set "PY=python.exe"
+
+:launch
+"%PY%" -X utf8 "%~dp0main.py" %*
+set "IDE_EXIT=%ERRORLEVEL%"
+if not "%IDE_EXIT%"=="0" (
+    echo [!] BlackChpok IDE exited with code %IDE_EXIT%. 1>&2
+    if "%BLACKCHPOK_PAUSE_ON_ERROR%"=="1" pause
+)
+exit /b %IDE_EXIT%
