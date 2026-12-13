@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: SEC-01 IDE-02 mode normalization, path boundary and tool visibility.
+# Remaining: all registry dispatch paths, nested tool authority and physical cross-platform acceptance.
 """Режими дозволів: що агенту можна робити без підтвердження.
 
 Три рівні, як у сучасних агентних редакторах:
@@ -108,7 +111,9 @@ class Decision:
 
 def normalise_mode(name: str) -> str:
     """Привести назву режиму до одного з трьох значень."""
-    value = (name or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if not isinstance(name,str):
+        return READ_ONLY
+    value = name.strip().lower().replace("-", "_").replace(" ", "_")
     aliases = {
         "read": READ_ONLY, "readonly": READ_ONLY, "read_only": READ_ONLY,
         "лише_читання": READ_ONLY, "readonly_mode": READ_ONLY,
@@ -118,7 +123,7 @@ def normalise_mode(name: str) -> str:
     }
     if value in MODES:
         return value
-    return aliases.get(value, WORKSPACE)
+    return aliases.get(value, READ_ONLY)
 
 
 def label_for(mode: str) -> str:
@@ -165,12 +170,14 @@ def _mcp_looks_mutating(name: str) -> bool:
 def is_system_path(path: Path | str) -> bool:
     """Чи лежить шлях у системній теці (куди писати небезпечно)."""
     try:
-        text = str(Path(path).resolve()).lower().replace("/", os.sep)
-    except (OSError, ValueError):
-        text = str(path).lower()
-    if text.startswith("\\\\"):
-        return False  # мережевий шлях — не системний
-    return any(text.startswith(prefix.lower()) for prefix in SYSTEM_PREFIXES)
+        text = str(Path(path).resolve()).replace("\\","/").casefold()
+    except (OSError, ValueError, RuntimeError, TypeError):
+        return True  # unresolved path must not be classified as safe
+    for prefix in SYSTEM_PREFIXES:
+        base=prefix.replace("\\","/").casefold().rstrip("/")
+        if text==base or text.startswith(base+"/"):
+            return True
+    return False
 
 
 def inside(path: Path | str, root: Path | str) -> bool:
@@ -178,7 +185,7 @@ def inside(path: Path | str, root: Path | str) -> bool:
     try:
         target = Path(path).resolve()
         base = Path(root).resolve()
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError, TypeError):
         return False
     try:
         target.relative_to(base)
@@ -248,7 +255,9 @@ def check_tool(
     if name in WRITE_TOOLS:
         if active == READ_ONLY:
             return Decision(False, "Режим «лише читання»: запис файлів вимкнено.")
-        path = str(args.get("path") or "")
+        path = args.get("path")
+        if not isinstance(path,str) or not path.strip() or "\x00" in path:
+            return Decision(False, "Invalid write path / Некоректний шлях запису.")
         from .guardian_integrity import protected_write
         if path and protected_write(Path(root) / path):
             return Decision(False, "Guardian: protected IDE file.")
@@ -263,7 +272,7 @@ def check_tool(
                 return Decision(False, f"Шлях «{path}» поза робочою текою.")
             if is_system_path(target):
                 return Decision(False, "Системні теки заборонені в цьому режимі.")
-        elif active == FULL and path and is_system_path(path):
+        elif active == FULL and is_system_path(Path(root) / path):
             return Decision(True, needs_confirmation=True)
         return Decision(True)
 
@@ -301,7 +310,8 @@ def allowed_tools(mode: str, tools: Iterable[str]) -> list[str]:
     if active == FULL:
         return items
     if active == WORKSPACE:
-        return [name for name in items if name not in MCP_MUTATING]
+        return [name for name in items if name not in MCP_MUTATING and not (
+            (name.startswith("mcp__") or name.startswith("router:")) and _mcp_looks_mutating(name))]
     return [name for name in items if name in READ_TOOLS]
 
 

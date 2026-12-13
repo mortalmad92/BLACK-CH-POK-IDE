@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: IDE-06/08 scope visible queue and actions to active chat, retain input when storage unavailable.
+# Scope: IDE-06/08 scope visible queue and actions to active chat, retain input when storage unavailable; recheck delayed context menu identity and pause persistence.
 """Панель «Черга завдань»: список задач агента й керування виконанням.
 
 Задачі виконуються послідовно тим самим агентом. Панель нічого не знає про
@@ -167,7 +167,10 @@ class QueuePanel(tk.Frame):
         if self.chat_id_provider is not None and not self._chat_id():
             return
         if self.queue.paused:
-            self.queue.set_paused(False)
+            if not self.queue.set_paused(False):
+                self._notify("Queue resume persistence unconfirmed / Збереження продовження не підтверджено")
+                self.refresh()
+                return
             self.refresh()
         if self.on_run_next:
             self.on_run_next()
@@ -175,10 +178,12 @@ class QueuePanel(tk.Frame):
             self._notify("Запуск черги не підключений.")
 
     def _toggle_pause(self) -> None:
-        paused = self.queue.toggle_paused()
-        self._notify("Чергу поставлено на паузу." if paused else "Чергу продовжено.")
+        saved=self.queue.set_paused(not self.queue.paused)
+        paused=self.queue.paused
+        self._notify(("Чергу поставлено на паузу." if paused else "Чергу продовжено.") if saved
+                     else "Queue pause persistence unconfirmed / Збереження паузи не підтверджено")
         self.refresh()
-        if not paused:
+        if saved and not paused:
             self._maybe_autorun()
 
     def _clear_done(self) -> None:
@@ -189,19 +194,34 @@ class QueuePanel(tk.Frame):
         self._notify(f"Прибрано завершених задач: {removed}")
         self.refresh()
 
+    def _task_is_current(self,task):
+        return any(item is task for item in self._visible_tasks())
+
+    def _show_current_task(self,task):
+        if self._task_is_current(task) and self.on_show_task:
+            self.on_show_task(task)
+
     def _task_menu(self, task: queue_engine.QueueTask, event) -> None:
-        if task not in self._visible_tasks():
+        if not self._task_is_current(task):
             return
+        def guarded(action):
+            def invoke():
+                if self.queue.storage_fault or not self._task_is_current(task):
+                    self._notify("Task scope changed / Контекст завдання змінився")
+                    return
+                action()
+                self.refresh()
+            return invoke
         items: list[tuple[str, Optional[Callable[[], None]]]] = []
         if task.status in {DONE, FAILED, CANCELLED, queue_engine.PAUSED}:
-            items.append(("Повторити", lambda: (self.queue.retry(task.id), self._maybe_autorun())))
+            items.append(("Повторити", guarded(lambda: (self.queue.retry(task.id), self._maybe_autorun()))))
         if task.status == PENDING:
-            items.append(("Скасувати", lambda: self.queue.cancel(task.id)))
-            items.append(("Вгору", lambda: self.queue.move(task.id, -1)))
-            items.append(("Вниз", lambda: self.queue.move(task.id, 1)))
-        items.append(("Відкрити результат", lambda: self.on_show_task and self.on_show_task(task)))
+            items.append(("Скасувати", guarded(lambda: self.queue.cancel(task.id))))
+            items.append(("Вгору", guarded(lambda: self.queue.move(task.id, -1))))
+            items.append(("Вниз", guarded(lambda: self.queue.move(task.id, 1))))
+        items.append(("Відкрити результат", lambda: self._show_current_task(task)))
         items.append(("", None))
-        items.append(("Видалити", lambda: self.queue.remove(task.id)))
+        items.append(("Видалити", guarded(lambda: self.queue.remove(task.id))))
         widgets.context_menu(self, items, event)
 
     # ── малювання ──────────────────────────────────────────────────────────
@@ -284,12 +304,14 @@ class QueuePanel(tk.Frame):
 
         for widget in (row, mark, label, meta):
             widget.bind("<Button-3>", lambda e, t=task: self._task_menu(t, e))
-        label.bind("<Double-1>", lambda _e, t=task: self.on_show_task and self.on_show_task(t))
+        label.bind("<Double-1>", lambda _e, t=task: self._show_current_task(t))
         return row
 
     # ── інтеграція ─────────────────────────────────────────────────────────
     def select_task(self, task: queue_engine.QueueTask) -> None:
         """Прокрутити до задачі й підсвітити її."""
+        if not self._task_is_current(task):
+            return
         row = self._rows.get(task.id)
         if row is not None:
             try:

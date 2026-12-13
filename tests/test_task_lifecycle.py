@@ -647,3 +647,22 @@ class PlannerDependencyNormalizationTests(unittest.TestCase):
         for dep in (True,0,1,2):
             with self.assertRaises(ValueError):
                 order_by_dependencies([PlanStep("Inspect",depends_on=[dep])],strict=True)
+
+
+class PermissionBoundaryTests(unittest.TestCase):
+    def test_invalid_mode_never_grants_write(self):
+        from blackchpok_ide import permissions as p
+        for mode in (None,17,"","unknown","ful"):
+            self.assertEqual(p.normalise_mode(mode),p.READ_ONLY)
+            self.assertFalse(p.check_tool("write_file",{"path":"app.py"},mode=mode))
+
+    def test_invalid_write_path_denied_even_with_full_access(self):
+        from blackchpok_ide import permissions as p
+        for path in (None,42,""," ","bad\x00path"):
+            self.assertFalse(p.check_tool("write_file",{"path":path},mode=p.FULL))
+
+    def test_workspace_tool_visibility_matches_mcp_mutation_gate(self):
+        from blackchpok_ide import permissions as p
+        names=["read_file","mcp__router__save_rule","mcp__service__deploy","mcp__service__search"]
+        self.assertEqual(p.allowed_tools(p.WORKSPACE,names),["read_file","mcp__service__search"])
+        self.assertFalse(p.check_tool(names[1],{},mode=p.WORKSPACE))

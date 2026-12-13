@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: LIGHT-01/05 exclusive service identity publication and verified private reads; existing reachability monitor.
+# Scope: LIGHT-01/05 exclusive service identity publication, verified private reads, absolute I/O deadlines and reachability monitor.
 """Standalone challenge/response transport prototype for BlackChpok Light Node.
 
 Proof of possession and point-in-time reachability only. This is not DHT,
@@ -32,18 +32,23 @@ BENCH_DOMAIN = b"BLACKCHPOK:LIGHT:LINK-BENCH:TEST:v1\x00"
 TIMEOUT = 3.0
 
 
-def _read_exact(sock, count):
-    end = time.monotonic() + TIMEOUT
+def _remaining(deadline):
+    remaining=deadline-time.monotonic()
+    if remaining<=0:
+        raise TimeoutError("Message deadline expired.")
+    return remaining
+
+
+def _read_exact(sock, count, *, deadline=None):
+    end = time.monotonic() + TIMEOUT if deadline is None else deadline
     data = bytearray()
     while len(data) < count:
-        remaining = end - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("Message deadline expired.")
-        sock.settimeout(remaining)
+        sock.settimeout(_remaining(end))
         part = sock.recv(count - len(data))
         if not part:
             raise OSError("Incomplete message.")
         data.extend(part)
+    _remaining(end)
     return bytes(data)
 
 
@@ -90,13 +95,15 @@ def make_server(host: str, port: int, key):
     class Handler(socketserver.BaseRequestHandler):
         def handle(self):
             try:
-                request = _read_exact(self.request, 36)
-                self.request.settimeout(TIMEOUT)
+                deadline=time.monotonic()+TIMEOUT
+                request = _read_exact(self.request, 36, deadline=deadline)
+                self.request.settimeout(_remaining(deadline))
                 if request[:4] == REQUEST:
                     self.request.sendall(RESPONSE + public + key.sign(DOMAIN + request[4:]))
                 elif request[:4] == BENCH_REQUEST:
                     payload = secrets.token_bytes(BENCH_BYTES)
                     signature = key.sign(BENCH_DOMAIN + request[4:] + hashlib.sha256(payload).digest())
+                    self.request.settimeout(_remaining(deadline))
                     self.request.sendall(BENCH_RESPONSE + public + signature + payload)
             except OSError:
                 return
@@ -116,10 +123,13 @@ def probe(host: str, port: int, expected_public: str) -> dict:
         raise ValueError("Invalid peer port.")
     nonce = secrets.token_bytes(32)
     start = time.monotonic()
+    deadline=start+TIMEOUT
     with socket.create_connection((host, port), timeout=TIMEOUT) as sock:
+        sock.settimeout(_remaining(deadline))
         sock.sendall(REQUEST + nonce)
-        response = _read_exact(sock, 100)
+        response = _read_exact(sock, 100, deadline=deadline)
         verify_response(nonce, response, expected_public)
+        _remaining(deadline)
     return {"status": "REACHABILITY_VERIFIED", "peer_public": expected_public,
             "round_trip_ms": round((time.monotonic() - start) * 1000, 2),
             "observation_sha256": hashlib.sha256(nonce + response).hexdigest(),
@@ -181,8 +191,10 @@ def benchmark(host: str, port: int, expected_public: str, attempts: int = 3) -> 
             nonce = secrets.token_bytes(32)
             with socket.create_connection((host, port), timeout=TIMEOUT) as sock:
                 start = time.monotonic()
+                deadline=start+TIMEOUT
+                sock.settimeout(_remaining(deadline))
                 sock.sendall(BENCH_REQUEST + nonce)
-                response = _read_exact(sock, 100 + BENCH_BYTES)
+                response = _read_exact(sock, 100 + BENCH_BYTES, deadline=deadline)
                 duration = time.monotonic() - start
             if response[:4] != BENCH_RESPONSE or not secrets.compare_digest(response[4:36], public):
                 raise PermissionError("Benchmark peer identity mismatch.")

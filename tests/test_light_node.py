@@ -420,3 +420,21 @@ class LightDhtTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TransportDeadlineTests(unittest.TestCase):
+    def test_final_read_after_deadline_is_not_accepted(self):
+        from unittest.mock import Mock
+        sock=Mock()
+        sock.recv.return_value=b"abc"
+        with patch.object(transport.time,"monotonic",side_effect=[1.0,3.1]):
+            with self.assertRaises(TimeoutError):
+                transport._read_exact(sock,3,deadline=3.0)
+
+    def test_expired_deadline_does_not_read_socket(self):
+        from unittest.mock import Mock
+        sock=Mock()
+        with patch.object(transport.time,"monotonic",return_value=3.0):
+            with self.assertRaises(TimeoutError):
+                transport._read_exact(sock,3,deadline=3.0)
+        sock.recv.assert_not_called()
