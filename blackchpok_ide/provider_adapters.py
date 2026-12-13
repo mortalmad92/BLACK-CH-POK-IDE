@@ -1,5 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-05 SEC-01 classify actual URL authority instead of hostname substrings; validate request URL paths.
+# Scope: IDE-05 SEC-01 URL routing, native provider payloads, strict tool arguments, response/error handling.
+# Remaining: Cross-provider streaming caller integration, multimodal limits, and live API compatibility remain pending.
 """Адаптери провайдерів: справжні HTTP-протоколи, а не «всі схожі на OpenAI».
 
 Навіщо цей шар. Раніше програма надсилала ОДИН формат запиту (OpenAI
@@ -24,6 +25,7 @@
 from __future__ import annotations
 
 import json
+import re
 import ipaddress
 import urllib.parse
 from dataclasses import dataclass, field
@@ -260,6 +262,31 @@ def _plain_text(content: Any) -> str:
     return "\n".join(piece for piece in pieces if piece)
 
 
+def _tool_arguments(value):
+    """Preserve exact tool arguments; never replace malformed JSON with {}."""
+    def unique(pairs):
+        out={}
+        for key,item in pairs:
+            if key in out:
+                raise ValueError("Duplicate tool argument")
+            out[key]=item
+        return out
+    def reject(value):
+        raise ValueError("Invalid tool argument constant")
+    if isinstance(value,str):
+        if len(value)>262144:
+            raise ValueError("Tool arguments too large")
+        value=json.loads(value or "{}",object_pairs_hook=unique,parse_constant=reject)
+    if value is None:
+        value={}
+    if type(value) is not dict:
+        raise ValueError("Tool arguments must be an object")
+    # Reject NaN/Infinity in in-memory argument objects as well.
+    if len(json.dumps(value,ensure_ascii=False,allow_nan=False))>262144:
+        raise ValueError("Tool arguments too large")
+    return value
+
+
 def _anthropic_blocks(content: Any) -> list[dict[str, Any]]:
     """Частини повідомлення → блоки Anthropic.
 
@@ -361,7 +388,7 @@ def anthropic_payload(messages: list[dict[str, Any]], *, model: str,
                 "content": [{
                     "type": "tool_result",
                     "tool_use_id": str(message.get("tool_call_id") or ""),
-                    "content": str(content or ""),
+                    "content": _plain_text(content),
                 }],
             })
             continue
@@ -373,15 +400,7 @@ def anthropic_payload(messages: list[dict[str, Any]], *, model: str,
                     continue
                 function = call.get("function") or {}
                 arguments = function.get("arguments")
-                if isinstance(arguments, str):
-                    try:
-                        parsed = json.loads(arguments or "{}")
-                    except json.JSONDecodeError:
-                        parsed = {"raw": arguments}
-                elif isinstance(arguments, dict):
-                    parsed = arguments
-                else:
-                    parsed = {}
+                parsed=_tool_arguments(arguments)
                 blocks.append({
                     "type": "tool_use",
                     "id": str(call.get("id") or ""),
@@ -450,12 +469,15 @@ def anthropic_result_split(
         elif kind == "thinking":
             thoughts.append(str(block.get("thinking") or ""))
         elif kind == "tool_use":
+            arguments=_tool_arguments(block.get("input"))
+            if not isinstance(block.get("id"),str) or not block["id"] or not isinstance(block.get("name"),str) or not block["name"]:
+                raise ValueError("Incomplete provider tool call")
             calls.append({
                 "id": str(block.get("id") or f"call_{len(calls)}"),
                 "type": "function",
                 "function": {
                     "name": str(block.get("name") or ""),
-                    "arguments": json.dumps(block.get("input") or {},
+                    "arguments": json.dumps(arguments,
                                             ensure_ascii=False),
                 },
             })
@@ -596,13 +618,7 @@ def gemini_payload(messages: list[dict[str, Any]], *,
                     continue
                 function = call.get("function") or {}
                 arguments = function.get("arguments")
-                if isinstance(arguments, str):
-                    try:
-                        parsed = json.loads(arguments or "{}")
-                    except json.JSONDecodeError:
-                        parsed = {}
-                else:
-                    parsed = arguments if isinstance(arguments, dict) else {}
+                parsed=_tool_arguments(arguments)
                 parts.append({"functionCall": {
                     "name": str(function.get("name") or ""),
                     "args": parsed,
@@ -702,17 +718,22 @@ def gemini_result_split(
             else:
                 texts.append(raw)
         call = part.get("functionCall")
-        if isinstance(call, dict):
+        if isinstance(call,dict):
+            arguments=_tool_arguments(call.get("args"))
+            if not isinstance(call.get("name"),str) or not call["name"]:
+                raise ValueError("Incomplete provider tool call")
             calls.append({
                 "id": f"call_{len(calls)}",
                 "type": "function",
                 "function": {
                     "name": str(call.get("name") or ""),
-                    "arguments": json.dumps(call.get("args") or {},
+                    "arguments": json.dumps(arguments,
                                             ensure_ascii=False),
                 },
             })
-    reason = str(first.get("finishReason") or "")
+    reason=str(first.get("finishReason") or "")
+    if not first and (data.get("promptFeedback") or data.get("error")):
+        reason="content_filter" if data.get("promptFeedback") else "error"
     return "".join(texts), calls, reason, "".join(thoughts)
 
 
@@ -727,10 +748,12 @@ def gemini_usage(data: dict[str, Any]) -> dict[str, int]:
 
 def gemini_chat_path(model: str, *, stream: bool = False, base_url: str = "") -> str:
     """Шлях ``models/<model>:generateContent`` (або ``:streamGenerateContent``)."""
-    name = (model or "").strip()
+    name=model.strip() if isinstance(model,str) else ""
     # Повна назва «models/gemini-2.0-flash» — не дублюємо префікс.
     if name.startswith("models/"):
         name = name[len("models/"):]
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,256}",name) or name in (".",".."):
+        raise ValueError("Invalid Gemini model identifier")
     action = "streamGenerateContent" if stream else "generateContent"
     path = f"models/{name}:{action}"
     if stream:

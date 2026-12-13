@@ -1,5 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-06/08 scoped queue actions and visible storage/recovery blockers.
+# Scope: IDE-06/08 storage blockers, chat-bound actions and stale context-menu/file navigation.
+# Remaining: full details projection and redraw/scroll lifecycle audit, physical Tk acceptance.
 """Центр завдань: нижня панель керування чергою локального агента.
 
 Це не «список задач», а робочий інструмент керування роботою:
@@ -673,19 +674,24 @@ class TaskCenter(tk.Frame):
         return row
 
     def _task_menu(self, task: queue_engine.QueueTask, event) -> None:
-        items: list[tuple[str, Optional[Callable[[], None]]]] = []
-        items.append(("Повторити крок", lambda: self._retry_id(task.id)))
+        if not any(t is task for t in self._visible_tasks()):
+            return
+        def guarded(action):
+            def invoke():
+                if self.queue.storage_fault or not any(t is task for t in self._visible_tasks()):
+                    self._notify(i18n.tr("result.scope_changed"))
+                    return
+                action()
+            return invoke
+        items: list[tuple[str,Optional[Callable[[],None]]]]=[]
+        items.append(("Повторити крок",guarded(lambda:self._retry_id(task.id))))
         if task.status == queue_engine.PENDING:
-            items.append(("Скасувати", lambda: (self.queue.cancel(task.id), self.refresh())))
-            items.append(("Вище", lambda: (self.queue.move(task.id, -1),
-                                           self.queue.renumber(chat_id=self._chat_id()),
-                                           self.refresh())))
-            items.append(("Нижче", lambda: (self.queue.move(task.id, 1),
-                                            self.queue.renumber(chat_id=self._chat_id()),
-                                            self.refresh())))
+            items.append(("Скасувати",guarded(lambda:(self.queue.cancel(task.id),self.refresh()))))
+            items.append(("Вище",guarded(lambda:(self.queue.move(task.id,-1),self.queue.renumber(chat_id=self._chat_id()),self.refresh()))))
+            items.append(("Нижче",guarded(lambda:(self.queue.move(task.id,1),self.queue.renumber(chat_id=self._chat_id()),self.refresh()))))
         items.append(("", None))
         items.append(("Показати змінені файли", lambda: self._open_files(task)))
-        items.append(("Прибрати крок", lambda: (self.queue.remove(task.id), self.refresh())))
+        items.append(("Прибрати крок",guarded(lambda:(self.queue.remove(task.id),self.refresh()))))
         widgets.context_menu(self, items, event)
 
     def _retry_id(self, task_id: str) -> None:
@@ -699,6 +705,9 @@ class TaskCenter(tk.Frame):
 
     def _open_files(self, task: queue_engine.QueueTask) -> None:
         """Відкрити файл, який змінив крок (перший зі списку)."""
+        if not any(item is task for item in self._visible_tasks()):
+            self._notify(i18n.tr("result.scope_changed"))
+            return
         if self.on_show_results is not None:
             if any(item is task for item in self._visible_tasks()):
                 self.on_show_results(task, "")
@@ -890,6 +899,10 @@ class TaskCenter(tk.Frame):
             paragraph(" ".join(task.result.split())[:800])
 
     def _open_named(self, name: str, task: Optional[queue_engine.QueueTask] = None) -> None:
+        task=task if task is not None else self._selected()
+        if task is None or not any(item is task for item in self._visible_tasks()):
+            self._notify(i18n.tr("result.scope_changed"))
+            return
         if self.on_show_results is not None:
             task = task if task is not None else self._selected()
             if task is not None and any(item is task for item in self._visible_tasks()):
@@ -909,7 +922,7 @@ def _clock(stamp) -> str:
         import time as _time
 
         return _time.strftime("%H:%M", _time.localtime(float(stamp)))
-    except (TypeError, ValueError, OSError):
+    except (TypeError,ValueError,OSError,OverflowError):
         return "--:--"
 
 

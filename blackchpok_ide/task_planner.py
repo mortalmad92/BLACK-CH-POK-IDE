@@ -1,5 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-02 graph parsing and strict dependency fields; retain distinct work on same file.
+# Scope: IDE-02 request/parser/graph admission, dependency identity and bounded prompt projection.
+# Remaining: balanced-chunk parser complexity, line-format fallback and actual planner/queue integration under long local runs.
 """Планування роботи локальною моделлю: запит → нумерована черга кроків.
 
 Головна ідея: користувач пише ОДНЕ велике завдання, а зміст кроків визначає
@@ -132,13 +133,14 @@ def build_plan_messages(goal: str, *, context: str = "",
     """
     system = REPLAN_SYSTEM_PROMPT if replan else PLAN_SYSTEM_PROMPT
     parts: list[str] = []
-    names = [str(name) for name in tool_names if str(name).strip()]
+    from itertools import islice
+    names=sorted({name for name in islice(tool_names,1024) if isinstance(name,str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",name)})
     if names:
         parts.append("Доступні інструменти: " + ", ".join(sorted(names)))
-    if context.strip():
-        parts.append("Контекст проєкту:\n" + context.strip())
-    if existing.strip():
-        parts.append("Поточний план і його стан:\n" + existing.strip())
+    if isinstance(context,str) and context.strip():
+        parts.append("Контекст проєкту:\n"+context.strip()[:65536])
+    if isinstance(existing,str) and existing.strip():
+        parts.append("Поточний план і його стан:\n"+existing.strip()[:65536])
     parts.append("Запит користувача:\n" + (goal or "").strip())
     parts.append(
         f"Дай від {max(3, min(6, DEFAULT_STEPS))} до {DEFAULT_STEPS} кроків. "
@@ -160,7 +162,11 @@ def plan_with_model(goal: str, llm_settings: Any, *, context: str = "",
     з'являється швидко й не змішується з виконанням. Помилку повертаємо
     текстом, а не винятком — вікно має показати причину й працювати далі.
     """
-    clean = (goal or "").strip()
+    clean=goal.strip() if isinstance(goal,str) else ""
+    if len(clean)>MAX_PLAN_CHARS:
+        return PlanResult(error="Запит перевищує ліміт планувальника")
+    if type(max_steps) is not int or not 1<=max_steps<=256:
+        return PlanResult(error="Некоректний ліміт кроків")
     if not clean:
         return PlanResult(error="порожнє завдання")
     try:
@@ -186,7 +192,7 @@ def plan_with_model(goal: str, llm_settings: Any, *, context: str = "",
         result = client.chat(messages)
         raw = result.content or ""
         from .agent_runtime import incomplete_reason
-        if incomplete_reason(getattr(result,"finish_reason","")):
+        if getattr(result,"tool_calls",None) or incomplete_reason(getattr(result,"finish_reason","")):
             return PlanResult(error="Модель не завершила план; повторіть планування.",raw=raw)
     except LLMError as exc:
         LOG.info("План не склався: %s", exc)
@@ -627,13 +633,15 @@ def plan_as_text(tasks: Iterable[Any], *, limit: int = 40) -> str:
 
     Модель має бачити, що вже зроблено, щоб не пропонувати це знову.
     """
-    rows: list[str] = []
+    if type(limit) is not int or limit<=0:
+        return ""
+    rows:list[str]=[]
     for task in tasks:
         number = getattr(task, "number", 0) or 0
         label = f"{number:02d}" if number else "--"
         title = str(getattr(task, "title", "") or getattr(task, "text", "") or "")
         status = str(getattr(task, "status", "") or "")
-        rows.append(f"{label}. {title} [{status}]")
+        rows.append(f"{label}. {title[:500]} [{status[:80]}]")
         if len(rows) >= limit:
             break
     return "\n".join(rows)
@@ -646,7 +654,7 @@ def plan_markdown(goal: str, steps: list[PlanStep]) -> str:
         lines.append(f"{index:02d}. {step.title}")
         if step.detail:
             lines.append(f"    _{step.detail}_")
-    if goal.strip():
+    if isinstance(goal,str) and goal.strip():
         lines.append("")
         lines.append(f"Мета: {goal.strip()[:400]}")
     return "\n".join(lines)

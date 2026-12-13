@@ -1,5 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-02 dispatch and receipt acceptance fences, no resume while storage fault is latched.
+# Scope: IDE-02 dispatch, receipt acceptance, task-validation path boundaries and scoped cleanup.
+# Remaining: async dispatch/result callbacks, retry and recovery integration; real local model acceptance pending.
 """Виконавець плану: веде чергу крок за кроком реальними діями агента.
 
 Це «диригент» між трьома речами, які вже є в проєкті:
@@ -252,20 +253,21 @@ class TaskValidator:
         """Які з переданих шляхів справді існують у проєкті."""
         if root is None:
             return []
-        base = Path(root)
-        result: list[str] = []
+        try:
+            base=Path(root).resolve(strict=True)
+        except (OSError,ValueError,RuntimeError):
+            return []
+        result:list[str]=[]
         for raw in paths:
             clean = str(raw or "").strip().strip("\"'")
             if not clean:
                 continue
-            candidates = [base / clean, base / Path(clean).name]
-            for candidate in candidates:
-                try:
-                    if candidate.exists() and candidate.is_file():
-                        result.append(str(candidate))
-                        break
-                except OSError:
-                    continue
+            try:
+                candidate=(base/clean).resolve(strict=True)
+                if candidate.is_relative_to(base) and candidate.is_file():
+                    result.append(str(candidate))
+            except (OSError,ValueError,RuntimeError):
+                continue
         return result
 
     @staticmethod
@@ -713,7 +715,10 @@ class QueueExecutor:
         return done
 
     def clear_finished(self) -> int:
-        removed = self.queue.clear_finished(self.chat_id())
+        chat=self.chat_id()
+        if self.chat_id_provider is not None and not chat:
+            return 0
+        removed=self.queue.clear_finished(chat)
         if removed:
             self.queue.renumber(chat_id=self.chat_id())
             self._changed()
@@ -722,8 +727,11 @@ class QueueExecutor:
     # ── підсумок ───────────────────────────────────────────────────────────
     def report(self, *, chat_id: str = "") -> str:
         """Підсумковий звіт по плану (Markdown для чату)."""
-        tasks = [t for t in self.queue.tasks
-                 if not chat_id or str(getattr(t, "chat_id", "") or "") == chat_id]
+        if not chat_id and self.chat_id_provider is not None:
+            chat_id=self.chat_id()
+            if not chat_id:
+                return "Чат недоступний."
+        tasks=[t for t in self.queue.tasks if not chat_id or t.chat_id==chat_id]
         if not tasks:
             return "Черга порожня — звітувати нема про що."
         progress = self.queue.progress(chat_id=chat_id)

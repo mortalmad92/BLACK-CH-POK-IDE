@@ -1,5 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: GPU-04/07 bound persisted leases by absolute route expiry in transaction.
+# Scope: GPU-04/07/14 route expiry, metadata validation and signed predecessor verification before dependency admission.
+# Remaining: database rollback/host tamper limits, persisted lease recovery and independent adapter integration.
 """Durable mixed graph control plane. Review/testnet only.
 
 Trusted local adapters must independently validate modality-specific evidence,
@@ -63,6 +64,8 @@ class MixedJournal:
     def __init__(self,path,plan,*,reviewers,clock=time):
         if type(plan) is not MixedPlan or type(reviewers) is not dict or set(reviewers)!=set(n.piece_id for n in plan.nodes):
             raise ValueError("Explicit per-node acceptance registry required")
+        if not callable(clock):
+            raise ValueError("Expected local clock")
         self.path,self.plan,self.clock=str(path),plan,clock
         self.nodes={n.piece_id:n for n in plan.nodes}
         self.reviewers={}
@@ -78,10 +81,10 @@ class MixedJournal:
                 self.children[parent].append(n.piece_id)
         with self._db() as db:
             db.execute("CREATE TABLE IF NOT EXISTS mixed_meta (id INTEGER PRIMARY KEY CHECK(id=1), plan TEXT, highwater INTEGER, canceled INTEGER)")
-            row=db.execute("SELECT plan FROM mixed_meta WHERE id=1").fetchone()
-            if row is None:
+            rows=db.execute("SELECT id,plan FROM mixed_meta LIMIT 2").fetchall()
+            if not rows:
                 db.execute("INSERT INTO mixed_meta VALUES (1,?,0,0)",(plan.digest,))
-            elif row[0]!=plan.digest:
+            elif rows!=[(1,plan.digest)]:
                 raise ValueError("Mixed journal plan mismatch")
             db.execute("""CREATE TABLE IF NOT EXISTS mixed_nodes (
                 id TEXT PRIMARY KEY, state TEXT NOT NULL, attempts INTEGER NOT NULL,
@@ -97,6 +100,7 @@ class MixedJournal:
     def _db(self):
         db=sqlite3.connect(self.path,timeout=2,isolation_level=None)
         try:
+            db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
             yield db
@@ -109,7 +113,12 @@ class MixedJournal:
 
     def _now(self,db):
         now=integer(int(self.clock()),0,2**63-1)
-        last,canceled=db.execute("SELECT highwater,canceled FROM mixed_meta WHERE id=1").fetchone()
+        rows=db.execute("SELECT plan,highwater,canceled FROM mixed_meta LIMIT 2").fetchall()
+        if len(rows)!=1 or rows[0][0]!=self.plan.digest:
+            raise ValueError("Mixed journal scope mismatch")
+        _,last,canceled=rows[0]
+        integer(last,0,2**63-1)
+        integer(canceled,0,1)
         if now<last:
             raise ValueError("Mixed journal clock rollback")
         db.execute("UPDATE mixed_meta SET highwater=? WHERE id=1",(now,))
@@ -138,10 +147,25 @@ class MixedJournal:
     def _inputs(self,db,node):
         refs=[]
         for dep in sorted(self.nodes[node].dependencies):
-            row=db.execute("SELECT state,artifact,evidence FROM mixed_nodes WHERE id=?",(dep,)).fetchone()
-            if row[0]!="verified":
+            row=db.execute("SELECT state,artifact,evidence,receipt,attempt,worker,inputs,route,active_quote,expires FROM mixed_nodes WHERE id=?",(dep,)).fetchone()
+            if row is None or row[0]!="verified":
                 return None
-            refs.append((dep,digest_value(row[1]),digest_value(row[2])))
+            _,artifact,evidence,raw,attempt,worker,inputs,route,quote,expires=row
+            try:
+                if type(raw) is not bytes or not 0<len(raw)<=8192:
+                    return None
+                receipt=MixedReceipt(**json.loads(raw))
+                if (receipt.plan!=self.plan.digest or receipt.node!=dep
+                        or receipt.artifact!=artifact or receipt.digest!=evidence
+                        or receipt.attempt!=attempt or receipt.worker!=worker
+                        or receipt.inputs!=inputs or receipt.route!=route or receipt.quote_micro!=quote
+                        or receipt.expires!=expires or receipt.reviewer==worker
+                        or receipt.reviewer not in self.reviewers[dep]
+                        or not valid_signature(receipt.reviewer,receipt.message(),receipt.signature)):
+                    return None
+                refs.append((dep,digest_value(artifact),digest_value(evidence)))
+            except (ValueError,TypeError,KeyError,RecursionError):
+                return None
         return commitment("mixed-inputs-v1",[self.plan.digest,node,self.nodes[node].spec_digest,refs])
 
     def ready(self):
@@ -229,6 +253,7 @@ class MixedJournal:
             raise ValueError("Unknown mixed node")
         with self._db() as db:
             quoted=db.execute("SELECT quoted FROM mixed_nodes WHERE id=?",(node,)).fetchone()[0]
+            integer(quoted,0,self.nodes[node].cap_micro)
             return self.nodes[node].cap_micro-quoted
 
     def dependency_refs(self,node):
@@ -268,6 +293,9 @@ class MixedJournal:
             for _,state,*_ in rows:
                 counts[state]=counts.get(state,0)+1
             quoted=db.execute("SELECT COALESCE(SUM(quoted),0) FROM mixed_nodes").fetchone()[0]
+            if {r[0] for r in rows}!=set(self.nodes) or len(rows)!=len(self.nodes):
+                raise ValueError("Mixed journal node set mismatch")
+            integer(quoted,0,self.plan.cap_micro)
             complete=(not canceled and now<self.plan.deadline and all(r[1]=="verified" for r in rows))
             if complete:
                 for key,attempt,worker,inputs,raw,artifact,evidence,expires,route,quote in db.execute(

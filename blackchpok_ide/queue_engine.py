@@ -1,5 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-02 preserve interrupted tasks and expose queue storage fault to UI.
+# Scope: IDE-02 graph admission, storage/recovery identity, guarded cleanup and plan replacement.
+# Remaining: cross-process persistence and dispatch atomicity, ordering, full cancellation and recovery caller integration.
 """Черга завдань агента: послідовне виконання запитів без ручного запуску.
 
 Ідея: користувач складає список задач («прогнати тести», «оновити README»),
@@ -667,7 +668,7 @@ class TaskQueue:
         keep: list[QueueTask] = []
         for task in self.tasks:
             same = (task.chat_id == clean_chat) if clean_chat else not task.chat_id
-            if same and task.status == PENDING:
+            if same and task.number and task.status==PENDING and not task.recovery_required and not task.operation_scope:
                 continue
             keep.append(task)
         previous=self.tasks
@@ -824,15 +825,17 @@ class TaskQueue:
         Активний крок лишаємо (його не можна «переписати» під руками
         агента), якщо ``keep_active`` істинне.
         """
-        clean_chat = str(chat_id or "").strip()
-        removed = 0
-        keep: list[QueueTask] = []
+        if self._storage_fault:
+            return 0
+        clean_chat=str(chat_id or "").strip()
+        removed=0
+        keep:list[QueueTask]=[]
         for task in self.tasks:
             same = (task.chat_id == clean_chat) if clean_chat else not task.chat_id
             if not same:
                 keep.append(task)
                 continue
-            if task.active and keep_active:
+            if not task.number or task.active or task.recovery_required or task.operation_scope:
                 keep.append(task)
                 continue
             removed += 1
@@ -898,10 +901,14 @@ class TaskQueue:
         return removed
 
     def clear(self) -> None:
-        if not self.tasks:
+        if self._storage_fault or not self.tasks:
             return
-        self.tasks = []
-        self.running_id = ""
+        retained=[t for t in self.tasks if t.active or t.recovery_required or t.operation_scope]
+        if len(retained)==len(self.tasks):
+            return
+        self.tasks=retained
+        if self.running_id and self.get(self.running_id) is None:
+            self.running_id=""
         self._changed()
 
     def remove_for_chat(self, chat_id: str) -> int:
@@ -912,10 +919,10 @@ class TaskQueue:
         вже після того, як розмова зникла.
         """
         clean = str(chat_id or "").strip()
-        if not clean:
+        if not clean or self._storage_fault:
             return 0
-        before = len(self.tasks)
-        self.tasks = [task for task in self.tasks if task.chat_id != clean]
+        before=len(self.tasks)
+        self.tasks=[task for task in self.tasks if task.chat_id!=clean or task.active or task.recovery_required or task.operation_scope]
         removed = before - len(self.tasks)
         if removed:
             # Активна задача могла належати цьому чату.
@@ -937,14 +944,16 @@ class TaskQueue:
         нема до чого.
         """
         clean = str(chat_id or "").strip()
-        if not clean:
+        if not clean or self._storage_fault:
             return 0
-        adopted = 0
+        adopted=0
         for task in self.tasks:
             if str(getattr(task, "chat_id", "") or "").strip():
                 continue
-            task.chat_id = clean
-            adopted += 1
+            if task.active or task.recovery_required or task.operation_scope:
+                continue
+            task.chat_id=clean
+            adopted+=1
         if adopted:
             self._changed()
         return adopted
