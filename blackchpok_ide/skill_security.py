@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import os
+import json
 import re
 import stat
 import unicodedata
@@ -79,12 +80,23 @@ def checked_skill_path(path: Path, root: Path) -> Path:
 
 def read_skill_text(path: Path, root: Path) -> str:
     candidate = checked_skill_path(path, root)
-    if not stat.S_ISREG(candidate.stat().st_mode):
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    before = candidate.lstat()
+    if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
         raise PermissionError("skill-not-regular")
-    with candidate.open("rb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise PermissionError("skill-not-regular")
+    with os.fdopen(os.open(candidate, flags), "rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)):
+            raise PermissionError("skill-file-changed")
         data = stream.read(MAX_SKILL_BYTES + 1)
+        after = os.fstat(stream.fileno())
+        if (after.st_size, after.st_mtime_ns) != (opened.st_size, opened.st_mtime_ns):
+            raise PermissionError("skill-file-changed")
+    current = checked_skill_path(candidate, root).lstat()
+    if (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) != (
+            after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+        raise PermissionError("skill-file-changed")
     if len(data) > MAX_SKILL_BYTES:
         raise PermissionError("skill-too-large")
     text = data.decode("utf-8", errors="strict")
@@ -138,3 +150,52 @@ def custom_code_findings(code: str) -> tuple[str, ...]:
             if name in _CUSTOM_CALLS or name.removeprefix("builtins.") in _CUSTOM_CALLS:
                 findings.add("custom-high-risk-call")
     return tuple(sorted(findings))
+
+
+# A skill is a bundle, not only its entry document. Executable and opaque
+# attachments are denied until a separately contained execution policy exists.
+_TEXT_ATTACHMENTS = frozenset({".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".csv"})
+MAX_BUNDLE_ENTRIES = 64
+MAX_BUNDLE_DEPTH = 4
+
+
+def read_skill_bundle(path: Path, root: Path) -> tuple[str, str, str]:
+    """Return entry text, complete review snapshot, and canonical hash input."""
+    entry = checked_skill_path(path, root)
+    main = read_skill_text(entry, root)
+    records = {entry.name: main}
+    count = 0
+    size = len(main.encode("utf-8"))
+    pending = [(entry.parent, 0)]
+    while pending:
+        folder, depth = pending.pop()
+        checked_skill_path(folder, root)
+        with os.scandir(folder) as children:
+            for child in children:
+                count += 1
+                if count > MAX_BUNDLE_ENTRIES:
+                    raise PermissionError("bundle-entry-limit")
+                item = checked_skill_path(Path(child.path), root)
+                if item == entry:
+                    continue
+                if any(unicodedata.category(c).startswith("C") for c in item.name):
+                    raise PermissionError("bundle-invalid-name")
+                info = item.lstat()
+                if stat.S_ISDIR(info.st_mode):
+                    if depth >= MAX_BUNDLE_DEPTH:
+                        raise PermissionError("bundle-depth-limit")
+                    pending.append((item, depth + 1))
+                    continue
+                if not stat.S_ISREG(info.st_mode) or item.suffix.lower() not in _TEXT_ATTACHMENTS:
+                    raise PermissionError("bundle-executable-or-opaque-attachment")
+                content = read_skill_text(item, root)
+                size += len(content.encode("utf-8"))
+                if size > MAX_SKILL_BYTES:
+                    raise PermissionError("bundle-size-limit")
+                records[item.relative_to(entry.parent).as_posix()] = content
+    ordered = sorted(records.items())
+    identity = json.dumps(ordered, ensure_ascii=False, separators=(",", ":"))
+    review = "\n\n".join("=== FILE: " + name + " ===\n" + content for name, content in ordered)
+    if len(review.encode("utf-8")) > MAX_SKILL_BYTES:
+        raise PermissionError("bundle-size-limit")
+    return main, review, identity

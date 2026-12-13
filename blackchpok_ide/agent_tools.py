@@ -668,8 +668,16 @@ class ToolRegistry:
         self._show_in_editor(target, content, "open")
         return f"# {rel} ({len(lines)} рядків) | {_READ_FILE_HINT}\n{body}"
 
-    def write_file(self, path: str, content: str) -> str:
+    def _guardian_write_target(self, path: str) -> Path:
+        from .guardian_integrity import protected_write
         target = self.resolve(path)
+        if protected_write(target):
+            raise ToolError("Guardian: protected IDE file.", code=Code.PERMISSION_DENIED.value,
+                            details={"not_executed": True, "guardian_blocked": True})
+        return target
+
+    def write_file(self, path: str, content: str) -> str:
+        target = self._guardian_write_target(path)
         body = content or ""
         rel = ws.relative_to_root(self.root, target)
         if body.startswith(f"# {rel} ("):
@@ -715,7 +723,7 @@ class ToolRegistry:
 
     def edit_file(self, path: str, old_string: str = "", new_string: str = "",
                   replace_all: bool = False, start_line: int = 0, end_line: int = 0) -> str:
-        target = self.resolve(path)
+        target = self._guardian_write_target(path)
         content, _encoding = ws.read_text_file(target)
         sl = int(start_line or 0)
         el = int(end_line or 0)
@@ -817,7 +825,7 @@ class ToolRegistry:
         ``edit_file`` тут теж не годиться: він вимагає точний фрагмент, а
         для дописування його немає.
         """
-        target = self.resolve(path)
+        target = self._guardian_write_target(path)
         body = content or ""
         if not body.strip():
             # Пробіли й порожній рядок теж нічого не дописують — краще

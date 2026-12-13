@@ -655,3 +655,7 @@ _STRINGS.update({
     "guardian.tool_review_notice": {"uk": "Код та аргументи нижче буде передано ізольованому контейнеру. За відсутності налаштованого Sandbox виконання блокується.", "en": "The code and arguments below will be passed to an isolated container. Execution is blocked if the sandbox is not configured."},
     "guardian.approve_once": {"uk": "Дозволити один запуск", "en": "Approve one execution"},
 })
+
+_STRINGS.update({
+    "guardian.blocked_bundles": {"uk": "Guardian: заблоковані пакети (до 256): {count}. Файли залишено на диску; виконання через Skills заборонено.", "en": "Guardian: blocked bundles (up to 256): {count}. Files remain on disk; use through Skills is denied."},
+})

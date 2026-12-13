@@ -375,6 +375,9 @@ def _try_fix_quotes(path: Path) -> bool:
     Інакше файл лишається незміненим: псувати чужий код «навмання» гірше,
     ніж показати помилку.
     """
+    from .guardian_integrity import protected_write
+    if protected_write(path):
+        return False
     try:
         original = path.read_text(encoding="utf-8", errors="replace")
     except OSError:

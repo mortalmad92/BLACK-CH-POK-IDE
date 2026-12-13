@@ -1,0 +1,37 @@
+"""Protect the running Guardian's code from direct IDE file tools.
+
+Not an OS ACL or a defense against arbitrary host shell execution. Separate
+development checkouts are intentionally not protected by this live-path check.
+"""
+from pathlib import Path
+
+_PACKAGE = Path(__file__).resolve().parent
+_NAMES = ("skill_security.py", "endpoint_security.py", "guardian_sandbox.py",
+          "guardian_integrity.py", "codemesh_sandbox.py", "skills.py", "skills_panel.py",
+          "permissions.py", "agent.py", "agent_tools.py", "extensions.py",
+          "main_window.py", "selfrepair.py")
+_PROTECTED = tuple(_PACKAGE / name for name in _NAMES)
+
+
+def protected_write(path: Path | str) -> bool:
+    """Reject direct modifications to live security files and their ancestors."""
+    try:
+        target = Path(path).resolve()
+        for protected in _PROTECTED:
+            if target == protected or target in protected.parents:
+                return True
+        if target.is_file():
+            for protected in _PROTECTED:
+                if protected.is_file() and target.samefile(protected):
+                    return True
+        # Existing backups may themselves be links to a protected file.
+        backup = target.with_suffix(target.suffix + ".bak")
+        if backup.exists() or backup.is_symlink():
+            resolved = backup.resolve()
+            if resolved in _PROTECTED:
+                return True
+            if resolved.is_file() and any(p.is_file() and resolved.samefile(p) for p in _PROTECTED):
+                return True
+        return False
+    except (OSError, ValueError, RuntimeError):
+        return True

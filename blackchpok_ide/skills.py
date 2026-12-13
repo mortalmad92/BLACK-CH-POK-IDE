@@ -98,21 +98,24 @@ def parse_skill(text: str, *, fallback_name: str = "") -> tuple[str, str, str]:
     return name or fallback_name, description, body
 
 
-def load_skill(path: Path, *, root: Optional[Path] = None) -> Optional[Skill]:
+def load_skill(path: Path, *, root: Optional[Path] = None,
+               blocked: Optional[list[Path]] = None) -> Optional[Skill]:
     # Шлях приходить рядком від панелі скілів і з налаштувань; без
     # приведення ``path.read_text()`` падав ``AttributeError``.
     path = Path(path)
     try:
-        text = skill_security.read_skill_text(path, root if root is not None else path.parent)
+        text, review, identity = skill_security.read_skill_bundle(path, root if root is not None else path.parent)
     except (OSError, ValueError, UnicodeError, RuntimeError):
-        LOG.warning("Guardian blocked an unreadable or unsafe skill.")
+        if blocked is not None and len(blocked) < 256:
+            blocked.append(path)
+        LOG.warning("Guardian blocked an unreadable or unsafe skill bundle.")
         return None
     name, description, body = parse_skill(text, fallback_name=path.parent.name)
     if not name:
         return None
     return Skill(name=name, description=description, body=body, path=path,
-                 source=str(path), digest=hashlib.sha256(text.encode("utf-8")).hexdigest(),
-                 review_text=text)
+                 source=str(path), digest=hashlib.sha256(identity.encode("utf-8")).hexdigest(),
+                 review_text=review)
 
 
 #: Скільки символів інструкції вважаємо «змістовним скілом».
@@ -130,7 +133,7 @@ def is_meaningful(skill: Skill) -> bool:
     return len(body) >= MIN_SKILL_BODY
 
 
-def discover_skills(root: Path) -> list[Skill]:
+def discover_skills(root: Path, *, blocked: Optional[list[Path]] = None) -> list[Skill]:
     """Scan workspace skill folders for SKILL.md files."""
     base = Path(root)
     found: list[Skill] = []
@@ -140,7 +143,7 @@ def discover_skills(root: Path) -> list[Skill]:
         if not sdir.is_dir():
             continue
         for md in sorted(sdir.glob(f"*/{SKILL_FILE}")):
-            sk = load_skill(md, root=base)
+            sk = load_skill(md, root=base, blocked=blocked)
             if sk and sk.name not in seen and is_meaningful(sk):
                 seen.add(sk.name)
                 found.append(sk)
@@ -240,6 +243,7 @@ class SkillBook:
         self.auto: set[str] = set()
         # Session-local human approvals; workspace preferences never grant trust.
         self._approved: set[tuple[str, str]] = set()
+        self.blocked: list[Path] = []
         self.reload()
         self._load_state()
 
@@ -298,7 +302,9 @@ class SkillBook:
                              or skill.name in self.auto)
 
     def reload(self) -> list[Skill]:
-        self.skills = discover_skills(self.root)
+        blocked: list[Path] = []
+        self.skills = discover_skills(self.root, blocked=blocked)
+        self.blocked = blocked
         self._approved.intersection_update(self._identity(skill) for skill in self.skills)
         self._apply_enabled()
         return self.skills
@@ -443,7 +449,7 @@ class SkillBook:
         """Текстовий перелік — його бачить агент через інструмент list_skills."""
         self.reload()
         approved = [skill for skill in self.skills if self.is_approved(skill)]
-        lines = [f"Guardian: {len(self.skills) - len(approved)} skills await human review."]
+        lines = [f"Guardian: {len(self.skills) - len(approved)} skills await human review; {len(self.blocked)} bundles blocked (display limit 256)."]
         if not approved:
             return lines[0] + " No approved skills are available."
         for skill in approved:

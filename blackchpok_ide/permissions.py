@@ -249,6 +249,9 @@ def check_tool(
         if active == READ_ONLY:
             return Decision(False, "Режим «лише читання»: запис файлів вимкнено.")
         path = str(args.get("path") or "")
+        from .guardian_integrity import protected_write
+        if path and protected_write(Path(root) / path):
+            return Decision(False, "Guardian: protected IDE file.")
         if active == WORKSPACE:
             if not path:
                 return Decision(False, "Не вказано шлях для запису.")

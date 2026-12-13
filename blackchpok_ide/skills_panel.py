@@ -192,6 +192,10 @@ class SkillsPanel(tk.Frame):
         skills = self.book.skills
         active = len([s for s in skills if s.enabled])
         self.count_label.configure(text=f"{len(skills)} · увімкнено {active}")
+        if self.book.blocked:
+            tk.Label(self.list_host, text=i18n.tr("guardian.blocked_bundles", count=len(self.book.blocked)),
+                     bg=theme.BG_ALT, fg=theme.FG_DIM, wraplength=250,
+                     justify="left").pack(anchor="w", padx=6, pady=6)
         if not skills:
             tk.Label(self.list_host, text="Скілів не знайдено.", bg=theme.BG_ALT, fg=theme.FG_FAINT,
                      font=theme.font(9)).pack(anchor="w", padx=6, pady=10)
