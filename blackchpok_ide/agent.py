@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-02/05 SEC-01 attachment admission, queue consumption and no text-only recovery after attachment errors.
+# Scope: IDE-02/05 SEC-01 attachment admission, response acknowledgment, ephemeral turn continuity and scope revocation.
 # Remaining: full agent orchestration, asynchronous context ownership, tools, memory and physical model acceptance.
 """Автономний агент: діалог з моделлю, виклики інструментів, MCP і скіли.
 
@@ -691,6 +691,10 @@ class AgentSession:
         #: агент отримував від ``app_screenshot`` лише ШЛЯХ до файлу — і
         #: модель нічого не бачила, хоч знімок існував.
         self.pending_images: list[str] = []
+        self._image_parts: dict[str,list[dict[str,Any]]] = {}
+        self._image_target = None
+        self._capture_images: set[str] = set()
+        self._image_generation = 0
         #: Реальне вікно контексту моделі в токенах (0 = невідоме).
         #: Задається ззовні через ``AgentRunner.set_context_limit``.
         self.context_limit: int = 0
@@ -721,6 +725,7 @@ class AgentSession:
         self._tail_message = None
 
     def reset(self) -> None:
+        self.clear_image_context()
         self.messages.clear()
         self.runtime_feedback = ""
         self.runtime_notice = ""
@@ -744,6 +749,7 @@ class AgentSession:
         Повертає кількість відновлених повідомлень. Сміття з диска
         відкидається: у сесію потрапляють лише словники з відомою роллю.
         """
+        self.clear_image_context()
         self.messages.clear()
         # Цілі окремого чату не мають перетікати в наступний.
         self.extra_prompt = ""
@@ -1203,6 +1209,59 @@ class AgentSession:
                 if len(body) > allowed:
                     message["content"] = tool_protocol.clip(body, allowed)
 
+    def clear_image_context(self) -> None:
+        """Revoke draft and turn attachments when chat/workspace changes."""
+        self._image_generation+=1
+        self.pending_images.clear()
+        self._image_parts.clear()
+        self._capture_images.clear()
+        self._image_target=None
+
+    def acknowledge_images(self) -> None:
+        """Only a completed provider response consumes prepared paths."""
+        for path in tuple(self._image_parts):
+            if path in self.pending_images:
+                self.pending_images.remove(path)
+
+    def finish_image_turn(self) -> None:
+        """Release image bytes; never send automatic captures in a later turn."""
+        self._image_generation+=1
+        self.pending_images[:]=[path for path in self.pending_images
+                                if path not in self._capture_images]
+        self._capture_images.clear()
+        self._image_parts.clear()
+        self._image_target=None
+
+    def _build_image_request(self,messages):
+        generation=self._image_generation
+        paths=list(dict.fromkeys(path for path in self.pending_images if path))
+        if not paths and not self._image_parts:
+            return messages
+        target=self._image_target
+        if target is None:
+            target=next((item for item in reversed(self.messages) if item.get("role")=="user"),None)
+        index=next((i for i,item in enumerate(messages) if item is target),-1)
+        if index<0:
+            raise llm_client.AttachmentError("Image request lost its original user message")
+        prepared=dict(self._image_parts)
+        content=target.get("content")
+        parts=list(content) if isinstance(content,list) else ([{"type":"text","text":str(content)}] if content else [])
+        for blocks in prepared.values():
+            parts.extend(blocks)
+        result=list(messages)
+        result[index]=dict(target,content=parts)
+        llm_client.validate_request_images(result)
+        for path in paths:
+            if path not in prepared:
+                prepared[path]=llm_client.image_message("",[path])["content"]
+                parts.extend(prepared[path])
+                llm_client.validate_request_images(result)
+        if generation!=self._image_generation:
+            raise llm_client.AttachmentError("Image context changed during preparation")
+        self._image_target=target
+        self._image_parts=prepared
+        return result
+
     def build(self) -> list[dict[str, Any]]:
         self._tail_message = None
         self.trim()
@@ -1215,20 +1274,8 @@ class AgentSession:
         tail = self.context_tail()
         if tail is not None:
             messages.append(tail)
-        # → Зображення приєднуємо до ОСТАННЬОГО повідомлення користувача:
-        # саме там модель їх очікує. Після відправки список чиститься, тож
-        # той самий скріншот не дублюється в кожному наступному запиті.
-        if self.pending_images:
-            images = [path for path in self.pending_images if path]
-            if images:
-                messages = _attach_images(messages, images)
-                llm_client.validate_request_images(messages)
-            # Consume only successfully prepared attachments; keep newly queued
-            # entries and preserve the original queue on preparation failure.
-            for path in images:
-                if path in self.pending_images:
-                    self.pending_images.remove(path)
-        return messages
+        # Keep image bytes only in the current request/turn, never history.
+        return self._build_image_request(messages)
 
 
 #: Кеш вікна слота: ``(базова адреса, час) -> n_ctx``.
@@ -1914,6 +1961,8 @@ class AgentRunner:
         self._cancel.set()
 
     def reset(self) -> None:
+        if self.busy:
+            self.cancel()
         limit = self.stats.context_limit
         self.session.reset()
         self.stats.reset()
@@ -2474,6 +2523,10 @@ class AgentRunner:
         return " · ".join(parts)
 
     def set_workspace(self, workspace: Path) -> None:
+        if Path(workspace).resolve()!=Path(self.workspace).resolve():
+            if self.busy:
+                self.cancel()
+            self.session.clear_image_context()
         self.workspace = Path(workspace)
         self.session.workspace = self.workspace
         self.planner.workspace = self.workspace
@@ -2501,6 +2554,8 @@ class AgentRunner:
             return False
         if fresh:
             self.session.reset()
+        else:
+            self.session.finish_image_turn()
         from .runtime import RuntimeSelection
         runtime_selection = RuntimeSelection.capture(self.llm_settings)
         self._turn_runtime_selection = runtime_selection
@@ -5454,7 +5509,8 @@ class AgentRunner:
                 self._error = str(exc)
                 self._emit("error", self._error)
                 return
-            if response_engine.clean_for_chat(result.content or "").strip():
+            if not self._cancel.is_set() and self._turn_runtime_current() and not agent_runtime.incomplete_reason(str(result.finish_reason or "")) and response_engine.clean_for_chat(result.content or "").strip():
+                self.session.acknowledge_images()
                 break
             # Порожня відповідь — майже завжди наслідок того, що міркування
             # з'їли бюджет. Повторюємо з більшим лімітом, і лише потім
@@ -6136,6 +6192,7 @@ class AgentRunner:
     def _finish_turn(self, returned: bool, *,
                      operation_context: task_operations.OperationContext | None = None) -> None:
         """Derive one terminal outcome before memory, UI and queue callbacks."""
+        self.session.finish_image_turn()
         self._pending_hint = []
         self._refresh_project_artifacts()
         operation_summary = None
@@ -7112,6 +7169,7 @@ class AgentRunner:
                 self.session.add_assistant({"role": "assistant", "content": self._last_answer})
                 self._emit("assistant", self._last_answer, step=step, final=True)
                 return
+            self.session.acknowledge_images()
             if result.tool_calls and not self.tools_enabled:
                 self._error = "Інструменти вимкнено."
                 self._last_answer = self._error
@@ -7709,10 +7767,12 @@ class AgentRunner:
             if path in queue:
                 continue
             queue.append(path)
+            self.session._capture_images.add(path)
             added.append(path)
-        # Не тримаємо більше двох картинок: кожна додає тисячі токенів, а
-        # старі знімки вже застаріли після нових правок.
-        del queue[:-2]
+        # Do not evict a user's draft when a tool supplies a screenshot.
+        captures=[path for path in queue if path in self.session._capture_images]
+        for path in captures[:-2]:
+            queue.remove(path)
         if added:
             self._emit("status",
                        "Зображення додано в контекст моделі: "

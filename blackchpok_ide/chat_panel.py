@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05/06 attachment composer admission, bypass text-only planning, restore pending chips on done.
+# Remaining: full UI lifecycle, hot-queue ownership, physical Tk acceptance and large chat rendering.
 """Права панель агента: стрічка повідомлень, виклики інструментів, композер.
 
 Повідомлення малюються картками в прокручуваному полотні — так само, як у
@@ -3045,6 +3048,9 @@ class ChatPanel(tk.Frame):
             else:
                 self.input_box.focus_set()
                 return
+        if self._pending_image_paths() and self.runner and self.runner.busy:
+            self._note("Зачекай завершення поточного ходу перед надсиланням вкладень.",kind="error")
+            return
         self._clear_box()
         self._send(text)
 
@@ -3401,7 +3407,7 @@ class ChatPanel(tk.Frame):
         # команд. Користувач просто пише, чого хоче, як замовник.
         # Готовий крок плану НЕ розбиваємо: його вже виділила модель, і
         # повторне планування перетворювалось би на нескінченну рекурсію.
-        if (not plan_step and operation_context is None) and self.auto_split and planner.is_big_task(text):
+        if (not plan_step and operation_context is None) and not self._pending_image_paths() and self.auto_split and planner.is_big_task(text):
             if self.on_split_task:
                 card = self._new_card(ROLE_USER, accent=theme.CHAT_USER, bg=theme.BG_CARD)
                 self._body_text(card, text, tag_colour=theme.FG_BRIGHT)
@@ -3455,7 +3461,7 @@ class ChatPanel(tk.Frame):
         # Для готового кроку плану глибокий аналіз ВИМКНЕНО завжди: крок
         # уже виділений моделлю, і повторне планування всередині кроку
         # давало рекурсію замість роботи.
-        want_deep = False if plan_step or operation_context is not None else (
+        want_deep = False if plan_step or operation_context is not None or self._pending_image_paths() else (
             self._deep_wanted(text) if deep is None else bool(deep))
         if want_deep:
             self.begin_deep(text)
@@ -3956,6 +3962,7 @@ class ChatPanel(tk.Frame):
             if self.runner is None or not self.runner.busy:
                 self.set_busy(False)
         elif event.kind == "done":
+            self._refresh_attachments()
             ok = bool(event.data.get("ok", True))
             self._finish_work_log(ok=ok)
             try:
@@ -3983,7 +3990,8 @@ class ChatPanel(tk.Frame):
             # ``_send`` уже виставить зайнятість, тому ``set_busy(False)``
             # вище не лишає стрічку в стані «готово».
             try:
-                self._run_hot_next()
+                if not self._pending_image_paths():
+                    self._run_hot_next()
             except Exception:  # noqa: BLE001 - черга не має ламати хід
                 LOG.debug("Гарячий запит не запущено", exc_info=True)
 
@@ -5417,6 +5425,9 @@ class ChatPanel(tk.Frame):
         if runner is None:
             self._note("Агент ще не готовий — зображення не додано.", kind="error")
             return
+        if runner.busy:
+            self._note("Вкладення можна додати після завершення поточного ходу.",kind="error")
+            return
         if not getattr(runner, "vision_enabled", True):
             # Модель без зору: запит із картинкою сервер відхилив би, тому
             # чесно кажемо про це замість тихого ігнорування.
@@ -5440,6 +5451,10 @@ class ChatPanel(tk.Frame):
             return
         text = str(path)
         if text not in queue:
+            from .provider_adapters import MAX_INLINE_IMAGES
+            if len(queue)>=MAX_INLINE_IMAGES:
+                self._note("Досягнуто ліміт вкладень / Attachment limit reached",kind="error")
+                return
             queue.append(text)
         self._refresh_attachments()
         self._note(f"Зображення додано до запиту: {path.name}")

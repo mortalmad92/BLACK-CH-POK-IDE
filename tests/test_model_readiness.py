@@ -724,3 +724,68 @@ class SharedImageAdmissionTests(unittest.TestCase):
                 with self.assertRaises(llm_client.AttachmentError):
                     session.build()
             self.assertEqual(session.pending_images,[str(Path(folder)/"missing.png")])
+
+
+class TurnImageOwnershipTests(unittest.TestCase):
+    def session(self,root):
+        from blackchpok_ide import agent
+        session=agent.AgentSession(SimpleNamespace(),root)
+        session.messages=[{"role":"user","content":"original"}]
+        for name,value in (("trim",None),("system_message",{"role":"system","content":""}),("context_tail",None)):
+            mocked=patch.object(session,name,return_value=value)
+            mocked.start()
+            self.addCleanup(mocked.stop)
+        return session
+
+    def test_acknowledgment_keeps_bytes_only_for_current_turn(self):
+        from blackchpok_ide import screenshot
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            path=root/"image.png"
+            path.write_bytes(screenshot.to_png(1,1,b"\xff"*4))
+            session=self.session(root)
+            session.pending_images=[str(path)]
+            first=session.build()
+            self.assertEqual(session.pending_images,[str(path)])
+            session.acknowledge_images()
+            self.assertEqual(session.pending_images,[])
+            path.unlink()
+            session.messages.append({"role":"assistant","content":"next"})
+            self.assertEqual(session.build()[1]["content"],first[1]["content"])
+            self.assertEqual(session.snapshot()[0]["content"],"original")
+            session.finish_image_turn()
+            self.assertEqual(session.build()[1]["content"],"original")
+
+    def test_chat_reset_and_restore_clear_pending_images(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for method in ("reset","restore"):
+                session=self.session(Path(folder))
+                session.pending_images=["old.png"]
+                session._image_parts={"old.png":[{"type":"image_url"}]}
+                if method=="reset":
+                    session.reset()
+                else:
+                    session.restore([])
+                self.assertEqual(session.pending_images,[])
+                self.assertEqual(session._image_parts,{})
+
+    def test_missing_original_message_cannot_retarget_image(self):
+        from blackchpok_ide import screenshot,llm_client
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            path=root/"image.png"
+            path.write_bytes(screenshot.to_png(1,1,b"\xff"*4))
+            session=self.session(root)
+            session.pending_images=[str(path)]
+            session.build()
+            session.messages=[{"role":"user","content":"different"}]
+            with self.assertRaises(llm_client.AttachmentError):
+                session.build()
+
+    def test_unacknowledged_tool_capture_does_not_cross_turn(self):
+        with tempfile.TemporaryDirectory() as folder:
+            session=self.session(Path(folder))
+            session.pending_images=["draft.png","capture.png"]
+            session._capture_images.add("capture.png")
+            session.finish_image_turn()
+            self.assertEqual(session.pending_images,["draft.png"])
