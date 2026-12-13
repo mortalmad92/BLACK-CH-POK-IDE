@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-13T10:11:13+00:00",
-  "last_code_sha": "f62e2dc768d024187fb6326046c648715f74cf16",
+  "updated_at": "2026-12-13T10:18:54+00:00",
+  "last_code_sha": "47c85c6f1aa3e681f8b6448fdbb14255de8827a4",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -2138,6 +2138,50 @@
       "observed_at": "2026-12-13T10:11:13+00:00",
       "environment": "GitHub source implementation; synthetic regression execution pending",
       "summary": "Preflight effective agent shell command and managed development server command before spawning. Scan root npm scripts including lifecycle hooks and selected entry source using bounded reads and Windows AMSI. Reject invalid manifests and unavailable required entry files. Not recursive dependency scanning, immutable project execution, or OS containment."
+    },
+    {
+      "id": "guardian-amsi-ci-failure",
+      "kind": "ci",
+      "outcome": "failed",
+      "subject_sha": "1a17bf81b50ca0bdcbbf2510ae04acecb330ac74",
+      "subject_tree_sha": "69f22a7df72b6f64249987a156f5c2840d20736c",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49096846159/job/151026082496",
+      "scope": [
+        "S0",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "skips": 1,
+      "observed_at": "2026-12-13T10:18:54+00:00",
+      "environment": "GitHub Actions Windows runtime suite",
+      "summary": "Six check failures on candidate; runtime fixture expected command success but AMSI was unavailable. Runtime sample: 341 tests, one failure and one skip. Fail-closed production policy retained."
+    },
+    {
+      "id": "guardian-amsi-fixture-audit",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "47c85c6f1aa3e681f8b6448fdbb14255de8827a4",
+      "subject_tree_sha": "29efd15c7f076f6762da1ad86219e293908e9860",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/47c85c6f1aa3e681f8b6448fdbb14255de8827a4",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T10:18:54+00:00",
+      "environment": "GitHub implementation; exact candidate CI pending",
+      "summary": "Separate authorization fixture from endpoint availability, verify endpoint denial despite human approval and no process launch, record managed and direct launch denial rule IDs without input, add sanitized AMSI HRESULT diagnostics. Physical AMSI availability remains unverified."
     }
   ],
   "requirements": [
@@ -3314,14 +3358,16 @@
         "IDE-02",
         "QA-01"
       ],
-      "next_action": "Verify exact candidate CI; physically test AMSI and container provisioning and normal managed launch flows. Extend to dependency downloads, durable quarantine and OS-level tamper resistance.",
-      "blocker": "Physical Windows AMSI and Docker acceptance pending; general shell is not sandboxed and imported code/dependencies are not fully scanned. Logical bundle exclusion is not an OS quarantine.",
+      "next_action": "Verify exact candidate CI and physically test AMSI HRESULT diagnostics on Windows. Then extend dependency and quarantine controls; retain fail-closed behavior.",
+      "blocker": "Latest revision CI pending; previous Windows fixture failed because AMSI was unavailable. Physical AMSI and Docker acceptance pending; arbitrary shell execution and dependencies remain incompletely contained.",
       "evidence_ids": [
         "guardian-static-first-layer",
         "guardian-exact-human-review",
         "guardian-amsi-container",
         "guardian-bundle-integrity",
-        "guardian-managed-launch"
+        "guardian-managed-launch",
+        "guardian-amsi-ci-failure",
+        "guardian-amsi-fixture-audit"
       ],
       "affected_paths": [
         "blackchpok_ide/skill_security.py",
@@ -3343,7 +3389,8 @@
         "blackchpok_ide/guardian_integrity.py",
         "blackchpok_ide/selfrepair.py",
         "blackchpok_ide/guardian_launch.py",
-        "blackchpok_ide/web_server.py"
+        "blackchpok_ide/web_server.py",
+        "tests/test_operation_dispatch.py"
       ]
     }
   ],
@@ -3360,7 +3407,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "f62e2dc768d024187fb6326046c648715f74cf16",
+    "expected_ref": "47c85c6f1aa3e681f8b6448fdbb14255de8827a4",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
