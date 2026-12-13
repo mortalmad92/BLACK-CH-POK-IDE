@@ -1,6 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-04/05 QA-01 invalidate stale vectors in the same transaction as content edits.
-# Remaining: merge/duplicate consistency, full CRUD concurrency and backup acceptance.
+# Scope: IDE-04/05 QA-01 serialized duplicate detection, revision history and content/vector edits.
+# Remaining: consolidation, supersession graph consistency and full concurrency acceptance.
 """Сховище спогадів: запис, пошук, зв'язки, консолідація, відновлення.
 
 Рівень вище за :mod:`.store` (який відповідає лише за SQLite). Тут —
@@ -83,6 +83,13 @@ class MemoryRepository:
     def save(self, memory: Memory, *, check_duplicates: bool = True,
              actor: str = "agent") -> StoreOutcome:
         """Зберегти спогад; повернути, чи це новий запис."""
+        # BEGIN IMMEDIATE fences the lookup and write across connections.
+        # Nested writes are savepoints, not independent commits.
+        with self.store.transaction():
+            return self._save(memory, check_duplicates=check_duplicates, actor=actor)
+
+    def _save(self, memory: Memory, *, check_duplicates: bool,
+              actor: str) -> StoreOutcome:
         if not memory.content.strip():
             raise StoreError("Порожній спогад зберігати немає сенсу.")
         existing = None
@@ -98,28 +105,20 @@ class MemoryRepository:
             "superseded_by, fingerprint, content_hash, embedding, embed_model, checksum"
         )
         placeholders = ",".join("?" * 22)
-        try:
-            with self.store.transaction() as conn:
-                conn.execute(
-                    f"INSERT INTO memories ({columns}) VALUES ({placeholders})",
-                    memory.to_row(),
-                )
-                conn.execute(
-                    "INSERT INTO memory_events (memory_id, action, detail, actor, at) "
-                    "VALUES (?,?,?,?,?)",
-                    (memory.id, "remember", memory.summary[:300], actor, time.time()),
-                )
-        except sqlite3.IntegrityError:
-            # Унікальність гарантує схема: навіть якщо перевірку дублікатів
-            # вимкнено явно, той самий зміст не ляже двома рядками.
-            found = self._find_duplicate(memory)
-            if found is None:
-                raise
-            LOG.debug("Дублікат перехоплено унікальним індексом: %s", found.id)
-            return self._confirm(found, memory, actor=actor)
+        with self.store.transaction() as conn:
+            conn.execute(
+                f"INSERT INTO memories ({columns}) VALUES ({placeholders})",
+                memory.to_row(),
+            )
+            conn.execute(
+                "INSERT INTO memory_events (memory_id, action, detail, actor, at) "
+                "VALUES (?,?,?,?,?)",
+                (memory.id, "remember", memory.summary[:300], actor, time.time()),
+            )
         for other in conflicts:
-            self.add_link(memory.id, other.id, "contradicts", 0.6, actor=actor,
-                          quiet=True)
+            if not self.add_link(memory.id, other.id, "contradicts", 0.6,
+                                 actor=actor, quiet=True):
+                raise StoreError("Failed to record memory contradiction link")
             self._record_contradiction(memory.id, other.id,
                                        "схожа тема, інший зміст")
         return StoreOutcome(memory=memory, created=True,
@@ -272,10 +271,10 @@ class MemoryRepository:
     def update(self, memory_id: str, *, content: str = "", confidence: float | None = None,
                reason: str = "", actor: str = "agent") -> Memory | None:
         """Оновити зміст спогаду, зберігши попередню версію."""
-        memory = self.get(memory_id)
-        if memory is None:
-            return None
         with self.store.transaction() as conn:
+            memory = self.get(memory_id)
+            if memory is None:
+                return None
             conn.execute(
                 "INSERT INTO memory_versions (memory_id, content, confidence, at, reason) "
                 "VALUES (?,?,?,?,?)",
@@ -333,10 +332,10 @@ class MemoryRepository:
         if not confirm:
             LOG.info("Видалення %s без підтвердження — скасовано", memory_id)
             return False
-        memory = self.get(memory_id)
-        if memory is None:
-            return False
         with self.store.transaction() as conn:
+            memory = self.get(memory_id)
+            if memory is None:
+                return False
             conn.execute(
                 "INSERT INTO memory_versions (memory_id, content, confidence, at, reason) "
                 "VALUES (?,?,?,?,?)",
@@ -555,18 +554,19 @@ class MemoryRepository:
 
     def feedback(self, memory_id: str, *, useful: bool, note: str = "") -> bool:
         """Зворотний зв'язок: спогад був корисний чи ні."""
-        memory = self.get(memory_id)
-        if memory is None:
-            return False
         delta = 0.08 if useful else -0.12
         with self.store.transaction() as conn:
+            memory = self.get(memory_id)
+            if memory is None:
+                return False
             conn.execute(
                 "INSERT INTO feedback (memory_id, useful, note, at) VALUES (?,?,?,?)",
                 (memory_id, 1 if useful else 0, note[:500], time.time()),
             )
-        self.update(memory_id, confidence=max(0.05, min(1.0,
-                                                        memory.confidence + delta)),
-                    reason="зворотний зв'язок", actor="user")
+            if self.update(memory_id, confidence=max(0.05, min(1.0,
+                                                             memory.confidence + delta)),
+                           reason="зворотний зв'язок", actor="user") is None:
+                raise StoreError("Memory disappeared during feedback")
         return True
 
     def versions(self, memory_id: str) -> list[dict[str, Any]]:

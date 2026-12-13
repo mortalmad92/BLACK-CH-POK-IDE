@@ -144,6 +144,51 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
         self.assertTrue(target.is_file())
         self.assertFalse(older.exists())
 
+    def test_v1_migration_populates_fts_for_existing_memory(self):
+        other = self.path.with_name("legacy.db")
+        with closing(sqlite3.connect(other)) as conn, conn:
+            for statement in MIGRATIONS[1]:
+                conn.execute(statement)
+            conn.execute("PRAGMA user_version=1")
+            conn.execute("""INSERT INTO memories
+                (id,kind,content,created_at,updated_at,content_hash)
+                VALUES('legacy','fact','historical memory',1,1,'fixture')""")
+        with MemoryStore(other) as migrated:
+            self.assertEqual(migrated.version, SCHEMA_VERSION)
+            self.assertEqual(migrated.one(
+                "SELECT COUNT(*) FROM memory_fts WHERE memory_fts MATCH 'historical'")[0], 1)
+            self.assertTrue(migrated.backup(self.path.with_name("legacy-saved.db")).is_file())
+
+    def test_concurrent_duplicate_writes_across_connections_are_serialized(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from blackchpok_ide.pcmm.repository import MemoryRepository
+        with MemoryStore(self.path) as second:
+            repos = (MemoryRepository(self.store), MemoryRepository(second))
+            barrier = Barrier(2)
+
+            def save(index):
+                barrier.wait(timeout=5)
+                return repos[index].remember("same historical memory", tags=[str(index)])
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(save, range(2)))
+            self.assertEqual(sum(outcome.created for outcome in results), 1)
+            self.assertEqual(repos[0].count(), 1)
+            memory = repos[0].get(results[0].memory.id)
+            self.assertEqual(memory.hits, 1)
+            self.assertEqual(memory.tags, ["0", "1"])
+
+    def test_feedback_rollback_includes_audit_row(self):
+        from blackchpok_ide.pcmm.repository import MemoryRepository
+        repo = MemoryRepository(self.store)
+        memory = repo.remember("feedback fixture").memory
+        with patch.object(repo, "update", side_effect=StoreError("fixture")):
+            with self.assertRaises(StoreError):
+                repo.feedback(memory.id, useful=True)
+        self.assertEqual(self.store.one("SELECT COUNT(*) FROM feedback")[0], 0)
+        self.assertEqual(repo.get(memory.id).confidence, memory.confidence)
+
     def test_snapshot_operations_refuse_active_transaction(self):
         with self.store.transaction():
             with self.assertRaises(StoreError):

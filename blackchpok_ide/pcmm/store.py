@@ -289,6 +289,10 @@ class MemoryStore:
                 try:
                     for statement in MIGRATIONS[version]:
                         conn.execute(statement)
+                    if version == 2:
+                        # FTS triggers only index future writes. Populate the
+                        # external-content index for all preexisting v1 rows.
+                        conn.execute("INSERT INTO memory_fts(memory_fts) VALUES('rebuild')")
                     conn.execute(f"PRAGMA user_version={version}")
                 except sqlite3.Error as exc:
                     raise StoreError(
