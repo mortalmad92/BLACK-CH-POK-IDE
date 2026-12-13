@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: GPU-04/07/14 validate signed transitive predecessors and their current input commitments before lease admission.
-# Remaining: durable recovery against rollback and host tamper, independent adapter integration; no live payment authorization.
+# Pass 97: durable cleanup ledger for invalidated and canceled attempts.
+# Remaining: whole-database rollback, independent adapter integration; no live payment authorization.
 """Durable mixed graph control plane. Review/testnet only.
 
 Trusted local adapters must independently validate modality-specific evidence,
@@ -11,7 +12,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
-import json
+import math
 import sqlite3
 from time import time
 from uuid import uuid4
@@ -19,6 +20,7 @@ from uuid import uuid4
 from .codemesh_mixed_plan import MixedPlan
 from .codemesh_protocol import canonical, commitment, digest_value, identifier, integer, merkle_root
 from .codemesh_payment_contract import valid_signature
+from .codemesh_wire import _strict_json
 
 
 @dataclass(frozen=True)
@@ -91,6 +93,10 @@ class MixedJournal:
                 attempt TEXT, worker TEXT, inputs TEXT, deadline INTEGER,
                 receipt BLOB, artifact TEXT, evidence TEXT, expires INTEGER,
                 quoted INTEGER NOT NULL DEFAULT 0, active_quote INTEGER, route TEXT)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS mixed_cleanup (
+                attempt TEXT PRIMARY KEY, node TEXT NOT NULL, worker TEXT NOT NULL,
+                inputs TEXT NOT NULL, deadline INTEGER NOT NULL, quote INTEGER NOT NULL,
+                route TEXT NOT NULL)""")
             db.executemany("INSERT OR IGNORE INTO mixed_nodes(id,state,attempts) VALUES (?,'missing',0)",
                            [(k,) for k in self.nodes])
             if {r[0] for r in db.execute("SELECT id FROM mixed_nodes")}!=set(self.nodes):
@@ -111,14 +117,22 @@ class MixedJournal:
         finally:
             db.close()
 
-    def _now(self,db):
-        now=integer(int(self.clock()),0,2**63-1)
+    def _meta(self,db):
         rows=db.execute("SELECT plan,highwater,canceled FROM mixed_meta LIMIT 2").fetchall()
         if len(rows)!=1 or rows[0][0]!=self.plan.digest:
             raise ValueError("Mixed journal scope mismatch")
         _,last,canceled=rows[0]
         integer(last,0,2**63-1)
         integer(canceled,0,1)
+        return last, bool(canceled)
+
+    def _now(self,db):
+        value = self.clock()
+        if (type(value) not in (int,float) or not 0 <= value < 2**63-1
+                or not math.isfinite(value)):
+            raise ValueError("Invalid mixed journal clock")
+        now = int(value)
+        last,canceled = self._meta(db)
         if now<last:
             raise ValueError("Mixed journal clock rollback")
         db.execute("UPDATE mixed_meta SET highwater=? WHERE id=1",(now,))
@@ -132,11 +146,43 @@ class MixedJournal:
                 if child not in affected:
                     affected.add(child)
                     todo.append(child)
+        for key in affected:
+            self._queue_cleanup(db,key)
         db.executemany("""UPDATE mixed_nodes SET
             state=CASE WHEN attempts>=? THEN 'rejected' ELSE 'missing' END,
             attempt=NULL,worker=NULL,inputs=NULL,deadline=NULL,receipt=NULL,
             artifact=NULL,evidence=NULL,expires=NULL,active_quote=NULL,route=NULL WHERE id=?""",
             [(self.plan.attempts,k) for k in affected])
+
+    def _queue_cleanup(self,db,node):
+        db.execute("""INSERT OR IGNORE INTO mixed_cleanup
+            SELECT attempt,id,worker,inputs,deadline,active_quote,route
+            FROM mixed_nodes WHERE id=? AND state='leased'""",(node,))
+
+    def pending_cleanup(self,limit=64):
+        integer(limit,1,64)
+        with self._db() as db:
+            self._meta(db)
+            rows = db.execute("""SELECT attempt,node,worker,inputs,deadline,quote,route
+                FROM mixed_cleanup ORDER BY attempt LIMIT ?""",(limit,)).fetchall()
+            result=[]
+            for attempt,node,worker,inputs,deadline,quote,route in rows:
+                identifier(attempt)
+                if node not in self.nodes:
+                    raise ValueError("Unknown cleanup node")
+                for value in (worker,inputs,route):
+                    digest_value(value)
+                integer(deadline,1,self.plan.deadline)
+                integer(quote,0,self.nodes[node].cap_micro)
+                result.append(dict(plan=self.plan.digest,node=node,attempt=attempt,
+                    worker=worker,inputs=inputs,deadline=deadline,quote_micro=quote,route=route))
+            return tuple(result)
+
+    def acknowledge_cleanup(self,attempt):
+        identifier(attempt)
+        with self._db() as db:
+            self._meta(db)
+            return db.execute("DELETE FROM mixed_cleanup WHERE attempt=?",(attempt,)).rowcount==1
 
     def _refresh(self,db,now):
         roots=[r[0] for r in db.execute("""SELECT id FROM mixed_nodes WHERE
@@ -168,7 +214,10 @@ class MixedJournal:
             try:
                 if type(raw) is not bytes or not 0<len(raw)<=8192:
                     return None
-                receipt=MixedReceipt(**json.loads(raw))
+                decoded=_strict_json(raw)
+                if type(decoded) is not dict or canonical(decoded)!=raw:
+                    return None
+                receipt=MixedReceipt(**decoded)
                 if (receipt.plan!=self.plan.digest or receipt.node!=dep
                         or receipt.artifact!=artifact or receipt.digest!=evidence
                         or receipt.attempt!=attempt or receipt.worker!=worker
@@ -296,14 +345,18 @@ class MixedJournal:
 
     def cancel(self):
         with self._db() as db:
-            self._now(db)
+            self._meta(db)
+            for node in self.nodes:
+                self._queue_cleanup(db,node)
             db.execute("UPDATE mixed_meta SET canceled=1 WHERE id=1")
             db.execute("UPDATE mixed_nodes SET state='canceled' WHERE state!='verified'")
 
     def snapshot(self):
         with self._db() as db:
-            now,canceled=self._now(db)
-            self._refresh(db,now)
+            now,canceled=self._meta(db)
+            if not canceled:
+                now,canceled=self._now(db)
+                self._refresh(db,now)
             rows=db.execute("SELECT id,state,artifact,evidence,expires FROM mixed_nodes").fetchall()
             counts={}
             for _,state,*_ in rows:
@@ -317,7 +370,12 @@ class MixedJournal:
                 for key,attempt,worker,inputs,raw,artifact,evidence,expires,route,quote in db.execute(
                     "SELECT id,attempt,worker,inputs,receipt,artifact,evidence,expires,route,active_quote FROM mixed_nodes"):
                     try:
-                        receipt=MixedReceipt(**json.loads(raw))
+                        if type(raw) is not bytes or not 0<len(raw)<=8192:
+                            raise ValueError("Invalid receipt encoding")
+                        decoded=_strict_json(raw)
+                        if type(decoded) is not dict or canonical(decoded)!=raw:
+                            raise ValueError("Noncanonical receipt")
+                        receipt=MixedReceipt(**decoded)
                         valid=(receipt.plan==self.plan.digest and receipt.node==key
                                and receipt.attempt==attempt and receipt.inputs==inputs==self._inputs(db,key)
                                and receipt.artifact==artifact and receipt.digest==evidence
@@ -325,7 +383,7 @@ class MixedJournal:
                                and receipt.worker==worker and receipt.route==route and receipt.quote_micro==quote
                                and receipt.reviewer!=worker and receipt.reviewer in self.reviewers[key]
                                and valid_signature(receipt.reviewer,receipt.message(),receipt.signature))
-                    except (ValueError,TypeError,KeyError):
+                    except (ValueError,TypeError,KeyError,RecursionError):
                         valid=False
                     if not valid:
                         complete=False
@@ -334,7 +392,9 @@ class MixedJournal:
             states={key:(state,attempts) for key,state,attempts in db.execute("SELECT id,state,attempts FROM mixed_nodes")}
             studio_nodes=tuple((numbers[key],self.nodes[key].kind,*states[key],
                 tuple(sorted(numbers[d] for d in self.nodes[key].dependencies))) for key in self.plan.order)
+            cleanup=db.execute("SELECT COUNT(*) FROM mixed_cleanup").fetchone()[0]
             return {"counts":counts,"total":len(rows),"canceled":canceled,
+                    "remote_cancel_unconfirmed":cleanup,
                     "studio_nodes":studio_nodes,
                     "expired":now>=self.plan.deadline,"claims_complete":complete,
                     "quote_committed_micro":quoted,"quote_remaining_micro":self.plan.cap_micro-quoted,

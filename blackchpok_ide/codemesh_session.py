@@ -72,7 +72,7 @@ class MeshSession:
             if self._thread is None or self._finished:
                 if self._snapshot.get("state")=="canceled":
                     pending = self._snapshot.get("remote_cancel_unconfirmed")
-                    if not isinstance(self.coordinator, MeshCoordinator) or type(pending) is not int or pending <= 0:
+                    if type(pending) is not int or pending <= 0:
                         return
                 self._cancel_attempted=False
                 self._start_locked()

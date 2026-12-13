@@ -93,6 +93,37 @@ class MixedGraphTests(unittest.TestCase):
         self.assertTrue(self.journal.accept(self.receipt(second)))
         self.assertEqual(self.journal.snapshot()["quote_committed_micro"],40)
 
+    def test_expired_lease_cleanup_survives_restart(self):
+        lease=self.lease("code")
+        self.now=160
+        self.assertEqual(self.journal.active(),())
+        reopened=self.open()
+        self.assertEqual(reopened.pending_cleanup(),(lease,))
+        self.assertTrue(reopened.acknowledge_cleanup(lease["attempt"]))
+        self.assertEqual(self.open().pending_cleanup(),())
+
+    def test_cancel_with_rolled_back_clock_retains_cleanup(self):
+        lease=self.lease("code")
+        self.now=99
+        self.journal.cancel()
+        reopened=self.open()
+        self.assertTrue(reopened.snapshot()["canceled"])
+        self.assertEqual(reopened.pending_cleanup(),(lease,))
+        self.assertEqual(reopened.snapshot()["remote_cancel_unconfirmed"],1)
+
+    def test_mixed_cleanup_retry_requires_exact_adapter_acknowledgment(self):
+        from unittest.mock import Mock
+        lease=self.lease("code")
+        adapter=Mock()
+        adapter.cancel.side_effect=[False,True]
+        adapters={n.kind:adapter for n in self.nodes}
+        first=MixedCoordinator(self.journal,adapters=adapters)
+        self.assertEqual(first.cancel(),1)
+        reopened=MixedCoordinator(self.open(),adapters=adapters)
+        self.assertEqual(reopened.cancel(),0)
+        self.assertEqual(adapter.cancel.call_count,2)
+        self.assertEqual(adapter.cancel.call_args.args[1],lease)
+
     def test_visual_qa_and_integrated_assembly_cannot_be_omitted(self):
         bad=tuple(replace(n,dependencies=("code",)) if n.piece_id=="assembly" else n
                   for n in self.nodes)
