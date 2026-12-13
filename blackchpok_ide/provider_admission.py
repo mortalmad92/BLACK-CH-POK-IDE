@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: GPU-05 policy transitions invalidate stale capacity and fence owner-first admission.
+# Scope: GPU-05 epoch-fenced capacity observations and owner-first admission.
 # Remaining: physical CPU/GPU cancellation and resource accounting acceptance.
 """Owner-first admission gate for the future shared execution scheduler.
 
@@ -53,6 +53,7 @@ class OwnerFirstAdmission:
         self._enabled = False
         self._cancellation_verified = False
         self._spare = False
+        self._observation_epoch = 0
         self._capacity_until: float | None = None
         self._local = set()
         self._remote: RemoteLease | None = None
@@ -97,19 +98,30 @@ class OwnerFirstAdmission:
             self._enabled = enabled
             self._cancellation_verified = cancellation_verified
             if not enabled or not cancellation_verified or not was_authorized:
+                self._observation_epoch += 1
                 # Policy changes invalidate observations, including samples
                 # collected while disabled. Never free a live backend here.
                 self._spare = False
                 self._capacity_until = None
                 self._cancel_locked()
 
-    def set_spare_capacity(self, available: bool, *, valid_for_s: float | None = None) -> None:
+    def observation_epoch(self) -> int:
+        """Capture before starting a resource measurement."""
+        with self._lock:
+            return self._observation_epoch
+
+    def set_spare_capacity(self, available: bool, *, valid_for_s: float | None = None,
+                           observation_epoch: int | None = None) -> bool:
         if type(available) is not bool:
             raise ValueError("Expected explicit capacity observation")
         if valid_for_s is not None and (type(valid_for_s) not in (int,float)
                 or not 0 < valid_for_s <= 60):
             raise ValueError("Invalid observation lifetime")
+        if observation_epoch is not None and (type(observation_epoch) is not int or observation_epoch < 0):
+            raise ValueError("Invalid observation epoch")
         with self._lock:
+            if observation_epoch is not None and observation_epoch != self._observation_epoch:
+                return False
             # A new observation must not revive a running lease that
             # crossed the previous observation's deadline without polling.
             now=self._now_locked()
@@ -118,6 +130,7 @@ class OwnerFirstAdmission:
             self._capacity_until = now+valid_for_s if self._spare and valid_for_s is not None else None
             if not self._spare:
                 self._cancel_locked()
+            return True
 
     def _capacity_current_locked(self) -> bool:
         return self._expire_capacity_locked(self._now_locked())

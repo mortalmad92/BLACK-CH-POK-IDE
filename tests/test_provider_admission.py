@@ -153,6 +153,17 @@ class ProviderAdmissionTests(unittest.TestCase):
         self.gate.set_spare_capacity(True)
         self.assertIsNotNone(self.gate.try_remote(64))
 
+    def test_stale_epoch_does_not_revive_capacity(self):
+        self.enable()
+        epoch=self.gate.observation_epoch()
+        self.gate.configure(enabled=False,cancellation_verified=True)
+        self.gate.configure(enabled=True,cancellation_verified=True)
+        self.assertFalse(self.gate.set_spare_capacity(True,observation_epoch=epoch))
+        self.assertIsNone(self.gate.try_remote(64))
+        self.assertTrue(self.gate.set_spare_capacity(
+            True,observation_epoch=self.gate.observation_epoch()))
+        self.assertIsNotNone(self.gate.try_remote(64))
+
     def test_invalid_config_rejected(self):
         for kwargs in ({"token_cap": True}, {"token_cap": 1025},
                        {"idle_grace_s": float("nan")}, {"idle_grace_s": -1}):
@@ -410,6 +421,22 @@ class CapacityMonitorTests(unittest.TestCase):
             fake.cpu_percent.assert_not_called()
             self.assertEqual(sampler(),(12.5,1024))
             fake.cpu_percent.assert_called_once_with(interval=0.1)
+
+    def test_sample_crossing_policy_transition_is_not_reused(self):
+        self.idle()
+        def changed_policy():
+            self.gate.configure(enabled=False,cancellation_verified=True)
+            self.gate.configure(enabled=True,cancellation_verified=True)
+            return self.reading
+        self.monitor.sample=changed_policy
+        self.assertEqual(self.observe(),
+                         {"available":False,"reason":"observation_unavailable"})
+        self.assertIsNone(self.gate.try_remote(64))
+        self.monitor.sample=lambda:self.reading
+        self.now+=1
+        self.assertEqual(self.observe()["reason"],"idle_grace")
+        self.now+=1
+        self.assertTrue(self.observe()["available"])
 
     def test_owner_busy_invalid_observation_and_stop_fail_closed(self):
         self.idle()

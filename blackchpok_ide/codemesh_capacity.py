@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: GPU-05 bounded CPU sample window, clock failure containment and fresh observation fencing.
+# Scope: GPU-05 bounded CPU sample window, clock containment and epoch-fenced observation publication.
 # Remaining: physical resource sampling and native GPU cancellation.
 """Conservative owner-first resource observations for CPU testnet providers.
 
@@ -65,6 +65,7 @@ class CapacityMonitor:
         self._thread=None
         self._good=0
         self._observed_at=None
+        self._observation_epoch=None
         self._valid_for_s=3*self.policy.interval_ms/1000
         self._snapshot={"available":False,"reason":"not_started"}
 
@@ -134,6 +135,7 @@ class CapacityMonitor:
             self._observe_lock.release()
 
     def _observe_once(self):
+        epoch=self.gate.observation_epoch()
         try:
             started=self._read_time()
             if not self._valid_clock(started):
@@ -162,6 +164,9 @@ class CapacityMonitor:
                     not self._valid_clock(now) or now < started
                     or now-started>self.policy.interval_ms/1000):
                 reason="observation_unavailable"
+            if self._observation_epoch!=epoch:
+                self._good=0
+                self._observation_epoch=epoch
             self._good=min(self._good+1,self.policy.idle_samples) if reason=="idle" else 0
             available=self._good>=self.policy.idle_samples
             if reason=="observation_unavailable":
@@ -174,8 +179,9 @@ class CapacityMonitor:
                         "cpu_percent":cpu,"free_mib":free}
             lifetime = (self._valid_for_s - (now - started)
                         if reason != "observation_unavailable" else self._valid_for_s)
-            self.gate.set_spare_capacity(available,valid_for_s=lifetime)
-            if available and not self.gate.capacity_current():
+            published=self.gate.set_spare_capacity(available,valid_for_s=lifetime,
+                                                   observation_epoch=epoch)
+            if not published or (available and not self.gate.capacity_current()):
                 self._good=0
                 self._observed_at=None
                 report={"available":False,"reason":"observation_unavailable"}
