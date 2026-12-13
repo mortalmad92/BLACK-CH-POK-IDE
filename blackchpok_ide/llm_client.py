@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05 IDE-02 Anthropic streaming assembly requires terminal event and complete tool blocks.
+# Remaining: entire OpenAI/Gemini/embedded transport, retry, cancellation, context budgeting, native runtime and callers; only Anthropic SSE assembly reviewed in pass 28.
 """Клієнт до LLM без зовнішніх залежностей (лише stdlib).
 
 Три протоколи в одному клієнті — вибір за адресою (див.
@@ -1431,7 +1434,9 @@ class LLMClient:
         blocks: dict[int, dict[str, Any]] = {}
         finish_reason = ""
         usage: dict[str, Any] = {}
-        saw_event = False
+        saw_event=False
+        terminal=False
+        closed=set()
         # Службовий протокол у чат не показуємо — тим самим шаром, що й
         # для OpenAI-сумісних: у Anthropic текст теж іде шматками.
         guard = _StreamGuard(on_text, _tool_names(tools or []))
@@ -1449,12 +1454,15 @@ class LLMClient:
                         continue
                     try:
                         data = json.loads(chunk)
-                    except json.JSONDecodeError:
-                        continue
+                    except json.JSONDecodeError as exc:
+                        raise LLMError("Invalid Anthropic stream JSON") from exc
                     if not isinstance(data, dict):
                         continue
                     saw_event = True
-                    kind = str(data.get("type") or "")
+                    kind=str(data.get("type") or "")
+                    if kind=="message_stop":
+                        terminal=True
+                        break
                     if kind == "message_start":
                         _merge_usage(usage, provider_adapters.anthropic_usage(
                             data.get("message") or {}))
@@ -1468,7 +1476,10 @@ class LLMClient:
                         # prompt_tokens ставав 0 і статистика брехала.
                         _merge_usage(usage, provider_adapters.anthropic_usage(data))
                         continue
-                    event = provider_adapters.anthropic_stream_delta(data)
+                    try:
+                        event=provider_adapters.anthropic_stream_delta(data)
+                    except (ValueError,TypeError,RecursionError) as exc:
+                        raise LLMError("Invalid Anthropic stream event") from exc
                     if "text" in event:
                         piece = str(event["text"])
                         if piece:
@@ -1482,23 +1493,31 @@ class LLMClient:
                                 _safe_call(on_reasoning, thought)
                     elif "tool_start" in event:
                         start = event["tool_start"]
-                        blocks[int(start.get("index", 0))] = {
-                            "id": str(start.get("id") or ""),
-                            "name": str(start.get("name") or ""),
-                            "arguments": "",
-                        }
+                        index=start["index"]
+                        if index in blocks or any(v["id"]==start["id"] for v in blocks.values()):
+                            raise LLMError("Duplicate Anthropic tool start")
+                        blocks[index]={"id":start["id"],"name":start["name"],
+                                       "arguments":"","input":start["input"]}
                     elif "tool_args" in event:
                         args = event["tool_args"]
-                        slot = blocks.setdefault(
-                            int(args.get("index", 0)),
-                            {"id": "", "name": "", "arguments": ""})
-                        delta = str(args.get("delta") or "")
-                        slot["arguments"] += delta
+                        index=args["index"]
+                        slot=blocks.get(index)
+                        if slot is None or index in closed:
+                            raise LLMError("Anthropic tool delta without open block")
+                        delta=args["delta"]
+                        if len(slot["arguments"])+len(delta)>262144:
+                            raise LLMError("Anthropic tool argument budget exceeded")
+                        slot["arguments"]+=delta
                         # Живий показ правки: та сама причина, що й для
                         # OpenAI-сумісних (див. on_tool_args у chat_stream).
                         if on_tool_args is not None and delta and slot["name"]:
                             _safe_call(on_tool_args, slot["name"], delta)
                     elif "tool_stop" in event:
+                        index=event["tool_stop"]["index"]
+                        if index in blocks:
+                            if index in closed:
+                                raise LLMError("Duplicate Anthropic tool stop")
+                            closed.add(index)
                         continue
                     if kind == "error":
                         detail = (data.get("error") or {}).get("message") or str(data)
@@ -1519,6 +1538,16 @@ class LLMClient:
             return self._chat_anthropic(messages, tools=tools,
                                         temperature=temperature,
                                         max_tokens=max_tokens)
+        if not terminal or not finish_reason or set(blocks)!=closed:
+            guard.flush(final=False)
+            return ChatResult("".join(pieces),[],finish_reason="incomplete")
+        try:
+            for slot in blocks.values():
+                if slot["arguments"] and slot["input"]:
+                    raise ValueError("Conflicting streamed inputs")
+                slot["arguments"]=json.dumps(provider_adapters._tool_arguments(slot["arguments"] or slot["input"]),ensure_ascii=False,allow_nan=False)
+        except (ValueError,TypeError,RecursionError) as exc:
+            raise LLMError("Invalid final Anthropic tool arguments") from exc
         calls = [
             {
                 "id": slot["id"] or f"call_{index}",

@@ -1,6 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-05 SEC-01 URL routing, native provider payloads, strict tool arguments, response/error handling.
-# Remaining: Cross-provider streaming caller integration, multimodal limits, and live API compatibility remain pending.
+# Scope: IDE-05 SEC-01 URL and payload handling, strict tool arguments, Anthropic streaming event validation.
+# Remaining: Gemini streaming tool-call identity and thought-signature integration, multimodal bounds and live API compatibility.
 """Адаптери провайдерів: справжні HTTP-протоколи, а не «всі схожі на OpenAI».
 
 Навіщо цей шар. Раніше програма надсилала ОДИН формат запиту (OpenAI
@@ -492,26 +492,37 @@ def anthropic_stream_delta(data: dict[str, Any]) -> dict[str, Any]:
     ``{"tool_start": {id, name}}``, ``{"tool_args": {id, delta}}``,
     ``{"tool_stop": {id}}`` або ``{}``.
     """
-    kind = str(data.get("type") or "")
-    if kind == "content_block_delta":
-        delta = data.get("delta") or {}
+    kind=str(data.get("type") or "")
+    if kind in ("content_block_start","content_block_delta","content_block_stop"):
+        index=data.get("index")
+        if type(index) is not int or not 0<=index<4096:
+            raise ValueError("Invalid stream block index")
+    if kind=="content_block_delta":
+        delta=data.get("delta")
+        if type(delta) is not dict:
+            raise ValueError("Invalid stream delta")
         if delta.get("type") == "text_delta":
             return {"text": str(delta.get("text") or "")}
         if delta.get("type") == "input_json_delta":
-            return {"tool_args": {"index": int(data.get("index") or 0),
-                                  "delta": str(delta.get("partial_json") or "")}}
+            value=delta.get("partial_json")
+            if type(value) is not str or len(value)>262144:
+                raise ValueError("Invalid stream tool arguments")
+            return {"tool_args":{"index":index,"delta":value}}
         if delta.get("type") == "thinking_delta":
             return {"reasoning": str(delta.get("thinking") or "")}
         return {}
     if kind == "content_block_start":
-        block = data.get("content_block") or {}
-        if block.get("type") == "tool_use":
-            return {"tool_start": {"index": int(data.get("index") or 0),
-                                   "id": str(block.get("id") or ""),
-                                   "name": str(block.get("name") or "")}}
+        block=data.get("content_block")
+        if type(block) is not dict:
+            raise ValueError("Invalid stream block")
+        if block.get("type")=="tool_use":
+            if any(type(block.get(k)) is not str or not 1<=len(block[k])<=256 for k in ("id","name")):
+                raise ValueError("Incomplete stream tool identity")
+            return {"tool_start":{"index":index,"id":block["id"],"name":block["name"],
+                                  "input":_tool_arguments(block.get("input"))}}
         return {}
     if kind == "content_block_stop":
-        return {"tool_stop": {"index": int(data.get("index") or 0)}}
+        return {"tool_stop":{"index":index}}
     return {}
 
 

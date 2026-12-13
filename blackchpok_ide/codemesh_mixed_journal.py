@@ -1,6 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: GPU-04/07/14 route expiry, metadata validation and signed predecessor verification before dependency admission.
-# Remaining: database rollback/host tamper limits, persisted lease recovery and independent adapter integration.
+# Scope: GPU-04/07/14 validate signed transitive predecessors and their current input commitments before lease admission.
+# Remaining: durable recovery against rollback and host tamper, independent adapter integration; no live payment authorization.
 """Durable mixed graph control plane. Review/testnet only.
 
 Trusted local adapters must independently validate modality-specific evidence,
@@ -145,8 +145,22 @@ class MixedJournal:
             self._invalidate(db,roots)
 
     def _inputs(self,db,node):
-        refs=[]
-        for dep in sorted(self.nodes[node].dependencies):
+        # Verify only the transitive predecessors, in topological order,
+        # with one validated commitment per predecessor per call.
+        ancestors=set()
+        pending=list(self.nodes[node].dependencies)
+        while pending:
+            dep=pending.pop()
+            if dep not in ancestors:
+                ancestors.add(dep)
+                pending.extend(self.nodes[dep].dependencies)
+        accepted={}
+        def expected(key):
+            refs=[(dep,*accepted[dep]) for dep in sorted(self.nodes[key].dependencies)]
+            return commitment("mixed-inputs-v1",[self.plan.digest,key,self.nodes[key].spec_digest,refs])
+        for dep in self.plan.order:
+            if dep not in ancestors:
+                continue
             row=db.execute("SELECT state,artifact,evidence,receipt,attempt,worker,inputs,route,active_quote,expires FROM mixed_nodes WHERE id=?",(dep,)).fetchone()
             if row is None or row[0]!="verified":
                 return None
@@ -158,15 +172,16 @@ class MixedJournal:
                 if (receipt.plan!=self.plan.digest or receipt.node!=dep
                         or receipt.artifact!=artifact or receipt.digest!=evidence
                         or receipt.attempt!=attempt or receipt.worker!=worker
-                        or receipt.inputs!=inputs or receipt.route!=route or receipt.quote_micro!=quote
+                        or receipt.inputs!=inputs or inputs!=expected(dep)
+                        or receipt.route!=route or receipt.quote_micro!=quote
                         or receipt.expires!=expires or receipt.reviewer==worker
                         or receipt.reviewer not in self.reviewers[dep]
                         or not valid_signature(receipt.reviewer,receipt.message(),receipt.signature)):
                     return None
-                refs.append((dep,digest_value(artifact),digest_value(evidence)))
+                accepted[dep]=(digest_value(artifact),digest_value(evidence))
             except (ValueError,TypeError,KeyError,RecursionError):
                 return None
-        return commitment("mixed-inputs-v1",[self.plan.digest,node,self.nodes[node].spec_digest,refs])
+        return expected(node)
 
     def ready(self):
         with self._db() as db:
@@ -179,7 +194,8 @@ class MixedJournal:
             if slots<=0:
                 return ()
             return tuple(k for k in self.plan.order if states[k]=="missing"
-                         and all(states[d]=="verified" for d in self.nodes[k].dependencies))
+                         and all(states[d]=="verified" for d in self.nodes[k].dependencies)
+                         and self._inputs(db,k) is not None)
 
     def lease(self,node,worker,*,quote_micro,route_digest,expected_inputs,ttl=120,expires=None):
         if node not in self.nodes:

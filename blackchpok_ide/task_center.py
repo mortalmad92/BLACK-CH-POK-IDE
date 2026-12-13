@@ -1,6 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-06/08 storage blockers, chat-bound actions and stale context-menu/file navigation.
-# Remaining: full details projection and redraw/scroll lifecycle audit, physical Tk acceptance.
+# Scope: IDE-06/08 scoped queue actions, recovery details and redraw signatures.
+# Remaining: scroll preservation, UI callback lifecycle and physical Tk acceptance.
 """Центр завдань: нижня панель керування чергою локального агента.
 
 Це не «список задач», а робочий інструмент керування роботою:
@@ -522,7 +522,7 @@ class TaskCenter(tk.Frame):
             return
 
     def _paint_buttons(self, progress: dict[str, int]) -> None:
-        active = any(t.active for t in self.queue.tasks)
+        active=any(t.active for t in self._visible_tasks())
         try:
             resumable = self.queue.paused or progress["paused"] > 0
             self.pause_btn.configure(text="▶ Продовжити" if resumable else "⏸ Пауза",
@@ -553,15 +553,13 @@ class TaskCenter(tk.Frame):
         tasks = self._visible_tasks()
         signature = (self._chat_id(), i18n.get_lang(), tuple(
             (task.id, task.status, task.number, task.current_step,
-             task.title, len(task.history), task.recovery_required is True)
+             task.title, task.attempts, task.error, tuple(task.depends_on),
+             len(task.history), task.recovery_required is True)
             for task in tasks
         ))
         selected = self.selected_id
         if signature == self._signature and selected == self._last_selected:
             return
-        self._signature = signature
-        self._last_selected = selected
-
         for row in self._rows.values():
             try:
                 row.destroy()
@@ -581,7 +579,9 @@ class TaskCenter(tk.Frame):
             pass
 
         for task in tasks:
-            self._rows[task.id] = self._row(task)
+            self._rows[task.id]=self._row(task)
+        self._signature=signature
+        self._last_selected=selected
 
     def _row(self, task: queue_engine.QueueTask) -> tk.Frame:
         status = task.status
@@ -738,7 +738,9 @@ class TaskCenter(tk.Frame):
         signature = (
             task.id if task is not None else "",
             task.status if task is not None else "",
-            len(task.history) if task is not None else 0,
+            tuple((task.number,task.title,task.detail,task.goal,task.current_step,
+                   task.attempts,task.error,task.result,tuple(task.files_changed),
+                   len(task.history))) if task is not None else (),
             operations, recovery_required, result_files, results_invalid,
             results_truncated, i18n.get_lang(),
         )
