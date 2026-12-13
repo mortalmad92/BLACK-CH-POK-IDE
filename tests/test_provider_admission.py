@@ -179,21 +179,49 @@ class CandidateCompletionTests(unittest.TestCase):
         return outcome
 
     def test_cancel_accepted_after_last_stop_poll_wins(self):
+        accepted = []
+
         def cancel():
-            self.assertTrue(self.executor.cancel(self.request.digest))
+            accepted.append(self.executor.cancel(self.request.digest))
 
         outcome = self.run_candidate(cancel)
+        # Assert outside authorization: permitted() catches exceptions.
+        self.assertEqual(accepted, [True])
         self.assertEqual((outcome.status, outcome.output), ("canceled", b""))
         self.assertIsNotNone(self.gate.try_remote(64))
 
     def test_owner_demand_after_last_gate_poll_wins(self):
+        readiness = []
+
         def demand():
             self.ticket = self.gate.request_local()
-            self.assertFalse(self.gate.local_ready(self.ticket))
+            readiness.append(self.gate.local_ready(self.ticket))
 
         outcome = self.run_candidate(demand)
+        self.assertEqual(readiness, [False])
         self.assertEqual((outcome.status, outcome.output), ("canceled", b""))
         self.assertTrue(self.gate.local_ready(self.ticket))
+        self.assertIsNone(self.gate.try_remote(64))
+
+    def test_executor_stop_after_last_poll_wins(self):
+        outcome = self.run_candidate(self.executor.stop)
+        self.assertTrue(self.executor._stopping.is_set())
+        self.assertEqual((outcome.status, outcome.output), ("canceled", b""))
+        self.assertIsNotNone(self.gate.try_remote(64))
+
+    def test_backend_exception_requires_confirmed_release(self):
+        def execute(request, should_stop):
+            raise RuntimeError("synthetic uncertain backend termination")
+
+        self.executor.execute = execute
+        with self.assertRaises(RuntimeError):
+            self.executor._run(self.request, 64, self.request.digest)
+        self.assertIsNotNone(self.executor._uncertain_lease)
+        ticket = self.gate.request_local()
+        self.assertFalse(self.gate.local_ready(ticket))
+        self.assertTrue(self.executor.confirm_backend_stopped())
+        self.assertTrue(self.gate.local_ready(ticket))
+        self.gate.finish_local(ticket)
         self.assertIsNone(self.gate.try_remote(64))
 
     def test_observation_expiry_after_last_gate_poll_wins(self):
