@@ -93,11 +93,12 @@ class OwnerFirstAdmission:
         if type(enabled) is not bool or type(cancellation_verified) is not bool:
             raise ValueError("Expected explicit boolean runtime policy")
         with self._lock:
+            was_authorized = self._enabled and self._cancellation_verified
             self._enabled = enabled
             self._cancellation_verified = cancellation_verified
-            if not enabled or not cancellation_verified:
-                # Revocation invalidates the observation, not the live lease.
-                # Explicit re-enable requires a fresh capacity observation.
+            if not enabled or not cancellation_verified or not was_authorized:
+                # Policy changes invalidate observations, including samples
+                # collected while disabled. Never free a live backend here.
                 self._spare = False
                 self._capacity_until = None
                 self._cancel_locked()

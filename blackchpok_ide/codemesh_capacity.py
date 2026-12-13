@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: GPU-05 validate observation time, serialize samples and report actual gate freshness.
+# Scope: GPU-05 bounded CPU sample window, clock failure containment and fresh observation fencing.
 # Remaining: physical resource sampling and native GPU cancellation.
 """Conservative owner-first resource observations for CPU testnet providers.
 
@@ -37,10 +37,12 @@ class CpuSampler:
     def __init__(self):
         import psutil
         self._psutil=psutil
-        psutil.cpu_percent(interval=None)  # Prime the first nonblocking sample.
 
     def __call__(self):
-        return (self._psutil.cpu_percent(interval=None),
+        # Nonblocking psutil readings use a per-thread baseline. The first
+        # reading in the monitor thread may be meaningless even if the UI
+        # thread primed it. Measure a real short interval on this worker.
+        return (self._psutil.cpu_percent(interval=0.1),
                 self._psutil.virtual_memory().available//(1024*1024))
 
 
@@ -70,7 +72,22 @@ class CapacityMonitor:
     def _valid_clock(now):
         return type(now) in (int,float) and 0 <= now < 2**63-1 and math.isfinite(now)
 
+    def _read_time(self):
+        try:
+            now=monotonic()
+        except Exception:
+            return None
+        return now if self._valid_clock(now) else None
+
     def _expire_locked(self, now):
+        if self._stop.is_set():
+            return
+        if not self._valid_clock(now):
+            self._good=0
+            self._observed_at=None
+            self.gate.set_spare_capacity(False)
+            self._snapshot={"available":False,"reason":"observation_unavailable"}
+            return
         if self._observed_at is not None and (
                 not self._valid_clock(now) or now < self._observed_at
                 or now-self._observed_at>=self._valid_for_s
@@ -83,7 +100,7 @@ class CapacityMonitor:
 
     def snapshot(self):
         with self._lock:
-            self._expire_locked(monotonic())
+            self._expire_locked(self._read_time())
             return dict(self._snapshot)
 
     def start(self):
@@ -118,7 +135,7 @@ class CapacityMonitor:
 
     def _observe_once(self):
         try:
-            started=monotonic()
+            started=self._read_time()
             if not self._valid_clock(started):
                 raise ValueError("Invalid observation clock")
             cpu,free=self.sample()
@@ -126,7 +143,7 @@ class CapacityMonitor:
             if (type(cpu) not in (float,int) or not 0<=cpu<=100
                     or type(free) is not int or free<0 or type(busy) is not bool):
                 raise ValueError("Invalid capacity observation")
-            finished=monotonic()
+            finished=self._read_time()
             if (not self._valid_clock(finished) or finished < started
                     or finished-started>self.policy.interval_ms/1000):
                 raise ValueError("Stale capacity observation")
@@ -138,7 +155,7 @@ class CapacityMonitor:
         with self._lock:
             if self._stop.is_set():
                 return
-            now=monotonic()
+            now=self._read_time()
             self._expire_locked(now)
             # Include time waiting for the monitor lock in the sample age.
             if reason!="observation_unavailable" and (

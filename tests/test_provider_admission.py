@@ -144,6 +144,15 @@ class ProviderAdmissionTests(unittest.TestCase):
         self.gate.set_spare_capacity(True)
         self.assertIsNotNone(self.gate.try_remote(64))
 
+    def test_observation_during_disabled_policy_cannot_enable_sharing(self):
+        self.enable()
+        self.gate.configure(enabled=False,cancellation_verified=True)
+        self.gate.set_spare_capacity(True)
+        self.gate.configure(enabled=True,cancellation_verified=True)
+        self.assertIsNone(self.gate.try_remote(64))
+        self.gate.set_spare_capacity(True)
+        self.assertIsNotNone(self.gate.try_remote(64))
+
     def test_invalid_config_rejected(self):
         for kwargs in ({"token_cap": True}, {"token_cap": 1025},
                        {"idle_grace_s": float("nan")}, {"idle_grace_s": -1}):
@@ -371,6 +380,36 @@ class CapacityMonitorTests(unittest.TestCase):
         finally:
             self.monitor._observe_lock.release()
         self.assertEqual(self.observe()["reason"],"idle_grace")
+
+    def test_clock_exception_during_snapshot_revokes_capacity(self):
+        self.idle()
+        lease = self.gate.try_remote(64)
+        with patch("blackchpok_ide.codemesh_capacity.monotonic",side_effect=RuntimeError("clock")):
+            self.assertEqual(self.monitor.snapshot(),
+                {"available":False,"reason":"observation_unavailable"})
+        self.assertTrue(lease.stop_requested)
+
+    def test_clock_exception_during_observation_denies_capacity(self):
+        self.idle()
+        lease = self.gate.try_remote(64)
+        with patch("blackchpok_ide.codemesh_capacity.monotonic",side_effect=RuntimeError("clock")):
+            self.monitor._observe()
+            self.assertEqual(self.monitor.snapshot(),
+                {"available":False,"reason":"observation_unavailable"})
+        self.assertTrue(lease.stop_requested)
+
+    def test_cpu_sampler_measures_real_interval_without_constructor_prime(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide.codemesh_capacity import CpuSampler
+        fake=Mock()
+        fake.cpu_percent.return_value=12.5
+        fake.virtual_memory.return_value=SimpleNamespace(available=1024**3)
+        with patch.dict("sys.modules",{"psutil":fake}):
+            sampler=CpuSampler()
+            fake.cpu_percent.assert_not_called()
+            self.assertEqual(sampler(),(12.5,1024))
+            fake.cpu_percent.assert_called_once_with(interval=0.1)
 
     def test_owner_busy_invalid_observation_and_stop_fail_closed(self):
         self.idle()
