@@ -489,5 +489,53 @@ class DhtDatagramAdmissionTests(unittest.TestCase):
         sock.close.assert_called_once()
 
 
+class LightEndpointAdmissionTests(unittest.TestCase):
+    def test_invalid_hosts_are_rejected_without_connecting(self):
+        public = transport.public_hex(Ed25519PrivateKey.generate())
+        with patch.object(transport.socket, "create_connection") as connect:
+            for host in ("", "127.0.0.1\n", "http://localhost", "user@localhost", "[::1]"):
+                with self.subTest(host=repr(host)):
+                    with self.assertRaises(ValueError):
+                        transport.probe(host, 39931, public)
+                    with self.assertRaises(ValueError):
+                        transport.benchmark(host, 39931, public)
+            connect.assert_not_called()
+
+    def test_read_budget_rejects_invalid_sizes_before_socket_use(self):
+        from unittest.mock import Mock
+        sock = Mock()
+        for count in (-1, True, transport.BENCH_BYTES + 101):
+            with self.assertRaises(ValueError):
+                transport._read_exact(sock, count)
+        sock.recv.assert_not_called()
+
+    def test_ipv6_loopback_listener_uses_ipv6_family(self):
+        key = Ed25519PrivateKey.generate()
+        try:
+            server = transport.make_server("::1", 0, key)
+        except OSError as exc:
+            self.skipTest(f"IPv6 loopback unavailable: {exc}")
+        with server:
+            self.assertEqual(server.address_family, socket.AF_INET6)
+            thread = threading.Thread(target=server.serve_forever,
+                                      kwargs={"poll_interval": 0.05}, daemon=True)
+            thread.start()
+            try:
+                result = transport.probe("::1", server.server_address[1], transport.public_hex(key))
+                self.assertEqual(result["status"], "REACHABILITY_VERIFIED")
+                self.assertFalse(result["activation_authorized"])
+            finally:
+                server.shutdown()
+                thread.join(3)
+            self.assertFalse(thread.is_alive())
+
+    def test_bind_rejects_dns_name_and_invalid_port(self):
+        key = Ed25519PrivateKey.generate()
+        with self.assertRaises(ValueError):
+            transport.make_server("example.invalid", 0, key)
+        with self.assertRaises(ValueError):
+            transport.make_server("127.0.0.1", True, key)
+
+
 if __name__ == "__main__":
     unittest.main()

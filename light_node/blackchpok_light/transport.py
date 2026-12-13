@@ -1,5 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: LIGHT-01/05 exclusive service identity publication, verified private reads, absolute I/O deadlines and reachability monitor.
+# Scope: LIGHT-01/05 exclusive service identity publication, verified private reads, endpoint admission, absolute I/O deadlines and reachability monitor.
+# Pass 91: explicit IPv4/IPv6 bind family, bounded reads, shared connect/benchmark budget.
+# Remaining: OS DNS/connect deadline, public listener admission and real network acceptance.
 """Standalone challenge/response transport prototype for BlackChpok Light Node.
 
 Proof of possession and point-in-time reachability only. This is not DHT,
@@ -9,6 +11,7 @@ No wallet secrets, rewards, model runtime, Tk or IDE modules are involved.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import os
 from pathlib import Path
 import re
@@ -39,7 +42,28 @@ def _remaining(deadline):
     return remaining
 
 
+def _validate_endpoint(host, port, *, bind=False):
+    if (type(host) is not str or not host or len(host) > 253
+            or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in host)
+            or any(ch in host for ch in "/\\@?#[]")):
+        raise ValueError("Invalid endpoint host.")
+    if type(port) is not int or not (0 if bind else 1) <= port <= 65535:
+        raise ValueError("Invalid endpoint port.")
+    if bind:
+        if host.lower() == "localhost":
+            host = "127.0.0.1"
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError as exc:
+            raise ValueError("Listener requires an explicit IP address.") from exc
+        return str(address), socket.AF_INET6 if address.version == 6 else socket.AF_INET
+    # DNS names may be explicitly configured, but are never imported from DHT.
+    return host, None
+
+
 def _read_exact(sock, count, *, deadline=None):
+    if type(count) is not int or not 0 <= count <= 100 + BENCH_BYTES:
+        raise ValueError("Invalid bounded message size.")
     end = time.monotonic() + TIMEOUT if deadline is None else deadline
     data = bytearray()
     while len(data) < count:
@@ -90,6 +114,7 @@ def verify_response(nonce: bytes, response: bytes, expected_public: str) -> None
 
 
 def make_server(host: str, port: int, key):
+    host, family = _validate_endpoint(host, port, bind=True)
     public = bytes.fromhex(public_hex(key))
 
     class Handler(socketserver.BaseRequestHandler):
@@ -111,6 +136,7 @@ def make_server(host: str, port: int, key):
     # A bounded, sequential prototype; no unbounded thread per remote request.
     # It deliberately offers no proxy, arbitrary forwarding or external URL API.
     class Server(socketserver.TCPServer):
+        address_family = family
         request_queue_size = 8
 
     return Server((host, port), Handler)
@@ -119,12 +145,11 @@ def make_server(host: str, port: int, key):
 def probe(host: str, port: int, expected_public: str) -> dict:
     if not isinstance(expected_public, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_public):
         raise ValueError("Pinned peer identity required.")
-    if type(port) is not int or not 1 <= port <= 65535:
-        raise ValueError("Invalid peer port.")
+    host, _ = _validate_endpoint(host, port)
     nonce = secrets.token_bytes(32)
     start = time.monotonic()
     deadline=start+TIMEOUT
-    with socket.create_connection((host, port), timeout=TIMEOUT) as sock:
+    with socket.create_connection((host, port), timeout=_remaining(deadline)) as sock:
         sock.settimeout(_remaining(deadline))
         sock.sendall(REQUEST + nonce)
         response = _read_exact(sock, 100, deadline=deadline)
@@ -148,8 +173,7 @@ def watch_peer(host: str, port: int, expected_public: str, *,
     from cryptography.exceptions import InvalidSignature
     if not isinstance(expected_public, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_public):
         raise ValueError("Pinned peer identity required.")
-    if type(port) is not int or not 1 <= port <= 65535:
-        raise ValueError("Invalid peer port.")
+    host, _ = _validate_endpoint(host, port)
     if (type(interval) is not int or not 1 <= interval <= 3600
             or type(retry_interval) is not int or not 1 <= retry_interval <= interval
             or type(samples) is not int or not 0 <= samples <= 100000):
@@ -181,17 +205,16 @@ def benchmark(host: str, port: int, expected_public: str, attempts: int = 3) -> 
         raise ValueError("Invalid sample count.")
     if not isinstance(expected_public, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_public):
         raise ValueError("Pinned peer identity required.")
-    if type(port) is not int or not 1 <= port <= 65535:
-        raise ValueError("Invalid peer port.")
+    host, _ = _validate_endpoint(host, port)
     public = bytes.fromhex(expected_public)
     rtts, rates = [], []
     for _ in range(attempts):
         try:
             observed = probe(host, port, expected_public)
             nonce = secrets.token_bytes(32)
-            with socket.create_connection((host, port), timeout=TIMEOUT) as sock:
+            deadline = time.monotonic() + TIMEOUT
+            with socket.create_connection((host, port), timeout=_remaining(deadline)) as sock:
                 start = time.monotonic()
-                deadline=start+TIMEOUT
                 sock.settimeout(_remaining(deadline))
                 sock.sendall(BENCH_REQUEST + nonce)
                 response = _read_exact(sock, 100 + BENCH_BYTES, deadline=deadline)
@@ -200,6 +223,7 @@ def benchmark(host: str, port: int, expected_public: str, attempts: int = 3) -> 
                 raise PermissionError("Benchmark peer identity mismatch.")
             Ed25519PublicKey.from_public_bytes(public).verify(response[36:100],
                 BENCH_DOMAIN + nonce + hashlib.sha256(response[100:]).digest())
+            _remaining(deadline)
             rtts.append(observed["round_trip_ms"])
             rates.append(BENCH_BYTES * 8 / max(duration, 1e-6) / 1_000_000)
         except (OSError, ValueError, InvalidSignature):
