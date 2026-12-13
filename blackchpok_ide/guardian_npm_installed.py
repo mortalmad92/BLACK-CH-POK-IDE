@@ -2,8 +2,8 @@
 
 Nested node_modules directories are intentionally excluded from a package's
 own inventory. Locked nested packages are checked separately by the caller.
-The separate tree inventory rejects unlocked package directories. Generated
-shims and runtime resolution are not certified.
+The separate tree inventory rejects unlocked package directories. Nonempty generated shim directories are rejected;
+runtime resolution is not certified.
 No network, execution, modification or persistent trust is provided here.
 """
 from __future__ import annotations
@@ -87,9 +87,8 @@ def compare_package(root: Path, key: str, inventory: dict[str, tuple[int, str]],
 def compare_tree(root: Path, keys: set[str], budget: ComparisonBudget) -> None:
     """Check top-level and nested node_modules against the exact lock paths.
 
-    Inspect scope containers, not arbitrary source subdirectories. Only npm's
-    .bin directory and hidden lock metadata are excluded from this inventory;
-    their presence is not a trust decision. Reject linked containers even
+    Inspect scope containers, not arbitrary source subdirectories. Empty .bin directories and hidden lock metadata are permitted;
+    nonempty .bin directories fail closed until shim provenance is verified. Reject linked containers even
     where their contents are excluded.
     """
     from .guardian_npm import _PACKAGE_PATH
@@ -116,6 +115,12 @@ def compare_tree(root: Path, keys: set[str], budget: ComparisonBudget) -> None:
                 if child.name == ".bin":
                     if not stat.S_ISDIR(info.st_mode):
                         raise PermissionError("npm-installed-invalid-container")
+                    # Generated launchers have no archive-backed provenance yet.
+                    # Fail closed rather than certify executable, unchecked shims.
+                    with os.scandir(path) as shims:
+                        if next(shims, None) is not None:
+                            budget.visit()
+                            raise PermissionError("npm-installed-unverified-shim")
                     continue
                 if child.name == ".package-lock.json":
                     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
