@@ -1,6 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: GPU-04/07/14 validate signed transitive predecessors and their current input commitments before lease admission.
-# Pass 97: durable cleanup ledger for invalidated and canceled attempts.
+# Pass 97/99: durable cleanup ledger, fair restart-safe scheduling and bounded retry counters.
 # Remaining: whole-database rollback, independent adapter integration; no live payment authorization.
 """Durable mixed graph control plane. Review/testnet only.
 
@@ -96,7 +96,11 @@ class MixedJournal:
             db.execute("""CREATE TABLE IF NOT EXISTS mixed_cleanup (
                 attempt TEXT PRIMARY KEY, node TEXT NOT NULL, worker TEXT NOT NULL,
                 inputs TEXT NOT NULL, deadline INTEGER NOT NULL, quote INTEGER NOT NULL,
-                route TEXT NOT NULL)""")
+                route TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0)""")
+            columns={row[1] for row in db.execute("PRAGMA table_info(mixed_cleanup)")}
+            if "tries" not in columns:
+                db.execute("ALTER TABLE mixed_cleanup ADD COLUMN tries INTEGER NOT NULL DEFAULT 0")
+            db.execute("CREATE INDEX IF NOT EXISTS mixed_cleanup_order ON mixed_cleanup(tries,attempt)")
             db.executemany("INSERT OR IGNORE INTO mixed_nodes(id,state,attempts) VALUES (?,'missing',0)",
                            [(k,) for k in self.nodes])
             if {r[0] for r in db.execute("SELECT id FROM mixed_nodes")}!=set(self.nodes):
@@ -155,19 +159,22 @@ class MixedJournal:
             [(self.plan.attempts,k) for k in affected])
 
     def _queue_cleanup(self,db,node):
-        db.execute("""INSERT OR IGNORE INTO mixed_cleanup
+        db.execute("""INSERT OR IGNORE INTO mixed_cleanup(attempt,node,worker,inputs,deadline,quote,route)
             SELECT attempt,id,worker,inputs,deadline,active_quote,route
             FROM mixed_nodes WHERE id=? AND state='leased'""",(node,))
 
-    def pending_cleanup(self,limit=64):
+    def pending_cleanup(self,limit=64,*,reserve=False):
         integer(limit,1,64)
+        if type(reserve) is not bool:
+            raise ValueError("Expected explicit cleanup reservation flag")
         with self._db() as db:
             self._meta(db)
-            rows = db.execute("""SELECT attempt,node,worker,inputs,deadline,quote,route
-                FROM mixed_cleanup ORDER BY attempt LIMIT ?""",(limit,)).fetchall()
+            rows = db.execute("""SELECT attempt,node,worker,inputs,deadline,quote,route,tries
+                FROM mixed_cleanup ORDER BY tries,attempt LIMIT ?""",(limit,)).fetchall()
             result=[]
-            for attempt,node,worker,inputs,deadline,quote,route in rows:
+            for attempt,node,worker,inputs,deadline,quote,route,tries in rows:
                 identifier(attempt)
+                integer(tries,0,2**63-2)
                 if node not in self.nodes:
                     raise ValueError("Unknown cleanup node")
                 for value in (worker,inputs,route):
@@ -176,6 +183,11 @@ class MixedJournal:
                 integer(quote,0,self.nodes[node].cap_micro)
                 result.append(dict(plan=self.plan.digest,node=node,attempt=attempt,
                     worker=worker,inputs=inputs,deadline=deadline,quote_micro=quote,route=route))
+            if reserve:
+                # Count dispatch attempts before I/O so crashes and failures
+                # cannot starve later records. This is ordering, not ownership.
+                db.executemany("UPDATE mixed_cleanup SET tries=tries+1 WHERE attempt=?",
+                               [(lease["attempt"],) for lease in result])
             return tuple(result)
 
     def acknowledge_cleanup(self,attempt):

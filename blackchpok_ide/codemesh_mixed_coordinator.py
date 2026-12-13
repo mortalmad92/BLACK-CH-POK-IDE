@@ -57,17 +57,9 @@ class MixedCoordinator:
         self._active_cursor=0
         self._prefer_active=False
         self._cancelled=Event()
-        self._cleanup_cursor=0
-
     def _reconcile(self,limit=1):
         """Acknowledge only exact durable cleanup records after adapter success."""
-        pending=self.journal.pending_cleanup(64)
-        if not pending:
-            return
-        start=self._cleanup_cursor%len(pending)
-        ordered=pending[start:]+pending[:start]
-        self._cleanup_cursor+=min(limit,len(pending))
-        for lease in ordered[:limit]:
+        for lease in self.journal.pending_cleanup(limit,reserve=True):
             node=self.journal.nodes[lease["node"]]
             try:
                 if self.adapters[node.kind].cancel(node,lease) is True:

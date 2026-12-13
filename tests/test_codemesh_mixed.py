@@ -124,6 +124,29 @@ class MixedGraphTests(unittest.TestCase):
         self.assertEqual(adapter.cancel.call_count,2)
         self.assertEqual(adapter.cancel.call_args.args[1],lease)
 
+    def test_cleanup_fairness_across_restart_and_old_schema_migration(self):
+        from unittest.mock import Mock
+        # Simulate the old table shape and more than one dispatch page.
+        with self.journal._db() as db:
+            db.execute("DROP TABLE mixed_cleanup")
+            db.execute("""CREATE TABLE mixed_cleanup (
+                attempt TEXT PRIMARY KEY,node TEXT NOT NULL,worker TEXT NOT NULL,
+                inputs TEXT NOT NULL,deadline INTEGER NOT NULL,quote INTEGER NOT NULL,
+                route TEXT NOT NULL)""")
+            db.executemany("INSERT INTO mixed_cleanup VALUES (?,?,?,?,?,?,?)",
+                [(f"attempt-{i:03d}","code",W,D,160,0,R) for i in range(65)])
+        adapter=Mock()
+        adapter.cancel.return_value=False
+        adapters={n.kind:adapter for n in self.nodes}
+        first=MixedCoordinator(self.open(),adapters=adapters)
+        self.assertEqual(first.cancel(),65)
+        self.assertEqual(adapter.cancel.call_count,64)
+        reopened=MixedCoordinator(self.open(),adapters=adapters)
+        adapter.cancel.return_value=True
+        reopened._reconcile()
+        self.assertEqual(adapter.cancel.call_args.args[1]["attempt"],"attempt-064")
+        self.assertEqual(reopened.progress()["remote_cancel_unconfirmed"],64)
+
     def test_visual_qa_and_integrated_assembly_cannot_be_omitted(self):
         bad=tuple(replace(n,dependencies=("code",)) if n.piece_id=="assembly" else n
                   for n in self.nodes)
