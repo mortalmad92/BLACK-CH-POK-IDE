@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: GPU-18 NET-02 reject malformed wire payload types and nonfinite JSON floats.
+# Scope: GPU-18 NET-02 reject malformed wire payloads and ambiguous trust containers.
 """Authenticated bounded CodeMesh wire messages (review/testnet only).
 
 Ed25519 authenticates messages; TLS is still required for confidentiality.
@@ -102,6 +102,13 @@ def seal(private_key, *, network, manifest, recipient, kind, body, now,
     return header, raw
 
 
+def validate_trusted_keys(keys):
+    """Trust is an explicit bounded collection of complete pinned identities."""
+    if type(keys) not in (tuple, list, set, frozenset) or not 1 <= len(keys) <= 4096:
+        raise ValueError("Invalid pinned trust collection")
+    return frozenset(digest_value(key) for key in keys)
+
+
 def open_frame(raw, *, network, manifest, recipient, trusted_keys, now,
                expected_kind=None, expected_reply_to=None):
     """Validate exact bytes, freshness, identity, scope and reply binding.
@@ -112,6 +119,15 @@ def open_frame(raw, *, network, manifest, recipient, trusted_keys, now,
     if type(raw) is not bytes or not 1 <= len(raw) <= MAX_FRAME:
         raise ValueError("Invalid frame size")
     integer(now, 0, 2**63 - 1)
+    identifier(network)
+    digest_value(manifest)
+    digest_value(recipient)
+    trust = validate_trusted_keys(trusted_keys)
+    if expected_kind is not None and (type(expected_kind) is not str or expected_kind not in KINDS):
+        raise ValueError("Invalid expected message kind")
+    if expected_reply_to is not None and (type(expected_reply_to) is not str
+            or not re.fullmatch(r"[0-9a-f]{32}", expected_reply_to)):
+        raise ValueError("Invalid expected reply nonce")
     try:
         data = _strict_json(raw)
         if type(data) is not dict or set(data) != {"header", "signature", "body"}:
@@ -122,7 +138,7 @@ def open_frame(raw, *, network, manifest, recipient, trusted_keys, now,
             raise ValueError("Invalid header or body type")
         header = WireHeader(**data["header"])
         if (header.network != network or header.manifest != manifest
-                or header.recipient != recipient or header.sender not in trusted_keys
+                or header.recipient != recipient or header.sender not in trust
                 or header.issued > now or now >= header.expires
                 or (expected_kind is not None and header.kind != expected_kind)
                 or (expected_reply_to is not None and header.reply_to != expected_reply_to)):

@@ -1,5 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: GPU-18 validate persisted transfer state and exact chunk geometry before reuse.
+# Scope: GPU-18 persisted transfer state, bounded artifacts and durable replay clock fences.
+# Remaining: rollback of the database itself, legacy replay history and physical TLS acceptance.
 """Bounded durable replay protection and scoped content-addressed transfer.
 
 Private job store only. Do not expose this object directly to arbitrary peers.
@@ -21,6 +22,7 @@ MAX_CHUNK = 128 * 1024
 MAX_STORE = 64 * 1024 * 1024
 MAX_PENDING = 8
 MAX_NONCES = 16384
+MAX_ARTIFACTS = 4096
 
 
 class TransferStore:
@@ -37,6 +39,9 @@ class TransferStore:
                 PRIMARY KEY(sender,nonce))""")
             db.execute("CREATE INDEX IF NOT EXISTS nonces_expiry ON nonces(expires)")
             db.execute("CREATE TABLE IF NOT EXISTS claimed_jobs (digest TEXT PRIMARY KEY, expires INTEGER NOT NULL)")
+            db.execute("""CREATE TABLE IF NOT EXISTS replay_clock (
+                lane TEXT PRIMARY KEY CHECK(lane IN ('nonce','job')),
+                high_water INTEGER NOT NULL CHECK(high_water >= 0))""")
             db.execute("""CREATE TABLE IF NOT EXISTS artifacts (
                 digest TEXT PRIMARY KEY, size INTEGER NOT NULL,
                 received INTEGER NOT NULL DEFAULT 0, complete INTEGER NOT NULL DEFAULT 0)""")
@@ -66,6 +71,24 @@ class TransferStore:
         finally:
             db.close()
 
+    @staticmethod
+    def _advance_clock(db, lane, now):
+        """Fence expiry pruning against wall-clock rollback across reopen/processes.
+
+        A legacy database cannot reconstruct already-pruned replay history.
+        This fence protects pruning performed after this schema is introduced,
+        not malicious rollback of the entire database.
+        """
+        row = db.execute("SELECT high_water FROM replay_clock WHERE lane=?", (lane,)).fetchone()
+        if row is not None:
+            high = integer(row[0], 0, 2**63 - 1)
+            if now < high:
+                return False
+        db.execute("""INSERT INTO replay_clock VALUES (?,?)
+            ON CONFLICT(lane) DO UPDATE SET high_water=MAX(high_water,excluded.high_water)""",
+            (lane, now))
+        return True
+
     def consume_nonce(self, header, now):
         """Call ONLY after open_frame authenticated the request."""
         if type(header) is not WireHeader or header.manifest != self.manifest or header.recipient != self.recipient:
@@ -74,6 +97,8 @@ class TransferStore:
         if not header.issued <= now < header.expires:
             return False
         with self._db() as db:
+            if not self._advance_clock(db, "nonce", now):
+                return False
             db.execute("DELETE FROM nonces WHERE expires<=?", (now,))
             if db.execute("SELECT COUNT(*) FROM nonces").fetchone()[0] >= MAX_NONCES:
                 return False
@@ -90,9 +115,9 @@ class TransferStore:
         digest_value(digest)
         integer(now, 0, 2**63-1)
         integer(deadline, 1, 2**63-1)
-        if now >= deadline:
-            return False
         with self._db() as db:
+            if not self._advance_clock(db, "job", now) or now >= deadline:
+                return False
             db.execute("DELETE FROM claimed_jobs WHERE expires<=?", (now,))
             if db.execute("SELECT COUNT(*) FROM claimed_jobs").fetchone()[0]>=16384:
                 return False
@@ -122,6 +147,8 @@ class TransferStore:
                 if previous!=size:
                     raise ValueError("Inconsistent artifact size")
                 return received
+            if db.execute("SELECT COUNT(*) FROM artifacts").fetchone()[0] >= MAX_ARTIFACTS:
+                raise ValueError("Transfer artifact count quota exceeded")
             if db.execute("SELECT COUNT(*) FROM artifacts WHERE complete=0").fetchone()[0] >= MAX_PENDING:
                 raise ValueError("Too many pending transfers")
             reserved = db.execute("SELECT COALESCE(SUM(size),0) FROM artifacts").fetchone()[0]

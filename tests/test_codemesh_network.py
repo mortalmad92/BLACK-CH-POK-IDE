@@ -44,6 +44,43 @@ class MeshNetworkTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse(data,now,manifest)
 
+    def test_replay_expiry_pruning_cannot_reopen_on_clock_rollback(self):
+        old, _ = seal(self.sender, network="testnet", manifest=D, recipient=self.b,
+                      kind="status", body=b"old", now=100)
+        new, _ = seal(self.sender, network="testnet", manifest=D, recipient=self.b,
+                      kind="status", body=b"new", now=200)
+        self.assertTrue(self.store.consume_nonce(old, 100))
+        self.assertTrue(self.store.consume_nonce(new, 200))
+        reopened = TransferStore(self.path, manifest=D, recipient=self.b)
+        self.assertFalse(reopened.consume_nonce(old, 101))
+        self.assertFalse(reopened.consume_nonce(new, 200))
+
+    def test_job_claim_cannot_reopen_after_pruning_and_rollback(self):
+        self.assertTrue(self.store.claim_job(D, 120, now=100))
+        self.assertTrue(self.store.claim_job("b"*64, 250, now=200))
+        reopened = TransferStore(self.path, manifest=D, recipient=self.b)
+        self.assertFalse(reopened.claim_job(D, 120, now=101))
+
+    def test_wire_rejects_scalar_and_mapping_trust(self):
+        _, raw = seal(self.sender, network="testnet", manifest=D, recipient=self.b,
+                      kind="status", body=b"hello", now=100)
+        for trust in (self.a, {self.a: True}, [self.a, "invalid"], []):
+            with self.subTest(trust=type(trust).__name__):
+                with self.assertRaises(ValueError):
+                    open_frame(raw, network="testnet", manifest=D, recipient=self.b,
+                               trusted_keys=trust, now=100)
+
+    def test_tiny_completed_artifacts_cannot_bypass_count_quota(self):
+        from unittest.mock import patch
+        from blackchpok_ide import codemesh_transfer
+        first, second = sha256(b"a").hexdigest(), sha256(b"b").hexdigest()
+        with patch.object(codemesh_transfer, "MAX_ARTIFACTS", 1):
+            self.store.begin(first, 1, authorized={first})
+            self.assertEqual(self.store.put(first, 0, b"a", first, authorized={first}), (1, True))
+            with self.assertRaises(ValueError):
+                self.store.begin(second, 1, authorized={second})
+            self.assertEqual(self.store.begin(first, 1, authorized={first}), 1)
+
     def test_resumable_transfer_exact_hash_and_scope(self):
         first,second = b"x"*MAX_CHUNK,b"tail"
         digest = sha256(first+second).hexdigest()

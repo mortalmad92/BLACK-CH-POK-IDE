@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: NET-02 GPU-18 explicit trust collection admission at loopback handler.
+# Remaining: client total network deadline, TLS lifecycle and physical network tests.
 """Explicit testnet HTTPS transport for signed CodeMesh frames.
 
 No automatic listener, public relay, peer discovery or real-wallet action.
@@ -17,7 +20,8 @@ from threading import Timer
 from time import monotonic, time
 
 from .codemesh_protocol import canonical, digest_value, integer
-from .codemesh_wire import MAX_BODY, MAX_FRAME, open_frame, public_key_hex, seal, _strict_json
+from .codemesh_wire import (MAX_BODY, MAX_FRAME, open_frame, public_key_hex, seal,
+                            _strict_json, validate_trusted_keys)
 
 PATH = "/codemesh/v1/frame"
 MEDIA = "application/vnd.blackchpok.codemesh+json"
@@ -166,7 +170,7 @@ def testnet_handler(*, identity, manifest, trusted_keys, replay_store, authorize
     """
     key = public_key_hex(identity)
     manifest = digest_value(manifest)
-    trust = frozenset(digest_value(value) for value in trusted_keys)
+    trust = validate_trusted_keys(trusted_keys)
     if not trust or replay_store.manifest != manifest or replay_store.recipient != key:
         raise ValueError("Invalid handler trust scope")
     if not callable(authorize) or not callable(dispatch):
