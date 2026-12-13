@@ -32,9 +32,10 @@ def _unique_object(pairs):
     return result
 
 
-def npm_findings(root: Path) -> tuple[str, ...]:
+def npm_findings(root: Path, *, manifest_text: str | None = None) -> tuple[str, ...]:
     try:
-        source = skill_security.read_bounded_text(root / "package.json", root)
+        source = (skill_security.read_bounded_text(root / "package.json", root)
+                  if manifest_text is None else manifest_text)
         data = json.loads(source, object_pairs_hook=_unique_object)
         if not isinstance(data, dict):
             return ("npm-invalid-manifest",)
@@ -57,10 +58,8 @@ def npm_findings(root: Path) -> tuple[str, ...]:
 
 def npm_execution_findings(root: Path) -> tuple[str, ...]:
     """Require a fresh installed-file audit for managed dependency launches."""
-    findings = npm_findings(root)
-    if findings:
-        return findings
     try:
+        root = root.resolve(strict=True)
         # npm configuration can alter script execution and module resolution.
         # Project configuration is untrusted until a dedicated policy exists.
         config = root / ".npmrc"
@@ -69,13 +68,21 @@ def npm_execution_findings(root: Path) -> tuple[str, ...]:
         lock = root / "package-lock.json"
         modules = root / "node_modules"
         manifest_text = skill_security.read_bounded_text(root / "package.json", root)
+        findings = npm_findings(root, manifest_text=manifest_text)
+        if findings:
+            return findings
         manifest = json.loads(manifest_text, object_pairs_hook=_unique_object)
         from .guardian_npm import lock_findings
         if not lock.exists() and not lock.is_symlink():
             findings = lock_findings(root, manifest)
             if findings:
                 return findings
-            return ("npm-installed-unlocked-tree",) if modules.exists() or modules.is_symlink() else ()
+            if modules.exists() or modules.is_symlink():
+                return ("npm-installed-unlocked-tree",)
+            if (config.exists() or config.is_symlink() or lock.exists() or lock.is_symlink()
+                    or skill_security.read_bounded_text(root / "package.json", root) != manifest_text):
+                return ("npm-launch-input-changed",)
+            return ()
         lock_text = skill_security.read_bounded_text(lock, root)
         findings = lock_findings(root, manifest, lock_text=lock_text)
         if findings:
@@ -83,6 +90,10 @@ def npm_execution_findings(root: Path) -> tuple[str, ...]:
         data = json.loads(lock_text, object_pairs_hook=_unique_object)
         packages = data["packages"]
         if set(packages) == {""} and not modules.exists() and not modules.is_symlink():
+            if (config.exists() or config.is_symlink()
+                    or skill_security.read_bounded_text(root / "package.json", root) != manifest_text
+                    or skill_security.read_bounded_text(lock, root) != lock_text):
+                return ("npm-launch-input-changed",)
             return ()
         from .guardian_npm_artifacts import audit
         result = audit(root, verify_installed=True)
