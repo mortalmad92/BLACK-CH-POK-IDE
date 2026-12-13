@@ -2,6 +2,7 @@
 # Scope: SEC-01 IDE-06 regression checks for no automatic execution, denied browser authority and source revision changes.
 # Remaining: Actual native UI approval, real compilers and process teardown need physical tests.
 """Regression checks for the local Polyglot preview execution boundary."""
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -92,3 +93,48 @@ class PolyglotApprovalTests(unittest.TestCase):
         with patch.object(self.server,"_source",side_effect=revoke):
             with self.assertRaises(PermissionError):
                 self.server._current(generation,self.root.resolve(),self.path.resolve(),raw)
+
+    def test_inflight_notification_does_not_restore_revoked_selection(self):
+        self.server.notify_file_changed(self.root,self.path)
+        old_url=self.server.url
+        original=self.server._source
+        def revoke(*args):
+            result=original(*args)
+            self.server.clear_selection()
+            return result
+        with patch.object(self.server,"_source",side_effect=revoke):
+            self.assertEqual(self.server.notify_file_changed(self.root,self.path),"")
+        self.assertEqual(self.server.snapshot()["code"],"")
+        self.assertNotEqual(self.server.url,old_url)
+
+    def test_dependencies_reaudited_after_native_approval(self):
+        script=self.root/"main.js"
+        script.write_text("console.log('fixture');",encoding="utf-8")
+        (self.root/"package.json").write_text("{}",encoding="utf-8")
+        self.server.notify_file_changed(self.root,script)
+        generation=self.server._generation
+        self.server._cancel.clear()
+        with patch.object(self.server,"_executable",return_value=sys.executable), \
+                patch("blackchpok_ide.polyglot_live.guardian_launch.npm_execution_findings",
+                      side_effect=[(),("fixture-dependency-changed",)]) as audit, \
+                patch("blackchpok_ide.polyglot_live.guardian_launch.record_block"), \
+                patch("blackchpok_ide.guardian_npm.environment_findings",return_value=()), \
+                patch.object(self.server,"_run_process") as spawn:
+            self.server._run_lock.acquire()
+            self.server._execute(generation,self.root.resolve(),script.resolve(),
+                                 self.server._raw,lambda *args: True,False)
+            self.assertEqual(audit.call_count,2)
+            spawn.assert_not_called()
+        self.assertIn("Guardian refused dependencies",self.server.snapshot()["output"])
+
+    def test_changed_interpreter_revision_requires_new_approval(self):
+        self.server.notify_file_changed(self.root,self.path)
+        self.server._cancel.clear()
+        with patch.object(self.server,"_interpreter_revision",side_effect=[(1,),(2,)]), \
+                patch("blackchpok_ide.guardian_npm.environment_findings",return_value=()), \
+                patch.object(self.server,"_run_process") as spawn:
+            self.server._run_lock.acquire()
+            self.server._execute(self.server._generation,self.root.resolve(),self.path.resolve(),
+                                 self.server._raw,lambda *args: True,False)
+            spawn.assert_not_called()
+        self.assertIn("Interpreter changed",self.server.snapshot()["output"])

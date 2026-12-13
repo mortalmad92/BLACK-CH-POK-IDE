@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: SEC-01 IDE-06 replace automatic execution with syntax-only notification and native per-revision approval; capability URL, origin checks, argv launch and bounded output.
 # Pass 39: generation-bound browser commands and capability revocation on context changes.
+# Pass 40: fence in-flight source notifications and repeat launch-input audits after approval.
 # Remaining: Full native UI and compiler/GUI acceptance, child-process containment, dependency and workspace transition audit. Batch and unavailable native interpreters require managed terminal.
 from __future__ import annotations
 import hashlib
@@ -228,13 +229,19 @@ class PolyglotLiveServer:
                     "ok":self._ok,"auto_run":self._auto_run,"code":self._code[:40000]}
 
     def notify_file_changed(self,workspace:Path,file_path:Path,*,authorize=None) -> str:
+        with self._lock:
+            initial_generation=self._generation
         try:
             root,target,raw,code=self._source(workspace,file_path)
         except (OSError,ValueError,RuntimeError):
-            self.clear_selection()
+            with self._lock:
+                if initial_generation==self._generation:
+                    self.clear_selection()
             return ""
-        url=self.ensure_started()
         with self._lock:
+            if initial_generation!=self._generation:
+                return ""
+            url=self.ensure_started()
             self._cancel.set()
             self._generation+=1
             self._workspace,self._current_file=root,target
@@ -320,6 +327,27 @@ class PolyglotLiveServer:
                 or (os.name=="nt" and executable.suffix.lower()!=".exe")):
             raise PermissionError("Interpreter outside trusted installation required")
         return str(executable)
+
+    @staticmethod
+    def _interpreter_revision(tool):
+        info=Path(tool).stat()
+        return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+
+    @staticmethod
+    def _audit_dependencies(root,target,ext):
+        if ext not in (".js",".mjs",".ts"):
+            return
+        # The audit is repeated after native approval; a mutable dependency
+        # tree is not covered by the displayed source digest.
+        for folder in (target.parent,*target.parent.parents):
+            if not folder.is_relative_to(root):
+                break
+            if any(os.path.lexists(folder/name) for name in
+                   ("package.json","package-lock.json","node_modules",".npmrc","npm-shrinkwrap.json")):
+                findings=guardian_launch.npm_execution_findings(folder)
+                if findings:
+                    guardian_launch.record_block("polyglot-npm",findings)
+                    raise PermissionError("Guardian refused dependencies")
 
     def _run_process(self,argv,cwd,env,*,gui=False):
         from .agent_tools import _kill_process_tree
@@ -409,27 +437,22 @@ class PolyglotLiveServer:
                    ".go":"go",".php":"php",".ps1":"powershell" if os.name=="nt" else "pwsh",
                    ".sh":"sh"}
             tool=self._executable(names[ext],root)
+            tool_revision=self._interpreter_revision(tool)
             env=os.environ.copy()
             from .guardian_npm import environment_findings
             if environment_findings(env):
                 raise PermissionError("Inherited execution overrides refused")
             env.update(PYTHONUTF8="1",GOPROXY="off",GOSUMDB="off",GOTOOLCHAIN="local")
-            if ext in (".js",".mjs",".ts"):
-                # Audit each applicable project manifest on the source-to-root
-                # path; do not silently execute an unlocked dependency tree.
-                for folder in (target.parent,*target.parent.parents):
-                    if not folder.is_relative_to(root):
-                        break
-                    if any(os.path.lexists(folder/name) for name in
-                           ("package.json","package-lock.json","node_modules",".npmrc","npm-shrinkwrap.json")):
-                        findings=guardian_launch.npm_execution_findings(folder)
-                        if findings:
-                            guardian_launch.record_block("polyglot-npm",findings)
-                            raise PermissionError("Guardian refused dependencies")
+            self._audit_dependencies(root,target,ext)
             digest=hashlib.sha256(raw).hexdigest()
             self._report(generation,True,"Потрібна згода / Approval required")
             if authorize(root,target,digest,source,allow_gui) is not True:
                 raise PermissionError("Run not approved")
+            self._current(generation,root,target,raw)
+            self._audit_dependencies(root,target,ext)
+            if (self._executable(names[ext],root)!=tool
+                    or self._interpreter_revision(tool)!=tool_revision):
+                raise PermissionError("Interpreter changed; request new approval")
             self._current(generation,root,target,raw)
             self._report(generation,True,"Виконується / Running")
             with tempfile.TemporaryDirectory(prefix="chpok-preview-") as folder:
