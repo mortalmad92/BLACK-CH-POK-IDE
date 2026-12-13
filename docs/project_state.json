@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-13T09:50:17+00:00",
-  "last_code_sha": "a09eca678012170938f752fb62ab2948f9b65575",
+  "updated_at": "2026-12-13T09:55:39+00:00",
+  "last_code_sha": "2d74246004b4d977efbb62ba18d0c42e0de2d0bd",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -2042,6 +2042,30 @@
       "observed_at": "2026-12-13T09:50:17+00:00",
       "environment": "GitHub source changes and synthetic regression fixtures; execution pending",
       "summary": "Bounded skill reads, unsafe content exclusion, no system authority, refreshed selection, fail-closed queued skill dispatch, agent command and custom Python preflight. Static rules are not an antivirus or sandbox; indirect execution and OS containment remain open."
+    },
+    {
+      "id": "guardian-exact-human-review",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "2d74246004b4d977efbb62ba18d0c42e0de2d0bd",
+      "subject_tree_sha": "796a33bb97d191a5eceea5f6cd2aa11ac072bb0e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/2d74246004b4d977efbb62ba18d0c42e0de2d0bd",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T09:55:39+00:00",
+      "environment": "GitHub implementation; synthetic regression execution and GUI acceptance pending",
+      "summary": "Session-only skill approvals bind the exact SHA-256 and path; changes, restart, disable or workspace switch revoke approval. Explicit host review binds custom tool code and arguments before process launch; no approval or rejection prevents spawning. Python isolated mode is not an OS sandbox. Attached files and arbitrary managed execution still require separate containment."
     }
   ],
   "requirements": [
@@ -3218,10 +3242,11 @@
         "IDE-02",
         "QA-01"
       ],
-      "next_action": "Verify exact candidate CI; extend to OS-backed sandbox, owner-approved content hashes, attached files and managed process/dependency execution. Preserve existing permissions and physical acceptance gates.",
-      "blocker": "New synthetic tests and cross-platform CI not yet observed; static rules do not establish malware absence.",
+      "next_action": "Verify exact candidate CI and physical review dialogs. Implement OS-backed containment, attached-file scanning, quarantine and managed process/dependency execution gates. Do not claim antivirus completeness.",
+      "blocker": "New synthetic tests and cross-platform CI pending; static checks and explicit review do not establish malware absence or OS isolation.",
       "evidence_ids": [
-        "guardian-static-first-layer"
+        "guardian-static-first-layer",
+        "guardian-exact-human-review"
       ],
       "affected_paths": [
         "blackchpok_ide/skill_security.py",
@@ -3232,7 +3257,9 @@
         "blackchpok_ide/extensions.py",
         "blackchpok_ide/main_window.py",
         "tests/test_skill_guardian.py",
-        "run_tests.py"
+        "run_tests.py",
+        "blackchpok_ide/skills_panel.py",
+        "blackchpok_ide/i18n.py"
       ]
     }
   ],
@@ -3249,7 +3276,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "a09eca678012170938f752fb62ab2948f9b65575",
+    "expected_ref": "2d74246004b4d977efbb62ba18d0c42e0de2d0bd",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
