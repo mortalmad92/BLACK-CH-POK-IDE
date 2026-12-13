@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-04/05 QA-01 invalidate stale vectors in the same transaction as content edits.
+# Remaining: merge/duplicate consistency, full CRUD concurrency and backup acceptance.
 """Сховище спогадів: запис, пошук, зв'язки, консолідація, відновлення.
 
 Рівень вище за :mod:`.store` (який відповідає лише за SQLite). Тут —
@@ -278,7 +281,9 @@ class MemoryRepository:
                 "VALUES (?,?,?,?,?)",
                 (memory.id, memory.content, memory.confidence, time.time(), reason),
             )
-            if content.strip():
+            if content.strip() and content != memory.content:
+                memory.embedding = []
+                memory.embed_model = ""
                 memory.content = content
                 memory.summary = make_summary(content)
                 memory.content_hash = content_hash(content)
@@ -288,9 +293,12 @@ class MemoryRepository:
             memory.updated_at = time.time()
             conn.execute(
                 "UPDATE memories SET content = ?, summary = ?, content_hash = ?, "
-                "fingerprint = ?, confidence = ?, updated_at = ? WHERE id = ?",
+                "fingerprint = ?, confidence = ?, updated_at = ?, "
+                "embedding = CASE WHEN content = ? THEN embedding ELSE '' END, "
+                "embed_model = CASE WHEN content = ? THEN embed_model ELSE '' END WHERE id = ?",
                 (memory.content, memory.summary, memory.content_hash,
-                 memory.fingerprint, memory.confidence, memory.updated_at, memory.id),
+                 memory.fingerprint, memory.confidence, memory.updated_at,
+                 memory.content, memory.content, memory.id),
             )
             conn.execute(
                 "INSERT INTO memory_events (memory_id, action, detail, actor, at) "

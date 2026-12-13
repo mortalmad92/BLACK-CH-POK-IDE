@@ -1510,3 +1510,53 @@ class NativeRecoveryBoundaryTests(unittest.TestCase):
             self.assertEqual(released, ["vision", "context", "model"])
             self.assertFalse(rt.loaded)
             self.assertEqual(rt._active_operation, "")
+
+
+class NeuromeshVectorOwnershipTests(unittest.TestCase):
+    def test_tag_change_never_labels_vector_as_new_model(self):
+        from blackchpok_ide.native.embeddings import encode_tagged_one, EmbeddingUnavailable
+        fake = SimpleNamespace(model_tag="first")
+        def encode(text):
+            fake.model_tag = "second"
+            return [1.0, 0.0]
+        fake.encode_one = encode
+        with self.assertRaises(EmbeddingUnavailable):
+            encode_tagged_one(fake, "fixture")
+
+    def test_batch_vectors_persist_and_content_edit_invalidates_old_vector(self):
+        from blackchpok_ide.pcmm.service import Neuromesh
+        with tempfile.TemporaryDirectory() as folder:
+            service = Neuromesh(Path(folder) / "memory.db")
+            try:
+                fake = SimpleNamespace(model_tag="fixture",
+                                       encode_one=Mock(return_value=[1.0, 0.0]))
+                service.attach_embedder(fake)
+                items = service.remember_many([{"content": "initial distinctive fixture"}])
+                ident = items[0]["memory"]["id"]
+                self.assertTrue(service.repository.get(ident).embedding)
+                fake.encode_one.assert_called_once()
+                fake.encode_one.side_effect = RuntimeError("fixture backend unavailable")
+                service.update(ident, content="changed distinctive fixture")
+                current = service.repository.get(ident)
+                self.assertEqual(current.embedding, [])
+                self.assertEqual(current.embed_model, "")
+            finally:
+                service.close()
+
+    def test_reindex_updates_old_namespace_without_deleting_text(self):
+        from blackchpok_ide.pcmm.service import Neuromesh
+        with tempfile.TemporaryDirectory() as folder:
+            service = Neuromesh(Path(folder) / "memory.db")
+            try:
+                fake = SimpleNamespace(model_tag="old", encode_one=Mock(return_value=[1.0]))
+                service.attach_embedder(fake)
+                ident = service.remember("preserved fixture")["memory"]["id"]
+                fake.model_tag = "new"
+                fake.encode_one.return_value = [0.0, 1.0]
+                self.assertEqual(service.reindex_vectors()["updated"], 1)
+                current = service.repository.get(ident)
+                self.assertEqual(current.content, "preserved fixture")
+                self.assertEqual(current.embed_model, "new")
+                self.assertEqual(current.embedding, [0.0, 1.0])
+            finally:
+                service.close()

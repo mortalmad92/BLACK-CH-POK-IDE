@@ -1,5 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-05/QA-01 embedding cache key alignment, revision and batch validation.
+# Pass 66: atomic vector/tag handoff to downstream memory consumers.
 # Remaining: cache retention, backend vector semantics and physical acceptance.
 """Локальний embedding-сервіс із кешем на диску.
 
@@ -334,11 +335,16 @@ class EmbeddingService:
     def stats(self) -> dict[str, object]:
         with self._lock:
             data: dict[str, object] = dict(self._stats)
+        try:
+            tag = self.model_tag
+            ready = self.ready and tag != "none"
+        except EmbeddingUnavailable:
+            tag, ready = "", False
         data.update(
             {
-                "model": self.model_tag,
-                "dim": self._dim,
-                "ready": self.ready,
+                "model": tag,
+                "dim": self._dim if ready else 0,
+                "ready": ready,
                 "db": str(self._db_path) if self._db_path else "",
             }
         )
@@ -356,6 +362,19 @@ class EmbeddingService:
 
 class EmbeddingUnavailable(RuntimeError):
     """Вектори порахувати неможливо (немає моделі або рушія)."""
+
+
+def encode_tagged_one(embedder, text: str) -> tuple[list[float], str]:
+    """Return the vector and its namespace together, never a guessed owner."""
+    guard = getattr(embedder.engine, "_lock", None) if isinstance(embedder, EmbeddingService) else None
+    with (guard if guard is not None else contextlib.nullcontext()):
+        tag = getattr(embedder, "model_tag", "")
+        if not isinstance(tag, str) or not tag or tag == "none":
+            raise EmbeddingUnavailable("Embedding model identity is unavailable")
+        vector = _valid_vector(embedder.encode_one(text))
+        if vector is None or getattr(embedder, "model_tag", "") != tag:
+            raise EmbeddingUnavailable("Invalid vector or changed embedding model")
+        return vector, tag
 
 
 # ─────────────────────────────────────────────────────────────────────────────

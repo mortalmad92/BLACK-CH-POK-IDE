@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-04/05 QA-01 exact embedding model filter and malformed vector handling.
+# Remaining: lexical/graph/prediction review and large database performance.
 """Гібридний пошук по пам'яті: лексемний + векторний + граф + час.
 
 Чому не «просто BM25» і не «просто косинус»:
@@ -27,6 +30,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 
+from ..native.embeddings import encode_tagged_one, _valid_vector
 from .models import KIND_WEIGHT, Memory, tokens_of
 from .repository import MemoryRepository
 
@@ -301,16 +305,15 @@ class Retriever:
         if self.embedder is None:
             return
         try:
-            query_vector = self.embedder.encode_one(query)
+            query_vector, tag = encode_tagged_one(self.embedder, query)
         except Exception:                            # noqa: BLE001
             LOG.debug("Вектор запиту не пораховано", exc_info=True)
             return
         if not query_vector:
             return
-        tag = str(getattr(self.embedder, "model_tag", "") or "")
         rows = self.store.query(
             "SELECT * FROM memories WHERE embedding != '' AND superseded_by = '' "
-            "LIMIT 5000")
+            "AND embed_model = ? LIMIT 5000", (tag,))
         scored: list[tuple[float, sqlite3.Row]] = []
         import json
 
@@ -322,13 +325,20 @@ class Retriever:
                 skipped_other += 1
                 continue
             try:
-                vector = json.loads(row["embedding"])
-            except (json.JSONDecodeError, TypeError):
+                raw = row["embedding"]
+                if not isinstance(raw, str) or len(raw) > 4_000_000:
+                    continue
+                vector = _valid_vector(json.loads(raw), len(query_vector))
+            except (ValueError, TypeError, RecursionError):
                 continue
-            if not isinstance(vector, list) or len(vector) != len(query_vector):
+            if vector is None:
                 continue
-            dot = sum(a * b for a, b in zip(query_vector, vector))
-            scored.append((dot, row))
+            left_norm, right_norm = math.hypot(*query_vector), math.hypot(*vector)
+            if not left_norm or not right_norm or not math.isfinite(left_norm + right_norm):
+                continue
+            dot = sum((a / left_norm) * (b / right_norm) for a, b in zip(query_vector, vector))
+            if math.isfinite(dot):
+                scored.append((dot, row))
         if skipped_other:
             LOG.debug("Семантика: пропущено %d спогадів іншої embedding-моделі",
                       skipped_other)
