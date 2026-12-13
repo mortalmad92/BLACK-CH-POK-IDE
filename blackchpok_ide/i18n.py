@@ -669,6 +669,10 @@ _STRINGS.update({
 })
 
 _STRINGS.update({
+    "guardian.center": {"uk": "Центр безпеки Guardian", "en": "Guardian Security Center"},
+    "guardian.center_notice": {"uk": "Блокування запуску за поточний сеанс IDE (до 200 подій). Це не загальносистемний моніторинг.", "en": "Launch blocks in this IDE session (up to 200 events). This is not system-wide monitoring."},
+    "guardian.center_empty": {"uk": "Немає зареєстрованих блокувань запуску.", "en": "No recorded launch blocks."},
+    "guardian.center_refresh": {"uk": "Оновити журнал", "en": "Refresh history"},
     "guardian.npm_install": {"uk": "Встановити перевірені npm-пакети", "en": "Install reviewed npm packages"},
     "guardian.npm_install_confirm": {"uk": "Встановити нове дерево node_modules із зафіксованих архівів registry.npmjs.org без запуску скриптів? Закрий інші процеси, які змінюють проєкт. Наявні залежності не призначені для заміни.", "en": "Install a fresh node_modules tree from locked registry.npmjs.org archives without running scripts? Close other processes that modify the workspace. Existing dependencies are not intended to be replaced."},
     "guardian.npm_install_running": {"uk": "Guardian: підготовка перевірених npm-пакетів.", "en": "Guardian: staging reviewed npm packages."},
