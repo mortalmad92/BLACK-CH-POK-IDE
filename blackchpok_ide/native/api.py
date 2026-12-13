@@ -156,13 +156,9 @@ class NativeRuntime:
         entry = self.manager.get(path_or_key)
         if entry is None:
             raise RuntimeError_(f"Модель не знайдено: {path_or_key}")
-        path = Path(entry.path).resolve()
-        try:
-            path.relative_to(Path(self.manager.folder).resolve())
-        except ValueError as exc:
-            raise RuntimeError_("Model is outside the model folder") from exc
+        path = self.manager.mutable_path(entry.path)
         with self._lifecycle_guard():
-            if self.engine.model_path and Path(self.engine.model_path).resolve() == path:
+            if self.engine.model_path and Path(self.engine.model_path).resolve() == path.resolve():
                 self.engine.unload()
                 self._embedder = None
             ok = self.manager.delete(str(path), confirm=True)

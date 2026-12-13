@@ -1466,6 +1466,7 @@ class NativeRecoveryBoundaryTests(unittest.TestCase):
             path = Path(folder) / "fixture.gguf"
             manager = Mock(folder=folder)
             manager.get.return_value = SimpleNamespace(path=str(path))
+            manager.mutable_path.return_value = path.resolve()
             fake = SimpleNamespace(model_path=str(path), _lock=threading.RLock(), unload=Mock())
             rt = api.NativeRuntime(manager=manager, engine=fake)
             rt.delete_model("fixture", confirm=True)
@@ -1560,3 +1561,50 @@ class NeuromeshVectorOwnershipTests(unittest.TestCase):
                 self.assertEqual(current.embedding, [0.0, 1.0])
             finally:
                 service.close()
+
+
+class NativeModelFileAdmissionTests(unittest.TestCase):
+    def test_empty_and_non_gguf_paths_are_not_models(self):
+        from blackchpok_ide.native.manager import ModelManager
+        with tempfile.TemporaryDirectory() as folder:
+            manager = ModelManager(folder)
+            other = Path(folder) / "fixture.txt"
+            other.touch()
+            self.assertIsNone(manager.get(""))
+            self.assertIsNone(manager.get(folder))
+            self.assertIsNone(manager.get(str(other)))
+
+    def test_ambiguous_alias_requires_full_path(self):
+        from blackchpok_ide.native.manager import ModelManager, ModelEntry, ModelManagerError
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            one, two = root / "one" / "model.gguf", root / "two" / "model.gguf"
+            for path in (one, two):
+                path.parent.mkdir()
+                path.touch()
+            manager = ModelManager(one.parent)
+            manager._cache[str(two)] = ModelEntry(path=str(two))
+            with self.assertRaises(ModelManagerError):
+                manager.get("model")
+
+    def test_unsafe_download_names_rejected_before_network(self):
+        from blackchpok_ide.native.manager import ModelManager, ModelManagerError
+        with tempfile.TemporaryDirectory() as folder:
+            manager = ModelManager(folder)
+            with patch("urllib.request.urlopen") as request:
+                for name in ("../outside.gguf", "C:/outside.gguf", "NUL.gguf", "file:stream"):
+                    with self.subTest(name=name), self.assertRaises(ModelManagerError):
+                        manager.download("https://example.invalid/model", filename=name)
+                request.assert_not_called()
+
+    def test_existing_model_not_overwritten_by_download(self):
+        from blackchpok_ide.native.manager import ModelManager, ModelManagerError
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.gguf"
+            path.write_bytes(b"preserve")
+            manager = ModelManager(folder)
+            with patch("urllib.request.urlopen") as request:
+                with self.assertRaises(ModelManagerError):
+                    manager.download("https://example.invalid/model", filename=path.name)
+                request.assert_not_called()
+            self.assertEqual(path.read_bytes(), b"preserve")
