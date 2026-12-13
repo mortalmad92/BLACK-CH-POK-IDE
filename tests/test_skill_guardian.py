@@ -718,6 +718,40 @@ class GuardianInstalledNpmTests(unittest.TestCase):
     def audit(self):
         return self.scanner.audit(self.root, verify_installed=True)
 
+    def test_staged_install_publishes_reviewed_files_without_process(self):
+        import shutil
+        from blackchpok_ide.guardian_npm_install import install
+        shutil.rmtree(self.root / "node_modules")
+        with patch("subprocess.Popen") as spawn:
+            result = install(self.root)
+            self.assertEqual((result.ok, result.reason), (True, "npm-install-reviewed"))
+            self.assertEqual(self.source.read_bytes(), b"module.exports = 1;")
+            self.assertTrue(self.audit().ok)
+            spawn.assert_not_called()
+        self.assertEqual(install(self.root).reason, "npm-install-existing-tree")
+
+    def test_staged_install_never_publishes_unverified_archive(self):
+        import shutil
+        from blackchpok_ide.guardian_npm_install import install
+        shutil.rmtree(self.root / "node_modules")
+        with patch.object(self.scanner, "fetch_archive", return_value=self.raw + b"changed"):
+            self.assertFalse(install(self.root).ok)
+        self.assertFalse((self.root / "node_modules").exists())
+        self.assertEqual(list(self.root.glob(".guardian-npm-*")), [])
+
+    def test_staged_install_rejects_changed_lock_before_publication(self):
+        import shutil
+        from blackchpok_ide.guardian_npm_install import install
+        shutil.rmtree(self.root / "node_modules")
+
+        def fetch(*args):
+            (self.root / "package-lock.json").write_text("{}", encoding="utf-8")
+            return self.raw
+
+        with patch.object(self.scanner, "fetch_archive", side_effect=fetch):
+            self.assertEqual(install(self.root).reason, "npm-install-input-changed")
+        self.assertFalse((self.root / "node_modules").exists())
+
     def test_exact_files_match_without_execution(self):
         with patch("subprocess.Popen") as spawn:
             self.assertEqual(self.audit().reason, "npm-installed-files-reviewed")
