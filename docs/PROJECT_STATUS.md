@@ -14,9 +14,9 @@ Production authorization: **not_granted**. No production activation, migration, 
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-13T11:55:11+00:00`.
+- Оновлено: `2026-12-13T12:56:32+00:00`.
 - Гілка роботи: `fix/live-case-workspace-binding-20261213`; канонічна інтеграція: `integration/design-and-blockchain`.
-- Остання база коду продукту: `09f674aba1460dac4dfed22a930cd76ba5b72ec7`; інтегрована база: `521a8067c88a212073ae8f8768983357e03fcd48`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
+- Остання база коду продукту: `8608f01364676cc9ef62ebd0e591c3579d0ae9af`; інтегрована база: `521a8067c88a212073ae8f8768983357e03fcd48`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `5cba1fae0874d29715132a1f80d0e4d5a34b5fc4`.
 - Digest критеріїв §1–8.1: `b89a57cbf3e47e99aefa2182eb655217cb95f10241f0994d2ceac9d58c198a67`.
 - [PR #45](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/45): `open`.
@@ -51,7 +51,7 @@ CI snapshot `521a8067c88a`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | NEXT-MODEL-CONTEXT-EVIDENCE | review | S1, IDE-05, QA-01 | Verify long-chat PR CI, then measure paraphrase retrieval, conflicting decisions, large transcripts and sustained 16k/32k usage on target systems. | — |
 | NEXT-MEDIA-DELIVERY-PREFLIGHT | todo | S2, S3, GPU-19, QA-01 | Unassigned ready candidate for worker self-selection after checking current code, dependencies and peers' receipts. Record the chosen task/scope in the worker receipt and proceed on its own branch without waiting for a new coordinator generation. The team remains within the confirmed ten-task limit. Перевір validate_delivery/decode_png_worker і реалізуй окрему worker-side all-asset preflight для exact approved artifacts, digest, geometry та bounded decode. Збережи lightweight structural validation клієнта. Валідний decode не є visual quality, acceptance або payment. Лише синтетичні public PNG, без model download або private image transfer. | — |
 | S1-LIVE-WORKSPACE-BINDING | review | S1, IDE-02, IDE-06, IDE-08, QA-01 | Verify exact PR #45 head CI, then retest live case events and workspace switching on physical Windows. Merge only after applicable gates pass. | Fresh CI and physical GUI retest pending. |
-| GUARDIAN-SKILL-EXECUTION **active** | review | S0, S1, SEC-01, IDE-02, QA-01 | Verify exact candidate CI; extend installed tree inventory to generated shims and unlocked packages, then bind reviewed installation and managed launch gates. Continue Guardian center and physical acceptance. | Exact candidate CI pending. Installed comparison is point-in-time and does not enforce launch denial; generated shims, unlocked packages, arbitrary shell and OS isolation remain open. |
+| GUARDIAN-SKILL-EXECUTION **active** | review | S0, S1, SEC-01, IDE-02, QA-01 | Verify exact candidate CI; address generated command shims and build reviewed installation and managed-launch gates. Continue Guardian center and physical acceptance. | New exact-head CI pending. Tree and package comparisons are point-in-time; .bin contents, hidden metadata, arbitrary shell and OS isolation are not certified. Physical acceptance pending. |
 
 ### Часткова / ще не опублікована робота
 
@@ -275,13 +275,15 @@ CI snapshot `521a8067c88a`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | [guardian-npm-artifact-audit](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/543a714f97d2339e6f8ace703007a45fdb9005a5) | `543a714f97d2339e6f8ace703007a45fdb9005a5` | S0, S1, SEC-01, IDE-02, QA-01; Windows, Linux, macOS | recorded; skips=unknown | Owner-confirmed asynchronous audit from Skills panel fetches locked public npm registry tarballs without redirects, verifies SHA-512 bytes, inspects bounded gzip/tar contents and package scripts without extraction or execution, scans binary members via Windows AMSI and rechecks manifest/lock snapshot. Audit sends package-name requests to the registry; it grants no installation permission. Strict size/count limits, installed byte verification, reviewed installer and physical acceptance remain separate gates. |
 | [guardian-npm-artifact-ci](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/e05cae366b57b8ac65a08e3cc6d8ea6f0144e85e/checks) | `e05cae366b57b8ac65a08e3cc6d8ea6f0144e85e` | S0, SEC-01, QA-01; Windows, Linux, macOS | passed; skips=unknown | All 40 checks succeeded; physical registry, endpoint and UI acceptance remain open. |
 | [guardian-npm-installed-comparison](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/09f674aba1460dac4dfed22a930cd76ba5b72ec7) | `09f674aba1460dac4dfed22a930cd76ba5b72ec7` | S0, S1, SEC-01, IDE-02, QA-01; Windows, Linux, macOS | recorded; skips=unknown | Owner-initiated comparison of locked installed package-owned files to SHA-256 inventories derived from reviewed registry tarballs. Reject mismatches, missing or extra files, links and exhausted budgets; nested locked packages checked separately. No installation, execution, persistent trust or automatic launch gate. Shims and unlocked packages are outside comparison; physical acceptance remains open. |
+| [guardian-npm-installed-ci](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/7b85626802db3e94bed847a8da050c79621133cd/checks) | `7b85626802db3e94bed847a8da050c79621133cd` | S0, SEC-01, QA-01; Windows, Linux, macOS | passed; skips=unknown | All 40 reported checks succeeded. Physical registry, endpoint and UI acceptance remain open. |
+| [guardian-npm-tree-inventory](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/8608f01364676cc9ef62ebd0e591c3579d0ae9af) | `8608f01364676cc9ef62ebd0e591c3579d0ae9af` | S0, S1, SEC-01, IDE-02, QA-01; Windows, Linux, macOS | recorded; skips=unknown | Bounded read-only traversal of top-level, scoped and nested node_modules rejects unlocked packages, unexpected entries and missing lock paths before and after archive comparison. Generated .bin contents and hidden lock metadata are excluded, not certified. Point-in-time audit only; no installer or automatic launch authorization. |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `09f674aba1460dac4dfed22a930cd76ba5b72ec7`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `8608f01364676cc9ef62ebd0e591c3579d0ae9af`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume
