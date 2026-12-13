@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: SEC-01 deny npm bin launchers that shadow the Node interpreter; retain exact installed inventory and launcher comparison.
+# Scope: SEC-01 deny Node interpreter shadowing and ambiguous installed path prefixes; exact inventory and launcher checks.
 """Read-only, bounded comparison of installed npm package files to audited archives.
 
 Nested node_modules directories are intentionally excluded from a package's
@@ -58,6 +58,7 @@ def compare_package(root: Path, key: str, inventory: dict[str, tuple[int, str]],
     if not package.is_dir():
         raise PermissionError("npm-installed-package-missing")
     seen = set()
+    spellings = {}
     pending = [(package, 0)]
     while pending:
         folder, depth = pending.pop()
@@ -70,6 +71,14 @@ def compare_package(root: Path, key: str, inventory: dict[str, tuple[int, str]],
                 path = skill_security.checked_skill_path(Path(child.path), root)
                 info = path.lstat()
                 relative = path.relative_to(package).as_posix()
+                try:
+                    alias = skill_security.portable_bundle_parts(relative)
+                    skill_security.record_portable_spelling(
+                        spellings, tuple(relative.split("/")), alias)
+                except PermissionError as exc:
+                    raise PermissionError("npm-installed-path-conflict") from exc
+                if "node_modules" in alias and relative != "node_modules":
+                    raise PermissionError("npm-installed-path-conflict")
                 if stat.S_ISDIR(info.st_mode):
                     # npm may install nested dependencies in this directory;
                     # their locked package paths are compared by the caller.

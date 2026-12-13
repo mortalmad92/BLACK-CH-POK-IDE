@@ -740,7 +740,8 @@ class GuardianNpmArchiveTests(unittest.TestCase):
                 info.size = len(data)
                 archive.addfile(info, io.BytesIO(data))
             if extra is not None:
-                archive.addfile(extra)
+                for member in extra if isinstance(extra, (list, tuple)) else (extra,):
+                    archive.addfile(member)
         raw = buffer.getvalue()
         return raw, "sha512-" + base64.b64encode(hashlib.sha512(raw).digest()).decode("ascii")
 
@@ -764,6 +765,32 @@ class GuardianNpmArchiveTests(unittest.TestCase):
             with self.subTest(name=member.name):
                 with self.assertRaises(PermissionError):
                     review_archive(*self.archive(member))
+
+    def test_archive_rejects_portable_prefix_aliases_and_bundled_directories(self):
+        import tarfile
+        from blackchpok_ide.guardian_npm_artifacts import review_archive
+        for names in (("package/docs/a.txt", "package/DOCS/b.txt"),
+                      ("package/docs/a.txt", "package/ｄｏｃｓ/b.txt"),
+                      ("package/node_modules",), ("package/ｎｏｄｅ＿ｍｏｄｕｌｅｓ",),
+                      ("PACKAGE/docs",)):
+            with self.subTest(names=names):
+                entries = []
+                for name in names:
+                    member = tarfile.TarInfo(name)
+                    if "." not in name.rsplit("/", 1)[-1]:
+                        member.type = tarfile.DIRTYPE
+                    entries.append(member)
+                with self.assertRaises(PermissionError):
+                    review_archive(*self.archive(entries))
+
+    def test_archive_accepts_consistent_directory_prefixes(self):
+        import tarfile
+        from blackchpok_ide.guardian_npm_artifacts import review_archive
+        entries = [tarfile.TarInfo("package/docs/a.txt"),
+                   tarfile.TarInfo("package/docs/b.txt")]
+        inventory = review_archive(*self.archive(entries))
+        self.assertIn("docs/a.txt", inventory)
+        self.assertIn("docs/b.txt", inventory)
 
     def test_audit_locked_archive_without_installing(self):
         import json
@@ -884,6 +911,15 @@ class GuardianInstalledNpmTests(unittest.TestCase):
     def test_same_size_tampering_is_rejected(self):
         self.source.write_bytes(b"module.exports = 2;")
         self.assertEqual(self.audit().reason, "npm-installed-file-changed")
+
+    def test_empty_installed_directory_aliases_are_rejected(self):
+        for name in ("docs", "ｄｏｃｓ"):
+            (self.package / name).mkdir()
+        self.assertEqual(self.audit().reason, "npm-installed-path-conflict")
+
+    def test_installed_ambiguous_nested_dependency_directory_is_rejected(self):
+        (self.package / "ｎｏｄｅ＿ｍｏｄｕｌｅｓ").mkdir()
+        self.assertEqual(self.audit().reason, "npm-installed-path-conflict")
 
     def test_missing_and_extra_files_are_rejected(self):
         self.source.unlink()

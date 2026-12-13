@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: SEC-01 strict archive member and manifest validation, bounded registry framing and final input checks.
+# Scope: SEC-01 strict archive member and manifest validation, portable directory aliases and bounded registry framing.
 """Explicit registry archive audit. No npm process, extraction or installation.
 
 An archive audit verifies the bytes returned for a lockfile snapshot. An
@@ -59,6 +59,7 @@ def review_archive(raw: bytes, integrity: str) -> dict[str, tuple[int, str]]:
     if len(expanded) > MAX_EXPANDED:
         raise PermissionError("npm-expanded-size")
     names, files, directories = set(), set(), set()
+    spellings = {}
     manifest_seen = False
     inventory: dict[str, tuple[int, str]] = {}
     with tarfile.open(fileobj=io.BytesIO(expanded), mode="r:") as archive:
@@ -68,8 +69,15 @@ def review_archive(raw: bytes, integrity: str) -> dict[str, tuple[int, str]]:
             if len(member.name)>4096 or member.name.count("/")>64 or member.size<0:
                 raise PermissionError("npm-member-size")
             parts=_portable_parts(member.name)
-            if parts[0] != "package" or (len(parts) == 1 and not member.isdir()):
+            original = (member.name[:-1] if member.name.endswith("/") else member.name).split("/")
+            if original[0] != "package" or (len(parts) == 1 and not member.isdir()):
                 raise PermissionError("npm-archive-root")
+            if "node_modules" in parts[1:]:
+                raise PermissionError("npm-bundled-or-ambiguous-member")
+            try:
+                skill_security.record_portable_spelling(spellings, tuple(original), parts)
+            except PermissionError as exc:
+                raise PermissionError("npm-path-conflict") from exc
             if parts in names or (not member.isdir() and parts in directories):
                 raise PermissionError("npm-path-conflict")
             parents = {parts[:i] for i in range(1, len(parts))}
@@ -92,9 +100,6 @@ def review_archive(raw: bytes, integrity: str) -> dict[str, tuple[int, str]]:
                 data = stream.read(MAX_ARCHIVE + 1)
             if len(data) != member.size:
                 raise PermissionError("npm-member-size")
-            original = member.name.rstrip("/").split("/")
-            if original[0] != "package" or any(p.casefold() == "node_modules" for p in original[1:]):
-                raise PermissionError("npm-bundled-or-ambiguous-member")
             inventory["/".join(original[1:])] = (len(data), hashlib.sha256(data).hexdigest())
             if data and endpoint_security.scan_findings(data):
                 raise PermissionError("npm-member-endpoint-block")
