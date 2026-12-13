@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-13T11:37:27+00:00",
-  "last_code_sha": "c5ed698fd085cc2575904bd1a9d611f3f3472015",
+  "updated_at": "2026-12-13T11:41:55+00:00",
+  "last_code_sha": "543a714f97d2339e6f8ace703007a45fdb9005a5",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -2322,6 +2322,30 @@
       "observed_at": "2026-12-13T11:37:27+00:00",
       "environment": "GitHub source implementation; four synthetic regression methods pending",
       "summary": "Managed npm launches and recognized direct npm script commands check root lifecycle scripts and registry-only lockfile metadata with SHA-512 integrity fields. Recognized direct installation commands denied pending a reviewed installer. Lockfile is bounded and strict; private registries, workspaces and older lock formats are not supported by this policy. This does not verify installed dependency bytes, prevent arbitrary shell execution, or provide OS isolation."
+    },
+    {
+      "id": "guardian-npm-artifact-audit",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "543a714f97d2339e6f8ace703007a45fdb9005a5",
+      "subject_tree_sha": "42469ef42609273577aa2c9d661caf72ae215329",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/543a714f97d2339e6f8ace703007a45fdb9005a5",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T11:41:55+00:00",
+      "environment": "GitHub source implementation; five synthetic regression methods pending",
+      "summary": "Owner-confirmed asynchronous audit from Skills panel fetches locked public npm registry tarballs without redirects, verifies SHA-512 bytes, inspects bounded gzip/tar contents and package scripts without extraction or execution, scans binary members via Windows AMSI and rechecks manifest/lock snapshot. Audit sends package-name requests to the registry; it grants no installation permission. Strict size/count limits, installed byte verification, reviewed installer and physical acceptance remain separate gates."
     }
   ],
   "requirements": [
@@ -3498,8 +3522,8 @@
         "IDE-02",
         "QA-01"
       ],
-      "next_action": "Verify exact candidate CI; implement reviewed npm installation and actual artifact verification without executing lifecycle hooks. Add Guardian security center and physical acceptance.",
-      "blocker": "Exact candidate CI pending; strict npm lock policy may block legitimate projects and recognized npm installations until a reviewed path exists. Arbitrary shell and installed dependency bytes are not contained or verified.",
+      "next_action": "Verify exact candidate CI; develop reviewed npm installation with artifact binding and no lifecycle execution, and installed-byte verification. Extend Guardian center and physical acceptance.",
+      "blocker": "New exact-head CI and live registry/UI/AMSI tests pending. Archive audit is not an installer or proof of safety; installed node_modules and arbitrary shell are not fully protected.",
       "evidence_ids": [
         "guardian-static-first-layer",
         "guardian-exact-human-review",
@@ -3513,7 +3537,8 @@
         "guardian-quarantine-ci",
         "guardian-wheel-staging",
         "guardian-wheel-path-startup-policy",
-        "guardian-npm-lock-policy"
+        "guardian-npm-lock-policy",
+        "guardian-npm-artifact-audit"
       ],
       "affected_paths": [
         "blackchpok_ide/skill_security.py",
@@ -3540,7 +3565,8 @@
         "blackchpok_ide/guardian_quarantine.py",
         "blackchpok_ide/guardian_dependencies.py",
         "blackchpok_ide/env_setup.py",
-        "blackchpok_ide/guardian_npm.py"
+        "blackchpok_ide/guardian_npm.py",
+        "blackchpok_ide/guardian_npm_artifacts.py"
       ]
     }
   ],
@@ -3557,7 +3583,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "c5ed698fd085cc2575904bd1a9d611f3f3472015",
+    "expected_ref": "543a714f97d2339e6f8ace703007a45fdb9005a5",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
