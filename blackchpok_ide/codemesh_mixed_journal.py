@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: GPU-04/07 bound persisted leases by absolute route expiry in transaction.
 """Durable mixed graph control plane. Review/testnet only.
 
 Trusted local adapters must independently validate modality-specific evidence,
@@ -155,13 +157,15 @@ class MixedJournal:
             return tuple(k for k in self.plan.order if states[k]=="missing"
                          and all(states[d]=="verified" for d in self.nodes[k].dependencies))
 
-    def lease(self,node,worker,*,quote_micro,route_digest,expected_inputs,ttl=120):
+    def lease(self,node,worker,*,quote_micro,route_digest,expected_inputs,ttl=120,expires=None):
         if node not in self.nodes:
             raise ValueError("Unknown mixed node")
         digest_value(worker)
         digest_value(route_digest)
         digest_value(expected_inputs)
         integer(ttl,1,600)
+        if expires is not None:
+            integer(expires,1,self.plan.deadline)
         integer(quote_micro,0,self.nodes[node].cap_micro)
         if worker in self.reviewers[node]:
             raise PermissionError("Author cannot be enrolled as own acceptance reviewer")
@@ -182,7 +186,9 @@ class MixedJournal:
             if inputs is None or inputs!=expected_inputs:
                 return None
             attempt=uuid4().hex
-            deadline=min(now+ttl,self.plan.deadline)
+            deadline=min(now+ttl,self.plan.deadline,expires if expires is not None else self.plan.deadline)
+            if deadline<=now:
+                return None
             db.execute("""UPDATE mixed_nodes SET state='leased',attempts=attempts+1,
                 attempt=?,worker=?,inputs=?,deadline=?,quoted=quoted+?,active_quote=?,route=? WHERE id=?""",
                 (attempt,worker,inputs,deadline,quote_micro,quote_micro,route_digest,node))

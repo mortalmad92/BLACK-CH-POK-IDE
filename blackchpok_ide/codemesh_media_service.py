@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-04/19 retain at-most-once job state on failed worker startup and enforce grant during result delivery.
 """One explicitly provisioned multimodal testnet job, signed TLS transport.
 
 Reuse testnet_handler and TransferStore. No public listener, no arbitrary
@@ -34,6 +36,8 @@ class MediaService:
         self.policy,self.store,self.gate,self.backend=policy,store,gate,backend
         self.request=policy.request
         self.buyer=digest_value(buyer)
+        if not callable(clock):
+            raise ValueError("Expected trusted clock")
         self.clock=clock
         self._lock=Lock()
         self._stop=Event()
@@ -60,11 +64,12 @@ class MediaService:
             if set(data) not in ({"request","op","digest","size"},
                                  {"request","op","digest","offset","data","chunk_digest"}):
                 raise ValueError("Invalid upload")
+            digest_value(data["digest"])
             blob=self._blobs.get(data["digest"])
             if blob is None:
                 raise PermissionError("Unapproved input")
             if data["op"]=="begin" and set(data)=={"request","op","digest","size"}:
-                if data["size"]!=blob.size:
+                if integer(data["size"],1,8*1024*1024)!=blob.size:
                     raise ValueError("Input size mismatch")
             elif data["op"]=="put" and set(data)=={"request","op","digest","offset","data","chunk_digest"}:
                 integer(data["offset"],0,blob.size-1)
@@ -121,7 +126,14 @@ class MediaService:
                         if self.store.claim_job(self.request.digest,self.request.expires,now=int(self.clock())):
                             self._state="queued"
                             self._thread=Thread(target=self._run,name="BlackChpokMedia",daemon=True)
-                            self._thread.start()
+                            try:
+                                self._thread.start()
+                            except BaseException:
+                                # The durable claim remains consumed. A fresh
+                                # independently authorized attempt is needed.
+                                self._thread=None
+                                self._state="failed"
+                                raise
                         else:
                             self._state="deferred"
         elif header.kind=="cancel":
@@ -133,7 +145,8 @@ class MediaService:
                     self._metadata=None
         elif header.kind=="result":
             with self._lock:
-                if self._state!="completed" or self._stop.is_set():
+                self.policy.authorize(recipient=self.store.recipient)
+                if self._state!="completed" or self._stop.is_set() or int(self.clock())>=self.request.expires:
                     raise PermissionError("Media result unavailable")
                 blobs=(self._output.text,) if self._output.text else self._output.images
                 index,offset=data["index"],data["offset"]
@@ -161,7 +174,7 @@ class MediaService:
             "blobs":[{"digest":sha256(b).hexdigest(),"size":len(b)}
                      for b in ((output.text,) if output.text else output.images)]}
         with self._lock:
-            if self._stop.is_set():
+            if self._stop.is_set() or (state=="completed" and int(self.clock())>=self.request.expires):
                 state,output,metadata="canceled",None,None
             self._state,self._output,self._metadata=state,output,metadata
 

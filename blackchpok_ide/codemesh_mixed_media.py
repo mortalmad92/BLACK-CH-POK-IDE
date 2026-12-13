@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-04/07/19 propagate measured expiry and enforce approved frozen route before provisioning.
 """Bridge mixed graph leases to the existing typed MediaClient.
 
 Trusted local host owns enrollment, exact recipient consent/provisioning,
@@ -67,7 +69,7 @@ class MediaNodeSpec:
     review_cap_micro: int=0
 
     def __post_init__(self):
-        if self.modality not in MODALITIES:
+        if type(self.modality) is not str or self.modality not in MODALITIES:
             raise ValueError("Unsupported media modality")
         for v in (self.prompt_digest,self.rubric_digest,self.buyer,self.benchmark):
             digest_value(v)
@@ -203,7 +205,8 @@ class MixedMediaAdapter:
         if ttl<1:
             return None
         return Route(chosen.capability.peer,chosen.capability.digest,
-                     chosen.quote_micro+spec.review_cap_micro,ttl)
+                     chosen.quote_micro+spec.review_cap_micro,ttl,
+                     min(chosen.expires,self.plan.deadline))
 
     def _request(self,node,lease,refs):
         spec=self.specs[node.piece_id]
@@ -212,6 +215,8 @@ class MixedMediaAdapter:
                 or lease["quote_micro"]<spec.review_cap_micro):
             raise PermissionError("Persisted media route no longer approved")
         task=spec.task(self.plan,node,refs,self.resolve)
+        if (cap.peer in (self.acceptor,spec.buyer) or int(self.clock())>=lease["deadline"]):
+            raise PermissionError("Media route expired or conflicts with local authority")
         return MediaRequest(task,lease["attempt"],cap,
             lease["quote_micro"]-spec.review_cap_micro,lease["deadline"])
 
@@ -224,6 +229,9 @@ class MixedMediaAdapter:
             return None
         if type(client) is not MediaClient or client.request!=request:
             raise PermissionError("Unapproved media client")
+        if stop() or int(self.clock())>=request.expires:
+            return None
+        client.policy.authorize(recipient=request.capability.peer)
         status=client.status()
         state=status["state"]
         if state=="waiting":

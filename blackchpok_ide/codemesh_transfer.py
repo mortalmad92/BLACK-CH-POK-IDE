@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-18 validate persisted transfer state and exact chunk geometry before reuse.
 """Bounded durable replay protection and scoped content-addressed transfer.
 
 Private job store only. Do not expose this object directly to arbitrary peers.
@@ -42,16 +44,17 @@ class TransferStore:
                 digest TEXT NOT NULL, offset INTEGER NOT NULL, data BLOB NOT NULL,
                 PRIMARY KEY(digest,offset), FOREIGN KEY(digest) REFERENCES artifacts(digest)
                 ON DELETE CASCADE)""")
-            row = db.execute("SELECT manifest,recipient FROM scope WHERE id=1").fetchone()
-            if row is None:
-                db.execute("INSERT INTO scope VALUES (1,?,?)", (self.manifest,self.recipient))
-            elif row != (self.manifest,self.recipient):
+            rows=db.execute("SELECT id,manifest,recipient FROM scope LIMIT 2").fetchall()
+            if not rows:
+                db.execute("INSERT INTO scope VALUES (1,?,?)",(self.manifest,self.recipient))
+            elif rows!=[(1,self.manifest,self.recipient)]:
                 raise ValueError("Transfer database belongs to another scope")
 
     @contextmanager
     def _db(self):
         db = sqlite3.connect(self.path, timeout=2, isolation_level=None)
         try:
+            db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
@@ -96,6 +99,16 @@ class TransferStore:
             row = db.execute("INSERT OR IGNORE INTO claimed_jobs VALUES (?,?)", (digest,deadline))
             return row.rowcount == 1
 
+    @staticmethod
+    def _artifact(row):
+        size,received,complete=row
+        integer(size,1,MAX_BLOB)
+        integer(received,0,size)
+        integer(complete,0,1)
+        if (bool(complete)!=(received==size) or (received<size and received%MAX_CHUNK)):
+            raise ValueError("Invalid stored transfer state")
+        return size,received,complete
+
     def begin(self, digest, size, *, authorized):
         """Reserve transfer space against a previously approved exact digest."""
         digest_value(digest)
@@ -103,11 +116,12 @@ class TransferStore:
         if digest not in authorized:
             raise PermissionError("Blob outside approved scope")
         with self._db() as db:
-            row = db.execute("SELECT size,received FROM artifacts WHERE digest=?", (digest,)).fetchone()
+            row=db.execute("SELECT size,received,complete FROM artifacts WHERE digest=?",(digest,)).fetchone()
             if row:
-                if row[0] != size:
+                previous,received,_=self._artifact(row)
+                if previous!=size:
                     raise ValueError("Inconsistent artifact size")
-                return row[1]
+                return received
             if db.execute("SELECT COUNT(*) FROM artifacts WHERE complete=0").fetchone()[0] >= MAX_PENDING:
                 raise ValueError("Too many pending transfers")
             reserved = db.execute("SELECT COALESCE(SUM(size),0) FROM artifacts").fetchone()[0]
@@ -131,7 +145,7 @@ class TransferStore:
             row = db.execute("SELECT size,received,complete FROM artifacts WHERE digest=?", (digest,)).fetchone()
             if row is None:
                 raise ValueError("Unknown transfer")
-            size, received, complete = row
+            size,received,complete=self._artifact(row)
             if offset < received:
                 old = db.execute("SELECT data FROM chunks WHERE digest=? AND offset=?",
                                  (digest,offset)).fetchone()
@@ -150,11 +164,13 @@ class TransferStore:
                 actual = sha256()
                 position = 0
                 for start, body in db.execute("SELECT offset,data FROM chunks WHERE digest=? ORDER BY offset", (digest,)):
-                    if start != position:
+                    if start!=position or position>=size:
                         raise ValueError("Corrupted transfer sequence")
                     plain = self._codec.decode("chunk",f"{digest}:{start}",body)
+                    if len(plain)!=min(MAX_CHUNK,size-position):
+                        raise ValueError("Corrupted transfer chunk size")
                     actual.update(plain)
-                    position += len(plain)
+                    position+=len(plain)
                 if position != size or actual.hexdigest() != digest:
                     # Roll back final chunk; caller may explicitly discard the
                     # failed transfer rather than bless a corrupted artifact.
@@ -166,7 +182,7 @@ class TransferStore:
 
     def complete_size(self, digests, *, authorized):
         """Return total bytes only when every approved input is complete."""
-        if type(digests) is not tuple or not 1<=len(digests)<=256 or len(set(digests))!=len(digests):
+        if type(digests) is not tuple or not 1<=len(digests)<=256 or any(type(d) is not str for d in digests) or len(set(digests))!=len(digests):
             raise ValueError("Invalid input references")
         with self._db() as db:
             total = 0
@@ -175,9 +191,12 @@ class TransferStore:
                 if digest not in authorized:
                     raise PermissionError("Blob outside approved scope")
                 row = db.execute("SELECT size,received,complete FROM artifacts WHERE digest=?", (digest,)).fetchone()
-                if row is None or row[0]!=row[1] or row[2]!=1:
+                if row is None:
                     return None
-                total += row[0]
+                size,_,complete=self._artifact(row)
+                if not complete:
+                    return None
+                total+=size
                 if total>MAX_BLOB:
                     raise ValueError("Aggregate input budget exceeded")
             return total
@@ -188,13 +207,18 @@ class TransferStore:
         if digest not in authorized:
             raise PermissionError("Blob outside approved scope")
         with self._db() as db:
-            row = db.execute("""SELECT c.data FROM chunks c JOIN artifacts a
+            row = db.execute("""SELECT c.data,a.size,a.received,a.complete FROM chunks c JOIN artifacts a
                 ON c.digest=a.digest WHERE a.complete=1 AND c.digest=? AND c.offset=?""",
                              (digest,offset)).fetchone()
             if row is None:
                 raise ValueError("Verified chunk unavailable")
-            plain = self._codec.decode("chunk",f"{digest}:{offset}",row[0])
-            return plain, sha256(plain).hexdigest()
+            size,_,_=self._artifact(row[1:])
+            if offset>=size or offset%MAX_CHUNK:
+                raise ValueError("Invalid stored chunk offset")
+            plain=self._codec.decode("chunk",f"{digest}:{offset}",row[0])
+            if len(plain)!=min(MAX_CHUNK,size-offset):
+                raise ValueError("Invalid stored chunk length")
+            return plain,sha256(plain).hexdigest()
 
     def discard(self, digest):
         """Local owner cleanup only; not a remote command."""

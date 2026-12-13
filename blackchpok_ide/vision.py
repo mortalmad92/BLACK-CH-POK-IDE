@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-05 use consistent endpoint classification and require actual local projector for embedded file.
 """Чи бачить модель зображення — для ЛОКАЛЬНИХ і ХМАРНИХ моделей.
 
 Навіщо окремий модуль. Донедавна ``vision_enabled`` вмикався лише тоді,
@@ -95,15 +97,13 @@ _ALWAYS_VISION_PROVIDERS: tuple[str, ...] = ()
 
 def is_local_url(base_url: str) -> bool:
     """Чи адреса належить локальному рушію (а не хмарі)."""
-    clean = (base_url or "").strip().lower()
-    if not clean:
-        return False
-    return any(marker in clean for marker in _LOCAL_MARKERS)
+    from .provider_adapters import is_local_url as classify
+    return classify(base_url)
 
 
 def _name_sees_images(name: str) -> bool:
     """Чи назва моделі свідчить про підтримку зображень."""
-    low = (name or "").strip().lower()
+    low=name.strip().lower() if isinstance(name,str) else ""
     if not low:
         return False
     for marker, _label in VISION_MODELS.items():
@@ -130,16 +130,18 @@ def model_sees_images(
     у назві жодної ознаки, і вгадувати за нею означало б відмовляти в
     картинках робочій моделі. ``None`` — «визнач сам».
     """
-    if override is not None:
-        return bool(override)
+    if override is False:
+        return False
     if is_local_url(base_url):
         if local_path is None:
             # Локальна адреса без відомого файлу: довіряємо назві, бо
             # рушій міг бути запущений ззовні (LM Studio, Ollama) і сам
             # вирішує, чи має проєктор.
-            return _name_sees_images(model)
+            return override is True or _name_sees_images(model)
         return _local_projector(local_path) is not None
-    if (provider or "").strip().lower() in _ALWAYS_VISION_PROVIDERS:
+    if override is True:
+        return True
+    if isinstance(provider,str) and provider.strip().lower() in _ALWAYS_VISION_PROVIDERS:
         return True
     return _name_sees_images(model)
 
@@ -166,7 +168,9 @@ def describe(
     override: Any = None,
 ) -> str:
     """Коротке пояснення для статусу й журналу (не для логіки)."""
-    if override is not None:
+    if type(override) is bool:
+        if override and not model_sees_images(model,base_url,local_path=local_path,provider=provider,override=True):
+            return "без зору: немає сумісного mmproj"
         return ("зір: увімкнено вручну" if override
                 else "зір: вимкнено вручну в налаштуваннях")
     if not model_sees_images(model, base_url, local_path=local_path,
@@ -175,7 +179,7 @@ def describe(
             return "без зору: немає mmproj поруч із моделлю"
         return "модель не заявлена як мультимодальна"
     if is_local_url(base_url):
-        return "зір: локальний проєктор (mmproj)"
+        return "зір: локальний проєктор (mmproj)" if local_path is not None else "зір: заявлено моделлю локального сервера"
     return "зір: хмарна мультимодальна модель"
 
 

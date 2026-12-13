@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: GPU-04/17 tolerate transient route lookup failure without aborting the mixed task graph.
+# Scope: GPU-04/07 pass absolute observation expiration through route admission.
 """Bounded mixed task coordinator for controlled synthetic testnet jobs.
 
 Adapters are explicitly provisioned by the trusted host, not constructed
@@ -21,12 +21,15 @@ class Route:
     digest: str
     quote_micro: int
     ttl: int=120
+    expires: int|None=None
 
     def __post_init__(self):
         digest_value(self.worker)
         digest_value(self.digest)
         integer(self.quote_micro,0,2**63-1)
         integer(self.ttl,1,600)
+        if self.expires is not None:
+            integer(self.expires,1,2**63-1)
 
 
 class MixedCoordinator:
@@ -86,7 +89,7 @@ class MixedCoordinator:
             raise ValueError("Unapproved route descriptor")
         inputs=commitment("mixed-inputs-v1",[self.journal.plan.digest,key,node.spec_digest,refs])
         lease=self.journal.lease(key,route.worker,quote_micro=route.quote_micro,
-            route_digest=route.digest,expected_inputs=inputs,ttl=route.ttl)
+            route_digest=route.digest,expected_inputs=inputs,ttl=route.ttl,expires=route.expires)
         if lease is None:
             return False
         self._known[lease["attempt"]]=lease

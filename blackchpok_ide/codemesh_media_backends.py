@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-19 validate native vision replies and close temporary converted images.
 """Provider-side model adapters for typed multimodal jobs.
 
 No model downloads, cloud fallback, arbitrary workflows or tool execution.
@@ -59,7 +61,7 @@ def validate_inputs(request,prompt,images):
 
 def validate_output(request,output):
     """Structural checks only; visual rubric and final PoQ remain separate."""
-    if type(output) is not MediaOutput or output.request!=request.digest:
+    if type(request) is not MediaRequest or type(output) is not MediaOutput or output.request!=request.digest:
         raise ValueError("Result request mismatch")
     task=request.task
     if task.modality in IMAGE_OUTPUT:
@@ -94,7 +96,7 @@ class VisionAdapter:
         self.max_tokens=integer(max_tokens,1,128)
 
     def run(self,request,prompt,images,stop):
-        if request.capability!=self.capability or stop():
+        if type(request) is not MediaRequest or request.capability!=self.capability or stop():
             raise MediaCanceled("Vision request not available")
         text=validate_inputs(request,prompt,images)
         content=[{"type":"text","text":text}]
@@ -107,13 +109,25 @@ class VisionAdapter:
         reply=self.generate(messages,self.max_tokens,stop)
         if stop():
             raise MediaCanceled("Vision canceled")
+        if type(reply) is not dict or type(reply.get("usage",{})) is not dict:
+            raise ValueError("Invalid vision response")
         if reply.get("usage",{}).get("timed_out"):
             raise ValueError("Vision inference timed out")
-        choice=reply["choices"][0]
-        message=choice["message"]
+        choices=reply.get("choices")
+        if type(choices) is not list or len(choices)!=1 or type(choices[0]) is not dict:
+            raise ValueError("Expected one vision response")
+        choice=choices[0]
+        message=choice.get("message")
+        if type(message) is not dict:
+            raise ValueError("Invalid vision message")
         if choice.get("finish_reason")!="stop" or message.get("tool_calls") or type(message.get("content")) is not str:
             raise ValueError("Incomplete or unsupported vision response")
-        return validate_output(request,MediaOutput(request.digest,text=message["content"].encode("utf-8")))
+        if len(message["content"])>request.task.max_output_bytes:
+            raise ValueError("Vision output exceeds byte budget")
+        output=validate_output(request,MediaOutput(request.digest,text=message["content"].encode("utf-8")))
+        if stop():
+            raise MediaCanceled("Vision canceled during validation")
+        return output
 
 
 class PipelineAdapter:
@@ -132,7 +146,7 @@ class PipelineAdapter:
         self.capability,self.pipeline,self.synchronize=capability,pipeline,synchronize
 
     def run(self,request,prompt,images,stop):
-        if request.capability!=self.capability or stop():
+        if type(request) is not MediaRequest or request.capability!=self.capability or stop():
             raise MediaCanceled("Image request not available")
         text=validate_inputs(request,prompt,images)
         task=request.task
@@ -171,7 +185,8 @@ class PipelineAdapter:
                 from PIL import Image
                 # Rebuild from pixel data to avoid propagating metadata.
                 mode="RGBA" if image.mode=="RGBA" else "RGB"
-                clean=Image.frombytes(mode,image.size,image.convert(mode).tobytes())
+                with image.convert(mode) as converted:
+                    clean=Image.frombytes(mode,image.size,converted.tobytes())
                 try:
                     with BytesIO() as buffer:
                         clean.save(buffer,format="PNG")
