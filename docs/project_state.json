@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-13T11:41:55+00:00",
-  "last_code_sha": "543a714f97d2339e6f8ace703007a45fdb9005a5",
+  "updated_at": "2026-12-13T11:55:11+00:00",
+  "last_code_sha": "09f674aba1460dac4dfed22a930cd76ba5b72ec7",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -2346,6 +2346,52 @@
       "observed_at": "2026-12-13T11:41:55+00:00",
       "environment": "GitHub source implementation; five synthetic regression methods pending",
       "summary": "Owner-confirmed asynchronous audit from Skills panel fetches locked public npm registry tarballs without redirects, verifies SHA-512 bytes, inspects bounded gzip/tar contents and package scripts without extraction or execution, scans binary members via Windows AMSI and rechecks manifest/lock snapshot. Audit sends package-name requests to the registry; it grants no installation permission. Strict size/count limits, installed byte verification, reviewed installer and physical acceptance remain separate gates."
+    },
+    {
+      "id": "guardian-npm-artifact-ci",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "e05cae366b57b8ac65a08e3cc6d8ea6f0144e85e",
+      "subject_tree_sha": "193b54d878f0881b4293db04dc1eca2e246dd0f1",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/e05cae366b57b8ac65a08e3cc6d8ea6f0144e85e/checks",
+      "scope": [
+        "S0",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T11:55:11+00:00",
+      "environment": "GitHub exact-head checks API",
+      "summary": "All 40 checks succeeded; physical registry, endpoint and UI acceptance remain open."
+    },
+    {
+      "id": "guardian-npm-installed-comparison",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "09f674aba1460dac4dfed22a930cd76ba5b72ec7",
+      "subject_tree_sha": "6a36d6761b99218aaa08f3b4eff26b4c484e95b6",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/09f674aba1460dac4dfed22a930cd76ba5b72ec7",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T11:55:11+00:00",
+      "environment": "GitHub source implementation; five synthetic regression methods pending",
+      "summary": "Owner-initiated comparison of locked installed package-owned files to SHA-256 inventories derived from reviewed registry tarballs. Reject mismatches, missing or extra files, links and exhausted budgets; nested locked packages checked separately. No installation, execution, persistent trust or automatic launch gate. Shims and unlocked packages are outside comparison; physical acceptance remains open."
     }
   ],
   "requirements": [
@@ -3522,8 +3568,8 @@
         "IDE-02",
         "QA-01"
       ],
-      "next_action": "Verify exact candidate CI; develop reviewed npm installation with artifact binding and no lifecycle execution, and installed-byte verification. Extend Guardian center and physical acceptance.",
-      "blocker": "New exact-head CI and live registry/UI/AMSI tests pending. Archive audit is not an installer or proof of safety; installed node_modules and arbitrary shell are not fully protected.",
+      "next_action": "Verify exact candidate CI; extend installed tree inventory to generated shims and unlocked packages, then bind reviewed installation and managed launch gates. Continue Guardian center and physical acceptance.",
+      "blocker": "Exact candidate CI pending. Installed comparison is point-in-time and does not enforce launch denial; generated shims, unlocked packages, arbitrary shell and OS isolation remain open.",
       "evidence_ids": [
         "guardian-static-first-layer",
         "guardian-exact-human-review",
@@ -3538,7 +3584,9 @@
         "guardian-wheel-staging",
         "guardian-wheel-path-startup-policy",
         "guardian-npm-lock-policy",
-        "guardian-npm-artifact-audit"
+        "guardian-npm-artifact-audit",
+        "guardian-npm-artifact-ci",
+        "guardian-npm-installed-comparison"
       ],
       "affected_paths": [
         "blackchpok_ide/skill_security.py",
@@ -3566,7 +3614,8 @@
         "blackchpok_ide/guardian_dependencies.py",
         "blackchpok_ide/env_setup.py",
         "blackchpok_ide/guardian_npm.py",
-        "blackchpok_ide/guardian_npm_artifacts.py"
+        "blackchpok_ide/guardian_npm_artifacts.py",
+        "blackchpok_ide/guardian_npm_installed.py"
       ]
     }
   ],
@@ -3583,7 +3632,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "543a714f97d2339e6f8ace703007a45fdb9005a5",
+    "expected_ref": "09f674aba1460dac4dfed22a930cd76ba5b72ec7",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
