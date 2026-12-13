@@ -523,6 +523,27 @@ class GuardianNpmLockTests(unittest.TestCase):
             self.assertEqual(audit.call_count, 2)
             audit.assert_called_with(self.root, verify_installed=True)
 
+    def test_project_npmrc_blocks_launch_before_audit(self):
+        from blackchpok_ide.guardian_launch import npm_execution_findings
+        self.write_lock()
+        (self.root / ".npmrc").write_text("ignore-scripts=true", encoding="utf-8")
+        with patch("blackchpok_ide.guardian_npm_artifacts.audit") as audit:
+            self.assertEqual(npm_execution_findings(self.root),
+                             ("npm-project-config-review-required",))
+            audit.assert_not_called()
+
+    def test_launch_snapshot_mutation_during_audit_blocks_execution(self):
+        from blackchpok_ide.guardian_launch import npm_execution_findings
+        from blackchpok_ide.guardian_npm_artifacts import AuditResult
+        self.write_lock()
+
+        def audit(*args, **kwargs):
+            (self.root / ".npmrc").write_text("ignore-scripts=true", encoding="utf-8")
+            return AuditResult(True, 1, 1, "npm-installed-files-reviewed")
+
+        with patch("blackchpok_ide.guardian_npm_artifacts.audit", side_effect=audit):
+            self.assertEqual(npm_execution_findings(self.root), ("npm-launch-input-changed",))
+
     def test_execution_requires_installed_review_not_archive_only(self):
         from blackchpok_ide.guardian_launch import npm_execution_findings
         from blackchpok_ide.guardian_npm_artifacts import AuditResult
