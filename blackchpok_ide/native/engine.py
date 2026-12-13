@@ -508,7 +508,7 @@ class EngineContext:
         self._actual_context = int(lib.llama_n_ctx(handle))
         if self._actual_context <= 0:
             raise EngineError("Native context reports invalid capacity")
-        self.cache = CacheManager(lib, handle, capacity=self._actual_context)
+        self.cache = CacheManager(lib, handle, capacity=self._actual_context, lock=self._lock)
         lib.llama_set_abort_callback(handle, self._abort_cb.pointer, None)
 
     # ── властивості ───────────────────────────────────────────────────────
@@ -532,9 +532,19 @@ class EngineContext:
     def decode(self, tokens: list[int], *, start_pos: int = 0,
                last_logits: bool = True) -> bool:
         """Декодувати пакет токенів; ``False`` — скасовано."""
+        with self._lock:
+            if not self.handle:
+                raise EngineError("Native context has been released")
+            if start_pos < 0 or start_pos + len(tokens) > self.n_ctx:
+                raise NativeInputError("Decode exceeds native context capacity")
+            return self._decode_locked(tokens, start_pos=start_pos, last_logits=last_logits)
+
+    def _decode_locked(self, tokens, *, start_pos, last_logits):
         if not tokens:
             return True
-        batch_capacity = int(self.lib.llama_n_batch(self.handle)) or len(tokens)
+        batch_capacity = int(self.lib.llama_n_batch(self.handle))
+        if batch_capacity <= 0:
+            raise EngineError("Native batch capacity is invalid")
         position = start_pos
         total = len(tokens)
         offset = 0
@@ -596,6 +606,11 @@ class EngineContext:
                     LOG.debug("KV не синхронізовано після скасування",
                               exc_info=True)
             return False
+        if self.cache is not None:
+            try:
+                self.cache.clear()
+            except Exception:
+                LOG.warning("Native KV recovery failed after decode error", exc_info=True)
         detail = _abi.DECODE_ERROR_TEXT.get(code, "невідомий код")
         raise EngineError(
             f"Декодування не вдалось (код {code}: {detail}). "
@@ -606,10 +621,13 @@ class EngineContext:
             self.cache.clear()
 
     def free(self) -> None:
-        if self.handle:
-            self.lib.llama_free(self.handle)
-            self.handle = 0
-            self.cache = None
+        with self._lock:
+            if self.cache is not None:
+                self.cache.invalidate()
+                self.cache = None
+            if self.handle:
+                self.lib.llama_free(self.handle)
+                self.handle = 0
 
     def __del__(self) -> None:                       # pragma: no cover
         try:

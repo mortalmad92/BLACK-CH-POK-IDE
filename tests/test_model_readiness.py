@@ -1728,3 +1728,49 @@ class NativeDownloadRevisionTests(unittest.TestCase):
         from blackchpok_ide.native.manager import _strong_etag
         self.assertEqual(_strong_etag('W/"abc"'), "")
         self.assertEqual(_strong_etag('"abc"'), '"abc"')
+
+
+class NativeKVRecoveryTests(unittest.TestCase):
+    def test_retained_cache_cannot_use_freed_context(self):
+        from blackchpok_ide.native.kv import CacheManager, CacheError
+        lib = Mock()
+        cache = CacheManager(lib, 1, capacity=128)
+        cache.invalidate()
+        with self.assertRaises(CacheError):
+            cache.prepare([1, 2])
+        with self.assertRaises(CacheError):
+            cache.clear()
+        lib.llama_get_memory.assert_not_called()
+
+    def test_abort_clears_even_when_shadow_length_matches(self):
+        from blackchpok_ide.native.kv import CacheManager
+        lib = Mock()
+        lib.llama_get_memory.return_value = 2
+        lib.llama_memory_seq_pos_max.return_value = -1
+        cache = CacheManager(lib, 1, capacity=128)
+        cache.set_tokens([1, 2])
+        self.assertEqual(cache.resync(), 0)
+        lib.llama_memory_clear.assert_called_once_with(2, True)
+        self.assertEqual(cache.length, 0)
+
+    def test_unverified_clear_does_not_allow_cache_reuse(self):
+        from blackchpok_ide.native.kv import CacheManager, CacheError
+        lib = Mock()
+        lib.llama_get_memory.return_value = 2
+        lib.llama_memory_seq_pos_max.return_value = 1
+        cache = CacheManager(lib, 1, capacity=128)
+        cache.set_tokens([1, 2])
+        with self.assertRaises(CacheError):
+            cache.clear()
+        with self.assertRaises(CacheError):
+            cache.prepare([1, 2])
+        self.assertEqual(cache.length, 0)
+
+    def test_overflow_is_not_silently_truncated(self):
+        from blackchpok_ide.native.kv import CacheManager, CacheError
+        lib = Mock()
+        lib.llama_get_memory.return_value = 2
+        lib.llama_memory_seq_pos_max.return_value = -1
+        cache = CacheManager(lib, 1, capacity=2)
+        with self.assertRaises(CacheError):
+            cache.prepare([1, 2, 3])
