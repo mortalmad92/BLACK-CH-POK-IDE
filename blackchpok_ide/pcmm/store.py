@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-04 QA-01 atomic schema migration, nested savepoints and serialized connection lifecycle.
+# Remaining: backup/restore publication, repository read-modify-write atomicity and platform acceptance.
 """Сховище PCMM: SQLite з WAL, версійованими міграціями й бекапами.
 
 Вимоги, які тут реалізовані буквально:
@@ -216,6 +219,7 @@ class MemoryStore:
         self.path = Path(path) if path else default_db_path()
         self.critical = critical
         self._lock = threading.RLock()
+        self._tx_depth = 0
         self._conn: sqlite3.Connection | None = None
         self._closed = False
         self.last_error = ""
@@ -231,8 +235,14 @@ class MemoryStore:
             raise StoreError(f"Не вдалось відкрити {self.path}: {exc}") from exc
         conn.row_factory = sqlite3.Row
         self._conn = conn
-        self._configure()
-        self.migrate()
+        try:
+            self._configure()
+            self.migrate()
+        except BaseException:
+            conn.close()
+            self._conn = None
+            self._closed = True
+            raise
 
     def _configure(self) -> None:
         conn = self._connection()
@@ -260,70 +270,81 @@ class MemoryStore:
     # ── міграції ──────────────────────────────────────────────────────────
     @property
     def version(self) -> int:
-        try:
+        with self._lock:
             row = self._connection().execute("PRAGMA user_version").fetchone()
             return int(row[0] if row else 0)
-        except sqlite3.Error:
-            return 0
 
     def migrate(self) -> int:
-        """Застосувати всі відсутні кроки схеми."""
-        current = self.version
-        if current >= SCHEMA_VERSION:
-            return current
-        conn = self._connection()
-        with self._lock:
-            for version in sorted(MIGRATIONS):
-                if version <= current:
-                    continue
+        """Commit the schema changes and version together, under a write lock."""
+        with self.transaction() as conn:
+            current = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if not 0 <= current <= SCHEMA_VERSION:
+                raise StoreError("Unsupported NEUROMESH schema version")
+            for version in range(current + 1, SCHEMA_VERSION + 1):
                 LOG.info("Міграція пам'яті → версія %d", version)
                 try:
-                    with conn:
-                        for statement in MIGRATIONS[version]:
-                            conn.execute(statement)
-                        conn.execute(f"PRAGMA user_version={version}")
+                    for statement in MIGRATIONS[version]:
+                        conn.execute(statement)
+                    conn.execute(f"PRAGMA user_version={version}")
                 except sqlite3.Error as exc:
                     raise StoreError(
                         f"Міграція до версії {version} не вдалась: {exc}") from exc
-                current = version
-        return current
+            return SCHEMA_VERSION
 
     # ── транзакції ────────────────────────────────────────────────────────
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
-        """Явна транзакція з відкатом при помилці."""
-        conn = self._connection()
+        """Nested work uses savepoints; only the outer scope commits."""
         with self._lock:
+            conn = self._connection()
+            depth = self._tx_depth
+            marker = f"pcmm_nested_{depth}"
             try:
-                conn.execute("BEGIN IMMEDIATE")
+                if depth:
+                    conn.execute(f"SAVEPOINT {marker}")
+                else:
+                    if conn.in_transaction:
+                        raise StoreError("Unmanaged pending transaction")
+                    conn.execute("BEGIN IMMEDIATE")
             except sqlite3.Error as exc:
-                if "within a transaction" not in str(exc):
-                    raise StoreError(f"Не вдалось почати транзакцію: {exc}") from exc
+                raise StoreError(f"Не вдалось почати транзакцію: {exc}") from exc
+            self._tx_depth += 1
             try:
                 yield conn
-            except Exception:
-                conn.rollback()
+                if depth:
+                    conn.execute(f"RELEASE SAVEPOINT {marker}")
+                else:
+                    conn.commit()
+            except BaseException:
+                if depth:
+                    conn.execute(f"ROLLBACK TO SAVEPOINT {marker}")
+                    conn.execute(f"RELEASE SAVEPOINT {marker}")
+                else:
+                    conn.rollback()
                 raise
-            else:
-                conn.commit()
+            finally:
+                self._tx_depth -= 1
 
     def execute(self, sql: str, params: tuple | list = ()) -> sqlite3.Cursor:
-        conn = self._connection()
+        """Low-level cursor; writes belong in transaction(), reads in query/one."""
         with self._lock:
-            return conn.execute(sql, params)
+            return self._connection().execute(sql, params)
 
     def query(self, sql: str, params: tuple | list = ()) -> list[sqlite3.Row]:
-        return list(self.execute(sql, params).fetchall())
+        with self._lock:
+            return list(self._connection().execute(sql, params).fetchall())
 
     def one(self, sql: str, params: tuple | list = ()) -> sqlite3.Row | None:
-        return self.execute(sql, params).fetchone()
+        with self._lock:
+            return self._connection().execute(sql, params).fetchone()
 
     # ── здоров'я ──────────────────────────────────────────────────────────
     def integrity(self) -> dict[str, Any]:
         """``PRAGMA integrity_check`` + розміри файлів."""
         result: dict[str, Any] = {"ok": False, "problems": [], "path": str(self.path)}
         try:
-            row = self._connection().execute("PRAGMA integrity_check").fetchone()
+            with self._lock:
+                row = self._connection().execute("PRAGMA integrity_check").fetchone()
             verdict = str(row[0]) if row else "?"
             result["verdict"] = verdict
             result["ok"] = verdict.lower() == "ok"
@@ -341,16 +362,22 @@ class MemoryStore:
     def checkpoint(self) -> bool:
         """Перенести WAL у основний файл (щоб бекап був компактним)."""
         try:
-            self._connection().execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            return True
+            with self._lock:
+                if self._tx_depth:
+                    return False
+                row = self._connection().execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                return bool(row is not None and row[0] == 0)
         except sqlite3.Error:
             LOG.warning("WAL checkpoint не вдався", exc_info=True)
             return False
 
     def vacuum(self) -> bool:
         try:
-            self._connection().execute("VACUUM")
-            return True
+            with self._lock:
+                if self._tx_depth:
+                    return False
+                self._connection().execute("VACUUM")
+                return True
         except sqlite3.Error:
             LOG.warning("VACUUM не вдався", exc_info=True)
             return False
@@ -419,22 +446,22 @@ class MemoryStore:
 
     # ── закриття ──────────────────────────────────────────────────────────
     def close(self) -> None:
-        if self._conn is not None:
-            try:
-                self._conn.commit()
-                self._conn.execute("PRAGMA optimize")
-            except sqlite3.Error as exc:
-                # НЕ ковтаємо: якщо commit не пройшов, записані в памʼять
-                # факти лишились лише в журналі WAL і можуть не потрапити
-                # на диск. Раніше тут стояло `pass`, і користувач втрачав
-                # памʼять без жодного повідомлення.
-                LOG.warning("Не вдалось зафіксувати памʼять NEUROMESH: %s", exc)
-            try:
-                self._conn.close()
-            except sqlite3.Error as exc:
-                LOG.debug("З'єднання NEUROMESH не закрилось: %s", exc)
-        self._conn = None
-        self._closed = True
+        with self._lock:
+            if self._tx_depth:
+                raise StoreError("Cannot close NEUROMESH during a managed transaction")
+            conn = self._conn
+            if conn is not None:
+                try:
+                    # A shutdown is not permission to commit unfinished work.
+                    if conn.in_transaction:
+                        conn.rollback()
+                    conn.execute("PRAGMA optimize")
+                except sqlite3.Error:
+                    LOG.warning("NEUROMESH shutdown maintenance failed", exc_info=True)
+                finally:
+                    conn.close()
+            self._conn = None
+            self._closed = True
 
     def __enter__(self) -> "MemoryStore":
         return self
