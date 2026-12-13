@@ -74,6 +74,9 @@ class OwnerFirstAdmission:
                 or not 0 < valid_for_s <= 60):
             raise ValueError("Invalid observation lifetime")
         with self._lock:
+            # A new observation must not revive a running lease that
+            # crossed the previous observation's deadline without polling.
+            self._capacity_current_locked()
             self._spare = available
             self._capacity_until = self._clock()+valid_for_s if available and valid_for_s is not None else None
             if not available:
@@ -84,6 +87,15 @@ class OwnerFirstAdmission:
             self._spare = False
             self._cancel_locked()
         return self._spare
+
+    def capacity_current(self) -> bool:
+        """Whether the resource observation is still valid, not admission.
+
+        Expiration requests cooperative cancellation without freeing a slot.
+        Owner demand, policy and verified cancellation remain separate gates.
+        """
+        with self._lock:
+            return self._capacity_current_locked()
 
     def remote_should_stop(self, lease: RemoteLease) -> bool:
         """Check observation freshness even if a sampler has stalled."""
@@ -122,6 +134,23 @@ class OwnerFirstAdmission:
                 return None
             self._remote = RemoteLease(max_tokens)
             return self._remote
+
+    def complete_remote(self, lease: RemoteLease) -> bool:
+        """Release a returned backend and atomically qualify its candidate.
+
+        Only the trusted executor may call after actual backend termination.
+        Unlike finish_remote(), success requires the live observation and a
+        lease not canceled by owner demand, pressure or policy. A rejected
+        candidate still releases this exact returned backend's slot.
+        """
+        with self._lock:
+            if lease is not self._remote or self._remote is None:
+                return False
+            accepted = (self._capacity_current_locked()
+                        and self._enabled and self._cancellation_verified
+                        and not self._local and not lease.stop_requested)
+            self._remote = None
+            return accepted
 
     def finish_remote(self, lease: RemoteLease) -> bool:
         """Call only after actual backend completion/cancellation."""

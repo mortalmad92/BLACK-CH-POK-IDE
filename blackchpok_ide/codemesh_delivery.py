@@ -8,6 +8,7 @@ separate requirements. No host filesystem writes or execution.
 from __future__ import annotations
 
 import base64
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from functools import cached_property
 from hashlib import sha256
@@ -193,3 +194,166 @@ def verify_delivered_file(delivery,path,body,*,current_digest):
     return bool(entry is not None and entry.before==current_digest
                 and type(body) is bytes and len(body)==entry.size
                 and sha256(body).hexdigest()==entry.after)
+
+
+@dataclass(frozen=True)
+class EditorFileState:
+    """Trusted local editor snapshot; absence of a record never means closed.
+
+    For an open buffer the revision is an opaque host-provided change token,
+    and buffer_digest is the hash of its exact bytes (not a normalized string).
+    The host must obtain these fields together on the editor's owning thread.
+    """
+    opened: bool
+    dirty: bool = False
+    buffer_digest: str | None = None
+    revision: str | None = None
+
+    def __post_init__(self):
+        if type(self.opened) is not bool or type(self.dirty) is not bool:
+            raise ValueError("Invalid editor flags")
+        if self.opened:
+            digest_value(self.buffer_digest)
+            if type(self.revision) is not str or not 1 <= len(self.revision) <= 256:
+                raise ValueError("Open buffer requires a bounded revision token")
+        elif self.dirty or self.buffer_digest is not None or self.revision is not None:
+            raise ValueError("Closed buffer has no editor revision")
+
+
+@dataclass(frozen=True)
+class DeliveryConflict:
+    path: str | None
+    reason: str
+
+
+@dataclass(frozen=True)
+class PreflightFile:
+    entry: ChangedFile
+    editor: EditorFileState
+    staged_body: bytes
+
+
+@dataclass(frozen=True)
+class DeliveryPreflight:
+    delivery_digest: str
+    files: tuple[PreflightFile, ...]
+    conflicts: tuple[DeliveryConflict, ...]
+
+    @property
+    def ok(self):
+        return not self.conflicts and bool(self.files)
+
+
+def _aliased_paths(paths):
+    """Reject portable case aliases and file/directory collisions.
+
+    This is a lexical policy only; the local snapshot adapter must separately
+    reject symlinks, reparse points, hard-link aliases and workspace escapes.
+    """
+    parts = [(p, p.split("/")) for p in sorted(paths)]
+    aliases = set()
+    for index, (left, a) in enumerate(parts):
+        for right, b in parts[index + 1:]:
+            for x, y in zip(a, b):
+                if x.casefold() != y.casefold():
+                    break
+                if x != y:
+                    aliases.update((left, right))
+                    break
+            else:
+                # All common components are equal. Distinct paths cannot
+                # designate a regular file and a directory of the same name.
+                aliases.update((left, right))
+    return aliases
+
+
+def preflight_delivery(delivery, *, expected_delivery_digest, allowed_paths,
+                       read_current, editor_states, read_staged):
+    """Check every target before any future editor/workspace transaction.
+
+    expected_delivery_digest and allowed_paths must come from the trusted
+    local contract/evidence adapter, not the remote delivery itself.
+    read_current(path) must return exact bounded regular-file bytes or None
+    for missing files; read_staged(after_digest) returns exact CAS bytes or
+    None. Both adapters must be read-only and enforce their own filesystem
+    containment and bounded reads. OSError is reported as a conflict.
+    editor_states maps every target to an explicit EditorFileState.
+
+    A successful result pins immutable staged bytes and editor revisions.
+    A failed result exposes no partially ready files. This is only preflight:
+    group acceptance, workspace identity, secure path resolution, fresh disk
+    and buffer checks under an apply fence, journaling and recovery remain
+    mandatory before writes. It grants no delivery or settlement authority.
+    """
+    if type(delivery) is not DeliveryManifest:
+        raise ValueError("Expected immutable delivery")
+    digest_value(expected_delivery_digest)
+    if delivery.digest != expected_delivery_digest:
+        return DeliveryPreflight(delivery.digest, (),
+                                 (DeliveryConflict(None, "manifest_mismatch"),))
+    if (type(allowed_paths) not in (tuple, list, set, frozenset)
+            or len(allowed_paths) > MAX_FILES):
+        raise ValueError("Invalid approved path collection")
+    allowed = frozenset(safe_relative_path(p) for p in allowed_paths)
+    if len(allowed) != len(allowed_paths):
+        raise ValueError("Duplicate approved paths")
+    if not isinstance(editor_states, Mapping):
+        raise ValueError("Expected local editor state mapping")
+
+    targets = {entry.path for entry in delivery.files}
+    aliases = _aliased_paths(allowed | targets)
+    # Capture all supplied editor metadata before invoking read adapters.
+    states = {entry.path: editor_states.get(entry.path)
+              for entry in delivery.files}
+    ready, conflicts = [], []
+    for entry in delivery.files:
+        path = entry.path
+        start = len(conflicts)
+        if path not in allowed:
+            conflicts.append(DeliveryConflict(path, "not_allowed"))
+        if path in aliases:
+            conflicts.append(DeliveryConflict(path, "path_alias"))
+        if len(conflicts) != start:
+            # Never read a target whose authorization/path is ambiguous.
+            continue
+
+        editor = states[path]
+        if type(editor) is not EditorFileState:
+            conflicts.append(DeliveryConflict(path, "editor_state_missing"))
+        elif editor.dirty:
+            conflicts.append(DeliveryConflict(path, "editor_dirty"))
+        elif editor.opened and editor.buffer_digest != entry.before:
+            conflicts.append(DeliveryConflict(path, "editor_stale"))
+
+        try:
+            current = read_current(path)
+        except FileNotFoundError:
+            conflicts.append(DeliveryConflict(path, "current_missing"))
+        except OSError:
+            conflicts.append(DeliveryConflict(path, "current_unreadable"))
+        else:
+            if current is None:
+                conflicts.append(DeliveryConflict(path, "current_missing"))
+            elif type(current) is not bytes or len(current) > MAX_FILE_BYTES:
+                conflicts.append(DeliveryConflict(path, "current_invalid"))
+            elif sha256(current).hexdigest() != entry.before:
+                conflicts.append(DeliveryConflict(path, "current_stale"))
+
+        try:
+            staged = read_staged(entry.after)
+        except FileNotFoundError:
+            conflicts.append(DeliveryConflict(path, "staged_missing"))
+        except OSError:
+            conflicts.append(DeliveryConflict(path, "staged_unreadable"))
+        else:
+            if staged is None:
+                conflicts.append(DeliveryConflict(path, "staged_missing"))
+            elif type(staged) is not bytes:
+                conflicts.append(DeliveryConflict(path, "staged_invalid"))
+            elif len(staged) != entry.size or sha256(staged).hexdigest() != entry.after:
+                conflicts.append(DeliveryConflict(path, "staged_mismatch"))
+            elif len(conflicts) == start:
+                ready.append(PreflightFile(entry, editor, staged))
+
+    return DeliveryPreflight(delivery.digest, () if conflicts else tuple(ready),
+                             tuple(conflicts))

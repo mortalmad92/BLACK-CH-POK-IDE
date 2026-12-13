@@ -1190,6 +1190,82 @@ class LedgerAuditTests(unittest.TestCase):
                 session.respond(first, provider)
         provider.assert_called_once()
 
+    def test_local_input_deadline_covers_line_headers_and_body(self):
+        import socket
+        from blackchpok_ide import chain_server as server, chain_control as control
+        session = Mock()
+        with server.ReviewHTTPServer(("127.0.0.1", 0),
+                server.review_handler(self.path.parent, session)) as listener:
+            listener.input_timeout = 0.25
+            listener.timeout = 1
+            for prefix in (b"GE", b"GET /health HTTP/1.0\r\nX-Partial: ",
+                    f"POST {control.PATH} HTTP/1.0\r\nContent-Type: application/json\r\n"
+                    "Content-Length: 256\r\n\r\n".encode()):
+                with self.subTest(prefix=prefix), socket.create_connection(
+                        listener.server_address, timeout=1.5) as client:
+                    client.sendall(prefix)
+                    listener.handle_request()
+                    for _ in range(12):
+                        time.sleep(0.04)
+                        try:
+                            client.sendall(b"x")
+                        except OSError:
+                            break
+                    try:
+                        self.assertEqual(client.recv(1), b"")
+                    except ConnectionError:
+                        pass
+            session.respond.assert_not_called()
+
+    def test_local_close_interrupts_readers_but_drains_admitted_work(self):
+        import socket
+        from blackchpok_ide import chain_server as server
+        started, release, closed = threading.Event(), threading.Event(), threading.Event()
+
+        def audit_file(_):
+            started.set()
+            release.wait(5)
+            return {"status": "PASS"}
+
+        with server.ReviewHTTPServer(("127.0.0.1", 0),
+                server.review_handler(self.path.parent)) as listener, patch.object(
+                    audit, "audit_file", side_effect=audit_file), contextlib.ExitStack() as stack:
+            listener.timeout = 1
+            listener.input_timeout = 10
+            def connect(prefix):
+                client = stack.enter_context(socket.create_connection(listener.server_address, timeout=2))
+                client.sendall(prefix)
+                listener.handle_request()
+                return client
+
+            active = connect(b"GET /health HTTP/1.0\r\n\r\n")
+            self.assertTrue(started.wait(2))
+            readers = [connect(b"GE") for _ in range(7)]
+            overflow = connect(b"GE")
+
+            def check_closed(client):
+                try:
+                    self.assertEqual(client.recv(1), b"")
+                except ConnectionError:
+                    pass
+
+            def close():
+                listener.server_close()
+                closed.set()
+
+            closer = threading.Thread(target=close)
+            closer.start()
+            try:
+                check_closed(overflow)
+                for reader in readers:
+                    check_closed(reader)
+                self.assertFalse(closed.is_set())
+            finally:
+                release.set()
+                closer.join(3)
+            self.assertTrue(closed.is_set())
+            self.assertIn(b"200 OK", active.recv(1024))
+
     def test_control_http_authenticates_status_without_opening_wallet(self):
         from blackchpok_ide import chain_server as server, chain_control as control
         import http.client
