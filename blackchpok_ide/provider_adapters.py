@@ -674,13 +674,14 @@ def gemini_payload(messages: list[dict[str, Any]], *,
         if role == "tool":
             name=str(message.get("name") or "tool")
             response={"name":name,"response":{"result":text}}
-            recorded=call_identities.get(message.get("tool_call_id"))
-            if recorded is not None:
-                expected,identity=recorded
-                if expected!=name:
-                    raise ValueError("Gemini tool response name mismatch")
-                if identity is not None:
-                    response["id"]=identity
+            local_id=message.get("tool_call_id")
+            if not isinstance(local_id,str) or local_id not in call_identities:
+                raise ValueError("Gemini tool response has no current matching call")
+            expected,identity=call_identities.pop(local_id)
+            if expected!=name:
+                raise ValueError("Gemini tool response name mismatch")
+            if identity is not None:
+                response["id"]=identity
             part={"functionResponse":response}
             if contents and contents[-1]["role"]=="user" and all(
                     "functionResponse" in item for item in contents[-1]["parts"]):
@@ -688,6 +689,10 @@ def gemini_payload(messages: list[dict[str, Any]], *,
             else:
                 contents.append({"role":"user","parts":[part]})
             continue
+        # A new conversational message ends the previous response batch.
+        # Local call IDs may repeat in later model turns.
+        call_identities.clear()
+        native_ids=set()
         parts: list[dict[str, Any]] = _gemini_parts(content,image_budget)
         calls = message.get("tool_calls")
         if isinstance(calls, list):
@@ -698,12 +703,18 @@ def gemini_payload(messages: list[dict[str, Any]], *,
                 arguments = function.get("arguments")
                 parsed=_tool_arguments(arguments)
                 name=str(function.get("name") or "")
+                local_id=call.get("id")
+                if not isinstance(local_id,str) or not local_id or local_id in call_identities or not name:
+                    raise ValueError("Invalid Gemini call batch identity")
                 metadata=gemini_call_metadata(call)
                 native_id=metadata.get("native_call_id")
                 function_call={"name":name,"args":parsed}
                 if native_id is not None:
                     if type(native_id) is not str or not 1<=len(native_id)<=256:
                         raise ValueError("Invalid Gemini native call identity")
+                    if native_id in native_ids:
+                        raise ValueError("Duplicate Gemini native call identity")
+                    native_ids.add(native_id)
                     function_call["id"]=native_id
                 part={"functionCall":function_call}
                 if "thought_signature" in metadata:
@@ -713,7 +724,7 @@ def gemini_payload(messages: list[dict[str, Any]], *,
                         raise ValueError("Gemini signature budget exceeded")
                     part["thoughtSignature"]=signature
                 parts.append(part)
-                call_identities[call.get("id")]=(name,native_id)
+                call_identities[local_id]=(name,native_id)
         if not parts:
             continue
         contents.append({"role": "model" if role == "assistant" else "user",

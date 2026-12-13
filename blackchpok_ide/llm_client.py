@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
+import os
 import json
 import urllib.parse
 
@@ -38,6 +40,8 @@ from typing import Any, Callable, Iterable, Iterator, Optional
 from . import provider_adapters, secrets, tool_dialect
 
 LOG = logging.getLogger("blackchpok.llm")
+# Process-local binding: no raw key or reusable key fingerprint in chat history.
+_GEMINI_SCOPE_KEY=os.urandom(32)
 
 # Типові локальні сервери: (назва, базовий URL)
 KNOWN_ENDPOINTS: tuple[tuple[str, str], ...] = (
@@ -969,7 +973,8 @@ class LLMClient:
             return None
         if parsed.scheme!="https" or parsed.hostname!="generativelanguage.googleapis.com":
             return None
-        return hashlib.sha256(json.dumps([self.base_url,self.model,self.style],ensure_ascii=True).encode()).hexdigest()
+        material=json.dumps([self.base_url,self.model,self.style,self.api_key],ensure_ascii=True).encode()
+        return hmac.new(_GEMINI_SCOPE_KEY,material,hashlib.sha256).hexdigest()
 
     def _scoped_messages(self,messages):
         scope=self._gemini_scope()
@@ -1660,6 +1665,8 @@ class LLMClient:
             )
         except provider_adapters.InlineImageError as exc:
             raise AttachmentError(str(exc)) from exc
+        except (ValueError,TypeError,RecursionError) as exc:
+            raise LLMError("Invalid Gemini continuation request") from exc
         path = provider_adapters.gemini_chat_path(self.model, stream=True)
         url = self.adapter.url(self.base_url, path, self.api_key)
         request = urllib.request.Request(
@@ -1822,6 +1829,8 @@ class LLMClient:
             )
         except provider_adapters.InlineImageError as exc:
             raise AttachmentError(str(exc)) from exc
+        except (ValueError,TypeError,RecursionError) as exc:
+            raise LLMError("Invalid Gemini continuation request") from exc
         path = provider_adapters.gemini_chat_path(self.model)
         data = self._request(path, payload)
         if not isinstance(data, dict):
@@ -1829,7 +1838,12 @@ class LLMClient:
         if data.get("error"):
             detail = (data.get("error") or {}).get("message") or str(data)[:300]
             raise LLMError(f"Gemini: {secrets.redact(str(detail))}")
-        content, calls, stop, thought = provider_adapters.gemini_result_split(data)
+        try:
+            content, calls, stop, thought = provider_adapters.gemini_result_split(data)
+        except (ValueError,TypeError,RecursionError) as exc:
+            raise LLMError("Invalid Gemini response") from exc
+        if stop.upper()!="STOP":
+            return ChatResult(content,[],finish_reason=stop or "incomplete",reasoning=thought)
         if len(calls)>128 or len({call["id"] for call in calls})!=len(calls):
             raise LLMError("Invalid Gemini tool identity batch")
         usage = provider_adapters.gemini_usage(data)

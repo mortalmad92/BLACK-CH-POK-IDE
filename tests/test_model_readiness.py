@@ -883,3 +883,45 @@ class GeminiScopedMetadataTests(unittest.TestCase):
             with self.assertRaises(llm_client.AttachmentError):
                 list(client.stream([NativeProviderImageTests.message("data:image/png;base64,%%%")]))
             opened.assert_not_called()
+
+
+class GeminiBatchIsolationTests(unittest.TestCase):
+    def test_old_or_duplicate_tool_response_is_rejected(self):
+        from blackchpok_ide import provider_adapters as p
+        call={"role":"assistant","content":"","tool_calls":[{"id":"a","function":{"name":"read_file","arguments":"{}"}}]}
+        result={"role":"tool","tool_call_id":"a","name":"read_file","content":"ok"}
+        for messages in ([call,result,result],[call,result,{"role":"user","content":"next"},result],[result]):
+            with self.subTest(messages=messages),self.assertRaises(ValueError):
+                p.gemini_payload(messages)
+        p.gemini_payload([call,result,{"role":"user","content":"next"},call,result])
+
+    def test_duplicate_native_call_ids_rejected_before_request(self):
+        from blackchpok_ide import llm_client
+        client=llm_client.LLMClient("https://generativelanguage.googleapis.com/v1beta",model="fixture")
+        calls=[{"id":identity,"function":{"name":"read_file","arguments":"{}"},
+                "_chpok_gemini_scope":client._gemini_scope(),
+                "extra_content":{"google":{"native_call_id":"same"}}} for identity in ("a","b")]
+        with patch.object(llm_client.urllib.request,"urlopen") as opened:
+            with self.assertRaises(llm_client.LLMError):
+                client.chat([{"role":"assistant","content":"","tool_calls":calls}])
+            opened.assert_not_called()
+
+    def test_same_endpoint_different_credentials_do_not_share_signatures(self):
+        from blackchpok_ide import llm_client
+        url="https://generativelanguage.googleapis.com/v1beta/openai"
+        a=llm_client.LLMClient(url,model="fixture",api_key="fixture-account-a")
+        b=llm_client.LLMClient(url,model="fixture",api_key="fixture-account-b")
+        same=llm_client.LLMClient(url,model="fixture",api_key="fixture-account-a")
+        self.assertNotEqual(a._gemini_scope(),b._gemini_scope())
+        self.assertEqual(a._gemini_scope(),same._gemini_scope())
+        call={"id":"a","_chpok_gemini_scope":a._gemini_scope(),"extra_content":{"google":{"thought_signature":"opaque"}}}
+        self.assertNotIn("extra_content",b._scoped_messages([{"role":"assistant","tool_calls":[call]}])[0]["tool_calls"][0])
+
+    def test_incomplete_native_reply_cannot_release_tool_calls(self):
+        from blackchpok_ide import llm_client
+        client=llm_client.LLMClient("https://generativelanguage.googleapis.com/v1beta",model="fixture")
+        response={"candidates":[{"content":{"parts":[{"functionCall":{"name":"read_file","args":{}}}]},"finishReason":"MAX_TOKENS"}]}
+        with patch.object(client,"_request",return_value=response):
+            result=client.chat([{"role":"user","content":"inspect"}])
+        self.assertEqual(result.tool_calls,[])
+        self.assertEqual(result.finish_reason,"MAX_TOKENS")
