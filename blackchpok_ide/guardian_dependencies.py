@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import hashlib
 import io
+import re
+from email.parser import BytesParser
+from email.policy import default
 import stat
 import unicodedata
 import zipfile
@@ -21,6 +24,46 @@ MAX_MEMBERS = 20000
 MAX_WHEELS = 128
 MAX_TOTAL = 512 * 1024 * 1024
 _EXECUTABLE_TEXT = frozenset({".py", ".pyw", ".ps1", ".bat", ".cmd", ".sh", ".pth"})
+_WINDOWS_RESERVED = re.compile(r"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$)(?:\.|$)", re.I)
+
+
+def _portable_parts(name: str) -> tuple[str, ...]:
+    # Validate the same normalized spelling used for collision checks.
+    parts = tuple(unicodedata.normalize("NFKC", p).casefold()
+                  for p in name.rstrip("/").split("/"))
+    for part in parts:
+        if (part in ("", ".", "..") or part.rstrip(" .") != part
+                or any(c in part for c in '/\\\\:<>|?*"' )
+                or _WINDOWS_RESERVED.match(part)
+                or any(unicodedata.category(c).startswith("C") for c in part)):
+            raise PermissionError("wheel-unsafe-path")
+    return parts
+
+
+def _review_startup_file(parts: tuple[str, ...], data: bytes) -> None:
+    filename = parts[-1]
+    if filename in {"sitecustomize.py", "sitecustomize.pyc", "usercustomize.py", "usercustomize.pyc"} or (
+            len(parts) > 1 and parts[-2] in {"sitecustomize", "usercustomize"} and filename.startswith("__init__.")):
+        raise PermissionError("wheel-python-startup-hook")
+    if filename.endswith(".pth"):
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeError as exc:
+            raise PermissionError("wheel-pth-encoding") from exc
+        # Reject executable hooks and arbitrary sys.path extensions, including
+        # external relative paths. Blank/comment-only .pth files are inert.
+        if any(line.strip() and not line.startswith("#") for line in text.splitlines()):
+            raise PermissionError("wheel-active-pth")
+    if filename == "metadata" and len(parts) > 1 and parts[-2].endswith(".dist-info"):
+        if len(data) > 1024 * 1024:
+            raise PermissionError("wheel-metadata-limit")
+        message = BytesParser(policy=default).parsebytes(data, headersonly=True)
+        if message.defects:
+            raise PermissionError("wheel-invalid-metadata")
+        # PEP 508 direct references use @. Reject them conservatively here;
+        # this is a post-download check, not a restriction on the resolver.
+        if any("@" in str(value) for value in message.get_all("Requires-Dist", [])):
+            raise PermissionError("wheel-direct-dependency")
 
 
 def review_wheel(path: Path) -> str:
@@ -40,6 +83,8 @@ def review_wheel(path: Path) -> str:
         if len(members) > MAX_MEMBERS:
             raise PermissionError("wheel-member-limit")
         names = set()
+        files = set()
+        directories = set()
         total = 0
         for member in members:
             name = member.orig_filename
@@ -48,10 +93,18 @@ def review_wheel(path: Path) -> str:
                     or any(p in ("", ".", "..") or p.rstrip(" .") != p for p in parts)
                     or any(unicodedata.category(c).startswith("C") for c in name)):
                 raise PermissionError("wheel-unsafe-path")
-            key = unicodedata.normalize("NFKC", name.rstrip("/")).casefold()
+            key = _portable_parts(name)
             if key in names:
                 raise PermissionError("wheel-duplicate-path")
             names.add(key)
+            parents = {key[:index] for index in range(1, len(key))}
+            if parents & files or (not member.is_dir() and key in directories):
+                raise PermissionError("wheel-file-directory-conflict")
+            directories.update(parents)
+            if member.is_dir():
+                directories.add(key)
+            else:
+                files.add(key)
             mode = (member.external_attr >> 16) & 0xffff
             if stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR) or member.flag_bits & 1:
                 raise PermissionError("wheel-special-or-encrypted-entry")
@@ -66,6 +119,7 @@ def review_wheel(path: Path) -> str:
                 raise PermissionError("wheel-member-size-mismatch")
             if data and endpoint_security.scan_findings(data):
                 raise PermissionError("wheel-member-endpoint-block")
+            _review_startup_file(key, data)
             suffix = PurePosixPath(name).suffix.lower()
             if suffix in _EXECUTABLE_TEXT:
                 # Python wheels can contain non-UTF8 source. The endpoint scan
@@ -73,13 +127,7 @@ def review_wheel(path: Path) -> str:
                 try:
                     text = data.decode("utf-8-sig")
                 except UnicodeError:
-                    if suffix == ".pth":
-                        raise PermissionError("wheel-pth-encoding")
                     continue
-                if suffix == ".pth" and any(
-                    line.startswith(("import ", "import\t")) for line in text.splitlines()
-                ):
-                    raise PermissionError("wheel-executable-pth")
                 # Avoid treating ordinary large source files as oversized shell commands.
                 if len(text) <= skill_security.MAX_COMMAND_CHARS and skill_security.command_findings(text):
                     raise PermissionError("wheel-static-block")

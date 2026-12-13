@@ -386,6 +386,38 @@ class GuardianDependencyTests(unittest.TestCase):
                     review_wheel(self.wheel(name, content))
         self.assertFalse((self.root.parent / "outside.py").exists())
 
+    def test_wheel_portable_path_and_directory_conflicts(self):
+        import zipfile
+        from blackchpok_ide.guardian_dependencies import review_wheel
+        for entries in (("A.py", "a.py"), ("pkg", "pkg/module.py"),
+                        ("pkg/module.py", "pkg"), ("CON.txt",), ("dir/ＮＵＬ.txt",),
+                        ("dir/ａ／ｂ.py",)):
+            with self.subTest(entries=entries):
+                path = self.root / "fixture-1.0-py3-none-any.whl"
+                with zipfile.ZipFile(path, "w") as archive:
+                    for name in entries:
+                        archive.writestr(name, b"fixture")
+                with self.assertRaises(PermissionError):
+                    review_wheel(path)
+
+    def test_python_startup_hooks_and_path_extensions_blocked(self):
+        from blackchpok_ide.guardian_dependencies import review_wheel
+        for name, content in (("sitecustomize.py", b"# fixture"),
+                              ("usercustomize/__init__.py", b"# fixture"),
+                              ("fixture.pth", b"../outside\n"),
+                              ("fixture.pth", b"local_dir\n")):
+            with self.subTest(name=name, content=content):
+                with self.assertRaises(PermissionError):
+                    review_wheel(self.wheel(name, content))
+        self.assertTrue(review_wheel(self.wheel("fixture.pth", b"# comment\n\n")))
+
+    def test_direct_reference_metadata_blocked(self):
+        from blackchpok_ide.guardian_dependencies import review_wheel
+        name = "fixture-1.0.dist-info/METADATA"
+        with self.assertRaises(PermissionError):
+            review_wheel(self.wheel(name, b"Metadata-Version: 2.1\nName: fixture\nVersion: 1.0\nRequires-Dist: other @ https://example.invalid/other.whl\n\n"))
+        self.assertTrue(review_wheel(self.wheel(name, b"Metadata-Version: 2.1\nName: fixture\nVersion: 1.0\nRequires-Dist: other>=1\n\n")))
+
     def test_binary_member_endpoint_denial(self):
         from blackchpok_ide.guardian_dependencies import review_wheel
         with patch("blackchpok_ide.endpoint_security.scan_findings", side_effect=[(), ("amsi-malware",)]):
