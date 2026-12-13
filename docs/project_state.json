@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-13T10:07:31+00:00",
-  "last_code_sha": "7b057b4d2f63d815546dbda9202fb1fb1a610d43",
+  "updated_at": "2026-12-13T10:11:13+00:00",
+  "last_code_sha": "f62e2dc768d024187fb6326046c648715f74cf16",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -2114,6 +2114,30 @@
       "observed_at": "2026-12-13T10:07:31+00:00",
       "environment": "GitHub source implementation; synthetic regression execution pending",
       "summary": "Bounded text-only skill bundle review binds all attached text and filenames to a canonical SHA-256. Executable, opaque, linked and oversized attachments block bundle use without deleting files. Skills panel reports blocked bundles. Direct IDE write/edit/append and self-repair protect live security modules; general shell/OS tamper resistance and file quarantine storage remain open."
+    },
+    {
+      "id": "guardian-managed-launch",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "f62e2dc768d024187fb6326046c648715f74cf16",
+      "subject_tree_sha": "614608c2967a72d2e6379c1a3d9ede93303e48df",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f62e2dc768d024187fb6326046c648715f74cf16",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T10:11:13+00:00",
+      "environment": "GitHub source implementation; synthetic regression execution pending",
+      "summary": "Preflight effective agent shell command and managed development server command before spawning. Scan root npm scripts including lifecycle hooks and selected entry source using bounded reads and Windows AMSI. Reject invalid manifests and unavailable required entry files. Not recursive dependency scanning, immutable project execution, or OS containment."
     }
   ],
   "requirements": [
@@ -3290,13 +3314,14 @@
         "IDE-02",
         "QA-01"
       ],
-      "next_action": "Verify exact candidate CI; physically test AMSI and container provisioning, review dialogs and bundle blocking. Extend to downloaded dependencies, managed execution, durable quarantine and OS-level tamper resistance.",
-      "blocker": "Physical Windows AMSI and Docker acceptance pending; general shell is not sandboxed. Logical bundle exclusion is not an OS quarantine.",
+      "next_action": "Verify exact candidate CI; physically test AMSI and container provisioning and normal managed launch flows. Extend to dependency downloads, durable quarantine and OS-level tamper resistance.",
+      "blocker": "Physical Windows AMSI and Docker acceptance pending; general shell is not sandboxed and imported code/dependencies are not fully scanned. Logical bundle exclusion is not an OS quarantine.",
       "evidence_ids": [
         "guardian-static-first-layer",
         "guardian-exact-human-review",
         "guardian-amsi-container",
-        "guardian-bundle-integrity"
+        "guardian-bundle-integrity",
+        "guardian-managed-launch"
       ],
       "affected_paths": [
         "blackchpok_ide/skill_security.py",
@@ -3316,7 +3341,9 @@
         "tools/guardian_sandbox/guardian_harness.py",
         "tools/guardian_sandbox/README.md",
         "blackchpok_ide/guardian_integrity.py",
-        "blackchpok_ide/selfrepair.py"
+        "blackchpok_ide/selfrepair.py",
+        "blackchpok_ide/guardian_launch.py",
+        "blackchpok_ide/web_server.py"
       ]
     }
   ],
@@ -3333,7 +3360,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "7b057b4d2f63d815546dbda9202fb1fb1a610d43",
+    "expected_ref": "f62e2dc768d024187fb6326046c648715f74cf16",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {

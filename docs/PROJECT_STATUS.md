@@ -14,9 +14,9 @@ Production authorization: **not_granted**. No production activation, migration, 
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-13T10:07:31+00:00`.
+- Оновлено: `2026-12-13T10:11:13+00:00`.
 - Гілка роботи: `fix/live-case-workspace-binding-20261213`; канонічна інтеграція: `integration/design-and-blockchain`.
-- Остання база коду продукту: `7b057b4d2f63d815546dbda9202fb1fb1a610d43`; інтегрована база: `521a8067c88a212073ae8f8768983357e03fcd48`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
+- Остання база коду продукту: `f62e2dc768d024187fb6326046c648715f74cf16`; інтегрована база: `521a8067c88a212073ae8f8768983357e03fcd48`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `5cba1fae0874d29715132a1f80d0e4d5a34b5fc4`.
 - Digest критеріїв §1–8.1: `b89a57cbf3e47e99aefa2182eb655217cb95f10241f0994d2ceac9d58c198a67`.
 - [PR #45](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/45): `open`.
@@ -51,7 +51,7 @@ CI snapshot `521a8067c88a`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | NEXT-MODEL-CONTEXT-EVIDENCE | review | S1, IDE-05, QA-01 | Verify long-chat PR CI, then measure paraphrase retrieval, conflicting decisions, large transcripts and sustained 16k/32k usage on target systems. | — |
 | NEXT-MEDIA-DELIVERY-PREFLIGHT | todo | S2, S3, GPU-19, QA-01 | Unassigned ready candidate for worker self-selection after checking current code, dependencies and peers' receipts. Record the chosen task/scope in the worker receipt and proceed on its own branch without waiting for a new coordinator generation. The team remains within the confirmed ten-task limit. Перевір validate_delivery/decode_png_worker і реалізуй окрему worker-side all-asset preflight для exact approved artifacts, digest, geometry та bounded decode. Збережи lightweight structural validation клієнта. Валідний decode не є visual quality, acceptance або payment. Лише синтетичні public PNG, без model download або private image transfer. | — |
 | S1-LIVE-WORKSPACE-BINDING | review | S1, IDE-02, IDE-06, IDE-08, QA-01 | Verify exact PR #45 head CI, then retest live case events and workspace switching on physical Windows. Merge only after applicable gates pass. | Fresh CI and physical GUI retest pending. |
-| GUARDIAN-SKILL-EXECUTION **active** | review | S0, S1, SEC-01, IDE-02, QA-01 | Verify exact candidate CI; physically test AMSI and container provisioning, review dialogs and bundle blocking. Extend to downloaded dependencies, managed execution, durable quarantine and OS-level tamper resistance. | Physical Windows AMSI and Docker acceptance pending; general shell is not sandboxed. Logical bundle exclusion is not an OS quarantine. |
+| GUARDIAN-SKILL-EXECUTION **active** | review | S0, S1, SEC-01, IDE-02, QA-01 | Verify exact candidate CI; physically test AMSI and container provisioning and normal managed launch flows. Extend to dependency downloads, durable quarantine and OS-level tamper resistance. | Physical Windows AMSI and Docker acceptance pending; general shell is not sandboxed and imported code/dependencies are not fully scanned. Logical bundle exclusion is not an OS quarantine. |
 
 ### Часткова / ще не опублікована робота
 
@@ -263,13 +263,14 @@ CI snapshot `521a8067c88a`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | [guardian-exact-human-review](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/2d74246004b4d977efbb62ba18d0c42e0de2d0bd) | `2d74246004b4d977efbb62ba18d0c42e0de2d0bd` | S0, S1, SEC-01, IDE-02, QA-01; Windows, Linux, macOS | recorded; skips=unknown | Session-only skill approvals bind the exact SHA-256 and path; changes, restart, disable or workspace switch revoke approval. Explicit host review binds custom tool code and arguments before process launch; no approval or rejection prevents spawning. Python isolated mode is not an OS sandbox. Attached files and arbitrary managed execution still require separate containment. |
 | [guardian-amsi-container](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/812525ef4b2801187a64282e0cfedf37884166b7) | `812525ef4b2801187a64282e0cfedf37884166b7` | S0, S1, SEC-01, IDE-02, QA-01; Windows, Linux, macOS | recorded; skips=unknown | Windows AMSI approval checks fail closed on errors and suspicious results. Custom Python tools require explicitly provisioned local Docker isolation; no host fallback. Reuse CodeMesh resource/network/container cleanup constraints and propagate cancellation. Physical endpoint provider and container tests, general shell isolation and attached-file scanning remain open. |
 | [guardian-bundle-integrity](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/7b057b4d2f63d815546dbda9202fb1fb1a610d43) | `7b057b4d2f63d815546dbda9202fb1fb1a610d43` | S0, S1, SEC-01, IDE-02, QA-01; Windows, Linux, macOS | recorded; skips=unknown | Bounded text-only skill bundle review binds all attached text and filenames to a canonical SHA-256. Executable, opaque, linked and oversized attachments block bundle use without deleting files. Skills panel reports blocked bundles. Direct IDE write/edit/append and self-repair protect live security modules; general shell/OS tamper resistance and file quarantine storage remain open. |
+| [guardian-managed-launch](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/f62e2dc768d024187fb6326046c648715f74cf16) | `f62e2dc768d024187fb6326046c648715f74cf16` | S0, S1, SEC-01, IDE-02, QA-01; Windows, Linux, macOS | recorded; skips=unknown | Preflight effective agent shell command and managed development server command before spawning. Scan root npm scripts including lifecycle hooks and selected entry source using bounded reads and Windows AMSI. Reject invalid manifests and unavailable required entry files. Not recursive dependency scanning, immutable project execution, or OS containment. |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `7b057b4d2f63d815546dbda9202fb1fb1a610d43`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `f62e2dc768d024187fb6326046c648715f74cf16`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume
