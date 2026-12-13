@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: LIGHT-03: functional bilingual backup/restore controls and identity check before signing.
+# Scope: LIGHT-03 exact micro-unit amount entry and local signature verification before showing review draft.
 """Small optional Tk wallet cabinet; all secrets stay local.
 
 Live balance and broadcast remain unavailable until a verified chain API
@@ -8,7 +8,6 @@ exists. The cabinet can create/unlock a spending key and sign review drafts.
 Bilingual labels (Ukrainian primary, English secondary) per product direction.
 """
 from pathlib import Path
-from decimal import Decimal, DecimalException
 import json
 
 
@@ -158,15 +157,8 @@ def run(path: Path) -> int:
 
     def review() -> None:
         try:
-            value = Decimal(amount.get().strip().replace(",", "."))
-            units = value * 1_000_000
-            if (
-                not units.is_finite()
-                or units != units.to_integral_value()
-                or not 0 < units <= wallet.CAP_MICRO
-            ):
-                raise ValueError()
-        except (DecimalException, ValueError):
+            units = wallet.parse_amount(amount.get())
+        except ValueError:
             messagebox.showerror(
                 "Wallet",
                 "Неприпустима сума.\nInvalid amount.",
@@ -189,7 +181,9 @@ def run(path: Path) -> int:
             key = wallet.unlock(path, password)
             if addr.get().startswith("chpok1") and wallet.address(key) != addr.get():
                 raise PermissionError("Wallet identity changed; reopen the wallet.")
-            result = wallet.draft(key, recipient.get().strip(), int(units))
+            result = wallet.draft(key, recipient.get().strip(), units)
+            if not wallet.verify_draft(result):
+                raise ValueError("Local draft signature verification failed.")
             dialog = tk.Toplevel(root)
             dialog.title("Підписана чернетка · НЕ транзакція / Signed draft · NOT a transaction")
             output = tk.Text(dialog, width=68, height=18)

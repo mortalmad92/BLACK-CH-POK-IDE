@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: SEC-01 reject linked vault directory components and verify exact encrypted copy reads.
 """Portable encrypted key format and non-destructive encrypted-copy staging.
 
 This module does not discover or migrate live keys automatically. The caller
@@ -13,6 +15,7 @@ import json
 import os
 import re
 import secrets
+import stat
 from pathlib import Path
 
 from . import swarm_mesh as mesh
@@ -73,7 +76,8 @@ def open_key(encrypted: bytes, kind: str, recovery_passphrase: str) -> bytes:
 def _destination(directory: Path, kind: str) -> Path:
     _role(kind)
     directory = Path(directory)
-    if not directory.is_dir():
+    if (not directory.is_dir() or directory.is_symlink()
+            or getattr(directory.lstat(),"st_file_attributes",0)&0x400):
         raise ValueError("Encrypted vault directory is unavailable.")
     target = directory / _NAMES[kind]
     if target.is_symlink():
@@ -82,11 +86,10 @@ def _destination(directory: Path, kind: str) -> Path:
 
 
 def _read(path: Path) -> bytes:
-    if not path.is_file() or path.is_symlink():
-        raise ValueError("Invalid encrypted key file.")
-    with path.open("rb") as stream:
-        raw = stream.read(_MAX_ENVELOPE_BYTES + 1)
-    if len(raw) > _MAX_ENVELOPE_BYTES:
+    path=Path(path)
+    from .skill_security import read_bounded_bytes
+    raw=read_bounded_bytes(path,path.parent,limit=_MAX_ENVELOPE_BYTES)
+    if not raw or len(raw)>_MAX_ENVELOPE_BYTES:
         raise ValueError("Encrypted key file too large.")
     return raw
 
@@ -181,7 +184,9 @@ def _revision_dirs(local_dir: Path, cloud_dir: Path, revision: str, *,
     if not re.fullmatch(r"[0-9a-f]{32}", revision):
         raise ValueError("Invalid backup revision identifier.")
     local_dir, cloud_dir = Path(local_dir), Path(cloud_dir)
-    if not local_dir.is_dir() or not cloud_dir.is_dir():
+    if (not local_dir.is_dir() or not cloud_dir.is_dir()
+            or any(p.is_symlink() or getattr(p.lstat(),"st_file_attributes",0)&0x400
+                   for p in (local_dir,cloud_dir))):
         raise ValueError("Vault directory unavailable.")
     if local_dir.resolve() == cloud_dir.resolve():
         raise ValueError("Independent vault directories required.")
@@ -189,7 +194,8 @@ def _revision_dirs(local_dir: Path, cloud_dir: Path, revision: str, *,
     for directory in (local_dir, cloud_dir):
         root = directory / ("encrypted_owner_revisions" if owner else _REVISION_ROOT)
         dest = root / revision
-        if root.is_symlink() or dest.is_symlink():
+        if any(p.is_symlink() or (p.exists() and getattr(p.lstat(),"st_file_attributes",0)&0x400)
+               for p in (root,dest)):
             raise ValueError("Symbolic-link revision paths are unsupported.")
         result.append(dest)
     if create:
@@ -232,6 +238,9 @@ _MANIFEST = "revision.manifest.enc"
 
 
 def _matching_copy(local: Path, cloud: Path, filename: str) -> bytes:
+    targets=(local/filename,cloud/filename)
+    if all(p.exists() for p in targets) and os.path.samefile(*targets):
+        raise ValueError("Revision copies share one file identity.")
     copies = [_read(p / filename) for p in (local, cloud)
               if (p / filename).exists() or (p / filename).is_symlink()]
     if not copies:

@@ -135,6 +135,13 @@ with bounded exponential backoff up to the normal interval. Use zero samples
 for continuous monitoring. Each successful observation is a fresh signature,
 not an authenticated service-duration or reward receipt. The optional lease
 check reports only whether the local guard port is available at that instant.
+An offline signed review draft can be checked with
+
+    python -m blackchpok_light verify-draft --file DRAFT.json
+
+The verifier checks the exact review-only domain, sender address, integer
+amount and Ed25519 signature; success grants no balance or broadcast authority.
+
 The exact integer simulation models a hypothetical constant participant count;
 it does not issue CHPOK or validate identities. Runtime and physical network
 acceptance remain pending.

@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: LIGHT-01/02/05 expose pinned-peer reconnect monitoring and opt-in lease diagnostic.
+# Scope: LIGHT-01/03 offline signed-draft verification command and refuse echoed password fallback.
 """Independent CLI: identity initialization, reachability service and economics."""
 from __future__ import annotations
 
@@ -62,6 +62,9 @@ def main(argv=None):
         command.add_argument("--destination", type=Path, required=True)
         command.add_argument("--expected-address")
 
+    verify = commands.add_parser("verify-draft", help="Verify a review-only draft offline")
+    verify.add_argument("--file", type=Path, required=True)
+
     budget = commands.add_parser("forecast", help="Calculate proposed 20-year reward budgets")
     budget.add_argument("--minted-micro", type=int, required=True)
     budget.add_argument("--nodes", type=int, required=True)
@@ -123,6 +126,22 @@ def main(argv=None):
             )
             return 0 if result["dht_nodes_responded"] else 2
 
+        if args.command == "verify-draft":
+            from .wallet import verify_draft
+            def unique(pairs):
+                result={}
+                for key,value in pairs:
+                    if key in result:
+                        raise ValueError("Duplicate draft field.")
+                    result[key]=value
+                return result
+            with args.file.open("rb") as stream:
+                raw=stream.read(8193)
+            valid=0<len(raw)<=8192 and verify_draft(json.loads(raw,object_pairs_hook=unique))
+            emit({"status":"DRAFT_SIGNATURE_VERIFIED" if valid else "DRAFT_INVALID",
+                  "activation_authorized":False,"broadcast_allowed":False})
+            return 0 if valid else 2
+
         if args.command == "wallet":
             from .cabinet import run
             return run(args.key)
@@ -130,11 +149,18 @@ def main(argv=None):
         if args.command in {"wallet-backup", "wallet-restore"}:
             import getpass
             import sys
+            import warnings
             from .wallet import copy_encrypted_wallet
             if not sys.stdin.isatty():
                 raise PermissionError("Interactive password input required.")
+            with warnings.catch_warnings():
+                warnings.simplefilter("error",getpass.GetPassWarning)
+                try:
+                    password=getpass.getpass("Wallet password: ")
+                except getpass.GetPassWarning as exc:
+                    raise PermissionError("Hidden password input unavailable.") from exc
             identity = copy_encrypted_wallet(
-                args.source, args.destination, getpass.getpass("Wallet password: "),
+                args.source, args.destination, password,
                 expected_address=args.expected_address)
             emit({"status": "ENCRYPTED_WALLET_COPIED", "address": identity,
                   "activation_authorized": False, "broadcast_allowed": False})

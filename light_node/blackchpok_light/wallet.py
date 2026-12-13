@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: LIGHT-03 SEC-01: verified encrypted backup and restore without replacement.
+# Scope: LIGHT-03 exact decimal conversion and offline verification of review-only transfer drafts.
 """Separate encrypted spending-key foundation; no balance or transfer authority.
 
 A draft is not a transaction and cannot be broadcast to the legacy chain.
@@ -17,7 +17,8 @@ import secrets
 import tempfile
 
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.exceptions import InvalidSignature
 
 DOMAIN = "BLACKCHPOK:LIGHT:TRANSFER-INTENT:REVIEW-ONLY:v1"
 CAP_MICRO = 21_000_000_000_000
@@ -123,6 +124,48 @@ def copy_encrypted_wallet(source: Path, destination: Path, password: str, *,
         raise PermissionError("Wallet identity does not match expected address.")
     _publish_new(destination, raw)
     return identity
+
+
+def parse_amount(text: str) -> int:
+    """Exact micro-CHPOK conversion; no Decimal rounding or exponent notation."""
+    if type(text) is not str or len(text)>40:
+        raise ValueError("Invalid amount.")
+    match=re.fullmatch(r"([0-9]{1,14})(?:[.,]([0-9]{1,6}))?",text.strip())
+    if match is None:
+        raise ValueError("Invalid amount.")
+    units=int(match[1])*1_000_000+int((match[2] or "").ljust(6,"0"))
+    if not 0<units<=CAP_MICRO:
+        raise ValueError("Invalid amount.")
+    return units
+
+
+def verify_draft(document: dict) -> bool:
+    """Authenticate only the draft domain, never authorize spending."""
+    fields={"domain","sender","public_key","recipient","amount_micro_chpok",
+            "nonce","activation_authorized","signature","broadcast_allowed"}
+    try:
+        if type(document) is not dict or set(document)!=fields:
+            return False
+        if (document["domain"]!=DOMAIN or document["activation_authorized"] is not False
+                or document["broadcast_allowed"] is not False):
+            return False
+        for name,size in (("public_key",64),("nonce",64),("signature",128)):
+            if type(document[name]) is not str or not re.fullmatch("[0-9a-f]{%d}"%size,document[name]):
+                return False
+        public=bytes.fromhex(document["public_key"])
+        sender="chpok1"+hashlib.sha256(public).hexdigest()[:38]
+        recipient=document["recipient"]
+        units=document["amount_micro_chpok"]
+        if (document["sender"]!=sender or type(recipient) is not str
+                or not re.fullmatch(r"chpok1[0-9a-f]{38}",recipient)
+                or recipient==sender or type(units) is not int or not 0<units<=CAP_MICRO):
+            return False
+        payload={k:v for k,v in document.items() if k not in ("signature","broadcast_allowed")}
+        message=json.dumps(payload,sort_keys=True,separators=(",",":")).encode("ascii")
+        Ed25519PublicKey.from_public_bytes(public).verify(bytes.fromhex(document["signature"]),message)
+        return True
+    except (ValueError,TypeError,InvalidSignature,UnicodeError):
+        return False
 
 
 def draft(key, recipient: str, amount_micro: int) -> dict:
