@@ -111,6 +111,6 @@ def direct_command_findings(command: str, root: Path) -> tuple[str, ...]:
     if action in {"install", "i", "ci", "add", "update", "up", "upgrade", "exec", "x", "rebuild"}:
         return ("npm-install-review-required",)
     if action in {"run", "run-script", "start", "test", "restart", "stop"}:
-        from .guardian_launch import npm_findings
-        return npm_findings(root)
+        from .guardian_launch import npm_execution_findings
+        return npm_execution_findings(root)
     return ()
