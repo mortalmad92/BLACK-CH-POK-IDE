@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: LIGHT-01/03 standalone bounded private file reader with native Windows identity and exclusive atomic publication.
+# Scope: LIGHT-01/03 refuse Windows alternate stream/device names and verify exclusive publication readback with independent bounded reader.
 """Local file primitives for the standalone Light Node; no IDE imports.
 
 Windows ACLs and the selected directory's ancestors remain host trust
@@ -8,6 +8,7 @@ assumptions. No hostile-filesystem or rollback-proof guarantee.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 import stat
 import tempfile
@@ -62,6 +63,12 @@ def _windows_read_handle(path):
 
 def _selected(path):
     path=Path(path).absolute()
+    name=path.name
+    if not name or name in (".",".."):
+        raise ValueError("Invalid file name")
+    if os.name=="nt" and (":" in name or name.endswith(("."," "))
+            or re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])",name.split(".")[0].rstrip(),re.I)):
+        raise ValueError("Unsupported Windows file name")
     parent=path.parent.lstat()
     if not stat.S_ISDIR(parent.st_mode) or getattr(parent,"st_file_attributes",0)&0x400:
         raise PermissionError("Unsupported parent directory")
@@ -136,3 +143,5 @@ def publish_new(path,data):
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+    if read_bytes(path,limit=len(data),private=True)!=data:
+        raise PermissionError("Published file readback mismatch")

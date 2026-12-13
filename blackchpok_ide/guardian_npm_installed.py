@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: SEC-01 enforce installed comparison bounds, portable paths and exact bin declarations.
+# Scope: SEC-01 deny npm bin launchers that shadow the Node interpreter; retain exact installed inventory and launcher comparison.
 """Read-only, bounded comparison of installed npm package files to audited archives.
 
 Nested node_modules directories are intentionally excluded from a package's
@@ -27,6 +27,7 @@ MAX_FILES = 50000
 MAX_BYTES = 512 * 1024 * 1024
 MAX_DEPTH = 64
 MAX_FILE = 16 * 1024 * 1024
+_NODE_SHADOWS=frozenset({"node","node.exe","node.cmd","node.bat","node.ps1","node.com"})
 
 
 @dataclass
@@ -121,6 +122,7 @@ def approved_posix_shims(root: Path, key: str, inventory: dict[str, tuple[int, s
     for name, target in bins.items():
         if (type(name) is not str or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", name)
                 or not _safe_parts(name) or name.casefold() in names
+                or name.casefold() in _NODE_SHADOWS
                 or not isinstance(target, str)):
             raise PermissionError("npm-installed-invalid-bin")
         names.add(name.casefold())
@@ -169,6 +171,8 @@ def compare_tree(root: Path, keys: set[str], budget: ComparisonBudget, *,
                     with os.scandir(path) as launchers:
                         for launcher in launchers:
                             budget.visit()
+                            if launcher.name.casefold() in _NODE_SHADOWS:
+                                raise PermissionError("npm-installed-unverified-shim")
                             if defer_shims:
                                 continue
                             candidate = Path(launcher.path)

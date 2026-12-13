@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-02 QA-01 add regression for obsolete syntax diagnostic after checker changes the source.
+# Remaining: full test suite audit and execution on actual platforms.
 """Regression checks for language-neutral agent runtime."""
 import json
 import tempfile
@@ -215,6 +218,16 @@ class AgentRuntimeTests(unittest.TestCase):
         errors = workspace_diagnostics(self.root, ["../outside.py"])
         self.assertEqual(len(errors), 1)
         self.assertEqual(errors[0].code, "OUTSIDE_WORKSPACE")
+
+    def test_syntax_failure_for_obsolete_revision_is_not_published(self):
+        from unittest.mock import patch
+        self.write("changed.py","if:\n")
+        def changed(*args,**kwargs):
+            self.write("changed.py","pass\n")
+            raise SyntaxError("obsolete parser diagnostic")
+        with patch("blackchpok_ide.agent_runtime.compile",side_effect=changed,create=True):
+            errors=workspace_diagnostics(self.root,["changed.py"])
+        self.assertEqual([item.code for item in errors],["VALIDATION_UNAVAILABLE"])
 
     def test_missing_file_can_be_deleted_intentionally(self):
         self.assertEqual(workspace_diagnostics(self.root, ["removed.py"]), [])

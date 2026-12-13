@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: IDE-02 QA-01 native cross-platform validated source snapshots and exact post-parser readback; retain syntax and time-budget checks.
+# Scope: IDE-02 QA-01 preserve outside-path diagnostics, refuse linked source, and recheck exact bytes for both successful and failed parser results.
 """Deterministic runtime checks; no natural-language intent classification."""
 from __future__ import annotations
 
@@ -121,10 +121,16 @@ def workspace_diagnostics(root: Path, paths: list[str]) -> list[Diagnostic]:
         seen.add(relative)
         try:
             from .skill_security import checked_skill_path,read_bounded_bytes
-            target=checked_skill_path(root/relative,root)
-            if not target.is_relative_to(root):
+            lexical=Path(os.path.abspath(root/relative))
+            if not lexical.is_relative_to(root):
                 diagnostics.append(Diagnostic(relative, "OUTSIDE_WORKSPACE",
                                               "Path escapes workspace"))
+                continue
+            try:
+                target=checked_skill_path(lexical,root)
+            except PermissionError:
+                diagnostics.append(Diagnostic(relative,"VALIDATION_UNAVAILABLE",
+                                              "Linked or inaccessible source path"))
                 continue
             suffix = target.suffix.lower()
             if suffix not in VALIDATED_SUFFIXES:
@@ -154,29 +160,30 @@ def workspace_diagnostics(root: Path, paths: list[str]) -> list[Diagnostic]:
                 diagnostics.append(Diagnostic(relative, "VALIDATION_UNAVAILABLE",
                                               "Source changed during validation"))
                 continue
-            if suffix in JS_SUFFIXES:
-                if javascript_deadline is None:
-                    javascript_deadline = time.monotonic() + JS_BATCH_TIMEOUT
-                diagnostic = _javascript_diagnostic(
-                    root, relative, raw, suffix, batch_deadline=javascript_deadline)
-                if diagnostic is not None:
-                    diagnostics.append(diagnostic)
-            elif suffix == ".json":
-                json.loads(raw.decode("utf-8-sig"))
-            else:
-                # Python's compiler handles the source encoding declaration.
-                compile(raw, relative, "exec", dont_inherit=True)
-            if (checked_skill_path(root/relative,root)!=target
+            diagnostic=None
+            try:
+                if suffix in JS_SUFFIXES:
+                    if javascript_deadline is None:
+                        javascript_deadline=time.monotonic()+JS_BATCH_TIMEOUT
+                    diagnostic=_javascript_diagnostic(
+                        root,relative,raw,suffix,batch_deadline=javascript_deadline)
+                elif suffix==".json":
+                    json.loads(raw.decode("utf-8-sig"))
+                else:
+                    compile(raw,relative,"exec",dont_inherit=True)
+            except SyntaxError as exc:
+                diagnostic=Diagnostic(relative,"PYTHON_SYNTAX",exc.msg,
+                                      exc.lineno or 0,exc.offset or 0)
+            except json.JSONDecodeError as exc:
+                diagnostic=Diagnostic(relative,"JSON_SYNTAX",exc.msg,exc.lineno,exc.colno)
+            # Do not publish even a syntax error for an obsolete revision.
+            if (checked_skill_path(lexical,root)!=target
                     or revision(target.stat())!=revision(after)
                     or read_bounded_bytes(target,root,limit=MAX_VALIDATION_BYTES)!=raw):
-                diagnostics.append(Diagnostic(relative, "VALIDATION_UNAVAILABLE",
+                diagnostics.append(Diagnostic(relative,"VALIDATION_UNAVAILABLE",
                                               "Source changed while syntax checker was running"))
-        except SyntaxError as exc:
-            diagnostics.append(Diagnostic(relative, "PYTHON_SYNTAX", exc.msg,
-                                          exc.lineno or 0, exc.offset or 0))
-        except json.JSONDecodeError as exc:
-            diagnostics.append(Diagnostic(relative, "JSON_SYNTAX", exc.msg,
-                                          exc.lineno, exc.colno))
+            elif diagnostic is not None:
+                diagnostics.append(diagnostic)
         except (OSError, ValueError, RuntimeError, RecursionError, OverflowError) as exc:
             diagnostics.append(Diagnostic(relative, "VALIDATION_ERROR", type(exc).__name__))
     return diagnostics

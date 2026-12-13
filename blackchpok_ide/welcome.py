@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-06 SEC-01 bounded explicit text attachment, preserve composer on errors and cancel delayed focus on destruction.
 """Стартовий екран: велике поле запиту, вибір теки й швидкі підказки.
 
 Це те, що користувач бачить одразу після запуску — як у сучасних агентних
@@ -36,7 +38,21 @@ class WelcomeScreen(tk.Frame):
         self.model_label = model_label
         self._build()
         self._set_placeholder(True)
-        self.after(80, self._focus_box)
+        self._focus_job=self.after(80,self._initial_focus)
+        self.bind("<Destroy>",self._destroyed,add="+")
+
+    def _initial_focus(self):
+        self._focus_job=None
+        if self.winfo_viewable():
+            self._focus_box()
+
+    def _destroyed(self,event):
+        if event.widget is self and self._focus_job is not None:
+            try:
+                self.after_cancel(self._focus_job)
+            except tk.TclError:
+                pass
+            self._focus_job=None
 
     # ── побудова ───────────────────────────────────────────────────────────
     def _build(self) -> None:
@@ -274,6 +290,7 @@ class WelcomeScreen(tk.Frame):
         self._placeholder_on = False
         self.box.delete("1.0", "end")
         self._set_placeholder(True)
+        self._on_key()
 
     def _submit(self) -> None:
         text = self.get_text()
@@ -292,14 +309,27 @@ class WelcomeScreen(tk.Frame):
             self._set_placeholder(True)
 
     def _add_context(self) -> None:
-        from tkinter import filedialog
+        from tkinter import filedialog,messagebox
+        from .skill_security import read_bounded_bytes
 
         path = filedialog.askopenfilename(parent=self, title="Додати файл до запиту")
         if not path:
             return
         try:
-            content = Path(path).read_text(encoding="utf-8", errors="replace")[:6000]
-        except OSError as exc:
-            self.set_text(f"[не вдалось прочитати {Path(path).name}: {exc}]")
+            target=Path(path).absolute()
+            raw=read_bounded_bytes(target,target.parent,limit=256*1024)
+            content=raw.decode("utf-8-sig")
+            if "\x00" in content:
+                raise ValueError("Binary file")
+        except (OSError,ValueError,RuntimeError):
+            messagebox.showerror("Контекст / Context",
+                "Файл недоступний, завеликий або не є текстом UTF-8. / "
+                "File unavailable, too large or not UTF-8 text.",parent=self)
             return
-        self.set_text(f"{self.get_text()}\n\n```{Path(path).name}\n{content}\n```".strip())
+        if len(content)>6000:
+            content=content[:6000]+"\n[Скорочено / Truncated]"
+        # Fence length cannot be closed by the attached content.
+        import re
+        fence="`"*max(3,1+max((len(x) for x in re.findall(r"`+",content)),default=0))
+        label=target.name.replace("\r"," ").replace("\n"," ").replace("`","")
+        self.set_text(f"{self.get_text()}\n\n{label}\n{fence}\n{content}\n{fence}".strip())

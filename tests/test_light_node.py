@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: LIGHT-01/03 add independent bounded file publication and refusal regression.
+# Remaining: review rest of Light Node tests and verify native Windows execution.
 """Independent light node prototype and proposed emission budget tests."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -58,6 +61,18 @@ class LightEconomicsTests(unittest.TestCase):
 
 
 class LightTransportTests(unittest.TestCase):
+    def test_local_file_publication_refuses_overwrite_and_oversize(self):
+        from light_node.blackchpok_light.file_io import publish_new,read_bytes
+        with TemporaryDirectory() as folder:
+            target=Path(folder)/"record.json"
+            publish_new(target,b"fixture")
+            self.assertEqual(read_bytes(target,limit=7,private=True),b"fixture")
+            with self.assertRaises(FileExistsError):
+                publish_new(target,b"replacement")
+            with self.assertRaises(ValueError):
+                read_bytes(target,limit=6)
+            self.assertEqual(read_bytes(target,limit=7),b"fixture")
+
     def test_identity_is_persistent_and_never_overwritten(self):
         with TemporaryDirectory() as folder:
             key_path = Path(folder) / "light.key"
