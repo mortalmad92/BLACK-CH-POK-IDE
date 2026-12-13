@@ -1,26 +1,26 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-13T08:50:03+00:00",
-  "last_code_sha": "226ada6f64f3831fbc4b534426544f0ae3e9500e",
-  "source_code_sha": "5b25bfbb8e3a5a1a3bddcfc345eaee55ae0222e0",
-  "integrated_code_sha": "3674f431badbf67828e6059fc5ea75a5bbd9f9d1",
+  "updated_at": "2026-12-13T09:41:24+00:00",
+  "last_code_sha": "07220982f009d24ccc75489bcb383d2950734096",
+  "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
+  "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
-    "source_sha": "5b25bfbb8e3a5a1a3bddcfc345eaee55ae0222e0",
-    "integrated_sha": "3674f431badbf67828e6059fc5ea75a5bbd9f9d1",
-    "source_tree_sha": "3f70699125277c9f713571f178ec3989107d5420",
-    "integrated_tree_sha": "3f70699125277c9f713571f178ec3989107d5420",
+    "source_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
+    "integrated_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
+    "source_tree_sha": "1b22c599dbdbf14e8bcfe588c71d6e3d5ecdbc66",
+    "integrated_tree_sha": "1b22c599dbdbf14e8bcfe588c71d6e3d5ecdbc66",
     "evidence_ids": [
-      "merge-pr30"
+      "merge-pr31"
     ]
   },
-  "work_branch": "integration/long-chat-memory",
+  "work_branch": "fix/live-case-workspace-binding-20261213",
   "canonical_branch": "integration/design-and-blockchain",
   "pull_request": {
-    "number": 31,
-    "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/31",
+    "number": 45,
+    "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/45",
     "state": "open",
-    "head": "integration/long-chat-memory",
+    "head": "fix/live-case-workspace-binding-20261213",
     "base": "integration/design-and-blockchain"
   },
   "evidence": [
@@ -1937,6 +1937,87 @@
       "observed_at": "2026-12-13T08:50:03+00:00",
       "environment": "Python 3.12.14 isolated local relay fixtures",
       "summary": "PR #31 job 151000144432 failed starting first port=0 listener. Random selection could collide. OS-assigned ephemeral loopback port now recorded before native control. Five relay tests passed and exact bind conflict regression passed 25 consecutive runs. Recheck new full Windows CI."
+    },
+    {
+      "id": "merge-pr31",
+      "kind": "integration",
+      "outcome": "recorded",
+      "subject_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
+      "subject_tree_sha": "1b22c599dbdbf14e8bcfe588c71d6e3d5ecdbc66",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/31",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "git"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T09:41:24+00:00",
+      "environment": "GitHub PR #31 and matching source/merge trees",
+      "summary": "PR #31 merged into integration/design-and-blockchain; source and merge trees match. No main merge."
+    },
+    {
+      "id": "ci-pr31-merge",
+      "kind": "ci",
+      "outcome": "passed",
+      "subject_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
+      "subject_tree_sha": "1b22c599dbdbf14e8bcfe588c71d6e3d5ecdbc66",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/521a8067c88a212073ae8f8768983357e03fcd48",
+      "scope": [
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T09:41:24+00:00",
+      "environment": "GitHub Actions post-merge jobs",
+      "summary": "All 13 jobs in four workflows concluded success. Not full physical release acceptance."
+    },
+    {
+      "id": "workspace-pr45-implementation",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "07220982f009d24ccc75489bcb383d2950734096",
+      "subject_tree_sha": "fc57bd6ce1c3aa9d90326172dc74089cea75508e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/45",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T09:41:24+00:00",
+      "environment": "Reported physical Windows bug; GitHub source inspection",
+      "summary": "Nine host workspace references use settings.workspace; added live status/stale workspace regression and aligned existing host fixtures. New CI and physical GUI retest remain pending."
+    },
+    {
+      "id": "workspace-pr45-handoff-failed",
+      "kind": "ci",
+      "outcome": "failed",
+      "subject_sha": "55560a8331a8c6349dbcf376b955188a14566f56",
+      "subject_tree_sha": "d271231a5211095680b3714ee32c4f9c7ae0c2b3",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49093701670/job/151015744905",
+      "scope": [
+        "QA-01"
+      ],
+      "platforms": [
+        "Linux"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T09:38:02+00:00",
+      "environment": "GitHub Actions project handoff gate",
+      "summary": "Checkpoint gate rejected product changes without a matching durable state update. Validator tests passed; new checkpoint must be checked by fresh CI."
     }
   ],
   "requirements": [
@@ -3077,9 +3158,33 @@
         "blackchpok_ide/codemesh_media_artifacts.py",
         "tests/test_codemesh_media.py"
       ]
+    },
+    {
+      "id": "S1-LIVE-WORKSPACE-BINDING",
+      "title": "Live agent workspace binding regression",
+      "status": "review",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "IDE-08",
+        "QA-01"
+      ],
+      "next_action": "Verify exact PR #45 head CI, then retest live case events and workspace switching on physical Windows. Merge only after applicable gates pass.",
+      "blocker": "Fresh CI and physical GUI retest pending.",
+      "evidence_ids": [
+        "workspace-pr45-implementation",
+        "workspace-pr45-handoff-failed"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/main_window.py",
+        "tests/test_workspace_binding.py",
+        "tests/test_project_results.py",
+        "tests/test_workspace_dock.py"
+      ]
     }
   ],
-  "active_work_item": "NEXT-MODEL-CONTEXT-EVIDENCE",
+  "active_work_item": "S1-LIVE-WORKSPACE-BINDING",
   "partial_work": [
     {
       "work_item": "DOCS-PUBLISH-FULL",
@@ -3092,7 +3197,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "226ada6f64f3831fbc4b534426544f0ae3e9500e",
+    "expected_ref": "07220982f009d24ccc75489bcb383d2950734096",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -3515,15 +3620,15 @@
     "note": "No production activation, migration, live rewards/transfers or main merge is granted by this progress record."
   },
   "ci_snapshot": {
-    "subject_sha": "3674f431badbf67828e6059fc5ea75a5bbd9f9d1",
-    "observed_at": "2026-12-13T08:43:49+00:00",
+    "subject_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
+    "observed_at": "2026-12-13T09:41:24+00:00",
     "successful_jobs": 13,
     "failed_jobs": 0,
     "cancelled_jobs": 0,
     "pending_jobs": 0,
     "evidence_ids": [
-      "ci-pr30-merge"
+      "ci-pr31-merge"
     ],
-    "note": "This records PR #30 integration. Check new long-chat candidate CI separately."
+    "note": "Verified integration baseline only. PR #45 candidate requires fresh CI and physical GUI retest."
   }
 }

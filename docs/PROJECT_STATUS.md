@@ -14,14 +14,14 @@ Production authorization: **not_granted**. No production activation, migration, 
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-13T08:50:03+00:00`.
-- Гілка роботи: `integration/long-chat-memory`; канонічна інтеграція: `integration/design-and-blockchain`.
-- Остання база коду продукту: `226ada6f64f3831fbc4b534426544f0ae3e9500e`; інтегрована база: `3674f431badbf67828e6059fc5ea75a5bbd9f9d1`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
-- Перевірений вихідний кандидат: `5b25bfbb8e3a5a1a3bddcfc345eaee55ae0222e0`.
+- Оновлено: `2026-12-13T09:41:24+00:00`.
+- Гілка роботи: `fix/live-case-workspace-binding-20261213`; канонічна інтеграція: `integration/design-and-blockchain`.
+- Остання база коду продукту: `07220982f009d24ccc75489bcb383d2950734096`; інтегрована база: `521a8067c88a212073ae8f8768983357e03fcd48`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
+- Перевірений вихідний кандидат: `5cba1fae0874d29715132a1f80d0e4d5a34b5fc4`.
 - Digest критеріїв §1–8.1: `b89a57cbf3e47e99aefa2182eb655217cb95f10241f0994d2ceac9d58c198a67`.
-- [PR #31](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/31): `open`.
+- [PR #45](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/45): `open`.
 
-CI snapshot `3674f431badb`: 13 successful, 0 failed, 0 cancelled, 0 pending. Observed `2026-12-13T08:43:49+00:00`. This records PR #30 integration. Check new long-chat candidate CI separately.
+CI snapshot `521a8067c88a`: 13 successful, 0 failed, 0 cancelled, 0 pending. Observed `2026-12-13T09:41:24+00:00`. Verified integration baseline only. PR #45 candidate requires fresh CI and physical GUI retest.
 
 ## Продовження роботи
 
@@ -48,8 +48,9 @@ CI snapshot `3674f431badb`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | AUTO-W07-IMPACT-GATES | done | S2, GPU-15, GPU-14, QA-01 | Integrated in PR #30. Track broader acceptance in the roadmap. | — |
 | AUTO-W08-CAPACITY-FRESHNESS | done | S1, S2, GPU-05, QA-01 | Integrated in PR #30. Track broader acceptance in the roadmap. | — |
 | AUTO-W09-DELIVERY-PREFLIGHT | done | S2, GPU-11, IDE-06, QA-01 | Integrated in PR #30. Track broader acceptance in the roadmap. | — |
-| NEXT-MODEL-CONTEXT-EVIDENCE **active** | review | S1, IDE-05, QA-01 | Verify long-chat PR CI, then measure paraphrase retrieval, conflicting decisions, large transcripts and sustained 16k/32k usage on target systems. | — |
+| NEXT-MODEL-CONTEXT-EVIDENCE | review | S1, IDE-05, QA-01 | Verify long-chat PR CI, then measure paraphrase retrieval, conflicting decisions, large transcripts and sustained 16k/32k usage on target systems. | — |
 | NEXT-MEDIA-DELIVERY-PREFLIGHT | todo | S2, S3, GPU-19, QA-01 | Unassigned ready candidate for worker self-selection after checking current code, dependencies and peers' receipts. Record the chosen task/scope in the worker receipt and proceed on its own branch without waiting for a new coordinator generation. The team remains within the confirmed ten-task limit. Перевір validate_delivery/decode_png_worker і реалізуй окрему worker-side all-asset preflight для exact approved artifacts, digest, geometry та bounded decode. Збережи lightweight structural validation клієнта. Валідний decode не є visual quality, acceptance або payment. Лише синтетичні public PNG, без model download або private image transfer. | — |
+| S1-LIVE-WORKSPACE-BINDING **active** | review | S1, IDE-02, IDE-06, IDE-08, QA-01 | Verify exact PR #45 head CI, then retest live case events and workspace switching on physical Windows. Merge only after applicable gates pass. | Fresh CI and physical GUI retest pending. |
 
 ### Часткова / ще не опублікована робота
 
@@ -253,13 +254,17 @@ CI snapshot `3674f431badb`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | [ci-pr30-merge](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3674f431badbf67828e6059fc5ea75a5bbd9f9d1) | `3674f431badbf67828e6059fc5ea75a5bbd9f9d1` | QA-01; Windows, Linux, macOS | passed; skips=unknown | Post-merge workflows 49087533720, 49087533736, 49087533757 and 49087533767 succeeded. No full macOS desktop acceptance. |
 | [local-transcript-c2b0d70](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/c2b0d7067f860a7669b0b7ff6d8ff07550a681e1) | `c2b0d7067f860a7669b0b7ff6d8ff07550a681e1` | IDE-02, IDE-04, IDE-05, QA-01, S1; Windows | recorded; skips=0 | Six transcript regressions and isolated Tk startup/close succeeded. tools.long_chat_smoke reproduced the early port after reopening 1201 messages at 8192, 16384 and 32768 configured tokens only when enabled. Not a saturated-window or full agent acceptance test. |
 | [relay-ephemeral-226ada6](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/226ada6f64f3831fbc4b534426544f0ae3e9500e) | `226ada6f64f3831fbc4b534426544f0ae3e9500e` | S0, CHAIN-01, QA-01; Windows | recorded; skips=0 | PR #31 job 151000144432 failed starting first port=0 listener. Random selection could collide. OS-assigned ephemeral loopback port now recorded before native control. Five relay tests passed and exact bind conflict regression passed 25 consecutive runs. Recheck new full Windows CI. |
+| [merge-pr31](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/31) | `521a8067c88a212073ae8f8768983357e03fcd48` | S1, IDE-04, IDE-05, QA-01; git | recorded; skips=unknown | PR #31 merged into integration/design-and-blockchain; source and merge trees match. No main merge. |
+| [ci-pr31-merge](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/521a8067c88a212073ae8f8768983357e03fcd48) | `521a8067c88a212073ae8f8768983357e03fcd48` | QA-01; Windows, Linux, macOS | passed; skips=unknown | All 13 jobs in four workflows concluded success. Not full physical release acceptance. |
+| [workspace-pr45-implementation](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/45) | `07220982f009d24ccc75489bcb383d2950734096` | S1, IDE-02, IDE-06, IDE-08, QA-01; Windows | recorded; skips=unknown | Nine host workspace references use settings.workspace; added live status/stale workspace regression and aligned existing host fixtures. New CI and physical GUI retest remain pending. |
+| [workspace-pr45-handoff-failed](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49093701670/job/151015744905) | `55560a8331a8c6349dbcf376b955188a14566f56` | QA-01; Linux | failed; skips=unknown | Checkpoint gate rejected product changes without a matching durable state update. Validator tests passed; new checkpoint must be checked by fresh CI. |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `226ada6f64f3831fbc4b534426544f0ae3e9500e`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `07220982f009d24ccc75489bcb383d2950734096`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume
