@@ -1686,3 +1686,45 @@ class NativeDiagnosticOwnershipTests(unittest.TestCase):
         with patch.object(engine, "generate", return_value=GenerationResult(finish_reason="cancelled")):
             with self.assertRaises(GenerationCancelled):
                 engine.benchmark(runs=2)
+
+
+class NativeDownloadRevisionTests(unittest.TestCase):
+    def test_unowned_partial_retained_without_network(self):
+        from blackchpok_ide.native.manager import ModelManager, ModelManagerError
+        with tempfile.TemporaryDirectory() as folder:
+            partial = Path(folder) / "fixture.gguf.part"
+            partial.write_bytes(b"original")
+            manager = ModelManager(folder)
+            with patch("urllib.request.urlopen") as request:
+                with self.assertRaises(ModelManagerError):
+                    manager.download("https://example.invalid/fixture.gguf")
+                request.assert_not_called()
+            self.assertEqual(partial.read_bytes(), b"original")
+
+    def test_changed_etag_rejected_before_appending(self):
+        from blackchpok_ide.native import manager as mod
+        with tempfile.TemporaryDirectory() as folder:
+            url = "https://example.invalid/fixture.gguf"
+            partial = Path(folder) / "fixture.gguf.part"
+            partial.write_bytes(b"123")
+            mod._write_resume_record(partial.with_suffix(".part.meta"), {
+                "source": mod._url_identity(url), "final": mod._url_identity(url, redirected=True),
+                "etag": '"old"', "total": 6,
+            })
+            head, get = Mock(), Mock()
+            head.headers = {"Content-Length": "6"}
+            get.headers = {"ETag": '"new"', "Content-Range": "bytes 3-5/6"}
+            get.geturl.return_value = url
+            get.getcode.return_value = 206
+            from contextlib import nullcontext
+            with patch.object(mod, "_free_gb", return_value=100), patch(
+                    "urllib.request.urlopen", side_effect=[nullcontext(head), nullcontext(get)]):
+                with self.assertRaises(mod.ModelManagerError):
+                    mod.ModelManager(folder).download(url)
+            self.assertEqual(partial.read_bytes(), b"123")
+            get.read.assert_not_called()
+
+    def test_weak_etag_not_accepted_for_resume(self):
+        from blackchpok_ide.native.manager import _strong_etag
+        self.assertEqual(_strong_etag('W/"abc"'), "")
+        self.assertEqual(_strong_etag('"abc"'), '"abc"')
