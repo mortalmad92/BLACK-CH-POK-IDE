@@ -2,6 +2,7 @@
 # Scope: IDE-02 graph admission, recovery and actual dispatch/stage persistence result.
 # Pass 42: exact append-only external queue reconciliation and durable pause results.
 # Pass 52: reject malformed UTF-8 JSON values and overflowing numbers before queue recovery.
+# Pass 87: strict durable dispatch, guarded transitions and truthful mutation results.
 # Remaining: cross-process atomicity and complete mutation/caller audit.
 """Черга завдань агента: послідовне виконання запитів без ручного запуску.
 
@@ -277,6 +278,18 @@ class QueueTask:
             raise ValueError("Invalid chat identity")
         if "status" in clean and clean["status"] not in STATUS_ORDER:
             raise ValueError("Invalid task status")
+        for name in ("result", "error", "skill", "file_hint", "detail", "goal", "current_step"):
+            if name in clean and not isinstance(clean[name], str):
+                raise ValueError("Invalid task text field: " + name)
+        for name in ("tools", "files_changed"):
+            if name in clean and (not isinstance(clean[name], list)
+                    or any(not isinstance(value, str) for value in clean[name])):
+                raise ValueError("Invalid task list field: " + name)
+        if "history" in clean and (not isinstance(clean["history"], list)
+                or any(not isinstance(item, dict) for item in clean["history"])):
+            raise ValueError("Invalid task history")
+        if "use_skills" in clean and type(clean["use_skills"]) is not bool:
+            raise ValueError("Invalid task skill flag")
         if "depends_on" in clean and (type(clean["depends_on"]) is not list or any(type(d) is not str or not d for d in clean["depends_on"])):
             raise ValueError("Invalid task dependencies")
         if type(clean.get("attempts",0)) is not int or not 0<=clean.get("attempts",0)<=100000:
@@ -647,14 +660,20 @@ class TaskQueue:
         except Exception:
             pass
 
-    def _changed(self) -> bool:
-        saved=self.save()
+    def _changed(self, *, strict: bool = False) -> bool:
+        try:
+            saved = self.save(strict=True) if strict else self.save()
+        except OSError:
+            saved = False
+        self._notify_changed()
+        return saved
+
+    def _notify_changed(self) -> None:
         if self.on_change:
             try:
                 self.on_change()
             except Exception:  # noqa: BLE001 - інтерфейс не має ламати чергу
                 LOG.debug("on_change впав", exc_info=True)
-        return saved
 
     # ── додавання ──────────────────────────────────────────────────────────
     def add(self, text: str, *, skill: str = "", use_skills: bool = True,
@@ -692,11 +711,17 @@ class TaskQueue:
             tools=[str(tool) for tool in tools or () if str(tool).strip()],
             idea_key=(idea_key or "").strip(),
         )
-        if front:
-            self.tasks.insert(0, task)
-        else:
-            self.tasks.append(task)
-        self._changed()
+        with self._save_lock:
+            if self._storage_fault or len(self.tasks) >= MAX_QUEUE_TASKS:
+                return None
+            if front:
+                self.tasks.insert(0, task)
+            else:
+                self.tasks.append(task)
+            if not self._changed():
+                # Keep the local row for inspection, but do not advertise
+                # successful admission into a durable queue.
+                return None
         return task
 
     def replace_plan(self, steps: Iterable[Any], *, chat_id: str = "",
@@ -1214,7 +1239,11 @@ class TaskQueue:
         return result
 
     def mark_running(self, task_id: str) -> Optional[QueueTask]:
-        """Почати виконання задачі (лічильник спроб зростає)."""
+        """Serialize admission and persist it before a worker can start."""
+        with self._save_lock:
+            return self._mark_running_locked(task_id)
+
+    def _mark_running_locked(self, task_id: str) -> Optional[QueueTask]:
         task = self.get(task_id)
         if (task is None or task.status!=PENDING or self.paused or self._storage_fault
                 or self.running_id or not self.is_ready(task)):
@@ -1227,14 +1256,26 @@ class TaskQueue:
         task.attempts = int(getattr(task, "attempts", 0) or 0) + 1
         task.add_history("start", f"спроба {task.attempts}")
         self.running_id=task_id
-        if not self._changed():
-            task.status=PAUSED
-            task.recovery_required=True
-            self.running_id=""
+        try:
+            saved = self.save(strict=True)
+        except OSError:
+            saved = False
+        if not saved:
+            task.status = PAUSED
+            task.recovery_required = True
+            self.running_id = ""
+            self.paused = True
+            self._storage_fault = True
+            self._notify_changed()
             return None
+        self._notify_changed()
         return task
 
     def set_stage(self, task_id: str, status: str, *, step: str = "") -> bool:
+        with self._save_lock:
+            return self._set_stage_locked(task_id, status, step=step)
+
+    def _set_stage_locked(self, task_id: str, status: str, *, step: str = "") -> bool:
         """Перевести активну задачу в проміжний стан (аналіз / перевірка).
 
         Статуси ``аналіз`` і ``перевірка`` показують, ЩО робить модель
@@ -1258,7 +1299,8 @@ class TaskQueue:
 
     def _mark_done(self,task_id,result):
         task=self.get(task_id)
-        if task is None or self._storage_fault:
+        if (task is None or self._storage_fault or self.running_id != task_id
+                or not task.active):
             return False
         if task.operation_scope:
             summary=sanitize_operation_summary(task.operation_summary)
@@ -1293,10 +1335,16 @@ class TaskQueue:
                 LOG.debug("Queue callback failed",exc_info=True)
         return True
 
-    def mark_failed(self, task_id: str, error: str) -> None:
+    def mark_failed(self, task_id: str, error: str) -> bool:
+        with self._save_lock:
+            return self._mark_failed_locked(task_id, error)
+
+    def _mark_failed_locked(self, task_id: str, error: str) -> bool:
         task = self.get(task_id)
-        if task is None:
-            return
+        if task is None or task.settled or self._storage_fault:
+            return False
+        if task.active and self.running_id != task_id:
+            return False
         task.status = FAILED
         task.finished_at = time.time()
         task.error = (error or "")[:2000]
@@ -1304,9 +1352,13 @@ class TaskQueue:
         task.add_history("failed", error or "невідома помилка")
         if self.running_id == task_id:
             self.running_id = ""
-        self._changed()
+        return self._changed(strict=True)
 
     def mark_paused(self, task_id: str, reason: str = "") -> bool:
+        with self._save_lock:
+            return self._mark_paused_locked(task_id, reason)
+
+    def _mark_paused_locked(self, task_id: str, reason: str = "") -> bool:
         """Призупинити задачу (зупинка користувачем, не помилка)."""
         task = self.get(task_id)
         if task is None or task.status not in (*ACTIVE_STATUSES,PENDING,PAUSED):
@@ -1330,6 +1382,10 @@ class TaskQueue:
         return self._changed()
 
     def cancel(self, task_id: str) -> bool:
+        with self._save_lock:
+            return self._cancel_locked(task_id)
+
+    def _cancel_locked(self, task_id: str) -> bool:
         task = self.get(task_id)
         if task is None or task.status in (DONE,FAILED,CANCELLED) or self._storage_fault:
             return False
@@ -1348,13 +1404,16 @@ class TaskQueue:
         task.add_history("cancelled", "скасовано")
         if self.running_id == task_id:
             self.running_id = ""
-        self._changed()
-        return True
+        return self._changed(strict=True)
 
     def retry(self, task_id: str) -> bool:
+        with self._save_lock:
+            return self._retry_locked(task_id)
+
+    def _retry_locked(self, task_id: str) -> bool:
         """Повернути задачу в чергу (невдалу, скасовану або призупинену)."""
         task = self.get(task_id)
-        if task is None or task.active or self._storage_fault:
+        if task is None or task.status not in (FAILED, CANCELLED, PAUSED) or self._storage_fault:
             return False
         task.status = PENDING
         task.started_at = 0.0
@@ -1368,8 +1427,7 @@ class TaskQueue:
         # Повтор тут — це СВІДОМИЙ намір користувача, а не автоматика.
         task.attempts = 0
         task.add_history("retry", "повернуто в чергу")
-        self._changed()
-        return True
+        return self._changed(strict=True)
 
     def requeue_running(self, *, confirmed_unstarted: bool = False) -> Optional[QueueTask]:
         """Release a stale active task; only a confirmed non-start may auto-requeue.
@@ -1424,8 +1482,9 @@ class TaskQueue:
         return self._storage_fault
 
     def set_paused(self, paused: bool) -> bool:
-        self.paused = self._storage_fault or bool(paused)
-        return self._changed()
+        with self._save_lock:
+            self.paused = self._storage_fault or bool(paused)
+            return self._changed(strict=True)
 
     def toggle_paused(self) -> bool:
         self.set_paused(not self.paused)

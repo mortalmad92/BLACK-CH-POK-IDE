@@ -718,3 +718,63 @@ class MalformedQueueRecoveryTests(unittest.TestCase):
             loaded=q.TaskQueue(path)
             self.assertFalse(loaded.storage_fault)
             self.assertEqual(loaded.get(task.id).text,task.text)
+
+
+class QueueDurableTransitionTests(unittest.TestCase):
+    def test_pending_and_cancelled_tasks_cannot_be_completed_by_late_callback(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import queue_engine as q
+        with TemporaryDirectory() as folder:
+            queue = q.TaskQueue(Path(folder) / "queue.json")
+            task = queue.add("Inspect")
+            self.assertFalse(queue.mark_done(task.id))
+            queue.mark_running(task.id)
+            self.assertTrue(queue.cancel(task.id))
+            self.assertFalse(queue.mark_done(task.id))
+            self.assertFalse(queue.mark_failed(task.id, "late"))
+            self.assertEqual(q.TaskQueue(queue.path).get(task.id).status, q.CANCELLED)
+
+    def test_dispatch_requires_strict_persistence(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from blackchpok_ide import queue_engine as q
+        with TemporaryDirectory() as folder:
+            queue = q.TaskQueue(Path(folder) / "queue.json")
+            task = queue.add("Inspect")
+            with patch.object(queue, "save", side_effect=OSError("fixture")) as save:
+                self.assertIsNone(queue.mark_running(task.id))
+                save.assert_called_once_with(strict=True)
+            self.assertTrue(queue.storage_fault)
+            self.assertTrue(task.recovery_required)
+            self.assertEqual(task.status, q.PAUSED)
+            self.assertEqual(queue.running_id, "")
+
+    def test_failed_retry_does_not_report_success(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from blackchpok_ide import queue_engine as q
+        with TemporaryDirectory() as folder:
+            queue = q.TaskQueue(Path(folder) / "queue.json")
+            task = queue.add("Inspect")
+            queue.cancel(task.id)
+            with patch.object(queue, "save", return_value=False):
+                self.assertFalse(queue.retry(task.id))
+
+    def test_corrupted_task_fields_block_recovery_without_overwriting(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import queue_engine as q
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "queue.json"
+            raw = json.dumps({"tasks": [{"id": "fixture", "text": "Inspect",
+                                         "current_step": {"invalid": True}}], "paused": False})
+            path.write_text(raw, encoding="utf-8")
+            queue = q.TaskQueue(path)
+            self.assertTrue(queue.storage_fault)
+            self.assertTrue(queue.paused)
+            self.assertIsNone(queue.add("New work"))
+            self.assertEqual(path.read_text(encoding="utf-8"), raw)

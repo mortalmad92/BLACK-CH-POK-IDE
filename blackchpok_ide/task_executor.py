@@ -656,7 +656,11 @@ class QueueExecutor:
     def _fail(self, task: queue_engine.QueueTask, message: str, *,
               prefix: str = "") -> None:
         """Єдиний шлях невдачі кроку: статус, каскад залежних, повідомлення."""
-        self.queue.mark_failed(task.id, message)
+        if not self.queue.mark_failed(task.id, message):
+            task.recovery_required = True
+            self._notify("Queue failure persistence unconfirmed / Збереження помилки не підтверджено")
+            self._changed()
+            return
         # An inconclusive recovery leaves prior effects unknown. A later
         # explicit retry can still verify them and release these dependents.
         killed = [] if task.recovery_required else self.queue.cascade_failure(task.id)
