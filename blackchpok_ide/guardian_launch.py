@@ -12,10 +12,25 @@ from pathlib import Path
 from . import endpoint_security, skill_security
 
 LOG = logging.getLogger("blackchpok.guardian")
+from collections import deque
+from threading import Lock
+from time import time
+
+_EVENTS = deque(maxlen=200)
+_EVENT_LOCK = Lock()
+
+
+def recent_blocks() -> tuple[tuple[float, str, tuple[str, ...]], ...]:
+    """Bounded session-only history; no command text or workspace paths."""
+    with _EVENT_LOCK:
+        return tuple(_EVENTS)
+
 
 
 def record_block(surface: str, findings: tuple[str, ...]) -> None:
     # Call sites supply only fixed surface and rule identifiers, never input.
+    with _EVENT_LOCK:
+        _EVENTS.append((time(), surface, tuple(findings)))
     LOG.warning("Guardian blocked surface=%s rules=%s", surface, ",".join(findings))
 
 
