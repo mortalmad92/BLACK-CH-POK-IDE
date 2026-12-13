@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: IDE-02 SEC-01 verify exact receipt record and workspace identity across session.
+# Scope: IDE-02 SEC-01 use verified native reader for Windows operation records without changing canonical receipt checks.
 """Private local operation receipts for one queued task.
 
 The caller establishes permissions before begin(), executes only owned permits,
@@ -134,8 +134,17 @@ def _write_new(path: Path, value) -> None:
 
 
 def _read_record(path: Path):
-    identity = _private(path)
-    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    identity=_private(path)
+    if os.name=="nt":
+        from .skill_security import read_bounded_bytes
+        raw=read_bounded_bytes(path,path.parent,limit=4096)
+        if not raw or _private(path)!=identity:
+            raise OSError("Operation record unavailable")
+        data=json.loads(raw)
+        if _json(data)!=raw:
+            raise ValueError("Noncanonical operation record")
+        return data
+    flags= (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
              | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
              | getattr(os,"O_NONBLOCK",0))
     fd = os.open(path, flags)

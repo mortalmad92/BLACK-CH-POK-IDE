@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: CHAIN-03 SEC-02: refuse replaced or concurrently changed ledger file during bounded read.
+# Scope: CHAIN-03 SEC-02 native verified Windows ledger read, retain digest conflict and exclusive publication.
 """Bounded exact-byte ledger I/O, with optimistic conflict detection.
 
 The process lease serializes cooperating writers. Digest checks also detect
@@ -32,8 +32,14 @@ def _constant(_):
 
 
 def read_bytes(path: Path) -> bytes:
-    path = Path(path)
-    before = path.lstat()
+    path=Path(path)
+    if os.name=="nt":
+        from .skill_security import read_bounded_bytes
+        raw=read_bounded_bytes(path,path.parent,limit=audit.MAX_LEDGER_BYTES)
+        if not raw:
+            raise ValueError("Invalid ledger file size.")
+        return raw
+    before=path.lstat()
     if not stat.S_ISREG(before.st_mode) or getattr(before, "st_file_attributes", 0) & 0x400:
         raise OSError("Ledger file unavailable or unsupported.")
     if not 0 < before.st_size <= audit.MAX_LEDGER_BYTES:

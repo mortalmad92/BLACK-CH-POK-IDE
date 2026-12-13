@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: IDE-06 SEC-01 preserve trusted root spelling in bounded editor reads.
+# Scope: IDE-06 SEC-01 native prefix inspection on Windows and pre-read search exclusion.
 """Робота з файлами робочої теки: безпечні шляхи, читання, запис, пошук."""
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Callable
 
 LOG = logging.getLogger("blackchpok.workspace")
 
@@ -68,6 +68,11 @@ def is_text_file(path: Path | str) -> bool:
         return True
     if not path.suffix:
         try:
+            if os.name=="nt":
+                from .skill_security import verified_windows_reader
+                with verified_windows_reader(path,path.parent) as (stream,_size):
+                    chunk=stream.read(2048)
+                return b"\x00" not in chunk or any(chunk.startswith(bom) for bom,_ in _BOMS)
             info=path.lstat()
             if not _regular(info):
                 return False
@@ -318,6 +323,7 @@ def search_text(
     regex: bool = False,
     case: bool = False,
     limit: int = MAX_SEARCH_RESULTS,
+    exclude: Callable[[Path],bool] | None = None,
 ) -> list[FileHit]:
     """Пошук рядків у текстових файлах робочої теки."""
     if not isinstance(needle,str) or not needle or type(limit) is not int or limit<=0:
@@ -334,6 +340,8 @@ def search_text(
     lowered = needle if case else needle.lower()
     hits: list[FileHit] = []
     for path in walk_text_files(root):
+        if exclude is not None and exclude(path):
+            continue
         if glob and not fnmatch.fnmatch(path.name, glob) and not fnmatch.fnmatch(str(path), glob):
             continue
         if not is_text_file(path):

@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: Check opened file identity, content length and revision before claiming read evidence.
+# Scope: IDE-02/08 verified native Windows streaming file hashes and bounded exact diff reads.
 """Read-only evidence for explicit workspace file operations."""
 from __future__ import annotations
 
@@ -30,6 +30,19 @@ def snapshot(root: Path, relative: str, *, max_bytes: int | None = None) -> File
             return FileState(path, "missing")
         if not target.is_file():
             return FileState(path, "unavailable")
+        if os.name=="nt":
+            from .skill_security import verified_windows_reader
+            digest=hashlib.sha256()
+            total=0
+            with verified_windows_reader(target,root,limit=max_bytes) as (stream,size):
+                for block in iter(lambda:stream.read(1024*1024),b""):
+                    total+=len(block)
+                    if total>size or (max_bytes is not None and total>max_bytes):
+                        raise PermissionError("Evidence file changed")
+                    digest.update(block)
+                if total!=size:
+                    raise PermissionError("Evidence file changed")
+            return FileState(path,"present",digest.hexdigest(),total)
         def revision(info):
             return (info.st_dev, info.st_ino, info.st_size,
                     info.st_mtime_ns, info.st_ctime_ns)
@@ -106,8 +119,8 @@ def verified_diff(root: Path, relative: str, before_sha256: str,
             info = path.stat()
             if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_DIFF_BYTES:
                 return None
-            with path.open("rb") as stream:
-                data = stream.read(MAX_DIFF_BYTES + 1)
+            from .skill_security import read_bounded_bytes
+            data=read_bounded_bytes(path,root,limit=MAX_DIFF_BYTES)
             if len(data) > MAX_DIFF_BYTES or hashlib.sha256(data).hexdigest() != expected:
                 return None
             if b"\x00" in data:

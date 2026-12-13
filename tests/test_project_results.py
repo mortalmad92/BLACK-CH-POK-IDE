@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-02 align failure preservation fixture with operation dispatch identity and check missing context cannot close task.
+# Remaining: remaining project result tests not reviewed; full suite execution deferred.
 """Actual local file results, durable queue metadata and scoped runner events."""
 from dataclasses import replace
 import os
@@ -502,8 +505,11 @@ class ProjectResultTests(unittest.TestCase):
         task.files_changed = ["invented.py"]
         executor = QueueExecutor(queue, validator=TaskValidator(lambda: self.workspace))
         executor.current_id = task.id
-        executor.finish(False, "Could not finish", changed=["another-invented.py"])
-        self.assertEqual(task.status, FAILED)
+        executor.finish(False,"Stale completion",changed=["another-invented.py"])
+        self.assertTrue(task.active)
+        executor.finish(False,"Could not finish",changed=["another-invented.py"],
+                        operation_context=context)
+        self.assertEqual(task.status,FAILED)
         self.assertEqual(task.files_changed, ["result.txt"])
         self.assertEqual(results.parse_artifacts(task.result_files)[0].path, "result.txt")
 

@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: SEC-01 native Windows handle identity and no-reparse bounded reads; POSIX revision checks retained.
+# Scope: SEC-01 reusable verified Windows reader for streaming and bounded reads.
 """BlackChpok Guardian: bounded static checks for untrusted skill text and commands.
 
 This is a conservative first-line policy, not a malware verdict, sandbox, or
@@ -8,6 +8,7 @@ replacement for OS endpoint protection. Never execute content to scan it.
 from __future__ import annotations
 
 import ast
+from contextlib import contextmanager
 import os
 import json
 import re
@@ -132,13 +133,13 @@ def _windows_read_handle(path):
         info=FileInfo()
         if api.GetFileType(handle)!=1 or not api.GetFileInformationByHandle(handle,ctypes.byref(info)):
             raise PermissionError("skill-not-regular")
-        if info.attributes & (0x10|0x400) or info.links!=1:
+        if info.attributes & (0x10|0x400) or info.links!=1 or not (info.index_hi or info.index_lo):
             raise PermissionError("skill-not-regular")
         identity=(info.volume,info.index_hi,info.index_lo,
                   (info.size_hi<<32)|info.size_lo,
                   info.written.dwHighDateTime,info.written.dwLowDateTime,
                   info.links,info.attributes)
-        fd=msvcrt.open_osfhandle(handle,os.O_RDONLY|os.O_BINARY)
+        fd=msvcrt.open_osfhandle(handle,os.O_RDONLY|os.O_BINARY|getattr(os,"O_NOINHERIT",0))
         handle=None
         return fd,identity
     finally:
@@ -146,22 +147,28 @@ def _windows_read_handle(path):
             api.CloseHandle(handle)
 
 
-def _read_windows(candidate,path,root,limit):
+@contextmanager
+def verified_windows_reader(path,root,*,limit=None):
+    """Keep one native read handle alive until path identity is rechecked.
+
+    The consumer must validate its byte count for full-file evidence.
+    This is not a filesystem sandbox against hostile ancestor replacement.
+    """
+    candidate=checked_skill_path(path,root)
     fd,identity=_windows_read_handle(candidate)
     with os.fdopen(fd,"rb") as stream:
-        if identity[3]>limit:
+        if limit is not None and identity[3]>limit:
             raise PermissionError("file-size-limit")
-        data=stream.read(limit+1)
+        yield stream,identity[3]
         selected=checked_skill_path(path,root)
         if selected!=candidate:
             raise PermissionError("skill-file-changed")
         second,current=_windows_read_handle(selected)
         try:
-            if current!=identity or len(data)!=identity[3] or len(data)>limit:
+            if current!=identity:
                 raise PermissionError("skill-file-changed")
         finally:
             os.close(second)
-    return data
 
 
 def read_bounded_bytes(path: Path, root: Path, *, limit: int) -> bytes:
@@ -169,7 +176,11 @@ def read_bounded_bytes(path: Path, root: Path, *, limit: int) -> bytes:
         raise ValueError("Invalid file read budget")
     candidate=checked_skill_path(path,root)
     if os.name=="nt":
-        return _read_windows(candidate,path,root,limit)
+        with verified_windows_reader(path,root,limit=limit) as (stream,size):
+            data=stream.read(limit+1)
+            if len(data)!=size or len(data)>limit:
+                raise PermissionError("skill-file-size-changed")
+        return data
     def revision(info):
         return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns,info.st_nlink)
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)

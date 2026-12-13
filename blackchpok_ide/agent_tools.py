@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-02 SEC-01 exclude skill trees before reading/search-result limit and avoid echoing protected search terms.
+# Remaining: all other tool handlers, capability/permission integration, command execution and full agent tool registry audit.
 """Інструменти агента: читання, запис, пошук, термінал, git.
 
 Кожен інструмент — це чиста функція над робочою текою. Схеми описані окремо
@@ -943,11 +946,12 @@ class ToolRegistry:
         return head + ("\n" + body if rows else "\n(порожньо)")
 
     def search_text(self, query: str, glob: str = "", regex: bool = False, case: bool = False, limit: int = 120) -> str:
-        hits = ws.search_text(self.root, query, glob=glob, regex=regex, case=case, limit=min(int(limit or 120), 300))
         from .skills import is_skill_path
-        hits = [hit for hit in hits if not is_skill_path(self.root, hit.path)]
+        hits=ws.search_text(self.root,query,glob=glob,regex=regex,case=case,
+                            limit=min(int(limit or 120),300),
+                            exclude=lambda path:is_skill_path(self.root,path))
         if not hits:
-            return f"Нічого не знайдено за «{query}»."
+            return "Нічого не знайдено."
         lines = [f"{ws.relative_to_root(self.root, hit.path)}:{hit.line}: {hit.text}" for hit in hits]
         return f"Знайдено {len(hits)} збігів:\n" + "\n".join(lines)
 
