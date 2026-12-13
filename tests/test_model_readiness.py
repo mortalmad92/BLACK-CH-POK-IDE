@@ -789,3 +789,52 @@ class TurnImageOwnershipTests(unittest.TestCase):
             session._capture_images.add("capture.png")
             session.finish_image_turn()
             self.assertEqual(session.pending_images,["draft.png"])
+
+
+class GeminiContinuationTests(unittest.TestCase):
+    def test_native_function_signature_and_identity_roundtrip(self):
+        from blackchpok_ide import provider_adapters as p
+        response={"candidates":[{"content":{"parts":[
+            {"functionCall":{"name":"read_file","args":{"path":"a.py"},"id":"call_42"},
+             "thoughtSignature":"opaque-provider-signature"},
+            {"functionCall":{"name":"read_file","args":{"path":"b.py"},"id":"real-2"}}
+        ]},"finishReason":"STOP"}]}
+        content,calls,reason,thought=p.gemini_result_split(response)
+        messages=[{"role":"user","content":"inspect"},
+                  {"role":"assistant","content":content,"tool_calls":calls},
+                  {"role":"tool","name":"read_file","tool_call_id":"call_42","content":"A"},
+                  {"role":"tool","name":"read_file","tool_call_id":"real-2","content":"B"}]
+        result=p.gemini_payload(messages)["contents"]
+        self.assertEqual(result[1]["parts"],response["candidates"][0]["content"]["parts"])
+        self.assertEqual([part["functionResponse"]["id"] for part in result[2]["parts"]],["call_42","real-2"])
+
+    def test_synthetic_id_not_sent_as_native_identity(self):
+        from blackchpok_ide import provider_adapters as p
+        response={"candidates":[{"content":{"parts":[{"functionCall":{"name":"read_file","args":{}}}]}}]}
+        _,calls,_,_=p.gemini_result_split(response)
+        result=p.gemini_payload([{"role":"assistant","content":"","tool_calls":calls},
+                                 {"role":"tool","name":"read_file","tool_call_id":calls[0]["id"],"content":"ok"}])["contents"]
+        self.assertNotIn("id",result[0]["parts"][0]["functionCall"])
+        self.assertNotIn("thoughtSignature",result[0]["parts"][0])
+        self.assertNotIn("id",result[1]["parts"][0]["functionResponse"])
+
+    def test_no_recursive_signature_injection_into_other_provider_arguments(self):
+        from blackchpok_ide import llm_client
+        client=llm_client.LLMClient("http://127.0.0.1:8080/v1",model="fixture")
+        payload={"messages":[{"role":"assistant","tool_calls":[{"id":"fixture","function":{"name":"fixture","arguments":"{}"}}]}],
+                 "nested":{"tool_calls":[{"arbitrary":"data"}]}}
+        original=json.loads(json.dumps(payload))
+        with patch.object(llm_client.urllib.request,"urlopen") as opened:
+            client._open("http://127.0.0.1:8080/v1/chat/completions",payload)
+            self.assertEqual(json.loads(opened.call_args.args[0].data),original)
+        self.assertEqual(payload,original)
+
+    def test_stream_keeps_explicit_call_prefix_identity(self):
+        import io
+        from blackchpok_ide import llm_client
+        client=llm_client.LLMClient("https://generativelanguage.googleapis.com/v1beta",model="fixture")
+        response={"candidates":[{"content":{"parts":[{"functionCall":{"name":"read_file","args":{},"id":"call_42"},"thoughtSignature":"fixture"}]},"finishReason":"STOP"}]}
+        with patch.object(llm_client.urllib.request,"urlopen",return_value=io.BytesIO(("data: "+json.dumps(response)+"\n\n").encode())):
+            result=client.chat_stream([{"role":"user","content":"inspect"}])
+        self.assertEqual(result.tool_calls[0]["id"],"call_42")
+        self.assertEqual(result.tool_calls[0]["extra_content"]["google"]["thought_signature"],"fixture")

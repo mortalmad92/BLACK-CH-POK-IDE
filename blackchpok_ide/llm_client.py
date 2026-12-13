@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-02/05 Anthropic, Gemini and OpenAI SSE terminal state, tool identity and argument integrity.
 # Pass 46: bounded image preparation and no implicit sibling file writes.
+# Pass 49: remove recursive synthetic signature injection; distinguish actual Gemini call IDs.
 # Remaining: nonstreaming, embedded runtime, retry/cancellation, native Gemini thought signatures, context budget and caller integration.
 """Клієнт до LLM без зовнішніх залежностей (лише stdlib).
 
@@ -22,25 +23,6 @@ from __future__ import annotations
 
 import base64
 import json
-
-def _inject_gemini_thought_sig(obj):
-    # SKIP_THOUGHT_SIG_UNIVERSAL
-    if isinstance(obj, dict):
-        tcs = obj.get("tool_calls")
-        if isinstance(tcs, list):
-            for tc in tcs:
-                if isinstance(tc, dict):
-                    ec = tc.setdefault("extra_content", {})
-                    if isinstance(ec, dict):
-                        gg = ec.setdefault("google", {})
-                        if isinstance(gg, dict) and "thought_signature" not in gg:
-                            gg["thought_signature"] = "skip_thought_signature_validator"
-        for v in obj.values():
-            _inject_gemini_thought_sig(v)
-    elif isinstance(obj, list):
-        for item in obj:
-            _inject_gemini_thought_sig(item)
-    return obj
 
 import logging
 import re
@@ -364,7 +346,7 @@ def _extract_numbered_list_calls(content: str, names: set[str]) -> list[dict[str
             "type": "function",
             "function": {
                 "name": name,
-                "arguments": json.dumps(_inject_gemini_thought_sig(arguments), ensure_ascii=False),
+                "arguments": json.dumps(arguments, ensure_ascii=False),
             },
         })
     return calls
@@ -550,7 +532,7 @@ def _as_tool_calls(candidate: Any, names: set[str]) -> list[dict[str, Any]]:
         arguments = {}
     return [{
         "type": "function",
-        "function": {"name": name, "arguments": json.dumps(_inject_gemini_thought_sig(arguments), ensure_ascii=False)},
+        "function": {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)},
     }]
 
 
@@ -817,7 +799,7 @@ def _human_error_body(body: str) -> str:
         # JSON розібрався, але повідомлення немає — віддаємо
         # розшифрований текст, щоб не показувати escape-послідовності.
         try:
-            return json.dumps(_inject_gemini_thought_sig(data), ensure_ascii=False)[:800]
+            return json.dumps(data, ensure_ascii=False)[:800]
         except (TypeError, ValueError):
             return text[:800]
     return message[:800]
@@ -965,14 +947,7 @@ class LLMClient:
     # ── HTTP ───────────────────────────────────────────────────────────────
     def _open(self, url: str, payload: dict[str, Any] | None, *, method: str = "POST"):
         """Відкрити з'єднання з правильними заголовками (спільне для всіх)."""
-        # GEMINI_SIG_FIX
-        if 'googleapis.com' in str(locals().get('url', '') or locals().get('endpoint', '')):
-            for _msg in (payload.get('messages') or []):
-                if isinstance(_msg, dict) and isinstance(_msg.get('tool_calls'), list):
-                    for _tc in _msg['tool_calls']:
-                        if isinstance(_tc, dict):
-                            _tc.setdefault('extra_content', {}).setdefault('google', {}).setdefault('thought_signature', 'skip_thought_signature_validator')
-        data = json.dumps(_inject_gemini_thought_sig(payload), ensure_ascii=False).encode("utf-8") \
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8") \
             if payload is not None else None
         request = urllib.request.Request(url, data=data, method=method)
         for name, value in self.adapter.headers(self.api_key).items():
@@ -1428,7 +1403,7 @@ class LLMClient:
             raise AttachmentError(str(exc)) from exc
         url = self.adapter.url(self.base_url, self.adapter.chat_path, self.api_key)
         request = urllib.request.Request(
-            url, data=json.dumps(_inject_gemini_thought_sig(payload), ensure_ascii=False).encode("utf-8"),
+            url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             method="POST")
         for name, value in self.adapter.headers(self.api_key).items():
             request.add_header(name, value)
@@ -1607,7 +1582,7 @@ class LLMClient:
         path = provider_adapters.gemini_chat_path(self.model, stream=True)
         url = self.adapter.url(self.base_url, path, self.api_key)
         request = urllib.request.Request(
-            url, data=json.dumps(_inject_gemini_thought_sig(payload), ensure_ascii=False).encode("utf-8"),
+            url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             method="POST")
         for name, value in self.adapter.headers(self.api_key).items():
             request.add_header(name, value)
@@ -1664,7 +1639,7 @@ class LLMClient:
                         # Older Gemini responses omit provider IDs. Generated IDs
                         # must be unique across the whole stream, not each chunk.
                         identity=call["id"]
-                        if re.fullmatch(r"call_[0-9]+",identity):
+                        if provider_adapters.gemini_call_metadata(call).get("native_call_id") is None:
                             call["id"]=f"call_{len(calls)}"
                         if any(old["id"]==call["id"] for old in calls):
                             raise LLMError("Duplicate Gemini tool identity")
@@ -1774,6 +1749,8 @@ class LLMClient:
             detail = (data.get("error") or {}).get("message") or str(data)[:300]
             raise LLMError(f"Gemini: {secrets.redact(str(detail))}")
         content, calls, stop, thought = provider_adapters.gemini_result_split(data)
+        if len(calls)>128 or len({call["id"] for call in calls})!=len(calls):
+            raise LLMError("Invalid Gemini tool identity batch")
         usage = provider_adapters.gemini_usage(data)
         if not calls and tools and content:
             recovered = extract_tool_calls(content, tools, known_tools)
@@ -1872,7 +1849,7 @@ class LLMClient:
 
         url = self.adapter.url(self.base_url, self.adapter.chat_path, self.api_key)
         request = urllib.request.Request(
-            url, data=json.dumps(_inject_gemini_thought_sig(payload), ensure_ascii=False).encode("utf-8"),
+            url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             method="POST")
         for name, value in self.adapter.headers(self.api_key).items():
             request.add_header(name, value)
@@ -2129,7 +2106,7 @@ class LLMClient:
             "stream": True,
         }
         url = f"{self.base_url}/chat/completions"
-        request = urllib.request.Request(url, data=json.dumps(_inject_gemini_thought_sig(payload)).encode("utf-8"), method="POST")
+        request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), method="POST")
         request.add_header("Content-Type", "application/json")
         if self.api_key:
             request.add_header("Authorization", f"Bearer {self.api_key}")

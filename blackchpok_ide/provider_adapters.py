@@ -1,7 +1,8 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-05 SEC-01 provider URL, payload, Anthropic SSE and Gemini function identity.
 # Pass 45: bounded validated native inline image payloads; reject unsupported or silently discarded attachments.
-# Remaining: native Gemini thought-signature roundtrip and live compatibility; other provider request paths.
+# Pass 49: native Gemini function-call signatures and explicit provider IDs roundtrip.
+# Remaining: signed non-call parts, provider switching, full streaming/live compatibility.
 """Адаптери провайдерів: справжні HTTP-протоколи, а не «всі схожі на OpenAI».
 
 Навіщо цей шар. Раніше програма надсилала ОДИН формат запиту (OpenAI
@@ -636,6 +637,19 @@ def _gemini_inline(url: str,budget=None) -> dict[str, Any]:
     return {"inline_data":{"mime_type":mime,"data":payload}}
 
 
+def gemini_call_metadata(call):
+    """Bound opaque provider continuation metadata; never invent a signature."""
+    metadata=call.get("extra_content")
+    google=metadata.get("google") if isinstance(metadata,dict) else None
+    return google if isinstance(google,dict) else {}
+
+
+def checked_gemini_signature(value):
+    if not isinstance(value,str) or not 1<=len(value)<=524288:
+        raise ValueError("Invalid Gemini thought signature")
+    return value
+
+
 def gemini_payload(messages: list[dict[str, Any]], *,
                    temperature: float = 0.2,
                    max_tokens: int = 4096,
@@ -644,6 +658,8 @@ def gemini_payload(messages: list[dict[str, Any]], *,
     validate_message_images(messages or [])
     system_parts: list[str] = []
     contents: list[dict[str, Any]] = []
+    call_identities={}
+    signature_chars=0
     image_budget=[0,0]
     for message in messages or []:
         if not isinstance(message, dict):
@@ -656,13 +672,21 @@ def gemini_payload(messages: list[dict[str, Any]], *,
                 system_parts.append(text)
             continue
         if role == "tool":
-            contents.append({
-                "role": "user",
-                "parts": [{"functionResponse": {
-                    "name": str(message.get("name") or "tool"),
-                    "response": {"result": text},
-                }}],
-            })
+            name=str(message.get("name") or "tool")
+            response={"name":name,"response":{"result":text}}
+            recorded=call_identities.get(message.get("tool_call_id"))
+            if recorded is not None:
+                expected,identity=recorded
+                if expected!=name:
+                    raise ValueError("Gemini tool response name mismatch")
+                if identity is not None:
+                    response["id"]=identity
+            part={"functionResponse":response}
+            if contents and contents[-1]["role"]=="user" and all(
+                    "functionResponse" in item for item in contents[-1]["parts"]):
+                contents[-1]["parts"].append(part)
+            else:
+                contents.append({"role":"user","parts":[part]})
             continue
         parts: list[dict[str, Any]] = _gemini_parts(content,image_budget)
         calls = message.get("tool_calls")
@@ -673,10 +697,23 @@ def gemini_payload(messages: list[dict[str, Any]], *,
                 function = call.get("function") or {}
                 arguments = function.get("arguments")
                 parsed=_tool_arguments(arguments)
-                parts.append({"functionCall": {
-                    "name": str(function.get("name") or ""),
-                    "args": parsed,
-                }})
+                name=str(function.get("name") or "")
+                metadata=gemini_call_metadata(call)
+                native_id=metadata.get("native_call_id")
+                function_call={"name":name,"args":parsed}
+                if native_id is not None:
+                    if type(native_id) is not str or not 1<=len(native_id)<=256:
+                        raise ValueError("Invalid Gemini native call identity")
+                    function_call["id"]=native_id
+                part={"functionCall":function_call}
+                if "thought_signature" in metadata:
+                    signature=checked_gemini_signature(metadata["thought_signature"])
+                    signature_chars+=len(signature)
+                    if signature_chars>2*1024*1024:
+                        raise ValueError("Gemini signature budget exceeded")
+                    part["thoughtSignature"]=signature
+                parts.append(part)
+                call_identities[call.get("id")]=(name,native_id)
         if not parts:
             continue
         contents.append({"role": "model" if role == "assistant" else "user",
@@ -781,6 +818,9 @@ def gemini_result_split(
             identity=call.get("id")
             if identity is not None and (type(identity) is not str or not 1<=len(identity)<=256):
                 raise ValueError("Invalid Gemini function identity")
+            google={"native_call_id":identity}
+            if "thoughtSignature" in part:
+                google["thought_signature"]=checked_gemini_signature(part["thoughtSignature"])
             calls.append({
                 "id": identity or f"call_{len(calls)}",
                 "type": "function",
@@ -789,6 +829,7 @@ def gemini_result_split(
                     "arguments": json.dumps(arguments,
                                             ensure_ascii=False),
                 },
+                "extra_content":{"google":google},
             })
     reason=str(first.get("finishReason") or "")
     if not first and (data.get("promptFeedback") or data.get("error")):
