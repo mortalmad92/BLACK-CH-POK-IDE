@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-13T09:41:24+00:00",
-  "last_code_sha": "07220982f009d24ccc75489bcb383d2950734096",
+  "updated_at": "2026-12-13T09:50:17+00:00",
+  "last_code_sha": "a09eca678012170938f752fb62ab2948f9b65575",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -2018,6 +2018,30 @@
       "observed_at": "2026-12-13T09:38:02+00:00",
       "environment": "GitHub Actions project handoff gate",
       "summary": "Checkpoint gate rejected product changes without a matching durable state update. Validator tests passed; new checkpoint must be checked by fresh CI."
+    },
+    {
+      "id": "guardian-static-first-layer",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "a09eca678012170938f752fb62ab2948f9b65575",
+      "subject_tree_sha": "90bd6f406e8331bc5bc6ac1e14d08720177f96ed",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/a09eca678012170938f752fb62ab2948f9b65575",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T09:50:17+00:00",
+      "environment": "GitHub source changes and synthetic regression fixtures; execution pending",
+      "summary": "Bounded skill reads, unsafe content exclusion, no system authority, refreshed selection, fail-closed queued skill dispatch, agent command and custom Python preflight. Static rules are not an antivirus or sandbox; indirect execution and OS containment remain open."
     }
   ],
   "requirements": [
@@ -3182,9 +3206,37 @@
         "tests/test_project_results.py",
         "tests/test_workspace_dock.py"
       ]
+    },
+    {
+      "id": "GUARDIAN-SKILL-EXECUTION",
+      "title": "Guardian untrusted skill and execution preflight",
+      "status": "review",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "next_action": "Verify exact candidate CI; extend to OS-backed sandbox, owner-approved content hashes, attached files and managed process/dependency execution. Preserve existing permissions and physical acceptance gates.",
+      "blocker": "New synthetic tests and cross-platform CI not yet observed; static rules do not establish malware absence.",
+      "evidence_ids": [
+        "guardian-static-first-layer"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/skill_security.py",
+        "blackchpok_ide/skills.py",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/agent_tools.py",
+        "blackchpok_ide/permissions.py",
+        "blackchpok_ide/extensions.py",
+        "blackchpok_ide/main_window.py",
+        "tests/test_skill_guardian.py",
+        "run_tests.py"
+      ]
     }
   ],
-  "active_work_item": "S1-LIVE-WORKSPACE-BINDING",
+  "active_work_item": "GUARDIAN-SKILL-EXECUTION",
   "partial_work": [
     {
       "work_item": "DOCS-PUBLISH-FULL",
@@ -3197,7 +3249,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "07220982f009d24ccc75489bcb383d2950734096",
+    "expected_ref": "a09eca678012170938f752fb62ab2948f9b65575",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
