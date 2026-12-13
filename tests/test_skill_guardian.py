@@ -51,6 +51,33 @@ class GuardianTests(unittest.TestCase):
                 self.assertFalse((self.root / "escape.md").exists())
                 self.assertEqual(list(self.path.parent.parent.iterdir()), [self.path.parent])
 
+    def test_skill_influenced_action_requires_host_review_in_full_mode(self):
+        import threading
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide.agent import AgentRunner
+        runner = AgentRunner.__new__(AgentRunner)
+        runner._turn_runtime_current = lambda: True
+        runner._cancel = threading.Event()
+        runner.tools_enabled = True
+        runner.permission_mode = permissions.FULL
+        runner.workspace = self.root
+        runner.registry = SimpleNamespace(guardian_review=Mock(return_value=False))
+        runner.session = SimpleNamespace(messages=[
+            {"role": "tool", "name": "read_skill", "content": "synthetic reference"}
+        ])
+        runner._dispatch_tool = Mock()
+        result = runner.call_tool("run_command", {"command": "echo fixture", "confirm": True})
+        self.assertFalse(result.ok)
+        self.assertTrue(result.details["not_executed"])
+        runner.registry.guardian_review.assert_called_once()
+        runner._dispatch_tool.assert_not_called()
+        self.assertTrue(runner._guardian_skill_exposed)
+        runner.session.messages.clear()
+        runner.registry.guardian_review = None
+        self.assertFalse(runner.call_tool("run_command", {"command": "echo fixture"}).ok)
+        runner._dispatch_tool.assert_not_called()
+
     def test_raw_read_and_search_do_not_expose_skill_content(self):
         from blackchpok_ide.agent_tools import ToolRegistry, ToolError
         registry = ToolRegistry(self.root)
