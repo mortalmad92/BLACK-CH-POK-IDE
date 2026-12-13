@@ -7,7 +7,7 @@ from pathlib import Path
 
 _PACKAGE = Path(__file__).resolve().parent
 _NAMES = ("skill_security.py", "endpoint_security.py", "guardian_sandbox.py",
-          "guardian_integrity.py", "guardian_quarantine.py", "guardian_launch.py", "web_server.py", "codemesh_sandbox.py", "skills.py", "skills_panel.py",
+          "guardian_integrity.py", "guardian_dependencies.py", "env_setup.py", "guardian_quarantine.py", "guardian_launch.py", "web_server.py", "codemesh_sandbox.py", "skills.py", "skills_panel.py",
           "permissions.py", "agent.py", "agent_tools.py", "extensions.py",
           "main_window.py", "selfrepair.py")
 _PROTECTED = tuple(_PACKAGE / name for name in _NAMES)

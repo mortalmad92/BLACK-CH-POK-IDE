@@ -355,5 +355,74 @@ class GuardianQuarantineTests(unittest.TestCase):
         self.assertTrue(unrelated.exists())
 
 
+class GuardianDependencyTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        scanner = patch("blackchpok_ide.endpoint_security.scan_findings", return_value=())
+        scanner.start()
+        self.addCleanup(scanner.stop)
+
+    def wheel(self, name="fixture.py", content=b"print('fixture')"):
+        import zipfile
+        path = self.root / "fixture-1.0-py3-none-any.whl"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr(name, content)
+        return path
+
+    def test_wheel_hash_binds_inspected_bytes(self):
+        import hashlib
+        from blackchpok_ide.guardian_dependencies import review_wheel
+        path = self.wheel()
+        self.assertEqual(review_wheel(path), hashlib.sha256(path.read_bytes()).hexdigest())
+
+    def test_traversal_and_executable_pth_are_blocked(self):
+        from blackchpok_ide.guardian_dependencies import review_wheel
+        for name, content in (("../outside.py", b"fixture"),
+                              ("startup.pth", b"import fixture\n")):
+            with self.subTest(name=name):
+                with self.assertRaises(PermissionError):
+                    review_wheel(self.wheel(name, content))
+        self.assertFalse((self.root.parent / "outside.py").exists())
+
+    def test_binary_member_endpoint_denial(self):
+        from blackchpok_ide.guardian_dependencies import review_wheel
+        with patch("blackchpok_ide.endpoint_security.scan_findings", side_effect=[(), ("amsi-malware",)]):
+            with self.assertRaises(PermissionError):
+                review_wheel(self.wheel("fixture.bin", b"synthetic"))
+
+    def test_setup_blocks_unknown_package_and_never_installs_rejected_wheel(self):
+        from blackchpok_ide import env_setup
+        with patch.object(env_setup, "pip_available", return_value=True), patch.object(env_setup, "_run") as run:
+            self.assertFalse(env_setup.install_package("--index-url=fixture").ok)
+            run.assert_not_called()
+            run.return_value = (0, "")
+            with patch("blackchpok_ide.guardian_dependencies.review_directory", side_effect=PermissionError):
+                self.assertFalse(env_setup.install_package("openai").ok)
+            run.assert_called_once()
+            self.assertIn("download", run.call_args.args[0])
+
+    def test_setup_installs_only_hash_pinned_local_wheels(self):
+        from blackchpok_ide import env_setup
+        def run(args, **kwargs):
+            if "download" in args:
+                folder = Path(args[args.index("--dest") + 1])
+                import zipfile
+                with zipfile.ZipFile(folder / "fixture-1.0-py3-none-any.whl", "w") as archive:
+                    archive.writestr("fixture.py", "print('fixture')")
+            else:
+                self.assertIn("--no-index", args)
+                self.assertIn("--no-deps", args)
+                self.assertIn("--require-hashes", args)
+                lock = Path(args[args.index("-r") + 1]).read_text(encoding="utf-8")
+                self.assertIn("file:", lock)
+                self.assertIn("--hash=sha256:", lock)
+            return 0, ""
+        with patch.object(env_setup, "pip_available", return_value=True), patch.object(env_setup, "_run", side_effect=run) as process:
+            self.assertTrue(env_setup.install_package("openai").ok)
+            self.assertEqual(process.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

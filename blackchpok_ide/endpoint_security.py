@@ -11,16 +11,22 @@ class _AmsiApiError(RuntimeError):
     """Only fixed API stage and HRESULT are permitted in diagnostic text."""
 
 
-def _amsi_result(text: str) -> int:
+def _amsi_result(text: str | bytes) -> int:
     import ctypes as c
     # Resolve the Windows system DLL, never a workspace-supplied DLL.
     dll = c.WinDLL("amsi.dll", winmode=0x800)
     initialize = dll.AmsiInitialize
     initialize.argtypes = [c.c_wchar_p, c.POINTER(c.c_void_p)]
     initialize.restype = c.c_long
-    scan = dll.AmsiScanString
-    scan.argtypes = [c.c_void_p, c.c_wchar_p, c.c_wchar_p, c.c_void_p,
-                     c.POINTER(c.c_uint32)]
+    binary = isinstance(text, bytes)
+    if binary:
+        scan = dll.AmsiScanBuffer
+        scan.argtypes = [c.c_void_p, c.c_void_p, c.c_uint32, c.c_wchar_p,
+                         c.c_void_p, c.POINTER(c.c_uint32)]
+    else:
+        scan = dll.AmsiScanString
+        scan.argtypes = [c.c_void_p, c.c_wchar_p, c.c_wchar_p, c.c_void_p,
+                         c.POINTER(c.c_uint32)]
     scan.restype = c.c_long
     close = dll.AmsiUninitialize
     close.argtypes = [c.c_void_p]
@@ -31,7 +37,11 @@ def _amsi_result(text: str) -> int:
         raise _AmsiApiError(f"AMSI initialization failed (HRESULT 0x{hr & 0xffffffff:08x})")
     try:
         result = c.c_uint32(0xFFFFFFFF)
-        hr = scan(context, text, "Guardian input", None, c.byref(result))
+        if binary:
+            buffer = c.create_string_buffer(text)
+            hr = scan(context, buffer, len(text), "Guardian artifact", None, c.byref(result))
+        else:
+            hr = scan(context, text, "Guardian input", None, c.byref(result))
         if hr != 0:
             raise _AmsiApiError(f"AMSI scan failed (HRESULT 0x{hr & 0xffffffff:08x})")
         return result.value
@@ -39,7 +49,7 @@ def _amsi_result(text: str) -> int:
         close(context)
 
 
-def scan_findings(text: str) -> tuple[str, ...]:
+def scan_findings(text: str | bytes) -> tuple[str, ...]:
     """Fail closed for Windows approval boundaries if AMSI cannot scan.
 
     On other OSes, no platform scanner is implemented here. Static rules and
@@ -47,7 +57,10 @@ def scan_findings(text: str) -> tuple[str, ...]:
     """
     if sys.platform != "win32":
         return ()
-    if "\x00" in text or len(text) > 128 * 1024:
+    if isinstance(text, bytes):
+        if not text or len(text) > 64 * 1024 * 1024:
+            return ("amsi-invalid-input",)
+    elif "\x00" in text or len(text) > 128 * 1024:
         return ("amsi-invalid-input",)
     try:
         result = _amsi_result(text)

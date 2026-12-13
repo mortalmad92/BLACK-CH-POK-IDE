@@ -20,6 +20,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Optional
@@ -358,7 +359,7 @@ class StepResult:
     opened_page: bool = False
 
 
-def _run(command: list[str], *, timeout: int) -> tuple[int, str]:
+def _run(command: list[str], *, timeout: int, cwd=None, env=None) -> tuple[int, str]:
     """Виконати команду й повернути (код, вивід). Помилки — у вивід."""
     try:
         proc = subprocess.run(
@@ -369,6 +370,7 @@ def _run(command: list[str], *, timeout: int) -> tuple[int, str]:
             errors="replace",
             timeout=timeout,
             creationflags=_NO_WINDOW,
+            cwd=cwd, env=env,
         )
     except subprocess.TimeoutExpired:
         return -1, f"Перевищено час очікування ({timeout} с)."
@@ -385,7 +387,7 @@ def install_package(
     *,
     on_status: Optional[Callable[[str], None]] = None,
 ) -> StepResult:
-    """Поставити пакет Python через ``pip install`` (з урахуванням PEP 668 на Linux/macOS)."""
+    """Download wheels, inspect them, then install exact hash-pinned local files."""
     clean = (package or "").strip()
     if not clean:
         return StepResult(clean, False, "Порожнє ім'я пакета.")
@@ -394,15 +396,39 @@ def install_package(
             clean, False,
             "pip недоступний у цьому середовищі  встанови пакет вручну "
             "або запусти IDE з коду з .venv.")
-    _status(on_status, f"Встановлюю {clean}")
-    code, output = _run(
-        [sys.executable, "-m", "pip", "install", "--upgrade", clean],
-        timeout=PIP_TIMEOUT)
-    if code != 0 and "externally-managed-environment" in (output or "").lower():
-        code, output = _run(
-            [sys.executable, "-m", "pip", "install", "--upgrade",
-             "--break-system-packages", clean],
-            timeout=PIP_TIMEOUT)
+    from . import guardian_dependencies
+    import zipfile
+    # This setup surface is for the IDE's declared packages, not arbitrary
+    # workspace requirements, URLs, indexes or pip options.
+    if clean not in {req.package for req in REQUIREMENTS}:
+        return StepResult(clean, False, "Guardian: package not in IDE setup catalog.")
+    child_env = {key: value for key, value in os.environ.items()
+                 if not key.upper().startswith(("PIP_", "PYTHON"))}
+    child_env["PIP_CONFIG_FILE"] = os.devnull
+    prefix = [sys.executable, "-I", "-m", "pip", "--disable-pip-version-check", "--no-input"]
+    try:
+        with tempfile.TemporaryDirectory(prefix="blackchpok-wheels-") as stage:
+            folder = Path(stage) / "wheels"
+            folder.mkdir()
+            _status(on_status, f"Guardian: download and inspect {clean}")
+            code, output = _run(prefix + ["download", "--only-binary=:all:",
+                                          "--index-url", "https://pypi.org/simple",
+                                          "--dest", str(folder), clean],
+                                timeout=PIP_TIMEOUT, cwd=stage, env=child_env)
+            if code != 0:
+                return StepResult(clean, False, "Guardian: wheel download failed.", output)
+            reviewed = guardian_dependencies.review_directory(folder)
+            lock = Path(stage) / "reviewed.txt"
+            lock.write_text("".join(path.as_uri() + " --hash=sha256:" + digest + "\n"
+                                    for path, digest in reviewed), encoding="utf-8")
+            _status(on_status, f"Guardian: install reviewed wheels for {clean}")
+            code, output = _run(prefix + ["install", "--no-index", "--no-deps",
+                                          "--only-binary=:all:", "--require-hashes",
+                                          "-r", str(lock)],
+                                timeout=PIP_TIMEOUT, cwd=stage, env=child_env)
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, NotImplementedError):
+        LOG.warning("Guardian blocked staged Python dependency installation")
+        return StepResult(clean, False, "Guardian: wheel inspection failed or blocked.")
     if code == 0:
         return StepResult(clean, True, f"{clean}: встановлено.", output)
     tail = output[-400:] if output else "без виводу"

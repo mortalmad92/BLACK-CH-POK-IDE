@@ -1,0 +1,102 @@
+"""Bounded inspection of staged Python wheels; never extract or import them.
+
+Hash-pinned local installation binds pip to the scanned archive bytes.
+This is not publisher authentication, vulnerability scanning or an OS sandbox.
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import stat
+import unicodedata
+import zipfile
+from pathlib import Path, PurePosixPath
+
+from . import endpoint_security, skill_security
+
+MAX_WHEEL = 64 * 1024 * 1024
+MAX_EXPANDED = 512 * 1024 * 1024
+MAX_MEMBER = 64 * 1024 * 1024
+MAX_MEMBERS = 20000
+MAX_WHEELS = 128
+MAX_TOTAL = 512 * 1024 * 1024
+_EXECUTABLE_TEXT = frozenset({".py", ".pyw", ".ps1", ".bat", ".cmd", ".sh", ".pth"})
+
+
+def review_wheel(path: Path) -> str:
+    """Return SHA-256 of the exact archive inspected or raise on denial."""
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or getattr(info, "st_file_attributes", 0) & 0x400):
+        raise PermissionError("wheel-not-regular")
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_WHEEL + 1)
+    if not raw or len(raw) > MAX_WHEEL:
+        raise PermissionError("wheel-size-limit")
+    if endpoint_security.scan_findings(raw):
+        raise PermissionError("wheel-endpoint-block")
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        members = archive.infolist()
+        if len(members) > MAX_MEMBERS:
+            raise PermissionError("wheel-member-limit")
+        names = set()
+        total = 0
+        for member in members:
+            name = member.orig_filename
+            parts = name.rstrip("/").split("/")
+            if (not name or "\\" in name or ":" in name
+                    or any(p in ("", ".", "..") or p.rstrip(" .") != p for p in parts)
+                    or any(unicodedata.category(c).startswith("C") for c in name)):
+                raise PermissionError("wheel-unsafe-path")
+            key = unicodedata.normalize("NFKC", name.rstrip("/")).casefold()
+            if key in names:
+                raise PermissionError("wheel-duplicate-path")
+            names.add(key)
+            mode = (member.external_attr >> 16) & 0xffff
+            if stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR) or member.flag_bits & 1:
+                raise PermissionError("wheel-special-or-encrypted-entry")
+            if member.is_dir():
+                continue
+            total += member.file_size
+            if member.file_size > MAX_MEMBER or total > MAX_EXPANDED:
+                raise PermissionError("wheel-expanded-size-limit")
+            with archive.open(member) as stream:
+                data = stream.read(MAX_MEMBER + 1)
+            if len(data) != member.file_size or len(data) > MAX_MEMBER:
+                raise PermissionError("wheel-member-size-mismatch")
+            if data and endpoint_security.scan_findings(data):
+                raise PermissionError("wheel-member-endpoint-block")
+            suffix = PurePosixPath(name).suffix.lower()
+            if suffix in _EXECUTABLE_TEXT:
+                # Python wheels can contain non-UTF8 source. The endpoint scan
+                # covers bytes; apply static checks when source is decodable.
+                try:
+                    text = data.decode("utf-8-sig")
+                except UnicodeError:
+                    if suffix == ".pth":
+                        raise PermissionError("wheel-pth-encoding")
+                    continue
+                if suffix == ".pth" and any(
+                    line.startswith(("import ", "import\t")) for line in text.splitlines()
+                ):
+                    raise PermissionError("wheel-executable-pth")
+                # Avoid treating ordinary large source files as oversized shell commands.
+                if len(text) <= skill_security.MAX_COMMAND_CHARS and skill_security.command_findings(text):
+                    raise PermissionError("wheel-static-block")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def review_directory(folder: Path) -> list[tuple[Path, str]]:
+    files = list(folder.iterdir())
+    if not files or len(files) > MAX_WHEELS:
+        raise PermissionError("wheel-count-limit")
+    reviewed = []
+    total = 0
+    for path in sorted(files):
+        if path.suffix.lower() != ".whl":
+            raise PermissionError("wheel-only-required")
+        total += path.lstat().st_size
+        if total > MAX_TOTAL:
+            raise PermissionError("wheel-batch-size-limit")
+        reviewed.append((path, review_wheel(path)))
+    return reviewed
