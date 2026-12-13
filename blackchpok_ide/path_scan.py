@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: IDE-02/06 single-pass path mentions with exact offsets, preserve absolute paths and trailing punctuation.
+# Scope: IDE-02/06 consume slash-heavy tokens linearly without ambiguous backtracking.
 """Лінійний пошук згадок файлів у тексті користувача.
 
 Навіщо окремий модуль. Раніше і ``task_plan``, і ``tool_router`` шукали
@@ -89,7 +89,7 @@ def _is_file_token(token: str) -> bool:
 
 # Consume an entire unquoted path in one pass. A file-looking directory
 # must not be emitted as a separate file, nor an absolute path as relative.
-_PATH_RE = re.compile(r"(?:[A-Za-z]:)?[\\/]*(?:[.\w-]+[\\/]+)*[.\w-]+", re.UNICODE)
+_PATH_RE = re.compile(r"(?:[A-Za-z]:)?[.\w\\/-]+", re.UNICODE)
 MAX_MENTION_LENGTH = 4096
 
 
@@ -102,9 +102,9 @@ def _iter_matches(text):
         if len(raw)>MAX_MENTION_LENGTH:
             continue
         # URI paths are not local workspace suggestions.
-        if match.start() and text[match.start()-1]==":":
+        if match.start() and text[match.start()-1]==":" and raw.startswith("//"):
             continue
-        if match.end()<len(text) and text[match.end()] in "\\/":
+        if raw.endswith(("\\","/")):
             continue
         clean=raw.rstrip(_TAIL)
         if not clean or not _is_file_token(re.split(r"[\\/]",clean)[-1]):

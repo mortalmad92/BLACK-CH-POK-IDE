@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-06/08 preserve diff content beginning with header markers and deduplicate file references in linear time.
 """Структуровані частини повідомлення: текст, код, diff, статус інструмента.
 
 Навіщо окремий шар, якщо є markdown:
@@ -106,8 +108,11 @@ class MessagePart:
             return cls(kind=kind, path=str(data.get("path") or ""),
                        summary=str(data.get("description") or ""))
         if kind == "tool_status":
+            status=data.get("status")
+            if status not in ("running","success","error"):
+                return None
             return cls(kind=kind, tool_name=str(data.get("toolName") or ""),
-                       status=str(data.get("status") or ""),
+                       status=status,
                        summary=str(data.get("summary") or ""))
         return cls(kind="text", content=str(data.get("content") or ""))
 
@@ -140,11 +145,13 @@ def build_parts(text: str, *, language_map: bool = True) -> list[MessagePart]:
 
     # Посилання на файли — окремими частинами, щоб UI міг зробити їх
     # клікабельними, не шукаючи регуляркою по готовому тексту.
+    seen=set()
     for match in _FILE_REF_RE.finditer(text or ""):
-        path = match.group(1).replace("\\", "/")
-        if any(item.kind == "file_reference" and item.path == path for item in parts):
+        path=match.group(1).replace("\\","/")
+        if path in seen:
             continue
-        parts.append(MessagePart(kind="file_reference", path=path))
+        seen.add(path)
+        parts.append(MessagePart(kind="file_reference",path=path))
     return parts
 
 
@@ -233,10 +240,11 @@ def parse_diff(old_text: str, new_text: str, *, context: int = 2) -> list[DiffLi
         lineterm="", n=max(0, int(context)),
     )
     rows: list[DiffLine] = []
-    for line in list(diff)[2:]:
-        if line.startswith("+") and not line.startswith("+++"):
+    from itertools import islice
+    for line in islice(diff,2,None):
+        if line.startswith("+"):
             rows.append(DiffLine("add", line[1:]))
-        elif line.startswith("-") and not line.startswith("---"):
+        elif line.startswith("-"):
             rows.append(DiffLine("del", line[1:]))
         else:
             rows.append(DiffLine("ctx", line))

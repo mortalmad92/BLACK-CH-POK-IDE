@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: IDE-05/06 SEC-01 bounded exact image reads, pixel and thumbnail budgets, cache identity; GIF preview needs Pillow.
+# Scope: IDE-05/06 restore bounded native GIF preview and verify cache revision after read.
 """Малі іконки зображень: прев'ю прикріплених файлів у композері.
 
 Навіщо окремий модуль. Донедавну смуга прикріплень показувала лише рядок
@@ -67,9 +67,9 @@ def can_show(path: Path | str) -> bool:
     малюнок смуги.
     """
     target = Path(path)
-    if _suffix(target)==".png":
+    if _suffix(target) in (".png",".gif"):
         return True
-    if _suffix(target) in (".gif",".jpg",".jpeg",".webp",".bmp"):
+    if _suffix(target) in (".jpg",".jpeg",".webp",".bmp"):
         return pillow_available()
     return False
 
@@ -83,7 +83,56 @@ def _read_image(target):
     return read_bounded_bytes(target,target.parent,limit=MAX_IMAGE_BYTES)
 
 
+def _gif_first_frame(raw):
+    """Return a bounded standalone first frame for preview, not animation."""
+    if len(raw)<14 or raw[:6] not in (b"GIF87a",b"GIF89a"):
+        return None
+    width,height=struct.unpack_from("<HH",raw,6)
+    if not _size_allowed(width,height):
+        return None
+    packed=raw[10]
+    pos=13+(3*(2**((packed&7)+1)) if packed&128 else 0)
+
+    def blocks(offset):
+        while offset<len(raw):
+            length=raw[offset]
+            offset+=1
+            if not length:
+                return offset
+            offset+=length
+        raise ValueError("Truncated GIF subblocks")
+
+    try:
+        while pos<len(raw):
+            kind=raw[pos]
+            pos+=1
+            if kind==0x21:  # extension label and bounded subblocks
+                if pos>=len(raw):
+                    return None
+                pos=blocks(pos+1)
+            elif kind==0x2c:
+                if pos+9>len(raw):
+                    return None
+                left,top,w,h,flags=struct.unpack_from("<HHHHB",raw,pos)
+                if not _size_allowed(w,h) or left+w>width or top+h>height:
+                    return None
+                pos+=9+(3*(2**((flags&7)+1)) if flags&128 else 0)
+                if pos>=len(raw) or not 2<=raw[pos]<=8:
+                    return None
+                end=blocks(pos+1)
+                return raw[:end]+b";"
+            else:
+                return None
+    except (ValueError,struct.error):
+        return None
+    return None
+
+
 def _preview(raw,max_px):
+    if raw.startswith((b"GIF87a",b"GIF89a")):
+        raw=_gif_first_frame(raw)
+        if raw is None:
+            return None
     try:
         from PIL import Image
         with warnings.catch_warnings():
@@ -129,14 +178,21 @@ def _fit_step(width: int, height: int, max_px: int) -> int:
 
 
 def _photo_from_tk(widget: Any, raw: bytes, max_px: int):
-    """PNG fallback for installations without Pillow, with bounded geometry."""
+    """PNG/GIF fallback for installations without Pillow."""
     import tkinter as tk
-    if (len(raw)<33 or raw[:8]!=b"\x89PNG\r\n\x1a\n"
-            or raw[8:16]!=b"\x00\x00\x00\x0dIHDR"
-            or not _size_allowed(*struct.unpack(">II",raw[16:24]))):
+    if raw.startswith((b"GIF87a",b"GIF89a")):
+        raw=_gif_first_frame(raw)
+        if raw is None:
+            return None
+        fmt="gif"
+    elif (len(raw)>=33 and raw[:8]==b"\x89PNG\r\n\x1a\n"
+          and raw[8:16]==b"\x00\x00\x00\x0dIHDR"
+          and _size_allowed(*struct.unpack(">II",raw[16:24]))):
+        fmt="png"
+    else:
         return None
     try:
-        photo=tk.PhotoImage(master=widget,data=raw,format="png")
+        photo=tk.PhotoImage(master=widget,data=raw,format=fmt)
     except tk.TclError as exc:
         LOG.debug("Tk image decode failed: %s", type(exc).__name__)
         return None
@@ -183,11 +239,14 @@ def load(widget: Any, path: Path | str, *, max_px: int = THUMB_PX,
         return cache[key]
     try:
         raw=_read_image(target)
+        current=target.lstat()
+        if stamp!=(current.st_dev,current.st_ino,current.st_size,current.st_mtime_ns,current.st_ctime_ns):
+            return None
     except (OSError,ValueError):
         return None
     data=_preview(raw,max_px)
     photo=_photo_from_png_bytes(widget,data) if data else None
-    if photo is None and not pillow_available() and _suffix(target)==".png":
+    if photo is None and not pillow_available() and _suffix(target) in (".png",".gif"):
         photo=_photo_from_tk(widget,raw,max_px)
     if cache is not None and photo is not None:
         if len(cache) >= CACHE_LIMIT:

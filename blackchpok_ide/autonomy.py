@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: IDE-02/05 preserve explicit autonomy defaults but reject malformed setting types without escalating.
 """Свобода дій моделі: скільки кроків і коли можна діяти без перепитування.
 
 Навіщо окремий шар, а не «більше кроків у налаштуваннях». Реальні скарги
@@ -151,7 +153,7 @@ _ALIASES: dict[str, str] = {
     "обережно": CAUTIOUS, "обережний": CAUTIOUS, "safe": CAUTIOUS,
     "careful": CAUTIOUS, "low": CAUTIOUS, "0": CAUTIOUS,
     "збалансовано": BALANCED, "звичайно": BALANCED, "normal": BALANCED,
-    "default": BALANCED, "medium": BALANCED, "1": BALANCED,
+    "default": DEFAULT_LEVEL, "medium": BALANCED, "1": BALANCED,
     "автономно": AUTONOMOUS, "автономний": AUTONOMOUS, "auto": AUTONOMOUS,
     "high": AUTONOMOUS, "2": AUTONOMOUS,
     "дослідник": EXPLORER, "досліджуй": EXPLORER, "explore": EXPLORER,
@@ -161,7 +163,11 @@ _ALIASES: dict[str, str] = {
 
 def normalise(key: str) -> str:
     """Привести назву рівня до відомого ключа (невідоме → типовий)."""
-    value = (key or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if key is None:
+        return DEFAULT_LEVEL
+    if not isinstance(key,str):
+        return CAUTIOUS
+    value=key.strip().lower().replace("-","_").replace(" ","_")
     if value in _BY_KEY:
         return value
     return _ALIASES.get(value, DEFAULT_LEVEL)
