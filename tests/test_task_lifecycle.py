@@ -88,11 +88,125 @@ class LifecycleTests(unittest.TestCase):
         from blackchpok_ide.task_lifecycle import Requirement
 
         result = TurnLifecycle().finish([
-            obs("write_file", changed_path="main.py"),
+            obs("write_file", changed_path="main.py", after_sha256="revision-a"),
+            obs("read_file", read_path="main.py", read_sha256="revision-a"),
             obs("run_command", exit_code=0),
         ], returned=True, requirements=set(Requirement))
         self.assertEqual(result.status, Status.RESULT_READY)
         self.assertEqual(result.missing_requirements, ())
+
+    def test_readback_must_follow_latest_revision_and_cover_every_changed_file(self):
+        from blackchpok_ide.task_lifecycle import Requirement, missing_evidence
+        req = {Requirement.FILE_READBACK}
+        read = obs("read_file", read_path="main.py", read_sha256="a")
+        write = obs("write_file", changed_path="main.py", after_sha256="a")
+        self.assertEqual(missing_evidence(collect([read, write]), req), ("file_readback",))
+        self.assertFalse(missing_evidence(collect([write, read]), req))
+        stale = obs("read_file", read_path="main.py", read_sha256="a", duplicate=True)
+        self.assertTrue(missing_evidence(collect([write, stale]), req))
+        self.assertTrue(missing_evidence(collect([write, read,
+            obs("edit_file", changed_path="main.py", after_sha256="b")]), req))
+        self.assertTrue(missing_evidence(collect([write, read,
+            obs("write_file", changed_path="other.py", after_sha256="c")]), req))
+        wrapped = obs("run_tool", effective_tool="read_file", read_path="main.py", read_sha256="a")
+        self.assertFalse(missing_evidence(collect([write, wrapped]), req))
+
+    def test_readback_accepts_mixed_write_and_observed_deletion(self):
+        from blackchpok_ide.task_lifecycle import Requirement
+        rows = [
+            obs("write_file", changed_path="new.py", after_sha256="new-revision"),
+            obs("delete_file", changed_path="old.py", change_verified=True, changed=True,
+                before_state="present", after_state="missing"),
+            obs("read_file", read_path="new.py", read_sha256="new-revision"),
+        ]
+        result = TurnLifecycle().finish(rows, returned=True, requirements={
+            Requirement.FILE_CHANGE, Requirement.FILE_READBACK})
+        self.assertEqual(result.status, Status.RESULT_READY)
+        self.assertEqual(result.evidence.readback_paths, ("new.py",))
+        self.assertEqual(result.as_dict()["deleted_paths"], ["old.py"])
+
+    def test_readback_does_not_trust_an_unverified_deletion(self):
+        from blackchpok_ide.task_lifecycle import Requirement, missing_evidence
+        prefix = [obs("write_file", changed_path="old.py", after_sha256="old-revision")]
+        for details in ({}, {"after_state": "missing"},
+                        {"change_verified": False, "changed": True,
+                         "before_state": "present", "after_state": "missing"},
+                        {"change_verified": True, "changed": False,
+                         "before_state": "present", "after_state": "missing"},
+                        {"change_verified": True, "changed": True,
+                         "before_state": "unavailable", "after_state": "missing"}):
+            with self.subTest(details=details):
+                deletion = obs("delete_file", changed_path="old.py", **details)
+                self.assertEqual(missing_evidence(collect([*prefix, deletion]),
+                    {Requirement.FILE_READBACK}), ("file_readback",))
+
+    def test_recreated_or_unknown_file_invalidates_deletion_and_prior_readback(self):
+        from blackchpok_ide.task_lifecycle import Requirement, missing_evidence
+        from blackchpok_ide.file_evidence import FileState, describe_change
+        read = obs("read_file", read_path="main.py", read_sha256="a")
+        prefix = [
+            obs("write_file", changed_path="main.py", after_sha256="a"), read,
+            obs("delete_file", changed_path="main.py", change_verified=True, changed=True,
+                before_state="present", after_state="missing"),
+        ]
+        # Recreating identical bytes still requires a read after this mutation.
+        rewrite = obs("write_file", changed_path="main.py", after_state="present",
+                      after_sha256="a")
+        unknown_change = describe_change(FileState("main.py", "missing"),
+                                         FileState("main.py", "unavailable"))
+        self.assertNotIn("changed_path", unknown_change)
+        for latest in (rewrite, obs("write_file", changed_path="main.py",
+                                    after_state="unavailable"),
+                       obs("write_file", **unknown_change)):
+            with self.subTest(latest=latest.details):
+                rows = [*prefix, latest]
+                evidence = collect(rows)
+                self.assertEqual(evidence.deleted_paths, ())
+                self.assertEqual(evidence.readback_paths, ())
+                self.assertEqual(missing_evidence(evidence,
+                    {Requirement.FILE_READBACK}), ("file_readback",))
+        self.assertFalse(missing_evidence(collect([*prefix, rewrite, read]),
+                                         {Requirement.FILE_READBACK}))
+        stale = obs("read_file", read_path="main.py", read_sha256="a", duplicate=True)
+        self.assertTrue(missing_evidence(collect([*prefix, rewrite, stale]),
+                                        {Requirement.FILE_READBACK}))
+
+    def test_command_evidence_must_follow_last_observed_change(self):
+        from blackchpok_ide.task_lifecycle import Requirement, missing_evidence
+        req = {Requirement.FILE_CHANGE, Requirement.COMMAND_SUCCESS}
+        command = obs("run_command", exit_code=0)
+        write = obs("write_file", changed_path="main.py")
+        second = obs("edit_file", changed_path="other.py")
+        for rows in ([command, write], [write, command, second],
+                     [write, command, obs("edit_file", ok=False, changed_path="main.py")],
+                     [write, obs("run_command", exit_code=0, duplicate=True)]):
+            with self.subTest(rows=rows):
+                self.assertIn("command_success", missing_evidence(collect(rows), req))
+        evidence = collect([command, write, command, second, command])
+        self.assertEqual(evidence.successful_commands, 3)
+        self.assertEqual(evidence.commands_after_change, 1)
+        self.assertFalse(missing_evidence(evidence, req))
+        self.assertFalse(missing_evidence(collect([command]), {Requirement.COMMAND_SUCCESS}))
+
+    def test_command_evidence_rejects_unrelated_tools_and_failed_calls(self):
+        from blackchpok_ide.task_lifecycle import Requirement, missing_evidence
+        req = {Requirement.COMMAND_SUCCESS}
+        for item in (obs("read_file", exit_code=0), obs("run_command", exit_code=False),
+                     obs("run_command", exit_code=0, ok=False),
+                     obs("run_command", exit_code="0")):
+            self.assertTrue(missing_evidence(collect([item]), req))
+        wrapped = obs("run_tool", effective_tool="terminal_run", exit_code=0)
+        self.assertFalse(missing_evidence(collect([wrapped]), req))
+
+    def test_combined_contract_rejects_early_command_at_terminal_outcome(self):
+        from blackchpok_ide.task_lifecycle import Requirement
+        result = TurnLifecycle().finish([
+            obs("run_command", exit_code=0),
+            obs("edit_file", changed_path="main.py"),
+        ], returned=True, requirements={Requirement.FILE_CHANGE, Requirement.COMMAND_SUCCESS})
+        self.assertEqual(result.status, Status.PARTIAL)
+        self.assertEqual(result.missing_requirements, ("command_success",))
+        self.assertEqual(result.as_dict()["commands_after_change"], 0)
 
     def test_failed_write_with_effect_is_partial(self):
         result = TurnLifecycle().finish([
@@ -100,6 +214,343 @@ class LifecycleTests(unittest.TestCase):
         ], returned=False)
         self.assertEqual(result.status, Status.PARTIAL)
         self.assertEqual(result.evidence.changed_paths, ("main.py",))
+
+
+class QueueRecoveryTests(unittest.TestCase):
+    def test_recovered_step_checks_all_outputs_but_not_a_later_reference(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide.queue_engine import QueueTask
+        from blackchpok_ide.task_executor import TaskValidator
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "index.html").write_text("synthetic", encoding="utf-8")
+            validator = TaskValidator(lambda: root)
+            task = QueueTask(text="Create index.html. The HTML should link app.js.")
+            self.assertTrue(validator.validate(task, "Already exists").ok)
+            task.text = "Create index.html and app.js."
+            self.assertFalse(validator.validate(task, "Done", changed=["index.html"]).ok)
+
+    def test_required_output_uses_exact_workspace_path_in_both_validators(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide.main_window import BlackChpokIDE
+        from blackchpok_ide.queue_engine import QueueTask
+        from blackchpok_ide.task_executor import TaskValidator
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "app.js").touch()
+            task = QueueTask(text="Create assets/app.js")
+            window = SimpleNamespace(settings=SimpleNamespace(workspace=folder),
+                                     task_queue={task.id: task},
+                                     _file_exists_anywhere=BlackChpokIDE._file_exists_anywhere)
+            validator = TaskValidator(lambda: root)
+            for expected in (False, True):
+                self.assertEqual(validator.validate(task, "Done").ok, expected)
+                self.assertEqual(BlackChpokIDE._verify_task_result(
+                    window, "Done", task_id=task.id)[0], expected)
+                if not expected:
+                    (root / "assets").mkdir()
+                    (root / "assets" / "app.js").touch()
+
+    def test_restart_preserves_interrupted_task_and_blocks_dependents(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from blackchpok_ide import queue_engine as q, task_executor, task_planner
+        from blackchpok_ide.live_studio_state import local_snapshot
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "queue.json"
+            queue = q.TaskQueue(path)
+            first = queue.add("Create main.py", chat_id="one")
+            second = queue.add("Verify", chat_id="one")
+            second.depends_on = [first.id]
+            queue.mark_running(first.id)
+            first.files_changed = ["main.py"]
+            queue.save()
+            recovered = q.TaskQueue(path)
+            task = recovered.get(first.id)
+            self.assertEqual(task.status, q.PAUSED)
+            self.assertTrue(task.recovery_required)
+            self.assertEqual(task.attempts, 1)
+            self.assertEqual(task.files_changed, ["main.py"])
+            self.assertIsNone(recovered.next_pending(chat_id="one"))
+            self.assertEqual(local_snapshot(recovered, "one").nodes[0].state, "interrupted")
+            executor = task_executor.QueueExecutor(recovered)
+            self.assertIsNone(executor.start(task))
+            self.assertTrue(recovered.retry(task.id))
+            self.assertIn("Do not blindly repeat", task_planner.step_prompt(task))
+            self.assertEqual(recovered.next_pending(chat_id="one").id, task.id)
+            recovered.mark_running(task.id)
+            recovered.mark_done(task.id)
+            self.assertFalse(task.recovery_required)
+            self.assertEqual(recovered.next_pending(chat_id="one").id, second.id)
+
+    def test_resume_in_one_chat_preserves_other_interrupted_tasks(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import queue_engine as q, task_executor
+
+        with TemporaryDirectory() as folder:
+            queue = q.TaskQueue(Path(folder) / "queue.json")
+            tasks = [queue.add("Inspect output", chat_id=chat) for chat in ("one", "two")]
+            for task in tasks:
+                task.recovery_required = True
+                queue.mark_paused(task.id)
+            executor = task_executor.QueueExecutor(queue, chat_id_provider=lambda: "one")
+            self.assertTrue(executor.resume())
+            self.assertEqual(tasks[0].status, q.PENDING)
+            self.assertEqual(tasks[1].status, q.PAUSED)
+            self.assertIsNone(q.TaskQueue(queue.path).next_pending(chat_id="two"))
+
+    def test_inconclusive_recovery_keeps_dependents_for_manual_retry(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import queue_engine as q, task_executor
+
+        with TemporaryDirectory() as folder:
+            queue = q.TaskQueue(Path(folder) / "queue.json")
+            task = queue.add("Create missing.js")
+            dependent = queue.add("Check result", depends_on=[task.id])
+            task.recovery_required = True
+            executor = task_executor.QueueExecutor(queue, on_run_step=lambda *_: True)
+            executor.start(task)
+            executor.finish(True, "Done")
+            restored = q.TaskQueue(queue.path)
+            self.assertEqual(restored.get(task.id).status, q.FAILED)
+            self.assertTrue(restored.get(task.id).recovery_required)
+            self.assertEqual(restored.get(dependent.id).status, q.PENDING)
+            self.assertIsNone(restored.next_pending())
+
+    def test_retry_attempt_is_persisted_before_agent_dispatch(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import queue_engine as q, task_executor
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            queue = q.TaskQueue(root / "queue.json")
+            task = queue.add("Create missing.js")
+            attempts = []
+
+            def dispatch(task, prompt):
+                # Read a crash snapshot before any agent events are delivered.
+                snapshot = root / "snapshot.json"
+                snapshot.write_bytes(queue.path.read_bytes())
+                restored = q.TaskQueue(snapshot).get(task.id)
+                attempts.append((restored.attempts, restored.recovery_required))
+                return True
+
+            executor = task_executor.QueueExecutor(
+                queue, on_run_step=dispatch, validator=task_executor.TaskValidator(lambda: root))
+            executor.start(task)
+            executor.finish(True, "Done")
+            self.assertEqual(attempts, [(1, True), (2, True)])
+
+    def test_dispatch_exception_after_side_effect_preserves_dependency(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import queue_engine as q, task_executor
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            queue = q.TaskQueue(root / "queue.json")
+            task = queue.add("Record operation")
+            dependent = queue.add("Verify operation", depends_on=[task.id])
+            receipt = root / "operations.txt"
+
+            def dispatch(task, prompt):
+                with receipt.open("a", encoding="utf-8") as stream:
+                    stream.write("executed\n")
+                raise RuntimeError("Lost callback after write")
+
+            executor = task_executor.QueueExecutor(queue, on_run_step=dispatch)
+            self.assertIsNone(executor.start(task))
+            restored = q.TaskQueue(queue.path)
+            self.assertTrue(restored.get(task.id).recovery_required)
+            self.assertEqual(restored.get(task.id).status, q.PAUSED)
+            self.assertEqual(restored.get(dependent.id).status, q.PENDING)
+            self.assertIsNone(executor.next_task())
+            self.assertEqual(receipt.read_text(encoding="utf-8"), "executed\n")
+
+    def test_manual_stop_requires_recovery_before_resume(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from blackchpok_ide import queue_engine as q, task_executor, task_planner
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            queue = q.TaskQueue(root / "queue.json")
+            task = queue.add("Record operation", chat_id="one")
+            dependent = queue.add("Verify operation", chat_id="one", depends_on=[task.id])
+            receipt = root / "operations.txt"
+            def dispatch(task, prompt):
+                receipt.write_text("synthetic effect", encoding="utf-8")
+                return True
+
+            executor = task_executor.QueueExecutor(queue, on_run_step=dispatch,
+                                                   chat_id_provider=lambda: "one")
+            self.assertIsNotNone(executor.start(task))
+            self.assertTrue(executor.stop())
+            restored = q.TaskQueue(queue.path)
+            paused = restored.get(task.id)
+            self.assertEqual(paused.status, q.PAUSED)
+            self.assertTrue(paused.recovery_required)
+            self.assertEqual(paused.attempts, 1)
+            self.assertIsNone(restored.next_pending(chat_id="one"))
+            resumed = task_executor.QueueExecutor(restored, chat_id_provider=lambda: "one")
+            self.assertTrue(resumed.resume())
+            self.assertIn("Do not blindly repeat", task_planner.step_prompt(paused))
+            self.assertEqual(restored.next_pending(chat_id="one").id, task.id)
+            self.assertFalse(restored.is_ready(restored.get(dependent.id)))
+            self.assertEqual(receipt.read_text(encoding="utf-8"), "synthetic effect")
+
+    def test_cancelled_active_task_requires_recovery_on_explicit_retry(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from blackchpok_ide import queue_engine as q, task_planner
+
+        with TemporaryDirectory() as folder:
+            queue = q.TaskQueue(Path(folder) / "queue.json")
+            task = queue.add("Record operation")
+            untouched = queue.add("Not started")
+            self.assertTrue(queue.cancel(untouched.id))
+            self.assertFalse(untouched.recovery_required)
+            queue.mark_running(task.id)
+            self.assertTrue(queue.cancel(task.id))
+            restored = q.TaskQueue(queue.path)
+            cancelled = restored.get(task.id)
+            self.assertEqual(cancelled.status, q.CANCELLED)
+            self.assertTrue(cancelled.recovery_required)
+            self.assertIsNone(restored.next_pending())
+            self.assertTrue(restored.retry(cancelled.id))
+            self.assertIn("Do not blindly repeat", task_planner.step_prompt(cancelled))
+            self.assertEqual(restored.next_pending().id, cancelled.id)
+
+    def test_uncertain_stale_step_pauses_but_confirmed_nonstart_requeues(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from blackchpok_ide import queue_engine as q
+        with TemporaryDirectory() as folder:
+            queue = q.TaskQueue(Path(folder) / "queue.json")
+            task = queue.add("Work")
+            queue.mark_running(task.id)
+            queue.requeue_running(confirmed_unstarted=True)
+            self.assertEqual(task.status, q.PENDING)
+            self.assertFalse(task.recovery_required)
+            queue.mark_running(task.id)
+            queue.requeue_running()
+            self.assertEqual(task.status, q.PAUSED)
+            self.assertTrue(task.recovery_required)
+            self.assertIsNone(queue.next_pending())
+
+
+class QueueOperationContextTests(unittest.TestCase):
+    def setUp(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import queue_engine
+
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.workspace = self.root / "project"
+        self.workspace.mkdir()
+        self.queue = queue_engine.TaskQueue(self.root / "profile" / "queue.json")
+        self.task = self.queue.add("Inspect project", chat_id="one")
+
+    def prepare(self):
+        return self.queue.prepare_operation_context(
+            self.task.id, self.workspace, chat_id="one")
+
+    def test_binding_is_durable_before_dispatch_and_reused_after_restart(self):
+        import json
+        from blackchpok_ide import queue_engine as q
+
+        self.queue.mark_running(self.task.id)
+        first = self.prepare()
+        persisted = json.loads(self.queue.path.read_text(encoding="utf-8"))["tasks"][0]
+        self.assertEqual(persisted["operation_scope"], first.scope)
+        self.assertEqual(persisted["operation_dispatch_id"], first.dispatch_id)
+        self.assertEqual(persisted["operation_workspace"], str(self.workspace))
+        self.assertTrue(first.create)
+        self.assertFalse(first.recovering)
+        self.assertFalse((first.profile / "task-operations-v1").exists())
+
+        self.queue = q.TaskQueue(self.queue.path)
+        self.task = self.queue.get(self.task.id)
+        self.assertEqual(self.task.status, q.PAUSED)
+        self.assertTrue(self.queue.retry(self.task.id))
+        self.queue.mark_running(self.task.id)
+        second = self.prepare()
+        self.assertEqual(second.scope, first.scope)
+        self.assertNotEqual(second.dispatch_id, first.dispatch_id)
+        self.assertFalse(second.create)
+        self.assertTrue(second.recovering)
+        self.assertFalse(self.queue.record_operation_summary(
+            first, {"status": "available", "confirmed": 99}))
+        self.assertTrue(self.queue.record_operation_summary(
+            second, {"status": "available", "confirmed": 1}))
+        self.assertEqual(self.task.operation_summary["confirmed"], 1)
+
+    def test_foreign_chat_and_workspace_cannot_rekey_existing_receipts(self):
+        first = self.prepare()
+        other = self.root / "other"
+        other.mkdir()
+        for workspace, chat_id in ((other, "one"), (self.workspace, "two")):
+            with self.subTest(workspace=workspace, chat=chat_id):
+                with self.assertRaises(ValueError):
+                    self.queue.prepare_operation_context(
+                        self.task.id, workspace, chat_id=chat_id)
+                self.assertEqual(self.task.operation_scope, first.scope)
+                self.assertEqual(self.task.operation_dispatch_id, first.dispatch_id)
+
+    def test_missing_journal_for_legacy_interruption_cannot_create_empty_history(self):
+        self.task.recovery_required = True
+        with self.assertRaises(RuntimeError):
+            self.prepare()
+        self.assertEqual(self.task.operation_scope, "")
+        self.assertFalse((self.queue.path.parent / "task-operations-v1").exists())
+
+    def test_explicit_nonstart_can_release_new_scope_but_live_summary_cannot(self):
+        from blackchpok_ide import queue_engine as q
+
+        first = self.prepare()
+        self.queue.release_unstarted_operation(first)
+        self.assertEqual(q.TaskQueue(self.queue.path).get(self.task.id).operation_scope, "")
+        second = self.prepare()
+        self.assertTrue(second.create)
+        self.assertNotEqual(first.scope, second.scope)
+        self.queue.record_operation_summary(second, {"status": "available"})
+        with self.assertRaises(ValueError):
+            self.queue.release_unstarted_operation(second)
+        self.assertEqual(self.task.operation_scope, second.scope)
+
+    def test_failed_persistence_preserves_original_identity(self):
+        from unittest.mock import patch
+
+        first = self.prepare()
+        with patch("blackchpok_ide.config.write_json_atomic", side_effect=OSError("disk unavailable")):
+            with self.assertRaises(OSError):
+                self.prepare()
+        self.assertEqual(self.task.operation_scope, first.scope)
+        self.assertEqual(self.task.operation_dispatch_id, first.dispatch_id)
+
+    def test_summary_is_bounded_and_never_persists_tool_arguments(self):
+        import json
+
+        context = self.prepare()
+        self.queue.record_operation_summary(context, {
+            "status": "available", "confirmed": 2, "pending": 1,
+            "arguments": {"path": "private-fixture.py"}, "text": "private-fixture"})
+        self.assertEqual(self.task.operation_summary,
+                         dict(status="available", confirmed=2, pending=1, uncertain=0))
+        persisted = json.loads(self.queue.path.read_text(encoding="utf-8"))["tasks"][0]
+        self.assertEqual(persisted["operation_summary"], self.task.operation_summary)
+        self.queue.record_operation_summary(context, {"status": "available", "uncertain": 4097})
+        self.assertEqual(self.task.operation_summary,
+                         dict(status="unavailable", confirmed=0, pending=0, uncertain=0))
+        self.assertTrue(self.task.recovery_required)
 
 
 if __name__ == "__main__":

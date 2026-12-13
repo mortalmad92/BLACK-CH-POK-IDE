@@ -9,7 +9,7 @@
   ``anthropic-version``, ``system`` окремим полем і інший SSE
   (``content_block_delta`` / ``input_json_delta`` / ``tool_use``). Запит
   у форматі OpenAI отримував 404 — «підтримка» була фіктивною;
-* **Gemini** (нативний API) має ``?key=`` і ``:generateContent``.
+* **Gemini** (нативний API) використовує заголовок ``x-goog-api-key`` і ``:generateContent``.
 
 Тому кожен провайдер описується функцією, яка знає чотири речі: як
 авторизуватись, на яку адресу йти, як перетворити наші повідомлення на
@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import json
+import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -114,6 +115,26 @@ def detect_style(base_url: str) -> str:
     return OPENAI
 
 
+def normalise_base_url(base_url: str) -> str:
+    """Use one API root for configuration, metadata and generation.
+
+    Only an HTTP origin without a path gets the protocol's default prefix.
+    Explicit gateway/version paths remain exactly the route the user chose.
+    """
+    base = (base_url or "").strip().rstrip("/")
+    if not base or is_embedded(base):
+        return base
+    try:
+        parsed = urllib.parse.urlsplit(base)
+        if parsed.scheme in {"http", "https"} and parsed.hostname and not parsed.path:
+            path = "/v1beta" if detect_style(base) == GEMINI else "/v1"
+            return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, path,
+                                            parsed.query, parsed.fragment))
+    except ValueError:
+        pass
+    return base
+
+
 @dataclass(frozen=True)
 class Adapter:
     """Опис протоколу провайдера."""
@@ -139,7 +160,7 @@ class Adapter:
                 headers["x-api-key"] = key
             headers["anthropic-version"] = self.version or "2023-06-01"
         elif self.style == GEMINI:
-            # Нативний Gemini: ключ або заголовком, або в рядку запиту.
+            # Native Gemini authenticates with a header, never a URL query.
             if key:
                 headers["x-goog-api-key"] = key
         else:
@@ -149,18 +170,14 @@ class Adapter:
         return headers
 
     def url(self, base_url: str, path: str, api_key: str = "") -> str:
-        """Повна адреса запиту (у Gemini ключ іде в рядок запиту)."""
+        """Build a request URL; credentials belong exclusively in headers.
+
+        ``api_key`` remains accepted for existing callers. It must not be
+        appended to URLs, which can appear in errors, retry logs and proxies.
+        Protocol query parameters such as Gemini's ``alt=sse`` are preserved.
+        """
         base = (base_url or "").strip().rstrip("/")
-        if self.style == ANTHROPIC and base.endswith("/v1"):
-            full = f"{base}/{path}"
-        elif self.style == OPENAI:
-            full = f"{base}/{path}"
-        else:
-            full = f"{base}/{path}"
-        if self.style == GEMINI and (api_key or "").strip():
-            sep = "&" if "?" in full else "?"
-            full = f"{full}{sep}key={api_key.strip()}"
-        return full
+        return f"{base}/{path}"
 
 
 _OPENAI_ADAPTER = Adapter(
@@ -177,7 +194,7 @@ _ANTHROPIC_ADAPTER = Adapter(
 
 _GEMINI_ADAPTER = Adapter(
     style=GEMINI,
-    # Нативний Gemini: модель підставляється в шлях, див. ``gemini_url``.
+    # Нативний Gemini: модель підставляється в шлях, див. ``gemini_chat_path``.
     chat_path="models/{model}:generateContent",
     models_path="models",
 )
@@ -716,6 +733,7 @@ __all__ = [
     "anthropic_stream_delta",
     "anthropic_usage",
     "detect_style",
+    "normalise_base_url",
     "for_url",
     "gemini_chat_path",
     "gemini_payload",

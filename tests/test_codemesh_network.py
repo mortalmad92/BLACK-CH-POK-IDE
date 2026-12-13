@@ -1,4 +1,4 @@
-"""Deferred regressions for CodeMesh testnet transport and execution adapters."""
+"""Synthetic CodeMesh adapter and actual loopback TLS regressions."""
 import io
 import tempfile
 import unittest
@@ -104,6 +104,229 @@ class MeshNetworkTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             verify_piece(manifest,plan,attempt="attempt",inputs=D,body=body,
                 worker_key=self.b,signer=self.receiver,registry=registry,clock=lambda:100)
+
+
+class LoopbackTLSRegression(unittest.TestCase):
+    """Real HTTPS sockets and temporary synthetic certificates; no WAN or GPU."""
+
+    def setUp(self):
+        import ipaddress
+        import ssl
+        from datetime import datetime, timedelta, timezone
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
+        from cryptography.x509.oid import NameOID
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.buyer = ed25519.Ed25519PrivateKey.generate()
+        self.provider = ed25519.Ed25519PrivateKey.generate()
+        self.a, self.b = public_key_hex(self.buyer), public_key_hex(self.provider)
+        private = rsa.generate_private_key(public_exponent=65537,key_size=2048)
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,"CodeMesh fixture")])
+        now = datetime.now(timezone.utc)
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+                .public_key(private.public_key()).serial_number(x509.random_serial_number())
+                .not_valid_before(now-timedelta(minutes=5))
+                .not_valid_after(now+timedelta(hours=1))
+                .add_extension(x509.BasicConstraints(ca=True,path_length=0),critical=True)
+                .add_extension(x509.SubjectAlternativeName([
+                    x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),critical=False)
+                .sign(private,hashes.SHA256()))
+        certfile = self.root/"fixture.pem"
+        keyfile = self.root/"fixture-key.pem"
+        certfile.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        keyfile.write_bytes(private.private_bytes(serialization.Encoding.PEM,
+                            serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
+        self.pin = sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest()
+        self.server_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.server_tls.load_cert_chain(str(certfile),str(keyfile))
+        self.client_tls = ssl.create_default_context(cafile=str(certfile))
+        self.path = self.root/"transfer.sqlite"
+
+    def listening(self, store, authorize, dispatch):
+        from contextlib import contextmanager
+        from threading import Thread
+        from blackchpok_ide.codemesh_transport import loopback_server, testnet_handler
+
+        @contextmanager
+        def server_scope():
+            handler = testnet_handler(identity=self.provider,manifest=D,
+                trusted_keys={self.a},replay_store=store,authorize=authorize,
+                dispatch=dispatch)
+            server = loopback_server(0,self.server_tls,handler)
+            thread = Thread(target=server.serve_forever,kwargs={"poll_interval":0.02},daemon=True)
+            thread.start()
+            try:
+                yield server.server_address[1]
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(5)
+                self.assertFalse(thread.is_alive())
+        return server_scope()
+
+    def transport(self, port, **options):
+        from blackchpok_ide.codemesh_transport import TestnetClient
+        args = dict(host="127.0.0.1",port=port,tls=self.client_tls,
+                    certificate_digest=self.pin,identity=self.buyer,peer_key=self.b,
+                    manifest=D,timeout=3)
+        args.update(options)
+        return TestnetClient(**args)
+
+    def raw_post(self, port, raw):
+        from http.client import HTTPSConnection
+        from blackchpok_ide.codemesh_transport import PATH, MEDIA
+        conn = HTTPSConnection("127.0.0.1",port,context=self.client_tls,timeout=3)
+        try:
+            conn.request("POST",PATH,body=raw,headers={"Content-Type":MEDIA})
+            response = conn.getresponse()
+            return response.status,response.read()
+        finally:
+            conn.close()
+
+    def test_tls_pin_hostname_trust_and_signed_identity(self):
+        import ssl
+        from blackchpok_ide.codemesh_protocol import canonical
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        store = TransferStore(self.path,manifest=D,recipient=self.b)
+        body = canonical({"job":D})
+        calls = []
+        def dispatch(header, payload):
+            calls.append(payload)
+            return b"synthetic reply"
+        with self.listening(store,lambda h,b: b==body,dispatch) as port:
+            self.assertEqual(self.transport(port).exchange("status",body),b"synthetic reply")
+            with self.assertRaises(PermissionError):
+                self.transport(port,certificate_digest="0"*64).exchange("status",body)
+            with self.assertRaises(ssl.SSLCertVerificationError):
+                self.transport(port,host="localhost").exchange("status",body)
+            untrusted = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            with self.assertRaises(ssl.SSLCertVerificationError):
+                self.transport(port,tls=untrusted).exchange("status",body)
+            with self.assertRaises(ConnectionError):
+                self.transport(port,identity=Ed25519PrivateKey.generate()).exchange("status",body)
+            self.assertEqual(calls,[body])
+
+    def test_actual_tls_replay_rejected_after_listener_restart(self):
+        from time import time
+        from blackchpok_ide.codemesh_protocol import canonical
+
+        body = canonical({"job":D})
+        _, raw = seal(self.buyer,network="testnet",manifest=D,recipient=self.b,
+                      kind="status",body=body,now=int(time()),ttl=120)
+        calls = []
+        def dispatch(header,payload):
+            calls.append(payload)
+            return b"fixture"
+        for expected in (200,403):
+            store = TransferStore(self.path,manifest=D,recipient=self.b)
+            with self.listening(store,lambda h,b: b==body,dispatch) as port:
+                self.assertEqual(self.raw_post(port,raw)[0],expected)
+        self.assertEqual(calls,[body])
+
+    def test_real_transfer_resume_candidate_and_durable_revocation(self):
+        from time import time, monotonic, sleep
+        from threading import Event
+        from blackchpok_ide.codemesh_protocol import canonical
+        from blackchpok_ide.codemesh_privacy import BlobDisclosure, DisclosureGrant, DisclosurePolicy, RevocationStore
+        from blackchpok_ide.codemesh_execution import RemoteRequest
+        from blackchpok_ide.codemesh_service import GrantedService
+        from blackchpok_ide.codemesh_background import BackgroundExecutor, Outcome
+        from blackchpok_ide.codemesh_client import ThinClient
+        from blackchpok_ide.provider_admission import OwnerFirstAdmission
+
+        content = b"x"*MAX_CHUNK+b"synthetic tail"
+        blob = BlobDisclosure.from_approved_bytes(content,classification="synthetic")
+        deadline = int(time())+120
+        requests = tuple(RemoteRequest(D,"piece",attempt,D,"coder",self.b,D,
+            (blob.digest,),blob.size,0,deadline) for attempt in ("first","second"))
+        first,second = requests
+        grants = tuple(DisclosureGrant(req.digest,self.b,deadline,(blob,)) for req in requests)
+        consumer = DisclosurePolicy(D,grants)
+        revpath = self.root/"revocations.sqlite"
+        def provider_policy():
+            return DisclosurePolicy(D,grants,revocations=RevocationStore(revpath,manifest=D))
+        provider = provider_policy()
+        gate = OwnerFirstAdmission(idle_grace_s=0)
+        gate.configure(enabled=True,cancellation_verified=True)
+        gate.set_spare_capacity(True)
+        entered,stopped = Event(),Event()
+        def execute(req,stop):
+            if req==first:
+                return b"synthetic candidate"
+            entered.set()
+            until = monotonic()+8
+            while monotonic()<until:
+                if stop():
+                    stopped.set()
+                    return b"must not publish"
+                sleep(0.01)
+            raise RuntimeError("fixture cancellation timeout")
+        executor = BackgroundExecutor(gate,admit=lambda req: True,execute=execute)
+        executor.start()
+        def cleanup():
+            executor.stop()
+            until=monotonic()+10
+            while not executor.stopped() and monotonic()<until:
+                sleep(0.01)
+            self.assertTrue(executor.stopped())
+        self.addCleanup(cleanup)
+        def setup(policy):
+            store = TransferStore(self.path,manifest=D,recipient=self.b)
+            service = GrantedService(executor=executor,store=store,
+                job_grants={req:self.a for req in requests},policy=policy)
+            return store,service
+        def client(port):
+            return ThinClient(self.transport(port),authorized_jobs=tuple(req.digest for req in requests),
+                              authorized_blobs=(blob.digest,),privacy=consumer)
+        store,service = setup(provider)
+        # Stop upload after the first chunk, close the actual HTTPS listener.
+        with self.listening(store,service.authorize,service.dispatch) as port:
+            checks = iter((False,False,True))
+            self.assertFalse(client(port).upload(blob.digest,blob.size,io.BytesIO(content),
+                             request=first,should_stop=lambda:next(checks)))
+            self.assertIsNone(store.complete_size((blob.digest,),authorized=(blob.digest,)))
+        # Reopen durable state and resume with a new TCP/TLS connection.
+        store,service = setup(provider)
+        with self.listening(store,service.authorize,service.dispatch) as port:
+            thin = client(port)
+            self.assertTrue(thin.upload(blob.digest,blob.size,io.BytesIO(content),request=first))
+            self.assertEqual(store.complete_size((blob.digest,),authorized=(blob.digest,)),blob.size)
+            thin.submit(first)
+            until=monotonic()+5
+            while not isinstance(executor.state(first.digest),Outcome) and monotonic()<until:
+                sleep(0.01)
+            self.assertEqual(thin.result(first.digest),b"synthetic candidate")
+            self.assertFalse(thin.status(first.digest)["payment_authorized"])
+            thin.submit(second)
+            self.assertTrue(entered.wait(5))
+            self.assertEqual(thin.cancel(second.digest)["state"],"acknowledged")
+            self.assertTrue(stopped.wait(5))
+            until=monotonic()+5
+            while not isinstance(executor.state(second.digest),Outcome) and monotonic()<until:
+                sleep(0.01)
+            outcome=executor.state(second.digest)
+            self.assertIsInstance(outcome,Outcome)
+            self.assertEqual((outcome.status,outcome.output),("canceled",b""))
+            ticket=gate.request_local()
+            until=monotonic()+5
+            while not gate.local_ready(ticket) and monotonic()<until:
+                sleep(0.01)
+            self.assertTrue(gate.local_ready(ticket))
+            self.assertTrue(gate.finish_local(ticket))
+        # A fresh policy instance must preserve denial via durable revocation.
+        store,service=setup(provider_policy())
+        with self.listening(store,service.authorize,service.dispatch) as port:
+            thin=client(port)
+            for action in (lambda:thin.submit(second),lambda:thin.status(second.digest),
+                           lambda:thin.transport.exchange("result",canonical({"job":second.digest,"offset":0}))):
+                with self.assertRaises(ConnectionError):
+                    action()
+            self.assertEqual(thin.result(first.digest),b"synthetic candidate")
 
 
 if __name__=="__main__":

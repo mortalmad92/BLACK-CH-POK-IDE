@@ -1,0 +1,68 @@
+name: Project handoff consistency
+
+on:
+  pull_request:
+    branches:
+      - main
+      - integration/design-and-blockchain
+  push:
+    branches:
+      - integration/design-and-blockchain
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: project-state-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checkpoint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check roadmap coverage and generated handoff
+        run: python tools/project_state.py --check
+      - name: Verify checkpoint validator contracts
+        run: python tools/test_project_state.py
+      - name: Require a checkpoint update with implementation changes
+        if: github.event_name == 'pull_request'
+        env:
+          HANDOFF_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HANDOFF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: python
+        run: |
+          import os
+          import re
+          import subprocess
+
+          base = os.environ["HANDOFF_BASE_SHA"]
+          head = os.environ["HANDOFF_HEAD_SHA"]
+          if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)):
+              raise SystemExit("Invalid Git revision for checkpoint comparison")
+          changed = set(subprocess.check_output(
+              ["git", "diff", "--no-renames", "--name-only", "-z", f"{base}...{head}"],
+          ).decode("utf-8").split("\0"))
+          product = any(
+              path.startswith(("blackchpok_ide/", "light_node/"))
+              or ("/" not in path and path.endswith(
+                  (".py", ".toml", ".bat", ".sh", ".ps1", ".spec", ".c", ".cpp", ".h")
+              ))
+              or ("/" not in path and path.startswith("requirements") and path.endswith(".txt"))
+              for path in changed
+          )
+          if product and "docs/project_state.json" not in changed:
+              raise SystemExit(
+                  "Implementation changed without its durable checkpoint. "
+                  "Update docs/project_state.json with actual work/remaining action, "
+                  "then run python tools/project_state.py --render."
+              )
+          print("Implementation/checkpoint change relationship is consistent.")

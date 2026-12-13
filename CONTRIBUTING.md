@@ -1,5 +1,7 @@
 Contributing to BlackChpok IDE (EN)
 
+Start or resume by reading [AGENTS.md](AGENTS.md), the [canonical project status](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/integration/design-and-blockchain/docs/PROJECT_STATUS.md), then the relevant [Master Roadmap](docs/MASTER_ROADMAP.md) sections. The same handoff applies to every AI provider and human contributor; verify its live branch, source SHA, PR and CI before editing. Use [coordination issue #17](https://github.com/mortalmad92/BLACK-CH-POK-IDE/issues/17) as the fallback pointer for a stale checkout.
+
 
 
 Thank you for your interest in developing BlackChpok IDE—an autonomous AI development environment and decentralized computing node based on C/CUDA llama.cpp. It features over 63 agent tools, an extended context system (NEUROMESH + Local RAG), and the BlackChpok Chain ($CHPOK) network.
@@ -20,15 +22,19 @@ Thank you for your interest in developing BlackChpok IDE—an autonomous AI deve
 
 
 
-1\. Create branches from `main` using the naming convention `feat/...`, `fix/...`, or `docs/...`.
+1\. Continue the existing working branch and base recorded in the project status. A new conversation is not a reason to branch from `main`; create another branch only when the task needs it and coordinate the scope first.
 
 2\. Use clear, descriptive "Conventional Commits."
 
-3\. Verify your code using unit tests and local scripts before submitting a Pull Request.
+3\. Choose targeted tests or local checks for the changed behavior and existing acceptance gates. Record exact commands, tested revision, results and limitations in the PR; do not repeat passed checks for unchanged scope without a concrete reason.
+
+4\. Checkpoint coherent changes and partial work as described in AGENTS.md. Update `docs/project_state.json`, regenerate `docs/PROJECT_STATUS.md` with `python tools/project_state.py --render`, and validate with `python tools/project_state.py --check`. Verify remote publication before handing off; neither local validation nor an unpushed patch is a saved GitHub checkpoint.
 
 
 
 Contributing to BlackChpok IDE (UA)
+
+Починайте або відновлюйте роботу з [AGENTS.md](AGENTS.md), [канонічного стану проєкту](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/integration/design-and-blockchain/docs/PROJECT_STATUS.md), потім відповідних розділів [Master Roadmap](docs/MASTER_ROADMAP.md). Цей порядок однаковий для всіх AI-провайдерів і людей: перед змінами звірте актуальні гілку, SHA коду, PR і CI. [Координаційне issue #17](https://github.com/mortalmad92/BLACK-CH-POK-IDE/issues/17) — резервний вказівник для застарілої копії.
 
 
 
@@ -50,9 +56,11 @@ Contributing to BlackChpok IDE (UA)
 
 
 
-1\. Створюйте гілки від main за схемою feat/..., fix/... або docs/....
+1\. Продовжуйте наявну робочу гілку з базою, записаною в стані проєкту. Нова розмова не є причиною створювати гілку від `main`; інша гілка потрібна лише за обґрунтованої потреби завдання та після координації обсягу роботи.
 
 2\. Використовуйте зрозумілі Conventional Commits.
 
-3\. Перевіряйте код через модульні тести та локальні скрипти перед створенням Pull Request.
+3\. Обирайте цільові тести або локальні перевірки для зміненої поведінки й наявних критеріїв приймання. У PR записуйте точні команди, перевірену ревізію, результати та обмеження; не повторюйте успішні перевірки незміненого обсягу без конкретної причини.
+
+4\. Зберігайте завершені пакети змін і незавершену роботу за правилами AGENTS.md. Оновіть `docs/project_state.json`, згенеруйте `docs/PROJECT_STATUS.md` командою `python tools/project_state.py --render` і перевірте узгодженість через `python tools/project_state.py --check`. Перед передачею роботи підтвердьте публікацію на GitHub; локальна перевірка чи неопублікований patch не є збереженим GitHub checkpoint.
 

@@ -33,6 +33,7 @@ JSON-схема з описами параметрів: разом близьк�
 
 from __future__ import annotations
 
+import heapq
 import json
 import logging
 import re
@@ -620,27 +621,29 @@ class LazyToolRouter:
         Спершу — збіг у назві (це найточніше), потім у призначенні, далі в
         категорії. Порожній запит повертає найважливіші інструменти.
         """
+        normalized = str(query or "").lower()
         words = [part for part in re.split(r"[^\w\u0400-\u04FF]+",
-                                           str(query or "").lower()) if part]
-        scored: list[tuple[int, int, str, ToolCard]] = []
-        for card in self._cards:
-            haystack = card.searchable()
-            if not words:
-                scored.append((card.tier, 0, card.name, card))
-                continue
-            low_name = card.name.lower()
-            hits = sum(1 for word in words if word in haystack)
-            if not hits:
-                continue
-            # Точний збіг у назві — найсильніший сигнал.
-            bonus = 0
-            if any(word in low_name for word in words):
-                bonus = 2
-            if str(query or "").strip().lower() in low_name:
-                bonus = 4
-            scored.append((card.tier - bonus, -hits, card.name, card))
-        scored.sort()
-        return [item[3] for item in scored[: max(1, int(limit or 8))]]
+                                           normalized) if part]
+        count = max(1, int(limit or 8))
+        if not words:
+            # _rebuild_cards already sorts by (tier, name).
+            return self._cards[:count]
+        phrase = normalized.strip()
+
+        def scores():
+            for card in self._cards:
+                haystack = card.searchable()
+                hits = sum(1 for word in words if word in haystack)
+                if not hits:
+                    continue
+                low_name = card.name.lower()
+                bonus = 2 if any(word in low_name for word in words) else 0
+                if phrase in low_name:
+                    bonus = 4
+                yield (card.tier - bonus, -hits, card.name, card)
+
+        return [item[3] for item in heapq.nsmallest(count, scores())]
+
 
     def activate(self, names: Iterable[str]) -> tuple[list[str], list[str]]:
         """Позначити схеми як завантажені.

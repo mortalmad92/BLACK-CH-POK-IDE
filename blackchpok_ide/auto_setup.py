@@ -23,6 +23,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
@@ -732,6 +733,7 @@ def describe_model_setup(
     engine_installed: bool,
     local_models: list[str],
     server_alive: bool,
+    native_available: bool = False,
 ) -> ModelPlan:
     """Вирішити, чим агент працюватиме цього запуску.
 
@@ -740,6 +742,8 @@ def describe_model_setup(
     ``llm.model``, ``engine.managed``, ``engine.model_path`` (типово
     :class:`blackchpok_ide.config.Settings`).
     """
+    from .i18n import tr
+
     llm = _attr(settings, "llm")
     engine = _attr(settings, "engine")
     base_url = str(_attr(llm, "base_url", "") or "").strip()
@@ -747,6 +751,23 @@ def describe_model_setup(
     managed = bool(_attr(engine, "managed", False))
     model_path = str(_attr(engine, "model_path", "") or "").strip()
     models = [str(item).strip() for item in (local_models or []) if str(item).strip()]
+    native_route = base_url.lower().startswith(("native://", "inproc://", "blackchpok://"))
+    managed_route = False
+    if base_url and not native_route and managed:
+        try:
+            parsed = urlsplit(base_url)
+            managed_route = (parsed.scheme in ("http", "https")
+                             and parsed.hostname in ("127.0.0.1", "localhost", "::1")
+                             and parsed.port == int(_attr(engine, "port", 8080) or 8080))
+        except (ValueError, TypeError):
+            pass
+    if base_url and not native_route and not managed_route:
+        # Availability of another local model never changes an explicit
+        # external/LM Studio/Ollama route during startup or recovery.
+        return ModelPlan(base_url=base_url, model=model,
+                         action="external-server" if server_alive else "external-unavailable",
+                         note=tr("runtime.ready" if server_alive else "runtime.unavailable"),
+                         reason=tr("runtime.external_selected"))
 
     if base_url and server_alive:
         is_local = _is_local_url(base_url)
@@ -759,6 +780,16 @@ def describe_model_setup(
             reason=f"У налаштуваннях вказано {base_url}, і сервер доступний."
             + (" Сервер піднято рушієм IDE." if managed else ""),
         )
+
+    if models and native_available and (native_route or _attr(engine, "native", False)):
+        return ModelPlan(base_url=base_url if native_route else "native://blackchpok",
+                         model=_pick_local_model(model_path, models, model),
+                         action="native-ready", note=tr("runtime.native_available"),
+                         reason=tr("runtime.native_available"))
+
+    if native_route and not native_available:
+        return ModelPlan(base_url=base_url, model=model, action="none",
+                         note=tr("runtime.unavailable"), reason=tr("runtime.unavailable"))
 
     if models and engine_installed:
         chosen = _pick_local_model(model_path, models, model)

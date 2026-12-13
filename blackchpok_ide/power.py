@@ -18,6 +18,8 @@
 from __future__ import annotations
 
 import logging
+import inspect
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Optional
@@ -140,6 +142,8 @@ class ModelKeeper:
         self.native_provider = native_provider
         self.native_start_provider = native_start_provider
         self.tracker = IdleTracker()
+        self.last_readiness = None
+        self._reload_lock = threading.Lock()
 
     # ── стан ───────────────────────────────────────────────────────────────
     def _server(self):
@@ -252,30 +256,115 @@ class ModelKeeper:
         LOG.info("Модель вивантажено після %s простою", self.tracker.idle_text)
         return True
 
-    def reload(self) -> bool:
-        """Підняти модель назад (наприклад, користувач повернувся)."""
-        if self.loaded:
-            return True
-        if self.native_start_provider is not None:
+    def reload_result(self, *, should_stop: Callable[[], bool] | None = None,
+                      base_url: str = "", model: str = "", api_key: str = ""):
+        """Prepare an actual model on a worker; preserve an explicitly selected route.
+
+        Old no-argument start callbacks remain supported. A callback accepting
+        should_stop receives the same cancellation predicate as its caller. A
+        typed failure is propagated; callback return alone never proves loading.
+        """
+        from . import runtime
+        from .i18n import tr
+
+        def finish(result):
+            self.last_readiness = result
+            if result.ok:
+                self.tracker.touch()
+            self._status(tr("runtime." + result.reason))
+            return result
+
+        def cancelled():
+            return runtime.ModelReadiness(status="cancelled", reason="cancelled",
+                                          model=model, base_url=base_url)
+
+        def observe():
+            if runtime._cancelled(should_stop):
+                return cancelled()
+            native = self._native()
+            if not base_url or runtime.embedded_url(base_url):
+                if native is not None:
+                    result = runtime.native_readiness(native, model=model,
+                        base_url=base_url or "native://blackchpok", should_stop=should_stop)
+                    if result.ok or base_url:
+                        return result
+            server = self._server()
+            if server is not None and getattr(server, "running", False):
+                url = str(getattr(server, "base_url", "") or "").rstrip("/")
+                if base_url and base_url.rstrip("/") != url:
+                    return runtime.ModelReadiness(reason="selection_changed",
+                                                  model=model, base_url=base_url)
+                config = getattr(server, "config", None)
+                expected = model or str(getattr(config, "alias", "")
+                                        or getattr(config, "model_path", "") or "")
+                key = api_key or str(getattr(config, "api_key", "") or "")
+                result = runtime.model_readiness(url, model=expected, api_key=key,
+                                                  should_stop=should_stop)
+                if result.ok and not getattr(server, "running", False):
+                    return runtime.ModelReadiness(reason="startup_failed", model=expected,
+                                                  base_url=url)
+                return result
+            return runtime.ModelReadiness(reason="model_not_loaded", model=model,
+                                          base_url=base_url)
+
+        def start(provider):
+            # Determine compatibility before invoking: retrying after TypeError
+            # could accidentally start the same side-effecting callback twice.
+            kwargs = {}
             try:
-                self.native_start_provider()
-                if self.loaded:
-                    self.tracker.touch()
-                    self._status("Модель знову завантажена.")
-                    return True
-            except Exception as exc:  # noqa: BLE001
-                LOG.warning("Власний рушій не піднявся: %s", exc, exc_info=True)
-        if self.start_provider is None:
-            return False
+                inspect.signature(provider).bind(should_stop=should_stop)
+                kwargs["should_stop"] = should_stop
+            except (TypeError, ValueError):
+                pass
+            return provider(**kwargs)
+
+        while not self._reload_lock.acquire(timeout=0.05):
+            if runtime._cancelled(should_stop):
+                return finish(cancelled())
         try:
-            self.start_provider()
-        except Exception as exc:  # noqa: BLE001
-            LOG.warning("Не вдалось підняти модель: %s", exc, exc_info=True)
-            self._status(f"Не вдалось підняти модель: {exc}")
-            return False
-        self.tracker.touch()
-        self._status("Модель знову завантажена.")
-        return True
+            if runtime._cancelled(should_stop):
+                return finish(cancelled())
+            server = self._server()
+            if base_url and not runtime.embedded_url(base_url):
+                owned_url = str(getattr(server, "base_url", "") or "").rstrip("/")
+                if owned_url != base_url.rstrip("/"):
+                    # An external endpoint is an explicit selection, never an
+                    # invitation to load a different local model on its failure.
+                    return finish(runtime.model_readiness(base_url, model=model,
+                        api_key=api_key, should_stop=should_stop))
+            result = observe()
+            if result.ok or result.status == "cancelled":
+                return finish(result)
+            providers = []
+            if not base_url or runtime.embedded_url(base_url):
+                providers.append(self.native_start_provider)
+            if not base_url or not runtime.embedded_url(base_url):
+                providers.append(self.start_provider)
+            for provider in providers:
+                if provider is None:
+                    continue
+                if runtime._cancelled(should_stop):
+                    return finish(cancelled())
+                try:
+                    supplied = start(provider)
+                except Exception as exc:
+                    LOG.warning("Model startup failed: %s", type(exc).__name__)
+                    return finish(runtime.ModelReadiness(reason="startup_failed",
+                        model=model, base_url=base_url, detail=type(exc).__name__))
+                if runtime._cancelled(should_stop):
+                    return finish(cancelled())
+                if isinstance(supplied, runtime.ModelReadiness) and not supplied.ok:
+                    return finish(supplied)
+                result = observe()
+                if result.ok or result.status == "cancelled":
+                    return finish(result)
+            return finish(result)
+        finally:
+            self._reload_lock.release()
+
+    def reload(self, *, should_stop: Callable[[], bool] | None = None) -> bool:
+        """Boolean compatibility wrapper; success requires observed readiness."""
+        return self.reload_result(should_stop=should_stop).ok
 
 
 __all__ = [

@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from .config import shared_memory_dir
 from . import workspace as ws
 
 LOG = logging.getLogger("blackchpok.rag")
@@ -236,13 +237,13 @@ class RagService:
             extras = []
             try:
                 import rag_engine as _re_g
-                _g_root = Path(__file__).resolve().parent.parent / "userdata" / "global_rag"
+                _g_root = shared_memory_dir() / "global_rag"
                 if (_g_root / ".blackchpok_rag").exists():
                     _g_ans = _re_g.RagEngine(_g_root).search(clean, top_k=max(3, top_k // 2))
                     if _g_ans and "?????? ?? ????????" not in _g_ans.lower() and _g_ans.strip() != raw_text.strip():
                         extras.append("[GLOBAL_CHAT_MEMORY]\n" + _g_ans.strip())
                 from .pcmm.service import MemoryService
-                _nm_dir = Path(__file__).resolve().parent.parent / "userdata" / "neuromesh"
+                _nm_dir = shared_memory_dir() / "neuromesh"
                 if _nm_dir.exists():
                     _ms = MemoryService(_nm_dir)
                     _hits = _ms.search(clean, limit=4)

@@ -1,0 +1,56 @@
+name: Operation journal review
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'blackchpok_ide/operation_journal.py'
+      - 'tests/test_operation_journal.py'
+      - '.github/workflows/operation-journal-review.yml'
+  pull_request:
+    branches:
+      - main
+      - integration/design-and-blockchain
+    paths:
+      - 'blackchpok_ide/operation_journal.py'
+      - 'tests/test_operation_journal.py'
+      - '.github/workflows/operation-journal-review.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  journal:
+    if: >-
+      (github.event_name == 'pull_request' &&
+       (github.base_ref == 'main' || github.base_ref == 'integration/design-and-blockchain') &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      BLACKCHPOK_NO_SAVE: '1'
+      PYTHONUTF8: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Isolated profile
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          profile = Path(os.environ["RUNNER_TEMP"]) / "blackchpok-journal-review"
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
+              stream.write(f"BLACKCHPOK_HOME={profile}\n")
+      - name: Synthetic operation journal regressions
+        run: python -m unittest discover -s tests -p test_operation_journal.py -v

@@ -24,9 +24,12 @@
 from __future__ import annotations
 
 import tkinter as tk
+from tkinter import ttk
 from typing import Callable, Optional
 
-from . import pulse, queue_engine, task_executor, theme, widgets
+from . import i18n, pulse, queue_engine, task_executor, theme, widgets
+from .live_studio_state import operation_snapshot
+from .project_results import parse_artifacts
 
 #: Кольори статусів: читаються одним поглядом.
 STATUS_COLOURS = {
@@ -74,6 +77,7 @@ class TaskCenter(tk.Frame):
         on_run_next: Optional[Callable[[], None]] = None,
         on_add_task: Optional[Callable[[str], None]] = None,
         on_open_file: Optional[Callable[[str], None]] = None,
+        on_show_results: Optional[Callable[[queue_engine.QueueTask, str], None]] = None,
         on_status: Optional[Callable[[str], None]] = None,
         chat_id_provider: Optional[Callable[[], str]] = None,
     ) -> None:
@@ -89,6 +93,7 @@ class TaskCenter(tk.Frame):
         self.on_run_next = on_run_next
         self.on_add_task = on_add_task
         self.on_open_file = on_open_file
+        self.on_show_results = on_show_results
         self.on_status = on_status
         self.chat_id_provider = chat_id_provider
         #: Обраний крок (для панелі деталей).
@@ -99,7 +104,24 @@ class TaskCenter(tk.Frame):
         self._last_selected: str = ""
         self._detail_signature: tuple = ()
         self._build()
+        self._language_root = self.winfo_toplevel()
+        self._language_binding = self._language_root.bind(
+            i18n.LANGUAGE_CHANGED, self._language_changed, add="+")
+        self.bind("<Destroy>", self._destroyed, add="+")
         self.refresh()
+
+    def _language_changed(self, event=None) -> None:
+        self._signature = ()
+        self._detail_signature = ()
+        self.refresh()
+
+    def _destroyed(self, event) -> None:
+        if event.widget is self and self._language_binding:
+            try:
+                self._language_root.unbind(i18n.LANGUAGE_CHANGED, self._language_binding)
+            except tk.TclError:
+                pass
+            self._language_binding = None
 
     # ── побудова ───────────────────────────────────────────────────────────
     def _build(self) -> None:
@@ -512,9 +534,9 @@ class TaskCenter(tk.Frame):
     def _paint_rows(self) -> None:
         """Перемалювати список кроків (лише коли вміст справді змінився)."""
         tasks = self._visible_tasks()
-        signature = (self._chat_id(), tuple(
+        signature = (self._chat_id(), i18n.get_lang(), tuple(
             (task.id, task.status, task.number, task.current_step,
-             task.title, len(task.history))
+             task.title, len(task.history), task.recovery_required is True)
             for task in tasks
         ))
         selected = self.selected_id
@@ -599,9 +621,12 @@ class TaskCenter(tk.Frame):
 
         # Другий рядок: поточна операція або причина помилки.
         subtitle = task_executor.describe_status(task)
+        if task.recovery_required is True:
+            subtitle = "\n".join(filter(None, (subtitle, i18n.tr("operations.recovery_required"))))
         if subtitle and subtitle != task.status_label:
             sub = tk.Label(row, text=subtitle, bg=bg,
-                           fg=(theme.ERROR if status == queue_engine.FAILED
+                           fg=(theme.WARN if task.recovery_required is True
+                               else theme.ERROR if status == queue_engine.FAILED
                                else theme.FG_FAINT),
                            font=theme.font(8), justify="left", anchor="w",
                            wraplength=wrap)
@@ -656,6 +681,12 @@ class TaskCenter(tk.Frame):
 
     def _open_files(self, task: queue_engine.QueueTask) -> None:
         """Відкрити файл, який змінив крок (перший зі списку)."""
+        if self.on_show_results is not None:
+            if any(item is task for item in self._visible_tasks()):
+                self.on_show_results(task, "")
+            else:
+                self._notify(i18n.tr("result.scope_changed"))
+            return
         if not task.files_changed:
             self._notify("Цей крок не змінював файлів.")
             return
@@ -668,10 +699,21 @@ class TaskCenter(tk.Frame):
     # ── деталі ─────────────────────────────────────────────────────────────
     def _paint_details(self) -> None:
         task = self._selected()
+        operations = operation_snapshot(getattr(task, "operation_summary", {}))
+        recovery_required = getattr(task, "recovery_required", False) is True
+        try:
+            result_files = parse_artifacts(getattr(task, "result_files", []))
+            results_invalid = False
+        except (TypeError, ValueError):
+            result_files = ()
+            results_invalid = True
+        results_truncated = getattr(task, "result_files_truncated", False) is True
         signature = (
             task.id if task is not None else "",
             task.status if task is not None else "",
             len(task.history) if task is not None else 0,
+            operations, recovery_required, result_files, results_invalid,
+            results_truncated, i18n.get_lang(),
         )
         if signature == self._detail_signature:
             return
@@ -731,6 +773,17 @@ class TaskCenter(tk.Frame):
         if task.current_step:
             paragraph(task.current_step, colour=theme.ACCENT)
 
+        section(i18n.tr("operations.title"))
+        if recovery_required:
+            paragraph(i18n.tr("operations.recovery_detail"), colour=theme.WARN)
+        message = "operations.summary" if operations.status == "available" else "operations." + operations.status
+        paragraph(i18n.tr(message, pending=operations.pending,
+                          confirmed=operations.confirmed, uncertain=operations.uncertain),
+                  colour=(theme.WARN if operations.status == "unavailable"
+                          or operations.pending or operations.uncertain else theme.FG_DIM))
+        if operations.status == "available":
+            paragraph(i18n.tr("operations.recorded_note"))
+
         if task.depends_on:
             section("ЗАЛЕЖНОСТІ")
             blockers = self.queue.blocked_by(task)
@@ -775,7 +828,28 @@ class TaskCenter(tk.Frame):
                                 wraplength=wrap)
                 line.pack(fill="x", padx=theme.SPACE_SM)
 
-        if task.files_changed:
+        if self.on_show_results is not None:
+            section(i18n.tr("result.title"))
+            paragraph(i18n.tr("result.cached_note"))
+            review = ttk.Button(self.detail_body, text=i18n.tr("result.review"),
+                                command=lambda item=task: self._open_files(item))
+            review.pack(anchor="w", padx=theme.SPACE_SM, pady=(0, 4))
+            review.bind("<Return>", lambda event, item=task: (self._open_files(item), "break")[1])
+            if results_invalid:
+                paragraph(i18n.tr("project_result.validation_unavailable"), colour=theme.WARN)
+            elif not result_files:
+                paragraph(i18n.tr("result.empty"))
+            if results_truncated:
+                paragraph(i18n.tr("result.latest_retained"), colour=theme.WARN)
+            for artifact in result_files[:12]:
+                label = tk.Label(self.detail_body,
+                    text=artifact.path + " · " + i18n.tr("result.state." + artifact.status),
+                    bg=theme.BG_ALT, fg=theme.ACCENT, font=theme.font(8),
+                    anchor="w", justify="left", wraplength=wrap, cursor="hand2")
+                label.pack(fill="x", padx=theme.SPACE_SM)
+                label.bind("<Button-1>", lambda event, name=artifact.path, item=task:
+                           self._open_named(name, item))
+        elif task.files_changed:
             section("ЗМІНЕНІ ФАЙЛИ")
             for name in task.files_changed[:12]:
                 row = tk.Frame(self.detail_body, bg=theme.BG_ALT, cursor="hand2")
@@ -796,7 +870,14 @@ class TaskCenter(tk.Frame):
             section("РЕЗУЛЬТАТ")
             paragraph(" ".join(task.result.split())[:800])
 
-    def _open_named(self, name: str) -> None:
+    def _open_named(self, name: str, task: Optional[queue_engine.QueueTask] = None) -> None:
+        if self.on_show_results is not None:
+            task = task if task is not None else self._selected()
+            if task is not None and any(item is task for item in self._visible_tasks()):
+                self.on_show_results(task, name)
+            else:
+                self._notify(i18n.tr("result.scope_changed"))
+            return
         if self.on_open_file is not None:
             self.on_open_file(name)
         else:

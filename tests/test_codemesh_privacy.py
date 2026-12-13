@@ -97,7 +97,7 @@ class DisclosureTests(unittest.TestCase):
         transport=FakeTransport()
         policy=self.policy()
         def put(body):
-            return canonical({"op":"put","digest":self.blob.digest,"offset":0,
+            return canonical({"job":self.request.digest,"op":"put","digest":self.blob.digest,"offset":0,
                 "data":base64.b64encode(body).decode("ascii"),
                 "chunk_digest":sha256(body).hexdigest()})
         with self.assertRaises(PermissionError):
@@ -110,6 +110,80 @@ class DisclosureTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             transport.exchange("blob",put(self.body),request=self.request,privacy=policy)
         self.assertEqual(len(transport.calls),2)
+
+    def test_inbound_exact_job_scope_expiry_and_no_blob_reads(self):
+        from dataclasses import asdict
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from blackchpok_ide.codemesh_wire import seal, public_key_hex
+        from blackchpok_ide.codemesh_service import GrantedService
+        from blackchpok_ide.codemesh_transfer import TransferStore
+        from blackchpok_ide.codemesh_background import BackgroundExecutor
+        from unittest.mock import Mock
+        import base64
+
+        buyer=Ed25519PrivateKey.generate()
+        key=public_key_hex(buyer)
+        other_blob=BlobDisclosure.from_approved_bytes(b"other",classification="synthetic")
+        other=replace(self.request,attempt_id="other",blob_digests=(other_blob.digest,),
+                      input_bytes=other_blob.size)
+        policy=DisclosurePolicy(D,(
+            DisclosureGrant(self.request.digest,PEER,180,(self.blob,)),
+            DisclosureGrant(other.digest,PEER,170,(other_blob,))),clock=lambda:self.now)
+        executor=Mock(spec=BackgroundExecutor)
+        executor.clock=lambda:self.now
+        executor.state.return_value=None
+        with TemporaryDirectory() as directory:
+            store=TransferStore(Path(directory)/"transfer.db",manifest=D,recipient=PEER)
+            service=GrantedService(executor=executor,store=store,
+                job_grants={self.request:key,other:key},policy=policy)
+            def call(kind, data, *, allowed=True):
+                body=canonical(data)
+                header,_=seal(buyer,network="testnet",manifest=D,recipient=PEER,
+                              kind=kind,body=body,now=self.now)
+                self.assertIs(service.authorize(header,body),allowed)
+                if allowed:
+                    return service.dispatch(header,body)
+                with self.assertRaises(PermissionError):
+                    service.dispatch(header,body)
+            begin={"job":self.request.digest,"op":"begin","digest":self.blob.digest,
+                   "size":self.blob.size}
+            call("blob",{**begin,"job":other.digest},allowed=False)
+            call("blob",{**begin,"size":self.blob.size+1},allowed=False)
+            call("blob",{k:v for k,v in begin.items() if k!="job"},allowed=False)
+            call("blob",begin)
+            chunk={"job":self.request.digest,"op":"put","digest":self.blob.digest,
+                   "offset":0,"data":base64.b64encode(self.body).decode("ascii"),
+                   "chunk_digest":sha256(self.body).hexdigest()}
+            call("blob",{**chunk,"data":base64.b64encode(b"x"*len(self.body)).decode("ascii"),
+                         "chunk_digest":sha256(b"x"*len(self.body)).hexdigest()},allowed=False)
+            call("blob",chunk)
+            call("blob",{"job":self.request.digest,"op":"read","digest":self.blob.digest,
+                         "offset":0},allowed=False)
+            call("job",asdict(self.request))
+            executor.submit.assert_called_once()
+            guard=executor.submit.call_args.kwargs["authorized"]
+            self.assertTrue(guard(self.request))
+            self.now=170
+            call("status",{"job":other.digest},allowed=False)
+            self.assertTrue(guard(self.request))
+            call("cancel",{"job":self.request.digest})
+            self.assertFalse(guard(self.request))
+            executor.cancel.assert_called_once_with(self.request.digest)
+            call("blob",begin,allowed=False)
+            call("job",asdict(self.request),allowed=False)
+            call("status",{"job":self.request.digest},allowed=False)
+            call("result",{"job":self.request.digest,"offset":0},allowed=False)
+
+    def test_transport_rejects_wrong_job_and_legacy_blob_shape(self):
+        transport=FakeTransport()
+        policy=self.policy()
+        payload={"job":OTHER,"op":"begin","digest":self.blob.digest,"size":self.blob.size}
+        for data in (payload,{k:v for k,v in payload.items() if k!="job"}):
+            with self.assertRaises(PermissionError):
+                transport.exchange("blob",canonical(data),request=self.request,privacy=policy)
+        self.assertEqual(transport.calls,[])
 
     def test_scope_and_chunk_commitments(self):
         self.assertTrue(self.blob.verify_chunk(0,self.body))

@@ -53,6 +53,40 @@ class LedgerAuditTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), raw)
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
+    def test_startup_diagnostics_audits_without_live_wallet_construction(self):
+        from blackchpok_ide.self_diagnostics import run_startup_diagnostics
+        self.write([self.genesis])
+        original = self.path.read_bytes()
+        log = self.path.parent / "diagnostic.log"
+        with patch.object(mesh, "default_chain_dir", return_value=self.path.parent), \
+             patch.object(mesh.BlackChpokChain, "__init__",
+                          side_effect=AssertionError("wallet constructor")) as constructor, \
+             patch.object(mesh, "find_desktop_gdrive_vault",
+                          side_effect=AssertionError("vault access")) as vault:
+            self.assertEqual(run_startup_diagnostics(log), [])
+            self.assertIn("ledger audit: OK", log.read_text(encoding="utf-8"))
+            self.assertEqual(self.path.read_bytes(), original)
+            self.path.unlink()
+            self.assertEqual(run_startup_diagnostics(log), [])
+            self.assertIn("NOT_CHECKED_NO_LEDGER", log.read_text(encoding="utf-8"))
+        constructor.assert_not_called()
+        vault.assert_not_called()
+        self.assertFalse(self.path.exists())
+        self.assertEqual(list(self.path.parent.iterdir()), [log])
+
+    def test_diagnostic_absent_chain_directory_is_not_created(self):
+        from blackchpok_ide.self_diagnostics import run_startup_diagnostics
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            home = Path(folder)
+            log = home / "diagnostic.log"
+            with patch.object(Path, "home", return_value=home):
+                chain = mesh.default_chain_dir(create=False)
+                self.assertFalse(chain.exists())
+                self.assertEqual(run_startup_diagnostics(log), [])
+                self.assertFalse(chain.exists())
+            self.assertIn("NOT_CHECKED_NO_LEDGER", log.read_text(encoding="utf-8"))
+
     def test_legacy_binding_is_counted_without_claiming_signed_commitment(self):
         self.write([self.genesis, self.binding()])
         report = audit.audit_file(self.path)

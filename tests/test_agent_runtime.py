@@ -20,12 +20,179 @@ class AgentRuntimeTests(unittest.TestCase):
     def write(self, name, source):
         (self.root / name).write_text(source, encoding="utf-8")
 
+    def test_numbered_tool_listing_cannot_overwrite_its_source(self):
+        from blackchpok_ide.agent_tools import ToolError, ToolRegistry
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            target = root / "app.js"
+            source = "const answer = 42;\n"
+            target.write_text(source, encoding="utf-8")
+            registry = ToolRegistry(root)
+            listing = registry.read_file("app.js")
+            with self.assertRaises(ToolError):
+                registry.write_file("app.js", listing)
+            self.assertEqual(target.read_text(encoding="utf-8"), source)
+            self.assertFalse((root / "app.js.bak").exists())
+            registry.write_file("app.js", registry.read_file("app.js", raw=True))
+
     def test_valid_sources_in_multiple_languages(self):
         self.write("main.py", "print('Привіт, 世界')\n")
         self.write("data.json", '{"message":"こんにちは"}')
-        self.write("main.js", "const value = 1;")
         self.assertEqual(workspace_diagnostics(
-            self.root, ["main.py", "data.json", "main.js"]), [])
+            self.root, ["main.py", "data.json"]), [])
+
+    def test_javascript_real_parser_and_compatibility_tool(self):
+        import shutil
+        from blackchpok_ide.agent_tools import ToolRegistry
+        if not shutil.which("node"):
+            self.skipTest("Node.js not installed; unavailable case tested separately")
+        self.write("main.js", "function calculate() { } catch(e) {}\n")
+        registry = ToolRegistry(self.root)
+        before = (self.root / "main.js").read_bytes()
+        diagnostics = workspace_diagnostics(self.root, ["main.js"])
+        self.assertEqual([d.code for d in diagnostics], ["JAVASCRIPT_SYNTAX"], diagnostics)
+        self.assertFalse(registry.call("python_check", {"path": "main.js"}).ok)
+        self.assertEqual((self.root / "main.js").read_bytes(), before)
+        # This source would throw if run; parser must not execute it.
+        self.write("main.js", "throw new Error('must not execute');\n")
+        self.write("module.mjs", "export const value = 1;\n")
+        self.write("browser.js", "export const value = 1;\n")
+        self.assertEqual(workspace_diagnostics(self.root, ["main.js", "module.mjs"]), [])
+        self.assertEqual(workspace_diagnostics(self.root, ["browser.js"]), [])
+        self.assertTrue(registry.call("python_check", {"path": "main.js"}).ok)
+
+    def test_javascript_missing_parser_is_not_success(self):
+        from unittest.mock import patch
+        from blackchpok_ide.agent_tools import ToolRegistry
+        self.write("main.js", "const value = 1;")
+        with patch("blackchpok_ide.agent_runtime.shutil.which", return_value=None):
+            errors = workspace_diagnostics(self.root, ["main.js"])
+            self.assertEqual([d.code for d in errors], ["VALIDATION_UNAVAILABLE"])
+            self.assertFalse(ToolRegistry(self.root).call(
+                "python_check", {"path": "main.js"}).ok)
+
+    def test_javascript_parser_uses_stdin_and_sanitizes_environment(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        import os
+        import sys
+        self.write("main.js", "throw new Error('must not execute');")
+        with patch("blackchpok_ide.agent_runtime.shutil.which", return_value=sys.executable), \
+             patch.dict(os.environ, {"NODE_OPTIONS": "--require=unsafe.js", "NODE_PATH": "unsafe"}), \
+             patch("blackchpok_ide.agent_runtime.subprocess.run",
+                   return_value=SimpleNamespace(returncode=0, stderr=b"")) as run:
+            self.assertEqual(workspace_diagnostics(self.root, ["main.js"]), [])
+        args, kwargs = run.call_args
+        self.assertIn("--check", args[0])
+        self.assertNotIn(str(self.root / "main.js"), args[0])
+        self.assertIn(b"must not execute", kwargs["input"])
+        self.assertNotIn("NODE_OPTIONS", kwargs["env"])
+        self.assertNotIn("NODE_PATH", kwargs["env"])
+        self.assertFalse(kwargs["shell"])
+        self.assertGreater(kwargs["timeout"], 0)
+
+    def test_javascript_cold_start_and_module_share_one_file_budget(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import subprocess
+        import sys
+        self.write("module.js", "export const value = 1;")
+        clock = [0.0]
+        timeouts = []
+
+        def check(args, **kwargs):
+            timeouts.append(kwargs["timeout"])
+            delay = 6.0 if len(timeouts) == 1 else 1.0
+            if kwargs["timeout"] < delay:
+                raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+            clock[0] += delay
+            if "--input-type=commonjs" in args:
+                return SimpleNamespace(returncode=1, stderr=b"SyntaxError: Unexpected token 'export'")
+            return SimpleNamespace(returncode=0, stderr=b"")
+
+        with patch("blackchpok_ide.agent_runtime.shutil.which", return_value=sys.executable), \
+             patch("blackchpok_ide.agent_runtime.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("blackchpok_ide.agent_runtime.subprocess.run", side_effect=check):
+            self.assertEqual(workspace_diagnostics(self.root, ["module.js"]), [])
+        self.assertEqual(timeouts, [10.0, 4.0])
+
+    def test_javascript_file_budget_cannot_restart_for_second_mode(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import sys
+        self.write("module.js", "export const value = 1;")
+        clock = [0.0]
+
+        def slow_creation(*args, **kwargs):
+            # OS process creation can outlast communicate's timeout.
+            clock[0] = 11.0
+            return SimpleNamespace(returncode=1, stderr=b"SyntaxError: Unexpected token 'export'")
+
+        with patch("blackchpok_ide.agent_runtime.shutil.which", return_value=sys.executable), \
+             patch("blackchpok_ide.agent_runtime.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("blackchpok_ide.agent_runtime.subprocess.run", side_effect=slow_creation) as run:
+            errors = workspace_diagnostics(self.root, ["module.js"])
+        run.assert_called_once()
+        self.assertEqual([d.code for d in errors], ["VALIDATION_UNAVAILABLE"], errors)
+        self.assertIn("file validation time budget exhausted before module", errors[0].message)
+
+    def test_javascript_batch_budget_exhaustion_does_not_pass_unchecked_files(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import subprocess
+        import sys
+        names = ["first.cjs", "second.cjs", "third.cjs"]
+        for name in names:
+            self.write(name, "const value = 1;")
+        clock = [0.0]
+        timeouts = []
+
+        def check(args, **kwargs):
+            timeouts.append(kwargs["timeout"])
+            if len(timeouts) == 1:
+                clock[0] += 7.0
+                return SimpleNamespace(returncode=0, stderr=b"")
+            clock[0] += kwargs["timeout"]
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+        with patch("blackchpok_ide.agent_runtime.shutil.which", return_value=sys.executable), \
+             patch("blackchpok_ide.agent_runtime.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("blackchpok_ide.agent_runtime.JS_BATCH_TIMEOUT", 12.0), \
+             patch("blackchpok_ide.agent_runtime.subprocess.run", side_effect=check) as run:
+            errors = workspace_diagnostics(self.root, names)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(timeouts, [10.0, 5.0])
+        self.assertEqual([(d.path, d.code) for d in errors],
+                         [(name, "VALIDATION_UNAVAILABLE") for name in names[1:]], errors)
+        self.assertIn("timed out in commonjs mode", errors[0].message)
+        self.assertIn("batch validation time budget exhausted", errors[1].message)
+        self.assertFalse(json.loads(validation_feedback(errors))["ok"])
+
+    def test_javascript_infrastructure_failures_are_explicit_and_not_retried(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import subprocess
+        import sys
+        self.write("main.js", "const value = 1;")
+        cases = [
+            (subprocess.TimeoutExpired("node", 1, output=b"private-fixture"), "timed out in commonjs"),
+            (PermissionError("private-fixture"), "could not start in commonjs mode (PermissionError)"),
+            (SimpleNamespace(returncode=1, stderr=b"loader: SyntaxError: private-fixture"), "exit 1"),
+            (SimpleNamespace(returncode=9, stderr=b"SyntaxError: private-fixture"), "exit 9"),
+        ]
+        for outcome, reason in cases:
+            with self.subTest(reason=reason), \
+                 patch("blackchpok_ide.agent_runtime.shutil.which", return_value=sys.executable), \
+                 patch("blackchpok_ide.agent_runtime.subprocess.run") as run:
+                if isinstance(outcome, Exception):
+                    run.side_effect = outcome
+                else:
+                    run.return_value = outcome
+                errors = workspace_diagnostics(self.root, ["main.js"])
+                run.assert_called_once()
+                self.assertEqual([d.code for d in errors], ["VALIDATION_UNAVAILABLE"], errors)
+                self.assertIn(reason, errors[0].message)
+                self.assertNotIn("private-fixture", validation_feedback(errors))
 
     def test_all_changed_files_checked_and_not_modified(self):
         self.write("first.py", "def broken(:\n")
@@ -61,6 +228,70 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertEqual(payload["diagnostics"][0]["path"], "broken.py")
         self.assertEqual(payload["diagnostics"][0]["code"], "PYTHON_SYNTAX")
         self.assertTrue(json.loads(validation_feedback([]))["ok"])
+
+    def test_python_encoding_declaration(self):
+        (self.root / "encoded.py").write_bytes(
+            b"# coding: latin-1\nvalue = '\xe9'\n")
+        self.assertEqual(workspace_diagnostics(self.root, ["encoded.py"]), [])
+
+    def test_large_file_and_directory_are_not_reported_as_valid(self):
+        from unittest.mock import patch
+        self.write("large.py", "pass\n" * 10)
+        (self.root / "directory.py").mkdir()
+        with patch("blackchpok_ide.agent_runtime.MAX_VALIDATION_BYTES", 16):
+            errors = workspace_diagnostics(self.root, ["large.py", "directory.py"])
+        self.assertEqual([e.code for e in errors],
+                         ["VALIDATION_LIMIT", "VALIDATION_UNAVAILABLE"])
+
+    def test_validation_path_limit_is_explicit(self):
+        from unittest.mock import patch
+        self.write("first.py", "pass")
+        self.write("second.py", "pass")
+        with patch("blackchpok_ide.agent_runtime.MAX_VALIDATION_PATHS", 1):
+            errors = workspace_diagnostics(self.root, ["first.py", "first.py", "second.py"])
+        self.assertEqual([e.code for e in errors], ["VALIDATION_LIMIT"])
+        self.assertFalse(json.loads(validation_feedback(errors))["ok"])
+
+    def test_static_preview_selects_nested_page_and_assets(self):
+        from types import SimpleNamespace
+        from blackchpok_ide.app_control import AppController
+        from blackchpok_ide.web_server import Recipe, STATIC
+        self.write("index.html", "old root")
+        nested = self.root / "calculator test"
+        nested.mkdir()
+        self.write("calculator test/index.html", "calculator")
+        self.write("calculator test/style.css", "body {}")
+        controller = AppController(lambda: self.root)
+        server = SimpleNamespace(running=True, url="http://127.0.0.1:8000/",
+                                 recipe=Recipe(STATIC, cwd=str(self.root)))
+        controller.server = server
+        self.assertTrue(controller.select_preview("calculator test/index.html"))
+        expected = "http://127.0.0.1:8000/calculator%20test/index.html"
+        self.assertEqual(controller.url, expected)
+        self.assertTrue(controller.select_preview("calculator test/style.css"))
+        self.assertEqual(controller.url, expected)
+        self.assertFalse(controller.select_preview("../outside.html"))
+        self.assertFalse(controller.select_preview("missing.html"))
+        self.assertEqual(controller.url, expected)
+        controller.server = SimpleNamespace(running=True, url="http://127.0.0.1:8001/",
+                                            recipe=server.recipe)
+        self.assertEqual(controller.url, "http://127.0.0.1:8001/")
+
+    def test_preview_does_not_guess_dynamic_or_outside_served_root(self):
+        from types import SimpleNamespace
+        from blackchpok_ide.app_control import AppController
+        from blackchpok_ide.web_server import Recipe, NODE, STATIC
+        self.write("index.html", "root")
+        (self.root / "nested").mkdir()
+        self.write("nested/index.html", "nested")
+        controller = AppController(lambda: self.root)
+        controller.server = SimpleNamespace(running=True, url="http://127.0.0.1:8000/",
+                                            recipe=Recipe(NODE, cwd=str(self.root)))
+        self.assertFalse(controller.select_preview("nested/index.html"))
+        controller.server.recipe = Recipe(STATIC, cwd=str(self.root / "nested"))
+        self.assertFalse(controller.select_preview("index.html"))
+        self.assertTrue(controller.select_preview("nested/index.html"))
+        self.assertEqual(controller.url, "http://127.0.0.1:8000/index.html")
 
     def test_provider_stop_reasons(self):
         for reason in ("length", "max_tokens", "MAX_OUTPUT_TOKENS",

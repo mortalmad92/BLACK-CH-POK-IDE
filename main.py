@@ -278,10 +278,10 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         from blackchpok_ide.cli_logger import setup_clean_terminal_logging, print_startup_banner
-        from blackchpok_ide import swarm_mesh as _sm
         setup_clean_terminal_logging()
-        _ch = _sm.BlackChpokChain()
-        print_startup_banner(chain_address=_ch.address, measured_tps=_sm.GLOBAL_TPS_TELEMETRY.median_tps(12.0), samples=_sm.GLOBAL_TPS_TELEMETRY.sample_count())
+        # Startup banners must not create or synchronize a wallet before
+        # the application has acquired ownership of the chain directory.
+        print_startup_banner()
     except Exception:
         pass
 

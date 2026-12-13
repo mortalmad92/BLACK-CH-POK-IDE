@@ -1,4 +1,4 @@
-# BlackChpok Light Node 0.1 — independent prototype
+# BlackChpok Light Node 0.1.1 — independent prototype
 
 [Master roadmap and readiness register (UA)](../docs/MASTER_ROADMAP.md).
 
@@ -6,7 +6,8 @@ A separate command-line package for a CPU-only computer. No IDE, model
 runtime, CUDA, GPU or wallet software is required. The first implementation
 responds to fresh Ed25519 reachability challenges and measures observed
 round-trip latency. It does **not** join live consensus, relay traffic,
-validate headers or earn CHPOK yet. A bounded IPv4 DHT discovery experiment is available, with a separate test info hash.
+validate headers or earn CHPOK yet. A bounded dual-stack (IPv4 + IPv6) DHT
+discovery experiment is available, with a separate test info hash.
 
 ## Local trial
 
@@ -17,6 +18,7 @@ Create a dedicated virtual environment if desired. From this directory:
 
     python -m pip install .
     python -m blackchpok_light forecast --minted-micro 1000001000560 --nodes 1000
+    python -m blackchpok_light status
 
 For a LAN trial, create a private local directory outside the repository,
 and replace PATH_TO_PRIVATE_KEY below with a new file in that directory:
@@ -73,22 +75,23 @@ authorization. No automatic minting after the schedule.
   peer discovery, reconnection, useful service, rejection of fake receipts
   and agreement on the resulting finalized balance before public payouts.
 
-
 ## Discovery, link diagnostics and wallet cabinet
 
     python -m blackchpok_light discover
     python -m blackchpok_light benchmark --host LAN_PEER_IP --public SERVICE_PUBLIC_HEX
     python -m blackchpok_light wallet --key PATH_TO_PRIVATE_WALLET_PEM
+    python -m blackchpok_light status
 
 The discovery command queries public Mainline DHT bootstrap routers using a
-distinct experimental Light Node info hash. It correlates get_peers replies
-with source endpoint and transaction ID, limits parser depth and packet count,
-and treats discovered addresses only as untrusted candidate hints.
+distinct experimental Light Node info hash. It runs independent bounded scans
+over IPv4 and IPv6 (BEP-5 + BEP-32), correlates get_peers replies with source
+endpoint and transaction ID, limits parser depth and packet count, and treats
+discovered addresses only as untrusted candidate hints.
 Publishing an endpoint requires explicit --announce. It may reveal a public
 IP/port to third parties; this does not establish external TCP reachability.
 No automatically discovered peer is trusted or dialed by the CLI.
-The current implementation is IPv4 only, stateless, not a persistent
-Kademlia routing node; discovery is not a guarantee of worldwide connectivity.
+The implementation is dual-stack, stateless, not a persistent Kademlia routing
+node; discovery is not a guarantee of worldwide connectivity.
 The prototype still must not be exposed to the public internet. Real global
 deployment needs signed peer records, encrypted transport, authenticated
 relays, NAT traversal, and controlled cross-network testing.
@@ -112,3 +115,13 @@ Host singleton enforcement is cooperative, not Sybil resistance.
 No hardware fingerprint, IP address, or local process count can establish
 unique physical machines on a permissionless network. A separate independently
 audited identity-admission and minute-settlement policy is required.
+
+## Changes in 0.1.1 (this branch)
+
+- `status` command: local process/host diagnostics (stdlib only).
+- `serve` now emits version, process sample and host load at startup.
+- Stronger singleton error message; cooperative single-instance behaviour unchanged.
+- Wallet cabinet: bilingual UA/EN labels, clearer password rules, explicit backup warning after create.
+- Version flag and richer structured JSON status emission.
+- **Dual-stack DHT (IPv4 + IPv6)**: BEP-32 `nodes6` / 18-byte peer values, separate family counters, `getaddrinfo` bootstrap resolution.
+- All reward / activation flags remain false. No consensus or spending authority added.

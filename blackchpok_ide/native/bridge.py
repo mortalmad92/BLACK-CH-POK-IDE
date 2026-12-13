@@ -114,6 +114,18 @@ def _ensure_loaded(model: str = "") -> NativeRuntime:
     return rt
 
 
+def prepare_context(model: str = "") -> int:
+    """Load the selected local model before sizing an actual agent request."""
+    rt = _ensure_loaded(model)
+    context = rt.engine.context
+    if context is None:
+        raise EngineError("Native model has no active context")
+    actual = int(context.n_ctx)
+    if actual <= 0:
+        raise EngineError("Native model has no usable context")
+    return actual
+
+
 def _params(temperature: float | None, max_tokens: int | None,
             *, seed: int = -1) -> SamplingParams:
     params = SamplingParams()
@@ -412,6 +424,7 @@ __all__ = [
     "load",
     "pending_model",
     "ping",
+    "prepare_context",
     "remember_model",
     "runtime",
     "set_runtime",

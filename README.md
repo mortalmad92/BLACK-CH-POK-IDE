@@ -12,6 +12,8 @@
 
 [Master roadmap and release gates (UA)](https://github.com/mortalmad92/BlackChpokIDE/blob/integration/design-and-blockchain/docs/MASTER_ROADMAP.md) · [Light Node prototype](light_node/README.md) · [Security architecture](docs/SECURITY_ARCHITECTURE.md)
 
+**Resume development:** read [AGENTS.md](AGENTS.md), the [current project status](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/integration/design-and-blockchain/docs/PROJECT_STATUS.md), then the relevant roadmap sections. Verify the recorded branch, commit and CI before continuing. [Coordination issue #17](https://github.com/mortalmad92/BLACK-CH-POK-IDE/issues/17) is the fallback pointer if this checkout is stale; no previous chat memory is required.
+
 BLACKCHPOK IDE is an autonomous, local-first AI development environment designed to evolve into a unified platform for building software with collaborating AI agents and distributed computing. Its goal is to take a developer from an idea to a working, tested and reviewed product inside a single workspace — with control over code, context, permissions, computing resources and cost.
 
 **Development status:** this README describes the target product vision as well as existing capabilities. The local IDE and several experimental components exist; full remote agent workflows, confidential distributed computing, public network deployment, finalized settlement and production CHPOK functionality are not yet released. Features below labeled *Target* are requirements, not promises of current availability. The linked integration-branch roadmap is the authoritative development register; the default branch can lag behind it.

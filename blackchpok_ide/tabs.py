@@ -378,7 +378,14 @@ class EditorTabs(tk.Frame):
         return frame_id, editor
 
     # ── відкриття ──────────────────────────────────────────────────────────
-    def open_file(self, path: Path, *, line: int = 0, focus: bool = True) -> bool:
+    def open_file(self, path: Path, *, line: int = 0, focus: bool = True,
+                  content_snapshot: tuple[str, str] | None = None) -> bool:
+        """Open a file, optionally using an already verified worker snapshot.
+
+        Result inspection supplies bounded text read outside Tk. An existing
+        dirty editor always keeps the user's edits; a clean one can adopt the
+        exact snapshot instead of showing an older buffer as the new result.
+        """
         path = Path(path)
         try:
             key = str(path.resolve())
@@ -386,6 +393,12 @@ class EditorTabs(tk.Frame):
             key = str(path)
         existing = self._by_path.get(key)
         if existing and existing in self.editors:
+            editor = self.editors[existing]
+            dirty = bool(editor.modified or editor.text.edit_modified())
+            if content_snapshot is not None and not dirty:
+                content, encoding = content_snapshot
+                editor.set_text(content)
+                editor.encoding = encoding
             self.select(existing)
             if line:
                 self.editors[existing].goto_line(line)
@@ -393,7 +406,8 @@ class EditorTabs(tk.Frame):
                 self.editors[existing].text.focus_set()
             return True
         try:
-            content, encoding = ws.read_text_file(path)
+            content, encoding = (content_snapshot if content_snapshot is not None
+                                 else ws.read_text_file(path))
         except ws.WorkspaceError as exc:
             # ── БЕЗ МОДАЛЬНОГО ВІКНА ───────────────────────────────────────
             # Раніше тут з'являвся ``showwarning`` — і кожна невдача відкриття
@@ -428,8 +442,6 @@ class EditorTabs(tk.Frame):
         з'являється одразу: інакше набір на тисячі символів лише заважав би.
         """
         path = Path(path)
-        self._type_token = int(getattr(self, "_type_token", 0)) + 1
-        token = self._type_token
         editor = self.by_path(path)
         if editor is None:
             frame_id, editor = self._new_editor(path.name, path.name)
@@ -452,6 +464,8 @@ class EditorTabs(tk.Frame):
             frame_id = self._by_path.get(key, "")
             if frame_id:
                 self.select(frame_id)
+        editor._type_token = getattr(editor, "_type_token", 0) + 1
+        editor.text.tag_remove("agent_pending_ink", "1.0", "end")
         current = editor.get_text()
         if current == content:
             editor.schedule_analysis()
@@ -461,7 +475,7 @@ class EditorTabs(tk.Frame):
             editor.modified = False
             self._highlight_agent_diff(editor, current, content)
             return True
-        self._type_change(editor, current, content, token)
+        self._type_change(editor, current, content, editor._type_token)
         self.after(220, lambda ed=editor, old_t=current, new_t=content: self._highlight_agent_diff(ed, old_t, new_t))
         return True
 
@@ -496,7 +510,7 @@ class EditorTabs(tk.Frame):
             pass
 
     def _type_change(self, editor: CodeEditor, old: str, new: str, token: int) -> None:
-        """Замінити відмінну середину тексту короткими вставками."""
+        """Показати змінену частину кольором поверх повного тексту."""
         prefix = 0
         limit = min(len(old), len(new))
         while prefix < limit and old[prefix] == new[prefix]:
@@ -505,43 +519,29 @@ class EditorTabs(tk.Frame):
         room = limit - prefix
         while suffix < room and old[-1 - suffix] == new[-1 - suffix]:
             suffix += 1
-        middle = new[prefix:len(new) - suffix] if suffix else new[prefix:]
-        if len(middle) > 2400:
-            editor.set_text(new)
-            editor.modified = False
+        end_offset = len(new) - suffix
+        editor.set_text(new)
+        if not 0 < end_offset - prefix <= 2400:
             return
-        start = _char_index(old, prefix)
-        end = _char_index(old, len(old) - suffix if suffix else len(old))
-        try:
-            editor.text.configure(state="normal")
-            if start != end:
-                editor.text.delete(start, end)
-            editor.text.mark_set("insert", start)
-            editor.text.see("insert")
-        except tk.TclError:
-            editor.set_text(new)
-            return
-        pieces = [middle[index:index + 64] for index in range(0, len(middle), 64)]
+        # Paint the reveal over the complete committed buffer. A save, tab
+        # switch or cancelled timer must never expose a partial source file.
+        text = editor.text
+        tag = "agent_pending_ink"
+        text.tag_configure(tag, foreground=theme.FG_DIM)
+        text.tag_add(tag, _char_index(new, prefix), _char_index(new, end_offset))
+        text.tag_raise(tag)
 
-        def step(index: int = 0) -> None:
-            if token != getattr(self, "_type_token", token):
+        def reveal(offset: int) -> None:
+            if token != editor._type_token:
                 return
-            try:
-                if index >= len(pieces):
-                    editor.modified = False
-                    editor.text.edit_modified(False)
-                    editor._refresh_gutter(force=True)
-                    editor.schedule_analysis()
-                    return
-                editor.text.insert("insert", pieces[index])
-                editor.text.see("insert")
-                editor.modified = True
-                editor._refresh_gutter()
-                editor.after(12, lambda i=index + 1: step(i))
-            except tk.TclError:
-                return
+            following = min(offset + 64, end_offset)
+            text.tag_remove(tag, _char_index(new, offset), _char_index(new, following))
+            if following < end_offset and not editor.modified:
+                editor.after(12, lambda: reveal(following))
+            else:
+                text.tag_remove(tag, "1.0", "end")
 
-        step()
+        reveal(prefix)
 
     def new_file(self) -> CodeEditor:
         frame_id, editor = self._new_editor("Без назви", "untitled.txt")

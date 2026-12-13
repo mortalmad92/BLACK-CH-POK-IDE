@@ -32,6 +32,7 @@ class Requirement(str, Enum):
     TOOL_RESULT = "tool_result"
     FILE_CHANGE = "file_change"
     COMMAND_SUCCESS = "command_success"
+    FILE_READBACK = "file_readback"
 
 
 # Discovery/context tools do not themselves prove the requested work was done.
@@ -46,6 +47,10 @@ class Evidence:
     blocked: int = 0
     changed_paths: tuple[str, ...] = ()
     successful_commands: int = 0
+    readback_paths: tuple[str, ...] = ()
+    commands_after_change: int = 0
+    deleted_paths: tuple[str, ...] = ()
+    restored_paths: tuple[str, ...] = ()
 
 
 def collect(observations: Iterable[Any]) -> Evidence:
@@ -53,7 +58,12 @@ def collect(observations: Iterable[Any]) -> Evidence:
     pending = {}
     successful = 0
     commands = 0
+    commands_after_change = 0
     paths = set()
+    deleted_paths = set()
+    restored_paths = set()
+    revisions: dict[str, str] = {}
+    readbacks: dict[str, str] = {}
     for item in observations:
         if item is None or getattr(item, "duplicate", False):
             continue
@@ -62,27 +72,84 @@ def collect(observations: Iterable[Any]) -> Evidence:
         key = (name, json.dumps(arguments, sort_keys=True, ensure_ascii=False,
                                 default=str))
         details = getattr(item, "details", None) or {}
+        effective = str(details.get("effective_tool") or name)
         path = details.get("changed_path")
+        restored = (
+            effective in {"write_file", "edit_file", "append_file", "delete_file"}
+            and getattr(item, "ok", False)
+            and details.get("operation_replayed") is True
+            and details.get("operation_postcondition_verified") is True
+            and details.get("operation_recorded_ok") is True
+            and details.get("operation_recorded_changed") is True)
+        if restored:
+            path = details.get("file_path")
+            if isinstance(path, str) and path:
+                restored_paths.add(path)
         if isinstance(path, str) and path:
             paths.add(path)
+            commands_after_change = 0
+            readbacks.pop(path, None)
+            # Deletion or unknown revision cannot be read back as a file.
+            revisions[path] = str(details.get("after_sha256") or "")
+            deleted_paths.discard(path)
+            # Exempt only a verified present-to-missing transition, never a
+            # deletion request, tool success, or unavailable file observation.
+            observed_deletion = (
+                details.get("change_verified") is True and details.get("changed") is True
+                and details.get("before_state") == "present")
+            restored_deletion = (restored
+                                 and details.get("operation_recorded_before_state") == "present")
+            if ((observed_deletion or restored_deletion)
+                    and details.get("after_state") == "missing"):
+                deleted_paths.add(path)
+                revisions[path] = ""
+        elif (effective in {"write_file", "edit_file", "append_file", "delete_file"}
+                and details.get("change_verified") is False):
+            # An unavailable snapshot has no changed_path. It proves no new
+            # change, but invalidates older certainty about this tracked file.
+            uncertain_path = details.get("file_path")
+            if isinstance(uncertain_path, str) and uncertain_path in paths:
+                commands_after_change = 0
+                readbacks.pop(uncertain_path, None)
+                deleted_paths.discard(uncertain_path)
+                revisions[uncertain_path] = ""
         if getattr(item, "ok", False):
             pending.pop(key, None)
-            if name not in _SUPPORT_TOOLS:
+            if effective == "read_file":
+                read_path = details.get("read_path")
+                digest = details.get("read_sha256")
+                if isinstance(read_path, str) and digest and revisions.get(read_path) == digest:
+                    readbacks[read_path] = digest
+            if effective not in _SUPPORT_TOOLS:
                 successful += 1
-            if type(details.get("exit_code")) is int and details["exit_code"] == 0:
+            if (effective in {"run_command", "terminal_run"}
+                    and type(details.get("exit_code")) is int and details["exit_code"] == 0):
                 commands += 1
+                if paths:
+                    commands_after_change += 1
         else:
             pending[key] = str(getattr(item, "code", ""))
     return Evidence(successful, len(pending),
                     sum(code in _BLOCKED_CODES for code in pending.values()),
-                    tuple(sorted(paths)), commands)
+                    tuple(sorted(paths)), commands, tuple(sorted(readbacks)),
+                    commands_after_change, tuple(sorted(deleted_paths)),
+                    tuple(sorted(restored_paths)))
 
 
 def missing_evidence(evidence: Evidence, requirements: Iterable[Requirement]) -> tuple[str, ...]:
+    requirements = frozenset(requirements)
+    # A combined change + command contract requires a fresh command after
+    # the latest observed mutation. Standalone command requests are unchanged.
+    command_count = (evidence.commands_after_change
+                     if Requirement.FILE_CHANGE in requirements
+                     else evidence.successful_commands)
     checks = {
         Requirement.TOOL_RESULT: evidence.successful > 0,
         Requirement.FILE_CHANGE: bool(evidence.changed_paths),
-        Requirement.COMMAND_SUCCESS: evidence.successful_commands > 0,
+        Requirement.COMMAND_SUCCESS: command_count > 0,
+        Requirement.FILE_READBACK: bool(evidence.changed_paths) and (
+            set(evidence.changed_paths) - set(evidence.deleted_paths)
+            <= set(evidence.readback_paths)),
     }
     return tuple(sorted({requirement.value for requirement in requirements
                          if not checks[requirement]}))
@@ -108,6 +175,10 @@ class Outcome:
                 "blocked_calls": self.evidence.blocked,
                 "changed_paths": list(self.evidence.changed_paths),
                 "successful_commands": self.evidence.successful_commands,
+                "commands_after_change": self.evidence.commands_after_change,
+                "readback_paths": list(self.evidence.readback_paths),
+                "deleted_paths": list(self.evidence.deleted_paths),
+                "restored_paths": list(self.evidence.restored_paths),
                 "missing_requirements": list(self.missing_requirements)}
 
 

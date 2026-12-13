@@ -24,7 +24,7 @@ from tkinter import font as tkfont, ttk
 from typing import Callable, Optional
 
 from . import icons, theme, widgets
-from . import i18n
+from . import dht_diagnostic, i18n
 
 #: Висота шапки: один рядок із великими іконками.
 #:
@@ -69,6 +69,15 @@ def header_group_rows(width: int, widths: list[int], gap: int = 12,
         used += (gap if row else 0) + size
         row.append(index)
     return rows
+
+
+def _dht_button(parent: tk.Misc, host: tk.Misc, status: tk.Label) -> tk.Button:
+    return tk.Button(
+        parent, text=i18n.tr("dht.check"), command=lambda: dht_diagnostic.check_dht(host, status),
+        bg=theme.BG_INPUT, fg=theme.ACCENT, activebackground=theme.BORDER_SOFT,
+        activeforeground=theme.ACCENT_HOVER, relief="flat", font=("Segoe UI", 9, "bold"),
+        padx=11, pady=5, cursor="hand2",
+    )
 
 
 class HeaderBar(tk.Frame):
@@ -353,7 +362,6 @@ class HeaderBar(tk.Frame):
         self._header_divider = divider
 
         def _open_live_network_monitor():
-            import threading as _thr
             from . import crypto_ui
             top = self.winfo_toplevel()
             existing = getattr(top, "_chpok_net_mon", None)
@@ -380,7 +388,7 @@ class HeaderBar(tk.Frame):
 
             cards = {}
             for key, title, accent, r, c in [
-                ("net", "\U0001f310  P2P \u041c\u0435\u0440\u0435\u0436\u0430 \u0442\u0430 DHT", theme.ACCENT, 0, 0),
+                ("net", i18n.tr("dht.network"), theme.ACCENT, 0, 0),
                 ("chain", "\U0001f9f1  \u0421\u0442\u0430\u043d \u0431\u043b\u043e\u043a\u0447\u0435\u0439\u043d\u0443", theme.SUCCESS, 0, 1),
                 ("econ", "\U0001f48e  \u0415\u043c\u0456\u0441\u0456\u044f \u0442\u0430 \u0415\u043a\u043e\u043d\u043e\u043c\u0456\u043a\u0430", theme.PURPLE, 1, 0),
                 ("gpu", "\u26a1  \u041b\u043e\u043a\u0430\u043b\u044c\u043d\u0438\u0439 GPU PoI \u0412\u043e\u0440\u043a\u0435\u0440", theme.WARN, 1, 1),
@@ -401,7 +409,7 @@ class HeaderBar(tk.Frame):
 
             p_top = tk.Frame(peers_box, bg=theme.BG_CARD)
             p_top.pack(fill="x", pady=(0, 6))
-            tk.Label(p_top, text="\U0001f6e1  \u0410\u043a\u0442\u0438\u0432\u043d\u0456 P2P \u0432\u0443\u0437\u043b\u0438 (Zero-IP)", bg=theme.BG_CARD, fg=theme.FG_DIM, font=("Segoe UI", 9, "bold")).pack(side="left")
+            tk.Label(p_top, text=i18n.tr("dht.verified"), bg=theme.BG_CARD, fg=theme.FG_DIM, font=("Segoe UI", 9, "bold")).pack(side="left")
 
             p_autoscroll_v = tk.BooleanVar(value=True)
             tk.Checkbutton(p_top, text="\u0410\u0432\u0442\u043e\u043f\u0440\u043e\u043a\u0440\u0443\u0442\u043a\u0430", variable=p_autoscroll_v, bg=theme.BG_CARD, fg=theme.ACCENT, selectcolor=theme.BG_ALT, activebackground=theme.BG_CARD, activeforeground=theme.ACCENT, font=("Segoe UI", 8, "bold")).pack(side="right", padx=(8, 0))
@@ -424,7 +432,7 @@ class HeaderBar(tk.Frame):
 
             sort_state = {"col": "bal", "desc": True}
             col_titles = {
-                "wallet": "\u0413\u0430\u043c\u0430\u043d\u0435\u0446\u044c \u0432\u0443\u0437\u043b\u0430 (Zero-IP)",
+                "wallet": i18n.tr("dht.wallet"),
                 "bal": "\u0411\u0430\u043b\u0430\u043d\u0441 $CHPOK",
                 "gpu": "GPU / \u0412\u043e\u0440\u043a\u0435\u0440",
                 "seen": "\u041f\u0456\u043d\u0433",
@@ -484,7 +492,7 @@ class HeaderBar(tk.Frame):
 
             foot = tk.Frame(win, bg=theme.BG_ALT, padx=19, pady=10)
             foot.pack(fill="x")
-            sync_lbl = tk.Label(foot, text="\u2713 \u0422\u0435\u043b\u0435\u043c\u0435\u0442\u0440\u0456\u044f \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0430", bg=theme.BG_ALT, fg=theme.FG_DIM, font=("Segoe UI", 9))
+            sync_lbl = tk.Label(foot, text=i18n.tr("dht.notice"), wraplength=320, justify="left", bg=theme.BG_ALT, fg=theme.FG_DIM, font=("Segoe UI", 9))
             sync_lbl.pack(side="left")
 
             def _copy_wallet():
@@ -495,30 +503,7 @@ class HeaderBar(tk.Frame):
                     win.clipboard_append(addr)
                     sync_lbl.configure(text=f"\U0001f4cb \u0410\u0434\u0440е\u0441\u0443 \u0441\u043a\u043e\u043f\u0456\u0439\u043e\u0432\u0430\u043d\u043e: {addr[:18]}...", fg=theme.ACCENT)
 
-            def _sync_now():
-                p2p = getattr(top, "swarm_p2p", None)
-                if p2p is None:
-                    sync_lbl.configure(text="\u26a0 P2P \u0440\u0443\u0448\u0456\u0439 \u043d\u0435 \u0430\u043a\u0442\u0438\u0432\u043d\u0438\u0439", fg=theme.WARN)
-                    return
-                sync_lbl.configure(text="\u23f3 \u041f\u043e\u0448\u0443\u043a \u0432\u0443\u0437\u043b\u0456\u0432 \u0443 Mainline DHT...", fg=theme.ACCENT)
-                def _bg():
-                    try:
-                        from . import dht_discovery
-                        dht = dht_discovery.MainlineDhtClient(service_port=int(getattr(p2p, "port", 38901) or 38901))
-                        res = dht.discover_and_announce(timeout=2.0)
-                        for purl in (res.get("peers") or []):
-                            p2p.add_peer(purl)
-                        for u in list(getattr(p2p, "peers", {}).keys()):
-                            p2p.sync_with_peer(u)
-                        cnt_now = len(getattr(p2p, "peers", {}))
-                        if win.winfo_exists():
-                            win.after(0, lambda c=cnt_now: sync_lbl.configure(text=f"\u2713 \u0421\u0438\u043d\u0445\u0440\u043e\u043d\u0456\u0437\u043e\u0432\u0430\u043d\u043e (\u0430\u043a\u0442\u0438\u0432\u043d\u0438\u0445 \u043f\u0456\u0440\u0456\u0432: {c})", fg=theme.SUCCESS))
-                    except Exception as exc:
-                        if win.winfo_exists():
-                            win.after(0, lambda e=exc: sync_lbl.configure(text=f"\u2715 \u041f\u043e\u043c\u0438\u043b\u043a\u0430: {e}", fg=theme.ERROR))
-                _thr.Thread(target=_bg, daemon=True).start()
-
-            tk.Button(foot, text="\U0001f504 Sync Now", command=_sync_now, bg=theme.BG_INPUT, fg=theme.ACCENT, activebackground=theme.BORDER_SOFT, activeforeground=theme.ACCENT_HOVER, relief="flat", font=("Segoe UI", 9, "bold"), padx=11, pady=5, cursor="hand2").pack(side="right", padx=(6, 0))
+            _dht_button(foot, top, sync_lbl).pack(side="right", padx=(6, 0))
             tk.Button(foot, text="\U0001f48e Open Wallet", command=lambda: (win.destroy(), getattr(top, "open_wallet_cabinet", lambda: None)()), bg=theme.BTN_BG, fg=theme.BTN_FG, activebackground=theme.BTN_HOVER, activeforeground=theme.BTN_FG, relief="flat", font=("Segoe UI", 9, "bold"), padx=11, pady=5, cursor="hand2").pack(side="right", padx=(6, 0))
             tk.Button(foot, text="\U0001f4cb \u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0430\u0434\u0440\u0435\u0441\u0443", command=_copy_wallet, bg=theme.BG_INPUT, fg=theme.FG, activebackground=theme.BORDER_SOFT, activeforeground=theme.FG_BRIGHT, relief="flat", font=("Segoe UI", 9), padx=10, pady=5, cursor="hand2").pack(side="right")
 
@@ -531,13 +516,14 @@ class HeaderBar(tk.Frame):
                     node = getattr(top, "swarm_node", None)
                     p_run = bool(p2p is not None and getattr(p2p, "_running", False))
                     peers = dict(getattr(p2p, "peers", {})) if p2p is not None else {}
-                    upnp_s = "UPnP OK" if getattr(p2p, "upnp_mapped", False) else "NAT Traversal"
+
                     dht_st = getattr(p2p, "dht_stats", {}) or {}
                     dht_n = int(dht_st.get("nodes_queried", 0))
                     st_word = "ONLINE" if p_run else "OFFLINE"
                     live_status.configure(text=st_word, fg=theme.SUCCESS if p_run else theme.FG_DIM,
                                           bg=theme.DIFF_ADD_BG if p_run else theme.BG_INPUT)
-                    cards["net"].configure(text=f"Status: {st_word} ({upnp_s})\nPrivacy: Zero-IP Shield (AES-GCM)\nActive Nodes: {len(peers)} (DHT Nodes: {dht_n})")
+                    cards["net"].configure(text=i18n.tr(
+                        "dht.network_status", state=st_word, peers=len(peers), queried=dht_n))
                     if node is not None:
                         ch = node.chain
                         st = node.status_dict()

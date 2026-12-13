@@ -1,0 +1,276 @@
+"""Offline contracts for the project handoff validator; no product imports.
+
+Run from the repository root: python tools/test_project_state.py
+Acceptance records below are synthetic fixtures, never project evidence.
+"""
+from contextlib import redirect_stderr, redirect_stdout
+from copy import deepcopy
+from datetime import datetime, timezone
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import project_state as state_tool
+
+
+class ProjectStateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.roadmap_text = (state_tool.ROOT / state_tool.ROADMAP_PATH).read_text(encoding="utf-8")
+        cls.roadmap = state_tool.read_roadmap(state_tool.ROOT / state_tool.ROADMAP_PATH)
+
+    def fixture(self):
+        source, integrated, tree = "a" * 40, "b" * 40, "c" * 40
+        observed = "2026-12-09T10:00:00+00:00"
+        scopes = list(state_tool.REQUIREMENTS + state_tool.STAGES + state_tool.GATES) + ["PROJECT", "FIXTURE"]
+        proof = {"id": "acceptance", "kind": "acceptance", "subject_sha": source,
+                 "subject_tree_sha": tree, "url": "https://github.com/example/fixture/issues/1",
+                 "outcome": "passed", "full_scope": True, "scope": scopes,
+                 "platforms": ["synthetic"], "environment": "Synthetic validator fixture only",
+                 "observed_at": observed, "skips": 0, "summary": "Synthetic full-scope proof",
+                 "checks": [{"name": "fixture", "platform": "synthetic", "tests": 1, "skips": 0}]}
+        integration = {**deepcopy(proof), "id": "integration", "kind": "integration",
+                       "subject_sha": integrated, "outcome": "recorded", "full_scope": False}
+        return {
+            "schema_version": 1, "scope_version": 1, "updated_at": observed,
+            "last_code_sha": integrated, "source_code_sha": source, "integrated_code_sha": integrated,
+            "code_provenance": {"source_sha": source, "integrated_sha": integrated,
+                                "source_tree_sha": tree, "integrated_tree_sha": tree,
+                                "evidence_ids": ["integration"]},
+            "work_branch": "fixture/work", "canonical_branch": "fixture/integration",
+            "pull_request": {"number": 1, "url": "https://github.com/example/fixture/pull/1",
+                             "state": "merged", "head": "fixture/work", "base": "fixture/integration"},
+            "evidence": [integration, proof],
+            "requirements": [{"id": identifier, "implementation": "partial", "verification": "partial",
+                              "integration": "merged", "acceptance": "open", "evidence_ids": []}
+                             for identifier in state_tool.REQUIREMENTS],
+            "stages": [{"id": identifier, "status": "open", "evidence_ids": []} for identifier in state_tool.STAGES],
+            "gates": [{"id": identifier, "status": "open", "evidence_ids": []} for identifier in state_tool.GATES],
+            "work_items": [{"id": "FIXTURE", "status": "in_progress", "title": "Synthetic task",
+                            "scope": ["S1"], "next_action": "Complete fixture", "blocker": "", "evidence_ids": []}],
+            "active_work_item": "FIXTURE", "partial_work": [],
+            "coordination": {"expected_ref": integrated, "force_push_allowed": False, "claim": None},
+            "release_acceptance": {"status": "open"},
+            "production_authorization": {"status": "not_granted", "note": "Separate owner authorization required"},
+            "ci_snapshot": {"subject_sha": source, "observed_at": observed, "successful_jobs": 1,
+                            "failed_jobs": 0, "cancelled_jobs": 0, "pending_jobs": 0,
+                            "evidence_ids": ["acceptance"], "note": "Synthetic fixture, not actual CI"},
+        }
+
+    def accept(self, state, identifier):
+        if identifier == "PROJECT":
+            row, scope = state["release_acceptance"], "full_project"
+            row["status"] = "accepted"
+        else:
+            rows, scope = (state["requirements"], "full_requirement") if identifier in state_tool.REQUIREMENTS else (
+                (state["stages"], "full_stage") if identifier in state_tool.STAGES else (state["gates"], "full_gate"))
+            row = next(item for item in rows if item["id"] == identifier)
+            if scope == "full_requirement":
+                row.update(implementation="complete", verification="passed", integration="merged", acceptance="accepted")
+            else:
+                row["status"] = "accepted"
+        row["evidence_ids"] = ["acceptance"]
+        row["decision"] = {"scope": scope, "full_scope": True, "scope_version": state["scope_version"],
+                           "scope_digest": self.roadmap.scope_digest, "candidate_sha": state["last_code_sha"],
+                           "reviewed_by": "synthetic reviewer", "reviewed_at": state["updated_at"],
+                           "criteria_ref": "docs/MASTER_ROADMAP.md", "evidence_ids": ["acceptance"]}
+        return row
+
+    def complete(self):
+        state = self.fixture()
+        for identifier in state_tool.REQUIREMENTS + state_tool.STAGES + state_tool.GATES + ("PROJECT",):
+            self.accept(state, identifier)
+        state["work_items"][0].update(status="done", evidence_ids=["acceptance"])
+        state["active_work_item"] = None
+        return state
+
+    def write_checkpoint(self, root, state=None):
+        state = self.fixture() if state is None else state
+        (root / "docs").mkdir(parents=True, exist_ok=True)
+        (root / state_tool.ROADMAP_PATH).write_text(self.roadmap_text, encoding="utf-8")
+        (root / state_tool.STATE_PATH).write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        (root / state_tool.STATUS_PATH).write_text(state_tool.render(state, self.roadmap), encoding="utf-8")
+
+    def test_inventory_and_separate_progress_without_mutation(self):
+        self.assertEqual((len(self.roadmap.requirements), len(self.roadmap.stages), len(self.roadmap.gates)), (47, 8, 5))
+        state = self.fixture()
+        original = deepcopy(state)
+        state_tool.validate(state, self.roadmap)
+        rendered = state_tool.render(state, self.roadmap)
+        self.assertIn("0/47 (0.0%)", rendered)
+        self.assertIn("не означає нуль реалізації", rendered)
+        for identifier in state_tool.REQUIREMENTS:
+            self.assertIn(f"| {identifier} | {self.roadmap.requirements[identifier]['estimate']} |", rendered)
+        self.assertNotIn(self.roadmap.requirements["IDE-01"]["remaining"], rendered)
+        self.assertIn("NEXT FIXTURE", state_tool.resume(state))
+        self.assertEqual(state, original)
+
+    def test_exact_coverage_duplicate_ids_and_schema(self):
+        mutations = [lambda s: s["requirements"].pop(),
+                     lambda s: s["requirements"].append(deepcopy(s["requirements"][0])),
+                     lambda s: s["requirements"][0].update(id="IDE-99"),
+                     lambda s: s["stages"].pop(), lambda s: s["gates"].pop(),
+                     lambda s: s.update(schema_version=2), lambda s: s.update(schema_version=True),
+                     lambda s: s["requirements"][0].update(estimate="100%")]
+        for index, mutate in enumerate(mutations):
+            with self.subTest(case=index):
+                state = self.fixture()
+                mutate(state)
+                with self.assertRaises(state_tool.StateError):
+                    state_tool.validate(state, self.roadmap)
+
+    def test_unknown_evidence_and_scope_rejected(self):
+        for key in ("reference", "scope"):
+            with self.subTest(key=key):
+                state = self.fixture()
+                if key == "reference":
+                    state["requirements"][0]["evidence_ids"] = ["absent"]
+                else:
+                    state["evidence"][0]["scope"] = ["UNKNOWN-01"]
+                with self.assertRaises(state_tool.StateError):
+                    state_tool.validate(state, self.roadmap)
+
+    def test_duplicate_json_keys_and_non_json_numbers_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            for raw in ('{"schema_version":1,"schema_version":2}', '{"value":NaN}'):
+                path.write_text(raw, encoding="utf-8")
+                with self.assertRaises(state_tool.StateError):
+                    state_tool.load_state(path)
+
+    def test_acceptance_requires_full_pinned_scope_and_integration(self):
+        state = self.fixture()
+        row = self.accept(state, "IDE-01")
+        state_tool.validate(state, self.roadmap)  # Source and merge SHA may differ with exact tree proof.
+        mutations = [lambda s: s["requirements"][0].pop("decision"),
+                     lambda s: s["requirements"][0].update(implementation="partial"),
+                     lambda s: s["requirements"][0]["decision"].update(full_scope=False),
+                     lambda s: s["requirements"][0]["decision"].update(scope_digest="0" * 64),
+                     lambda s: s["requirements"][0]["decision"].update(candidate_sha="d" * 40),
+                     lambda s: s["requirements"][0]["decision"].update(evidence_ids=[]),
+                     lambda s: s["code_provenance"].update(source_tree_sha="d" * 40),
+                     lambda s: s["code_provenance"].update(evidence_ids=["acceptance"])]
+        self.assertEqual(row["decision"]["candidate_sha"], state["integrated_code_sha"])
+        for index, mutate in enumerate(mutations):
+            with self.subTest(case=index):
+                invalid = deepcopy(state)
+                mutate(invalid)
+                with self.assertRaises(state_tool.StateError):
+                    state_tool.validate(invalid, self.roadmap)
+
+    def test_detailed_acceptance_checks_cannot_hide_skips_or_unknown_counts(self):
+        for tests, skips in ((1, 1), (1, None), (None, 0), (0, 0)):
+            with self.subTest(tests=tests, skips=skips):
+                state = self.fixture()
+                self.accept(state, "IDE-01")
+                state["evidence"][1]["checks"][0].update(tests=tests, skips=skips)
+                with self.assertRaisesRegex(state_tool.StateError, "detailed acceptance"):
+                    state_tool.validate(state, self.roadmap)
+
+    def test_current_failure_blocks_acceptance_until_explicit_current_pass(self):
+        state = self.fixture()
+        self.accept(state, "IDE-01")
+        failure = {**deepcopy(state["evidence"][1]), "id": "current-failure", "kind": "ci",
+                   "subject_sha": state["integrated_code_sha"], "outcome": "failed", "scope": ["IDE-01"]}
+        state["evidence"].append(failure)
+        with self.assertRaisesRegex(state_tool.StateError, "unresolved current failed"):
+            state_tool.validate(state, self.roadmap)
+        failure["superseded_by"] = "acceptance"
+        state_tool.validate(state, self.roadmap)
+        failure["observed_at"] = "2026-12-09T11:00:00+00:00"
+        with self.assertRaisesRegex(state_tool.StateError, "unresolved current failed"):
+            state_tool.validate(state, self.roadmap)
+        failure["superseded_by"] = "missing"
+        with self.assertRaisesRegex(state_tool.StateError, "superseded_by"):
+            state_tool.validate(state, self.roadmap)
+
+    def test_scope_digest_changes_only_inside_normative_boundary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "roadmap.md"
+            path.write_text("Operational checkpoint\n" + self.roadmap_text + "\nHistorical update\n", encoding="utf-8")
+            self.assertEqual(state_tool.read_roadmap(path).scope_digest, self.roadmap.scope_digest)
+            path.write_text(self.roadmap_text.replace("## 2.", "New mandatory criterion.\n\n## 2.", 1), encoding="utf-8")
+            changed = state_tool.read_roadmap(path)
+            self.assertNotEqual(changed.scope_digest, self.roadmap.scope_digest)
+            state = self.fixture()
+            self.accept(state, "IDE-01")
+            with self.assertRaisesRegex(state_tool.StateError, "scope digest"):
+                state_tool.validate(state, changed)
+
+    def test_complete_release_has_no_invented_next_task_or_production_permission(self):
+        state = self.complete()
+        state_tool.validate(state, self.roadmap)
+        self.assertIn("47/47 (100.0%)", state_tool.render(state, self.roadmap))
+        handoff = state_tool.resume(state)
+        self.assertIn("NEXT: none", handoff)
+        self.assertIn("production authorization: not_granted", handoff)
+        for key in ("requirements", "stages", "gates"):
+            with self.subTest(incomplete=key):
+                invalid = deepcopy(state)
+                invalid[key][0]["acceptance" if key == "requirements" else "status"] = "open"
+                with self.assertRaisesRegex(state_tool.StateError, "all 47 requirements"):
+                    state_tool.validate(invalid, self.roadmap)
+        state["ci_snapshot"]["failed_jobs"] = 1
+        with self.assertRaisesRegex(state_tool.StateError, "CI catalog"):
+            state_tool.validate(state, self.roadmap)
+        state = self.fixture()
+        state["active_work_item"] = None
+        with self.assertRaisesRegex(state_tool.StateError, "concrete next task"):
+            state_tool.validate(state, self.roadmap)
+
+    def test_claim_is_expiring_advisory_and_force_push_stays_forbidden(self):
+        state = self.fixture()
+        state["coordination"]["claim"] = {"owner": "fixture-agent", "work_item": "FIXTURE",
+            "expected_ref": state["last_code_sha"], "claimed_at": "2026-12-09T10:00:00Z",
+            "expires_at": "2026-12-09T11:00:00Z"}
+        state_tool.validate(state, self.roadmap)
+        original = deepcopy(state)
+        self.assertIn("expired; inspect", state_tool.resume(state, datetime(2026, 12, 9, 12, tzinfo=timezone.utc)))
+        self.assertEqual(state, original)
+        state["coordination"]["force_push_allowed"] = True
+        with self.assertRaisesRegex(state_tool.StateError, "force pushes"):
+            state_tool.validate(state, self.roadmap)
+        state["coordination"]["force_push_allowed"] = False
+        state["coordination"]["claim"]["expires_at"] = "2026-12-10T11:00:00Z"
+        with self.assertRaisesRegex(state_tool.StateError, "four hours"):
+            state_tool.validate(state, self.roadmap)
+
+    def test_cli_check_resume_read_only_and_stale_render_rejected(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(state_tool, "ROOT", Path(directory)):
+            root = Path(directory)
+            self.write_checkpoint(root)
+            before = {path.name: path.read_bytes() for path in (root / "docs").iterdir()}
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(state_tool.main(["--check"]), 0)
+                self.assertEqual(state_tool.main(["--resume"]), 0)
+            self.assertEqual(before, {path.name: path.read_bytes() for path in (root / "docs").iterdir()})
+            (root / state_tool.STATUS_PATH).write_text("stale dashboard", encoding="utf-8")
+            with self.assertRaisesRegex(state_tool.StateError, "stale"):
+                state_tool.check(root)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(state_tool.main(["--render"]), 0)
+            state_tool.check(root)
+            self.assertEqual(before, {path.name: path.read_bytes() for path in (root / "docs").iterdir()})
+
+    def test_malformed_nested_records_fail_cleanly_without_traceback(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(state_tool, "ROOT", Path(directory)):
+            root = Path(directory)
+            for key in ("pull_request", "coordination", "release_acceptance", "production_authorization", "ci_snapshot"):
+                for value in (None, []):
+                    with self.subTest(key=key, value=value):
+                        state = self.fixture()
+                        self.write_checkpoint(root, state)
+                        state[key] = value
+                        (root / state_tool.STATE_PATH).write_text(json.dumps(state), encoding="utf-8")
+                        output = io.StringIO()
+                        with redirect_stderr(output):
+                            self.assertEqual(state_tool.main(["--check"]), 1)
+                        self.assertIn(f"{key}: expected an object", output.getvalue())
+                        self.assertNotIn("Traceback", output.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

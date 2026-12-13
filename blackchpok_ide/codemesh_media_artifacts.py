@@ -71,6 +71,34 @@ def inspect_png(body):
     return MediaRef(sha256(body).hexdigest(),len(body),width,height)
 
 
+def _validate_png_pixels(body, expected):
+    """Worker-only bounded zlib validation for the inspected PNG profile."""
+    channels = 3 if body[25] == 2 else 4
+    stride = expected.width * channels + 1
+    limit = stride * expected.height
+    stream = zlib.decompressobj()
+    total = 0
+    offset = 8
+    try:
+        while offset < len(body):
+            length, kind = struct.unpack_from(">I4s", body, offset)
+            if kind == b"IDAT":
+                if stream.eof:
+                    raise ValueError("Unexpected data after PNG zlib stream")
+                pixels = stream.decompress(memoryview(body)[offset+8:offset+8+length],
+                                           limit-total+1)
+                if len(pixels) > limit-total or stream.unconsumed_tail or stream.unused_data:
+                    raise ValueError("PNG decoded byte budget or stream boundary exceeded")
+                if any(value > 4 for value in pixels[(-total) % stride::stride]):
+                    raise ValueError("Invalid PNG scanline filter")
+                total += len(pixels)
+            offset += length+12
+    except zlib.error as exc:
+        raise ValueError("Invalid PNG zlib stream") from exc
+    if not stream.eof or total != limit:
+        raise ValueError("Incomplete or incorrectly sized PNG pixel stream")
+
+
 def decode_png_worker(body, expected):
     """Full bounded decoding in a trusted isolated worker, never UI thread.
 
@@ -79,6 +107,7 @@ def decode_png_worker(body, expected):
     """
     if type(expected) is not MediaRef or inspect_png(body)!=expected:
         raise ValueError("Image differs from approved metadata")
+    _validate_png_pixels(body, expected)
     from PIL import Image
     import warnings
     with warnings.catch_warnings():

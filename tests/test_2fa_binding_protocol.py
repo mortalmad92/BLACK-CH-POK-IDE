@@ -37,6 +37,23 @@ class BindingProtocolTests(unittest.TestCase):
             b.amount_chpok, b.fee_treasury, b.burned_chpok,
             b.gpu_fingerprint, b.tokens_computed, b.signature))
 
+    def reward(self, previous, amount=0.001):
+        # Every test has a fresh disposable signer, not a reserved simulation
+        # identity whose existing exclusion would hide the admission gap.
+        index, timestamp = previous.index + 1, time.time()
+        recipient = self.chain.address
+        message = f"POI:{index}:{previous.block_hash}:{recipient}:{amount}:0.0:0.0:100"
+        signature = (f"ed25519:{self.chain.public_key_hex}:"
+                     f"{mesh.sign_ed25519_message(self.chain.private_key_hex, message)}")
+        fingerprint = "synthetic-gpu|ALLOC:100%"
+        block_hash = self.chain._compute_hash(index, timestamp, previous.block_hash,
+            "COINBASE_POI", recipient, amount, 0.0, 0.0, fingerprint, 100, signature)
+        block = mesh.ChpokBlock(index, timestamp, previous.block_hash,
+            "COINBASE_POI", recipient, amount, 0.0, 0.0, fingerprint, 100,
+            signature, block_hash)
+        self.assertFalse(mesh.is_simulation_client_block(block))
+        return block
+
     def test_new_binding_signature_covers_commitment(self):
         code = mesh.compute_totp_code(self.chain.totp_secret)
         self.assertTrue(self.chain.confirm_2fa_binding(code))
@@ -89,6 +106,101 @@ class BindingProtocolTests(unittest.TestCase):
         tampered = self.rehash(first, gpu_fingerprint="2FA_COMMIT_V2:" + "b"*64)
         self.assertFalse(self.chain.accept_external_block(asdict(tampered)))
         self.assertTrue(self.chain.accept_external_block(asdict(first)))
+
+    def test_live_external_reward_refused_before_append_or_chain_publication(self):
+        reward = self.reward(self.chain.blocks[-1])
+        self.chain._isolated = False
+        candidate = self.chain.blocks + [reward]
+        self.assertEqual(self.chain.validate_ledger_security(candidate), (True, "OK"))
+        before, raw = list(self.chain.blocks), self.chain.chain_path.read_bytes()
+        with patch.object(self.chain, "_save_chain") as save:
+            self.assertFalse(self.chain.accept_external_block(asdict(reward)))
+            self.assertFalse(self.chain.accept_external_chain(candidate))
+            save.assert_not_called()
+        self.assertEqual(self.chain.blocks, before)
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+
+    def test_live_chain_cannot_replace_existing_reward_with_valid_new_reward(self):
+        genesis = self.chain.blocks[0]
+        observed = self.reward(genesis)
+        self.assertTrue(self.chain.accept_external_block(asdict(observed)))
+        replacement = self.reward(genesis, amount=0.002)
+        candidate = [genesis, replacement, self.block(replacement)]
+        self.chain._isolated = False
+        self.assertEqual(self.chain.validate_ledger_security(candidate), (True, "OK"))
+        before, raw = list(self.chain.blocks), self.chain.chain_path.read_bytes()
+        with patch.object(self.chain, "_save_chain") as save:
+            self.assertFalse(self.chain.accept_external_chain(candidate))
+            save.assert_not_called()
+        self.assertEqual(self.chain.blocks, before)
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+
+    def test_live_existing_reward_repeat_and_binding_extensions_preserved(self):
+        reward = self.reward(self.chain.blocks[-1])
+        self.assertTrue(self.chain.accept_external_block(asdict(reward)))
+        self.chain._isolated = False
+        self.assertEqual(self.chain.validate_ledger_security(self.chain.blocks), (True, "OK"))
+        raw = self.chain.chain_path.read_bytes()
+        with patch.object(self.chain, "_save_chain") as save:
+            self.assertTrue(self.chain.accept_external_block(asdict(reward)))
+            save.assert_not_called()
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+        first = self.block(reward)
+        self.assertTrue(self.chain.accept_external_block(asdict(first)))
+        later = self.block(first)
+        candidate = self.chain.blocks + [later]
+        self.assertTrue(self.chain.accept_external_chain(candidate))
+        self.assertEqual(self.chain.blocks, candidate)
+        reopened = mesh.BlackChpokChain(data_dir=self.chain.chain_path.parent, isolated=True)
+        reopened._isolated = False
+        self.assertEqual(reopened.blocks, candidate)
+        self.assertEqual(reopened.validate_ledger_security(reopened.blocks), (True, "OK"))
+
+    def test_isolated_external_rewards_remain_accepted_and_durable(self):
+        first = self.reward(self.chain.blocks[-1])
+        self.assertTrue(self.chain.accept_external_block(asdict(first)))
+        second = self.reward(first)
+        candidate = self.chain.blocks + [second]
+        self.assertTrue(self.chain.accept_external_chain(candidate))
+        reopened = mesh.BlackChpokChain(data_dir=self.chain.chain_path.parent, isolated=True)
+        self.assertEqual(reopened.blocks, candidate)
+        self.assertEqual(reopened.validate_ledger_security(reopened.blocks), (True, "OK"))
+
+    def test_live_loopback_relay_refuses_new_reward_but_acknowledges_repeat(self):
+        import http.client
+        import json
+        from types import SimpleNamespace
+        from blackchpok_ide import swarm_p2p
+        observed = self.reward(self.chain.blocks[-1])
+        self.assertTrue(self.chain.accept_external_block(asdict(observed)))
+        new_reward = self.reward(observed)
+        self.chain._isolated = False
+        self.assertEqual(self.chain.validate_ledger_security(
+            self.chain.blocks + [new_reward]), (True, "OK"))
+        before, raw = list(self.chain.blocks), self.chain.chain_path.read_bytes()
+        node = SimpleNamespace(chain=self.chain, verification=SimpleNamespace(eligible=False))
+        engine = swarm_p2p.SwarmP2PEngine(node, port=0, relay_only=True)
+        self.assertTrue(engine.start())
+        try:
+            with patch.object(self.chain, "_save_chain") as save:
+                for block, expected in ((new_reward, 400), (observed, 200)):
+                    with self.subTest(expected=expected):
+                        connection = http.client.HTTPConnection("127.0.0.1", engine.port, timeout=5)
+                        try:
+                            connection.request("POST", "/swarm/tx",
+                                body=json.dumps({"block": asdict(block)}),
+                                headers={"Content-Type": "application/json"})
+                            response = connection.getresponse()
+                            self.assertEqual(response.status, expected)
+                            payload = json.loads(response.read(4096))
+                            self.assertEqual(payload.get("ok", False), expected == 200)
+                        finally:
+                            connection.close()
+                save.assert_not_called()
+        finally:
+            engine.stop()
+        self.assertEqual(self.chain.blocks, before)
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
 
     def test_legacy_to_v2_cannot_silently_replace_commitment(self):
         old = self.block(self.chain.blocks[-1], version=1)

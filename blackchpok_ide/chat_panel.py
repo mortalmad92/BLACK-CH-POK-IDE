@@ -26,9 +26,11 @@ from . import (autonomy, command_menu, deep_mode, deep_view, effort, markdown_vi
 from .agent import AgentEvent, AgentRunner
 from .agent_tools import ToolRegistry
 from .config import Settings
-from . import i18n, icons
+from . import i18n, icons, file_evidence
 from .chat_activity_view import project_activity, result_group
 from .chat_activity_ribbon import ActivityRibbon
+from . import project_results
+from .project_results_view import ProjectResultsView
 
 LOG = logging.getLogger("blackchpok.chat")
 
@@ -507,6 +509,13 @@ class ChatPanel(tk.Frame):
         self.on_open_file = on_open_file
         self.on_status = on_status
         self.on_apply_code = on_apply_code
+        self.chat_id_provider: Optional[Callable[[], str]] = None
+        self.on_project_action = None
+        self.on_project_refresh = None
+        self._project_result_scope: dict = {}
+        self._project_result_rows = ()
+        self._project_result_status = ""
+        self._project_result_revision = 0
         self.on_new_chat: Optional[Callable[[], None]] = None
         self.on_queue_task: Optional[Callable[[str], None]] = None
         #: Розбити велике завдання на кроки черги (див. :mod:`planner`).
@@ -811,6 +820,15 @@ class ChatPanel(tk.Frame):
         self._activity_text.tag_configure("error", foreground=theme.ERROR)
         widgets.attach_edit_actions(self._activity_text, readonly=True)
         self._inline_result = None
+        self.project_results_view = ProjectResultsView(
+            self.thoughts_dock,
+            on_action=lambda artifact, action: self.on_project_action(artifact, action)
+            if callable(self.on_project_action) else None,
+            on_refresh=lambda: self.on_project_refresh()
+            if callable(self.on_project_refresh) else None)
+        self.project_results_view.grid(row=2, column=0, columnspan=2, sticky="nsew",
+                                       padx=4, pady=(0, 4))
+        self.project_results_view.grid_remove()
         self._activity_back = _ttk.Button(_td_head, text=i18n.tr("activity.back"),
             command=lambda: self._show_timeline("results"))
         self._activity_copy = _ttk.Button(_td_head, text=i18n.tr("activity.copy_result"),
@@ -834,6 +852,7 @@ class ChatPanel(tk.Frame):
             self._thoughts_text.grid_remove()
             self._thoughts_canvas.grid_remove()
             self._activity_text.grid_remove()
+            self.project_results_view.grid_remove()
             self._thoughts_scroll.grid_remove()
             self._thoughts_grip.grid_remove()
             if mode == "text":
@@ -844,7 +863,9 @@ class ChatPanel(tk.Frame):
                 self._thoughts_canvas.grid()
                 self._thoughts_scroll.configure(command=self._thoughts_canvas.yview)
                 self._thoughts_scroll.grid()
-            elif mode in ("files", "commands", "results"):
+            elif mode == "files":
+                self.project_results_view.grid()
+            elif mode in ("commands", "results"):
                 self._render_activity()
                 self._activity_text.grid()
                 self._thoughts_scroll.configure(command=self._activity_text.yview)
@@ -875,7 +896,7 @@ class ChatPanel(tk.Frame):
                            padx=theme.SPACE_LG, pady=(2, 5))
         self._timeline_tabs = {}
         for key, label, icon in (("details", "Хід роботи", "tasks"),
-                                 ("files", "Файли", "files"),
+                                 ("files", i18n.tr("result.files_tab"), "files"),
                                  ("commands", "Команди", "terminal"),
                                  ("results", "Результати", "models"),
                                  ("text", "Журнал", "list")):
@@ -1349,6 +1370,8 @@ class ChatPanel(tk.Frame):
         self._thoughts_canvas.configure(height=max(70, min(420, int(pixels))))
         if hasattr(self, "_activity_text"):
             self._activity_text.configure(height=max(3, min(24, int(lines))))
+        if hasattr(self, "project_results_view"):
+            self.project_results_view.content.configure(height=max(3, min(24, int(lines))))
 
     def _restore_timeline_size(self) -> None:
         state = getattr(self.winfo_toplevel(), "layout", None)
@@ -1945,6 +1968,8 @@ class ChatPanel(tk.Frame):
         шлях) для підпису чату й для журналу: саме звідти видно, у якій теці
         працює цей чат. Нічого не перемикає й не відкриває меню.
         """
+        if str(path or "").strip() != getattr(self, "_workspace_path", ""):
+            self.clear_project_results()
         self._workspace_name = str(name or "").strip()
         self._workspace_path = str(path or "").strip()
         button = getattr(self, "workspace_btn", None)
@@ -2224,6 +2249,7 @@ class ChatPanel(tk.Frame):
 
     def _clear_work_log(self) -> None:
         """Відчепити журнал роботи (перед очищенням стрічки)."""
+        self.clear_project_results()
         if self._log is not None:
             try:
                 self._log.stop_timers()
@@ -3288,7 +3314,7 @@ class ChatPanel(tk.Frame):
         return bool(self._send(text, hot=True))
 
     def _send(self, text: str, *, deep: Optional[bool] = None,
-              plan_step: bool = False, hot: bool = False) -> bool:
+              plan_step: bool = False, hot: bool = False, operation_context=None) -> bool:
         """Надіслати запит агенту. Повертає ``True``, якщо робота СПРАВДІ почалась.
 
         ``deep`` керує режимом глибокого аналізу: ``None`` — вирішити
@@ -3307,6 +3333,11 @@ class ChatPanel(tk.Frame):
         повернути крок у чергу. Інакше крок «висів» би в стані «аналіз»
         назавжди — саме це й виглядало як зависання моделі.
         """
+        # The task executor owns refused queue attempts. Never duplicate one
+        # in the ordinary hot queue, where its recovery context would be lost.
+        runner = getattr(self, "runner", None)
+        if (plan_step or operation_context is not None) and runner is not None and runner.busy:
+            return False
         # BlackChpok IDE 3.0.0
         self._post_answer_quiet = False
         try:
@@ -3342,7 +3373,8 @@ class ChatPanel(tk.Frame):
             # чергу й стартує САМ, щойно поточний хід завершиться. Модель
             # бачить його наступним кроком — тобто можна додавати
             # уточнення, не зупиняючи роботу.
-            self._queue_hot(text)
+            if not plan_step and operation_context is None:
+                self._queue_hot(text)
             return False
         if not self._project_ok(text):
             return False
@@ -3369,7 +3401,7 @@ class ChatPanel(tk.Frame):
         # команд. Користувач просто пише, чого хоче, як замовник.
         # Готовий крок плану НЕ розбиваємо: його вже виділила модель, і
         # повторне планування перетворювалось би на нескінченну рекурсію.
-        if (not plan_step) and self.auto_split and planner.is_big_task(text):
+        if (not plan_step and operation_context is None) and self.auto_split and planner.is_big_task(text):
             if self.on_split_task:
                 card = self._new_card(ROLE_USER, accent=theme.CHAT_USER, bg=theme.BG_CARD)
                 self._body_text(card, text, tag_colour=theme.FG_BRIGHT)
@@ -3423,7 +3455,7 @@ class ChatPanel(tk.Frame):
         # Для готового кроку плану глибокий аналіз ВИМКНЕНО завжди: крок
         # уже виділений моделлю, і повторне планування всередині кроку
         # давало рекурсію замість роботи.
-        want_deep = False if plan_step else (
+        want_deep = False if plan_step or operation_context is not None else (
             self._deep_wanted(text) if deep is None else bool(deep))
         if want_deep:
             self.begin_deep(text)
@@ -3431,7 +3463,10 @@ class ChatPanel(tk.Frame):
         if want_deep:
             self._plan_deep(text)
             return True
-        started = self._start_with_stages(text, fresh=plan_step)
+        started = (self._start_with_stages(text, fresh=plan_step,
+                                          operation_context=operation_context)
+                   if operation_context is not None else
+                   self._start_with_stages(text, fresh=plan_step))
         # ``set_busy(True)`` уже стоїть вище. Якщо агент запит не прийняв і
         # потоку немає, індикатор «працює» лишався назавжди: події ``done``
         # не буде, бо хід не починався.
@@ -3595,7 +3630,8 @@ class ChatPanel(tk.Frame):
             self.stage_strip.set_stages(stages, goal=text)
         return stages
 
-    def _start_with_stages(self, text: str, *, fresh: bool = False) -> bool:
+    def _start_with_stages(self, text: str, *, fresh: bool = False,
+                           operation_context=None) -> bool:
         """Почати роботу з підказкою про доречні інструменти.
 
         Навіщо: агент бере не той інструмент, коли бачить усі 19 одразу.
@@ -3614,7 +3650,16 @@ class ChatPanel(tk.Frame):
         if stages:
             self.stage_strip.update_stage(stages[0].index,
                                           task_plan.STAGE_RUNNING)
-        return bool(self.runner.start(prompt, fresh=fresh))
+        kwargs = {"fresh": fresh}
+        if operation_context is not None:
+            kwargs["operation_context"] = operation_context
+        provider = getattr(self, "chat_id_provider", None)
+        if callable(provider):
+            kwargs["chat_id"] = str(provider() or "")
+        accepted = bool(self.runner.start(prompt, **kwargs))
+        if accepted:
+            self.clear_project_results()
+        return accepted
 
     def advance_stage(self, *, ok: bool = True) -> None:
         """Позначити поточний етап виконаним і перевести наступний у роботу."""
@@ -3790,20 +3835,25 @@ class ChatPanel(tk.Frame):
             return False
 
     def _poll_events(self) -> None:
+        next_poll_ms = 90
         if self.runner:
+            deadline = time.monotonic() + 0.012
             try:
                 # Стрімінг сипле багато дрібних подій — обробляємо з запасом,
                 # інакше черга росте швидше, ніж ми її читаємо.
                 for _ in range(400):
                     event = self.runner.events.get_nowait()
                     self._handle_event(event)
+                    if time.monotonic() >= deadline:
+                        next_poll_ms = 1
+                        break
             except queue.Empty:
                 pass
         self._flush_stream()
         self._flush_activity_visual()
         try:
             if self._timer_alive():
-                self._events_after = self.after(90, self._poll_events)
+                self._events_after = self.after(next_poll_ms, self._poll_events)
         except tk.TclError:
             self._events_after = None
 
@@ -3821,6 +3871,13 @@ class ChatPanel(tk.Frame):
         # Панель «Справи» має бачити кожну подію — навіть ту, яку стрічка
         # чату лише побіжно згадує. Збій підписника не має ламати чат,
         # але й не повинен зникати безслідно.
+        turn_id = event.data.get("turn_id")
+        if turn_id:
+            if turn_id != getattr(self.runner, "_project_turn_id", ""):
+                return
+            provider = getattr(self, "chat_id_provider", None)
+            if callable(provider) and str(provider() or "") != event.data.get("chat_id", ""):
+                return
         safe.call_quiet(self.on_event, event, where="панель справ")
         if event.kind == "assistant":
             self._add_assistant(event.text, offline=bool(event.data.get("offline")),
@@ -4534,6 +4591,8 @@ class ChatPanel(tk.Frame):
         return None, None
 
     def load_thoughts_for_chat(self, chat_id: str) -> None:
+        if str(chat_id or "").strip() != getattr(self, "chat_id", ""):
+            self.clear_project_results()
         self.chat_id = str(chat_id or "").strip()
         self._thought_stages = []
         self._load_thought_stages()
@@ -4832,7 +4891,9 @@ class ChatPanel(tk.Frame):
         self._activity_visual_dirty=False
         try:
             self._activity_ribbon.show_view(project_activity(self._activity.rows))
-            if self._timeline_mode in ("files", "commands", "results"):
+            if language_changed:
+                self._timeline_tabs["files"].configure(text=i18n.tr("result.files_tab"))
+            if self._timeline_mode in ("commands", "results"):
                 self._render_activity()
             elif language_changed and self._timeline_mode=="result_detail":
                 self._activity_back.configure(text=i18n.tr("activity.back"))
@@ -4846,6 +4907,35 @@ class ChatPanel(tk.Frame):
         self._activity.record(event)
         self._activity_visual_dirty=True
         self.thoughts_dock.grid()
+
+    def clear_project_results(self) -> None:
+        """Invalidate pending result actions when the turn or chat changes."""
+        self._project_result_scope = {}
+        self._project_result_rows = ()
+        self._project_result_status = ""
+        self._project_result_revision = getattr(self, "_project_result_revision", 0) + 1
+        view = getattr(self, "project_results_view", None)
+        if view is not None:
+            view.clear()
+
+    def show_project_results(self, artifacts, *, scope: dict,
+                             task_status: str = "", activate: bool = False) -> None:
+        """Display only host-validated metadata; no filesystem work on Tk."""
+        rows = project_results.parse_artifacts(tuple(artifacts))
+        self._project_result_scope = dict(scope)
+        self._project_result_rows = rows
+        self._project_result_status = str(task_status or "")
+        self._project_result_revision += 1
+        self.project_results_view.set_busy(False)
+        self.project_results_view.set_results(rows, task_status=task_status,
+                                              truncated=scope.get("truncated") is True)
+        if activate:
+            self._show_timeline("files")
+
+    def show_project_draft(self, path: str, content: str) -> None:
+        """Keep streamed proposals inside the existing, read-only inspector."""
+        self.project_results_view.show_draft(path, content)
+        self._show_timeline("files")
 
     def _open_activity_file(self, path: str) -> None:
         try:
@@ -4960,9 +5050,8 @@ class ChatPanel(tk.Frame):
                     "app_screenshot": "Вікно застосунку",
                 }
                 self._show_screenshot(match.group(1), captions.get(name, "Знімок"))
-        # ── diff після правки файлу: картка +зелені/−червоні
-        if name in ("edit_file", "write_file") and ok:
-            self._maybe_show_diff(name, body)
+        # Exact file comparisons are requested from the embedded result tab;
+        # hashing and diff construction run in its worker, outside Tk.
         quiet = name in QUIET_RESULT_TOOLS and not self._show_file_content
         if quiet:
             # ── Вміст прочитаного файлу в чат НЕ виводимо ─────────────────
@@ -5003,44 +5092,21 @@ class ChatPanel(tk.Frame):
         self.transcript.add(("✓ " if ok else "✗ ") + body + "\n")
         self._scroll_to_end()
 
-    def _maybe_show_diff(self, tool: str, body: str) -> None:
-        """Показати diff файлу після write_file / edit_file.
-
-        Береться попередня версія з ``.bak`` (її кладе ``write_text_file``)
-        проти поточного вмісту. Якщо ``.bak`` немає або файл не існує —
-        нічого не малюємо.
-        """
-        match = re.search(r"([A-Za-z0-9_.\-\\/]+\.(?:py|js|ts|tsx|jsx|html|css|md|json|txt|bat|cmd))",
-                          body)
-        if not match:
+    def _maybe_show_diff(self, data: dict) -> None:
+        """Show only a bounded diff tied to observed local file revisions."""
+        root = getattr(self, "_workspace_root", None)
+        relative = data.get("changed_path")
+        evidence = data.get("diff_evidence")
+        if root is None or not isinstance(relative, str) or not isinstance(evidence, dict):
             return
-        root = getattr(self, "_workspace_root", None) or Path.cwd()
-        relative = match.group(1).replace("\\", "/").lstrip("./")
-        target = Path(root) / relative
-        if not target.exists():
-            for candidate in Path(root).rglob(Path(relative).name):
-                target = candidate
-                break
-        if not target.exists():
+        before = evidence.get("before_state")
+        if before not in ("present", "missing"):
             return
-        try:
-            new_text = target.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return
-        backup = Path(str(target) + ".bak")
-        if not backup.exists():
-            return
-        try:
-            old_text = backup.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return
-        if old_text == new_text:
-            return
-        try:
-            rel = target.relative_to(root)
-        except ValueError:
-            rel = target
-        self._show_diff(str(rel), old_text, new_text)
+        diff = file_evidence.verified_diff(
+            Path(root), relative, evidence.get("before_sha256", ""),
+            evidence.get("after_sha256", ""), created=before == "missing")
+        if diff is not None:
+            self._show_diff(relative, *diff)
 
     def _copy_inline_result(self) -> None:
         if self._inline_result is not None:

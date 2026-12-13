@@ -206,6 +206,9 @@ def predict(report: ModelReport, profile: HardwareProfile,
             *, ctx: int = 0) -> ModelReport:
     """Заповнити прогнози розміщення моделі для заданого заліза."""
     report.weights_gb = report.file_size_gb
+    # Reports may be recalculated for another hardware profile.
+    report.vram_needed_gb = 0.0
+    report.ram_needed_gb = 0.0
     report.overhead_gb = RUNTIME_OVERHEAD_GB
     report.suggested_threads = max(2, min(profile.cpu_threads or 4, 16))
 
@@ -246,19 +249,23 @@ def predict(report: ModelReport, profile: HardwareProfile,
     else:
         layers = _partial_layers(report, vram_budget)
         report.suggested_gpu_layers = layers
-        if layers >= max(4, report.layer_count // 3 if report.layer_count else 4):
+        # Any positive offload is hybrid, even when only a few layers fit.
+        # This is a placement estimate, not a guarantee of successful load.
+        if layers > 0:
             report.fits = "hybrid"
             share = layers / max(report.layer_count, 1)
-            report.vram_needed_gb = (report.weights_gb * share + report.kv_gb * share
+            gpu_kv = 0.0 if report.kv_in_ram else report.kv_gb * share
+            report.vram_needed_gb = (report.weights_gb * share + gpu_kv
                                      + report.overhead_gb)
-            report.ram_needed_gb = (report.weights_gb * (1 - share) + report.kv_gb * share
+            report.ram_needed_gb = (report.weights_gb * (1 - share)
+                                    + (report.kv_gb - gpu_kv)
                                     + report.overhead_gb)
             report.notes.append(
                 f"Модель не влазить у VRAM повністю: {layers} з "
                 f"{report.layer_count} шарів на GPU.")
         elif report.weights_gb + report.kv_gb + report.overhead_gb <= ram_budget:
             report.fits = "cpu"
-            report.suggested_gpu_layers = max(0, layers)
+            report.suggested_gpu_layers = 0
             report.ram_needed_gb = report.weights_gb + report.kv_gb + report.overhead_gb
             report.notes.append("Замало VRAM для відчутного прискорення — режим CPU.")
         else:

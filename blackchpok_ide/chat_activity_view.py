@@ -45,6 +45,10 @@ class OutcomeSummary:
     checks_failed: int
     commands_succeeded: int
     commands_failed: int
+    source_passed: int = 0
+    source_failed: int = 0
+    source_unavailable: int = 0
+    source_not_checked: int = 0
 
 
 def result_group(row):
@@ -66,6 +70,7 @@ def result_group(row):
 def summarize_outcomes(rows):
     paths=set()
     captures=checks_ok=checks_bad=commands_ok=commands_bad=0
+    source_passed=source_failed=source_unavailable=source_not_checked=0
     for row in rows[-MAX_RECORDS:]:
         if not isinstance(row,dict):
             raise ValueError("Invalid activity record")
@@ -75,6 +80,11 @@ def summarize_outcomes(rows):
         path=row.get("path")
         if status is True and type(path) is str and path:
             paths.add(path)
+        check=row.get("source_check")
+        source_passed+=check=="passed"
+        source_failed+=check=="failed"
+        source_unavailable+=check=="unavailable"
+        source_not_checked+=check=="not_checked"
         group=result_group(row)
         if group=="captures" and status is True:
             captures+=1
@@ -84,7 +94,8 @@ def summarize_outcomes(rows):
         elif group=="commands":
             commands_ok+=status is True
             commands_bad+=status is False
-    return OutcomeSummary(len(paths),captures,checks_ok,checks_bad,commands_ok,commands_bad)
+    return OutcomeSummary(len(paths),captures,checks_ok,checks_bad,commands_ok,commands_bad,
+                          source_passed,source_failed,source_unavailable,source_not_checked)
 
 
 @dataclass(frozen=True)

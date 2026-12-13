@@ -2,8 +2,24 @@
 from __future__ import annotations
 
 import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
+
+
+MAX_VALIDATION_BYTES = 4 * 1024 * 1024
+MAX_VALIDATION_PATHS = 256
+JS_SUFFIXES = frozenset({".js", ".mjs", ".cjs"})
+VALIDATED_SUFFIXES = frozenset({".py", ".pyw", ".pyi", ".json"}) | JS_SUFFIXES
+# Share one file budget between CommonJS/ESM instead of giving each process
+# a fresh timeout. A cold Node startup can use the available file budget.
+JS_CHECK_TIMEOUT = 10.0
+JS_BATCH_TIMEOUT = 60.0
 
 
 @dataclass(frozen=True)
@@ -15,11 +31,89 @@ class Diagnostic:
     column: int = 0
 
 
+def _javascript_diagnostic(root: Path, relative: str, raw: bytes,
+                           suffix: str, *, batch_deadline: float | None = None
+                           ) -> Diagnostic | None:
+    """Parse source on stdin with an installed Node.js; never execute the file.
+
+    No shell, package-manager invocation, project modules or NODE_OPTIONS.
+    PATH is the installed-tool trust boundary; reject a workspace executable.
+    Timeouts bound process communication, not OS process-creation latency.
+    """
+    file_deadline = time.monotonic() + JS_CHECK_TIMEOUT
+    deadline = min(file_deadline, batch_deadline) if batch_deadline is not None else file_deadline
+    budget = "batch" if batch_deadline is not None and batch_deadline <= file_deadline else "file"
+    if time.monotonic() >= deadline:
+        return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
+                          f"JavaScript {budget} validation time budget exhausted")
+    try:
+        executable = shutil.which("node.exe" if os.name == "nt" else "node")
+        if not executable:
+            return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
+                              "JavaScript syntax checking requires installed Node.js")
+        node = Path(executable).resolve(strict=True)
+        if node.is_relative_to(root) or not node.is_file():
+            return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
+                              "Node.js executable is not outside the workspace")
+    except (OSError, ValueError, RuntimeError) as exc:
+        return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
+                          f"Node.js executable lookup failed ({type(exc).__name__})")
+
+    env = {k: val for k, val in os.environ.items()
+           if k.upper() not in {"NODE_OPTIONS", "NODE_PATH"}}
+    # .js may be a browser script or ES module. Accept either syntax;
+    # actual script/module loading and browser behavior require separate tests.
+    modes = ("module",) if suffix == ".mjs" else (
+        ("commonjs",) if suffix == ".cjs" else ("commonjs", "module"))
+    for mode in modes:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
+                              f"JavaScript {budget} validation time budget exhausted before {mode}")
+        try:
+            result = subprocess.run(
+                [str(node), "--check", "--input-type=" + mode],
+                input=raw, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                cwd=str(node.parent), env=env, timeout=remaining,
+                shell=False, check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except subprocess.TimeoutExpired:
+            return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
+                              f"Node.js syntax checker timed out in {mode} mode "
+                              f"({remaining:.2f}s {budget} budget remaining)")
+        except (OSError, ValueError) as exc:
+            return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
+                              f"Node.js syntax checker could not start in {mode} mode "
+                              f"({type(exc).__name__})")
+        if result.returncode == 0:
+            return None
+        # Only the ordinary parser failure with an actual diagnostic is syntax
+        # evidence. Never echo infrastructure stderr, which may include source.
+        stderr = result.stderr.decode("utf-8", errors="replace")
+        syntax = re.search(r"(?m)^SyntaxError:[^\r\n]*", stderr)
+        if result.returncode != 1 or syntax is None:
+            return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
+                              f"Node.js syntax checker failed in {mode} mode "
+                              f"(exit {result.returncode}; no confirmed syntax result)")
+    line_match = re.search(r"(?m)^\[stdin\]:(\d+)", stderr)
+    return Diagnostic(relative, "JAVASCRIPT_SYNTAX", syntax.group(0)[:300],
+                      int(line_match.group(1)) if line_match else 0)
+
+
 def workspace_diagnostics(root: Path, paths: list[str]) -> list[Diagnostic]:
-    """Check changed Python/JSON files without executing or modifying them."""
+    """Check changed Python/JSON/JavaScript files without running project code."""
     root = root.resolve()
     diagnostics: list[Diagnostic] = []
-    for relative in dict.fromkeys(paths):
+    seen = set()
+    javascript_deadline = None
+    for relative in paths:
+        if relative in seen:
+            continue
+        if len(seen) >= MAX_VALIDATION_PATHS:
+            diagnostics.append(Diagnostic("", "VALIDATION_LIMIT",
+                                          "Too many changed paths to validate safely"))
+            break
+        seen.add(relative)
         try:
             target = (root / relative).resolve()
             if not target.is_relative_to(root):
@@ -27,23 +121,52 @@ def workspace_diagnostics(root: Path, paths: list[str]) -> list[Diagnostic]:
                                               "Path escapes workspace"))
                 continue
             suffix = target.suffix.lower()
-            if suffix not in {".py", ".pyw", ".pyi", ".json"}:
+            if suffix not in VALIDATED_SUFFIXES:
                 continue
-            if not target.exists():
+            try:
+                before = target.stat()
+            except FileNotFoundError:
+                continue  # Intentional deletion is allowed.
+            if not stat.S_ISREG(before.st_mode):
+                diagnostics.append(Diagnostic(relative, "VALIDATION_UNAVAILABLE",
+                                              "Expected a regular source file"))
                 continue
-            source = target.read_text(encoding="utf-8-sig")
-            if suffix == ".json":
-                json.loads(source)
+            if before.st_size > MAX_VALIDATION_BYTES:
+                diagnostics.append(Diagnostic(relative, "VALIDATION_LIMIT",
+                                              "Source exceeds syntax validation size limit"))
+                continue
+            with target.open("rb") as stream:
+                raw = stream.read(MAX_VALIDATION_BYTES + 1)
+            after = target.stat()
+            if len(raw) > MAX_VALIDATION_BYTES:
+                diagnostics.append(Diagnostic(relative, "VALIDATION_LIMIT",
+                                              "Source exceeds syntax validation size limit"))
+                continue
+            if ((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+                    != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)):
+                diagnostics.append(Diagnostic(relative, "VALIDATION_UNAVAILABLE",
+                                              "Source changed during validation"))
+                continue
+            if suffix in JS_SUFFIXES:
+                if javascript_deadline is None:
+                    javascript_deadline = time.monotonic() + JS_BATCH_TIMEOUT
+                diagnostic = _javascript_diagnostic(
+                    root, relative, raw, suffix, batch_deadline=javascript_deadline)
+                if diagnostic is not None:
+                    diagnostics.append(diagnostic)
+            elif suffix == ".json":
+                json.loads(raw.decode("utf-8-sig"))
             else:
-                compile(source, str(target), "exec", dont_inherit=True)
+                # Python's compiler handles the source encoding declaration.
+                compile(raw, relative, "exec", dont_inherit=True)
         except SyntaxError as exc:
             diagnostics.append(Diagnostic(relative, "PYTHON_SYNTAX", exc.msg,
                                           exc.lineno or 0, exc.offset or 0))
         except json.JSONDecodeError as exc:
             diagnostics.append(Diagnostic(relative, "JSON_SYNTAX", exc.msg,
                                           exc.lineno, exc.colno))
-        except (OSError, ValueError, RuntimeError) as exc:
-            diagnostics.append(Diagnostic(relative, "VALIDATION_ERROR", str(exc)))
+        except (OSError, ValueError, RuntimeError, RecursionError, OverflowError) as exc:
+            diagnostics.append(Diagnostic(relative, "VALIDATION_ERROR", type(exc).__name__))
     return diagnostics
 
 

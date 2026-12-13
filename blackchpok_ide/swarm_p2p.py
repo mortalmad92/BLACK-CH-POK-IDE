@@ -246,6 +246,11 @@ class SwarmP2PEngine:
             return "127.0.0.1"
 
     def start(self) -> bool:
+        # Legacy public HTTP discovery/consensus is not an authorized
+        # CodeMesh transport. Keep the standalone local RPC and synthetic
+        # loopback fixtures; never bind an ordinary legacy GPU peer.
+        if not self.relay_only and not self.legacy_fixture_inference_available():
+            return False
         if self._running or (not self.relay_only and not self.node.verification.eligible):
             return False
         engine_ref = self
@@ -411,12 +416,9 @@ class SwarmP2PEngine:
         for _attempt in range(1 if self.relay_only else 25):
             cand_port = self.port if _attempt == 0 else random.randint(25000, 62000)
             try:
-                self._server = server_type(("127.0.0.1" if self._isolated_node or self.relay_only else "0.0.0.0", cand_port), _SwarmHandler)
+                self._server = server_type(("127.0.0.1", cand_port), _SwarmHandler)
                 self._server.timeout = 0.15
                 self.port = cand_port
-                if not self.disable_background_discovery:
-                    threading.Thread(target=self._sync_dynamic_seed_to_github, daemon=True).start()
-                    ensure_firewall_allowance(self.port)
                 break
             except OSError:
                 continue
@@ -460,10 +462,6 @@ class SwarmP2PEngine:
         except RuntimeError:
             self.stop()
             return False
-        if not self.disable_background_discovery:
-            threading.Thread(target=self._lan_discovery_loop, daemon=True, name="BlackChpokSwarmLAN").start()
-            threading.Thread(target=self._global_wan_discovery_loop, daemon=True, name="BlackChpokSwarmWAN").start()
-            threading.Thread(target=self._gossip_sync_loop, daemon=True, name="BlackChpokSwarmGossip").start()
         time.sleep(0.03)
         if not self.is_running():
             self.stop()
@@ -513,6 +511,8 @@ class SwarmP2PEngine:
 
 
     def punch_peer_nat(self, peer_url: str) -> bool:
+        if not self.legacy_fixture_inference_available() or not self._allow_peer_subnet(peer_url):
+            return False
         try:
             clean = peer_url.replace("http://", "").replace("https://", "").split("/")[0]
             if ":" not in clean:
@@ -565,7 +565,7 @@ class SwarmP2PEngine:
             return True
 
     def add_peer(self, url: str) -> bool:
-        if self.relay_only:
+        if not self.legacy_fixture_inference_available():
             return False
         u = str(url or "").strip().rstrip("/")
         if not u.startswith("http") or not self._allow_peer_subnet(u):
@@ -576,12 +576,8 @@ class SwarmP2PEngine:
         return u in self.peers
 
     def sync_with_peer(self, peer_url: str) -> bool:
-        if self.relay_only:
+        if not self.legacy_fixture_inference_available() or not self._allow_peer_subnet(peer_url):
             return False
-        if self._isolated_node and not self._allow_peer_subnet(peer_url):
-            return False
-        if not self.disable_background_discovery:
-            self.punch_peer_nat(peer_url)
         try:
             try:
                 with urllib.request.urlopen(urllib.request.Request(f"{peer_url}/swarm/status"), timeout=3) as sr:
@@ -643,9 +639,13 @@ class SwarmP2PEngine:
         return self.broadcast_block(signed_block)
 
     def broadcast_block(self, blk: Any) -> int:
+        if not self.legacy_fixture_inference_available():
+            return 0
         sent = 0
         payload = json.dumps({"block": asdict(blk)}, ensure_ascii=False).encode("utf-8")
         for purl in list(self.peers.keys()):
+            if not self._allow_peer_subnet(purl):
+                continue
             try:
                 req = urllib.request.Request(f"{purl}/swarm/tx", data=payload, method="POST", headers={"Content-Type": "application/json"})
                 with urllib.request.urlopen(req, timeout=3) as resp:
@@ -656,9 +656,13 @@ class SwarmP2PEngine:
         return sent
 
     def rank_best_peers(self, preferred_model: str = "") -> list[dict[str, Any]]:
+        if not self.legacy_fixture_inference_available():
+            return []
         ranked: list[dict[str, Any]] = []
         pref = str(preferred_model or "").strip().lower()
         for purl in list(self.peers.keys()):
+            if not self._allow_peer_subnet(purl):
+                continue
             t0 = time.perf_counter()
             try:
                 with urllib.request.urlopen(urllib.request.Request(f"{purl}/swarm/status"), timeout=2.5) as resp:
@@ -828,61 +832,12 @@ class SwarmP2PEngine:
 
 
     def _register_via_github_issue(self, peer_url: str) -> None:
-        """Fallback 24/7 registration via GitHub Actions workflow when owner node is offline."""
-        try:
-            cred = subprocess.run(["git", "credential", "fill"], input="protocol=https\nhost=github.com\n\n", capture_output=True, text=True, timeout=4)
-            tok = next((ln.split("=", 1).strip() for ln in cred.stdout.splitlines() if ln.startswith("password=")), "")
-            if not tok or not peer_url.startswith("http://") or "127.0.0.1" in peer_url:
-                return
-            api_issues = "/".join(["https://github.com", "repos", "mortalmad92", "BlackChpokIDE", "issues"])
-            body = json.dumps({
-                "title": f"[SWARM-PEER] {peer_url}",
-                "body": f"Dynamic node registration for BlackChpok Chain ($CHPOK)\nEndpoint: {peer_url}\nWallet: {self.node.chain.address}",
-            }).encode("utf-8")
-            req = urllib.request.Request(api_issues, data=body, method="POST", headers={
-                "Authorization": f"Bearer {tok}",
-                "Accept": "application/vnd.github+json",
-                "User-Agent": "BlackChpokIDE-Node",
-                "Content-Type": "application/json",
-            })
-            with urllib.request.urlopen(req, timeout=8):
-                pass
-        except Exception:
-            pass
+        """Legacy public registration retired pending approved network design."""
+        return
 
     def _sync_dynamic_seed_to_github(self) -> None:
-        """Global Zero-IP discovery: UPnP port map -> STUN public endpoint -> Mainline DHT (4 hops) -> NAT punch & sync."""
-        if self.disable_background_discovery:
-            return
-        try:
-            self.upnp_mapped = bool(try_upnp_port_forward(self.port))
-            wan = self._resolve_current_wan_url()
-            self.wan_endpoint = wan
-            ext_port = self.port
-            if ":" in wan.rsplit("://", 1)[-1]:
-                try:
-                    ext_port = int(wan.rsplit(":", 1)[-1])
-                except Exception:
-                    ext_port = self.port
-            dht = dht_discovery.MainlineDhtClient(service_port=ext_port)
-            res = dht.discover_and_announce(timeout=3.5, max_hops=4)
-            self.dht_stats = {
-                "nodes_queried": int(res.get("nodes_queried", 0)),
-                "peers_found": len(res.get("peers") or []),
-                "last_scan": time.time(),
-            }
-            now_t = time.time()
-            found_new = False
-            for purl in res.get("peers") or []:
-                if purl and purl != wan and purl != self.public_url and self._allow_peer_subnet(purl):
-                    if purl not in self.peers:
-                        self.peers[purl] = {"url": purl, "last_seen": now_t, "source": "mainline_dht"}
-                        found_new = True
-                    threading.Thread(target=self.sync_with_peer, args=(purl,), daemon=True).start()
-            if found_new:
-                self._save_peers()
-        except Exception:
-            pass
+        """Public endpoint publication disabled until approved release gates."""
+        return
 
     def _global_wan_discovery_loop(self) -> None:
         try_upnp_port_forward(self.port)

@@ -2,6 +2,8 @@
 
 Live balance and broadcast remain unavailable until a verified chain API
 exists. The cabinet can create/unlock a spending key and sign review drafts.
+
+Bilingual labels (Ukrainian primary, English secondary) per product direction.
 """
 from pathlib import Path
 from decimal import Decimal, InvalidOperation
@@ -12,73 +14,172 @@ def run(path: Path) -> int:
     import tkinter as tk
     from tkinter import ttk, messagebox, simpledialog
     from . import wallet
+
     root = tk.Tk()
-    root.title("BlackChpok Light · Wallet")
-    root.minsize(470, 320)
+    root.title("BlackChpok Light · Wallet / Гаманець")
+    root.minsize(500, 380)
+
     frame = ttk.Frame(root, padding=18)
     frame.pack(fill="both", expand=True)
-    addr = tk.StringVar(value="Не відкрито")
-    recipient, amount = tk.StringVar(), tk.StringVar()
-    ttk.Label(frame, text="BlackChpok Light · Гаманець", font=("TkDefaultFont", 15, "bold")).pack(anchor="w")
-    ttk.Label(frame, text="Баланс: недоступний · Консенсус не активовано").pack(anchor="w", pady=8)
-    ttk.Entry(frame, textvariable=addr, state="readonly", width=52).pack(fill="x")
-    def open_wallet(create=False):
-        password = simpledialog.askstring("Wallet", "Окремий пароль (від 16 символів):", show="*", parent=root)
+
+    addr = tk.StringVar(value="Не відкрито / Not opened")
+    recipient = tk.StringVar()
+    amount = tk.StringVar()
+
+    ttk.Label(
+        frame,
+        text="BlackChpok Light · Гаманець",
+        font=("TkDefaultFont", 15, "bold"),
+    ).pack(anchor="w")
+    ttk.Label(
+        frame,
+        text="Баланс: недоступний · Консенсус не активовано\n"
+             "Balance: unavailable · Consensus not activated",
+        justify="left",
+    ).pack(anchor="w", pady=(4, 8))
+
+    ttk.Entry(frame, textvariable=addr, state="readonly", width=56).pack(fill="x")
+
+    def open_wallet(create: bool = False) -> None:
+        prompt = (
+            "Окремий пароль (мінімум 16 символів / min 16 chars):"
+            if create
+            else "Пароль гаманця / Wallet password:"
+        )
+        password = simpledialog.askstring("Wallet", prompt, show="*", parent=root)
         if password is None:
             return
         try:
             if create:
-                confirm = simpledialog.askstring("Wallet", "Повторіть пароль:", show="*", parent=root)
+                if len(password) < 16:
+                    messagebox.showerror(
+                        "Wallet",
+                        "Пароль має містити щонайменше 16 символів.\n"
+                        "Password must be at least 16 characters.",
+                        parent=root,
+                    )
+                    return
+                confirm = simpledialog.askstring(
+                    "Wallet", "Повторіть пароль / Confirm password:", show="*", parent=root
+                )
                 if password != confirm:
+                    messagebox.showerror(
+                        "Wallet",
+                        "Паролі не збігаються.\nPasswords do not match.",
+                        parent=root,
+                    )
                     return
                 addr.set(wallet.create(path, password))
+                messagebox.showinfo(
+                    "Wallet",
+                    "Гаманець створено.\n\n"
+                    "ОБОВ'ЯЗКОВО зробіть резервну копію зашифрованого файлу ключа\n"
+                    "в окреме безпечне місце. Втрата файлу + пароля = втрата коштів.\n\n"
+                    "Back up the encrypted key file to a separate safe location.\n"
+                    "Loss of file + password = permanent loss of funds.",
+                    parent=root,
+                )
             else:
                 addr.set(wallet.address(wallet.unlock(path, password)))
-        except (OSError, ValueError, TypeError):
-            messagebox.showerror("Wallet", "Не вдалося створити або відкрити гаманець.", parent=root)
+        except (OSError, ValueError, TypeError, PermissionError) as exc:
+            messagebox.showerror(
+                "Wallet",
+                f"Не вдалося створити або відкрити гаманець.\n"
+                f"Could not create or open wallet.\n\n{exc}",
+                parent=root,
+            )
         finally:
             password = None
+
     actions = ttk.Frame(frame)
     actions.pack(fill="x", pady=8)
-    ttk.Button(actions, text="Створити гаманець", command=lambda: open_wallet(True)).pack(side="left")
-    ttk.Button(actions, text="Відкрити гаманець", command=open_wallet).pack(side="left", padx=5)
-    def copy_address():
-        if addr.get().startswith("chpok1"):
+    ttk.Button(actions, text="Створити / Create", command=lambda: open_wallet(True)).pack(
+        side="left"
+    )
+    ttk.Button(actions, text="Відкрити / Open", command=open_wallet).pack(
+        side="left", padx=5
+    )
+
+    def copy_address() -> None:
+        value = addr.get()
+        if value.startswith("chpok1"):
             root.clipboard_clear()
-            root.clipboard_append(addr.get())
-    ttk.Button(actions, text="Копіювати адресу", command=copy_address).pack(side="left")
-    ttk.Label(frame, text="Адреса одержувача").pack(anchor="w")
+            root.clipboard_append(value)
+            messagebox.showinfo("Wallet", "Адресу скопійовано / Address copied.", parent=root)
+
+    ttk.Button(actions, text="Копіювати адресу / Copy", command=copy_address).pack(
+        side="left"
+    )
+
+    ttk.Label(frame, text="Адреса одержувача / Recipient address").pack(anchor="w", pady=(10, 0))
     ttk.Entry(frame, textvariable=recipient).pack(fill="x")
-    ttk.Label(frame, text="Сума CHPOK (до 6 знаків після крапки)").pack(anchor="w", pady=(8, 0))
+
+    ttk.Label(
+        frame, text="Сума CHPOK (до 6 знаків після крапки) / Amount (≤ 6 decimals)"
+    ).pack(anchor="w", pady=(8, 0))
     ttk.Entry(frame, textvariable=amount).pack(fill="x")
-    def review():
+
+    def review() -> None:
         try:
-            value = Decimal(amount.get())
+            value = Decimal(amount.get().strip().replace(",", "."))
             units = value * 1_000_000
-            if not units.is_finite() or units != units.to_integral_value() or not 0 < units <= wallet.CAP_MICRO:
+            if (
+                not units.is_finite()
+                or units != units.to_integral_value()
+                or not 0 < units <= wallet.CAP_MICRO
+            ):
                 raise ValueError()
         except (InvalidOperation, ValueError):
-            messagebox.showerror("Wallet", "Неприпустима сума.", parent=root)
+            messagebox.showerror(
+                "Wallet",
+                "Неприпустима сума.\nInvalid amount.",
+                parent=root,
+            )
             return
-        if not messagebox.askyesno("Wallet", "Підписати лише чернетку? Монети не переказуються.", parent=root):
+        if not messagebox.askyesno(
+            "Wallet",
+            "Підписати лише чернетку? Монети не переказуються.\n\n"
+            "Sign review-only draft? Coins will NOT be transferred.",
+            parent=root,
+        ):
             return
-        password = simpledialog.askstring("Wallet", "Пароль гаманця:", show="*", parent=root)
+        password = simpledialog.askstring(
+            "Wallet", "Пароль гаманця / Wallet password:", show="*", parent=root
+        )
         if password is None:
             return
         try:
             key = wallet.unlock(path, password)
             result = wallet.draft(key, recipient.get().strip(), int(units))
             dialog = tk.Toplevel(root)
-            dialog.title("Підписана чернетка · НЕ транзакція")
-            output = tk.Text(dialog, width=65, height=18)
+            dialog.title("Підписана чернетка · НЕ транзакція / Signed draft · NOT a transaction")
+            output = tk.Text(dialog, width=68, height=18)
             output.pack(fill="both", expand=True)
-            output.insert("1.0", json.dumps(result, indent=2))
+            output.insert("1.0", json.dumps(result, indent=2, ensure_ascii=False))
             output.configure(state="disabled")
-        except (ValueError, OSError, TypeError):
-            messagebox.showerror("Wallet", "Чернетку не підписано.", parent=root)
+        except (ValueError, OSError, TypeError, PermissionError) as exc:
+            messagebox.showerror(
+                "Wallet",
+                f"Чернетку не підписано.\nDraft not signed.\n\n{exc}",
+                parent=root,
+            )
         finally:
             password = None
-    ttk.Button(frame, text="Підписати чернетку переказу", command=review).pack(anchor="w", pady=8)
-    ttk.Label(frame, text="Реальні перекази заблоковані до перевіреного консенсусу.", wraplength=460).pack(anchor="w")
+
+    ttk.Button(
+        frame, text="Підписати чернетку переказу / Sign transfer draft", command=review
+    ).pack(anchor="w", pady=10)
+
+    ttk.Label(
+        frame,
+        text=(
+            "Реальні перекази заблоковані до перевіреного консенсусу.\n"
+            "Real transfers blocked until verified consensus exists.\n"
+            "Зберігайте зашифрований файл ключа окремо від пароля."
+        ),
+        wraplength=480,
+        justify="left",
+    ).pack(anchor="w")
+
     root.mainloop()
     return 0

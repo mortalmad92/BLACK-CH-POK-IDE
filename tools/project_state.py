@@ -1,0 +1,512 @@
+"""Local, standard-library project handoff and evidence consistency checks.
+
+MASTER_ROADMAP remains the requirements authority. This tool never contacts
+GitHub, runs product tests, grants permissions, or claims evidence is authentic.
+--check/--resume are read-only; --render writes only PROJECT_STATUS.md.
+"""
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+from urllib.parse import urlsplit
+
+
+ROOT = Path(__file__).resolve().parents[1]
+STATE_PATH = Path("docs/project_state.json")
+ROADMAP_PATH = Path("docs/MASTER_ROADMAP.md")
+STATUS_PATH = Path("docs/PROJECT_STATUS.md")
+FAMILIES = {"IDE": 8, "SEC": 2, "CHAIN": 4, "NET": 3, "GPU": 19,
+            "LIGHT": 6, "ECON": 4, "QA": 1}
+REQUIREMENTS = tuple(f"{family}-{number:02d}" for family, count in FAMILIES.items()
+                     for number in range(1, count + 1))
+STAGES = tuple(f"S{number}" for number in range(8))
+GATES = tuple(f"P{number}" for number in range(5))
+IMPLEMENTATION = {"legacy_unrevalidated", "not_started", "partial", "complete", "regressed"}
+VERIFICATION = {"legacy_unrevalidated", "not_run", "partial", "passed", "failed", "blocked", "stale"}
+INTEGRATION = {"legacy_unrevalidated", "unpublished", "published", "merged", "reverted"}
+WORK_STATES = {"todo", "in_progress", "blocked", "review", "done"}
+GATE_STATES = {"open", "planned", "active", "blocked", "accepted"}
+EVIDENCE_KINDS = {"implementation", "ci", "integration", "acceptance", "documentation", "manual"}
+OUTCOMES = {"recorded", "passed", "failed", "cancelled", "pending", "unavailable"}
+SHA = re.compile(r"[0-9a-f]{40}\Z")
+IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\Z")
+
+
+class StateError(ValueError):
+    """A concrete inconsistency in the local progress records."""
+
+
+def require(condition, message):
+    if not condition:
+        raise StateError(message)
+
+
+def nonempty(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def timestamp(value, label):
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise StateError(f"{label}: expected an ISO timestamp with timezone") from exc
+    require(parsed.tzinfo is not None, f"{label}: timezone is required")
+    return parsed
+
+
+def sha(value, label):
+    require(isinstance(value, str) and SHA.fullmatch(value), f"{label}: expected a full lowercase Git SHA")
+
+
+def public_url(value, label):
+    require(isinstance(value, str), f"{label}: expected a public GitHub URL")
+    try:
+        parsed = urlsplit(value)
+        valid = (parsed.scheme == "https" and parsed.hostname == "github.com"
+                 and not parsed.username and not parsed.password and not parsed.query
+                 and bool(parsed.path.strip("/")))
+    except ValueError:
+        valid = False
+    require(valid, f"{label}: use a public https://github.com URL without credentials/query")
+
+
+def repo_path(value, label):
+    require(nonempty(value) and not value.startswith(("/", "\\")) and "\\" not in value
+            and ":" not in value and not any(part in {"", ".", ".."} for part in value.split("/")),
+            f"{label}: expected a repository-relative path")
+
+
+def index_rows(rows, label, expected=None):
+    require(isinstance(rows, list), f"{label}: expected an array")
+    result = {}
+    for row in rows:
+        require(isinstance(row, dict), f"{label}: expected object records")
+        identifier = row.get("id")
+        require(isinstance(identifier, str) and IDENTIFIER.fullmatch(identifier), f"{label}: invalid ID")
+        require(identifier not in result, f"{label}: duplicate ID {identifier}")
+        result[identifier] = row
+    if expected is not None:
+        missing, extra = set(expected) - result.keys(), result.keys() - set(expected)
+        require(not missing and not extra,
+                f"{label}: missing IDs={sorted(missing)}; unknown IDs={sorted(extra)}")
+    return result
+
+
+@dataclass(frozen=True)
+class Roadmap:
+    requirements: dict
+    stages: dict
+    gates: dict
+    packages: tuple[str, ...]
+    scope_digest: str
+
+
+def read_roadmap(path):
+    requirements, stages, gates, packages = {}, {}, {}, []
+    lines = Path(path).read_text(encoding="utf-8").splitlines()
+    for number, line in enumerate(lines, 1):
+        if line.startswith("|"):
+            cells = [item.strip() for item in re.split(r"(?<!\\)\|", line)[1:-1]]
+            identifier = cells[0] if cells else ""
+            if re.fullmatch(r"[A-Z]+-\d+", identifier):
+                require(len(cells) == 4, f"roadmap line {number}: expected four requirement columns")
+                require(identifier not in requirements, f"roadmap: duplicate requirement {identifier}")
+                require(re.fullmatch(r"\d{1,3}%", cells[2]), f"roadmap {identifier}: invalid legacy estimate")
+                require(int(cells[2][:-1]) <= 100, f"roadmap {identifier}: invalid legacy estimate")
+                requirements[identifier] = {"title": cells[1], "estimate": cells[2], "remaining": cells[3]}
+            elif re.fullmatch(r"S\d+", identifier):
+                require(len(cells) == 3 and identifier not in stages, f"roadmap: invalid/duplicate stage {identifier}")
+                stages[identifier] = {"title": cells[1], "exit": cells[2]}
+        gate = re.match(r"^\*\*(P\d+)\s+[—–-]\s*(.*?)\*\*\s*(.+)$", line)
+        if gate:
+            identifier, title, condition = gate.groups()
+            require(identifier not in gates, f"roadmap: duplicate gate {identifier}")
+            gates[identifier] = {"title": title.rstrip(":"), "exit": condition}
+        package = re.match(r"^###\s+(S\d+\.\d+)\b", line)
+        if package and package[1] not in packages:
+            packages.append(package[1])
+    for label, found, expected in (("requirements", requirements, REQUIREMENTS),
+                                   ("stages", stages, STAGES), ("gates", gates, GATES)):
+        require(set(found) == set(expected),
+                f"roadmap {label}: missing={sorted(set(expected)-set(found))}; unknown={sorted(set(found)-set(expected))}")
+    start = next((index for index, line in enumerate(lines) if line.startswith("## 1.")), None)
+    end = next((index for index, line in enumerate(lines) if re.match(r"^### S0\.1\b", line)), None)
+    require(start is not None and end is not None and start < end, "roadmap: missing normative scope boundaries")
+    # Operational introduction and the S0.1+ history do not redefine scope.
+    # Conservatively bind the existing normative sections 1 through 8.1.
+    scope = "\n".join(line.rstrip() for line in lines[start:end]).strip() + "\n"
+    return Roadmap(requirements, stages, gates, tuple(packages), hashlib.sha256(scope.encode("utf-8")).hexdigest())
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, f"JSON: duplicate object key {key}")
+        result[key] = value
+    return result
+
+
+def load_state(path):
+    data = Path(path).read_bytes()
+    require(len(data) <= 2 * 1024 * 1024, "state: exceeds 2 MiB")
+    try:
+        return json.loads(data.decode("utf-8"), object_pairs_hook=_unique_object,
+                          parse_constant=lambda value: (_ for _ in ()).throw(StateError(f"JSON: invalid {value}")))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise StateError(f"Invalid state JSON: {exc}") from exc
+
+
+def validate(state, roadmap):
+    require(isinstance(state, dict), "state: expected an object")
+    require(type(state.get("schema_version")) is int and state["schema_version"] == 1,
+            "state: unsupported schema_version (expected 1)")
+    require(type(state.get("scope_version")) is int and state["scope_version"] > 0, "state: invalid scope_version")
+    timestamp(state.get("updated_at"), "updated_at")
+    for name in ("last_code_sha", "source_code_sha", "integrated_code_sha"):
+        sha(state.get(name), name)
+    for name in ("work_branch", "canonical_branch"):
+        require(nonempty(state.get(name)) and not any(char.isspace() for char in state[name]), f"{name}: invalid branch")
+    pr = state.get("pull_request", {})
+    require(isinstance(pr, dict), "pull_request: expected an object")
+    require(type(pr.get("number")) is int and pr["number"] > 0, "pull_request: invalid number")
+    public_url(pr.get("url"), "pull_request.url")
+    require(pr.get("state") in {"open", "merged", "closed"}, "pull_request: invalid state")
+    require(nonempty(pr.get("head")) and nonempty(pr.get("base")), "pull_request: head/base required")
+    requirements = index_rows(state.get("requirements"), "requirements", REQUIREMENTS)
+    stages = index_rows(state.get("stages"), "stages", STAGES)
+    gates = index_rows(state.get("gates"), "gates", GATES)
+    work = index_rows(state.get("work_items"), "work_items")
+    evidence = index_rows(state.get("evidence"), "evidence")
+    scopes = set(REQUIREMENTS + STAGES + GATES + roadmap.packages) | set(work) | {"PROJECT"}
+
+    def references(ids, label, *, required=False):
+        require(isinstance(ids, list) and (bool(ids) or not required), f"{label}: expected evidence IDs")
+        require(all(isinstance(item, str) and item in evidence for item in ids), f"{label}: unknown evidence ID")
+        require(len(ids) == len(set(ids)), f"{label}: duplicate evidence ID")
+        return [evidence[item] for item in ids]
+
+    for identifier, row in evidence.items():
+        sha(row.get("subject_sha"), f"evidence {identifier}.subject_sha")
+        if row.get("subject_tree_sha") is not None:
+            sha(row["subject_tree_sha"], f"evidence {identifier}.subject_tree_sha")
+        public_url(row.get("url"), f"evidence {identifier}.url")
+        require(row.get("kind") in EVIDENCE_KINDS and row.get("outcome") in OUTCOMES,
+                f"evidence {identifier}: invalid kind/outcome")
+        require(isinstance(row.get("scope"), list) and row["scope"]
+                and all(isinstance(item, str) and item in scopes for item in row["scope"]),
+                f"evidence {identifier}: unknown/empty scope")
+        require(isinstance(row.get("platforms"), list) and row["platforms"]
+                and all(nonempty(item) for item in row["platforms"]), f"evidence {identifier}: platforms required")
+        require(nonempty(row.get("environment")) and nonempty(row.get("summary")), f"evidence {identifier}: environment/summary required")
+        timestamp(row.get("observed_at"), f"evidence {identifier}.observed_at")
+        require(row.get("skips") is None or type(row.get("skips")) is int and row["skips"] >= 0,
+                f"evidence {identifier}: skips must be nonnegative or null (unknown)")
+        require(isinstance(row.get("checks", []), list), f"evidence {identifier}: checks must be an array")
+        for check in row.get("checks", []):
+            require(isinstance(check, dict) and nonempty(check.get("name")) and nonempty(check.get("platform")),
+                    f"evidence {identifier}: invalid check")
+            for count in ("tests", "skips"):
+                require(check.get(count) is None or type(check[count]) is int and check[count] >= 0,
+                        f"evidence {identifier}: invalid {count}")
+            if check.get("tests") is not None and check.get("skips") is not None:
+                require(check["skips"] <= check["tests"], f"evidence {identifier}: skips exceed tests")
+        if row.get("superseded_by") is not None:
+            replacement = evidence.get(row["superseded_by"])
+            require(replacement is not None and replacement is not row,
+                    f"evidence {identifier}: unknown/self superseded_by")
+            require(replacement.get("outcome") == "passed"
+                    and set(row["scope"]).issubset(replacement.get("scope", []))
+                    and set(row["platforms"]).issubset(replacement.get("platforms", [])),
+                    f"evidence {identifier}: replacement does not pass the same scope/platforms")
+
+    provenance = state.get("code_provenance")
+    if provenance is not None:
+        require(isinstance(provenance, dict), "code_provenance: expected object/null")
+        for field in ("source_sha", "integrated_sha", "source_tree_sha", "integrated_tree_sha"):
+            sha(provenance.get(field), f"code_provenance.{field}")
+        require(provenance["source_sha"] == state["source_code_sha"], "code_provenance: wrong source candidate")
+        require(provenance["integrated_sha"] == state["integrated_code_sha"], "code_provenance: wrong integrated candidate")
+        proofs = references(provenance.get("evidence_ids"), "code_provenance", required=True)
+        require(any(item["kind"] == "integration" and item["outcome"] in {"passed", "recorded"}
+                    and item["subject_sha"] == provenance["integrated_sha"]
+                    and item.get("subject_tree_sha") == provenance["integrated_tree_sha"] for item in proofs),
+                "code_provenance: no completed evidence for the exact integrated SHA/tree")
+
+    def current_evidence(row):
+        if row["subject_sha"] == state["last_code_sha"]:
+            return True
+        return bool(provenance and state["last_code_sha"] == provenance["integrated_sha"]
+                    and row["subject_sha"] == provenance["source_sha"]
+                    and row.get("subject_tree_sha") == provenance["source_tree_sha"]
+                    == provenance["integrated_tree_sha"])
+
+    def accepted(row, identifier, scope):
+        decision = row.get("decision")
+        require(isinstance(decision, dict), f"{identifier}: accepted without an explicit decision")
+        require(decision.get("scope") == scope and decision.get("full_scope") is True,
+                f"{identifier}: full-scope acceptance is required")
+        require(decision.get("scope_version") == state["scope_version"], f"{identifier}: stale acceptance scope")
+        require(decision.get("scope_digest") == roadmap.scope_digest,
+                f"{identifier}: missing/stale canonical acceptance scope digest")
+        require(decision.get("candidate_sha") == state["last_code_sha"] == state["integrated_code_sha"],
+                f"{identifier}: acceptance candidate is stale or not integrated")
+        require(nonempty(decision.get("reviewed_by")) and nonempty(decision.get("criteria_ref")),
+                f"{identifier}: reviewer and canonical criteria reference required")
+        timestamp(decision.get("reviewed_at"), f"{identifier}.reviewed_at")
+        proofs = references(decision.get("evidence_ids"), f"{identifier}.decision", required=True)
+        require(all(item["outcome"] == "passed" and current_evidence(item) for item in proofs),
+                f"{identifier}: failed/unavailable/stale acceptance evidence")
+        for proof in proofs:
+            if proof["kind"] == "acceptance" and proof.get("full_scope") is True:
+                require(all(check.get("skips") == 0 and type(check.get("tests")) is int
+                            and check["tests"] > 0 for check in proof.get("checks", [])),
+                        f"{identifier}: detailed acceptance checks are skipped, empty or unobserved")
+        require(any(item["kind"] == "acceptance" and item.get("full_scope") is True
+                    and identifier in item["scope"] and item["skips"] == 0 for item in proofs),
+                f"{identifier}: no current full-scope acceptance evidence with zero required skips")
+        for item in evidence.values():
+            if (item["outcome"] in {"failed", "cancelled", "pending", "unavailable"}
+                    and current_evidence(item) and (identifier in item["scope"] or identifier == "PROJECT")):
+                replacement = evidence.get(item.get("superseded_by"))
+                require(replacement is not None and current_evidence(replacement)
+                        and timestamp(replacement["observed_at"], "replacement.observed_at")
+                        >= timestamp(item["observed_at"], "failed.observed_at"),
+                        f"{identifier}: unresolved current {item['outcome']} evidence {item['id']}")
+
+    for identifier, row in requirements.items():
+        require(not any(key in row for key in ("estimate", "percent", "title", "remaining")),
+                f"{identifier}: canonical estimate/title/remaining belong only in MASTER_ROADMAP")
+        require(row.get("implementation") in IMPLEMENTATION, f"{identifier}: invalid implementation state")
+        require(row.get("verification") in VERIFICATION, f"{identifier}: invalid verification state")
+        require(row.get("integration") in INTEGRATION, f"{identifier}: invalid integration state")
+        require(row.get("acceptance") in {"open", "blocked", "accepted", "revoked"}, f"{identifier}: invalid acceptance state")
+        references(row.get("evidence_ids", []), identifier)
+        if row["acceptance"] == "accepted":
+            require((row["implementation"], row["verification"], row["integration"]) == ("complete", "passed", "merged"),
+                    f"{identifier}: accepted while implementation/verification/integration incomplete")
+            accepted(row, identifier, "full_requirement")
+    for identifier, row in {**stages, **gates}.items():
+        require(row.get("status") in GATE_STATES, f"{identifier}: invalid stage/gate state")
+        references(row.get("evidence_ids", []), identifier)
+        if row["status"] == "accepted":
+            accepted(row, identifier, "full_stage" if identifier in stages else "full_gate")
+    for identifier, row in work.items():
+        require(row.get("status") in WORK_STATES, f"{identifier}: invalid work state")
+        require(nonempty(row.get("title")) and nonempty(row.get("next_action")), f"{identifier}: title/next_action required")
+        require(isinstance(row.get("scope"), list) and row["scope"] and all(item in scopes for item in row["scope"]),
+                f"{identifier}: invalid scope")
+        require(isinstance(row.get("blocker"), str), f"{identifier}: blocker must be a string")
+        require(row["status"] != "blocked" or bool(row["blocker"].strip()), f"{identifier}: blocked without reason")
+        proofs = references(row.get("evidence_ids", []), identifier)
+        if row["status"] == "done":
+            require(proofs and all(item["outcome"] in {"passed", "recorded"} for item in proofs),
+                    f"{identifier}: done without completed evidence")
+    active = state.get("active_work_item")
+    if active is None:
+        require(all(row["status"] == "done" for row in work.values())
+                and isinstance(state.get("release_acceptance"), dict)
+                and state["release_acceptance"].get("status") == "accepted",
+                "active_work_item: unfinished checkpoints require a concrete next task")
+    else:
+        require(active in work and work[active]["status"] != "done", "active_work_item: unknown/already done")
+    partial = state.get("partial_work")
+    require(isinstance(partial, list), "partial_work: expected an array")
+    for row in partial:
+        require(isinstance(row, dict) and row.get("work_item") in work and nonempty(row.get("note")), "partial_work: invalid record")
+        require(row.get("state") in {"unpublished", "published_partial", "included_in_checkpoint"}, "partial_work: invalid state")
+        require(isinstance(row.get("paths"), list) and row["paths"], "partial_work: paths required")
+        for path in row["paths"]:
+            repo_path(path, "partial_work.path")
+    coordination = state.get("coordination", {})
+    require(isinstance(coordination, dict), "coordination: expected an object")
+    require(coordination.get("force_push_allowed") is False, "coordination: force pushes must remain forbidden")
+    sha(coordination.get("expected_ref"), "coordination.expected_ref")
+    claim = coordination.get("claim")
+    if claim is not None:
+        require(isinstance(claim, dict) and nonempty(claim.get("owner")) and claim.get("work_item") in work,
+                "coordination.claim: invalid owner/work_item")
+        sha(claim.get("expected_ref"), "coordination.claim.expected_ref")
+        start = timestamp(claim.get("claimed_at"), "claim.claimed_at")
+        end = timestamp(claim.get("expires_at"), "claim.expires_at")
+        require(0 < (end-start).total_seconds() <= 14400, "claim: expiry must be within four hours")
+    release = state.get("release_acceptance", {})
+    require(isinstance(release, dict), "release_acceptance: expected an object")
+    require(release.get("status") in {"open", "blocked", "accepted"}, "release_acceptance: invalid status")
+    if release["status"] == "accepted":
+        require(all(row["acceptance"] == "accepted" for row in requirements.values())
+                and all(row["status"] == "accepted" for row in [*stages.values(), *gates.values()]),
+                "release_acceptance: all 47 requirements, S0-S7 and P0-P4 must be accepted")
+        accepted(release, "PROJECT", "full_project")
+    production = state.get("production_authorization", {})
+    require(isinstance(production, dict), "production_authorization: expected an object")
+    require(production.get("status") in {"not_granted", "granted", "revoked"}
+            and nonempty(production.get("note")), "production_authorization: explicit separate status/note required")
+    if production["status"] == "granted":
+        require(release["status"] == "accepted" and nonempty(production.get("authorized_by")),
+                "production_authorization: release acceptance and explicit owner decision required")
+        public_url(production.get("decision_url"), "production_authorization.decision_url")
+        timestamp(production.get("authorized_at"), "production_authorization.authorized_at")
+    catalog = state.get("ci_snapshot", {})
+    require(isinstance(catalog, dict), "ci_snapshot: expected an object")
+    sha(catalog.get("subject_sha"), "ci_snapshot.subject_sha")
+    timestamp(catalog.get("observed_at"), "ci_snapshot.observed_at")
+    for key in ("successful_jobs", "failed_jobs", "cancelled_jobs", "pending_jobs"):
+        require(type(catalog.get(key)) is int and catalog[key] >= 0, f"ci_snapshot.{key}: invalid count")
+    references(catalog.get("evidence_ids"), "ci_snapshot", required=True)
+    require(nonempty(catalog.get("note")), "ci_snapshot: limitations note required")
+    if release["status"] == "accepted":
+        require(not any(catalog[key] for key in ("failed_jobs", "cancelled_jobs", "pending_jobs")),
+                "release_acceptance: CI catalog still has failed/cancelled/pending jobs")
+    return state
+
+
+def cell(value):
+    return str(value).replace("|", "\\|").replace("\n", " ")
+
+
+def render(state, roadmap):
+    count = sum(row["acceptance"] == "accepted" for row in state["requirements"])
+    complete = state["release_acceptance"]["status"] == "accepted"
+    lines = ["# Стан проєкту / Project status", "",
+             "<!-- Generated by tools/project_state.py --render. Edit project_state.json and MASTER_ROADMAP.md. -->", "",
+             "Вимоги: [MASTER_ROADMAP.md](MASTER_ROADMAP.md). Машинний стан: [project_state.json](project_state.json).", "",
+             f"**Повністю прийняті вимоги: {count}/{len(REQUIREMENTS)} ({count / len(REQUIREMENTS):.1%}).**",
+             "Це частка формального приймання, не відсоток написаного коду. Нуль прийнятих вимог не означає нуль реалізації.", "",
+             f"**Повне приймання проєкту: {'підтверджене записами' if complete else 'не завершено'}.** "
+             "Потрібні всі 47 вимог, S0–S7, P0–P4, інтеграція, актуальні докази та окреме release acceptance.",
+             f"Production authorization: **{state['production_authorization']['status']}**. {state['production_authorization']['note']}", "",
+             "Локальна перевірка підтверджує узгодженість записів, а не достовірність GitHub/CI чи роботу фізичного обладнання. "
+             "Перед продовженням звірити живі refs, PR та Actions.", "",
+             "## Контрольна точка", "",
+             f"- Оновлено: `{state['updated_at']}`.",
+             f"- Гілка роботи: `{state['work_branch']}`; канонічна інтеграція: `{state['canonical_branch']}`.",
+             f"- Остання база коду продукту: `{state['last_code_sha']}`; інтегрована база: `{state['integrated_code_sha']}`. "
+             "Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.",
+             f"- Перевірений вихідний кандидат: `{state['source_code_sha']}`.",
+             f"- Digest критеріїв §1–8.1: `{roadmap.scope_digest}`.",
+             f"- [PR #{state['pull_request']['number']}]({state['pull_request']['url']}): `{state['pull_request']['state']}`.", ""]
+    catalog = state["ci_snapshot"]
+    lines += [f"CI snapshot `{catalog['subject_sha'][:12]}`: {catalog['successful_jobs']} successful, "
+              f"{catalog['failed_jobs']} failed, {catalog['cancelled_jobs']} cancelled, {catalog['pending_jobs']} pending. "
+              f"Observed `{catalog['observed_at']}`. {catalog['note']}", "",
+              "## Продовження роботи", "",
+              "| Work item | Стан | Scope | Наступна дія | Блокер |", "|---|---|---|---|---|"]
+    for row in state["work_items"]:
+        marker = " **active**" if row["id"] == state["active_work_item"] else ""
+        lines.append(f"| {cell(row['id'])}{marker} | {row['status']} | {cell(', '.join(row['scope']))} | {cell(row['next_action'])} | {cell(row['blocker'] or '—')} |")
+    lines += ["", "### Часткова / ще не опублікована робота", ""]
+    for row in state["partial_work"]:
+        lines.append(f"- `{row['work_item']}` — `{row['state']}`: {', '.join('`'+p+'`' for p in row['paths'])}. {row['note']}")
+    if not state["partial_work"]:
+        lines.append("Не записана. Це не замінює перевірку `git status` у поточному checkout.")
+    lines += ["", "## 47 вимог — стан і приблизна оцінка", "",
+              "Назви, повні критерії та залишок — тільки в [MASTER_ROADMAP](MASTER_ROADMAP.md). "
+              "Оцінки читаються звідти, не усереднюються й не зростають від кількості тестів. "
+              "`legacy` = історичний стан, ще не переоцінений; `partial` = частково, не повне приймання.", "",
+              "| ID | Roadmap estimate | Implementation | Verification | Integration | Acceptance |",
+              "|---|---:|---|---|---|---|"]
+    rows = {row["id"]: row for row in state["requirements"]}
+    for identifier in REQUIREMENTS:
+        row, source = rows[identifier], roadmap.requirements[identifier]
+        lines.append("| " + " | ".join(cell(item).replace("legacy_unrevalidated", "legacy") for item in
+                     (identifier, source["estimate"], row["implementation"], row["verification"],
+                      row["integration"], row["acceptance"])) + " |")
+    for title, key, source in (("Інженерні етапи S0–S7", "stages", roadmap.stages),
+                                ("Релізні ворота P0–P4", "gates", roadmap.gates)):
+        section = "§8.1" if key == "stages" else "§8"
+        lines += ["", f"## {title}", "", "| ID | Стан | Canonical criteria |", "|---|---|---|"]
+        for row in state[key]:
+            lines.append(f"| {row['id']} | {row['status']} | [MASTER_ROADMAP {section}](MASTER_ROADMAP.md) |")
+    lines += ["", "Історичні пакети roadmap (не додаються до знаменника вимог): " + ", ".join(f"`{item}`" for item in roadmap.packages) + ".", "",
+              "## Докази та їхні межі", "",
+              "`skips=null` означає, що точне число тут не зафіксоване; це не нуль. Успішний CI не є повним прийманням вимоги.", "",
+              "| Evidence | Subject SHA | Scope / platforms | Outcome / skips | Запис |", "|---|---|---|---|---|"]
+    for row in state["evidence"]:
+        lines.append(f"| [{row['id']}]({row['url']}) | `{row['subject_sha']}` | {cell(', '.join(row['scope']))}; {cell(', '.join(row['platforms']))} | {row['outcome']}; skips={row['skips'] if row['skips'] is not None else 'unknown'} | {cell(row['summary'])} |")
+        for check in row.get("checks", []):
+            lines.append(f"| ↳ {cell(check['name'])} | | {cell(check['platform'])} | tests={check.get('tests') if check.get('tests') is not None else 'unknown'}; skips={check.get('skips') if check.get('skips') is not None else 'unknown'} | |")
+    claim = state["coordination"]["claim"]
+    lines += ["", "## Спільна робота та захист від застарілого запису", "",
+              "Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.",
+              (f"Власник: `{claim['owner']}`; work item: `{claim['work_item']}`; expires: `{claim['expires_at']}`. "
+               "Актуальність перевіряє `--resume`." if claim else "Активний advisory claim не записаний."), "",
+              f"Збережений expected ref гілки роботи: `{state['coordination']['expected_ref']}`. Перед записом fetch/read "
+              "живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан "
+              "і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. "
+              "Прострочений claim не дозволяє втратити чужу роботу.", "",
+              "```bash", "python tools/project_state.py --resume", "python tools/project_state.py --check",
+              "# Після зміни стану або roadmap:", "python tools/project_state.py --render",
+              "python tools/project_state.py --check", "```", "",
+              "`--check` і `--resume` лише читають локальні файли. `--render` змінює тільки цей звіт. "
+              "Жодна команда не запускає продукт, тести, мережу або GitHub mutations.", ""]
+    return "\n".join(lines)
+
+
+def check(root=None):
+    root = Path(root) if root is not None else ROOT
+    roadmap = read_roadmap(root / ROADMAP_PATH)
+    state = validate(load_state(root / STATE_PATH), roadmap)
+    expected = render(state, roadmap)
+    try:
+        actual = (root / STATUS_PATH).read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise StateError("PROJECT_STATUS.md missing; run --render") from exc
+    require(actual == expected, "PROJECT_STATUS.md is stale; run python tools/project_state.py --render")
+    return state, roadmap
+
+
+def resume(state, now=None):
+    now = now or datetime.now(timezone.utc)
+    active = next((row for row in state["work_items"] if row["id"] == state["active_work_item"]), None)
+    claim = state["coordination"]["claim"]
+    claim_text = "none recorded"
+    if claim:
+        expiry = timestamp(claim["expires_at"], "claim.expires_at")
+        claim_text = f"{claim['owner']} / {claim['work_item']} — {'expired; inspect before taking over' if expiry <= now else 'unexpired; coordinate before overlapping work'} ({claim['expires_at']})"
+    count = sum(row["acceptance"] == "accepted" for row in state["requirements"])
+    return "\n".join([
+        f"LOCAL SNAPSHOT {state['updated_at']} — recheck live GitHub refs, PR and CI before acting.",
+        f"Work branch: {state['work_branch']}; canonical: {state['canonical_branch']}.",
+        f"Product-code baseline (excluding later handoff/tooling checkpoints): {state['last_code_sha']}; integrated: {state['integrated_code_sha']}.",
+        f"PR #{state['pull_request']['number']}: {state['pull_request']['state']} {state['pull_request']['url']}",
+        (f"NEXT {active['id']} [{active['status']}]: {active['title']}" if active else "NEXT: none — all recorded work is done and release acceptance is recorded."),
+        (f"Action: {active['next_action']}" if active else "Action: no new task is invented; production authorization remains separate."),
+        f"Blocker: {active['blocker'] or 'none recorded'}" if active else "Blocker: none recorded for accepted scope",
+        f"Partial work records: {len(state['partial_work'])}; inspect their paths plus actual git status.",
+        f"Claim (advisory): {claim_text}",
+        f"Expected work ref: {state['coordination']['expected_ref']}; fetch/read, compare, reconcile mismatch; never force-push.",
+        f"Accepted requirements: {count}/47 ({count/47:.1%}); zero accepted does not mean zero implemented.",
+        f"Release acceptance: {state['release_acceptance']['status']}; production authorization: {state['production_authorization']['status']}.",
+    ])
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_mutually_exclusive_group(required=True)
+    actions.add_argument("--check", action="store_true")
+    actions.add_argument("--render", action="store_true")
+    actions.add_argument("--resume", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        if args.check or args.resume:
+            state, _roadmap = check()
+            print(resume(state) if args.resume else "Project state OK: 47 requirements, 8 stages, 5 gates; generated dashboard is current.")
+        else:
+            roadmap = read_roadmap(ROOT / ROADMAP_PATH)
+            state = validate(load_state(ROOT / STATE_PATH), roadmap)
+            (ROOT / STATUS_PATH).write_text(render(state, roadmap), encoding="utf-8")
+            print(f"Rendered {STATUS_PATH.as_posix()}")
+        return 0
+    except (StateError, OSError, TypeError, KeyError, AttributeError) as exc:
+        print(f"Project state ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

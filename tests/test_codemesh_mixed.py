@@ -138,5 +138,116 @@ class MixedGraphTests(unittest.TestCase):
             spec.task(plan,node,refs,lambda _:replace(bundle,tree=D))
 
 
+class MixedMediaRecoveryTests(unittest.TestCase):
+    """Control-flow regressions with synthetic transport, consent and QA."""
+
+    def setUp(self):
+        from types import SimpleNamespace as NS
+        from unittest.mock import Mock, patch
+        from blackchpok_ide import codemesh_mixed_media as media
+        from blackchpok_ide.codemesh_media_backends import MediaOutput
+        from blackchpok_ide.codemesh_media_quality import MediaEvidence, VISION_GATES
+
+        self.now=100
+        self.revoked=False
+        self.canceled=False
+        self.output_type=MediaOutput
+        self.request=NS(digest=D,capability=NS(peer=W),
+                        task=NS(modality="vision",max_output_bytes=1024),expires=160)
+        self.output=MediaOutput(D,text=b"synthetic observation")
+        self.evidence=MediaEvidence(D,self.output.digest,D,R,D,140,
+                                    tuple(sorted((gate,"PASS") for gate in VISION_GATES)))
+
+        class FixtureClient:
+            pass
+
+        self.client=FixtureClient()
+        self.client.request=self.request
+        self.client.policy=NS(authorize=Mock(side_effect=self.authorize))
+        self.client.status=self.status
+        client_patch=patch.object(media,"MediaClient",FixtureClient)
+        qa_patch=patch.object(media,"acceptance_preview",
+                              return_value={"evidence_accepted":True})
+        client_patch.start()
+        self.addCleanup(client_patch.stop)
+        qa_patch.start()
+        self.addCleanup(qa_patch.stop)
+
+        self.adapter=object.__new__(media.MixedMediaAdapter)
+        self.adapter._request=Mock(return_value=self.request)
+        self.adapter.client_for=Mock(return_value=self.client)
+        self.adapter.candidate_for=Mock(return_value=self.output)
+        self.adapter.review=Mock(return_value=(self.evidence,""))
+        self.adapter.publish=Mock(return_value=True)
+        self.adapter.specs={"vision":NS(reviewers=(),buyer=R)}
+        self.adapter.plan=NS(digest=D)
+        self.adapter.acceptor="f"*64
+        self.adapter.signer=Mock()
+        self.adapter.signer.sign.return_value=b"synthetic signature"
+        self.adapter.clock=lambda:self.now
+        self.node=NS(piece_id="vision")
+        self.lease={"attempt":"attempt","inputs":D,"worker":W,
+                    "route":R,"quote_micro":1}
+
+    def authorize(self,*,recipient):
+        if self.revoked or self.now>=145 or recipient!=self.request.capability.peer:
+            raise PermissionError("Fixture consent denied")
+
+    def status(self):
+        self.authorize(recipient=self.request.capability.peer)
+        return {"state":"completed","result":self.output.digest}
+
+    def advance(self):
+        return self.adapter.advance(self.node,self.lease,(),lambda:self.canceled)
+
+    def mutate(self,attribute,value,result):
+        def callback(*args):
+            setattr(self,attribute,value)
+            return result
+        return callback
+
+    def test_revoked_recovery_cannot_reach_review(self):
+        self.adapter.candidate_for.side_effect=self.mutate("revoked",True,self.output)
+        with self.assertRaises(PermissionError):
+            self.advance()
+        self.adapter.review.assert_not_called()
+        self.adapter.signer.sign.assert_not_called()
+
+    def test_mismatched_recovered_bytes_rejected(self):
+        self.adapter.candidate_for.return_value=self.output_type(D,text=b"other")
+        with self.assertRaises(ValueError):
+            self.advance()
+        self.adapter.review.assert_not_called()
+
+    def test_revoked_publication_cannot_sign_receipt(self):
+        self.adapter.publish.side_effect=self.mutate("revoked",True,True)
+        with self.assertRaises(PermissionError):
+            self.advance()
+        self.adapter.signer.sign.assert_not_called()
+
+    def test_cancel_during_publication_cannot_sign_receipt(self):
+        self.adapter.publish.side_effect=self.mutate("canceled",True,True)
+        self.assertIsNone(self.advance())
+        self.adapter.signer.sign.assert_not_called()
+
+    def test_expiry_during_publication_cannot_sign_receipt(self):
+        self.adapter.publish.side_effect=self.mutate("now",140,True)
+        with self.assertRaises(PermissionError):
+            self.advance()
+        self.adapter.signer.sign.assert_not_called()
+
+    def test_review_revocation_blocks_publish(self):
+        self.adapter.review.side_effect=self.mutate("revoked",True,(self.evidence,""))
+        with self.assertRaises(PermissionError):
+            self.advance()
+        self.adapter.publish.assert_not_called()
+
+    def test_valid_recovery_signs_receipt(self):
+        receipt=self.advance()
+        self.assertEqual(receipt.artifact,self.output.digest)
+        self.assertEqual(receipt.expires,140)
+        self.adapter.signer.sign.assert_called_once()
+
+
 if __name__=="__main__":
     unittest.main()

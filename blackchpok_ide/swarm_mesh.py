@@ -56,59 +56,101 @@ class AdaptiveTpsTelemetry:
 
     def __init__(self, max_samples: int = 200) -> None:
         self._lock = threading.Lock()
-        self.max_samples = int(max_samples)
+        if type(max_samples) is not int or not 1 <= max_samples <= 1000:
+            raise ValueError("Invalid telemetry sample limit")
+        self.max_samples = max_samples
         self._samples: dict[str, list[float]] = {}
         self._gpu_model_samples: dict[str, list[float]] = {}
+        self._peer_samples: dict[str, list[float]] = {}
+        self._peer_gpu_model_samples: dict[str, list[float]] = {}
+        # No wallet, filesystem or credential access at import/construction.
         self._storage_path: Path | None = None
-        try:
-            self._storage_path = default_chain_dir() / "tps_telemetry.json"
-            if self._storage_path.is_file():
-                raw = json.loads(self._storage_path.read_text(encoding="utf-8"))
-                if isinstance(raw, dict) and isinstance(raw.get("samples"), dict):
-                    sig_in = str(raw.get("hmac") or "")
-                    exp_sig = self._sign_samples(raw["samples"])
-                    if exp_sig and hmac.compare_digest(sig_in, exp_sig):
-                        for k_tier, arr_v in raw["samples"].items():
-                            if isinstance(arr_v, list):
-                                self._samples[str(k_tier)] = [round(float(x), 2) for x in arr_v if 0.5 < float(x) <= MAX_PHYSICAL_TPS][-self.max_samples:]
-                        if isinstance(raw.get("gpu_models"), dict):
-                            for k_gm, arr_gm in raw["gpu_models"].items():
-                                if isinstance(arr_gm, list):
-                                    self._gpu_model_samples[str(k_gm)[:96]] = [round(float(x), 2) for x in arr_gm if 0.5 < float(x) <= MAX_PHYSICAL_TPS][-self.max_samples:]
-                    else:
-                        # ?????? ????????? (???? ??????? ??????)  ???????? ??????? ????
-                        self._samples = {}
-        except Exception:
-            self._samples = {}
+        self._storage_key: bytes | None = None
 
-    def _sign_samples(self, samples_dict: dict[str, list[float]]) -> str:
-        try:
-            kp = default_chain_dir() / "chpok_wallet.key"
-            if not kp.is_file():
-                return ""
-            kd = json.loads(kp.read_text(encoding="utf-8"))
-            sec = str(kd.get("secret_hex") or kd.get("secret") or "").strip()
-            if not sec:
-                return ""
-            canon = json.dumps(samples_dict, sort_keys=True, separators=(",", ":"))
-            return hmac.new(sec.encode("utf-8"), f"TPS_TELEMETRY:{canon}".encode("utf-8"), hashlib.sha256).hexdigest()
-        except Exception:
+    def _sign_samples(self, payload: dict) -> str:
+        if self._storage_key is None:
             return ""
+        canon = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        return hmac.new(self._storage_key, b"TPS_TELEMETRY_V2:" + canon.encode("utf-8"),
+                        hashlib.sha256).hexdigest()
+
+    def enable_persistence(self, directory: Path, key: bytes) -> None:
+        """Attach an explicit local telemetry store with an independent 256-bit key.
+
+        The caller owns key provisioning and directory access. No implicit
+        wallet lookup, migration, key creation or fallback is permitted.
+        """
+        if not isinstance(key, bytes) or len(key) != 32:
+            raise ValueError("Expected independent 256-bit telemetry key")
+        path = Path(directory) / "tps_telemetry_v2.json"
+        with self._lock:
+            if self._storage_path is not None:
+                raise RuntimeError("Telemetry storage already attached")
+            if self._samples or self._gpu_model_samples:
+                raise RuntimeError("Attach telemetry storage before recording samples")
+            self._storage_key = key
+            try:
+                if path.is_symlink():
+                    raise ValueError("Invalid telemetry path")
+                if path.exists():
+                    import stat
+                    if not stat.S_ISREG(path.stat().st_mode):
+                        raise ValueError("Invalid telemetry record type")
+                    with path.open("rb") as stream:
+                        raw = stream.read(2_000_001)
+                    if len(raw) > 2_000_000:
+                        raise ValueError("Telemetry record too large")
+                    envelope = json.loads(raw)
+                    payload = envelope["payload"]
+                    if (set(envelope) != {"payload", "hmac"}
+                            or set(payload) != {"version", "samples", "gpu_models"}
+                            or type(payload["version"]) is not int or payload["version"] != 2
+                            or not hmac.compare_digest(envelope["hmac"],
+                                                       self._sign_samples(payload))):
+                        raise ValueError("Invalid telemetry authentication")
+                    def validated(mapping):
+                        if not isinstance(mapping, dict) or len(mapping) > 64:
+                            raise ValueError("Invalid telemetry samples")
+                        result = {}
+                        for name, values in mapping.items():
+                            if (not isinstance(name, str) or len(name) > 96
+                                    or not isinstance(values, list)
+                                    or len(values) > 1000
+                                    or any(type(v) not in (int, float)
+                                           or not 0.5 < v <= MAX_PHYSICAL_TPS for v in values)):
+                                raise ValueError("Invalid telemetry sample")
+                            result[name] = values[-self.max_samples:]
+                        return result
+                    samples = validated(payload["samples"])
+                    models = validated(payload["gpu_models"])
+                    self._samples, self._gpu_model_samples = samples, models
+                self._storage_path = path
+            except Exception:
+                self._storage_key = None
+                raise ValueError("Telemetry storage unavailable or unauthenticated") from None
+
+    def disable_persistence(self) -> None:
+        """Detach the store and its key under the same lock as recording."""
+        with self._lock:
+            self._storage_path = None
+            self._storage_key = None
 
     def _persist_unlocked(self) -> None:
         if self._storage_path is None:
             return
+        from .config import write_json_atomic
+        payload = {"version": 2, "samples": self._samples,
+                   "gpu_models": self._gpu_model_samples}
         try:
-            sig = self._sign_samples(self._samples)
-            if not sig:
-                return
-            self._storage_path.parent.mkdir(parents=True, exist_ok=True)
-            payload = {"samples": self._samples, "gpu_models": self._gpu_model_samples, "hmac": sig, "updated_at": round(time.time(), 2)}
-            tmp_f = self._storage_path.with_name(".tps_telemetry.json.tmp")
-            tmp_f.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-            os.replace(tmp_f, self._storage_path)
-        except Exception:
-            pass
+            envelope = {"payload": payload, "hmac": self._sign_samples(payload)}
+            # Bound the writer by the same byte limit as the reader.
+            if len(json.dumps(envelope, ensure_ascii=False, indent=2).encode("utf-8")) > 2_000_000:
+                raise ValueError("Telemetry record too large")
+            if self._storage_path.is_symlink():
+                raise ValueError("Invalid telemetry path")
+            write_json_atomic(self._storage_path, envelope)
+        except (OSError, ValueError):
+            logging.getLogger(__name__).warning("Local telemetry persistence failed")
 
     def sample_count(self, vram_gb: float | None = None) -> int:
         with self._lock:
@@ -116,20 +158,40 @@ class AdaptiveTpsTelemetry:
                 return sum(len(v) for v in self._samples.values())
             return len(self._samples.get(gpu_vram_tier(vram_gb)) or [])
 
+    @staticmethod
+    def _valid_tps(tps) -> float | None:
+        if type(tps) not in (int, float):
+            return None
+        try:
+            val = round(float(tps), 2)
+        except (ValueError, OverflowError):
+            return None
+        return val if 0.5 < val <= MAX_PHYSICAL_TPS else None
+
+    def _append_unlocked(self, mapping, key, val) -> bool:
+        if key not in mapping and len(mapping) >= 64:
+            return False
+        arr = mapping.setdefault(key, [])
+        arr.append(val)
+        if len(arr) > self.max_samples:
+            del arr[:-self.max_samples]
+        return True
+
+    def _record_tier_unlocked(self, tier: str, val: float) -> bool:
+        arr = self._samples.get(tier, [])
+        cur_med = self._median_unlocked(tier)
+        if cur_med is not None and len(arr) >= 5 and val > cur_med * 3.0:
+            return False
+        return self._append_unlocked(self._samples, tier, val)
+
     def record_sample(self, vram_gb: float, tps: float) -> None:
-        val = float(tps or 0.0)
-        if val <= 0.5 or val > MAX_PHYSICAL_TPS:
+        val = self._valid_tps(tps)
+        if val is None:
             return
         tier = gpu_vram_tier(vram_gb)
         with self._lock:
-            arr = self._samples.setdefault(tier, [])
-            cur_med = self._median_unlocked(tier)
-            if cur_med is not None and len(arr) >= 5 and val > cur_med * 3.0:
-                return
-            arr.append(round(val, 2))
-            if len(arr) > self.max_samples:
-                del arr[0 : len(arr) - self.max_samples]
-            self._persist_unlocked()
+            if self._record_tier_unlocked(tier, val):
+                self._persist_unlocked()
 
     def _median_unlocked(self, tier: str) -> float | None:
         arr = sorted(self._samples.get(tier) or [])
@@ -162,20 +224,23 @@ class AdaptiveTpsTelemetry:
                     out[t] = round(m, 2)
             return out
 
-    def record_gpu_model_sample(self, gpu_name: str, vram_gb: float, model_name: str, tps: float) -> None:
-        val = float(tps or 0.0)
-        if val <= 0.5 or val > MAX_PHYSICAL_TPS:
-            return
-        self.record_sample(vram_gb, val)
+    @staticmethod
+    def _gpu_model_key(gpu_name: str, model_name: str) -> str:
         clean_gpu = re.sub(r"\s+", " ", str(gpu_name or "Discrete GPU")).strip()[:48] or "Discrete GPU"
         clean_mod = re.sub(r"[^A-Za-z0-9._:/-]", "", str(model_name or "local")).strip()[:40] or "local"
-        key = f"{clean_gpu} :: {clean_mod}"
+        return f"{clean_gpu} :: {clean_mod}"
+
+    def record_gpu_model_sample(self, gpu_name: str, vram_gb: float, model_name: str, tps: float) -> None:
+        val = self._valid_tps(tps)
+        if val is None:
+            return
+        tier = gpu_vram_tier(vram_gb)
+        key = self._gpu_model_key(gpu_name, model_name)
         with self._lock:
-            arr = self._gpu_model_samples.setdefault(key, [])
-            arr.append(round(val, 2))
-            if len(arr) > self.max_samples:
-                del arr[0 : len(arr) - self.max_samples]
-            self._persist_unlocked()
+            # One transaction: reject outliers consistently and persist once.
+            if self._record_tier_unlocked(tier, val):
+                self._append_unlocked(self._gpu_model_samples, key, val)
+                self._persist_unlocked()
 
     def export_detailed_stats(self) -> dict[str, dict[str, Any]]:
         with self._lock:
@@ -191,30 +256,47 @@ class AdaptiveTpsTelemetry:
             return out
 
     def merge_detailed_stats(self, detailed: dict[str, Any]) -> None:
+        """Retain bounded peer-reported hints, never local measurements."""
         if not isinstance(detailed, dict):
             return
-        for k_gm, meta in detailed.items():
-            if not isinstance(meta, dict):
-                continue
-            try:
-                med_v = float(meta.get("median_tps") or 0.0)
-                if 0.5 < med_v <= MAX_PHYSICAL_TPS:
-                    gpu_p = str(meta.get("gpu") or str(k_gm).partition(" :: ")[0] or "Discrete GPU")
-                    mod_p = str(meta.get("model") or str(k_gm).partition(" :: ")[2] or "local")
-                    self.record_gpu_model_sample(gpu_p, 12.0, mod_p, med_v)
-            except Exception:
-                continue
+        from itertools import islice
+        with self._lock:
+            for k_gm, meta in islice(detailed.items(), 64):
+                if not isinstance(k_gm, str) or not isinstance(meta, dict):
+                    continue
+                val = self._valid_tps(meta.get("median_tps"))
+                if val is None:
+                    continue
+                gpu = meta.get("gpu") or k_gm.partition(" :: ")[0]
+                model = meta.get("model") or k_gm.partition(" :: ")[2]
+                if not isinstance(gpu, str) or not isinstance(model, str):
+                    continue
+                self._append_unlocked(self._peer_gpu_model_samples,
+                                      self._gpu_model_key(gpu, model), val)
 
     def merge_peer_summary(self, summary: dict[str, Any]) -> None:
+        """Remote aggregates are neither local samples nor admission evidence."""
         if not isinstance(summary, dict):
             return
-        vram_map = {"tier_8gb": 8.0, "tier_12gb": 12.0, "tier_16gb": 16.0, "tier_24gb": 24.0, "tier_48gb_plus": 48.0}
-        for tier, med_val in summary.items():
-            if tier in vram_map:
-                try:
-                    self.record_sample(vram_map[tier], float(med_val))
-                except Exception:
-                    continue
+        tiers = ("tier_8gb", "tier_12gb", "tier_16gb", "tier_24gb", "tier_48gb_plus")
+        with self._lock:
+            for tier in tiers:
+                val = self._valid_tps(summary.get(tier))
+                if val is not None:
+                    self._append_unlocked(self._peer_samples, tier, val)
+
+    def peer_reported_median_tps(self, vram_gb: float) -> float | None:
+        with self._lock:
+            arr = sorted(self._peer_samples.get(gpu_vram_tier(vram_gb), ()))
+            n = len(arr)
+            if not n:
+                return None
+            return round((arr[(n - 1) // 2] + arr[n // 2]) / 2.0, 2)
+
+    def export_peer_detailed_hints(self) -> dict[str, float]:
+        with self._lock:
+            return {name: round(sorted(values)[len(values) // 2], 2)
+                    for name, values in self._peer_gpu_model_samples.items() if values}
 
 
 GLOBAL_TPS_TELEMETRY = AdaptiveTpsTelemetry()
@@ -497,12 +579,14 @@ def verify_ed25519_signature(pub_hex: str, message: str, sig_hex: str) -> bool:
         return False
 
 
-def default_chain_dir() -> Path:
+def default_chain_dir(*, create: bool = True) -> Path:
+    """Resolve the legacy chain location without creating it for read-only callers."""
     if platform.system() == "Windows":
         base = Path.home() / "AppData" / "Roaming" / "BlackChpokIDE" / "chain"
     else:
         base = Path.home() / ".local" / "share" / "BlackChpokIDE" / "chain"
-    base.mkdir(parents=True, exist_ok=True)
+    if create:
+        base.mkdir(parents=True, exist_ok=True)
     return base
 
 
@@ -2818,7 +2902,14 @@ class BlackChpokChain:
                 proposed = list(candidate)
                 # A longer valid remote chain is not authorization to discard
                 # an unaudited local history. Preserve it for explicit migration.
-                if not getattr(self, "_isolated", False):
+                if getattr(self, "_isolated", False) is not True:
+                    # Importing a self-signed legacy reward is not authority
+                    # for new issuance. Keep exact already observed rewards
+                    # valid as history without admitting new or replaced ones.
+                    if any(block.sender == "COINBASE_POI" and (
+                            index >= len(self.blocks) or block != self.blocks[index])
+                            for index, block in enumerate(proposed)):
+                        return False
                     local_ok, _ = self.validate_ledger_security(self.blocks)
                     if not local_ok:
                         return False
@@ -2848,6 +2939,9 @@ class BlackChpokChain:
                 blk = ChpokBlock(**blk_dict)
                 if any(b == blk for b in self.blocks):
                     return True
+                if (getattr(self, "_isolated", False) is not True
+                        and blk.sender == "COINBASE_POI"):
+                    return False
                 cand = self.blocks + [blk]
                 ok_sec, _ = self.validate_ledger_security(cand)
             except (TypeError, ValueError, OverflowError, AttributeError, IndexError):
@@ -2875,6 +2969,10 @@ class BlackChpokChain:
         return round(base_rate / (2 ** min(halvings, 20)), 8)
 
     def mint_inference_block(self, gpu_fingerprint: str, tokens_computed: int) -> ChpokBlock:
+        # Local issuance gate only: historical ledger validation and the wire
+        # consensus rules are unchanged. No live issuance until audited PoQ.
+        if getattr(self, "_isolated", False) is not True:
+            raise PermissionError("Legacy inference minting requires an isolated fixture ledger")
         self.check_mining_rate_limit(int(tokens_computed))
         _tok_meta = self.compute_longterm_poi_rate()
         rate = float(_tok_meta["effective_rate"])
@@ -3062,7 +3160,9 @@ class GlobalNeuroMeshNode:
 
 
     def reward_local_gpu_work(self, tokens_computed: int, elapsed_sec: float = 0.0, model_name: str = "") -> ChpokBlock | None:
-        """Protocol-level minting (COINBASE_POI): network mints new CHPOK for GPU work without touching Owner wallet."""
+        """Legacy inference reward, restricted to isolated fixture ledgers."""
+        if getattr(self.chain, "_isolated", False) is not True:
+            return None
         if not self.verification.eligible or tokens_computed <= 0:
             return None
         if float(elapsed_sec or 0.0) > 0.05:

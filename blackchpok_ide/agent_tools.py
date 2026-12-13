@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,7 @@ from .tool_protocol import Code
 from . import workspace as ws
 
 LOG = logging.getLogger("blackchpok.tools")
+_READ_FILE_HINT = "Для змін використовуй edit_file(path, start_line, end_line, new_string)"
 
 
 @dataclass(frozen=True)
@@ -302,6 +304,7 @@ class ToolRegistry:
         self.root = Path(root).resolve()
         self.confirm_commands = confirm_commands
         self.command_guard: Callable[[str], bool] | None = None
+        self._command_approval = threading.local()
         #: Вікно редактора: ``(шлях, текст, "open"|"write")``.
         #: Модель пише на диск, а цей гачок показує той самий текст у
         #: правій панелі, не ховаючи чат.
@@ -662,11 +665,17 @@ class ToolRegistry:
         if end < len(lines):
             body += f"\n… (файл має {len(lines)} рядків, показано до {end})"
         self._show_in_editor(target, content, "open")
-        return f"# {rel} ({len(lines)} рядків) | Для змін використовуй edit_file(path, start_line, end_line, new_string)\n{body}"
+        return f"# {rel} ({len(lines)} рядків) | {_READ_FILE_HINT}\n{body}"
 
     def write_file(self, path: str, content: str) -> str:
         target = self.resolve(path)
         body = content or ""
+        rel = ws.relative_to_root(self.root, target)
+        if body.startswith(f"# {rel} ("):
+            header, _, lines = body.partition("\n")
+            if header.rstrip().endswith(" | " + _READ_FILE_HINT) and re.match(r" *\d+ \| ", lines):
+                from .i18n import tr
+                raise ToolError(tr("tool.numbered_listing"), code=Code.INVALID_ARGUMENTS.value)
         issue = _syntax_issue(target, body) or _json_issue(target, body)
         # ── Захист від втрати наявного вмісту ──────────────────────────────
         # Локальна модель часто перезаписує файл, коли просили ДОПИСАТИ:
@@ -687,7 +696,6 @@ class ToolRegistry:
                         "Якщо просили ДОПИСАТИ — прочитай файл і допиши "
                         "загублене через edit_file.")
         ws.write_text_file(target, body)
-        rel = ws.relative_to_root(self.root, target)
         message = (f"Записано {rel} ({len(body)} символів, "
                    f"{len(body.splitlines())} рядків).")
         if lost:
@@ -977,8 +985,13 @@ class ToolRegistry:
 
     def run_command(self, command: str, timeout: int = 120, cwd: str = "") -> str:
         if not (command or "").strip():
-            raise ToolError("Порожня команда.")
-        workdir = self.resolve(cwd or ".")
+            raise ToolError("Порожня команда.", code=Code.INVALID_ARGUMENTS.value,
+                            details={"not_executed": True})
+        try:
+            workdir = self.resolve(cwd or ".")
+        except ws.WorkspaceError as exc:
+            raise ToolError(str(exc), code=Code.INVALID_ARGUMENTS.value,
+                            details={"not_executed": True}) from exc
         if (getattr(self, "app_controller", None) is not None
                 and command_guard.foreground_server(unwrap_shell_prefix(command))):
             raise ToolError(
@@ -998,14 +1011,19 @@ class ToolRegistry:
         # робити замість неї.
         problem = command_guard.input_hint(unwrap_shell_prefix(command))
         if problem:
-            raise ToolError(problem)
+            raise ToolError(problem, code=Code.INVALID_ARGUMENTS.value,
+                            details={"not_executed": True})
         # ── ЗАПОБІЖНИК 2: перенаправлення у файл, що вже завеликий ─────────
         risk = command_guard.redirect_risk(unwrap_shell_prefix(command), workdir)
         if risk is not None and risk.oversized():
-            raise ToolError(command_guard.redirect_hint(risk))
-        if self.confirm_commands and self.command_guard and not self.command_guard(command):
+            raise ToolError(command_guard.redirect_hint(risk), code=Code.INVALID_ARGUMENTS.value,
+                            details={"not_executed": True})
+        approved = getattr(self._command_approval, "command", None) == command
+        if (self.confirm_commands and self.command_guard and not approved
+                and not self.command_guard(command)):
             raise ToolError("Користувач відхилив виконання команди.",
-                            code=Code.PERMISSION_DENIED.value)
+                            code=Code.PERMISSION_DENIED.value,
+                            details={"not_executed": True})
         timeout = max(5, min(int(timeout or 120), 900))
         try:
             # ``Popen`` замість ``run``: потрібен PID, щоб при таймауті
@@ -1188,11 +1206,22 @@ class ToolRegistry:
             raise ToolError(f"Файл не знайдено: {path}")
         if not target.is_file():
             raise ToolError(f"Це не файл: {path}")
-        try:
-            compile(target.read_bytes(), str(target), "exec", dont_inherit=True)
-            return f"{path}: синтаксис ок"
-        except (SyntaxError, ValueError) as exc:
-            raise ToolError(f"{path}: помилка синтаксису\n{exc}") from exc
+        # Keep the historical tool name for model/protocol compatibility.
+        # Dispatch by actual file type instead of treating JavaScript as Python.
+        from . import agent_runtime
+        suffix = target.suffix.lower()
+        if suffix not in agent_runtime.VALIDATED_SUFFIXES:
+            raise ToolError(f"{path}: перевірка синтаксису для {suffix} недоступна",
+                            code=Code.INVALID_ARGUMENTS.value)
+        relative = target.relative_to(self.root.resolve()).as_posix()
+        diagnostics = agent_runtime.workspace_diagnostics(self.root, [relative])
+        if diagnostics:
+            detail = "\n".join(f"{d.code}: {d.message} (рядок {d.line})"
+                               for d in diagnostics)
+            raise ToolError(f"{path}: перевірку не пройдено\n{detail}")
+        language = ("JavaScript" if suffix in agent_runtime.JS_SUFFIXES
+                    else "JSON" if suffix == ".json" else "Python")
+        return f"{path}: синтаксис ок ({language}, без виконання коду)"
 
     # ── саморемонт IDE ─────────────────────────────────────────────────────
     #: Шлях до власного пакета — щоб ``self_diagnose`` знав, ЩО перевіряти.
@@ -2048,7 +2077,33 @@ class ToolRegistry:
         """Назви інструментів, які реєстр справді вміє виконувати."""
         return set(self._handlers)
 
-    def call(self, name: str, arguments: str | dict[str, Any]) -> ToolResult:
+    def call(self, name: str, arguments: str | dict[str, Any], *,
+             approved_command: str | None = None) -> ToolResult:
+        """Run a handler; an approval is a host-only, exact, one-call capability.
+
+        Queued tasks obtain human confirmation before claiming an operation.
+        This keyword carries that decision through the registry without a
+        second dialog. Tool JSON cannot set it, and other threads/calls cannot
+        inherit it. Existing callers continue to use the normal command guard.
+        """
+        if approved_command is None:
+            return self._call(name, arguments)
+        if (name not in {"run_command", "terminal_run"}
+                or not isinstance(arguments, dict)
+                or arguments.get("command") != approved_command):
+            from .i18n import tr
+
+            return ToolResult(False, tr("operations.blocked.approval_mismatch"),
+                              Code.PERMISSION_DENIED.value,
+                              details={"not_executed": True})
+        previous = getattr(self._command_approval, "command", None)
+        self._command_approval.command = approved_command
+        try:
+            return self._call(name, arguments)
+        finally:
+            self._command_approval.command = previous
+
+    def _call(self, name: str, arguments: str | dict[str, Any]) -> ToolResult:
         handler = self._handlers.get(name)
         if handler is None:
             return ToolResult(False, f"Невідомий інструмент: {name}", Code.UNKNOWN_TOOL.value)
@@ -2511,7 +2566,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "python_check",
-            "description": "Перевірити синтаксис Python-файлу без запуску.",
+            "description": "Перевірити синтаксис за розширенням без запуску коду: Python, JSON, JS/MJS/CJS (Node.js). Історична назва python_check. Не є функціональним тестом.",
             "parameters": {
                 "type": "object",
                 "properties": {"path": {"type": "string"}},

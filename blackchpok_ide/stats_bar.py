@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+from dataclasses import replace
 from typing import Optional
 
 from . import context_stats, theme, widgets
@@ -74,20 +75,12 @@ class StatsBar(tk.Frame):
 
     # ── дані ───────────────────────────────────────────────────────────────
     def set_stats(self, stats: context_stats.ContextStats) -> None:
-        # Ліміт контексту задається окремо (з плану запуску моделі), тому при
-        # заміні об'єкта статистики переносимо його, інакше заповнення
-        # показувало б «—».
-        #
-        # ── ПРІОРИТЕТ ЛІМІТУ ──────────────────────────────────────────────
-        # Раніше брався ``stats.context_limit`` (число з об'єкта, який щойно
-        # прийшов), і це ПЕРЕБИВАЛО правильний ліміт, уже застосований через
-        # ``set_limit``: шкала показувала «0 / 8K», хоч модель працює з 16K.
-        # Тепер головним є ліміт, ЯКИЙ ЗНАНЬ ЗАСТОСОВАНО (``self._limit``),
-        # бо він приходить із РЕАЛЬНО завантаженої моделі.
+        # A completed model request carries the negotiated limit. A UI
+        # startup estimate must never overwrite it or mutate worker stats.
         incoming = int(getattr(stats, "context_limit", 0) or 0)
         applied = int(getattr(self, "_limit", 0) or 0)
-        limit = applied or incoming
-        self.stats = stats
+        limit = incoming or applied
+        self.stats = replace(stats, steps=list(stats.steps))
         if limit:
             self._limit = limit
             self.stats.set_limit(limit)
