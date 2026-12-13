@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-04 QA-01 atomic schema migration, nested savepoints and serialized connection lifecycle.
-# Remaining: backup/restore publication, repository read-modify-write atomicity and platform acceptance.
+# Pass 106: isolated verified snapshots, non-overwriting publication and SQLite restore.
+# Remaining: repository read-modify-write atomicity, backup authenticity and physical platform acceptance.
 """Сховище PCMM: SQLite з WAL, версійованими міграціями й бекапами.
 
 Вимоги, які тут реалізовані буквально:
@@ -25,9 +26,12 @@ import logging
 import os
 import shutil
 import sqlite3
+import stat
+import tempfile
+import uuid
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -383,60 +387,103 @@ class MemoryStore:
             return False
 
     # ── бекапи ────────────────────────────────────────────────────────────
-    def backup(self, target: str | Path) -> Path:
-        """Зробити консистентний бекап через SQLite Backup API.
+    @staticmethod
+    def _copy_snapshot(source: sqlite3.Connection, target: sqlite3.Connection) -> None:
+        deadline = time.monotonic() + 120.0
 
-        Копіювати файл через ``shutil.copy`` не можна: у режимі WAL свіжі
-        дані лежать у ``-wal``, і копія вийде старішою або битою.
-        """
+        def progress(status, remaining, total):
+            if status != sqlite3.SQLITE_DONE and time.monotonic() >= deadline:
+                raise StoreError("NEUROMESH backup deadline exceeded")
+
+        source.backup(target, pages=256, progress=progress, sleep=0.05)
+
+    @staticmethod
+    def _validate_snapshot(conn: sqlite3.Connection) -> None:
+        # Restore accepts current-schema local backups, not arbitrary SQLite
+        # files or a downgrade. Older backups require migration of a copy.
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version != SCHEMA_VERSION:
+            raise StoreError("Unsupported NEUROMESH backup schema")
+        required = {"memories", "memory_links", "memory_events", "task_history",
+                    "predictions", "feedback", "stats", "contradictions",
+                    "memory_versions", "memory_fts"}
+        tables = {row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        if not required.issubset(tables):
+            raise StoreError("Incomplete NEUROMESH backup schema")
+        if (any(row[0] != "ok" for row in conn.execute("PRAGMA integrity_check"))
+                or conn.execute("PRAGMA foreign_key_check").fetchone() is not None):
+            raise StoreError("NEUROMESH backup integrity check failed")
+
+    def _idle_connection(self) -> sqlite3.Connection:
+        conn = self._connection()
+        if self._tx_depth or conn.in_transaction:
+            raise StoreError("Cannot snapshot unfinished NEUROMESH transaction")
+        return conn
+
+    def backup(self, target: str | Path) -> Path:
+        """Publish a verified new SQLite snapshot, without replacing files."""
         destination = Path(target)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            self.checkpoint()
-            # ``with sqlite3.connect(...)`` НЕ закриває з'єднання — лише
-            # commit/rollback. Перевірено: після виходу з блоку з'єднання
-            # далі працює. Для бекапу це означало відкритий дескриптор на
-            # файл-призначення, а на Windows такий файл потім не
-            # видалити/перейменувати.
-            backup_conn = sqlite3.connect(str(destination))
+        with self._lock:
+            conn = self._idle_connection()
             try:
-                self._connection().backup(backup_conn)
-            finally:
-                backup_conn.close()
-        except sqlite3.Error as exc:
-            raise StoreError(f"Бекап не вдався: {exc}") from exc
+                if destination.exists() or destination.is_symlink():
+                    raise StoreError("Backup destination already exists")
+                # Do not create a live SQLite sidecar as a backup target.
+                if destination.resolve() in {
+                    Path(str(self.path) + suffix).resolve()
+                    for suffix in ("", "-wal", "-shm", "-journal")
+                }:
+                    raise StoreError("Backup destination overlaps live database")
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(prefix=".pcmm-backup-",
+                                                 dir=destination.parent) as folder:
+                    stage = Path(folder) / "snapshot.db"
+                    with closing(sqlite3.connect(str(stage))) as backup_conn:
+                        self._copy_snapshot(conn, backup_conn)
+                        # Publish a standalone rollback-journal snapshot.
+                        mode = backup_conn.execute("PRAGMA journal_mode=DELETE").fetchone()
+                        if mode is None or mode[0].lower() != "delete":
+                            raise StoreError("Cannot finalize standalone backup")
+                        self._validate_snapshot(backup_conn)
+                    with stage.open("rb") as stream:
+                        os.fsync(stream.fileno())
+                    # Atomic no-replace publication on filesystems supporting
+                    # hard links. No unsafe overwrite fallback.
+                    os.link(stage, destination)
+            except (OSError, sqlite3.Error) as exc:
+                raise StoreError("NEUROMESH backup failed") from exc
         LOG.info("Бекап пам'яті: %s", destination)
         return destination
 
     def restore(self, source: str | Path) -> bool:
-        """Відновити базу з бекапу (поточний файл зберігається як .before-restore)."""
+        """Restore a checked snapshot through SQLite, retaining a safety copy."""
         origin = Path(source)
-        if not origin.exists():
-            raise StoreError(f"Бекап не знайдено: {origin}")
-        check = sqlite3.connect(str(origin))
-        try:
-            row = check.execute("PRAGMA integrity_check").fetchone()
-            if not row or str(row[0]).lower() != "ok":
-                raise StoreError("Бекап пошкоджений — відновлення скасовано.")
-        finally:
-            check.close()
-        safety = Path(str(self.path) + ".before-restore")
         with self._lock:
-            self.close()
+            live = self._idle_connection()
             try:
-                if self.path.exists():
-                    shutil.copy2(self.path, safety)
-                shutil.copy2(origin, self.path)
-                for suffix in ("-wal", "-shm"):
-                    leftover = Path(str(self.path) + suffix)
-                    if leftover.exists():
-                        leftover.unlink()
-            except OSError as exc:
-                raise StoreError(f"Відновлення не вдалось: {exc}") from exc
-        self._closed = False
-        self._conn = None
-        self._open()
-        return True
+                info = origin.lstat()
+                if (not stat.S_ISREG(info.st_mode)
+                        or getattr(info, "st_file_attributes", 0) & 0x400
+                        or (self.path.exists() and origin.samefile(self.path))):
+                    raise StoreError("Invalid NEUROMESH restore source")
+                with tempfile.TemporaryDirectory(prefix=".pcmm-restore-",
+                                                 dir=self.path.parent) as folder:
+                    stage = Path(folder) / "snapshot.db"
+                    # Include committed WAL data via Backup API, never raw copy
+                    # or deletion of live sidecars. Source is opened read-only.
+                    uri = origin.resolve(strict=True).as_uri() + "?mode=ro"
+                    with closing(sqlite3.connect(uri, uri=True)) as source_conn, closing(
+                            sqlite3.connect(str(stage))) as candidate:
+                        self._copy_snapshot(source_conn, candidate)
+                        self._validate_snapshot(candidate)
+                        safety = self.path.with_name(
+                            self.path.name + ".before-restore-" + uuid.uuid4().hex + ".db")
+                        self.backup(safety)
+                        self._copy_snapshot(candidate, live)
+                return True
+            except (OSError, sqlite3.Error) as exc:
+                raise StoreError("NEUROMESH restore failed") from exc
 
     def free_space_gb(self) -> float:
         try:
@@ -492,7 +539,7 @@ def backup_dir() -> Path:
 def timestamped_backup(store: MemoryStore, *, keep: int = 8) -> Path:
     """Бекап із міткою часу + ротація старих."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    target = backup_dir() / f"memory-{stamp}.db"
+    target = backup_dir() / f"memory-{stamp}-{uuid.uuid4().hex}.db"
     store.backup(target)
     backups = sorted(backup_dir().glob("memory-*.db"), key=lambda item: item.name)
     for stale in backups[:-keep] if keep > 0 else []:
