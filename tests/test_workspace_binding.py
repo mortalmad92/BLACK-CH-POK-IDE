@@ -154,6 +154,9 @@ class OperationDispatchBindingTests(unittest.TestCase):
         self.assertEqual(self.task.operation_scope, "")
         self.assertEqual(self.window.executor.current_id, "")
         self.assertEqual(q.TaskQueue(self.queue.path).get(self.task.id).status, q.PAUSED)
+        self.assertTrue(self.queue.storage_fault)
+        self.assertTrue(self.queue.paused)
+        self.assertFalse(self.window.executor.resume())
 
     def test_legacy_interrupted_step_stays_paused_on_explicit_retry(self):
         from blackchpok_ide import queue_engine as q

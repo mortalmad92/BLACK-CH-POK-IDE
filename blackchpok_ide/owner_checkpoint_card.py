@@ -28,7 +28,10 @@ def format_card(revision: str, digest: str) -> str:
 def _read_text(path: Path) -> str:
     from .skill_security import read_bounded_bytes
     path=Path(path)
-    raw=read_bounded_bytes(path,path.parent,limit=8192)
+    try:
+        raw=read_bounded_bytes(path,path.parent,limit=8192)
+    except PermissionError as exc:
+        raise ValueError("Expected a bounded regular file.") from exc
     if not raw:
         raise ValueError("Expected a bounded regular file.")
     return raw.decode("utf-8-sig")

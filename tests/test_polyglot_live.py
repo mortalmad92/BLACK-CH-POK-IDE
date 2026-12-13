@@ -180,3 +180,27 @@ class PolyglotApprovalTests(unittest.TestCase):
         self.assertEqual(self.server.notify_file_changed(self.root,self.path),"")
         self.assertFalse(self.server.running)
         self.assertFalse(self.server.execute_current())
+
+    def test_preview_accepts_trusted_root_alias_without_following_child_links(self):
+        import os
+        with tempfile.TemporaryDirectory() as folder:
+            parent=Path(folder)
+            actual=parent/"actual"
+            actual.mkdir()
+            script=actual/"main.py"
+            script.write_text("print('alias')",encoding="utf-8")
+            alias=parent/"alias"
+            try:
+                alias.symlink_to(actual,target_is_directory=True)
+            except (OSError,NotImplementedError):
+                if os.name=="nt":
+                    self.skipTest("Host does not permit directory symlinks")
+                raise
+            root,target,raw,code=self.server._source(alias,alias/"main.py")
+            self.assertEqual(root,actual.resolve())
+            self.assertEqual(target,script.resolve())
+            self.assertIn("alias",code)
+            child=actual/"linked.py"
+            child.symlink_to(script)
+            with self.assertRaises(PermissionError):
+                self.server._source(alias,alias/"linked.py")

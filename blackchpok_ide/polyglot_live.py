@@ -212,11 +212,14 @@ class PolyglotLiveServer:
 
     @staticmethod
     def _source(workspace,file_path):
-        root=Path(workspace).resolve(strict=True)
+        lexical_root=Path(os.path.abspath(workspace))
+        root=lexical_root.resolve(strict=True)
         target=Path(file_path)
         if not target.is_absolute():
-            target=root/target
-        target=skill_security.checked_skill_path(target,root)
+            target=lexical_root/target
+        # Keep the trusted root's original spelling until containment is
+        # checked (Windows short names and POSIX trusted root aliases).
+        target=skill_security.checked_skill_path(target,lexical_root)
         if target.suffix.lower() not in CODE_EXTS or is_skill_path(root,target):
             raise PermissionError("Preview source refused")
         raw=skill_security.read_bounded_bytes(target,root,limit=MAX_SOURCE_BYTES)

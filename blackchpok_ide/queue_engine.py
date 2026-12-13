@@ -1283,8 +1283,13 @@ class TaskQueue:
     def mark_paused(self, task_id: str, reason: str = "") -> bool:
         """Призупинити задачу (зупинка користувачем, не помилка)."""
         task = self.get(task_id)
-        if task is None or task.status not in (*ACTIVE_STATUSES,PENDING,PAUSED) or self._storage_fault:
+        if task is None or task.status not in (*ACTIVE_STATUSES,PENDING,PAUSED):
             return False
+        # A storage fault still requires a fail-closed in-memory pause.
+        # save() refuses to overwrite the uncertain disk revision and returns False.
+        if self._storage_fault:
+            self.paused=True
+            task.recovery_required=True
         if task.active:
             # A stopped worker may already have produced an unconfirmed effect.
             task.recovery_required = True
