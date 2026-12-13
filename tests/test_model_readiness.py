@@ -1198,3 +1198,59 @@ class NativeTerminalBoundaryTests(unittest.TestCase):
                 next(rt.generate_stream([{"role":"user","content":"fixture"}]))
         rt.context.cache.prepare.assert_not_called()
         rt.context.decode.assert_not_called()
+
+
+class NativeVisionAdmissionTests(unittest.TestCase):
+    def image(self):
+        return {"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,YWJj"}}]}
+
+    def test_direct_native_image_path_is_never_read(self):
+        from blackchpok_ide.native import vision
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/"private.txt"
+            path.write_text("private",encoding="utf-8")
+            self.assertEqual(vision.MtmdVision._decode_image_url(str(path)),b"")
+            self.assertEqual(vision.MtmdVision._decode_image_url("data:image/png;base64,%%%"),b"")
+
+    def test_missing_projector_refuses_visual_request_before_prompt(self):
+        from blackchpok_ide.native import engine
+        rt=engine.NativeEngine()
+        rt.model=SimpleNamespace(tokenizer=Mock())
+        rt.context=SimpleNamespace()
+        with patch.object(rt,"_prepare_prompt") as render:
+            with self.assertRaises(engine.NativeInputError):
+                next(rt.generate_stream([self.image()]))
+            render.assert_not_called()
+
+    def test_failed_vision_prefill_keeps_full_prompt_and_never_decodes_text(self):
+        from blackchpok_ide.native import engine
+        rt=engine.NativeEngine()
+        rt.model=SimpleNamespace(tokenizer=SimpleNamespace(encode=Mock(return_value=[1,2]),adds_bos=False))
+        rt.context=SimpleNamespace(n_ctx=32,cache=Mock(),decode=Mock(),
+            clear_cache=Mock(),reset_cancel=Mock(),_lock=threading.RLock(),
+            options=SimpleNamespace(n_batch=8),handle=1)
+        rt._vision=SimpleNamespace(ready=True,marker="<media>",
+            extract_images=Mock(return_value=([{"role":"system","content":"rules"},{"role":"user","content":"<media>"}],[b"abc"])),
+            eval_prompt_with_images=Mock(return_value=-1))
+        prompt="system rules and tool definitions <media>"
+        with patch.object(rt,"_prepare_prompt",return_value=prompt) as render:
+            with self.assertRaises(engine.NativeInputError):
+                next(rt.generate_stream([{"role":"system","content":"rules"},self.image()],tools=[{"type":"function"}]))
+            render.assert_called_once()
+        self.assertEqual(rt._vision.eval_prompt_with_images.call_args.kwargs["prompt"],prompt)
+        rt.context.cache.prepare.assert_not_called()
+        rt.context.decode.assert_not_called()
+
+    def test_native_input_error_preserves_no_retry_contract(self):
+        from blackchpok_ide import llm_client
+        from blackchpok_ide.native import bridge,engine
+        client=llm_client.LLMClient("native://blackchpok",model="fixture")
+        for method,api in ((client.chat,"chat"),(client.chat_stream,"chat_stream")):
+            with patch.object(bridge,api,side_effect=engine.NativeInputError("fixture")):
+                with self.assertRaises(llm_client.RequestAdmissionError):
+                    method([{"role":"user","content":"inspect"}])
+
+    def test_native_decoder_rejects_excessive_png_geometry(self):
+        from blackchpok_ide.native import vision
+        raw=ImagePreparationSafetyTests.png(100000,100000,b"x")
+        self.assertEqual(vision._decode_to_rgb(raw),(0,0,b""))

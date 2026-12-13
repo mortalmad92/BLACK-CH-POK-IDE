@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05 SEC-01 bounded image admission/decoding and exact marker matching.
+# Remaining: physical projector ABI, model-specific geometry and hardware acceptance.
 from __future__ import annotations
 
 import base64
@@ -5,20 +8,14 @@ import ctypes
 import io
 import logging
 import os
-import struct
-import zlib
 from pathlib import Path
 from typing import Any
 
-def _vdbg(msg: str) -> None:
-    try:
-        from datetime import datetime
-        with open("userdata/vision_debug.log", "a", encoding="utf-8") as f:
-            f.write(f"{datetime.now().strftime('%H:%M:%S')} | {msg}\n")
-    except Exception:
-        pass
+LOG=logging.getLogger("blackchpok.native.vision")
 
-LOG = logging.getLogger("blackchpok.native.vision")
+
+def _vdbg(msg: str) -> None:
+    LOG.debug("%s",msg)
 
 
 class _MtmdContextParams(ctypes.Structure):
@@ -33,81 +30,50 @@ class _MtmdInputText(ctypes.Structure):
     ]
 
 
-def _decode_to_rgb(blob: bytes, max_edge: int = 512) -> tuple[int, int, bytes]:
-    """Decode PNG/JPEG/WebP/BMP bytes into (width, height, raw_rgb_bytes)."""
+def _decode_to_rgb(blob: bytes, max_edge: int = 512) -> tuple[int,int,bytes]:
+    """Decode bounded images before allocating an RGB pixel buffer."""
+    from .. import screenshot
+    if (type(blob) is not bytes or not blob or len(blob)>screenshot.MAX_PNG_BYTES
+            or type(max_edge) is not int or not 28<=max_edge<=2048):
+        return 0,0,b""
+
+    def dimensions(w,h):
+        if (not 1<=w<=screenshot.MAX_PNG_DIMENSION or not 1<=h<=screenshot.MAX_PNG_DIMENSION
+                or w*h>screenshot.MAX_PNG_PIXELS):
+            raise ValueError("Image geometry exceeds limit")
+        scale=min(1.0,max_edge/max(w,h))
+        return max(28,int(w*scale)//28*28),max(28,int(h*scale)//28*28)
+
     try:
-        from PIL import Image  # type: ignore[import-not-found]
-        with Image.open(io.BytesIO(blob)) as im:
-            rgb = im.convert("RGB")
-            w, h = rgb.size
-            if max(w, h) > max_edge:
-                scale = max_edge / float(max(w, h))
-                w, h = max(28, int(w * scale)), max(28, int(h * scale))
-            # Align dimensions to multiple of 28 (14x14 patch * 2x2 merger for Ministral-3/Pixtral)
-            aw = max(28, (w // 28) * 28)
-            ah = max(28, (h // 28) * 28)
-            if (aw, ah) != rgb.size:
-                rgb = rgb.resize((aw, ah))
-                w, h = rgb.size
-            return w, h, rgb.tobytes()
-    except Exception:  # noqa: BLE001
-        pass
-
-    if blob.startswith(b"\x89PNG\r\n\x1a\n"):
-        pos = 8
-        w = h = bit_depth = color_type = 0
-        idat = bytearray()
-        while pos + 8 <= len(blob):
-            length = struct.unpack(">I", blob[pos:pos + 4])[0]
-            ctype = blob[pos + 4:pos + 8]
-            chunk_data = blob[pos + 8:pos + 8 + length]
-            pos += 12 + length
-            if ctype == b"IHDR" and len(chunk_data) >= 10:
-                w, h, bit_depth, color_type = struct.unpack(">IIBB", chunk_data[:10])
-            elif ctype == b"IDAT":
-                idat.extend(chunk_data)
-            elif ctype == b"IEND":
-                break
-        if w > 0 and h > 0 and bit_depth == 8 and color_type in (2, 6):
-            bpp = 3 if color_type == 2 else 4
-            raw = zlib.decompress(bytes(idat))
-            stride = w * bpp
-            out = bytearray(w * h * 3)
-            prev = bytearray(stride)
-            idx = 0
-            for y in range(h):
-                ftype = raw[idx]
-                row = bytearray(raw[idx + 1:idx + 1 + stride])
-                idx += 1 + stride
-                if ftype == 1:
-                    for i in range(bpp, stride):
-                        row[i] = (row[i] + row[i - bpp]) & 0xFF
-                elif ftype == 2:
-                    for i in range(stride):
-                        row[i] = (row[i] + prev[i]) & 0xFF
-                elif ftype == 3:
-                    for i in range(stride):
-                        a = row[i - bpp] if i >= bpp else 0
-                        row[i] = (row[i] + ((a + prev[i]) >> 1)) & 0xFF
-                elif ftype == 4:
-                    for i in range(stride):
-                        a = row[i - bpp] if i >= bpp else 0
-                        b = prev[i]
-                        c = prev[i - bpp] if i >= bpp else 0
-                        p = a + b - c
-                        pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
-                        pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-                        row[i] = (row[i] + pr) & 0xFF
-                prev = row
-                dst_off = y * w * 3
-                if bpp == 3:
-                    out[dst_off:dst_off + w * 3] = row
-                else:
-                    for x in range(w):
-                        out[dst_off + x * 3:dst_off + x * 3 + 3] = row[x * 4:x * 4 + 3]
-            return w, h, bytes(out)
-    return 0, 0, b""
-
+        from PIL import Image
+    except ImportError:
+        Image=None
+    if Image is not None:
+        try:
+            with Image.open(io.BytesIO(blob)) as im:
+                w,h=dimensions(*im.size)
+                rgb=im.convert("RGB")
+                if rgb.size!=(w,h):
+                    rgb=rgb.resize((w,h))
+                return w,h,rgb.tobytes()
+        except Exception:
+            return 0,0,b""
+    decoded=screenshot.decode_png(blob)
+    if decoded is None:
+        return 0,0,b""
+    width,height,bgra=decoded
+    try:
+        w,h=dimensions(width,height)
+    except ValueError:
+        return 0,0,b""
+    out=bytearray(w*h*3)
+    for y in range(h):
+        row=(y*height//h)*width
+        for x in range(w):
+            source=(row+x*width//w)*4
+            target=(y*w+x)*3
+            out[target:target+3]=bgra[source:source+3][::-1]
+    return w,h,bytes(out)
 
 
 class MtmdVision:
@@ -178,51 +144,52 @@ class MtmdVision:
                 pass
         self.ctx = 0
 
-    def extract_images(self, messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[bytes]]:
-        if not self.ready:
-            return messages, []
-        out_msgs: list[dict[str, Any]] = []
-        blobs: list[bytes] = []
-        for msg in messages:
-            content = msg.get("content")
-            if not isinstance(content, list):
-                out_msgs.append(msg)
+    def extract_images(self,messages: list[dict[str,Any]]) -> tuple[list[dict[str,Any]],list[bytes]]:
+        from .. import provider_adapters as adapters
+        count,_=adapters.validate_message_images(messages)
+        if count and not self.ready:
+            raise ValueError("Native vision projector unavailable")
+        out_msgs=[]
+        blobs=[]
+        for message in messages:
+            content=message.get("content")
+            if not isinstance(content,list):
+                out_msgs.append(message)
                 continue
-            text_parts: list[str] = []
+            text_parts=[]
             for part in content:
-                if not isinstance(part, dict):
-                    text_parts.append(str(part))
-                    continue
-                ptype = str(part.get("type") or "")
-                if ptype == "text":
+                if not isinstance(part,dict):
+                    raise ValueError("Invalid native content part")
+                kind=part.get("type")
+                if kind=="text":
                     text_parts.append(str(part.get("text") or ""))
-                elif ptype == "image_url":
-                    url = str((part.get("image_url") or {}).get("url") or "")
-                    raw_bytes = self._decode_image_url(url)
-                    if raw_bytes:
-                        blobs.append(raw_bytes)
-                        text_parts.append(self.marker)
-            cloned = dict(msg)
-            cloned["content"] = "\n".join(p for p in text_parts if p)
-            out_msgs.append(cloned)
-        return out_msgs, blobs
+                elif kind in ("image_url","image"):
+                    raw=self._decode_image_url(adapters._image_url_from_part(part))
+                    if not raw:
+                        raise ValueError("Invalid native image")
+                    blobs.append(raw)
+                    text_parts.append(self.marker)
+                else:
+                    raise ValueError("Unsupported native content part")
+            out_msgs.append(dict(message,content="\n".join(text_parts)))
+        if len(blobs)!=count:
+            raise ValueError("Native image count mismatch")
+        return out_msgs,blobs
 
     @staticmethod
     def _decode_image_url(url: str) -> bytes:
-        if not url:
+        from .. import provider_adapters as adapters
+        try:
+            _,payload=adapters._inline_image(url,[0,0],media_types=adapters._INLINE_MEDIA)
+            return base64.b64decode(payload,validate=True)
+        except (ValueError,TypeError):
             return b""
-        if url.startswith("data:") and ";base64," in url:
-            try:
-                return base64.b64decode(url.split(";base64,", 1)[1])
-            except Exception:  # noqa: BLE001
-                return b""
-        p = Path(url)
-        return p.read_bytes() if p.is_file() else b""
 
     def eval_prompt_with_images(
         self, *, context_handle: int, prompt: str, image_blobs: list[bytes], n_batch: int = 512, add_bos: bool = True
     ) -> int:
-        if not self.ready or not context_handle or not image_blobs:
+        if (not self.ready or not context_handle or not image_blobs
+                or not self.marker or prompt.count(self.marker)!=len(image_blobs)):
             return -1
         lib = self.lib
         assert lib is not None
@@ -243,13 +210,12 @@ class MtmdVision:
             chunks = int(lib.mtmd_input_chunks_init() or 0)
             if not chunks:
                 return -1
-            _clean_p = prompt if self.marker in prompt else f"<s>[INST]{self.marker}\n{prompt}[/INST]"
-            inp = _MtmdInputText(text=_clean_p.encode("utf-8"), add_special=True, parse_special=True)
+            inp = _MtmdInputText(text=prompt.encode("utf-8"), add_special=True, parse_special=True)
             bmp_arr = (ctypes.c_void_p * len(bitmaps))(*[ctypes.c_void_p(b) for b in bitmaps])
             _rc = int(lib.mtmd_tokenize(ctypes.c_void_p(self.ctx), ctypes.c_void_p(chunks), ctypes.byref(inp), bmp_arr, len(bitmaps)))
             _vdbg(f"TOKENIZE rc={_rc} marker_in_prompt={self.marker in prompt}")
             if _rc != 0:
-                LOG.warning('mtmd_tokenize rc=%s marker=%r prompt_head=%r', _rc, self.marker, prompt[:120])
+                LOG.warning("mtmd_tokenize failed rc=%s",_rc)
                 return -1
             new_n_past = ctypes.c_int32(0)
             _erc = int(lib.mtmd_helper_eval_chunks(ctypes.c_void_p(self.ctx), ctypes.c_void_p(context_handle), ctypes.c_void_p(chunks), 0, 0, max(64, int(n_batch or 512)), True, ctypes.byref(new_n_past)))

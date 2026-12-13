@@ -6152,7 +6152,7 @@ class AgentRunner:
             self._loop(client)
             ok = not self._error
         except LLMError as exc:
-            if isinstance(exc,(llm_client.AttachmentError,ContextBudgetError)) or had_images:
+            if isinstance(exc,(llm_client.RequestAdmissionError,ContextBudgetError)) or had_images:
                 # Do not switch endpoints or run offline actions when the
                 # request itself is invalid or cannot fit the context.
                 self._error=str(exc)
@@ -6943,7 +6943,7 @@ class AgentRunner:
         except Exception as exc:
             if self._cancel.is_set():
                 return ChatResult("", [], finish_reason="cancelled")
-            if isinstance(exc,llm_client.AttachmentError):
+            if isinstance(exc,llm_client.RequestAdmissionError):
                 raise
             detail = str(exc)
             if isinstance(exc, LLMError) and any(

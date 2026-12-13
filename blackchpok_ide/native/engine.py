@@ -193,6 +193,10 @@ class EngineError(RuntimeError):
     """Помилка рушія: модель не завантажена, декодування зірвалось тощо."""
 
 
+class NativeInputError(EngineError):
+    """Request is invalid for the selected native model; do not retry elsewhere."""
+
+
 class GenerationCancelled(EngineError):
     """Генерацію скасував користувач."""
 
@@ -967,20 +971,32 @@ class NativeEngine:
 
         vision = getattr(self, "_vision", None)
         image_blobs: list[bytes] = []
-        if vision is not None and vision.ready and isinstance(messages, list):
-            messages, image_blobs = vision.extract_images(messages)
+        if isinstance(messages,list):
+            from .. import provider_adapters
+            try:
+                count,_=provider_adapters.validate_message_images(messages)
+                if count and (vision is None or not vision.ready):
+                    raise NativeInputError("Native vision projector unavailable")
+                if vision is not None and vision.ready:
+                    messages,image_blobs=vision.extract_images(messages)
+                if len(image_blobs)!=count:
+                    raise NativeInputError("Native image count mismatch")
+            except ValueError as exc:
+                raise NativeInputError("Invalid native image attachments") from exc
         prompt = self._prepare_prompt(messages, tools)
+        if image_blobs and (not vision.marker or prompt.count(vision.marker)!=len(image_blobs)):
+            raise NativeInputError("Native rendered prompt has incorrect image markers")
         prompt_tokens = tokenizer.encode(prompt, add_special=tokenizer.adds_bos)
         budget = context.n_ctx
         if not prompt_tokens or len(prompt_tokens)>=budget:
             # Never delete system instructions or user evidence to fit the
             # physical context; the caller must rebuild a valid request.
-            raise EngineError(f"Native prompt does not fit context ({len(prompt_tokens)}/{budget})")
+            raise NativeInputError(f"Native prompt does not fit context ({len(prompt_tokens)}/{budget})")
         stats = GenerationStats(prompt_tokens=len(prompt_tokens))
         started = time.perf_counter()
         with context._lock:                            # noqa: SLF001 - спільний м'ютекс
             context.reset_cancel()
-            skip = context.cache.prepare(prompt_tokens) if context.cache else 0
+            skip = context.cache.prepare(prompt_tokens) if context.cache and not image_blobs else 0
             # Випадок «промпт повністю в кеші»: декодувати нічого, але й
             # логітів для семплінгу тоді немає. Тому відкочуємось на один
             # токен назад і декодуємо його знову — це дешево й дає свіжі
@@ -996,33 +1012,23 @@ class NativeEngine:
             vision_past = -1
             if image_blobs and vision is not None and vision.ready:
                 context.clear_cache()
-                _dialog_msgs = [
-                    {"role": str(_m.get("role") or "user"), "content": str(_m.get("content") or "")}
-                    for _m in messages
-                    if str(_m.get("role") or "") in ("user", "assistant") and str(_m.get("content") or "").strip()
-                ][-4:]
-                vision_prompt = self._prepare_prompt(_dialog_msgs or messages[-1:], None)
-                if vision.marker not in vision_prompt:
-                    if "[INST]" in vision_prompt:
-                        vision_prompt = vision_prompt.replace("[INST]", f"[INST]{vision.marker}\n", 1)
-                    else:
-                        vision_prompt = f"{vision.marker}\n{vision_prompt}"
-                vision_past = vision.eval_prompt_with_images(
-                    context_handle=context.handle,
-                    prompt=vision_prompt,
-                    image_blobs=image_blobs,
-                    n_batch=int(getattr(context.options, "n_batch", 512) or 512),
-                    add_bos=bool(tokenizer.adds_bos),
-                )
-                if vision_past > 0:
-                    _tail_tok = tokenizer.encode(" ", add_special=False) or [tokenizer.eos_token]
-                    ok = context.decode(_tail_tok[:1], start_pos=vision_past, last_logits=True)
-                    vision_past += 1
-                    stats.prompt_tokens = vision_past
-                    stats.cached_tokens = 0
-                else:
-                    LOG.warning("Vision eval returned %s; falling back to text decode", vision_past)
-                    ok = context.decode(fresh, start_pos=skip)
+                try:
+                    vision_past=vision.eval_prompt_with_images(
+                        context_handle=context.handle,prompt=prompt,image_blobs=image_blobs,
+                        n_batch=int(getattr(context.options,"n_batch",512) or 512),
+                        add_bos=bool(tokenizer.adds_bos))
+                    if not 0<vision_past<budget-1:
+                        raise NativeInputError("Native vision prefill failed or exhausted context")
+                    tail=tokenizer.encode(" ",add_special=False) or [tokenizer.eos_token]
+                    ok=context.decode(tail[:1],start_pos=vision_past,last_logits=True)
+                    vision_past+=1
+                    stats.prompt_tokens=vision_past
+                    stats.cached_tokens=0
+                    if not ok:
+                        context.clear_cache()
+                except BaseException:
+                    context.clear_cache()
+                    raise
             else:
                 ok = context.decode(fresh, start_pos=skip)
             stats.prefill_ms = (time.perf_counter() - prefill_started) * 1000.0
@@ -1172,6 +1178,9 @@ class NativeEngine:
             finally:
                 stats.decode_ms = (time.perf_counter() - decode_started) * 1000.0
                 chain.free()
+                if image_blobs:
+                    # Image embeddings are not represented by text-cache IDs.
+                    context.clear_cache()
 
         stats.generated_tokens = len(produced)
         stats.total_ms = (time.perf_counter() - started) * 1000.0

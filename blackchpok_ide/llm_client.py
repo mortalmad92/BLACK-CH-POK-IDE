@@ -748,7 +748,11 @@ class LLMError(RuntimeError):
     """Помилка спілкування з моделлю."""
 
 
-class AttachmentError(LLMError):
+class RequestAdmissionError(LLMError):
+    """Local request cannot be submitted to the selected model."""
+
+
+class AttachmentError(RequestAdmissionError):
     """Invalid attachment: never retry as a text-only turn."""
 
 
@@ -1368,6 +1372,7 @@ class LLMClient:
         її дає рушій, а не оцінка.
         """
         from .native import bridge
+        from .native.engine import NativeInputError
 
         try:
             data = bridge.chat(
@@ -1382,6 +1387,8 @@ class LLMClient:
                 # ``tools/check_stability.py``).
                 timeout=float(self.timeout or 0) or None,
             )
+        except NativeInputError as exc:
+            raise RequestAdmissionError(str(exc)) from exc
         except Exception as exc:                    # noqa: BLE001 - єдиний тип помилки
             raise LLMError(f"Вбудований рушій: {exc}") from exc
         choice = (data.get("choices") or [{}])[0]
@@ -1418,6 +1425,7 @@ class LLMClient:
     ) -> ChatResult:
         """Потокова відповідь власного рушія (без SSE — просто callback'и)."""
         from .native import bridge
+        from .native.engine import NativeInputError
 
         try:
             data = bridge.chat_stream(
@@ -1438,6 +1446,8 @@ class LLMClient:
                 # стояла: агент зайнятий, кроки в «очікує».
                 timeout=float(self.timeout or 0) or None,
             )
+        except NativeInputError as exc:
+            raise RequestAdmissionError(str(exc)) from exc
         except Exception as exc:                    # noqa: BLE001
             raise LLMError(f"Вбудований рушій: {exc}") from exc
         if should_stop is not None and should_stop():
