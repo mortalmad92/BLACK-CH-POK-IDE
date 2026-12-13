@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: GPU-18/19 serialize media revocation and deny clock rollback.
+# Scope: GPU-18/19 serialize media revocation and persist consent clock observations.
 """Explicit local media consent; no live network or confidential key release.
 
 Only public/synthetic testnet media is eligible. PNG structural screening
@@ -15,7 +15,7 @@ from threading import RLock
 
 from .codemesh_media_protocol import MediaRequest
 from .codemesh_media_artifacts import inspect_png
-from .codemesh_privacy import BlobDisclosure, EXPORTABLE, RevocationStore
+from .codemesh_privacy import BlobDisclosure, EXPORTABLE, RevocationStore, _consent_clock
 from .codemesh_screening import approved_text_disclosure
 from .codemesh_protocol import digest_value, integer
 
@@ -99,24 +99,24 @@ class MediaDisclosure:
     def authorize(self,*,recipient):
         with self._lock:
             try:
-                now=integer(int(self.clock()),0,2**63-1)
-            except (TypeError,ValueError,OverflowError) as exc:
+                observed = _consent_clock(self.clock)
+            except Exception as exc:
                 self._closed=True
                 raise PermissionError("Consent clock unavailable") from exc
-            if self._last_time is not None and now<self._last_time:
+            if self._last_time is not None and observed < self._last_time:
                 self._closed=True
-            self._last_time=now
-            if (self._closed or recipient!=self.grant.recipient
-                    or now>=self.grant.expires):
+            self._last_time=observed
+            if self._closed or recipient!=self.grant.recipient:
                 raise PermissionError("Media consent expired or withdrawn")
+            now = int(observed)
             try:
-                denied=self.revocations.is_revoked(self.request.digest)
+                denied=self.revocations.is_revoked(self.request.digest, now=now)
             except Exception as exc:
                 self._closed=True
                 raise PermissionError("Consent state unavailable") from exc
-            if denied:
+            if denied or now >= self.grant.expires:
                 self._closed=True
-                raise PermissionError("Media consent withdrawn")
+                raise PermissionError("Media consent expired or withdrawn")
             return self.grant
 
     def authorize_chunk(self,*,recipient,digest,offset,body):

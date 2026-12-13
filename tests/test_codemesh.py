@@ -120,6 +120,14 @@ class CodeMeshTests(unittest.TestCase):
             with self.assertRaises((ValueError,TypeError)):
                 _decode_request(malformed)
 
+    def test_local_cancellation_remains_visible_during_clock_fault(self):
+        self.assertIsNotNone(self.journal.lease("first", WORKER))
+        self.now = 99
+        self.journal.cancel()
+        report = self.journal.progress()
+        self.assertTrue(report["canceled"])
+        self.assertFalse(report["spend_authorized"])
+
     def test_worker_cannot_attest_own_piece(self):
         lease = self.journal.lease("first", self.verifier)
         ev = self.evidence("first", lease["attempt_id"], blob_digest(b"ok"),

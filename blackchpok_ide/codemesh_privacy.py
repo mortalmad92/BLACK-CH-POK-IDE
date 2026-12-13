@@ -1,5 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: GPU-18 fail closed on local clock rollback and durable revocation capacity exhaustion.
+# Scope: GPU-18 durable consent clock fence, strict local clock and revocation capacity exhaustion.
+# Remaining: whole-database rollback and atomic external send/consent revocation.
 """Fail-closed disclosure grants for CodeMesh review/testnet.
 
 This is a local consent boundary, NOT a TEE or an automatic secret scanner.
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from hashlib import sha256
+import math
 from time import time
 from types import MappingProxyType
 from threading import Lock
@@ -25,6 +27,14 @@ from .codemesh_transfer import MAX_BLOB, MAX_CHUNK
 CLASSES = frozenset(("public", "synthetic", "private", "confidential", "secret", "unknown"))
 EXPORTABLE = frozenset(("public", "synthetic"))
 MAX_REVOKED = 16384
+
+
+def _consent_clock(clock):
+    value = clock()
+    if (type(value) not in (int, float) or not 0 <= value < 2**63 - 1
+            or not math.isfinite(value)):
+        raise ValueError("Invalid consent clock")
+    return value
 
 
 def inherited_classification(classes):
@@ -62,6 +72,8 @@ class RevocationStore:
             elif rows!=[(1,self.manifest)]:
                 raise ValueError("Revocation database scope mismatch")
             db.execute("CREATE TABLE IF NOT EXISTS revoked (request TEXT PRIMARY KEY, expires INTEGER NOT NULL)")
+            db.execute("""CREATE TABLE IF NOT EXISTS consent_clock (
+                id INTEGER PRIMARY KEY CHECK(id=1), high_water INTEGER NOT NULL)""")
 
     @contextmanager
     def _db(self):
@@ -90,9 +102,16 @@ class RevocationStore:
             db.execute("""INSERT INTO revoked VALUES (?,?) ON CONFLICT(request)
                 DO UPDATE SET expires=MAX(expires,excluded.expires)""",(request_digest,expires_at))
 
-    def is_revoked(self,request_digest):
+    def is_revoked(self,request_digest,*,now=None):
         digest_value(request_digest)
         with self._db() as db:
+            if now is not None:
+                integer(now, 0, 2**63 - 1)
+                row = db.execute("SELECT high_water FROM consent_clock WHERE id=1").fetchone()
+                if row is not None and now < integer(row[0], 0, 2**63 - 1):
+                    raise PermissionError("Durable consent clock rollback")
+                db.execute("""INSERT INTO consent_clock VALUES (1,?)
+                    ON CONFLICT(id) DO UPDATE SET high_water=MAX(high_water,excluded.high_water)""", (now,))
             if db.execute("SELECT COUNT(*) FROM revoked").fetchone()[0]>=MAX_REVOKED:
                 return True  # Saturation must not reopen consent in another process.
             return db.execute("SELECT 1 FROM revoked WHERE request=?",(request_digest,)).fetchone() is not None
@@ -203,10 +222,11 @@ class DisclosurePolicy:
     def _check_revocation(self, request_digest):
         with self._lock:
             try:
-                now=integer(int(self._clock()),0,2**63-1)
-                if self._last_now is not None and now<self._last_now:
+                observed = _consent_clock(self._clock)
+                if self._last_now is not None and observed < self._last_now:
                     raise ValueError("Clock rollback")
-                self._last_now=now
+                self._last_now = observed
+                now = int(observed)
             except Exception as exc:
                 self._closed=True
                 raise PermissionError("Disclosure clock unavailable") from exc
@@ -214,7 +234,7 @@ class DisclosurePolicy:
                 raise PermissionError("Disclosure consent withdrawn")
             if self._revocations is not None:
                 try:
-                    denied = self._revocations.is_revoked(request_digest)
+                    denied = self._revocations.is_revoked(request_digest, now=now)
                 except Exception as exc:
                     self._closed = True
                     raise PermissionError("Revocation state unavailable") from exc

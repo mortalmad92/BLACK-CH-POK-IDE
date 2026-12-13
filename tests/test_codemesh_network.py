@@ -165,6 +165,33 @@ class MeshNetworkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Outcome(D,"completed",b"")
 
+    def test_expired_disclosure_cannot_reopen_after_clock_rollback(self):
+        from blackchpok_ide.codemesh_execution import RemoteRequest
+        from blackchpok_ide.codemesh_privacy import BlobDisclosure, DisclosureGrant, DisclosurePolicy, RevocationStore
+        blob = BlobDisclosure.from_approved_bytes(b"synthetic",classification="synthetic")
+        request = RemoteRequest(D,"piece","attempt",D,"coder",self.b,D,
+                                (blob.digest,),blob.size,0,200)
+        grant = DisclosureGrant(request.digest,self.b,150,(blob,))
+        path = Path(self.tmp.name)/"consent.sqlite"
+        now = [100]
+        def policy():
+            return DisclosurePolicy(D,(grant,),clock=lambda:now[0],
+                                    revocations=RevocationStore(path,manifest=D))
+        first = policy()
+        self.assertEqual(first.authorize(request,recipient=self.b),grant)
+        now[0] = 160
+        with self.assertRaises(PermissionError):
+            first.authorize(request,recipient=self.b)
+        now[0] = 101
+        with self.assertRaises(PermissionError):
+            policy().authorize(request,recipient=self.b)
+
+    def test_consent_clock_rejects_boolean_and_nonfinite_values(self):
+        from blackchpok_ide.codemesh_privacy import _consent_clock
+        for value in (True, float("nan"), float("inf"), -1, "100"):
+            with self.assertRaises(ValueError):
+                _consent_clock(lambda:value)
+
     def test_dependency_impact_and_unknown_escalation(self):
         idx = DependencyIndex(D,D,True,(
             IndexedFile("a.py",D,(),("test_a",)),

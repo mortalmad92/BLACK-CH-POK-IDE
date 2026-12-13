@@ -1,5 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: GPU-04/14 durable coordinator request/lease fences and cooperative cancellation.
+# Pass 94: retain cancellation reconciliation requests and prevent stale phase resurrection.
 # Remaining: multi-process orchestration, exact recovery and physical remote acceptance.
 """Bounded durable orchestration for CodeMesh testnet jobs.
 
@@ -176,9 +177,13 @@ class MeshCoordinator:
 
     def _set(self,attempt,phase,*,candidate=None,verify_request=None):
         with self._db() as db:
-            db.execute("UPDATE attempts SET phase=?,candidate=?,verify_request=? WHERE attempt=?",
+            if self._cancelled.is_set():
+                return False
+            result = db.execute("""UPDATE attempts SET phase=?,candidate=?,verify_request=?
+                WHERE attempt=? AND phase IN ('code_submit','code_poll','verify_submit','verify_poll')""",
                        (phase,self._pack("candidate",attempt,candidate),
                         self._pack("verify-request",attempt,verify_request),attempt))
+            return result.rowcount == 1
 
     def _fail(self,lease,reason):
         self.journal.fail(lease["piece_id"],lease["attempt_id"],reason)
@@ -222,7 +227,7 @@ class MeshCoordinator:
             remaining_micro=remaining)
         quote = coder.max_charge_micro+verifier.max_charge_micro
         with self._db() as db:
-            if quote>self._remaining(db):
+            if self._cancelled.is_set() or quote>self._remaining(db):
                 # Lease remains fenced and will expire; no dispatch occurred.
                 return False
             db.execute("INSERT INTO attempts VALUES (?,?,?,?,?,?,NULL,NULL)",
@@ -274,7 +279,7 @@ class MeshCoordinator:
             "verifier",verifier.key,verifier.environment,tuple(blobs),total,
             verifier.max_charge_micro,lease["expires_at"])
         with self._db() as db:
-            if verifier.max_charge_micro>self._remaining(db):
+            if self._cancelled.is_set() or verifier.max_charge_micro>self._remaining(db):
                 self.journal.fail(piece,attempt,"budget_changed")
                 return False
             db.execute("INSERT INTO attempts VALUES (?,?,?,?,?,?,?,?)",
@@ -422,7 +427,7 @@ class MeshCoordinator:
             leases = self.journal.active_leases()
             live = {lease["attempt_id"] for lease in leases}
             with self._db() as db:
-                rows = db.execute("SELECT attempt FROM attempts WHERE phase NOT IN ('verified','failed','stale')").fetchall()
+                rows = db.execute("SELECT attempt FROM attempts WHERE phase NOT IN ('verified','failed','stale','cancel_pending')").fetchall()
                 db.executemany("UPDATE attempts SET phase='stale',candidate=NULL,verify_request=NULL WHERE attempt=?",
                                [(key,) for (key,) in rows if key not in live])
             ready = self.journal.ready(limit=16)
@@ -457,36 +462,37 @@ class MeshCoordinator:
             self._tick_lock.release()
 
     def cancel(self):
-        """Persist cancellation first; try to stop only known live remote jobs.
+        """Persist local denial first; retain uncertain remote cleanup requests.
 
-        Failed network cancellation leaves leases subject to expiry; local
-        acceptance is already blocked, and no payment can be authorized.
+        A failed or expired remote reply does not prove the backend stopped.
+        Retry only cancellation of already-known exact request identities.
         """
         self._cancelled.set()
-        try:
-            leases = self.journal.active_leases()
-        except PermissionError:
-            # Local cancellation must remain possible despite clock faults.
-            leases = ()
         self.journal.cancel()
-        pending = []
         with self._db() as db:
-            for lease in leases:
-                row = db.execute("SELECT phase,coder,verify_request FROM attempts WHERE attempt=?",
-                                 (lease["attempt_id"],)).fetchone()
-                if row is not None:
-                    phase,coder,verifier = row
-                    attempt = lease["attempt_id"]
-                    pending.append(self._unpack("verify-request",attempt,verifier)
-                        if phase.startswith("verify_") and verifier else self._unpack("coder",attempt,coder))
-            db.execute("UPDATE attempts SET phase='stale',candidate=NULL,verify_request=NULL WHERE phase NOT IN ('verified','failed','stale')")
+            rows = db.execute("""SELECT attempt,phase,coder,verify_request FROM attempts
+                WHERE phase IN ('code_submit','code_poll','verify_submit','verify_poll','cancel_pending')""").fetchall()
+            db.execute("""UPDATE attempts SET phase='cancel_pending',candidate=NULL
+                WHERE phase IN ('code_submit','code_poll','verify_submit','verify_poll')""")
         unconfirmed = 0
-        for raw in pending:
+        for attempt, phase, coder, verifier in rows:
             try:
+                is_verify = phase.startswith("verify_") or (phase == "cancel_pending" and verifier is not None)
+                label = "verify-request" if is_verify else "coder"
+                raw = self._unpack(label, attempt, verifier if is_verify else coder)
                 request = _decode_request(raw)
+                if (request.manifest_digest != self.manifest.digest
+                        or request.peer_key not in self.allowed
+                        or request.attempt_id != attempt
+                        or request.role != ("verifier" if is_verify else "coder")):
+                    raise PermissionError("Cancellation request scope mismatch")
                 report = self.client_for(request).cancel(request.digest)
-                if report.get("state") not in TERMINAL and report.get("state")!="completed":
+                if report.get("state") not in ("acknowledged","canceled","completed","failed"):
                     unconfirmed += 1
+                    continue
+                with self._db() as db:
+                    db.execute("""UPDATE attempts SET phase='stale',verify_request=NULL
+                        WHERE attempt=? AND phase='cancel_pending'""", (attempt,))
             except Exception:
                 unconfirmed += 1
         return unconfirmed

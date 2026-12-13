@@ -373,12 +373,12 @@ class PieceJournal:
 
     def progress(self):
         with self._transaction() as db:
-            self._expire(db, self._now(db))
+            canceled = bool(db.execute("SELECT 1 FROM meta WHERE key='canceled'").fetchone())
+            if not canceled:
+                self._expire(db, self._now(db))
             counts = dict(db.execute("SELECT state,COUNT(*) FROM pieces GROUP BY state"))
             return {"total": len(self.specs), "counts": counts,
-                    "canceled": bool(db.execute(
-                        "SELECT 1 FROM meta WHERE key='canceled'").fetchone()),
-                    "spend_authorized": False}
+                    "canceled": canceled, "spend_authorized": False}
 
     def _verified_entries(self, db, now):
         if now >= self.manifest.deadline or db.execute(
