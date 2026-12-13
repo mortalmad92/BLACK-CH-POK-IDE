@@ -645,7 +645,13 @@ class ToolRegistry:
     # ── інструменти ────────────────────────────────────────────────────────
     def read_file(self, path: str, start_line: int = 1, end_line: int = 0,
                   raw: bool = False) -> str:
+        from .skills import is_skill_path
         target = self.resolve(path)
+        if is_skill_path(self.root, self.root / path) or is_skill_path(self.root, target):
+            from .guardian_launch import record_block
+            record_block("skill-read", ("skill-use-reviewed-reader",))
+            raise ToolError("Guardian: use read_skill for reviewed skill content.",
+                            code=Code.PERMISSION_DENIED.value)
         content, _encoding = ws.read_text_file(target)
         if raw and int(start_line or 1) == 1 and not int(end_line or 0):
             self._show_in_editor(target, content, "open")
@@ -938,6 +944,8 @@ class ToolRegistry:
 
     def search_text(self, query: str, glob: str = "", regex: bool = False, case: bool = False, limit: int = 120) -> str:
         hits = ws.search_text(self.root, query, glob=glob, regex=regex, case=case, limit=min(int(limit or 120), 300))
+        from .skills import is_skill_path
+        hits = [hit for hit in hits if not is_skill_path(self.root, hit.path)]
         if not hits:
             return f"Нічого не знайдено за «{query}»."
         lines = [f"{ws.relative_to_root(self.root, hit.path)}:{hit.line}: {hit.text}" for hit in hits]
