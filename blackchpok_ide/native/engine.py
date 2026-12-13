@@ -1278,7 +1278,7 @@ class NativeEngine:
             } - {""}
             if known_tools:
                 schema_names |= {str(name) for name in known_tools if str(name).strip()}
-            tool_parser = ToolCallParser(known=schema_names or None,
+            tool_parser = ToolCallParser(known=schema_names,
                                          dialect=self.dialect)
             produced: list[int] = []
             text_parts: list[str] = []
@@ -1386,16 +1386,16 @@ class NativeEngine:
         # JSON, тож загальний розбирач його не бачить і виклик губився.
         tool_calls=[]
         # A parsed JSON object does not make interrupted generation complete.
-        if finish_reason=="stop":
+        if finish_reason=="stop" and schema_names:
             tool_calls = tool_parser.native_calls()
             if not tool_calls:
-                tool_calls = self._extract_calls(searchable, tools, matcher.stopped)
+                tool_calls = self._extract_calls(searchable, tools, matcher.stopped, known_names=schema_names)
             else:
                 # Розбирач уже віддав виклики; про всяк випадок додаємо те, що
                 # знайшов рушій у прихованому тексті.
                 seen = {(call["function"]["name"], call["function"]["arguments"])
                         for call in tool_calls}
-                for call in self._extract_calls(searchable, tools, matcher.stopped):
+                for call in self._extract_calls(searchable, tools, matcher.stopped, known_names=schema_names):
                     key = (call["function"]["name"], call["function"]["arguments"])
                     if key not in seen:
                         seen.add(key)
@@ -1460,29 +1460,30 @@ class NativeEngine:
         return self.render_chat(payload, add_assistant=True)
 
     def _extract_calls(self, text: str, tools: list[dict] | None,
-                       stop_marker: str) -> list[dict[str, Any]]:
+                       stop_marker: str, *, known_names: set[str] | None = None) -> list[dict[str, Any]]:
         """Знайти виклики в тексті — спершу у ВЛАСНОМУ форматі моделі.
 
         Порядок важливий: ``[TOOL_CALLS]`` моделі не є JSON, тож загальний
         розбирач його не бачить. Раніше через це виклик Mistral вважався
         звичайним текстом, текст вирізався як службовий, і агент зупинявся.
         """
-        if not tools or not text:
-            if not stop_marker:
-                return []
+        if not text or (not tools and not known_names):
+            return []
         from .. import tool_dialect
         from .chatfmt import extract_tool_calls
 
-        known = set()
+        known = set(known_names or ())
         for tool in tools or ():
             function = tool.get("function") if isinstance(tool, dict) else None
             name = (function or tool or {}).get("name") if isinstance(tool, dict) else None
             if name:
                 known.add(str(name))
-        native = tool_dialect.extract_native_calls(text, known or None)
+        if not known:
+            return []
+        native = tool_dialect.extract_native_calls(text, known)
         if native:
             return native
-        calls = extract_tool_calls(text, known=known or None)
+        calls = extract_tool_calls(text, known=known)
         return [call.to_openai() for call in calls]
 
     # ── embeddings ────────────────────────────────────────────────────────

@@ -2157,3 +2157,51 @@ class NativeBindingAdmissionTests(unittest.TestCase):
             lib.backend_init()
             lib.backend_init()
             initialize.assert_called_once()
+
+
+class NativeChatBoundaryTests(unittest.TestCase):
+    def test_native_chat_uses_writable_utf8_buffer(self):
+        from blackchpok_ide.native.chatfmt import ChatFormatter
+        lib = Mock()
+        content = "Привіт".encode("utf-8")
+        def render(template, array, count, add, buffer, size):
+            self.assertEqual(array[0].content, content)
+            self.assertGreater(size, len(content))
+            buffer[:len(content)] = content
+            return len(content)
+        lib.llama_chat_apply_template.side_effect = render
+        formatter = ChatFormatter(lib, 1, template="{% for m in messages %}{% endfor %}")
+        self.assertEqual(formatter.render([{"role": "user", "content": "Привіт"}]), "Привіт")
+        with self.assertRaises(ValueError):
+            formatter.render([{"role": "user", "content": "a\x00b"}])
+
+    def test_no_tool_registry_means_plain_text_not_call(self):
+        from blackchpok_ide.native.chatfmt import ToolCallParser
+        from blackchpok_ide import tool_dialect
+        body = '<tool_call>{"name":"read_file","arguments":{"path":"x"}}</tool_call>'
+        parser = ToolCallParser(known=set())
+        self.assertEqual(parser.feed(body), body)
+        self.assertEqual(parser.native_calls(), [])
+        self.assertEqual(tool_dialect.extract_native_calls(body, []), [])
+
+    def test_malformed_and_duplicate_arguments_never_become_empty_call(self):
+        from blackchpok_ide.native.chatfmt import extract_tool_calls
+        from blackchpok_ide import tool_dialect
+        cases = (
+            '{"tool":"read_file","arguments":"invalid"}',
+            '{"tool":"read_file","arguments":[]}',
+            '{"tool":"read_file","arguments":{"path":"a","path":"b"}}',
+            '{"tool":"read_file","arguments":{"value":NaN}}',
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                self.assertEqual(extract_tool_calls(body, known={"read_file"}), [])
+                self.assertEqual(tool_dialect.extract_native_calls(
+                    "<tool_call>" + body + "</tool_call>", {"read_file"}), [])
+        self.assertEqual(len(extract_tool_calls(
+            '{"tool":"read_file","arguments":{"path":"a"}}', known={"read_file"})), 1)
+
+    def test_incomplete_dsml_call_not_dispatched(self):
+        from blackchpok_ide import tool_dialect
+        body = '<|DSML| invoke name="read_file"><|DSML| parameter name="path" string="true">a'
+        self.assertEqual(tool_dialect.extract_native_calls(body, {"read_file"}), [])

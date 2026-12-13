@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05 QA-01 strict native tool argument admission and incomplete protocol rejection.
+# Remaining: cross-protocol nesting and streaming complexity, real provider acceptance.
 """Діалект виклику інструментів, який очікує КОНКРЕТНА модель.
 
 Проблема, яку закриває цей модуль, виміряна наживо (Ministral-3-14B, власний
@@ -379,20 +382,31 @@ def dialect_for_template(template: str) -> Dialect:
     return Dialect(kind=TEXT, note="власного формату інструментів у шаблоні немає")
 
 
-def _arguments(value: Any) -> dict[str, Any]:
-    """Аргументи моделі бувають об'єктом або рядком JSON."""
-    if isinstance(value, dict):
-        return value
-    if isinstance(value, str):
-        text = value.strip()
-        if not text:
-            return {}
-        try:
-            parsed = json.loads(text)
-        except json.JSONDecodeError:
-            return {}
-        return parsed if isinstance(parsed, dict) else {}
-    return {}
+def _strict_decoder() -> json.JSONDecoder:
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("Duplicate tool argument key")
+            result[key] = value
+        return result
+
+    def constant(value):
+        raise ValueError("Non-finite tool argument")
+
+    return json.JSONDecoder(object_pairs_hook=pairs, parse_constant=constant)
+
+
+def _arguments(value: Any) -> dict[str, Any] | None:
+    """Never turn malformed or missing arguments into an executable empty call."""
+    try:
+        data = _strict_decoder().decode(value.strip()) if isinstance(value, str) else value
+        if not isinstance(data, dict):
+            return None
+        json.dumps(data, ensure_ascii=False, allow_nan=False)
+        return data
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        return None
 
 
 def extract_native_calls(
@@ -416,20 +430,24 @@ def extract_native_calls(
     обрізане сміття.
     """
     body = text if isinstance(text, str) else ""
-    if not body.strip():
+    if not body.strip() or len(body) > 8 * 1024 * 1024:
         return []
     allowed = {str(name) for name in (known or ()) if str(name).strip()}
-    decoder = json.JSONDecoder()
+    if known is not None and not allowed:
+        return []
+    decoder = _strict_decoder()
     found: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
 
     def accept(name: str, arguments: Any) -> None:
         clean = str(name or "").strip()
-        if not clean or len(found) >= _MAX_CALLS:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.\-]{0,63}", clean) or len(found) >= _MAX_CALLS:
             return
-        if allowed and clean not in allowed:
+        if known is not None and clean not in allowed:
             return
         data = _arguments(arguments)
+        if data is None:
+            return
         key = (clean, json.dumps(data, sort_keys=True, ensure_ascii=False))
         if key in seen:
             return
@@ -451,11 +469,9 @@ def extract_native_calls(
             break
         try:
             data, end = decoder.raw_decode(body, match.end())
-        except json.JSONDecodeError:
-            # Обірваний JSON (модель спинилась посеред файлу). Далі шукати
-            # нема сенсу: наступний маркер лежить УСЕРЕДИНІ цього JSON.
-            position = match.end()
-            continue
+        except (ValueError, RecursionError):
+            # Do not reinterpret marker text inside a malformed argument.
+            return []
         accept(match.group(1), data)
         position = end
 
@@ -477,8 +493,8 @@ def extract_native_calls(
         for candidate in (inner, inner.strip("`"),
                           re.sub(r"^```(?:json)?|```$", "", inner).strip()):
             try:
-                payload = json.loads(candidate)
-            except json.JSONDecodeError:
+                payload = decoder.decode(candidate)
+            except (ValueError, RecursionError):
                 continue
             items = payload if isinstance(payload, list) else [payload]
             for item in items:
@@ -504,7 +520,9 @@ def extract_native_calls(
         if len(found) >= _MAX_CALLS:
             break
         close = _DSML_INVOKE_CLOSE.search(body, call_match.end())
-        inner = body[call_match.end():close.start() if close else len(body)]
+        if close is None or not re.search(r"\binvoke\s*>$", close.group(), re.IGNORECASE):
+            continue
+        inner = body[call_match.end():close.start()]
         accept(call_match.group(1), _dsml_arguments(inner))
 
     # ── 4. «Псевдо-виклик» тегом: <run_command>echo ok</run_command> ─────
@@ -573,7 +591,7 @@ def _pseudo_arguments(name: str, inner: str, attrs: str) -> dict[str, Any]:
     return arguments
 
 
-def _dsml_arguments(inner: str) -> dict[str, Any]:
+def _dsml_arguments(inner: str) -> dict[str, Any] | None:
     """Аргументи з тіла ``invoke``: ``parameter name="…">значення``.
 
     Значення лишається РЯДКОМ або приводиться до типу, який модель
@@ -587,8 +605,8 @@ def _dsml_arguments(inner: str) -> dict[str, Any]:
     arguments: dict[str, Any] = {}
     for match in _DSML_PARAM.finditer(inner or ""):
         name = str(match.group(1) or "").strip()
-        if not name:
-            continue
+        if not name or name in arguments:
+            return None
         attrs = str(match.group(2) or "").lower()
         raw = str(match.group(3) or "")
         # Значення загортають у CDATA-подібні обгортки або екранують:
@@ -602,9 +620,9 @@ def _dsml_arguments(inner: str) -> dict[str, Any]:
             value = raw
         elif "json=\"true\"" in attrs:
             try:
-                value = json.loads(raw)
-            except json.JSONDecodeError:
-                value = raw
+                value = _strict_decoder().decode(raw)
+            except (ValueError, RecursionError):
+                return None
         arguments[name] = value
     return arguments
 
