@@ -2,6 +2,7 @@
 # Scope: IDE-02/05 SEC-01 native prompt admission and terminal tool dispatch.
 # Pass 62: model/context/projector lifetime ownership across generation and embeddings.
 # Pass 64: loaded GGUF revision and deterministic partial-constructor cleanup.
+# Pass 65: release unsuccessful load attempts before retry; publish only on success.
 # Remaining: bridge/API selection atomicity, read-only handle access, prefill cancellation and physical GPU acceptance.
 """Ядро власного рушія: завантаження моделі, генерація, streaming, скасування.
 
@@ -777,6 +778,8 @@ class NativeEngine:
             last_error: Exception | None = None
             attempt = settings.n_ctx
             for attempt_index in range(OOM_RETRIES):
+                model = context = vision = None
+                committed = False
                 try:
                     if on_progress:
                         on_progress(
@@ -785,39 +788,52 @@ class NativeEngine:
                     model = LoadedModel(lib, target, _replace_ctx(settings, attempt),
                                         report=report)
                     context = EngineContext(model)
-                    self.model, self.context = model, context
-                    old_v = getattr(self, "_vision", None)
-                    if old_v is not None:
-                        old_v.free()
                     _mm = str(getattr(settings, "mmproj_path", "") or "").strip()
                     if not _mm:
                         _cands = sorted(Path(target).parent.glob(f"*{Path(target).stem.split('-Q')[0]}*mmproj*.gguf"))
                         if _cands:
                             _mm = str(_cands[0])
-                    self._vision = MtmdVision(
+                    vision = MtmdVision(
                         Path(self.runtime_dir) if getattr(self, "runtime_dir", None) else Path("userdata/runtime"),
                         _mm,
                         getattr(model, "handle", 0) or 0,
                     )
-                    self._stats["loads"] += 1
+                    self.model, self.context, self._vision = model, context, vision
                     self._formatter = None
                     self._dialect_cache = None
                     info = self.describe()
                     LOG.info("Модель завантажена за %.1f с: %s",
                              model.load_ms / 1000.0, info["description"])
+                    self._stats["loads"] += 1
+                    self.last_error = ""
+                    committed = True
                     return info
                 except (EngineError, NativeUnavailable) as exc:
                     last_error = exc
-                    self.model = self.context = None
-                    gc.collect()
-                    if attempt_index + 1 >= OOM_RETRIES or attempt <= MIN_CTX:
-                        break
-                    shrunk = max(MIN_CTX, attempt // 2)
-                    LOG.warning("Не вдалось з ctx %d: %s — пробую %d",
-                                attempt, exc, shrunk)
-                    if on_progress:
-                        on_progress(f"Бракує пам'яті — пробую контекст {shrunk}.")
-                    attempt = shrunk
+                except BaseException as exc:
+                    self.last_error = str(exc)
+                    raise
+                finally:
+                    if not committed:
+                        self.model = self.context = self._vision = None
+                        self._formatter = self._dialect_cache = None
+                        # Free dependent native handles before their owner.
+                        # Never retry allocation while a prior cleanup failed.
+                        if vision is not None:
+                            vision.free()
+                        if context is not None:
+                            context.free()
+                        if model is not None:
+                            model.free()
+                        gc.collect()
+                if attempt_index + 1 >= OOM_RETRIES or attempt <= MIN_CTX:
+                    break
+                shrunk = max(MIN_CTX, attempt // 2)
+                LOG.warning("Не вдалось з ctx %d: %s — пробую %d",
+                            attempt, last_error, shrunk)
+                if on_progress:
+                    on_progress(f"Бракує пам'яті — пробую контекст {shrunk}.")
+                attempt = shrunk
             self.last_error = str(last_error or "невідома помилка")
             raise EngineError(f"Модель не завантажилась: {last_error}")
 

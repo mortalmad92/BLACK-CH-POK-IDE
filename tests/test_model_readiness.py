@@ -1447,3 +1447,66 @@ class NativeEmbeddingCacheTests(unittest.TestCase):
             engine.model = object()
         with self.assertRaises(EmbeddingUnavailable):
             service.encode(["a"], on_progress=switch)
+
+
+class NativeRecoveryBoundaryTests(unittest.TestCase):
+    def test_unconfirmed_delete_does_not_touch_loaded_model(self):
+        from blackchpok_ide.native import api
+        fake = SimpleNamespace(unload=Mock())
+        manager = Mock()
+        rt = api.NativeRuntime(manager=manager, engine=fake)
+        self.assertFalse(rt.delete_model("fixture", confirm=False)["ok"])
+        fake.unload.assert_not_called()
+        manager.get.assert_not_called()
+        manager.delete.assert_not_called()
+
+    def test_confirmed_alias_delete_unloads_exact_loaded_path(self):
+        from blackchpok_ide.native import api
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.gguf"
+            manager = Mock(folder=folder)
+            manager.get.return_value = SimpleNamespace(path=str(path))
+            fake = SimpleNamespace(model_path=str(path), _lock=threading.RLock(), unload=Mock())
+            rt = api.NativeRuntime(manager=manager, engine=fake)
+            rt.delete_model("fixture", confirm=True)
+            fake.unload.assert_called_once()
+            manager.delete.assert_called_once_with(str(path.resolve()), confirm=True)
+
+    def test_shutdown_cancels_and_defers_unload_until_requests_leave(self):
+        from blackchpok_ide.native import api
+        fake = SimpleNamespace(context=SimpleNamespace(cancel=Mock()),
+                               _lock=threading.RLock(), unload=Mock())
+        rt = api.NativeRuntime(manager=Mock(), engine=fake)
+        rt._enter("fixture")
+        rt.shut_down()
+        fake.context.cancel.assert_called_once()
+        fake.unload.assert_not_called()
+        with self.assertRaises(api.RuntimeBusy):
+            rt._enter("new")
+        rt._leave()
+        fake.unload.assert_called_once()
+
+    def test_failed_load_attempt_releases_context_before_model(self):
+        from blackchpok_ide.native import engine
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.gguf"
+            path.touch()
+            rt = engine.NativeEngine()
+            rt._lib = Mock()
+            released = []
+            model = Mock()
+            model.free.side_effect = lambda: released.append("model")
+            context = Mock()
+            context.free.side_effect = lambda: released.append("context")
+            vision = Mock()
+            vision.free.side_effect = lambda: released.append("vision")
+            with patch.object(engine.inspect_mod, "inspect", return_value=Mock(layer_count=1, context_train=4096)), \
+                 patch.object(engine, "LoadedModel", return_value=model), \
+                 patch.object(engine, "EngineContext", return_value=context), \
+                 patch.object(engine, "MtmdVision", return_value=vision), \
+                 patch.object(rt, "describe", side_effect=ValueError("fixture")):
+                with self.assertRaisesRegex(ValueError, "fixture"):
+                    rt.load(path, engine.LoadOptions(n_ctx=512))
+            self.assertEqual(released, ["vision", "context", "model"])
+            self.assertFalse(rt.loaded)
+            self.assertEqual(rt._active_operation, "")

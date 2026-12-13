@@ -1,5 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-05 SEC-01 bounded image admission/decoding and exact marker matching.
+# Pass 65: release partially initialized projector on marker/setup failure.
 # Remaining: physical projector ABI, model-specific geometry and hardware acceptance.
 from __future__ import annotations
 
@@ -129,8 +130,8 @@ class MtmdVision:
             _vdbg(f"INIT_OK mmproj={Path(self.mmproj_path).name} marker={self.marker!r}")
         except Exception as exc:  # noqa: BLE001
             LOG.warning("Failed to initialize mtmd.dll vision: %s", exc)
+            self.free()
             self.lib = None
-            self.ctx = 0
 
     @property
     def ready(self) -> bool:

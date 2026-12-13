@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-02/05 SEC-01 native dispatch identity, stream cleanup and token access.
-# Remaining: full model manager/embedding lifecycle, cancellation latency and hardware acceptance.
+# Pass 65: serialize embedding service lifecycle, confirmation fence and shutdown admission.
+# Remaining: direct engine callers, cancellation latency, model manager and hardware acceptance.
 """Runtime API BLACKCHPOK: єдина точка входу до рушія для решти IDE.
 
 Ідея: і інтерфейс, і агент, і тести звертаються до одного об'єкта
@@ -25,6 +26,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import logging
 import os
+import sqlite3
 import subprocess
 import threading
 import time
@@ -86,6 +88,7 @@ class NativeRuntime:
         self._requests: list[RequestStats] = []
         self._history_limit = 200
         self._pending = 0
+        self._closing = False
         self._lock = threading.RLock()
         self._hardware: HardwareProfile | None = None
         self._hardware_at = 0.0
@@ -148,11 +151,22 @@ class NativeRuntime:
 
     def delete_model(self, path_or_key: str, *, confirm: bool = False) -> dict[str, Any]:
         """Видалити модель; без ``confirm`` — відмова (файл не чіпаємо)."""
-        if self.engine.model_path and \
-                Path(self.engine.model_path).resolve() == Path(path_or_key).resolve():
-            self.engine.unload()
-        ok = self.manager.delete(path_or_key, confirm=confirm)
-        return {"ok": ok, "confirmed": confirm, "path": path_or_key}
+        if not confirm:
+            return {"ok": False, "confirmed": False, "path": path_or_key}
+        entry = self.manager.get(path_or_key)
+        if entry is None:
+            raise RuntimeError_(f"Модель не знайдено: {path_or_key}")
+        path = Path(entry.path).resolve()
+        try:
+            path.relative_to(Path(self.manager.folder).resolve())
+        except ValueError as exc:
+            raise RuntimeError_("Model is outside the model folder") from exc
+        with self._lifecycle_guard():
+            if self.engine.model_path and Path(self.engine.model_path).resolve() == path:
+                self.engine.unload()
+                self._embedder = None
+            ok = self.manager.delete(str(path), confirm=True)
+        return {"ok": ok, "confirmed": True, "path": path_or_key}
 
     def verify_model(self, path_or_key: str, *, expected_size: int = 0) -> dict[str, Any]:
         return self.manager.verify(path_or_key, expected_size=expected_size)
@@ -170,6 +184,19 @@ class NativeRuntime:
     @property
     def loaded(self) -> bool:
         return self.engine.loaded
+
+    @contextmanager
+    def _lifecycle_guard(self):
+        if not self.engine._lock.acquire(blocking=False):
+            raise RuntimeBusy("Native engine is busy")
+        try:
+            if self._closing:
+                raise RuntimeBusy("Native runtime is shutting down")
+            yield
+        finally:
+            self.engine._lock.release()
+            if self._closing:
+                self._finish_shutdown()
 
     def load_model(self, path_or_key: str, *, ctx: int = 0, gpu_layers: int | None = None,
                    threads: int = 0, batch: int = 0, cache_type: str = "",
@@ -197,20 +224,31 @@ class NativeRuntime:
             offload_kqv=not report.kv_in_ram,
             mmproj_path=mmproj or entry.projector,
         )
-        info = self.engine.load(entry.path, options, on_progress=on_progress)
-        info["report"] = report.to_dict()
-        self._embedder = EmbeddingService(
-            self.engine,
-            db_path=Path(self.manager.folder).parent / "neuromesh" / "vectors.db",
-        )
+        with self._lifecycle_guard():
+            previous = getattr(self.engine, "model", None)
+            try:
+                info = self.engine.load(entry.path, options, on_progress=on_progress)
+            finally:
+                if getattr(self.engine, "model", None) is not previous or not self.engine.loaded:
+                    self._embedder = None
+            info["report"] = report.to_dict()
+            try:
+                self._embedder = EmbeddingService(
+                    self.engine,
+                    db_path=Path(self.manager.folder).parent / "neuromesh" / "vectors.db",
+                )
+            except (OSError, sqlite3.Error):
+                LOG.warning("Embedding disk cache unavailable; using uncached vectors")
+                self._embedder = EmbeddingService(self.engine)
         LOG.info("Модель у рушії: %s (ctx %s, GPU-шарів %s)",
                  entry.key, options.n_ctx, options.n_gpu_layers)
         return info
 
     def unload_model(self) -> dict[str, Any]:
-        had = self.engine.unload()
-        self._embedder=None
-        return {"unloaded": had}
+        with self._lifecycle_guard():
+            had = self.engine.unload()
+            self._embedder = None
+            return {"unloaded": had}
 
     def switch_model(self, path_or_key: str, **kwargs: Any) -> dict[str, Any]:
         """Перемкнути модель: вивантажити поточну й завантажити нову."""
@@ -250,7 +288,7 @@ class NativeRuntime:
         deadline = (time.monotonic() + float(timeout)) if timeout and timeout > 0 else 0.0
 
         def _stop() -> bool:
-            if should_stop is not None and should_stop():
+            if self._closing or (should_stop is not None and should_stop()):
                 return True
             return bool(deadline) and time.monotonic() > deadline
 
@@ -311,7 +349,7 @@ class NativeRuntime:
         deadline = (time.monotonic() + float(timeout)) if timeout and timeout > 0 else 0.0
 
         def _stop() -> bool:
-            if should_stop is not None and should_stop():
+            if self._closing or (should_stop is not None and should_stop()):
                 return True
             return bool(deadline) and time.monotonic() > deadline
 
@@ -417,21 +455,35 @@ class NativeRuntime:
         """Локальні вектори (без зовнішнього сервера)."""
         if isinstance(texts, str):
             texts = [texts]
-        if self._embedder is None:
-            if not self.engine.loaded:
-                raise RuntimeError_("Для векторів потрібна завантажена модель.")
-            self._embedder = EmbeddingService(self.engine)
+        self._enter("create_embeddings")
+        started = time.perf_counter()
         try:
-            vectors = self._embedder.encode(list(texts), use_cache=use_cache)
+            with self.engine._lock:
+                if self._closing or not self.engine.loaded:
+                    raise RuntimeError_("Local embedding model is unavailable")
+                if self._embedder is None:
+                    self._embedder = EmbeddingService(self.engine)
+                service = self._embedder
+                vectors = service.encode(list(texts), use_cache=use_cache)
+                if self._closing:
+                    raise RuntimeError_("Native runtime is shutting down")
+                payload = {
+                    "vectors": vectors,
+                    "count": len(vectors),
+                    "dim": len(vectors[0]) if vectors else 0,
+                    "model": service.model_tag,
+                    "stats": service.stats(),
+                }
+            self._record("create_embeddings", started)
+            return payload
         except EmbeddingUnavailable as exc:
+            self._record("create_embeddings", started, error=str(exc))
             raise RuntimeError_(str(exc)) from exc
-        return {
-            "vectors": vectors,
-            "count": len(vectors),
-            "dim": len(vectors[0]) if vectors else 0,
-            "model": self._embedder.model_tag,
-            "stats": self._embedder.stats(),
-        }
+        except Exception as exc:
+            self._record("create_embeddings", started, error=str(exc))
+            raise
+        finally:
+            self._leave()
 
     @property
     def embedder(self) -> EmbeddingService | None:
@@ -569,10 +621,24 @@ class NativeRuntime:
     # ── службове ──────────────────────────────────────────────────────────
     def shut_down(self) -> None:
         """Зупинити рушій (викликається при виході з IDE)."""
+        with self._lock:
+            self._closing = True
+        self.cancel_generation()
+        self._finish_shutdown()
+
+    def _finish_shutdown(self) -> None:
+        with self._lock:
+            if not self._closing or self._pending:
+                return
+        if not self.engine._lock.acquire(blocking=False):
+            return
         try:
             self.engine.unload()
+            self._embedder = None
         except Exception:                            # noqa: BLE001
             LOG.debug("Вивантаження моделі при виході впало", exc_info=True)
+        finally:
+            self.engine._lock.release()
 
     def _params(self, params: dict | SamplingParams | None) -> SamplingParams:
         if isinstance(params, SamplingParams):
@@ -583,6 +649,8 @@ class NativeRuntime:
 
     def _enter(self, operation: str) -> None:
         with self._lock:
+            if self._closing:
+                raise RuntimeBusy("Native runtime is shutting down")
             if self._pending >= MAX_PENDING:
                 raise RuntimeBusy(
                     f"Черга запитів переповнена ({MAX_PENDING}). "
@@ -592,6 +660,8 @@ class NativeRuntime:
     def _leave(self) -> None:
         with self._lock:
             self._pending = max(0, self._pending - 1)
+        if self._closing:
+            self._finish_shutdown()
 
     def _record(self, operation: str, started: float, *, error: str = "") -> None:
         """Записати телеметрію запиту (і успіхи, і помилки).
