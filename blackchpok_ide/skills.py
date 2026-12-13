@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from dataclasses import dataclass, field
@@ -41,6 +42,8 @@ class Skill:
     path: Optional[Path] = None
     enabled: bool = False
     source: str = ""
+    digest: str = ""
+    review_text: str = field(default="", repr=False)
 
     @property
     def folder(self) -> str:
@@ -108,7 +111,8 @@ def load_skill(path: Path, *, root: Optional[Path] = None) -> Optional[Skill]:
     if not name:
         return None
     return Skill(name=name, description=description, body=body, path=path,
-                 source=str(path))
+                 source=str(path), digest=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                 review_text=text)
 
 
 #: Скільки символів інструкції вважаємо «змістовним скілом».
@@ -234,6 +238,8 @@ class SkillBook:
         #: (див. :meth:`auto_enable`). Окремий набір, щоб автовибір не
         #: переписував ручний вибір людини.
         self.auto: set[str] = set()
+        # Session-local human approvals; workspace preferences never grant trust.
+        self._approved: set[tuple[str, str]] = set()
         self.reload()
         self._load_state()
 
@@ -279,13 +285,21 @@ class SkillBook:
         except OSError:
             LOG.debug("Вибір скілів не збережено", exc_info=True)
 
+    @staticmethod
+    def _identity(skill: Skill) -> tuple[str, str]:
+        return str(skill.path), skill.digest
+
+    def is_approved(self, skill: Skill) -> bool:
+        return bool(skill.digest and self._identity(skill) in self._approved)
+
     def _apply_enabled(self) -> None:
         for skill in self.skills:
-            skill.enabled = (skill.name in self.enabled
+            skill.enabled = self.is_approved(skill) and (skill.name in self.enabled
                              or skill.name in self.auto)
 
     def reload(self) -> list[Skill]:
         self.skills = discover_skills(self.root)
+        self._approved.intersection_update(self._identity(skill) for skill in self.skills)
         self._apply_enabled()
         return self.skills
 
@@ -293,6 +307,7 @@ class SkillBook:
         self.root = Path(root)
         self.enabled.clear()
         self.auto.clear()
+        self._approved.clear()
         self.reload()
         self._load_state()
 
@@ -304,6 +319,21 @@ class SkillBook:
                 return skill
         return None
 
+    def get_approved(self, name: str) -> Optional[Skill]:
+        skill = self.get(name)
+        return skill if skill is not None and self.is_approved(skill) else None
+
+    def approve_reviewed(self, reviewed: Skill) -> bool:
+        """Called only by the human review UI after showing the complete text."""
+        fresh = self.get(reviewed.name)
+        if (fresh is None or not fresh.digest or self._identity(fresh) != self._identity(reviewed)
+                or fresh.review_text != reviewed.review_text):
+            return False
+        self._approved.add(self._identity(fresh))
+        self.enabled.add(fresh.name)
+        self._apply_enabled()
+        return True
+
     def toggle(self, name: str, enabled: Optional[bool] = None) -> bool:
         """Увімкнути/вимкнути скіл ВРУЧНУ й зберегти вибір."""
         skill = self.get(name)
@@ -311,9 +341,13 @@ class SkillBook:
             return False
         skill.enabled = (not skill.enabled) if enabled is None else bool(enabled)
         if skill.enabled:
+            if not self.is_approved(skill):
+                skill.enabled = False
+                return False
             self.enabled.add(skill.name)
             self.auto.discard(skill.name)
         else:
+            self._approved.discard(self._identity(skill))
             self.enabled.discard(skill.name)
             self.auto.discard(skill.name)
             skill.enabled = False
@@ -321,6 +355,7 @@ class SkillBook:
         return skill.enabled
 
     def active(self) -> list[Skill]:
+        self.reload()
         return [skill for skill in self.skills if skill.enabled]
 
     # ── автовибір під запит ────────────────────────────────────────────────
@@ -353,7 +388,7 @@ class SkillBook:
         for skill in self.skills:
             # Заглушки не підбираємо: вони збігаються з будь-яким запитом і
             # витісняють справжній скіл за лімітом місця в промпті.
-            if not is_meaningful(skill):
+            if not self.is_approved(skill) or not is_meaningful(skill):
                 continue
             haystack = f"{skill.name} {skill.description}".lower()
             hits = 0
@@ -397,10 +432,11 @@ class SkillBook:
     def describe(self) -> str:
         """Текстовий перелік — його бачить агент через інструмент list_skills."""
         self.reload()
-        if not self.skills:
-            return "No available skills. Guardian excludes unsafe or unreadable files. Add a valid .agents/skills/<name>/SKILL.md."
-        lines = []
-        for skill in self.skills:
+        approved = [skill for skill in self.skills if self.is_approved(skill)]
+        lines = [f"Guardian: {len(self.skills) - len(approved)} skills await human review."]
+        if not approved:
+            return lines[0] + " No approved skills are available."
+        for skill in approved:
             mark = "[x]" if skill.enabled else "[ ]"
             source = ""
             if skill.enabled:

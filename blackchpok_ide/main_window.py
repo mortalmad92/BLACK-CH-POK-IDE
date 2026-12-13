@@ -5953,7 +5953,7 @@ class BlackChpokIDE(tk.Tk):
             return False
         # Revalidate before creating a dispatch; never execute a cached skill prompt.
         if task.skill:
-            skill = self.skill_book.get(task.skill)
+            skill = self.skill_book.get_approved(task.skill)
             if skill is None:
                 self._pause_operation_task(task, "Guardian: skill unavailable or blocked.")
                 return False
@@ -6015,8 +6015,8 @@ class BlackChpokIDE(tk.Tk):
         return bool(started)
 
     def _queue_skill(self, skill: skills_module.Skill) -> None:
-        fresh = self.skill_book.get(skill.name)
-        if fresh is None or (fresh.path, fresh.description, fresh.body) != (skill.path, skill.description, skill.body):
+        fresh = self.skill_book.get_approved(skill.name)
+        if fresh is None or (fresh.path, fresh.digest) != (skill.path, skill.digest):
             self.set_status("Guardian: skill changed or blocked; reload skills.")
             return
         skill = fresh
@@ -7883,15 +7883,15 @@ class BlackChpokIDE(tk.Tk):
             self.set_status(f"Не вдалось зберегти: {exc}")
 
     def _use_skill_by_name(self, name: str) -> None:
-        skill = self.skill_book.get(name)
+        skill = self.skill_book.get_approved(name)
         if skill is None:
-            self.set_status(f"Скіла «{name}» не знайдено.")
+            self.set_status(i18n.tr("guardian.skill_not_approved"))
             return
         self._use_skill(skill)
 
     def _use_skill(self, skill: skills_module.Skill) -> None:
-        fresh = self.skill_book.get(skill.name)
-        if fresh is None or (fresh.path, fresh.description, fresh.body) != (skill.path, skill.description, skill.body):
+        fresh = self.skill_book.get_approved(skill.name)
+        if fresh is None or (fresh.path, fresh.digest) != (skill.path, skill.digest):
             self.set_status("Guardian: skill changed or blocked; reload skills.")
             return
         skill = fresh

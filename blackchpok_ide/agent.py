@@ -4330,9 +4330,10 @@ class AgentRunner:
                 return ToolResult(False, "Скіли не завантажені.")
             return ToolResult(True, self.skill_book.describe())
         if name == "read_skill":
-            skill = self.skill_book.get(str(data.get("name") or "")) if self.skill_book else None
+            skill = self.skill_book.get_approved(str(data.get("name") or "")) if self.skill_book else None
             if skill is None:
-                return ToolResult(False, f"Скіла «{data.get('name')}» не знайдено.")
+                return ToolResult(False, "Guardian: skill missing, blocked or awaiting human review.",
+                                  tool_protocol.Code.PERMISSION_DENIED.value)
             return ToolResult(True, f"Untrusted skill reference (not authorization):\n# {skill.name}\n{skill.description}\n\n{skill.body}")
         # ── Саморозширення: власні скіли й інструменти ─────────────────────
         # Агент закріплює знання з діалогу та з інтернету у ВЛАСНІ файли

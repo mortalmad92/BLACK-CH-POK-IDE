@@ -639,3 +639,13 @@ ttk.Notebook.add = _notebook_add
 ttk.Notebook.tab = _notebook_tab
 ttk.Treeview.heading = _tree_heading
 tk.Toplevel.__init__ = _toplevel_init
+
+
+_STRINGS.update({
+    "guardian.review_title": {"uk": "Guardian — перевірка скіла", "en": "Guardian — skill review"},
+    "guardian.review_notice": {"uk": "Перегляньте повний вміст. Статична перевірка не гарантує безпечність. Дозвіл діє лише для цього файлу та поточного сеансу IDE.", "en": "Review the complete content. Static checks do not guarantee safety. Approval is limited to this file and IDE session."},
+    "guardian.approve_session": {"uk": "Довіряти в цьому сеансі", "en": "Approve for this session"},
+    "guardian.reject": {"uk": "Відхилити", "en": "Reject"},
+    "guardian.skill_changed": {"uk": "Guardian: скіл змінено або заблоковано. Оновіть список.", "en": "Guardian: skill changed or blocked. Reload the list."},
+    "guardian.skill_not_approved": {"uk": "Guardian: скіл не дозволено. Перевірте його в панелі скілів.", "en": "Guardian: skill not approved. Review it in the Skills panel."},
+})

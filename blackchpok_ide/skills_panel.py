@@ -10,7 +10,7 @@ import tkinter as tk
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import skills as skills_module, theme, widgets
+from . import skills as skills_module, theme, widgets, i18n
 
 
 class SkillsPanel(tk.Frame):
@@ -98,10 +98,67 @@ class SkillsPanel(tk.Frame):
         if self.on_open_file:
             self.on_open_file(path)
 
-    def _toggle(self, skill: skills_module.Skill) -> None:
-        enabled = self.book.toggle(skill.name)
+    def _review(self, skill: skills_module.Skill) -> bool:
+        fresh = self.book.get(skill.name)
+        if fresh is None or fresh.digest != skill.digest or fresh.path != skill.path:
+            self._notify(i18n.tr("guardian.skill_changed"))
+            self.refresh()
+            return False
+        if self.book.is_approved(fresh):
+            return True
+        # Display the exact scanned document. No model or workspace setting
+        # can accept this dialog; changing the file invalidates the decision.
+        dialog = tk.Toplevel(self)
+        dialog.title(i18n.tr("guardian.review_title"))
+        dialog.transient(self.winfo_toplevel())
+        dialog.geometry("760x560")
+        tk.Label(dialog, text=i18n.tr("guardian.review_notice"),
+                 wraplength=700, justify="left").pack(fill="x", padx=12, pady=8)
+        tk.Label(dialog, text="SHA-256: " + fresh.digest).pack(fill="x", padx=12)
+        area = tk.Frame(dialog)
+        area.pack(fill="both", expand=True, padx=12, pady=8)
+        scroll = tk.Scrollbar(area)
+        scroll.pack(side="right", fill="y")
+        preview = tk.Text(area, wrap="word", yscrollcommand=scroll.set)
+        preview.pack(side="left", fill="both", expand=True)
+        scroll.configure(command=preview.yview)
+        preview.insert("1.0", fresh.review_text)
+        preview.configure(state="disabled")
+        accepted = {"value": False}
+
+        def approve():
+            accepted["value"] = self.book.approve_reviewed(fresh)
+            dialog.destroy()
+
+        actions = tk.Frame(dialog)
+        actions.pack(fill="x", padx=12, pady=8)
+        tk.Button(actions, text=i18n.tr("guardian.approve_session"), command=approve).pack(side="right")
+        tk.Button(actions, text=i18n.tr("guardian.reject"), command=dialog.destroy).pack(side="right", padx=8)
+        dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        dialog.grab_set()
+        self.wait_window(dialog)
         self.refresh()
-        self._notify(f"Скіл «{skill.name}» {'увімкнено' if enabled else 'вимкнено'}.")
+        if not accepted["value"]:
+            self._notify(i18n.tr("guardian.skill_not_approved"))
+        return accepted["value"]
+
+    def _invoke_reviewed(self, skill: skills_module.Skill, callback) -> None:
+        if callback and self._review(skill):
+            fresh = self.book.get_approved(skill.name)
+            if fresh is not None and fresh.digest == skill.digest and fresh.path == skill.path:
+                callback(fresh)
+
+    def _toggle(self, skill: skills_module.Skill) -> None:
+        fresh = self.book.get(skill.name)
+        if fresh is None:
+            self.refresh()
+            return
+        if self.book.is_approved(fresh):
+            self.book.toggle(fresh.name, False)
+        else:
+            self._review(skill)
+        self.refresh()
 
     def _notify(self, text: str) -> None:
         if self.on_status:
@@ -109,8 +166,8 @@ class SkillsPanel(tk.Frame):
 
     def _skill_menu(self, skill: skills_module.Skill, event) -> None:
         items: list[tuple[str, Optional[Callable[[], None]]]] = [
-            ("Надіслати в чат", lambda: self.on_use and self.on_use(skill)),
-            ("Додати в чергу", lambda: self.on_queue and self.on_queue(skill)),
+            ("Надіслати в чат", lambda: self._invoke_reviewed(skill, self.on_use)),
+            ("Додати в чергу", lambda: self._invoke_reviewed(skill, self.on_queue)),
             ("", None),
             ("Увімкнути/вимкнути", lambda: self._toggle(skill)),
             ("Відкрити SKILL.md", lambda: self.on_open_file and skill.path and self.on_open_file(skill.path)),
@@ -165,11 +222,11 @@ class SkillsPanel(tk.Frame):
 
         buttons = tk.Frame(card, bg=theme.BG_CARD)
         buttons.grid(row=2, column=1, sticky="w", pady=(0, 6))
-        widgets.Chip(buttons, "У чат", lambda: self.on_use and self.on_use(skill),
+        widgets.Chip(buttons, "У чат", lambda: self._invoke_reviewed(skill, self.on_use),
                      font=theme.font(8)).pack(side="left", padx=(0, 4))
-        widgets.Chip(buttons, "У чергу", lambda: self.on_queue and self.on_queue(skill),
+        widgets.Chip(buttons, "У чергу", lambda: self._invoke_reviewed(skill, self.on_queue),
                      font=theme.font(8)).pack(side="left")
 
         for widget in (card, title, description):
             widget.bind("<Button-3>", lambda e, s=skill: self._skill_menu(s, e))
-            widget.bind("<Double-1>", lambda _e, s=skill: self.on_use and self.on_use(s))
+            widget.bind("<Double-1>", lambda _e, s=skill: self._invoke_reviewed(s, self.on_use))
