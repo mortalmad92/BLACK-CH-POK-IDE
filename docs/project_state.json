@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-13T11:33:46+00:00",
-  "last_code_sha": "95d5f01e2fab49ab2e34c74f2fab824dd75f6bef",
+  "updated_at": "2026-12-13T11:37:27+00:00",
+  "last_code_sha": "c5ed698fd085cc2575904bd1a9d611f3f3472015",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -2298,6 +2298,30 @@
       "observed_at": "2026-12-13T11:33:46+00:00",
       "environment": "GitHub source implementation; three new synthetic regression methods not yet executed",
       "summary": "Reject normalized portable path collisions, file/directory conflicts, reserved Windows device names, Python startup hooks, active pth and direct dependency references in staged wheel metadata. Legitimate packages with these features may require a separately reviewed installation policy. Metadata check occurs after download, not before dependency resolution."
+    },
+    {
+      "id": "guardian-npm-lock-policy",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "c5ed698fd085cc2575904bd1a9d611f3f3472015",
+      "subject_tree_sha": "f81ba3d105a65c1228e9282f171a4cb9ae543997",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/c5ed698fd085cc2575904bd1a9d611f3f3472015",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "macOS"
+      ],
+      "skips": null,
+      "observed_at": "2026-12-13T11:37:27+00:00",
+      "environment": "GitHub source implementation; four synthetic regression methods pending",
+      "summary": "Managed npm launches and recognized direct npm script commands check root lifecycle scripts and registry-only lockfile metadata with SHA-512 integrity fields. Recognized direct installation commands denied pending a reviewed installer. Lockfile is bounded and strict; private registries, workspaces and older lock formats are not supported by this policy. This does not verify installed dependency bytes, prevent arbitrary shell execution, or provide OS isolation."
     }
   ],
   "requirements": [
@@ -3474,8 +3498,8 @@
         "IDE-02",
         "QA-01"
       ],
-      "next_action": "Verify exact candidate CI; test real wheel staging and install in a disposable environment. Add containment for dependency resolution and other package manager paths, followed by physical endpoint and UI acceptance.",
-      "blocker": "Exact candidate CI and physical installation acceptance pending. Resolver not sandboxed; no full supply-chain guarantee. Strict startup-file policy can block legitimate packages; do not silently bypass. Local holding area is not OS quarantine.",
+      "next_action": "Verify exact candidate CI; implement reviewed npm installation and actual artifact verification without executing lifecycle hooks. Add Guardian security center and physical acceptance.",
+      "blocker": "Exact candidate CI pending; strict npm lock policy may block legitimate projects and recognized npm installations until a reviewed path exists. Arbitrary shell and installed dependency bytes are not contained or verified.",
       "evidence_ids": [
         "guardian-static-first-layer",
         "guardian-exact-human-review",
@@ -3488,7 +3512,8 @@
         "guardian-quarantine-relocation",
         "guardian-quarantine-ci",
         "guardian-wheel-staging",
-        "guardian-wheel-path-startup-policy"
+        "guardian-wheel-path-startup-policy",
+        "guardian-npm-lock-policy"
       ],
       "affected_paths": [
         "blackchpok_ide/skill_security.py",
@@ -3514,7 +3539,8 @@
         "tests/test_operation_dispatch.py",
         "blackchpok_ide/guardian_quarantine.py",
         "blackchpok_ide/guardian_dependencies.py",
-        "blackchpok_ide/env_setup.py"
+        "blackchpok_ide/env_setup.py",
+        "blackchpok_ide/guardian_npm.py"
       ]
     }
   ],
@@ -3531,7 +3557,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "95d5f01e2fab49ab2e34c74f2fab824dd75f6bef",
+    "expected_ref": "c5ed698fd085cc2575904bd1a9d611f3f3472015",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
