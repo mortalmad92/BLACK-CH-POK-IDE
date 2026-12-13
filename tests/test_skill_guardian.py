@@ -781,6 +781,24 @@ class GuardianInstalledNpmTests(unittest.TestCase):
             launcher.symlink_to("../fixture/package.json")
             self.assertEqual(self.audit().reason, "npm-installed-unverified-shim")
 
+    def test_windows_template_verifier_accepts_exact_bytes_only(self):
+        from time import monotonic
+        from blackchpok_ide.guardian_npm_installed import ComparisonBudget
+        from blackchpok_ide.guardian_npm_shims import expected_windows_shims, verify_windows_shim
+        shims = self.root / "node_modules" / ".bin"
+        shims.mkdir()
+        target = "../fixture/index.js"
+        approved = {"node_modules/.bin/fixture": target}
+        for suffix, data in expected_windows_shims(target).items():
+            with self.subTest(suffix=suffix):
+                launcher = shims / ("fixture" + suffix)
+                launcher.write_bytes(data)
+                budget = ComparisonBudget(monotonic() + 10)
+                self.assertEqual(verify_windows_shim(launcher, self.root, approved, budget), target)
+                launcher.write_bytes(b"X" + data[1:])
+                with self.assertRaises(PermissionError):
+                    verify_windows_shim(launcher, self.root, approved, budget)
+
     def test_nonempty_bin_fails_closed_at_each_dependency_level(self):
         for modules in (self.root / "node_modules", self.package / "node_modules"):
             with self.subTest(modules=modules):
