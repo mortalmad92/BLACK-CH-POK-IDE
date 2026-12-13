@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: Preserve untrusted tool boundary in restored envelopes and respect plain-text clipping budget.
 """Structured tool observations for the model; human output remains separate."""
 from __future__ import annotations
 
@@ -33,7 +35,8 @@ def encode(payload: dict[str, Any], limit: int) -> str:
     body = str(data.get("output") or "")
     data["output"] = body
     data.setdefault("truncated", False)
-    data.setdefault("untrusted", True)
+    # No caller-supplied field may elevate tool output to trusted instructions.
+    data["untrusted"] = True
     def dump():
         return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     result = dump()
@@ -69,10 +72,11 @@ def decode(body: str) -> dict[str, Any] | None:
     """Read our envelope, leaving legacy plain-text histories intact."""
     try:
         value = json.loads(body)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return None
     if (isinstance(value, dict) and value.get("protocol") == VERSION
             and type(value.get("ok")) is bool and isinstance(value.get("output"), str)):
+        value["untrusted"] = True
         return value
     return None
 
@@ -81,7 +85,13 @@ def clip(body: str, limit: int) -> str:
     payload = decode(body)
     if payload is not None:
         return encode(payload, limit)
-    return body if len(body) <= limit else body[:limit] + "\n… (truncated)"
+    limit = max(0, limit)
+    if len(body) <= limit:
+        return body
+    suffix = "\n… (truncated)"
+    if limit <= len(suffix):
+        return suffix[:limit]
+    return body[:limit - len(suffix)] + suffix
 
 
 def observation_payload(observation: Any) -> dict[str, Any]:

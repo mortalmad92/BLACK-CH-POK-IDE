@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: Compile source without execution, distinguish packaged source absence, report publication failures.
 """Silent startup self-diagnostics for BlackChpok IDE 3.1.0.
 Prints errors to stderr and records a bounded ledger audit in the application profile.
 """
@@ -7,7 +9,8 @@ from __future__ import annotations
 import datetime
 import importlib
 from pathlib import Path
-import ast
+import logging
+import tokenize
 import sys
 import threading
 
@@ -29,10 +32,14 @@ def run_startup_diagnostics(log_path: Path | None = None, *, publish=None) -> li
     report_file = log_path or (app_data_dir() / "diagnostic_report.log")
     ledger_status = "NOT_CHECKED"
 
-    # 1. Bytecode compile check across all .py files in blackchpok_ide
-    for py_file in sorted(pkg_dir.glob("*.py")):
+    # Compile without executing modules or writing bytecode. Unlike ast.parse,
+    # this checks context-dependent syntax (e.g. return outside a function).
+    sources = sorted(pkg_dir.glob("*.py"))
+    source_status = f"CHECKED_{len(sources)}" if sources else "NOT_CHECKED_NO_SOURCES"
+    for py_file in sources:
         try:
-            ast.parse(py_file.read_text(encoding='utf-8'), filename=py_file.name)
+            with tokenize.open(py_file) as source:
+                compile(source.read(), py_file.name, "exec", dont_inherit=True)
         except Exception as exc:
             errors.append(f"[SYNTAX/COMPILE] {py_file.name}: {type(exc).__name__}")
 
@@ -68,17 +75,22 @@ def run_startup_diagnostics(log_path: Path | None = None, *, publish=None) -> li
     ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     if errors:
         body = (f"=== BlackChpok IDE 3.1.0 DIAGNOSTIC ERRORS ({ts}) ===\n"
-                f"Ledger audit: {ledger_status}\n" + "\n\n".join(errors) + "\n")
+                f"Source compilation: {source_status}; ledger audit: {ledger_status}\n"
+                + "\n\n".join(errors) + "\n")
     else:
-        body = f"[{ts}] 0 diagnostic errors; ledger audit: {ledger_status}.\n"
+        body = (f"[{ts}] 0 diagnostic errors; source compilation: {source_status}; "
+                f"ledger audit: {ledger_status}.\n")
 
     def write_report():
         try:
             write_text_atomic(report_file, body)
         except Exception:
-            pass
-        if errors:
-            print(body, file=sys.stderr, flush=True)
+            logging.getLogger(__name__).warning("Startup diagnostic report could not be saved")
+        if errors and sys.stderr is not None:
+            try:
+                print(body, file=sys.stderr, flush=True)
+            except (OSError, ValueError):
+                logging.getLogger(__name__).warning("Startup diagnostic output unavailable")
 
     if publish is None:
         write_report()

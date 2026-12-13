@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: Reject malformed health mode and conflicting response framing; keep diagnostics unauthenticated.
 """Bounded, read-only loopback health client for the independent chain server.
 
 Health is diagnostic information, not authentication of the server, wallet
@@ -18,6 +20,7 @@ MODES = {"HISTORICAL_REVIEW_ONLY", "LOCAL_RELAY"}
 def validate_health(payload: dict) -> dict:
     if (type(payload) is not dict
             or payload.get("protocol") != HEALTH_PROTOCOL
+            or not isinstance(payload.get("mode"), str)
             or payload.get("mode") not in MODES
             or payload.get("activation_authorized") is not False):
         raise ValueError("Invalid chain health protocol.")
@@ -42,7 +45,7 @@ def read_chain_health(port: int = DEFAULT_PORT, *, timeout: float = 1.0) -> dict
     """Only query a fixed literal loopback endpoint; no proxies or redirects."""
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("Invalid chain port.")
-    if not 0 < timeout <= 5:
+    if type(timeout) not in (float, int) or not 0 < timeout <= 5:
         raise ValueError("Invalid health timeout.")
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
@@ -51,11 +54,16 @@ def read_chain_health(port: int = DEFAULT_PORT, *, timeout: float = 1.0) -> dict
         response = connection.getresponse()
         if response.status != 200 or response.getheader("Content-Type", "").split(";")[0].strip() != "application/json":
             raise ValueError("Unexpected health response.")
-        size = response.getheader("Content-Length")
-        if size is None or not 0 < int(size) <= MAX_RESPONSE:
+        lengths = response.headers.get_all("Content-Length", [])
+        if (response.headers.get_all("Transfer-Encoding", []) or len(lengths) != 1
+                or not lengths[0].isascii() or not lengths[0].isdigit()
+                or len(lengths[0]) > 5):
+            raise ValueError("Invalid health response framing.")
+        size = int(lengths[0])
+        if not 0 < size <= MAX_RESPONSE:
             raise ValueError("Invalid health response length.")
-        raw = response.read(MAX_RESPONSE + 1)
-        if len(raw) != int(size):
+        raw = response.read(size)
+        if len(raw) != size:
             raise ValueError("Incomplete health response.")
         return validate_health(json.loads(raw))
     except (OSError, ValueError, TypeError, http.client.HTTPException, RecursionError):

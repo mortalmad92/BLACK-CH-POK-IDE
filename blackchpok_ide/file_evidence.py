@@ -1,7 +1,10 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: Check opened file identity, content length and revision before claiming read evidence.
 """Read-only evidence for explicit workspace file operations."""
 from __future__ import annotations
 
 import hashlib
+import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,8 +20,8 @@ class FileState:
 
 def snapshot(root: Path, relative: str, *, max_bytes: int | None = None) -> FileState:
     """Hash regular files within the workspace, never follow an external target."""
-    root = Path(root).resolve()
     try:
+        root = Path(root).resolve()
         target = (root / relative).resolve()
         if not target.is_relative_to(root):
             return FileState(relative, "unavailable")
@@ -27,19 +30,28 @@ def snapshot(root: Path, relative: str, *, max_bytes: int | None = None) -> File
             return FileState(path, "missing")
         if not target.is_file():
             return FileState(path, "unavailable")
+        def revision(info):
+            return (info.st_dev, info.st_ino, info.st_size,
+                    info.st_mtime_ns, info.st_ctime_ns)
+
         before = target.stat()
         if max_bytes is not None and before.st_size > max_bytes:
             return FileState(path, "unavailable")
         digest = hashlib.sha256()
         total = 0
         with target.open("rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if not stat.S_ISREG(opened.st_mode) or revision(opened) != revision(before):
+                return FileState(path, "unavailable")
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 total += len(block)
                 if max_bytes is not None and total > max_bytes:
                     return FileState(path, "unavailable")
                 digest.update(block)
+            finished = os.fstat(stream.fileno())
         after = target.stat()
-        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+        if (revision(before) != revision(finished) or revision(finished) != revision(after)
+                or total != after.st_size):
             return FileState(path, "unavailable")
         return FileState(path, "present", digest.hexdigest(), after.st_size)
     except (OSError, RuntimeError, ValueError):
