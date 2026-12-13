@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: LIGHT-01/03: headless verified backup and restore commands with local password prompt.
 """Independent CLI: identity initialization, reachability service and economics."""
 from __future__ import annotations
 
@@ -51,6 +53,12 @@ def main(argv=None):
     cabinet = commands.add_parser("wallet", help="Open independent review-only wallet cabinet")
     cabinet.add_argument("--key", type=Path, required=True)
 
+    for name in ("wallet-backup", "wallet-restore"):
+        command = commands.add_parser(name, help="Copy a verified encrypted wallet without overwrite")
+        command.add_argument("--source", type=Path, required=True)
+        command.add_argument("--destination", type=Path, required=True)
+        command.add_argument("--expected-address")
+
     budget = commands.add_parser("forecast", help="Calculate proposed 20-year reward budgets")
     budget.add_argument("--minted-micro", type=int, required=True)
     budget.add_argument("--nodes", type=int, required=True)
@@ -101,6 +109,19 @@ def main(argv=None):
             from .cabinet import run
             return run(args.key)
 
+        if args.command in {"wallet-backup", "wallet-restore"}:
+            import getpass
+            import sys
+            from .wallet import copy_encrypted_wallet
+            if not sys.stdin.isatty():
+                raise PermissionError("Interactive password input required.")
+            identity = copy_encrypted_wallet(
+                args.source, args.destination, getpass.getpass("Wallet password: "),
+                expected_address=args.expected_address)
+            emit({"status": "ENCRYPTED_WALLET_COPIED", "address": identity,
+                  "activation_authorized": False, "broadcast_allowed": False})
+            return 0
+
         from cryptography.exceptions import InvalidSignature
         from . import transport
 
@@ -143,7 +164,10 @@ def main(argv=None):
                 server.serve_forever(poll_interval=0.5)
             return 0
 
-        # probe (default path)
+        # Reject a malformed pinned identity before entering watch mode.
+        import re
+        if not re.fullmatch(r"[0-9a-f]{64}", args.public):
+            raise ValueError("Pinned peer identity required.")
         while True:
             start = time.monotonic()
             try:

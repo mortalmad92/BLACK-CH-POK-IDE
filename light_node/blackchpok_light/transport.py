@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: LIGHT-04 SEC-01: validate pinned peer before dialing and enforce private service-key file.
 """Standalone challenge/response transport prototype for BlackChpok Light Node.
 
 Proof of possession and point-in-time reachability only. This is not DHT,
@@ -73,9 +75,10 @@ def load_key(path: Path):
         raise OSError("Existing service identity required.")
     with os.fdopen(os.open(path, flags), "rb") as stream:
         info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_size != 32:
+        if (not stat.S_ISREG(info.st_mode) or info.st_size != 32
+                or info.st_nlink != 1 or getattr(info, "st_file_attributes", 0) & 0x400):
             raise ValueError("Invalid identity file.")
-        if os.name == "posix" and info.st_mode & 0o077:
+        if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
             raise PermissionError("Identity file must be private (0600).")
         seed = stream.read(33)
     if len(seed) != 32:
@@ -120,6 +123,10 @@ def make_server(host: str, port: int, key):
 
 
 def probe(host: str, port: int, expected_public: str) -> dict:
+    if not isinstance(expected_public, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_public):
+        raise ValueError("Pinned peer identity required.")
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("Invalid peer port.")
     nonce = secrets.token_bytes(32)
     start = time.monotonic()
     with socket.create_connection((host, port), timeout=TIMEOUT) as sock:
@@ -139,6 +146,8 @@ def benchmark(host: str, port: int, expected_public: str, attempts: int = 3) -> 
         raise ValueError("Invalid sample count.")
     if not isinstance(expected_public, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_public):
         raise ValueError("Pinned peer identity required.")
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("Invalid peer port.")
     public = bytes.fromhex(expected_public)
     rtts, rates = [], []
     for _ in range(attempts):

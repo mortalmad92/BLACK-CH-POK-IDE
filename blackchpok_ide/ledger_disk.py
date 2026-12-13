@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: CHAIN-03 SEC-02: refuse replaced or concurrently changed ledger file during bounded read.
 """Bounded exact-byte ledger I/O, with optimistic conflict detection.
 
 The process lease serializes cooperating writers. Digest checks also detect
@@ -9,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 from pathlib import Path
 import tempfile
 
@@ -30,11 +33,24 @@ def _constant(_):
 
 def read_bytes(path: Path) -> bytes:
     path = Path(path)
-    if path.is_symlink() or not path.is_file():
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode) or getattr(before, "st_file_attributes", 0) & 0x400:
         raise OSError("Ledger file unavailable or unsupported.")
-    with path.open("rb") as stream:
+    if not 0 < before.st_size <= audit.MAX_LEDGER_BYTES:
+        raise ValueError("Invalid ledger file size.")
+    flags = (os.O_RDONLY | getattr(os, "O_BINARY", 0)
+             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    def revision(info):
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if not stat.S_ISREG(opened.st_mode) or revision(opened) != revision(before):
+            raise PermissionError("Ledger changed before read.")
         raw = stream.read(audit.MAX_LEDGER_BYTES + 1)
-    if not raw or len(raw) > audit.MAX_LEDGER_BYTES:
+        after = os.fstat(stream.fileno())
+    if revision(opened) != revision(after) or revision(after) != revision(path.lstat()):
+        raise PermissionError("Ledger changed during read.")
+    if not raw or len(raw) != after.st_size or len(raw) > audit.MAX_LEDGER_BYTES:
         raise ValueError("Invalid ledger file size.")
     return raw
 

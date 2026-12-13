@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: LIGHT-03: functional bilingual backup/restore controls and identity check before signing.
 """Small optional Tk wallet cabinet; all secrets stay local.
 
 Live balance and broadcast remain unavailable until a verified chain API
@@ -6,18 +8,18 @@ exists. The cabinet can create/unlock a spending key and sign review drafts.
 Bilingual labels (Ukrainian primary, English secondary) per product direction.
 """
 from pathlib import Path
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException
 import json
 
 
 def run(path: Path) -> int:
     import tkinter as tk
-    from tkinter import ttk, messagebox, simpledialog
+    from tkinter import ttk, messagebox, simpledialog, filedialog
     from . import wallet
 
     root = tk.Tk()
     root.title("BlackChpok Light · Wallet / Гаманець")
-    root.minsize(500, 380)
+    root.minsize(500, 460)
 
     frame = ttk.Frame(root, padding=18)
     frame.pack(fill="both", expand=True)
@@ -111,6 +113,41 @@ def run(path: Path) -> int:
         side="left"
     )
 
+    def backup_or_restore(restore: bool = False) -> None:
+        if restore:
+            selected = filedialog.askopenfilename(
+                parent=root, title="Зашифрована копія / Encrypted backup")
+        else:
+            selected = filedialog.asksaveasfilename(
+                parent=root, title="Резервна копія / Encrypted backup",
+                defaultextension=".pem")
+        if not selected:
+            return
+        password = simpledialog.askstring(
+            "Wallet", "Пароль гаманця / Wallet password:", show="*", parent=root)
+        if password is None:
+            return
+        try:
+            source, destination = (Path(selected), path) if restore else (path, Path(selected))
+            expected = addr.get() if addr.get().startswith("chpok1") else None
+            identity = wallet.copy_encrypted_wallet(source, destination, password,
+                                                     expected_address=expected)
+            if restore:
+                addr.set(identity)
+            messagebox.showinfo("Wallet",
+                "Зашифрований ключ збережено / Encrypted key saved.\n" + identity,
+                parent=root)
+        except (OSError, ValueError, TypeError) as exc:
+            messagebox.showerror("Wallet",
+                "Копіювання відхилено / Copy refused.\n" + str(exc), parent=root)
+
+    backups = ttk.Frame(frame)
+    backups.pack(fill="x", pady=4)
+    ttk.Button(backups, text="Резервна копія / Backup",
+               command=backup_or_restore).pack(side="left")
+    ttk.Button(backups, text="Відновити / Restore",
+               command=lambda: backup_or_restore(True)).pack(side="left", padx=5)
+
     ttk.Label(frame, text="Адреса одержувача / Recipient address").pack(anchor="w", pady=(10, 0))
     ttk.Entry(frame, textvariable=recipient).pack(fill="x")
 
@@ -129,7 +166,7 @@ def run(path: Path) -> int:
                 or not 0 < units <= wallet.CAP_MICRO
             ):
                 raise ValueError()
-        except (InvalidOperation, ValueError):
+        except (DecimalException, ValueError):
             messagebox.showerror(
                 "Wallet",
                 "Неприпустима сума.\nInvalid amount.",
@@ -150,6 +187,8 @@ def run(path: Path) -> int:
             return
         try:
             key = wallet.unlock(path, password)
+            if addr.get().startswith("chpok1") and wallet.address(key) != addr.get():
+                raise PermissionError("Wallet identity changed; reopen the wallet.")
             result = wallet.draft(key, recipient.get().strip(), int(units))
             dialog = tk.Toplevel(root)
             dialog.title("Підписана чернетка · НЕ транзакція / Signed draft · NOT a transaction")
