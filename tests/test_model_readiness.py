@@ -611,3 +611,62 @@ class NativeProviderImageTests(unittest.TestCase):
                     with self.assertRaises(llm_client.LLMError):
                         method([self.message("data:image/png;base64,%%%")])
                     opened.assert_not_called()
+
+
+class ImagePreparationSafetyTests(unittest.TestCase):
+    @staticmethod
+    def png(width,height,plain,*,interlace=0):
+        import struct
+        import zlib
+        def chunk(tag,data):
+            return struct.pack(">I",len(data))+tag+data+struct.pack(">I",zlib.crc32(tag+data)&0xffffffff)
+        return (b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",width,height,8,2,0,0,interlace))
+                +chunk(b"IDAT",zlib.compress(plain))+chunk(b"IEND",b""))
+
+    def test_png_decode_rejects_overlong_and_truncated_pixel_streams(self):
+        from blackchpok_ide import screenshot as s
+        for plain in (b"\0"*5,b"\0"*3,b"\x05\0\0\0"):
+            self.assertIsNone(s.decode_png(self.png(1,1,plain)))
+        self.assertEqual(s.decode_png(self.png(1,1,b"\0\x01\x02\x03")),(1,1,b"\x03\x02\x01\xff"))
+
+    def test_png_geometry_and_crc_before_decompression(self):
+        from blackchpok_ide import screenshot as s
+        with patch.object(s.zlib,"decompressobj") as decoder:
+            self.assertIsNone(s.decode_png(self.png(100000,100000,b"x")))
+            self.assertIsNone(s.decode_png(self.png(1,1,b"\0"*4,interlace=1)))
+            bad=bytearray(self.png(1,1,b"\0"*4))
+            bad[-1]^=1
+            self.assertIsNone(s.decode_png(bytes(bad)))
+            decoder.assert_not_called()
+
+    def test_small_geometry_reduction_does_not_read_past_buffer(self):
+        from blackchpok_ide import screenshot as s
+        result=s.shrink_png(4,4,b"\xff"*64,step=8)
+        self.assertEqual(result,(1,1,b"\xff"*4))
+
+    def test_attachment_reduction_never_overwrites_sibling(self):
+        import random
+        from blackchpok_ide import llm_client,screenshot
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/"photo.png"
+            sibling=path.with_name("photo.small.png")
+            sibling.write_bytes(b"keep")
+            raw=screenshot.to_png(32,32,random.Random(42).randbytes(32*32*4))
+            path.write_bytes(raw)
+            result=llm_client.image_message("fixture",[path],limit_mb=0.001)
+            self.assertEqual(result["content"][1]["type"],"image_url")
+            self.assertEqual(sibling.read_bytes(),b"keep")
+            self.assertEqual(path.read_bytes(),raw)
+
+    def test_attachment_read_and_output_limits_fail_explicitly(self):
+        from blackchpok_ide import llm_client, screenshot
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/"fixture.png"
+            path.write_bytes(b"x"*128)
+            with patch.object(screenshot,"MAX_PNG_BYTES",64):
+                with self.assertRaises(llm_client.LLMError):
+                    llm_client.image_message("",[path])
+            with self.assertRaises(llm_client.LLMError):
+                llm_client.image_message("",[path],limit_mb=0.00001)
+            with self.assertRaises(llm_client.LLMError):
+                llm_client.image_message("",[path.with_name("missing.png")])

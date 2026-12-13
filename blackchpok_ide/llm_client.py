@@ -1,5 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-02/05 Anthropic, Gemini and OpenAI SSE terminal state, tool identity and argument integrity.
+# Pass 46: bounded image preparation and no implicit sibling file writes.
 # Remaining: nonstreaming, embedded runtime, retry/cancellation, native Gemini thought signatures, context budget and caller integration.
 """Клієнт до LLM без зовнішніх залежностей (лише stdlib).
 
@@ -579,64 +580,53 @@ def image_mime(path: Path) -> str:
 
 def image_message(text: str, images: Iterable[str | Path],
                   *, limit_mb: float = 8.0) -> dict[str, Any]:
-    """Повідомлення з текстом і ЗОБРАЖЕННЯМИ (формат OpenAI vision).
-
-    Навіщо окрема функція. Мультимодальна локальна модель бачить картинку
-    лише тоді, коли вона передана як ``image_url`` з ``data:image/png;base64``.
-    Шлях до файлу модель НЕ читає: раніше агент отримував «Скріншот
-    збережено: C:\\…\\shot.png» і не міг подивитись, що там насправді.
-
-    Великі знімки (4K-екран) стискаємо: base64 від 8 МБ — це понад 10 МБ
-    у запиті, а локальний сервер такого не приймає. Тому зменшуємо через
-    ``screenshot.reduce_png`` до розумного розміру.
-    """
-    parts: list[dict[str, Any]] = []
-    body = (text or "").strip()
+    """Prepare selected images with bounded reads and no workspace writes."""
+    from .skill_security import read_bounded_bytes
+    from . import screenshot
+    import math
+    if (type(limit_mb) not in (int,float) or not math.isfinite(limit_mb)
+            or not 0<limit_mb<=8):
+        raise LLMError("Invalid image preparation budget")
+    limit=int(limit_mb*1024**2)
+    parts: list[dict[str, Any]]=[]
+    body=(text or "").strip()
     if body:
-        parts.append({"type": "text", "text": body})
+        parts.append({"type":"text","text":body})
+    count=total=0
     for item in images:
-        path = Path(item) if not isinstance(item, Path) else item
-        if not path.exists():
-            LOG.debug("Зображення не знайдено: %s", path)
-            continue
+        count+=1
+        if count>provider_adapters.MAX_INLINE_IMAGES:
+            raise LLMError("Too many image attachments")
         try:
-            raw = path.read_bytes()
-        except OSError:
-            continue
+            path=Path(item)
+            raw=read_bounded_bytes(path,path.parent,limit=screenshot.MAX_PNG_BYTES)
+        except (OSError,ValueError,TypeError,RuntimeError) as exc:
+            raise LLMError("Image attachment unavailable or exceeds read limit") from exc
         if not raw:
-            continue
-        payload = raw
-        mime = image_mime(path)
-        size_mb = len(raw) / (1024 ** 2)
-        if size_mb > limit_mb:
-            seen_png = _shrink_png(path, raw, limit_mb)
-            if seen_png is not None:
-                payload = seen_png
-                mime = "image/png"
-        encoded = base64.b64encode(payload).decode("ascii")
-        parts.append({
-            "type": "image_url",
-            "image_url": {"url": f"data:{mime};base64,{encoded}"},
-        })
-        LOG.info("Додано зображення до запиту: %s (%.2f МБ)",
-                 path.name, len(payload) / (1024 ** 2))
-    return {"role": "user", "content": parts}
+            raise LLMError("Empty image attachment")
+        mime=image_mime(path)
+        payload=raw
+        if len(raw)>limit:
+            payload=_shrink_png(path,raw,limit_mb)
+            if payload is None:
+                raise LLMError("Image cannot be reduced to the attachment limit")
+            mime="image/png"
+        total+=len(payload)
+        if total>provider_adapters.MAX_INLINE_TOTAL_BYTES:
+            raise LLMError("Combined image attachment limit exceeded")
+        encoded=base64.b64encode(payload).decode("ascii")
+        parts.append({"type":"image_url","image_url":{"url":f"data:{mime};base64,{encoded}"}})
+        LOG.info("Image attachment prepared (%.2f MiB)",len(payload)/1024**2)
+    return {"role":"user","content":parts}
 
 
 def _shrink_png(path: Path, raw: bytes, limit_mb: float) -> Optional[bytes]:
-    """Зменшити PNG до прийнятного розміру (через :mod:`screenshot`)."""
-    try:
-        from . import screenshot as shot
-    except ImportError:
+    """Reduce only captured bytes, never write a sibling .small.png file."""
+    from . import screenshot
+    result=screenshot.reduce_png(raw,target_mb=limit_mb)
+    if result==raw or len(result)>limit_mb*1024**2:
         return None
-    target = path.with_name(f"{path.stem}.small.png")
-    result = shot.shrink_png_file(path, target, limit_mb=limit_mb)
-    if not result:
-        return None
-    try:
-        return target.read_bytes()
-    except OSError:
-        return None
+    return result
 
 
 def strip_tool_json(content: str, tools: list[dict[str, Any]] | None = None) -> str:
