@@ -669,6 +669,10 @@ _STRINGS.update({
 })
 
 _STRINGS.update({
+    "guardian.npm_install": {"uk": "Встановити перевірені npm-пакети", "en": "Install reviewed npm packages"},
+    "guardian.npm_install_confirm": {"uk": "Встановити нове дерево node_modules із зафіксованих архівів registry.npmjs.org без запуску скриптів? Закрий інші процеси, які змінюють проєкт. Наявні залежності не призначені для заміни.", "en": "Install a fresh node_modules tree from locked registry.npmjs.org archives without running scripts? Close other processes that modify the workspace. Existing dependencies are not intended to be replaced."},
+    "guardian.npm_install_running": {"uk": "Guardian: підготовка перевірених npm-пакетів.", "en": "Guardian: staging reviewed npm packages."},
+    "guardian.npm_install_done": {"uk": "Guardian: встановлено {checked}/{total} перевірених пакетів без запуску скриптів. Це не гарантія безпеки виконання.", "en": "Guardian: installed {checked}/{total} reviewed packages without running scripts. This is not a guarantee of execution safety."},
     "guardian.npm_audit": {"uk": "Перевірити npm-архіви", "en": "Audit npm archives"},
     "guardian.npm_audit_confirm": {"uk": "Завантажити архіви з registry.npmjs.org відповідно до lock-файлу для перевірки? Реєстр отримає запити з назвами пакетів. Встановлення та виконання не відбуватимуться.", "en": "Download locked archives from registry.npmjs.org for inspection? The registry receives package-name requests. Nothing will be installed or executed."},
     "guardian.npm_audit_running": {"uk": "Guardian: перевірка npm-архівів виконується.", "en": "Guardian: npm archive audit running."},
