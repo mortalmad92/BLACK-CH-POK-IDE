@@ -1326,3 +1326,66 @@ class NativeLifetimeBoundaryTests(unittest.TestCase):
                 next(stream)
         self.assertEqual(rt._active_operation,"")
         self.assertFalse(rt.unload())
+
+
+class NativeDispatchOwnershipTests(unittest.TestCase):
+    def test_runtime_refuses_changed_model_under_dispatch_guard(self):
+        from blackchpok_ide.native import api,engine
+        with tempfile.TemporaryDirectory() as folder:
+            one=Path(folder)/"one"/"model.gguf"
+            two=Path(folder)/"two"/"model.gguf"
+            fake=SimpleNamespace(_lock=threading.RLock(),model_path=str(two),
+                                 generate=Mock(),generate_stream=Mock())
+            rt=api.NativeRuntime(manager=Mock(),engine=fake)
+            with self.assertRaises(engine.NativeInputError):
+                rt.generate("fixture",expected_model=str(one))
+            with self.assertRaises(engine.NativeInputError):
+                next(rt.generate_stream("fixture",expected_model=str(one)))
+            fake.generate.assert_not_called()
+            fake.generate_stream.assert_not_called()
+            self.assertEqual(rt._pending,0)
+
+    def test_bridge_binds_canonical_path_for_dispatch(self):
+        from blackchpok_ide.native import bridge
+        with tempfile.TemporaryDirectory() as folder:
+            model=Path(folder)/"fixture.gguf"
+            rt=SimpleNamespace(engine=SimpleNamespace(model_path=str(model)),
+                generate=Mock(return_value={"text":"ok","finish_reason":"stop","stats":{}}))
+            with patch.object(bridge,"_ensure_loaded",return_value=rt):
+                result=bridge.chat("fixture",model=str(model))
+            self.assertEqual(rt.generate.call_args.kwargs["expected_model"],str(model.resolve()))
+            self.assertEqual(result["model"],str(model.resolve()))
+
+    def test_runtime_stream_close_propagates_to_engine(self):
+        from blackchpok_ide.native import api,engine
+        closed=[]
+        def chunks(*args,**kwargs):
+            try:
+                yield engine.StreamChunk(text="fixture")
+            finally:
+                closed.append(True)
+        fake=SimpleNamespace(generate_stream=chunks)
+        rt=api.NativeRuntime(manager=Mock(),engine=fake)
+        stream=rt.generate_stream("fixture")
+        self.assertEqual(next(stream)["text"],"fixture")
+        stream.close()
+        self.assertEqual(closed,[True])
+        self.assertEqual(rt._pending,0)
+
+    def test_vision_cache_scope_clears_on_early_failure(self):
+        from blackchpok_ide.native import engine
+        context=SimpleNamespace(clear_cache=Mock())
+        with self.assertRaisesRegex(RuntimeError,"fixture"):
+            with engine.NativeEngine._vision_cache_scope(context,True):
+                raise RuntimeError("fixture")
+        context.clear_cache.assert_called_once()
+
+    def test_switch_does_not_unload_before_validating_target(self):
+        from blackchpok_ide.native import api
+        manager=Mock()
+        manager.get.return_value=None
+        fake=SimpleNamespace(unload=Mock())
+        rt=api.NativeRuntime(manager=manager,engine=fake)
+        with self.assertRaises(api.RuntimeError_):
+            rt.switch_model("missing")
+        fake.unload.assert_not_called()

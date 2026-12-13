@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-02/05 SEC-01 native dispatch identity, stream cleanup and token access.
+# Remaining: full model manager/embedding lifecycle, cancellation latency and hardware acceptance.
 """Runtime API BLACKCHPOK: єдина точка входу до рушія для решти IDE.
 
 Ідея: і інтерфейс, і агент, і тести звертаються до одного об'єкта
@@ -19,6 +22,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import logging
 import os
 import subprocess
@@ -205,19 +209,36 @@ class NativeRuntime:
 
     def unload_model(self) -> dict[str, Any]:
         had = self.engine.unload()
+        self._embedder=None
         return {"unloaded": had}
 
     def switch_model(self, path_or_key: str, **kwargs: Any) -> dict[str, Any]:
         """Перемкнути модель: вивантажити поточну й завантажити нову."""
-        self.engine.unload()
+        # load() already owns replacement; do not evict a working model
+        # before the requested entry has been validated.
         return self.load_model(path_or_key, **kwargs)
+
+    @contextmanager
+    def _dispatch_guard(self,expected_model):
+        """Recheck the selected model while retaining the engine lifetime lock."""
+        if expected_model is None:
+            yield
+            return
+        from .bridge import same_model
+        from .engine import NativeInputError
+        with self.engine._lock:
+            actual=self.engine.model_path
+            if not actual or not same_model(actual,expected_model):
+                raise NativeInputError("Native model changed before request dispatch")
+            yield
 
     # ── генерація ─────────────────────────────────────────────────────────
     def generate(self, messages: list[dict] | str, *, params: dict | SamplingParams | None = None,
                  tools: list[dict] | None = None,
                  timeout: float = DEFAULT_TIMEOUT,
                  on_text: Callable[[str], None] | None = None,
-                 should_stop: Callable[[], bool] | None = None) -> dict[str, Any]:
+                 should_stop: Callable[[], bool] | None = None,
+                 expected_model: str | None = None) -> dict[str, Any]:
         """Згенерувати відповідь (блокуюче) з тайм-аутом і телеметрією.
 
         Тайм-аут справді діє: він перетворюється у ``should_stop``, який
@@ -236,8 +257,9 @@ class NativeRuntime:
         self._enter("generate")
         started = time.perf_counter()
         try:
-            result = self.engine.generate(messages, params=settings, tools=tools,
-                                         on_text=on_text, should_stop=_stop)
+            with self._dispatch_guard(expected_model):
+                result = self.engine.generate(messages, params=settings, tools=tools,
+                                             on_text=on_text, should_stop=_stop)
             self._generation = result
             payload = {
                 "text": result.text,
@@ -249,7 +271,12 @@ class NativeRuntime:
             if deadline and time.monotonic() > deadline:
                 payload["timed_out"] = True
                 payload["timeout_s"] = float(timeout)
-            self._record("generate", started)
+            if payload.get("timed_out"):
+                payload["finish_reason"]="cancelled"
+                payload["tool_calls"]=[]
+            if payload["finish_reason"] not in ("stop","tool_calls","function_call"):
+                payload["tool_calls"]=[]
+            self._record("generate",started,error="" if payload["finish_reason"] in ("stop","tool_calls","function_call") else str(payload["finish_reason"]))
             return payload
         except EngineError as exc:
             self._record("generate", started, error=str(exc))
@@ -262,7 +289,8 @@ class NativeRuntime:
                         tools: list[dict] | None = None,
                         timeout: float = DEFAULT_TIMEOUT,
                         should_stop: Callable[[], bool] | None = None,
-                        known_tools: Iterable[str] | None = None
+                        known_tools: Iterable[str] | None = None,
+                        expected_model: str | None = None
                         ) -> Iterator[dict[str, Any]]:
         """Потокова генерація; кожен елемент — словник для JSON-відповіді.
 
@@ -291,31 +319,40 @@ class NativeRuntime:
         started = time.perf_counter()
         finished = False
         try:
-            for chunk in self.engine.generate_stream(
-                    messages, params=settings, tools=tools, should_stop=_stop,
-                    known_tools=known_tools):
-                if chunk.done:
-                    finished = True
-                    self._generation = GenerationResult(
-                        text="", tokens=chunk.tokens, stats=chunk.stats,
-                        finish_reason=chunk.finish_reason,
-                        tool_calls=chunk.tool_calls,
-                        model=self.engine.model_path)
-                    self._record("generate_stream", started)
-                    payload = {
-                        "done": True,
-                        "finish_reason": chunk.finish_reason,
-                        "stats": chunk.stats.to_dict(),
-                        "tool_calls": chunk.tool_calls,
-                        "tokens": chunk.tokens,
-                    }
-                    if deadline and time.monotonic() > deadline:
-                        payload["timed_out"] = True
-                        payload["timeout_s"] = float(timeout)
-                    yield payload
-                else:
-                    yield {"done": False, "text": chunk.text,
-                           "reasoning": chunk.reasoning}
+            with self._dispatch_guard(expected_model):
+                stream=self.engine.generate_stream(
+                    messages,params=settings,tools=tools,should_stop=_stop,
+                    known_tools=known_tools)
+                try:
+                    for chunk in stream:
+                        if not chunk.done:
+                            yield {"done":False,"text":chunk.text,"reasoning":chunk.reasoning}
+                            continue
+                        finished=True
+                        reason=chunk.finish_reason or "incomplete"
+                        calls=chunk.tool_calls
+                        timed_out=bool(deadline and time.monotonic()>deadline)
+                        if timed_out:
+                            reason="cancelled"
+                        if reason not in ("stop","tool_calls","function_call"):
+                            calls=[]
+                        self._generation=GenerationResult(
+                            text="",tokens=chunk.tokens,stats=chunk.stats,
+                            finish_reason=reason,tool_calls=calls,
+                            model=self.engine.model_path)
+                        payload={"done":True,"finish_reason":reason,
+                                 "stats":chunk.stats.to_dict(),"tool_calls":calls,
+                                 "tokens":chunk.tokens,"model":self._generation.model}
+                        if timed_out:
+                            payload.update(timed_out=True,timeout_s=float(timeout))
+                        self._record("generate_stream",started,
+                                     error="" if reason in ("stop","tool_calls","function_call") else reason)
+                        yield payload
+                        break
+                finally:
+                    close=getattr(stream,"close",None)
+                    if callable(close):
+                        close()
         except EngineError as exc:
             self._record("generate_stream", started, error=str(exc))
             raise
@@ -338,27 +375,34 @@ class NativeRuntime:
 
     # ── токени ────────────────────────────────────────────────────────────
     def tokenize(self, text: str, *, add_special: bool = True) -> dict[str, Any]:
-        tokenizer = self._tokenizer()
-        tokens = tokenizer.encode(text, add_special=add_special)
-        return {"tokens": tokens, "count": len(tokens),
-                "pieces": [tokenizer.token_text(token, skip_special=False)
-                           for token in tokens[:512]]}
+        with self.engine._lock:
+            tokenizer = self._tokenizer()
+            tokens = tokenizer.encode(text, add_special=add_special)
+            return {"tokens": tokens, "count": len(tokens),
+                    "pieces": [tokenizer.token_text(token, skip_special=False)
+                               for token in tokens[:512]]}
 
     def detokenize(self, tokens: Sequence[int], *, skip_special: bool = True) -> dict[str, Any]:
-        tokenizer = self._tokenizer()
-        return {"text": tokenizer.decode([int(token) for token in tokens],
-                                        skip_special=skip_special)}
+        with self.engine._lock:
+            tokenizer = self._tokenizer()
+            return {"text": tokenizer.decode([int(token) for token in tokens],
+                                            skip_special=skip_special)}
 
     def count_tokens(self, text: str, *, add_special: bool = False) -> dict[str, Any]:
         """Точний підрахунок токенів моделі (не оцінка по символах)."""
         engine = self.engine
-        model = getattr(engine, "model", None)
-        tokenizer = getattr(model, "tokenizer", None) if model else None
-        if tokenizer is None:
-            return {"count": 0, "exact": False,
-                    "reason": "модель не завантажена — точний підрахунок неможливий"}
-        return {"count": tokenizer.count(text, add_special=add_special), "exact": True,
-                "vocab": tokenizer.size}
+        # Frequent estimates must not wait behind GPU generation.
+        if not engine._lock.acquire(blocking=False):
+            return {"count":0,"exact":False,"reason":"Native engine busy"}
+        try:
+            model=getattr(engine,"model",None)
+            tokenizer=getattr(model,"tokenizer",None) if model else None
+            if tokenizer is None:
+                return {"count":0,"exact":False,"reason":"Native model unavailable"}
+            return {"count":tokenizer.count(text,add_special=add_special),"exact":True,
+                    "vocab":tokenizer.size}
+        finally:
+            engine._lock.release()
 
     def _tokenizer(self):
         model = getattr(self.engine, "model", None)

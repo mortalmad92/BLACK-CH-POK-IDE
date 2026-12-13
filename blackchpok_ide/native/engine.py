@@ -923,21 +923,25 @@ class NativeEngine:
                  stop: tuple[str, ...] | None = None) -> GenerationResult:
         """Згенерувати відповідь (блокуюче); токени йдуть у ``on_text``."""
         with self._lock:
-            result = GenerationResult(model=self.model_path)
-            for chunk in self.generate_stream(
-                    messages, params=params, tools=tools, should_stop=should_stop,
-                    stop=stop):
-                if chunk.text:
-                    result.text += chunk.text
-                    if on_text is not None:
-                        on_text(chunk.text)
-                if chunk.reasoning and on_reasoning is not None:
-                    on_reasoning(chunk.reasoning)
-                if chunk.done:
-                    result.stats = chunk.stats
-                    result.finish_reason = chunk.finish_reason
-                    result.tokens = chunk.tokens
-                    result.tool_calls = chunk.tool_calls
+            result=GenerationResult(model=self.model_path,finish_reason="incomplete")
+            stream=self.generate_stream(messages,params=params,tools=tools,
+                                        should_stop=should_stop,stop=stop)
+            try:
+                for chunk in stream:
+                    if chunk.text:
+                        result.text+=chunk.text
+                        if on_text is not None:
+                            on_text(chunk.text)
+                    if chunk.reasoning and on_reasoning is not None:
+                        on_reasoning(chunk.reasoning)
+                    if chunk.done:
+                        result.stats=chunk.stats
+                        result.finish_reason=chunk.finish_reason
+                        result.tokens=chunk.tokens
+                        result.tool_calls=chunk.tool_calls
+                        break
+            finally:
+                stream.close()
             return result
 
     def generate_stream(self, messages: list[dict] | str, *,
@@ -949,6 +953,15 @@ class NativeEngine:
         with self._model_access("generate"):
             yield from self._generate_stream_locked(messages,params=params,tools=tools,
                 should_stop=should_stop,stop=stop,known_tools=known_tools)
+
+    @staticmethod
+    @contextmanager
+    def _vision_cache_scope(context,active):
+        try:
+            yield
+        finally:
+            if active:
+                context.clear_cache()
 
     def _generate_stream_locked(self, messages: list[dict] | str, *,
                         params: SamplingParams | None = None,
@@ -1001,7 +1014,7 @@ class NativeEngine:
             raise NativeInputError(f"Native prompt does not fit context ({len(prompt_tokens)}/{budget})")
         stats = GenerationStats(prompt_tokens=len(prompt_tokens))
         started = time.perf_counter()
-        with context._lock:                            # noqa: SLF001 - спільний м'ютекс
+        with context._lock, self._vision_cache_scope(context,bool(image_blobs)):
             context.reset_cancel()
             if should_stop is not None and should_stop():
                 stats.cancelled=True
@@ -1189,9 +1202,6 @@ class NativeEngine:
             finally:
                 stats.decode_ms = (time.perf_counter() - decode_started) * 1000.0
                 chain.free()
-                if image_blobs:
-                    # Image embeddings are not represented by text-cache IDs.
-                    context.clear_cache()
 
         stats.generated_tokens = len(produced)
         stats.total_ms = (time.perf_counter() - started) * 1000.0

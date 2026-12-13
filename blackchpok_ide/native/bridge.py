@@ -116,6 +116,15 @@ def _ensure_loaded(model: str = "") -> NativeRuntime:
     return rt
 
 
+def _dispatch_identity(rt,target):
+    from .engine import NativeInputError
+    actual=str(rt.engine.model_path or "")
+    if not actual or (target and not same_model(actual,target)):
+        raise NativeInputError("Native model changed during request preparation")
+    # Freeze an explicit path rather than retaining a potentially ambiguous key.
+    return str(Path(actual).resolve())
+
+
 def prepare_context(model: str = "") -> int:
     """Load the selected local model before sizing an actual agent request."""
     rt = _ensure_loaded(model)
@@ -171,6 +180,7 @@ def chat(
     (заміряно ``tools/check_stability.py``: 600 і 855 с із ``active 1``).
     Тепер виклик передає власний тайм-аут із налаштувань.
     """
+    target=(model or pending_model() or "").strip()
     if require_loaded:
         # Remote provider work must not trigger model load or eviction.
         # Host must hold the shared model lifecycle/admission boundary.
@@ -179,7 +189,8 @@ def chat(
                 or not same_model(rt.engine.model_path, model)):
             raise EngineError("Requested preloaded model unavailable")
     else:
-        rt = _ensure_loaded(model)
+        rt = _ensure_loaded(target)
+    identity=_dispatch_identity(rt,target)
     started = time.perf_counter()
     payload_in = rt.generate(
         messages,
@@ -187,6 +198,7 @@ def chat(
         tools=tools,
         should_stop=should_stop,
         timeout=float(timeout) if timeout and timeout > 0 else 0.0,
+        expected_model=identity,
     )
     text = payload_in.get("text") or ""
     text, reasoning = _split_thinking(text)
@@ -206,7 +218,7 @@ def chat(
         "id": f"native-{int(started * 1000)}",
         "object": "chat.completion",
         "created": int(started),
-        "model": rt.engine.model_path,
+        "model": identity,
         "choices": [
             {
                 "index": 0,
@@ -252,7 +264,9 @@ def chat_stream(
     звичайною відповіддю, і файл не створювався (заміряно: «створи файл
     hello.py…» → 11 с, порожня тека, у чаті сирий JSON).
     """
-    rt = _ensure_loaded(model)
+    target=(model or pending_model() or "").strip()
+    rt = _ensure_loaded(target)
+    identity=_dispatch_identity(rt,target)
     pending = ""
     phase = "prefix"
     text_parts: list[str] = []
@@ -264,7 +278,8 @@ def chat_stream(
     stream=rt.generate_stream(
             messages, params=_params(temperature, max_tokens), tools=tools,
             should_stop=should_stop, known_tools=known_tools,
-            timeout=float(timeout) if timeout and timeout > 0 else 0.0)
+            timeout=float(timeout) if timeout and timeout > 0 else 0.0,
+            expected_model=identity)
     try:
         for chunk in stream:
             if chunk.get("done"):
@@ -332,7 +347,7 @@ def chat_stream(
         "id": f"native-stream-{int(started * 1000)}",
         "object": "chat.completion",
         "created": int(started),
-        "model": rt.engine.model_path,
+        "model": identity,
         "choices": [
             {
                 "index": 0,
