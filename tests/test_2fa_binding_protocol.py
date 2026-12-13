@@ -517,9 +517,13 @@ class BindingProtocolTests(unittest.TestCase):
         from types import SimpleNamespace
         from blackchpok_ide import swarm_p2p, chain_control as control
         node = SimpleNamespace(chain=self.chain, verification=SimpleNamespace(eligible=False))
-        first = swarm_p2p.SwarmP2PEngine(node, port=0, relay_only=True)
-        self.assertTrue(first.start())
+        with patch.object(swarm_p2p.random, "randint", side_effect=AssertionError("random port")):
+            first = swarm_p2p.SwarmP2PEngine(node, port=0, relay_only=True)
+            self.assertEqual(first.port, 0)
+            self.assertTrue(first.start())
         try:
+            self.assertGreater(first.port, 0)
+            self.assertEqual(first.port, first._server.socket.getsockname()[1])
             second = swarm_p2p.SwarmP2PEngine(node, port=first.port, relay_only=True,
                                              authenticated_control=True)
             with patch.object(control, "native_session") as native:

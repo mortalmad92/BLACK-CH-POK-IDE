@@ -15,7 +15,7 @@ from .chain_client import HEALTH_PROTOCOL, read_chain_health
 import signal
 
 from . import chain_process, ledger_audit, swarm_mesh, chain_control
-from .chain_http import LocalChainHTTPServer as ReviewHTTPServer, control_response
+from .chain_http import LocalChainHTTPServer as ReviewHTTPServer, control_response, install_bounded_input
 
 
 def review_handler(directory: Path, control=None):
@@ -29,6 +29,7 @@ def review_handler(directory: Path, control=None):
         def setup(self):
             self.request.settimeout(3)
             super().setup()
+            install_bounded_input(self)
 
         def _reply(self, code, payload):
             raw = json.dumps(payload, sort_keys=True).encode("utf-8")
@@ -39,6 +40,8 @@ def review_handler(directory: Path, control=None):
             self.wfile.write(raw)
 
         def do_GET(self):
+            if isinstance(self.server, ReviewHTTPServer) and not self.server.admit(self.request):
+                return
             if self.path not in ("/health", "/swarm/status"):
                 self._reply(404, {"error": "not found"})
                 return
@@ -50,6 +53,8 @@ def review_handler(directory: Path, control=None):
                 return
             try:
                 response = control_response(self, control, health)
+            except TimeoutError:
+                return
             except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
                 self._reply(403, {"error": "Control request refused"})
                 return

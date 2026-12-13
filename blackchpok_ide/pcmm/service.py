@@ -131,7 +131,7 @@ WEB_FACT_FRESH_HOURS = 12.0
 def _is_stale_web_fact(memory: Any, *, now: float | None = None) -> bool:
     source = str(getattr(memory, "source", "") or "").strip().lower()
     tags = [str(t).strip().lower() for t in (getattr(memory, "tags", ()) or ())]
-    if source != "????????" and "????????" not in tags:
+    if source != "інтернет" and "інтернет" not in tags:
         return False
     updated = float(getattr(memory, "updated_at", 0) or getattr(memory, "created_at", 0) or 0)
     if updated <= 0:
@@ -378,6 +378,8 @@ class Neuromesh:
         state = {"errors": 0}
 
         def accept(memory: Any) -> bool:
+            if effective_kinds is not None and getattr(memory, "kind", "") not in effective_kinds:
+                return False
             if _is_archive_dump(memory):
                 # Архівний дамп («Вивільнено з контексту. read_file: …») — це
                 # слід розмови, а не знання. У промпті він витісняє правила
