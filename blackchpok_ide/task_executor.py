@@ -1,5 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-02 completion identity and durable acceptance, preserve uncertainty on failed persistence.
+# Pass 42: report actual stop/resume persistence and fence automatic retry chat scope.
 # Remaining: full asynchronous lifecycle and runner retry integration, real local model acceptance.
 """Виконавець плану: веде чергу крок за кроком реальними діями агента.
 
@@ -610,6 +611,8 @@ class QueueExecutor:
             return False
         if self.on_run_step is None or self.queue.storage_fault or self.queue.paused or self.queue.running_id!=task.id or not task.active:
             return False
+        if self.chat_id_provider is not None and (not self.chat_id() or task.chat_id!=self.chat_id()):
+            return False
         task.attempts = int(task.attempts or 0) + 1
         task.add_history("retry", f"повтор {task.attempts} із підказкою: {reason[:120]}")
         self.current_id = task.id
@@ -626,6 +629,11 @@ class QueueExecutor:
             "read-only tools. Report the actual outcome."
         )
         self._notify(f"Крок {self._label(task)}: повторюю з підказкою.")
+        if (self.queue.storage_fault or self.queue.paused or self.queue.running_id!=task.id
+                or not task.active or self.queue.get(task.id) is not task
+                or (self.chat_id_provider is not None and task.chat_id!=self.chat_id())):
+            self._pause_uncertain_dispatch(task)
+            return True
         try:
             started = self.on_run_step(task, prompt)
         except Exception as exc:  # noqa: BLE001
@@ -673,14 +681,17 @@ class QueueExecutor:
         self.stopped = True
         self.current_id = ""
         if task is not None:
-            self.queue.mark_paused(task.id, reason)
+            saved=self.queue.mark_paused(task.id, reason)
             self._changed()
-            return True
+            if not saved:
+                self._notify("Queue stop persistence unconfirmed / Збереження зупинки не підтверджено")
+            return saved
         if not self.queue.paused:
-            self.queue.set_paused(True)
-            self._notify("Чергу поставлено на паузу.")
+            saved=self.queue.set_paused(True)
+            self._notify("Чергу поставлено на паузу." if saved else
+                         "Queue pause persistence unconfirmed / Збереження паузи не підтверджено")
             self._changed()
-            return True
+            return saved
         return False
 
     def resume(self) -> bool:
@@ -691,7 +702,10 @@ class QueueExecutor:
         changed = False
         self.stopped = False
         if self.queue.paused:
-            self.queue.set_paused(False)
+            if not self.queue.set_paused(False):
+                self.stopped=True
+                self._notify("Queue resume persistence unconfirmed / Збереження продовження не підтверджено")
+                return False
             changed = True
         # Призупинені кроки повертаємо в чергу: користувач натиснув
         # «Продовжити» — це і є згода виконувати їх далі.
@@ -701,6 +715,10 @@ class QueueExecutor:
                 continue
             if task.status==queue_engine.PAUSED and self.queue.retry(task.id):
                 changed=True
+        if self.queue.storage_fault:
+            self.stopped=True
+            self._notify("Queue resume persistence unconfirmed / Збереження продовження не підтверджено")
+            return False
         if changed:
             self._notify("Виконання продовжено.")
             self._changed()

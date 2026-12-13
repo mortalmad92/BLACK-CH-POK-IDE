@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-02 graph admission, recovery and actual dispatch/stage persistence result.
-# Remaining: cross-process atomicity, hot-sync reconciliation and complete mutation/caller audit.
+# Pass 42: exact append-only external queue reconciliation and durable pause results.
+# Remaining: cross-process atomicity and complete mutation/caller audit.
 """Черга завдань агента: послідовне виконання запитів без ручного запуску.
 
 Ідея: користувач складає список задач («прогнати тести», «оновити README»),
@@ -11,6 +12,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import logging
@@ -333,6 +335,8 @@ class TaskQueue:
         self.on_change: Optional[Callable[[], None]] = None
         self._save_lock = threading.RLock()
         self._disk_revision=None
+        self._disk_rows=()
+        self._disk_paused=False
         self._storage_fault=False
         self._load()
 
@@ -398,7 +402,19 @@ class TaskQueue:
             except (TypeError,ValueError,AttributeError,KeyError,OverflowError):
                 self._storage_fault=True
         self.tasks=restored
-        self.paused=self._storage_fault or (isinstance(data,dict) and bool(data.get("paused")))
+        paused=data.get("paused",False) if isinstance(data,dict) else False
+        if type(paused) is not bool:
+            self._storage_fault=True
+        if not self._storage_fault:
+            self._disk_rows=self._row_digests(raw)
+            self._disk_paused=paused
+        self.paused=self._storage_fault or paused is True
+
+    @staticmethod
+    def _row_digests(rows):
+        return tuple(hashlib.sha256(json.dumps(row,sort_keys=True,ensure_ascii=False,
+                     separators=(",",":"),allow_nan=False,default=str).encode("utf-8")).digest()
+                     for row in rows)
 
     def _revision(self):
         try:
@@ -453,6 +469,8 @@ class TaskQueue:
                             os.fsync(fd)
                         finally:
                             os.close(fd)
+                self._disk_rows=self._row_digests(payload["tasks"])
+                self._disk_paused=payload["paused"]
                 self._mark_own_disk_write()
                 return True
             except (OSError,ValueError,TypeError,RecursionError) as exc:
@@ -1058,6 +1076,12 @@ class TaskQueue:
                 items=raw if isinstance(raw,list) else raw.get("tasks") if isinstance(raw,dict) else None
                 if type(items) is not list or len(items)>MAX_QUEUE_TASKS:
                     raise ValueError("Invalid external queue")
+                paused=raw.get("paused",False) if isinstance(raw,dict) else False
+                if type(paused) is not bool or paused!=self._disk_paused:
+                    raise ValueError("External queue pause changed")
+                digests=self._row_digests(items)
+                if digests[:len(self._disk_rows)]!=self._disk_rows:
+                    raise ValueError("External queue modified existing rows")
                 known={t.id for t in self.tasks}
                 seen=set()
                 added=[]
@@ -1071,7 +1095,12 @@ class TaskQueue:
                         # External append cannot import prior acceptance or
                         # a worker's receipts into the running IDE.
                         if (task.status!=PENDING or task.recovery_required
-                                or task.operation_scope or task.attempts or task.result_files):
+                                or task.operation_scope or task.operation_workspace
+                                or task.operation_chat_id or task.operation_dispatch_id
+                                or task.attempts or task.result_files or task.files_changed
+                                or task.history or task.result or task.error or task.current_step
+                                or task.started_at or task.finished_at
+                                or task.operation_summary.get("status")!="not_started"):
                             raise ValueError("External task is not a fresh request")
                         added.append(task)
                 if not known.issubset(seen) or len(self.tasks)+len(added)>MAX_QUEUE_TASKS:
@@ -1079,9 +1108,12 @@ class TaskQueue:
                 if self._revision()!=revision:
                     raise OSError("External queue changed")
                 self._disk_revision=revision
+                self._disk_rows=digests
+                self._disk_paused=paused
                 if added:
                     self.tasks.extend(added)
-                    self._changed()
+                    if not self._changed():
+                        return 0
                 return len(added)
             except (OSError,ValueError,TypeError,AttributeError,KeyError,OverflowError,RecursionError):
                 self.paused=True
@@ -1251,7 +1283,7 @@ class TaskQueue:
     def mark_paused(self, task_id: str, reason: str = "") -> bool:
         """Призупинити задачу (зупинка користувачем, не помилка)."""
         task = self.get(task_id)
-        if task is None:
+        if task is None or task.status not in (*ACTIVE_STATUSES,PENDING,PAUSED) or self._storage_fault:
             return False
         if task.active:
             # A stopped worker may already have produced an unconfirmed effect.
@@ -1264,8 +1296,7 @@ class TaskQueue:
         task.add_history("paused", reason or "зупинено користувачем")
         if self.running_id == task_id:
             self.running_id = ""
-        self._changed()
-        return True
+        return self._changed()
 
     def cancel(self, task_id: str) -> bool:
         task = self.get(task_id)
@@ -1361,9 +1392,9 @@ class TaskQueue:
     def storage_fault(self) -> bool:
         return self._storage_fault
 
-    def set_paused(self, paused: bool) -> None:
+    def set_paused(self, paused: bool) -> bool:
         self.paused = self._storage_fault or bool(paused)
-        self._changed()
+        return self._changed()
 
     def toggle_paused(self) -> bool:
         self.set_paused(not self.paused)

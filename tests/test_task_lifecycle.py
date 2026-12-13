@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: pass 42 append-only queue and pause persistence regression fixtures.
+# Remaining: pre-existing lifecycle tests and physical dispatch acceptance.
 """State/evidence tests independent of providers and GUI."""
 import unittest
 from types import SimpleNamespace
@@ -555,3 +558,64 @@ class QueueOperationContextTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExternalQueueReconciliationTests(unittest.TestCase):
+    def test_external_append_preserves_original_rows(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import queue_engine as q
+        with TemporaryDirectory() as folder:
+            path=Path(folder)/"queue.json"
+            queue=q.TaskQueue(path)
+            first=queue.add("Inspect first",chat_id="one")
+            data=json.loads(path.read_text(encoding="utf-8"))
+            new=q.QueueTask(text="Inspect second",chat_id="one")
+            data["tasks"].append(new.to_dict())
+            path.write_text(json.dumps(data),encoding="utf-8")
+            self.assertEqual(queue._hot_sync_disk(),1)
+            self.assertFalse(queue.storage_fault)
+            self.assertEqual([task.id for task in queue.tasks],[first.id,new.id])
+
+    def test_external_mutation_or_pause_change_blocks_reconciliation(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import queue_engine as q
+        for change in ("task","pause","order"):
+            with self.subTest(change=change), TemporaryDirectory() as folder:
+                path=Path(folder)/"queue.json"
+                queue=q.TaskQueue(path)
+                first=queue.add("Inspect first",chat_id="one")
+                queue.add("Inspect second",chat_id="one")
+                data=json.loads(path.read_text(encoding="utf-8"))
+                if change=="task":
+                    data["tasks"][0]["chat_id"]="different"
+                elif change=="pause":
+                    data["paused"]=True
+                else:
+                    data["tasks"].reverse()
+                changed=json.dumps(data)
+                path.write_text(changed,encoding="utf-8")
+                self.assertIsNone(queue.next_pending(chat_id="one"))
+                self.assertTrue(queue.storage_fault)
+                self.assertEqual(first.chat_id,"one")
+                self.assertEqual(path.read_text(encoding="utf-8"),changed)
+
+    def test_stop_does_not_claim_durable_pause_after_external_change(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import queue_engine as q, task_executor
+        with TemporaryDirectory() as folder:
+            path=Path(folder)/"queue.json"
+            queue=q.TaskQueue(path)
+            task=queue.add("Inspect output")
+            queue.mark_running(task.id)
+            executor=task_executor.QueueExecutor(queue)
+            executor.current_id=task.id
+            path.write_text('{"tasks":[],"paused":false}',encoding="utf-8")
+            self.assertFalse(executor.stop())
+            self.assertTrue(queue.storage_fault)
+            self.assertTrue(task.recovery_required)
+            self.assertEqual(path.read_text(encoding="utf-8"),'{"tasks":[],"paused":false}')
