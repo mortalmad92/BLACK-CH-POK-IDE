@@ -45,6 +45,49 @@ class GuardianTests(unittest.TestCase):
         self.assertIsNotNone(book.get("imported"))
         self.assertIsNone(book.get_approved("imported"))
 
+    def test_downloaded_zip_rejects_directory_aliases_before_staging(self):
+        import zipfile
+        from blackchpok_ide.guardian_skill_import import import_zip
+        source = self.root / "download.zip"
+        for entries in (("docs/a.md", "DOCS/b.md"),
+                        ("docs/a.md", "ｄｏｃｓ/b.md"),
+                        ("docs//", "docs/a.md")):
+            with self.subTest(entries=entries):
+                with zipfile.ZipFile(source, "w") as archive:
+                    archive.writestr("SKILL.md", self.clean)
+                    for name in entries:
+                        archive.writestr(name, "" if name.endswith("/") else "fixture")
+                original = source.read_bytes()
+                with self.assertRaises(PermissionError):
+                    import_zip(self.root, source)
+                self.assertEqual(source.read_bytes(), original)
+                self.assertEqual(list(self.path.parent.parent.iterdir()), [self.path.parent])
+
+    def test_local_bundle_rejects_distinct_unicode_directory_aliases(self):
+        # Full-width characters permit distinct dirs on ordinary Windows and
+        # POSIX filesystems but normalize to the same portable path.
+        for name in ("docs", "ｄｏｃｓ"):
+            folder = self.path.parent / name
+            folder.mkdir()
+            (folder / ("a.md" if name == "docs" else "b.md")).write_text("fixture", encoding="utf-8")
+        with self.assertRaises(PermissionError):
+            skill_security.read_skill_bundle(self.path, self.root)
+
+    def test_local_bundle_accepts_consistent_directory_spelling(self):
+        folder = self.path.parent / "docs"
+        folder.mkdir()
+        (folder / "a.md").write_text("first fixture", encoding="utf-8")
+        (folder / "b.md").write_text("second fixture", encoding="utf-8")
+        _, review, _ = skill_security.read_skill_bundle(self.path, self.root)
+        self.assertIn("docs/a.md", review)
+        self.assertIn("docs/b.md", review)
+
+    def test_portable_path_rejects_empty_trailing_parts_and_reserved_names(self):
+        for name in ("docs//", "docs/../a.md", "docs/CON.txt",
+                     "docs/ａ／ｂ.md", "docs/LPT².txt"):
+            with self.subTest(name=name), self.assertRaises(PermissionError):
+                skill_security.portable_bundle_parts(name)
+
     def test_downloaded_zip_rejects_unsafe_attachment_and_traversal(self):
         import zipfile
         from blackchpok_ide.guardian_skill_import import import_zip
@@ -471,7 +514,8 @@ class GuardianDependencyTests(unittest.TestCase):
         from blackchpok_ide.guardian_dependencies import review_wheel
         for entries in (("A.py", "a.py"), ("pkg", "pkg/module.py"),
                         ("pkg/module.py", "pkg"), ("CON.txt",), ("dir/ＮＵＬ.txt",),
-                        ("dir/ａ／ｂ.py",)):
+                        ("dir/ａ／ｂ.py",), ("pkg/a.py", "PKG/b.py"),
+                        ("pkg/a.py", "ｐｋｇ/b.py"), ("pkg//",)):
             with self.subTest(entries=entries):
                 path = self.root / "fixture-1.0-py3-none-any.whl"
                 with zipfile.ZipFile(path, "w") as archive:

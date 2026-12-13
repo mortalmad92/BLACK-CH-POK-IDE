@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: SEC-01 reusable verified Windows reader for streaming and bounded reads.
+# Scope: SEC-01 verified Windows reader and portable skill path spelling fences.
 """BlackChpok Guardian: bounded static checks for untrusted skill text and commands.
 
 This is a conservative first-line policy, not a malware verdict, sandbox, or
@@ -280,6 +280,43 @@ def custom_code_findings(code: str) -> tuple[str, ...]:
 _TEXT_ATTACHMENTS = frozenset({".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".csv"})
 MAX_BUNDLE_ENTRIES = 64
 MAX_BUNDLE_DEPTH = 4
+MAX_PORTABLE_PREFIXES = 65536
+_PORTABLE_RESERVED = re.compile(r"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$)(?:\.|$)", re.I)
+
+
+def portable_bundle_parts(name: str) -> tuple[str, ...]:
+    """Validate both original and normalized path components before staging."""
+    if type(name) is not str or not name or len(name) > 4096:
+        raise PermissionError("bundle-invalid-name")
+    # Permit one explicit archive directory marker, not ambiguous empty parts.
+    original = (name[:-1] if name.endswith("/") else name).split("/")
+    if len(original) > 64:
+        raise PermissionError("bundle-invalid-name")
+    normalized = tuple(unicodedata.normalize("NFKC", p).casefold() for p in original)
+    for part in (*original, *normalized):
+        if (part in ("", ".", "..") or part.rstrip(" .") != part
+                or any(c in part for c in '/\\:<>|?*"')
+                or _PORTABLE_RESERVED.match(part)
+                or any(unicodedata.category(c).startswith("C") for c in part)):
+            raise PermissionError("bundle-invalid-name")
+    return normalized
+
+
+def record_portable_spelling(spellings: dict, original: tuple[str, ...],
+                             key: tuple[str, ...]) -> None:
+    """Reject aliases at every path prefix, including implicit directories."""
+    if len(original) != len(key):
+        raise PermissionError("bundle-invalid-name")
+    for index in range(1, len(key) + 1):
+        prefix, spelling = key[:index], original[:index]
+        previous = spellings.get(prefix)
+        if previous is not None:
+            if previous != spelling:
+                raise PermissionError("bundle-path-alias")
+        else:
+            if len(spellings) >= MAX_PORTABLE_PREFIXES:
+                raise PermissionError("bundle-entry-limit")
+            spellings[prefix] = spelling
 
 
 def read_skill_bundle(path: Path, root: Path) -> tuple[str, str, str]:
@@ -287,7 +324,10 @@ def read_skill_bundle(path: Path, root: Path) -> tuple[str, str, str]:
     entry = checked_skill_path(path, root)
     main = read_skill_text(entry, root)
     records={entry.name:main}
-    folded={unicodedata.normalize("NFC",entry.name).casefold()}
+    spellings = {}
+    key = portable_bundle_parts(entry.name)
+    record_portable_spelling(spellings, (entry.name,), key)
+    folded = {key}
     count = 0
     size = len(main.encode("utf-8"))
     pending = [(entry.parent, 0)]
@@ -300,10 +340,14 @@ def read_skill_bundle(path: Path, root: Path) -> tuple[str, str, str]:
                 if count > MAX_BUNDLE_ENTRIES:
                     raise PermissionError("bundle-entry-limit")
                 item = checked_skill_path(Path(child.path), root)
-                if item == entry:
+                if folder == entry.parent and item.name == entry.name:
                     continue
-                if any(unicodedata.category(c).startswith("C") for c in item.name):
-                    raise PermissionError("bundle-invalid-name")
+                name=item.relative_to(entry.parent).as_posix()
+                alias=portable_bundle_parts(name)
+                record_portable_spelling(spellings, tuple(name.split("/")), alias)
+                if alias in folded:
+                    raise PermissionError("bundle-path-alias")
+                folded.add(alias)
                 info = item.lstat()
                 if stat.S_ISDIR(info.st_mode):
                     if depth >= MAX_BUNDLE_DEPTH:
@@ -316,11 +360,6 @@ def read_skill_bundle(path: Path, root: Path) -> tuple[str, str, str]:
                 size += len(content.encode("utf-8"))
                 if size > MAX_SKILL_BYTES:
                     raise PermissionError("bundle-size-limit")
-                name=item.relative_to(entry.parent).as_posix()
-                alias=unicodedata.normalize("NFC",name).casefold()
-                if alias in folded:
-                    raise PermissionError("bundle-path-alias")
-                folded.add(alias)
                 records[name]=content
     ordered = sorted(records.items())
     identity = json.dumps(ordered, ensure_ascii=False, separators=(",", ":"))

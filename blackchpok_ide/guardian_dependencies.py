@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: SEC-01 exact wheel snapshot read, bounded archive paths/directory entries and bounded staged directory inventory.
+# Scope: SEC-01 exact wheel snapshot read, portable path prefix spelling and bounded inventory.
 """Bounded inspection of staged Python wheels; never extract or import them.
 
 Hash-pinned local installation binds pip to the scanned archive bytes.
@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import re
 from email.parser import BytesParser
 from email.policy import default
 import stat
@@ -26,20 +25,11 @@ MAX_MEMBERS = 20000
 MAX_WHEELS = 128
 MAX_TOTAL = 512 * 1024 * 1024
 _EXECUTABLE_TEXT = frozenset({".py", ".pyw", ".ps1", ".bat", ".cmd", ".sh", ".pth"})
-_WINDOWS_RESERVED = re.compile(r"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$)(?:\.|$)", re.I)
-
-
 def _portable_parts(name: str) -> tuple[str, ...]:
-    # Validate the same normalized spelling used for collision checks.
-    parts = tuple(unicodedata.normalize("NFKC", p).casefold()
-                  for p in name.rstrip("/").split("/"))
-    for part in parts:
-        if (part in ("", ".", "..") or part.rstrip(" .") != part
-                or any(c in part for c in '/\\\\:<>|?*"' )
-                or _WINDOWS_RESERVED.match(part)
-                or any(unicodedata.category(c).startswith("C") for c in part)):
-            raise PermissionError("wheel-unsafe-path")
-    return parts
+    try:
+        return skill_security.portable_bundle_parts(name)
+    except PermissionError as exc:
+        raise PermissionError("wheel-unsafe-path") from exc
 
 
 def _review_startup_file(parts: tuple[str, ...], data: bytes) -> None:
@@ -85,6 +75,7 @@ def review_wheel(path: Path) -> str:
         if len(members) > MAX_MEMBERS:
             raise PermissionError("wheel-member-limit")
         names = set()
+        spellings = {}
         files = set()
         directories = set()
         total = 0
@@ -96,6 +87,7 @@ def review_wheel(path: Path) -> str:
                     or any(unicodedata.category(c).startswith("C") for c in name)):
                 raise PermissionError("wheel-unsafe-path")
             key = _portable_parts(name)
+            skill_security.record_portable_spelling(spellings, tuple(parts), key)
             if key in names:
                 raise PermissionError("wheel-duplicate-path")
             names.add(key)

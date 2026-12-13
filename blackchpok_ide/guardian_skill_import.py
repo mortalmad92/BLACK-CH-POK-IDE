@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: Reject ambiguous archive entries and file-directory collisions before staging.
+# Scope: SEC-01 reject ambiguous archive paths, including directory spelling aliases, before staging.
 """Import downloaded text-only Skill ZIPs without executing or trusting them."""
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ def import_zip(root: Path, source: Path) -> Path:
             raise PermissionError("bundle-entry-limit")
         records = {}
         seen = set()
+        spellings = {}
         files = set()
         directories = set()
         expanded = 0
@@ -39,6 +40,7 @@ def import_zip(root: Path, source: Path) -> Path:
             name = member.orig_filename
             parts = _portable_parts(name)
             original = name.rstrip("/").split("/")
+            skill_security.record_portable_spelling(spellings, tuple(original), parts)
             if len(parts) > skill_security.MAX_BUNDLE_DEPTH + 2 or parts in seen:
                 raise PermissionError("bundle-invalid-name")
             seen.add(parts)
