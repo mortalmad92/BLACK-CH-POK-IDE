@@ -174,10 +174,11 @@ def audit(root: Path, *, verify_installed: bool = False) -> AuditResult:
             return AuditResult(False, 0, total, "npm-audit-count-limit")
         remaining = MAX_BATCH
         deadline = monotonic() + MAX_SECONDS
-        from .guardian_npm_installed import ComparisonBudget, compare_package, compare_tree
+        from .guardian_npm_installed import (ComparisonBudget, compare_package, compare_tree,
+                                             approved_posix_shims)
         budget = ComparisonBudget(deadline=deadline)
         if verify_installed:
-            compare_tree(root, set(packages) - {""}, budget)
+            compare_tree(root, set(packages) - {""}, budget, defer_shims=True)
         inventories = {}
         inventory_entries = 0
         for url, integrity in sorted(items):
@@ -200,12 +201,16 @@ def audit(root: Path, *, verify_installed: bool = False) -> AuditResult:
         if verify_installed:
             # Recheck every package after the last network fetch. A package
             # checked early may have been modified while fetching later ones.
+            shims = {}
             for key, item in sorted(packages.items()):
                 if key:
-                    compare_package(root, key,
-                                    inventories[(item["resolved"], item["integrity"])],
-                                    budget)
-            compare_tree(root, set(packages) - {""}, budget)
+                    inventory = inventories[(item["resolved"], item["integrity"])]
+                    compare_package(root, key, inventory, budget)
+                    for name, target in approved_posix_shims(root, key, inventory, budget).items():
+                        if name in shims and shims[name] != target:
+                            raise PermissionError("npm-installed-ambiguous-bin")
+                        shims[name] = target
+            compare_tree(root, set(packages) - {""}, budget, shims=shims)
         if (skill_security.read_bounded_text(root / "package.json", root) != manifest_text
                 or skill_security.read_bounded_text(root / "package-lock.json", root) != lock_text
                 or (root / "npm-shrinkwrap.json").exists()
