@@ -259,6 +259,7 @@ class SwarmP2PEngine:
             def setup(self):
                 self.request.settimeout(5)
                 super().setup()
+                install_bounded_input(self)
 
             def _send_json(self, code: int, obj: Any) -> None:
                 body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -269,6 +270,8 @@ class SwarmP2PEngine:
                 self.wfile.write(body)
 
             def do_GET(self) -> None:
+                if engine_ref.relay_only and not self.server.admit(self.request):
+                    return
                 if self.path == "/health" and engine_ref.relay_only:
                     self._send_json(200, engine_ref._relay_health())
                     return
@@ -310,6 +313,8 @@ class SwarmP2PEngine:
                     try:
                         response = control_response(self, engine_ref._control_session,
                                                     engine_ref._relay_health)
+                    except TimeoutError:
+                        return
                     except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
                         self._send_json(403, {"error": "Control request refused"})
                         return
@@ -328,7 +333,12 @@ class SwarmP2PEngine:
                     self._send_json(413, {"error": "Payload too large (max 256 KB)"})
                     return
                 try:
-                    data = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                    raw = self.rfile.read(length)
+                    if len(raw) != length:
+                        raise ValueError("Incomplete request body")
+                    if engine_ref.relay_only and not self.server.admit(self.request):
+                        return
+                    data = json.loads(raw.decode("utf-8")) if length else {}
                 except (ValueError, RecursionError):
                     self._send_json(400, {"error": "Invalid JSON body"})
                     return
@@ -405,7 +415,7 @@ class SwarmP2PEngine:
             def log_message(self, _fmt: str, *_args: Any) -> None:
                 return
 
-        from .chain_http import LocalChainHTTPServer
+        from .chain_http import LocalChainHTTPServer, install_bounded_input
         if self.relay_only:
             server_type = LocalChainHTTPServer
         else:
