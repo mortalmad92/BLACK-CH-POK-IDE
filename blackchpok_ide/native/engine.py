@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-02/05 SEC-01 native prompt admission and terminal tool dispatch.
 # Pass 62: model/context/projector lifetime ownership across generation and embeddings.
+# Pass 64: loaded GGUF revision and deterministic partial-constructor cleanup.
 # Remaining: bridge/API selection atomicity, read-only handle access, prefill cancellation and physical GPU acceptance.
 """Ядро власного рушія: завантаження моделі, генерація, streaming, скасування.
 
@@ -42,6 +43,7 @@ from . import _abi, gguf, inspect as inspect_mod
 from .vision import MtmdVision
 from ._bindings import LlamaLibrary, NativeUnavailable, load_library
 from .kv import CacheManager
+from .embeddings import model_revision
 from .sampling import (
     GrammarUnsupported,
     SamplerChain,
@@ -350,7 +352,14 @@ class LoadedModel:
         self.tokenizer: Tokenizer | None = None
         self.load_ms = 0.0
         self.loaded_at = 0.0
-        self._load()
+        try:
+            self.revision = model_revision(self.path)
+            self._load()
+            if model_revision(self.path) != self.revision:
+                raise EngineError("GGUF changed during loading")
+        except BaseException:
+            self.free()
+            raise
 
     # ── завантаження ──────────────────────────────────────────────────────
     def _load(self) -> None:
@@ -463,7 +472,11 @@ class EngineContext:
         # Тримаємо посилання на C-колбек: інакше Python збере збирач сміття,
         # і рушій викличе звільнену пам'ять.
         self._abort_cb = _AbortCallback(self)
-        self._create()
+        try:
+            self._create()
+        except BaseException:
+            self.free()
+            raise
 
     def _create(self) -> None:
         lib = self.lib

@@ -1389,3 +1389,61 @@ class NativeDispatchOwnershipTests(unittest.TestCase):
         with self.assertRaises(api.RuntimeError_):
             rt.switch_model("missing")
         fake.unload.assert_not_called()
+
+
+class NativeEmbeddingCacheTests(unittest.TestCase):
+    def test_partial_cache_hits_do_not_overwrite_unrelated_text(self):
+        from blackchpok_ide.native.embeddings import EmbeddingService
+        with tempfile.TemporaryDirectory() as folder:
+            engine = SimpleNamespace(loaded=True, embed=Mock(side_effect=lambda texts, **kw:
+                [[float(ord(text[0])), 1.0] for text in texts]))
+            service = EmbeddingService(engine, Path(folder) / "vectors.db", model_tag="fixture")
+            self.assertEqual(service.encode(["a"]), [[97.0, 1.0]])
+            self.assertEqual(service.encode(["a", "b", "a"]), [[97.0, 1.0], [98.0, 1.0], [97.0, 1.0]])
+            engine.embed.reset_mock()
+            self.assertEqual(service.encode(["b", "a"]), [[98.0, 1.0], [97.0, 1.0]])
+            engine.embed.assert_not_called()
+
+    def test_cache_namespace_separates_paths_and_normalization(self):
+        from blackchpok_ide.native.embeddings import EmbeddingService, model_revision, EmbeddingUnavailable
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            first, second = root / "a" / "model.gguf", root / "b" / "model.gguf"
+            for path in (first, second):
+                path.parent.mkdir()
+                path.write_bytes(b"fixture")
+            engine = SimpleNamespace(loaded=True, model_path=str(first),
+                                     model=SimpleNamespace(revision=model_revision(first)))
+            service = EmbeddingService(engine)
+            first_tag = service.model_tag
+            self.assertNotEqual(first_tag, EmbeddingService(engine, normalize=False).model_tag)
+            engine.model_path = str(second)
+            engine.model = SimpleNamespace(revision=model_revision(second))
+            self.assertNotEqual(first_tag, service.model_tag)
+            second.write_bytes(b"changed fixture")
+            with self.assertRaises(EmbeddingUnavailable):
+                service.model_tag
+
+    def test_invalid_backend_vectors_never_enter_cache(self):
+        from blackchpok_ide.native.embeddings import EmbeddingService, EmbeddingUnavailable
+        with tempfile.TemporaryDirectory() as folder:
+            engine = SimpleNamespace(loaded=True, embed=Mock(return_value=[[float("nan")]]))
+            service = EmbeddingService(engine, Path(folder) / "vectors.db", model_tag="fixture")
+            with self.assertRaises(EmbeddingUnavailable):
+                service.encode(["a"])
+            self.assertEqual(service.stats()["cached_vectors"], 0)
+            engine.embed.return_value = []
+            with self.assertRaises(EmbeddingUnavailable):
+                service.encode(["a"])
+            engine.embed.return_value = [[1.0]]
+            self.assertEqual(service.encode(["a"]), [[1.0]])
+
+    def test_embedding_callback_switch_refuses_mixed_model_result(self):
+        from blackchpok_ide.native.embeddings import EmbeddingService, EmbeddingUnavailable
+        engine = SimpleNamespace(loaded=True, model=object(), context=object(),
+                                 _lock=threading.RLock(), embed=Mock(return_value=[[1.0]]))
+        service = EmbeddingService(engine, model_tag="fixture")
+        def switch(*args):
+            engine.model = object()
+        with self.assertRaises(EmbeddingUnavailable):
+            service.encode(["a"], on_progress=switch)

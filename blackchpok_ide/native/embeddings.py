@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05/QA-01 embedding cache key alignment, revision and batch validation.
+# Remaining: cache retention, backend vector semantics and physical acceptance.
 """Локальний embedding-сервіс із кешем на диску.
 
 Навіщо окремий шар поверх :meth:`NativeEngine.embed`:
@@ -20,6 +23,8 @@ import contextlib
 import hashlib
 import json
 import logging
+import math
+import stat
 import sqlite3
 import threading
 import time
@@ -38,6 +43,30 @@ BATCH = 8
 def text_hash(text: str) -> str:
     """Стабільний ключ кешу для тексту."""
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:32]
+
+
+def model_revision(path: str | Path) -> str:
+    """Cooperative file identity, not a cryptographic content proof."""
+    canonical = Path(path).resolve(strict=True)
+    info = canonical.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError("GGUF is not a regular file")
+    fields = (str(canonical), info.st_dev, info.st_ino, info.st_size,
+              info.st_mtime_ns, info.st_ctime_ns)
+    return hashlib.sha256(repr(fields).encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _valid_vector(vector, dim=None):
+    if (not isinstance(vector, (list, tuple)) or not 0 < len(vector) <= 65536
+            or (dim is not None and len(vector) != dim)):
+        return None
+    try:
+        if any(type(value) not in (int, float) for value in vector):
+            return None
+        values = [float(value) for value in vector]
+        return values if all(math.isfinite(value) for value in values) else None
+    except (ValueError, TypeError, OverflowError):
+        return None
 
 
 @dataclass
@@ -72,23 +101,23 @@ class EmbeddingService:
     # ── ідентифікація моделі ──────────────────────────────────────────────
     @property
     def model_tag(self) -> str:
-        """Підпис моделі: шлях + розмір + час зміни файлу.
-
-        Саме цей рядок бере участь у ключі кешу, тому після підміни файлу
-        моделі старі вектори автоматично стають недоступними.
-        """
-        if self._model_tag:
-            return self._model_tag
-        engine = self.engine
-        path = getattr(engine, "model_path", "") or ""
-        if not path:
+        """Cache namespace binds the loaded revision and embedding options."""
+        path = getattr(self.engine, "model_path", "") or ""
+        if path:
+            try:
+                revision = model_revision(path)
+            except (OSError, RuntimeError) as exc:
+                raise EmbeddingUnavailable("Cannot verify embedding model revision") from exc
+            loaded_revision = getattr(getattr(self.engine, "model", None), "revision", "")
+            if isinstance(loaded_revision, str) and loaded_revision and loaded_revision != revision:
+                raise EmbeddingUnavailable("Embedding model file changed; reload the model")
+        elif self._model_tag:
+            revision = self._model_tag
+        else:
             return "none"
-        try:
-            stat = Path(path).stat()
-            self._model_tag = f"{Path(path).name}:{stat.st_size}:{int(stat.st_mtime)}"
-        except OSError:
-            self._model_tag = Path(path).name
-        return self._model_tag
+        capacity = getattr(getattr(self.engine, "context", None), "n_ctx", 0)
+        namespace = ("mean-v2", revision, self._model_tag, self.normalize, capacity)
+        return hashlib.sha256(repr(namespace).encode("utf-8", "surrogatepass")).hexdigest()
 
     @property
     def dimension(self) -> int:
@@ -151,41 +180,57 @@ class EmbeddingService:
         cleaned = [(text or "")[:MAX_TEXT] for text in texts]
         if not cleaned:
             return []
-        tag = self.model_tag
-        keys = [f"{tag}:{text_hash(text)}" for text in cleaned]
-        vectors: list[list[float] | None] = [None] * len(cleaned)
-
-        if use_cache and self._db_path is not None:
-            cached = self._load_cached(keys, tag)
-            for index, vector in enumerate(cached):
-                if vector is not None:
-                    vectors[index] = vector
-            with self._lock:
-                self._stats["cached"] += sum(1 for item in vectors if item is not None)
-
-        missing = [index for index, vector in enumerate(vectors) if vector is None]
-        if missing:
+        guard = getattr(self.engine, "_lock", None)
+        with (guard if guard is not None else contextlib.nullcontext()):
             if not self.ready:
-                raise EmbeddingUnavailable(
-                    "Локальні embeddings недоступні: модель не завантажена. "
-                    "Завантаж модель у розділі «AI Runtime».")
-            produced = self._compute([cleaned[index] for index in missing],
-                                     on_progress=on_progress)
-            for position, index in enumerate(missing):
-                vectors[index] = produced[position]
-                if self._dim == 0 and produced[position]:
-                    self._dim = len(produced[position])
-            if use_cache and self._db_path is not None:
-                self._store(keys, [vectors[index] for index in missing], tag,
-                            [cleaned[index] for index in missing])
-        return [vector or [] for vector in vectors]
+                raise EmbeddingUnavailable("Local embedding model is not loaded")
+            model = getattr(self.engine, "model", None)
+            context = getattr(self.engine, "context", None)
+            tag = self.model_tag
+            use_cache = bool(use_cache and self._db_path is not None and tag != "none")
+            keys = [f"{tag}:{text_hash(text)}" for text in cleaned]
+            vectors = self._load_cached(keys, tag) if use_cache else [None] * len(keys)
+            missing = [i for i, vector in enumerate(vectors) if vector is None]
+            hits = len(vectors) - len(missing)
+
+            def check_model():
+                if (not self.ready or getattr(self.engine, "model", None) is not model
+                        or getattr(self.engine, "context", None) is not context
+                        or self.model_tag != tag):
+                    raise EmbeddingUnavailable("Embedding model changed during request")
+
+            def compute(indices):
+                produced = self._compute([cleaned[i] for i in indices],
+                                         on_progress=on_progress, check_model=check_model)
+                for index, vector in zip(indices, produced):
+                    vectors[index] = vector
+
+            if missing:
+                compute(missing)
+            if len({len(v) for v in vectors if v is not None}) > 1:
+                if not hits:
+                    raise EmbeddingUnavailable("Inconsistent embedding dimensions")
+                missing = list(range(len(cleaned)))
+                hits = 0
+                compute(missing)
+            check_model()
+            if any(v is None for v in vectors) or len({len(v) for v in vectors}) != 1:
+                raise EmbeddingUnavailable("Inconsistent embedding dimensions")
+            if use_cache and missing:
+                self._store([keys[i] for i in missing], [vectors[i] for i in missing],
+                            tag, [cleaned[i] for i in missing])
+            with self._lock:
+                self._dim = len(vectors[0])
+                self._stats["cached"] += hits
+            return vectors
 
     def encode_one(self, text: str, *, use_cache: bool = True) -> list[float]:
         result = self.encode([text], use_cache=use_cache)
         return result[0] if result else []
 
     def _compute(self, texts: list[str],
-                 on_progress: Callable[[int, int], None] | None = None
+                 on_progress: Callable[[int, int], None] | None = None,
+                 check_model: Callable[[], None] | None = None
                  ) -> list[list[float]]:
         engine = self.engine
         embed = getattr(engine, "embed", None)
@@ -195,8 +240,15 @@ class EmbeddingService:
         total = len(texts)
         for start in range(0, total, BATCH):
             chunk = texts[start:start + BATCH]
+            if check_model is not None:
+                check_model()
             try:
-                produced = embed(chunk, normalize=self.normalize)
+                raw = embed(chunk, normalize=self.normalize)
+                if not isinstance(raw, (list, tuple)) or len(raw) != len(chunk):
+                    raise ValueError("Embedding result count mismatch")
+                produced = [_valid_vector(vector) for vector in raw]
+                if any(vector is None for vector in produced):
+                    raise ValueError("Invalid embedding vector")
             except Exception as exc:                 # noqa: BLE001
                 with self._lock:
                     self._stats["errors"] += 1
@@ -222,18 +274,21 @@ class EmbeddingService:
                         f"WHERE model = ? AND key IN ({marks})",
                         [tag, *part],
                     ).fetchall()
-                    index_of = {key: start + offset for offset, key in enumerate(part)}
+                    by_key = {}
                     for key, dim, raw in rows:
-                        if self._dim and int(dim) != self._dim:
-                            continue        # інша розмірність — не змішуємо
-                        try:
-                            vector = json.loads(raw)
-                        except json.JSONDecodeError:
+                        if type(dim) is not int or not 0 < dim <= 65536:
                             continue
-                        if isinstance(vector, list) and vector:
-                            result[index_of[key]] = [float(value) for value in vector]
-                            if not self._dim:
-                                self._dim = int(dim)
+                        if not isinstance(raw, str) or len(raw) > 4_000_000:
+                            continue
+                        try:
+                            vector = _valid_vector(json.loads(raw), dim)
+                        except (ValueError, TypeError, RecursionError):
+                            continue
+                        if vector is not None:
+                            by_key[key] = vector
+                    for offset, key in enumerate(part):
+                        if key in by_key:
+                            result[start + offset] = list(by_key[key])
         except sqlite3.Error as exc:                 # pragma: no cover - рідко
             LOG.warning("Кеш векторів недоступний: %s", exc)
         return result
@@ -246,7 +301,7 @@ class EmbeddingService:
             if not vector:
                 continue
             rows.append((key, tag, len(vector),
-                         json.dumps([round(float(value), 6) for value in vector]),
+                         json.dumps(vector, allow_nan=False),
                          now))
         if not rows:
             return
