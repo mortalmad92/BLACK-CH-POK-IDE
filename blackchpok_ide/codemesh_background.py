@@ -162,6 +162,23 @@ class BackgroundExecutor:
             self._states[key] = Outcome(key, status, output)
             self._active = None
 
+    def _publish_candidate(self, request, key, lease, output):
+        # Serialize publication with cancel()/stop(). An accepted cancel
+        # cannot be followed by a completed outcome for the same request.
+        # The gate separately serializes actual release with owner demand.
+        with self._lock:
+            if self._cancel[key].is_set() or self._stopping.is_set():
+                status = "canceled"
+            elif int(self.clock()) >= request.deadline:
+                status = "expired"
+            elif not self.gate.complete_remote(lease):
+                status = "canceled"
+            else:
+                status = "completed"
+            self._states[key] = Outcome(key, status,
+                                       output if status == "completed" else b"")
+            self._active = None
+
     def _loop(self):
         from queue import Empty
         while True:
@@ -199,7 +216,7 @@ class BackgroundExecutor:
         if lease is None:
             self._finish(key, "deferred")
             return
-        backend_returned = False
+        backend_returned = True  # No backend call has started yet.
         try:
             with self._lock:
                 self._states[key] = "running"
@@ -216,6 +233,7 @@ class BackgroundExecutor:
                 return
             # Adapter checks this predicate at bounded intervals and MUST
             # wait for real backend termination before returning.
+            backend_returned = False
             output = self.execute(request, should_stop)
             backend_returned = True
             if should_stop():
@@ -224,9 +242,11 @@ class BackgroundExecutor:
             elif type(output) is not bytes or not 1 <= len(output) <= MAX_OUTPUT:
                 self._finish(key, "failed")
             else:
-                self._finish(key, "completed", output)
+                self._publish_candidate(request, key, lease, output)
         finally:
             if backend_returned:
+                # Candidate publication may already have released this lease.
+                # Identity-checked cleanup cannot release a newer job.
                 self.gate.finish_remote(lease)
             else:
                 # Exception is not proof that a GPU/subprocess actually stopped.

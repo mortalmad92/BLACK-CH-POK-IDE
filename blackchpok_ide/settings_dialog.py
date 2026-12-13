@@ -894,10 +894,10 @@ class SettingsDialog(tk.Toplevel):
                         variable=self.traces_var).grid(
             row=8, column=0, columnspan=2, sticky="w", pady=2)
 
+        from . import i18n
         self.memory_join_var = tk.BooleanVar(
             value=getattr(self.settings.agent, "memory_participates", True))
-        ttk.Checkbutton(options, text="Пам'ять NEUROMESH бере участь у розумінні "
-                                      "запиту (факти й обмеження проєкту)",
+        ttk.Checkbutton(options, text=i18n.tr("settings.memory_participation"),
                         variable=self.memory_join_var).grid(
             row=9, column=0, columnspan=2, sticky="w", pady=2)
 
@@ -932,8 +932,7 @@ class SettingsDialog(tk.Toplevel):
         # ── довгий чат і самонавчання ─────────────────────────────────────
         self.long_chat_var = tk.BooleanVar(
             value=getattr(self.settings.agent, "long_chat", True))
-        ttk.Checkbutton(options, text="Нескінченний чат: витіснене з вікна "
-                                      "згортати в хроніку (а не втрачати)",
+        ttk.Checkbutton(options, text=i18n.tr("settings.long_chat"),
                         variable=self.long_chat_var).grid(
             row=20, column=0, columnspan=2, sticky="w", pady=(8, 0))
 

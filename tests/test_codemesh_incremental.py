@@ -7,6 +7,7 @@ from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
+from blackchpok_ide.codemesh_impact import DependencyIndex, IndexedFile, verification_plan
 from blackchpok_ide.codemesh_cache import CacheProfile, PassCache, CachedGate
 from blackchpok_ide.codemesh_oracle import IntegerCase, ExpressionContract, IntegerExpressionOracle
 from blackchpok_ide.codemesh_protocol import Manifest, PieceSpec, Evidence, commitment
@@ -129,6 +130,58 @@ class IncrementalQualityTests(unittest.TestCase):
         self.assertEqual(journal.verified_blob("a"),b"a")
         self.assertIsNone(journal.refresh_candidate("b"))
         self.assertIn("b",journal.ready())
+
+
+
+class ImpactGateTests(unittest.TestCase):
+    def test_path_critical_reverse_dependencies_escalate(self):
+        for critical in ("wallet/sign.py", "SECURITY/check.py", "config/requirements-dev.txt",
+                         "db/schema.sql", "package-lock.json"):
+            for transitive in (False, True):
+                with self.subTest(critical=critical, transitive=transitive):
+                    files = [IndexedFile("src/shared.py", D, (), ("shared-test",))]
+                    parent = "src/shared.py"
+                    if transitive:
+                        files.append(IndexedFile("src/adapter.py", D, (parent,), ("adapter-test",)))
+                        parent = "src/adapter.py"
+                    files.append(IndexedFile(critical, D, (parent,), ("critical-test",)))
+                    index = DependencyIndex(D, W, True, tuple(files))
+                    self.assertEqual(verification_plan(index, ["src/shared.py"], expected_snapshot=D),
+                        {"scope": "full", "reason": "critical_dependency", "files": (), "tests": (),
+                         "required_gates": GATES+("integration", "regression", "build"),
+                         "execution": "remote", "accepted": False})
+
+    def test_unrelated_critical_path_preserves_targeted_plan(self):
+        index = DependencyIndex(D, W, True, (
+            IndexedFile("src/shared.py", D, (), ("shared-test",)),
+            IndexedFile("src/adapter.py", D, ("src/shared.py",), ("adapter-test",)),
+            IndexedFile("wallet/sign.py", D, (), ("critical-test",)),
+        ))
+        self.assertEqual(verification_plan(index, ["src/shared.py"], expected_snapshot=D),
+            {"scope": "targeted", "reason": "known_impact",
+             "files": ("src/adapter.py", "src/shared.py"), "tests": ("adapter-test", "shared-test"),
+             "required_gates": GATES+("targeted_tests", "contract_tests", "integration"),
+             "execution": "remote", "accepted": False})
+        self.assertEqual(verification_plan(index, ["wallet/sign.py"], expected_snapshot=D)["reason"],
+                         "unknown_or_critical_impact")
+
+    def test_unknown_stale_and_budget_still_require_full_gates(self):
+        files = (IndexedFile("src/shared.py", D, (), ("shared-test",)),
+                 IndexedFile("src/adapter.py", D, ("src/shared.py",), (), risk="unknown"))
+        index = DependencyIndex(D, W, True, files)
+        for candidate, snapshot, limit, reason in (
+                (index, D, 2, "critical_dependency"),
+                (index, D, 1, "impact_scope_exceeds_budget"),
+                (index, W, 2, "index_unavailable_or_stale"),
+                (DependencyIndex(D, W, False, files), D, 2, "index_unavailable_or_stale")):
+            with self.subTest(reason=reason):
+                plan = verification_plan(candidate, ["src/shared.py"], expected_snapshot=snapshot,
+                                         max_scope=limit)
+                self.assertEqual(plan["scope"], "full")
+                self.assertEqual(plan["reason"], reason)
+                self.assertEqual(plan["required_gates"], GATES+("integration", "regression", "build"))
+                self.assertEqual(plan["execution"], "remote")
+                self.assertIs(plan["accepted"], False)
 
 
 if __name__=="__main__":

@@ -188,7 +188,7 @@ class _SessionRow(tk.Frame):
         tip = widgets.Tip(label, "", translate=False)
 
         def fit(event):
-            available = event.width - 2 * int(label.cget("padx"))
+            available = event.width - 2 * label.winfo_pixels(str(label.cget("padx")))
             if font.measure(text) <= available:
                 visible = text
             elif font.measure("…") > available:
