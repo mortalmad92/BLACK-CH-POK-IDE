@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05 SEC-01 GGUF metadata bounds, type admission and file identity.
+# Remaining: tensor directory/extent validation, cache durability and physical model compatibility.
 """Читання метаданих GGUF-файлу.
 
 Навіщо власний читач, якщо є ``llama_model_meta_*``: щоб показати
@@ -22,8 +25,9 @@
 
 from __future__ import annotations
 
-import mmap
+import math
 import os
+import stat
 import struct
 import threading
 import time
@@ -53,6 +57,24 @@ GGUF_TYPE = {
 
 #: Скільки елементів масиву читаємо, якщо це справді потрібно.
 _SMALL_ARRAY = 64
+_MAX_METADATA_BYTES = 256 * 1024 * 1024
+_MAX_RETAINED_BYTES = 32 * 1024 * 1024
+_MAX_ARRAY_ITEMS = 4_000_000
+_MAX_TENSORS = 1_000_000
+_MAX_KEYS = 100_000
+_MAX_STRING = 16 * 1024 * 1024
+_MAX_KEY = 1024
+
+def _positive_int(value: Any) -> int:
+    if type(value) is int:
+        return value if 0 < value < 1 << 63 else 0
+    if type(value) is float and math.isfinite(value) and value.is_integer():
+        return int(value) if 0 < value < 1 << 63 else 0
+    return 0
+
+
+def _stat_identity(info) -> tuple[int, ...]:
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
 class GgufError(ValueError):
@@ -103,39 +125,38 @@ class GgufMeta:
     def layer_count(self) -> int:
         key = f"{self.architecture}.block_count"
         value = self.get(key)
-        return int(value) if isinstance(value, (int, float)) else 0
+        return _positive_int(value)
 
     @property
     def context_length(self) -> int:
         for suffix in ("context_length", "n_ctx_train", "context_size"):
             key = f"{self.architecture}.{suffix}"
             value = self.get(key)
-            if isinstance(value, (int, float)) and value > 0:
-                return int(value)
+            length = _positive_int(value)
+            if length:
+                return length
         return 0
 
     @property
     def embedding_length(self) -> int:
         key = f"{self.architecture}.embedding_length"
         value = self.get(key)
-        return int(value) if isinstance(value, (int, float)) else 0
+        return _positive_int(value)
 
     @property
     def head_count(self) -> int:
         value = self.get(f"{self.architecture}.attention.head_count")
-        return int(value) if isinstance(value, (int, float)) else 0
+        return _positive_int(value)
 
     @property
     def head_count_kv(self) -> int:
         value = self.get(f"{self.architecture}.attention.head_count_kv")
-        if isinstance(value, (int, float)):
-            return int(value)
-        return self.head_count
+        return _positive_int(value) or self.head_count
 
     @property
     def parameter_count(self) -> int:
         value = self.get("general.parameter_count")
-        return int(value) if isinstance(value, (int, float)) else 0
+        return _positive_int(value)
 
     @property
     def vocab_size(self) -> int:
@@ -186,31 +207,51 @@ def quant_from_filename(filename: str) -> str:
 # ─────────────────────────────────────────────────────────────────────────────
 
 class _Reader:
-    """Послідовний читач GGUF поверх mmap (без копіювання великих полів)."""
+    """Bounded buffered reader; no mmap of an untrusted, mutable file."""
 
-    __slots__ = ("_view", "_pos")
+    __slots__ = ("_handle", "_size", "_pos", "_retained", "_array_items")
 
-    def __init__(self, view: "mmap.mmap") -> None:
-        self._view = view
+    def __init__(self, handle: BinaryIO, size: int) -> None:
+        self._handle = handle
+        self._size = size
         self._pos = 0
+        self._retained = 0
+        self._array_items = 0
 
     @property
     def pos(self) -> int:
         return self._pos
 
-    def read(self, size: int) -> bytes:
+    def _end(self, size: int) -> int:
         end = self._pos + size
-        if end > len(self._view):
-            raise GgufError("Файл обірвано: метадані виходять за межі файлу.")
-        chunk = self._view[self._pos:end]
+        if size < 0 or end > min(self._size, _MAX_METADATA_BYTES):
+            raise GgufError("GGUF metadata exceeds file or parser bounds")
+        return end
+
+    def read(self, size: int) -> bytes:
+        end = self._end(size)
+        chunk = self._handle.read(size)
+        if len(chunk) != size:
+            raise GgufError("GGUF file truncated while reading")
         self._pos = end
         return chunk
 
     def skip(self, size: int) -> None:
-        end = self._pos + size
-        if end > len(self._view):
-            raise GgufError("Файл обірвано: метадані виходять за межі файлу.")
+        end = self._end(size)
+        self._handle.seek(end)
         self._pos = end
+
+    def retain(self, size: int) -> None:
+        self._retained += size
+        if self._retained > _MAX_RETAINED_BYTES:
+            raise GgufError("GGUF retained metadata budget exceeded")
+
+    def array_count(self) -> int:
+        count = self.u64()
+        self._array_items += count
+        if self._array_items > _MAX_ARRAY_ITEMS:
+            raise GgufError("GGUF array item budget exceeded")
+        return count
 
     def u32(self) -> int:
         return struct.unpack("<I", self.read(4))[0]
@@ -218,11 +259,27 @@ class _Reader:
     def u64(self) -> int:
         return struct.unpack("<Q", self.read(8))[0]
 
-    def string(self) -> str:
+    def kind(self) -> str:
+        code = self.u32()
+        if code not in GGUF_TYPE:
+            raise GgufError(f"Unknown GGUF metadata type: {code}")
+        return GGUF_TYPE[code]
+
+    def string(self, *, limit: int = _MAX_STRING, strict: bool = False) -> str:
         length = self.u64()
-        if length > 1 << 24:
-            raise GgufError(f"Неправдоподібна довжина рядка: {length}")
-        return self.read(int(length)).decode("utf-8", "replace")
+        if length > limit:
+            raise GgufError("GGUF string exceeds parser limit")
+        self.retain(length * 4 + 64)
+        try:
+            return self.read(length).decode("utf-8", "strict" if strict else "replace")
+        except UnicodeError as exc:
+            raise GgufError("Invalid GGUF key encoding") from exc
+
+    def skip_string(self) -> None:
+        length = self.u64()
+        if length > _MAX_STRING:
+            raise GgufError("GGUF string exceeds parser limit")
+        self.skip(length)
 
 
 _SCALAR = {
@@ -240,87 +297,85 @@ _SCALAR = {
 }
 
 
-def _read_value(reader: _Reader, kind_name: str, *, keep_arrays: bool) -> Any:
-    """Прочитати значення заданого типу (рекурсивно для масивів)."""
-    if kind_name == "string":
+def _read_scalar(reader: _Reader, kind: str) -> Any:
+    if kind == "string":
         return reader.string()
-    if kind_name == "array":
-        item_type = GGUF_TYPE.get(reader.u32(), "uint8")
-        count = reader.u64()
-        if item_type == "string":
-            # Рядкові масиви (словник, мерджі) не читаємо: лише пропускаємо.
-            if not keep_arrays:
-                for _ in range(count):
-                    reader.skip(reader.u64())
-                return None
-            return [reader.string() for _ in range(count)]
-        if item_type == "array":
-            # Вкладені масиви в GGUF практично не трапляються.
-            raise GgufError("Вкладені масиви не підтримуються.")
-        fmt, size = _SCALAR.get(item_type, ("<B", 1))
-        if not keep_arrays or count > _SMALL_ARRAY * 1024:
-            reader.skip(size * count)
-            return None
-        raw = reader.read(size * count)
-        return list(struct.unpack("<" + fmt[1] * count, raw))
-    fmt, size = _SCALAR.get(kind_name, ("<B", 1))
-    return struct.unpack(fmt, reader.read(size))[0]
+    if kind not in _SCALAR:
+        raise GgufError(f"Unsupported GGUF scalar type: {kind}")
+    fmt, size = _SCALAR[kind]
+    value = struct.unpack(fmt, reader.read(size))[0]
+    if kind == "bool":
+        if value not in (0, 1):
+            raise GgufError("Invalid GGUF boolean")
+        return bool(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        raise GgufError("Non-finite GGUF metadata")
+    return value
+
+
+def _open_regular(path: Path) -> BinaryIO:
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise GgufError("GGUF source is not a regular file")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def read_meta(path: str | Path, *, keep_arrays: bool = False) -> GgufMeta:
-    """Прочитати метадані GGUF-файлу.
-
-    ``keep_arrays=False`` (типово) не читає великі масиви: для словника
-    зберігається тільки довжина в :attr:`GgufMeta.array_lengths`.
-    """
+    """Read v2/v3 metadata within explicit work and memory budgets."""
     target = Path(path)
     meta = GgufMeta(path=str(target))
-    try:
-        size = target.stat().st_size
-    except OSError as exc:
-        raise GgufError(f"Немає доступу до файлу: {exc}") from exc
-    if size < 24:
-        raise GgufError("Файл замалий для GGUF.")
-
-    with open(target, "rb") as handle:
-        try:
-            view = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
-        except (OSError, ValueError) as exc:      # pragma: no cover - екзотика
-            raise GgufError(f"Не вдалось відобразити файл: {exc}") from exc
-        with view:
-            if view[:4] != GGUF_MAGIC:
-                raise GgufError("Це не GGUF-файл (немає магії GGUF).")
-            reader = _Reader(view)
-            reader.skip(4)
-            meta.version = reader.u32()
-            if meta.version not in (1, 2, 3):
-                raise GgufError(f"Непідтримувана версія GGUF: {meta.version}")
-            meta.tensor_count = reader.u64()
-            meta.kv_count = reader.u64()
-            if meta.kv_count > 100_000:
-                raise GgufError("Неправдоподібна кількість ключів GGUF.")
-            for _ in range(meta.kv_count):
-                key = reader.string()
-                kind = GGUF_TYPE.get(reader.u32(), "uint8")
-                if kind == "array":
-                    item_type = GGUF_TYPE.get(reader.u32(), "uint8")
-                    count = reader.u64()
-                    meta.array_lengths[key] = int(count)
-                    if item_type == "string":
-                        if keep_arrays:
-                            meta.values[key] = [reader.string() for _ in range(count)]
-                        else:
-                            for _ in range(count):
-                                reader.skip(reader.u64())
-                        continue
-                    fmt, item_size = _SCALAR.get(item_type, ("<B", 1))
-                    if not keep_arrays or count > _SMALL_ARRAY * 1024:
-                        reader.skip(item_size * count)
-                        continue
-                    raw = reader.read(item_size * count)
-                    meta.values[key] = list(struct.unpack("<" + fmt[1] * count, raw))
-                    continue
-                meta.values[key] = _read_value(reader, kind, keep_arrays=keep_arrays)
+    with _open_regular(target) as handle:
+        initial = os.fstat(handle.fileno())
+        if initial.st_size < 24:
+            raise GgufError("Файл замалий для GGUF.")
+        reader = _Reader(handle, initial.st_size)
+        if reader.read(4) != GGUF_MAGIC:
+            raise GgufError("Це не GGUF-файл (немає магії GGUF).")
+        meta.version = reader.u32()
+        if meta.version not in (2, 3):
+            raise GgufError(f"Непідтримувана версія GGUF: {meta.version}")
+        meta.tensor_count = reader.u64()
+        meta.kv_count = reader.u64()
+        if meta.kv_count > _MAX_KEYS or meta.tensor_count > _MAX_TENSORS:
+            raise GgufError("GGUF header count exceeds parser limits")
+        seen: set[str] = set()
+        for _ in range(meta.kv_count):
+            key = reader.string(limit=_MAX_KEY, strict=True)
+            if not key or key == "_error" or key in seen or "\x00" in key:
+                raise GgufError("Empty, reserved or duplicate GGUF metadata key")
+            seen.add(key)
+            kind = reader.kind()
+            if kind != "array":
+                meta.values[key] = _read_scalar(reader, kind)
+                continue
+            item_type = reader.kind()
+            if item_type == "array":
+                raise GgufError("Nested GGUF arrays are not supported")
+            count = reader.array_count()
+            meta.array_lengths[key] = count
+            if item_type == "string":
+                if keep_arrays:
+                    reader.retain(count * 8)
+                    meta.values[key] = [reader.string() for _ in range(count)]
+                else:
+                    for _ in range(count):
+                        reader.skip_string()
+                continue
+            fmt, item_size = _SCALAR[item_type]
+            if not keep_arrays or count > _SMALL_ARRAY * 1024:
+                reader.skip(item_size * count)
+                continue
+            reader.retain(count * 40)
+            meta.values[key] = [_read_scalar(reader, item_type) for _ in range(count)]
+        stamp = _stat_identity(initial)
+        if (_stat_identity(os.fstat(handle.fileno())) != stamp
+                or _stat_identity(target.stat()) != stamp):
+            raise GgufError("GGUF file changed during metadata read")
     return meta
 
 
@@ -346,7 +401,7 @@ def read_meta_safe(path: str | Path, *, keep_arrays: bool = False) -> GgufMeta:
 #: отримують нульову вартість.
 
 _META_CACHE_NAME = ".gguf-meta-cache.json"
-_META_CACHE_VERSION = 1
+_META_CACHE_VERSION = 2
 _META_CACHE: dict[str, dict[str, Any]] = {}
 _META_CACHE_LOCK = threading.Lock()
 _META_CACHE_LOADED = False
@@ -369,7 +424,7 @@ def _fingerprint(path: Path) -> str:
         stat = path.stat()
     except OSError:
         return ""
-    return f"{stat.st_mtime_ns}:{stat.st_size}"
+    return ":".join(map(str, _stat_identity(stat)))
 
 
 def _load_cache() -> None:
@@ -508,9 +563,9 @@ def iter_meta(path: str | Path) -> Iterator[tuple[str, Any]]:
 def looks_like_gguf(path: str | Path) -> bool:
     """Швидка перевірка магії без розбору метаданих."""
     try:
-        with open(path, "rb") as handle:
+        with _open_regular(Path(path)) as handle:
             return handle.read(4) == GGUF_MAGIC
-    except OSError:
+    except (GgufError, OSError):
         return False
 
 

@@ -1889,3 +1889,58 @@ class NativeShutdownOwnershipTests(unittest.TestCase):
             next(engine.generate_stream("fixture"))
         with self.assertRaises(EngineError):
             engine.benchmark()
+
+
+class NativeGGUFMetadataBoundsTests(unittest.TestCase):
+    @staticmethod
+    def fixture(path, values=b"", *, version=3, kv=0, tensors=1):
+        import struct
+        path.write_bytes(b"GGUF" + struct.pack("<IQQ", version, tensors, kv) + values)
+
+    @staticmethod
+    def field(key, kind, value):
+        import struct
+        raw = key.encode("utf-8")
+        return struct.pack("<Q", len(raw)) + raw + struct.pack("<I", kind) + value
+
+    def test_unknown_and_nested_metadata_types_rejected(self):
+        import struct
+        from blackchpok_ide.native import gguf
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.gguf"
+            for field in (self.field("unknown", 999, b"\0"),
+                          self.field("nested", 9, struct.pack("<IQ", 9, 0))):
+                self.fixture(path, field, kv=1)
+                with self.assertRaises(gguf.GgufError):
+                    gguf.read_meta(path)
+
+    def test_duplicate_and_oversized_metadata_rejected(self):
+        import struct
+        from blackchpok_ide.native import gguf
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.gguf"
+            field = self.field("same", 4, struct.pack("<I", 7))
+            self.fixture(path, field * 2, kv=2)
+            self.assertIn("_error", gguf.read_meta_safe(path).values)
+            self.fixture(path, self.field("array", 9, struct.pack("<IQ", 8, 10**12)), kv=1)
+            self.assertIn("_error", gguf.read_meta_safe(path).values)
+
+    def test_nonfinite_and_nonregular_metadata_refused(self):
+        import struct
+        from blackchpok_ide.native import gguf
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.gguf"
+            self.fixture(path, self.field("arch.block_count", 12, struct.pack("<d", float("inf"))), kv=1)
+            self.assertIn("_error", gguf.read_meta_safe(path).values)
+            self.assertFalse(gguf.looks_like_gguf(folder))
+
+    def test_metadata_only_read_uses_bounded_array_skip(self):
+        import struct
+        from blackchpok_ide.native import gguf
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.gguf"
+            item = struct.pack("<Q", 1) + b"a"
+            self.fixture(path, self.field("tokenizer.ggml.tokens", 9,
+                         struct.pack("<IQ", 8, 2) + item * 2), kv=1)
+            self.assertEqual(gguf.read_meta(path).vocab_size, 2)
+            self.assertEqual(gguf.read_meta(path, keep_arrays=True).values["tokenizer.ggml.tokens"], ["a", "a"])
