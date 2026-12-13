@@ -249,7 +249,7 @@ class ProjectResultTests(unittest.TestCase):
         self.assertEqual(host.chat._project_result_rows[0].status, "current")
         restored = Chat.from_dict(owner.to_dict())
         self.assertEqual(restored.workspace, ".")
-        self.assertEqual(restored.project_result.workspace, str(host.workspace))
+        self.assertEqual(restored.project_result.workspace, str(host.settings.workspace))
         moved = Chat.from_dict(dict(owner.to_dict(), workspace=str(self.root)))
         self.assertIsNone(moved.project_result)
 
