@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-04/05 QA-01 exact embedding model filter and malformed vector handling.
-# Remaining: lexical/graph/prediction review and large database performance.
+# Pass 112: current-validity retrieval, bounded lexical candidates and exact file membership.
+# Remaining: semantic scan memory budget, prediction correlation and large database performance.
 """Гібридний пошук по пам'яті: лексемний + векторний + граф + час.
 
 Чому не «просто BM25» і не «просто косинус»:
@@ -152,9 +153,20 @@ class Retriever:
     @property
     def vectors_ready(self) -> bool:
         """Чи є хоч один вектор у базі (без нього семантика не вмикається)."""
+        if self.embedder is None:
+            return False
+        try:
+            tag = getattr(self.embedder, "model_tag", "")
+        except Exception:
+            return False
+        if not isinstance(tag, str) or not tag or tag == "none":
+            return False
+        stamp = time.time()
         row = self.store.one(
-            "SELECT COUNT(*) AS n FROM memories WHERE embedding != ''")
-        return bool(row and int(row["n"]) > 0)
+            "SELECT 1 FROM memories WHERE embedding != '' AND embed_model = ? "
+            "AND superseded_by = '' AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) LIMIT 1",
+            (tag, stamp, stamp))
+        return row is not None
 
     def search(self, query: str, *, limit: int = 12, kinds: Sequence[str] | None = None,
                task: str = "", files: Sequence[str] | None = None,
@@ -165,6 +177,7 @@ class Retriever:
         text = (query or "").strip()
         if not text:
             return []
+        limit = max(1, min(500, int(limit)))
         chosen = policy or choose_policy(text, vectors_ready=self.vectors_ready,
                                          limit=limit)
         candidates: dict[str, dict[str, float]] = {}
@@ -187,13 +200,11 @@ class Retriever:
         now = time.time()
         for identifier, channels in candidates.items():
             memory = memories.get(identifier)
-            if memory is None:
+            if memory is None or not memory.is_active:
                 continue
             if kinds and memory.kind not in kinds:
                 continue
-            if task and memory.task and memory.task != task:
-                # Чуже завдання не відкидаємо, але знижуємо — як і в пошуку.
-                channels["task"] = channels.get("task", 0.0) * 0.6
+            foreign_task = bool(task and memory.task and memory.task != task)
             channels["temporal"] = self._temporal(memory, now) if chosen.temporal else 0.0
             channels["confidence"] = memory.confidence
             channels["kind"] = min(1.0, memory.kind_weight - 0.7) * 2.0
@@ -202,6 +213,8 @@ class Retriever:
                 total += weight * channels.get(name, 0.0)
             total += 0.05 * channels.get("kind", 0.0)
             total += 0.08 * channels.get("task", 0.0)
+            if foreign_task:
+                total *= 0.6
             hit = Hit(memory=memory, score=total, channels=dict(channels))
             hit.explanation = self._explain(hit, chosen)
             ranked.append(hit)
@@ -237,20 +250,22 @@ class Retriever:
                 parts.append(f'"{stem}"*')
         fts_query = " OR ".join(parts)
         rows: list[sqlite3.Row] = []
+        stamp = time.time()
+        filters = " AND m.kind IN (" + ",".join("?" for _ in kinds) + ")" if kinds else ""
         try:
             rows = self.store.query(
                 """
                 SELECT m.*, bm25(memory_fts) AS rank_score
                 FROM memory_fts JOIN memories m ON m.rowid = memory_fts.rowid
                 WHERE memory_fts MATCH ? AND m.superseded_by = ''
-                ORDER BY rank_score LIMIT ?
-                """,
-                (fts_query, CHANNEL_LIMIT),
+                AND m.valid_from <= ? AND (m.valid_to = 0 OR m.valid_to > ?)
+                """ + filters + " ORDER BY rank_score, m.id LIMIT ?",
+                (fts_query, stamp, stamp, *(kinds or ()), CHANNEL_LIMIT),
             )
         except sqlite3.Error as exc:
             LOG.debug("FTS-пошук не вдався (%s) — беру підрахунок збігів", exc)
         if not rows:
-            rows = self._lexical_fallback(terms)
+            rows = self._lexical_fallback(terms, kinds)
         if not rows:
             return
         # BM25 у SQLite від'ємний і менший = кращий — нормалізуємо в 0..1.
@@ -264,12 +279,18 @@ class Retriever:
         for row, score in zip(rows, scores):
             memory = Memory.from_row(row)
             memories[memory.id] = memory
-            value = (score - worst) / span
+            value = 1.0 if best == worst else (score - worst) / span
             candidates.setdefault(memory.id, {})["lexical"] = value
 
-    def _lexical_fallback(self, terms: list[str]) -> list[sqlite3.Row]:
+    def _lexical_fallback(self, terms: list[str],
+                          kinds: Sequence[str] | None = None) -> list[sqlite3.Row]:
+        stamp = time.time()
+        filters = " AND kind IN (" + ",".join("?" for _ in kinds) + ")" if kinds else ""
         rows = self.store.query(
-            "SELECT * FROM memories WHERE superseded_by = '' LIMIT 4000")
+            "SELECT * FROM memories WHERE superseded_by = '' "
+            "AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?)" + filters +
+            " ORDER BY updated_at DESC, id LIMIT 4000",
+            (stamp, stamp, *(kinds or ())))
         scored: list[tuple[float, sqlite3.Row]] = []
         for row in rows:
             haystack = f"{row['content']} {row['summary']} {row['tags']}".lower()
@@ -311,9 +332,14 @@ class Retriever:
             return
         if not query_vector:
             return
+        stamp = time.time()
+        filters = " AND kind IN (" + ",".join("?" for _ in kinds) + ")" if kinds else ""
         rows = self.store.query(
             "SELECT * FROM memories WHERE embedding != '' AND superseded_by = '' "
-            "AND embed_model = ? LIMIT 5000", (tag,))
+            "AND embed_model = ? AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
+            "AND length(embedding) <= 4000000" + filters +
+            " ORDER BY updated_at DESC, id LIMIT 5000",
+            (tag, stamp, stamp, *(kinds or ())))
         scored: list[tuple[float, sqlite3.Row]] = []
         import json
 
@@ -366,7 +392,7 @@ class Retriever:
             if other in candidates:
                 continue
             memory = self.repository.get(other)
-            if memory is None or memory.superseded_by:
+            if memory is None or not memory.is_active:
                 continue
             memories[memory.id] = memory
             candidates.setdefault(memory.id, {})["graph"] = float(row["weight"] or 0.5)
@@ -383,7 +409,7 @@ class Retriever:
     def _temporal(memory: Memory, now: float) -> float:
         """Часовий спад: свіже важливіше, але старе не стає нулем."""
         age_days = max(0.0, (now - memory.created_at) / 86400.0)
-        decay = math.exp(-age_days / TIME_HALF_LIFE_DAYS)
+        decay = math.exp(-math.log(2.0) * age_days / TIME_HALF_LIFE_DAYS)
         recency = memory.accessed_at / now if memory.accessed_at and now else 0.0
         return max(0.0, min(1.0, 0.7 * decay + 0.3 * recency))
     @staticmethod

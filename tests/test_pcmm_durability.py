@@ -259,6 +259,52 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
         self.assertEqual(repo.stats()["active"], 3)
         self.assertEqual(repo.stats()["links"], 0)
 
+    def test_file_lookup_exact_json_membership_not_wildcards(self):
+        from blackchpok_ide.pcmm.repository import MemoryRepository
+        repo = MemoryRepository(self.store)
+        expected = repo.remember("first fact", files=["src/a_%.py"]).memory
+        repo.remember("second fact", files=["src/abcd.py"])
+        broken = repo.remember("broken metadata").memory
+        with self.store.transaction() as conn:
+            conn.execute("UPDATE memories SET files = ? WHERE id = ?", ("{broken", broken.id))
+        self.assertEqual([m.id for m in repo.by_files(["src/a_%.py"])], [expected.id])
+
+    def test_expired_and_future_memories_excluded_from_context(self):
+        import time
+        from blackchpok_ide.pcmm.models import Memory
+        from blackchpok_ide.pcmm.repository import MemoryRepository
+        from blackchpok_ide.pcmm.retrieval import Retriever
+        repo = MemoryRepository(self.store)
+        stamp = time.time()
+        active = repo.save(Memory(content="needle", files=["a.py"]),
+                           check_duplicates=False).memory
+        for kwargs in ({"valid_to": stamp-1}, {"valid_from": stamp+3600}):
+            repo.save(Memory(content="needle", files=["a.py"], **kwargs),
+                      check_duplicates=False)
+        self.assertEqual([m.id for m in repo.by_files(["a.py"])], [active.id])
+        self.assertEqual([m.id for m in repo.list()], [active.id])
+        hits = Retriever(repo).search("needle", files=["a.py"], activate=False)
+        self.assertEqual([h.memory.id for h in hits], [active.id])
+        self.assertEqual(hits[0].channels["lexical"], 1.0)
+
+    def test_same_text_different_kind_and_inactive_history_do_not_absorb_new_fact(self):
+        from blackchpok_ide.pcmm.repository import MemoryRepository
+        repo = MemoryRepository(self.store)
+        first = repo.remember("alpha", kind="fact").memory
+        other = repo.remember("alpha", kind="decision").memory
+        self.assertNotEqual(first.id, other.id)
+        replacement = repo.remember("beta").memory
+        self.assertTrue(repo.supersede(first.id, replacement.id))
+        fresh = repo.remember("alpha", kind="fact")
+        self.assertTrue(fresh.created)
+        self.assertNotEqual(fresh.memory.id, first.id)
+
+    def test_zero_confidence_survives_readback(self):
+        from blackchpok_ide.pcmm.repository import MemoryRepository
+        repo = MemoryRepository(self.store)
+        memory = repo.remember("zero confidence", confidence=0).memory
+        self.assertEqual(repo.get(memory.id).confidence, 0.0)
+
     def test_snapshot_operations_refuse_active_transaction(self):
         with self.store.transaction():
             with self.assertRaises(StoreError):

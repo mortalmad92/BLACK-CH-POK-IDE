@@ -128,13 +128,18 @@ class MemoryRepository:
     def _find_duplicate(self, memory: Memory) -> Memory | None:
         """Знайти наявний спогад із тим самим змістом."""
         row = self.store.one(
-            "SELECT * FROM memories WHERE content_hash = ?", (memory.content_hash,))
+            "SELECT * FROM memories WHERE content_hash = ? AND kind = ? "
+            "AND superseded_by = '' AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
+            "ORDER BY created_at, id LIMIT 1",
+            (memory.content_hash, memory.kind, time.time(), time.time()))
         if row is not None:
             return Memory.from_row(row)
         # Лексемний відбиток ловить перефразування з тим самим набором слів.
         rows = self.store.query(
-            "SELECT * FROM memories WHERE fingerprint = ? AND kind = ? LIMIT 1",
-            (memory.fingerprint, memory.kind),
+            "SELECT * FROM memories WHERE fingerprint = ? AND kind = ? "
+            "AND superseded_by = '' AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
+            "ORDER BY created_at, id LIMIT 1",
+            (memory.fingerprint, memory.kind, time.time(), time.time()),
         )
         return Memory.from_row(rows[0]) if rows else None
 
@@ -228,7 +233,9 @@ class MemoryRepository:
             clauses.append("task = ?")
             params.append(task)
         if active_only:
-            clauses.append("superseded_by = ''")
+            stamp = time.time()
+            clauses.append("superseded_by = '' AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?)")
+            params.extend([stamp, stamp])
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.extend([max(1, min(limit, 500)), max(0, offset)])
         rows = self.store.query(
@@ -246,27 +253,23 @@ class MemoryRepository:
 
     def by_files(self, files: Iterable[str], *, limit: int = 30) -> list[Memory]:
         """Спогади, прив'язані до конкретних файлів (для префетчу)."""
-        wanted = [item for item in {str(path) for path in files} if item]
+        wanted = sorted({path for path in files if isinstance(path, str) and path})[:20]
         if not wanted:
             return []
-        found: list[Memory] = []
-        seen: set[str] = set()
-        # SQLite не вміє шукати в JSON-масиві без розширення, тому
-        # використовуємо LIKE по серіалізованому полю — воно коротке.
-        for path in wanted[:20]:
-            rows = self.store.query(
-                "SELECT * FROM memories WHERE files LIKE ? AND superseded_by = '' "
-                "ORDER BY updated_at DESC LIMIT ?",
-                (f'%"{path}"%', limit),
-            )
-            for row in rows:
-                memory = Memory.from_row(row)
-                if memory.id in seen:
-                    continue
-                seen.add(memory.id)
-                found.append(memory)
-        found.sort(key=lambda item: item.updated_at, reverse=True)
-        return found[:limit]
+        limit = max(1, min(500, int(limit)))
+        stamp = time.time()
+        marks = ",".join("?" for _ in wanted)
+        # Exact JSON string membership, not LIKE wildcard matching.
+        # CASE protects json_each from malformed legacy rows.
+        rows = self.store.query(
+            "SELECT * FROM memories AS m WHERE superseded_by = '' "
+            "AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
+            "AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(m.files) "
+            "THEN CASE WHEN json_type(m.files) = 'array' THEN m.files ELSE '[]' END "
+            "ELSE '[]' END) AS f WHERE f.type = 'text' AND f.value IN (" + marks + ")) "
+            "ORDER BY updated_at DESC, id LIMIT ?",
+            [stamp, stamp, *wanted, limit])
+        return [Memory.from_row(row) for row in rows]
 
     # ── оновлення ─────────────────────────────────────────────────────────
     def update(self, memory_id: str, *, content: str = "", confidence: float | None = None,
@@ -515,8 +518,9 @@ class MemoryRepository:
         }
         rows = self.store.query(
             "SELECT * FROM memories WHERE superseded_by = '' "
-            "AND (valid_to = 0 OR valid_to > ?) ORDER BY created_at ASC, id ASC",
-            (time.time(),))
+            "AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
+            "ORDER BY created_at ASC, id ASC",
+            (time.time(), time.time()))
         memories = [Memory.from_row(row) for row in rows]
         canonical: dict[str, Memory] = {}
         for memory in memories:
