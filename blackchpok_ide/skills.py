@@ -105,9 +105,14 @@ def load_skill(path: Path, *, root: Optional[Path] = None,
     path = Path(path)
     try:
         text, review, identity = skill_security.read_skill_bundle(path, root if root is not None else path.parent)
+        from .endpoint_security import scan_findings
+        if scan_findings(review):
+            raise PermissionError("bundle-endpoint-blocked")
     except (OSError, ValueError, UnicodeError, RuntimeError):
         if blocked is not None and len(blocked) < 256:
             blocked.append(path)
+        from .guardian_launch import record_block
+        record_block("skill-discovery", ("skill-bundle-blocked",))
         LOG.warning("Guardian blocked an unreadable or unsafe skill bundle.")
         return None
     name, description, body = parse_skill(text, fallback_name=path.parent.name)
