@@ -76,9 +76,12 @@ class SkillsPanel(tk.Frame):
         self.hint.grid(row=3, column=0, sticky="ew", padx=(12, 8), pady=(0, 10))
         widgets.Chip(self, i18n.tr("guardian.npm_audit"), self._audit_npm,
                      font=theme.font(8)).grid(row=4, column=0, sticky="w", padx=12, pady=(0, 8))
+        widgets.Chip(self, i18n.tr("guardian.npm_installed_audit"),
+                     lambda: self._audit_npm(verify_installed=True),
+                     font=theme.font(8)).grid(row=5, column=0, sticky="w", padx=12, pady=(0, 8))
 
     # ── дії ────────────────────────────────────────────────────────────────
-    def _audit_npm(self) -> None:
+    def _audit_npm(self, *, verify_installed: bool = False) -> None:
         from tkinter import messagebox
         from queue import Empty, Queue
         from threading import Thread
@@ -86,7 +89,8 @@ class SkillsPanel(tk.Frame):
         if self._npm_audit_running:
             return
         root = self.book.root.resolve()
-        if not messagebox.askyesno("Guardian", i18n.tr("guardian.npm_audit_confirm"), parent=self):
+        confirm = "guardian.npm_installed_confirm" if verify_installed else "guardian.npm_audit_confirm"
+        if not messagebox.askyesno("Guardian", i18n.tr(confirm), parent=self):
             return
         self._npm_audit_running = True
         results = Queue(maxsize=1)
@@ -94,7 +98,7 @@ class SkillsPanel(tk.Frame):
 
         def worker():
             try:
-                result = guardian_npm_artifacts.audit(root)
+                result = guardian_npm_artifacts.audit(root, verify_installed=verify_installed)
             except Exception:
                 result = guardian_npm_artifacts.AuditResult(False, 0, 0, "npm-audit-unavailable")
             results.put_nowait(result)
@@ -109,7 +113,7 @@ class SkillsPanel(tk.Frame):
             if self.book.root.resolve() != root:
                 self._notify(i18n.tr("guardian.npm_audit_stale"))
                 return
-            key = "guardian.npm_audit_done" if result.ok else "guardian.npm_audit_blocked"
+            key = ("guardian.npm_installed_done" if verify_installed else "guardian.npm_audit_done") if result.ok else "guardian.npm_audit_blocked"
             self._notify(i18n.tr(key, checked=result.checked, total=result.total, reason=result.reason))
 
         Thread(target=worker, daemon=True, name="guardian-npm-audit").start()

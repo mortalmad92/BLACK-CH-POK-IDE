@@ -1,7 +1,8 @@
 """Explicit registry archive audit. No npm process, extraction or installation.
 
-An audit verifies the bytes returned for a lockfile snapshot, not the bytes in
-node_modules, publisher identity, or the absence of malicious code.
+An archive audit verifies the bytes returned for a lockfile snapshot. An
+optional installed-file comparison checks package-owned files at review time.
+Neither establishes publisher identity, malware absence or launch isolation.
 """
 from __future__ import annotations
 
@@ -39,7 +40,7 @@ class AuditResult:
     reason: str
 
 
-def review_archive(raw: bytes, integrity: str) -> None:
+def review_archive(raw: bytes, integrity: str) -> dict[str, tuple[int, str]]:
     if not raw or len(raw) > MAX_ARCHIVE:
         raise PermissionError("npm-archive-size")
     if not guardian_npm._integrity(integrity):
@@ -57,6 +58,7 @@ def review_archive(raw: bytes, integrity: str) -> None:
         raise PermissionError("npm-expanded-size")
     names, files, directories = set(), set(), set()
     manifest_seen = False
+    inventory: dict[str, tuple[int, str]] = {}
     with tarfile.open(fileobj=io.BytesIO(expanded), mode="r:") as archive:
         for index, member in enumerate(archive):
             if index >= MAX_MEMBERS:
@@ -84,6 +86,10 @@ def review_archive(raw: bytes, integrity: str) -> None:
                 data = stream.read(MAX_ARCHIVE + 1)
             if len(data) != member.size:
                 raise PermissionError("npm-member-size")
+            original = member.name.rstrip("/").split("/")
+            if original[0] != "package" or any(p.casefold() == "node_modules" for p in original[1:]):
+                raise PermissionError("npm-bundled-or-ambiguous-member")
+            inventory["/".join(original[1:])] = (len(data), hashlib.sha256(data).hexdigest())
             if data and endpoint_security.scan_findings(data):
                 raise PermissionError("npm-member-endpoint-block")
             if parts == ("package", "package.json"):
@@ -108,8 +114,9 @@ def review_archive(raw: bytes, integrity: str) -> None:
                     raise PermissionError("npm-script-encoding")
                 if skill_security.command_findings(source):
                     raise PermissionError("npm-script-static-block")
-    if not manifest_seen:
+    if not manifest_seen or "package.json" not in inventory:
         raise PermissionError("npm-package-manifest-missing")
+    return inventory
 
 
 def fetch_archive(url: str, deadline: float, remaining: int) -> bytes:
@@ -144,7 +151,7 @@ def fetch_archive(url: str, deadline: float, remaining: int) -> bytes:
         connection.close()
 
 
-def audit(root: Path) -> AuditResult:
+def audit(root: Path, *, verify_installed: bool = False) -> AuditResult:
     """Audit the current lock snapshot, with bounded local/network work."""
     checked = total = 0
     try:
@@ -167,12 +174,18 @@ def audit(root: Path) -> AuditResult:
             return AuditResult(False, 0, total, "npm-audit-count-limit")
         remaining = MAX_BATCH
         deadline = monotonic() + MAX_SECONDS
+        from .guardian_npm_installed import ComparisonBudget, compare_package
+        budget = ComparisonBudget(deadline=deadline)
         for url, integrity in sorted(items):
             raw = fetch_archive(url, deadline, remaining)
             if len(raw) > remaining:
                 raise PermissionError("npm-audit-budget")
             remaining -= len(raw)
-            review_archive(raw, integrity)
+            inventory = review_archive(raw, integrity)
+            if verify_installed:
+                for key, item in packages.items():
+                    if key and (item['resolved'], item['integrity']) == (url, integrity):
+                        compare_package(root, key, inventory, budget)
             checked += 1
             if monotonic() >= deadline:
                 raise PermissionError("npm-audit-budget")
@@ -181,7 +194,8 @@ def audit(root: Path) -> AuditResult:
                 or (root / "npm-shrinkwrap.json").exists()
                 or (root / "npm-shrinkwrap.json").is_symlink()):
             return AuditResult(False, checked, total, "npm-audit-input-changed")
-        return AuditResult(True, checked, total, "npm-archives-reviewed")
+        return AuditResult(True, checked, total,
+                           "npm-installed-files-reviewed" if verify_installed else "npm-archives-reviewed")
     except PermissionError as exc:
         # Do not return server errors, paths, archive names or arbitrary text.
         reason = str(exc)

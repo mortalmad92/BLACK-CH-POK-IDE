@@ -611,5 +611,66 @@ class GuardianNpmArchiveTests(unittest.TestCase):
             connect.return_value.close.assert_called_once()
 
 
+class GuardianInstalledNpmTests(unittest.TestCase):
+    def setUp(self):
+        import json
+        from blackchpok_ide import guardian_npm_artifacts
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.package = self.root / "node_modules" / "fixture"
+        self.package.mkdir(parents=True)
+        self.source = self.package / "index.js"
+        self.source.write_bytes(b"module.exports = 1;")
+        (self.package / "package.json").write_bytes(b'{"name":"fixture","version":"1.0.0"}')
+        self.raw, integrity = GuardianNpmArchiveTests.archive()
+        deps = {"fixture": "1.0.0"}
+        (self.root / "package.json").write_text(json.dumps({"dependencies": deps}), encoding="utf-8")
+        (self.root / "package-lock.json").write_text(json.dumps({"lockfileVersion": 3, "packages": {
+            "": {"dependencies": deps}, "node_modules/fixture": {
+                "resolved": "https://registry.npmjs.org/fixture/-/fixture-1.0.0.tgz",
+                "integrity": integrity}}}), encoding="utf-8")
+        self.scanner = guardian_npm_artifacts
+        for target, value in (("blackchpok_ide.endpoint_security.scan_findings", ()),
+                              ("blackchpok_ide.guardian_npm_artifacts.fetch_archive", self.raw)):
+            mock = patch(target, return_value=value)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def audit(self):
+        return self.scanner.audit(self.root, verify_installed=True)
+
+    def test_exact_files_match_without_execution(self):
+        with patch("subprocess.Popen") as spawn:
+            self.assertEqual(self.audit().reason, "npm-installed-files-reviewed")
+            spawn.assert_not_called()
+
+    def test_same_size_tampering_is_rejected(self):
+        self.source.write_bytes(b"module.exports = 2;")
+        self.assertEqual(self.audit().reason, "npm-installed-file-changed")
+
+    def test_missing_and_extra_files_are_rejected(self):
+        self.source.unlink()
+        self.assertEqual(self.audit().reason, "npm-installed-file-missing")
+        self.source.write_bytes(b"module.exports = 1;")
+        (self.package / "extra.js").write_text("fixture", encoding="utf-8")
+        self.assertEqual(self.audit().reason, "npm-installed-extra-file")
+
+    def test_linked_file_rejected(self):
+        outside = self.root / "outside.js"
+        outside.write_bytes(self.source.read_bytes())
+        self.source.unlink()
+        try:
+            self.source.symlink_to(outside)
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        self.assertFalse(self.audit().ok)
+
+    def test_budget_exhaustion_is_not_success(self):
+        from blackchpok_ide import guardian_npm_installed
+        with patch.object(guardian_npm_installed, "MAX_BYTES", 1):
+            self.assertEqual(self.audit().reason, "npm-installed-budget")
+
+
 if __name__ == "__main__":
     unittest.main()

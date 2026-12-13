@@ -78,7 +78,7 @@ def checked_skill_path(path: Path, root: Path) -> Path:
     return candidate
 
 
-def read_bounded_text(path: Path, root: Path) -> str:
+def read_bounded_bytes(path: Path, root: Path, *, limit: int) -> bytes:
     candidate = checked_skill_path(path, root)
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     before = candidate.lstat()
@@ -89,7 +89,9 @@ def read_bounded_text(path: Path, root: Path) -> str:
         if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
                 or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)):
             raise PermissionError("skill-file-changed")
-        data = stream.read(MAX_SKILL_BYTES + 1)
+        if opened.st_size > limit:
+            raise PermissionError("file-size-limit")
+        data = stream.read(limit + 1)
         after = os.fstat(stream.fileno())
         if (after.st_size, after.st_mtime_ns) != (opened.st_size, opened.st_mtime_ns):
             raise PermissionError("skill-file-changed")
@@ -97,9 +99,13 @@ def read_bounded_text(path: Path, root: Path) -> str:
     if (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) != (
             after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
         raise PermissionError("skill-file-changed")
-    if len(data) > MAX_SKILL_BYTES:
-        raise PermissionError("skill-too-large")
-    return data.decode("utf-8", errors="strict")
+    if len(data) > limit or len(data) != after.st_size:
+        raise PermissionError("file-size-limit-or-changed")
+    return data
+
+
+def read_bounded_text(path: Path, root: Path) -> str:
+    return read_bounded_bytes(path, root, limit=MAX_SKILL_BYTES).decode("utf-8", errors="strict")
 
 
 def read_skill_text(path: Path, root: Path) -> str:
