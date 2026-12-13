@@ -29,6 +29,7 @@
 from __future__ import annotations
 
 import ctypes
+import copy
 import gc
 import logging
 import os
@@ -504,13 +505,16 @@ class EngineContext:
                 f"Не вдалось створити контекст на {options.n_ctx} токенів. "
                 "Спробуй менший контекст або менший offload на GPU.")
         self.handle = handle
-        self.cache = CacheManager(lib, handle, capacity=int(options.n_ctx))
+        self._actual_context = int(lib.llama_n_ctx(handle))
+        if self._actual_context <= 0:
+            raise EngineError("Native context reports invalid capacity")
+        self.cache = CacheManager(lib, handle, capacity=self._actual_context)
         lib.llama_set_abort_callback(handle, self._abort_cb.pointer, None)
 
     # ── властивості ───────────────────────────────────────────────────────
     @property
     def n_ctx(self) -> int:
-        return int(self.lib.llama_n_ctx(self.handle))
+        return self._actual_context if self.handle else 0
 
     @property
     def cancelled(self) -> bool:
@@ -656,6 +660,7 @@ class NativeEngine:
         self.context: EngineContext | None = None
         self._lock = threading.RLock()
         self._active_operation = ""
+        self._description_snapshot: dict[str, Any] = {"loaded": False}
         self._formatter: Any = None
         #: Кеш діалекту інструментів: ``(id(моделі), Dialect)``. Рахуємо один
         #: раз на модель — шаблон у пам'яті не змінюється.
@@ -703,7 +708,8 @@ class NativeEngine:
 
     @property
     def model_path(self) -> str:
-        return str(self.model.path) if self.model else ""
+        model = self.model
+        return str(model.path) if model else ""
 
     @contextmanager
     def _model_access(self, operation: str, *, wait: bool = True):
@@ -820,6 +826,7 @@ class NativeEngine:
                     if not committed:
                         self.model = self.context = self._vision = None
                         self._formatter = self._dialect_cache = None
+                        self._description_snapshot = {"loaded": False}
                         # Free dependent native handles before their owner.
                         # Never retry allocation while a prior cleanup failed.
                         if vision is not None:
@@ -867,12 +874,23 @@ class NativeEngine:
         self.context=None
         self._formatter=None
         self._dialect_cache=None
+        self._description_snapshot = {"loaded": False}
         if had:
             gc.collect()
         return had
 
     def describe(self) -> dict[str, Any]:
-        """Опис завантаженої моделі (фактичні числа з рушія)."""
+        """Read native metadata only while holding the model lifetime lock."""
+        if not self._lock.acquire(blocking=False):
+            return dict(copy.deepcopy(self._description_snapshot), busy=True, stale=True)
+        try:
+            result = self._describe_locked()
+            self._description_snapshot = copy.deepcopy(result)
+            return result
+        finally:
+            self._lock.release()
+
+    def _describe_locked(self) -> dict[str, Any]:
         model = self.model
         context = self.context
         if model is None or context is None:
@@ -904,11 +922,12 @@ class NativeEngine:
     @property
     def formatter(self):
         """Форматер чату для завантаженої моделі (створюється один раз)."""
-        if self._formatter is None and self.model is not None:
-            from .chatfmt import ChatFormatter
+        with self._lock:
+            if self._formatter is None and self.model is not None:
+                from .chatfmt import ChatFormatter
 
-            self._formatter = ChatFormatter(self.lib, self.model.handle)
-        return self._formatter
+                self._formatter = ChatFormatter(self.lib, self.model.handle)
+            return self._formatter
 
     @property
     def dialect(self):
@@ -920,6 +939,10 @@ class NativeEngine:
         модель, яка слухняно відповідала своїм форматом, виглядала як
         «порожня відповідь» (заміряно на Ministral-3-14B у GUI).
         """
+        with self._lock:
+            return self._dialect_locked()
+
+    def _dialect_locked(self):
         from .. import tool_dialect
 
         model = self.model
@@ -940,10 +963,11 @@ class NativeEngine:
 
     def render_chat(self, messages: list[dict], *,
                     add_assistant: bool = True) -> str:
-        formatter = self.formatter
-        if formatter is None:
-            raise EngineError("Модель не завантажена.")
-        return formatter.render(messages, add_assistant=add_assistant)
+        with self._lock:
+            formatter = self.formatter
+            if formatter is None:
+                raise EngineError("Модель не завантажена.")
+            return formatter.render(messages, add_assistant=add_assistant)
 
     # ── генерація ─────────────────────────────────────────────────────────
     def generate(self, messages: list[dict] | str, *,
@@ -1399,10 +1423,12 @@ class NativeEngine:
             LOG.info("Embeddings скидають KV-кеш: наступний хід пере-прочитає "
                      "промпт (це очікувано)")
         with context._lock:                            # noqa: SLF001
+            context.reset_cancel()
             self.lib.llama_set_embeddings(context.handle, True)
             try:
                 for text in texts:
-                    context.reset_cancel()
+                    if context.cancelled:
+                        raise GenerationCancelled("Embeddings скасовано.")
                     if context.cache:
                         context.cache.clear()
                     tokens = tokenizer.encode(text or "", add_special=True)
@@ -1428,8 +1454,7 @@ class NativeEngine:
                             summed = [float(seq[position]) for position in range(dim)]
                             used = 1
                     if not used:
-                        vectors.append([0.0] * dim)
-                        continue
+                        raise EngineError("Native model returned no embedding outputs")
                     vector = [value / used for value in summed]
                     vectors.append(_normalise(vector) if normalize else vector)
             finally:
@@ -1474,6 +1499,18 @@ class NativeEngine:
 
     # ── діагностика ───────────────────────────────────────────────────────
     def stats(self) -> dict[str, Any]:
+        if not self._lock.acquire(blocking=False):
+            snapshot = self._description_snapshot
+            return dict(self._stats, loaded=bool(snapshot.get("loaded")),
+                        model=snapshot.get("path", ""), context=snapshot.get("context_actual", 0),
+                        kv=copy.deepcopy(snapshot.get("kv", {})), last_error=self.last_error,
+                        busy=True, stale=True)
+        try:
+            return self._stats_locked()
+        finally:
+            self._lock.release()
+
+    def _stats_locked(self) -> dict[str, Any]:
         data = dict(self._stats)
         data.update(
             {
@@ -1487,18 +1524,36 @@ class NativeEngine:
         return data
 
     def benchmark(self, *, prompt: str = "Поясни, що таке рекурсія, у трьох реченнях.",
-                  max_tokens: int = 64, runs: int = 2) -> dict[str, Any]:
-        """Заміряти швидкість на реальній генерації (без вигадок)."""
+                  max_tokens: int = 64, runs: int = 2,
+                  should_stop: Callable[[], bool] | None = None) -> dict[str, Any]:
+        """Keep one loaded model for all benchmark samples."""
+        if not self._lock.acquire(blocking=False):
+            raise EngineError("Native engine is busy")
+        try:
+            if self._active_operation:
+                raise EngineError("Native engine operation already active")
+            return self._benchmark_locked(prompt=prompt, max_tokens=max_tokens,
+                                          runs=runs, should_stop=should_stop)
+        finally:
+            self._lock.release()
+
+    def _benchmark_locked(self, *, prompt, max_tokens, runs, should_stop):
+        if not 1 <= runs <= 20 or not 1 <= max_tokens <= 4096:
+            raise NativeInputError("Benchmark limits exceeded")
         if not self.loaded:
             raise EngineError("Спочатку завантаж модель.")
         params = SamplingParams(temperature=0.0, max_tokens=max_tokens,
                                 top_k=1, top_p=1.0, min_p=0.0,
                                 repeat_penalty=1.0).normalised()
         samples: list[dict[str, Any]] = []
-        for run in range(max(1, runs)):
+        for run in range(runs):
+            if should_stop is not None and should_stop():
+                raise GenerationCancelled("Benchmark cancelled")
             if self.context is not None and self.context.cache is not None:
                 self.context.cache.clear()
-            result = self.generate(prompt, params=params)
+            result = self.generate(prompt, params=params, should_stop=should_stop)
+            if result.finish_reason not in ("stop", "length") or result.stats.cancelled:
+                raise GenerationCancelled("Benchmark sample incomplete")
             payload = result.stats.to_dict()
             payload["text"] = result.text[:200]
             payload["run"] = run + 1

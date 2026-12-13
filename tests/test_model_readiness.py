@@ -1643,3 +1643,46 @@ class NativeVocabularyLifetimeTests(unittest.TestCase):
         self.assertFalse(report.exact)
         self.assertGreater(report.used, 0)
         self.assertLessEqual(report.used, report.budget)
+
+
+class NativeDiagnosticOwnershipTests(unittest.TestCase):
+    def test_busy_description_does_not_read_native_handles(self):
+        from blackchpok_ide.native.engine import NativeEngine
+        engine = NativeEngine()
+        engine._description_snapshot = {"loaded": True, "path": "fixture", "kv": {"capacity": 123}}
+        ready, release = threading.Event(), threading.Event()
+        def hold():
+            with engine._lock:
+                ready.set()
+                release.wait(2)
+        worker = threading.Thread(target=hold)
+        worker.start()
+        try:
+            self.assertTrue(ready.wait(1))
+            with patch.object(engine, "_describe_locked", side_effect=AssertionError("native read")):
+                result = engine.describe()
+            self.assertTrue(result["stale"])
+            self.assertEqual(result["path"], "fixture")
+            result["kv"]["capacity"] = 1
+            self.assertEqual(engine._description_snapshot["kv"]["capacity"], 123)
+        finally:
+            release.set()
+            worker.join(2)
+
+    def test_benchmark_reentrant_callback_cannot_clear_active_kv(self):
+        from blackchpok_ide.native.engine import NativeEngine, EngineError
+        engine = NativeEngine()
+        engine.context = SimpleNamespace(cache=Mock())
+        with engine._model_access("generate"):
+            with self.assertRaises(EngineError):
+                engine.benchmark()
+        engine.context.cache.clear.assert_not_called()
+
+    def test_incomplete_benchmark_is_not_successful_sample(self):
+        from blackchpok_ide.native.engine import NativeEngine, GenerationResult, GenerationCancelled
+        engine = NativeEngine()
+        engine.model = Mock()
+        engine.context = SimpleNamespace(cache=Mock())
+        with patch.object(engine, "generate", return_value=GenerationResult(finish_reason="cancelled")):
+            with self.assertRaises(GenerationCancelled):
+                engine.benchmark(runs=2)

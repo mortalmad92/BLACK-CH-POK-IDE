@@ -305,14 +305,14 @@ class NativeRuntime:
             if deadline and time.monotonic() > deadline:
                 payload["timed_out"] = True
                 payload["timeout_s"] = float(timeout)
-            if payload.get("timed_out"):
+            if payload.get("timed_out") or self._closing:
                 payload["finish_reason"]="cancelled"
                 payload["tool_calls"]=[]
             if payload["finish_reason"] not in ("stop","tool_calls","function_call"):
                 payload["tool_calls"]=[]
             self._record("generate",started,error="" if payload["finish_reason"] in ("stop","tool_calls","function_call") else str(payload["finish_reason"]))
             return payload
-        except EngineError as exc:
+        except Exception as exc:
             self._record("generate", started, error=str(exc))
             raise
         finally:
@@ -366,7 +366,7 @@ class NativeRuntime:
                         reason=chunk.finish_reason or "incomplete"
                         calls=chunk.tool_calls
                         timed_out=bool(deadline and time.monotonic()>deadline)
-                        if timed_out:
+                        if timed_out or self._closing:
                             reason="cancelled"
                         if reason not in ("stop","tool_calls","function_call"):
                             calls=[]
@@ -492,8 +492,9 @@ class NativeRuntime:
         info["library"] = self.engine.library_info()
         info["models"] = {"count": self.manager.summary()["count"],
                           "folder": str(self.manager.folder)}
-        info["requests"] = [self._as_dict(item) for item in self._requests[-20:]]
-        info["pending"] = self._pending
+        with self._lock:
+            info["requests"] = [self._as_dict(item) for item in self._requests[-20:]]
+            info["pending"] = self._pending
         return info
 
     def get_gpu_status(self) -> dict[str, Any]:
@@ -501,12 +502,12 @@ class NativeRuntime:
         info = self.engine.library_info()
         devices = info.get("devices", [])
         live = self._nvidia_smi()
+        model = self.engine.model
         return {
             "devices": devices,
             "gpu_offload": bool(info.get("supports_gpu_offload")),
             "nvidia": live,
-            "loaded_gpu_layers": (self.engine.model.options.n_gpu_layers
-                                  if self.engine.model else 0),
+            "loaded_gpu_layers": model.options.n_gpu_layers if model else 0,
         }
 
     @staticmethod
@@ -590,15 +591,15 @@ class NativeRuntime:
             except Exception:            # noqa: BLE001
                 rss_mb = 0.0
         profile = self.hardware()
-        kv = {}
-        if self.engine.context is not None and self.engine.context.cache is not None:
-            kv = self.engine.context.cache.stats()
+        snapshot = self.engine.describe()
+        kv = snapshot.get("kv", {})
         return {
             "process_rss_mb": round(rss_mb, 1),
             "system_total_gb": profile.ram_total_gb,
             "system_available_gb": profile.ram_available_gb,
             "kv": kv,
-            "context": self.engine.context.n_ctx if self.engine.context else 0,
+            "context": snapshot.get("context_actual", 0),
+            "stale": bool(snapshot.get("stale")),
         }
 
     def benchmark_model(self, *, runs: int = 2, max_tokens: int = 64,
@@ -609,10 +610,19 @@ class NativeRuntime:
         kwargs: dict[str, Any] = {"runs": max(1, runs), "max_tokens": max(1, max_tokens)}
         if prompt:
             kwargs["prompt"] = prompt
-        result = self.engine.benchmark(**kwargs)
-        result["gpu"] = self.get_gpu_status().get("nvidia", [])
-        result["memory"] = self.get_memory_status()
-        return result
+        self._enter("benchmark")
+        started = time.perf_counter()
+        try:
+            result = self.engine.benchmark(**kwargs, should_stop=lambda: self._closing)
+            result["gpu"] = self.get_gpu_status().get("nvidia", [])
+            result["memory"] = self.get_memory_status()
+            self._record("benchmark", started)
+            return result
+        except Exception as exc:
+            self._record("benchmark", started, error=str(exc))
+            raise
+        finally:
+            self._leave()
 
     # ── службове ──────────────────────────────────────────────────────────
     def shut_down(self) -> None:
