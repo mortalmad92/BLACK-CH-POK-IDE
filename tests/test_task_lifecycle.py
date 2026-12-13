@@ -666,3 +666,55 @@ class PermissionBoundaryTests(unittest.TestCase):
         names=["read_file","mcp__router__save_rule","mcp__service__deploy","mcp__service__search"]
         self.assertEqual(p.allowed_tools(p.WORKSPACE,names),["read_file","mcp__service__search"])
         self.assertFalse(p.check_tool(names[1],{},mode=p.WORKSPACE))
+
+
+class MalformedQueueRecoveryTests(unittest.TestCase):
+    def test_malformed_unicode_and_overflow_in_unknown_fields_block_startup_dispatch(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import queue_engine as q
+        for fragment in ('"\\ud800"','1e999','-1e999','{"\\udfff":1}'):
+            with self.subTest(fragment=fragment), TemporaryDirectory() as folder:
+                path=Path(folder)/"queue.json"
+                row=json.dumps(q.QueueTask(text="Inspect").to_dict())
+                raw='{"tasks":['+row[:-1]+',"unknown":'+fragment+'}],"paused":false}'
+                path.write_text(raw,encoding="utf-8")
+                queue=q.TaskQueue(path)
+                self.assertTrue(queue.storage_fault)
+                self.assertTrue(queue.paused)
+                self.assertIsNone(queue.next_pending())
+                self.assertFalse(queue.save())
+                self.assertEqual(path.read_text(encoding="utf-8"),raw)
+
+    def test_external_append_with_malformed_unicode_retains_original_memory(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import queue_engine as q
+        with TemporaryDirectory() as folder:
+            path=Path(folder)/"queue.json"
+            queue=q.TaskQueue(path)
+            first=queue.add("Inspect",chat_id="one")
+            data=json.loads(path.read_text(encoding="utf-8"))
+            new=q.QueueTask(text="External",chat_id="one").to_dict()
+            new["unknown"]="\ud800"
+            data["tasks"].append(new)
+            raw=json.dumps(data)
+            path.write_text(raw,encoding="utf-8")
+            self.assertEqual(queue._hot_sync_disk(),0)
+            self.assertTrue(queue.storage_fault)
+            self.assertEqual(queue.tasks,[first])
+            self.assertEqual(path.read_text(encoding="utf-8"),raw)
+
+    def test_valid_supplementary_unicode_survives_queue_roundtrip(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide import queue_engine as q
+        with TemporaryDirectory() as folder:
+            path=Path(folder)/"queue.json"
+            queue=q.TaskQueue(path)
+            task=queue.add("Перевірка \U0001f680")
+            loaded=q.TaskQueue(path)
+            self.assertFalse(loaded.storage_fault)
+            self.assertEqual(loaded.get(task.id).text,task.text)

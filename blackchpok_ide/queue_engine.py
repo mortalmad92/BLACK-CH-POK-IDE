@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-02 graph admission, recovery and actual dispatch/stage persistence result.
 # Pass 42: exact append-only external queue reconciliation and durable pause results.
+# Pass 52: reject malformed UTF-8 JSON values and overflowing numbers before queue recovery.
 # Remaining: cross-process atomicity and complete mutation/caller audit.
 """Черга завдань агента: послідовне виконання запитів без ручного запуску.
 
@@ -399,15 +400,19 @@ class TaskQueue:
                     raise ValueError("Duplicate task ID")
                 seen.add(task.id)
                 restored.append(task)
-            except (TypeError,ValueError,AttributeError,KeyError,OverflowError):
+            except (TypeError,ValueError,AttributeError,KeyError,OverflowError,RecursionError):
                 self._storage_fault=True
         self.tasks=restored
         paused=data.get("paused",False) if isinstance(data,dict) else False
         if type(paused) is not bool:
             self._storage_fault=True
         if not self._storage_fault:
-            self._disk_rows=self._row_digests(raw)
-            self._disk_paused=paused
+            try:
+                self._disk_rows=self._row_digests(raw)
+                self._disk_paused=paused
+            except (ValueError,TypeError,OverflowError,RecursionError):
+                self._storage_fault=True
+                LOG.warning("Queue fingerprint unavailable; original file retained")
         self.paused=self._storage_fault or paused is True
 
     @staticmethod
@@ -441,7 +446,28 @@ class TaskQueue:
             return result
         def reject(value):
             raise ValueError("Invalid queue constant")
-        return json.loads(raw.decode("utf-8"),object_pairs_hook=unique,parse_constant=reject),after
+        def finite_float(value):
+            result=float(value)
+            if not math.isfinite(result):
+                raise ValueError("Invalid queue number")
+            return result
+        data=json.loads(raw.decode("utf-8"),object_pairs_hook=unique,
+                        parse_constant=reject,parse_float=finite_float)
+        # JSON permits escaped unpaired UTF-16 surrogates in Python, but they
+        # cannot be written as UTF-8 or fingerprinted by the canonical writer.
+        # Validate every string including unknown fields before admitting rows.
+        def validate(value):
+            if isinstance(value,str):
+                value.encode("utf-8",errors="strict")
+            elif isinstance(value,list):
+                for item in value:
+                    validate(item)
+            elif isinstance(value,dict):
+                for key,item in value.items():
+                    validate(key)
+                    validate(item)
+        validate(data)
+        return data,after
 
     def save(self, *, strict: bool = False) -> bool:
         with self._save_lock:
