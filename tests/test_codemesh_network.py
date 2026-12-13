@@ -248,6 +248,42 @@ class LoopbackTLSRegression(unittest.TestCase):
                 self.transport(port,identity=Ed25519PrivateKey.generate()).exchange("status",body)
             self.assertEqual(calls,[body])
 
+    def test_client_refuses_mutated_tls_policy_before_connect(self):
+        import ssl
+        from unittest.mock import patch
+        from blackchpok_ide.codemesh_protocol import canonical
+        client = self.transport(443)
+        self.client_tls.check_hostname = False
+        self.client_tls.verify_mode = ssl.CERT_NONE
+        with patch("blackchpok_ide.codemesh_transport.HTTPSConnection") as connect:
+            with self.assertRaises(ValueError):
+                client.exchange("status", canonical({"job": D}))
+            connect.assert_not_called()
+
+    def test_client_exchange_deadline_rejects_late_reply(self):
+        from time import sleep, monotonic
+        from blackchpok_ide.codemesh_protocol import canonical
+        body = canonical({"job": D})
+        store = TransferStore(self.path, manifest=D, recipient=self.b)
+        calls = []
+        def dispatch(header, payload):
+            calls.append(payload)
+            sleep(0.8)
+            return b"late reply"
+        with self.listening(store, lambda h,b: b==body, dispatch) as port:
+            started = monotonic()
+            with self.assertRaises((OSError, TimeoutError)):
+                self.transport(port, timeout=0.25).exchange("status", body)
+            self.assertLess(monotonic() - started, 0.75)
+        # A client timeout does not authorize retry or imply remote rollback.
+        self.assertEqual(calls, [body])
+
+    def test_invalid_endpoint_control_characters_refused(self):
+        for host in ("127.0.0.1\n", "user@localhost", "localhost/path"):
+            with self.subTest(host=repr(host)):
+                with self.assertRaises(ValueError):
+                    self.transport(443, host=host)
+
     def test_slow_handshake_releases_listener(self):
         import socket
         from time import monotonic
