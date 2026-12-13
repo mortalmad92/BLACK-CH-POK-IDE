@@ -1026,47 +1026,35 @@ class AgentSession:
         # прибираємо найдавніші обміни, доки не вліземо.
         self._fit_into_window()
 
-    def _drop_oldest_block(self) -> int:
-        """Прибрати найдавніший «блок» історії; повернути скільки символів.
-
-        Блок — це або асистент із ``tool_calls`` разом з усіма його
-        tool-результатами, або одне окреме повідомлення. Системних
-        повідомлень у ``messages`` немає (системний промпт додається
-        окремо), тож індекс 1 і далі — це вже історія. Повертає 0, якщо
-        різати більше нічого (лишилось одне повідомлення).
-        """
-        if len(self.messages) <= 1:
-            return 0
-        # Do not evict the current visual request or its causal tool history.
-        # Stop trimming instead of retargeting an active attachment.
-        target=self._image_target
-        if target is None and self.pending_images:
+    def _visual_pin(self):
+        """The original visual request must survive every eviction path."""
+        target=getattr(self,"_image_target",None)
+        if target is None and getattr(self,"pending_images",()):
             target=next((item for item in reversed(self.messages)
                          if item.get("role")=="user"),None)
-        if target is self.messages[0]:
+        return target
+
+    @staticmethod
+    def _oldest_block_end(messages, *, keep=1):
+        """Never separate an assistant call from its contiguous tool results."""
+        if len(messages)<=keep:
             return 0
-        removed_chars = 0
-        dropped: list[dict[str, Any]] = []
-        first = self.messages.pop(0)
-        dropped.append(first)
-        removed_chars += len(str(first.get("content") or ""))
-        calls = first.get("tool_calls")
-        wanted: set[str] = set()
-        if isinstance(calls, list):
-            for call in calls:
-                if isinstance(call, dict) and call.get("id"):
-                    wanted.add(str(call["id"]))
-        # Усі tool-результати цих викликів ідуть разом із викликом.
-        while self.messages and self.messages[0].get("role") == "tool":
-            nxt = self.messages[0]
-            call_id = str(nxt.get("tool_call_id") or "")
-            if wanted and call_id and call_id not in wanted:
-                break                    # чужий результат — лишаємо
-            self.messages.pop(0)
-            dropped.append(nxt)
-            removed_chars += len(str(nxt.get("content") or ""))
+        end=1
+        while end<len(messages) and messages[end].get("role")=="tool":
+            end+=1
+        return end if len(messages)-end>=keep else 0
+
+    def _drop_oldest_block(self) -> int:
+        """Evict one complete block, retaining the visual request and suffix."""
+        if not self.messages or self._visual_pin() is self.messages[0]:
+            return 0
+        end=self._oldest_block_end(self.messages)
+        if not end:
+            return 0
+        dropped=self.messages[:end]
+        del self.messages[:end]
         self._notify_evict(dropped)
-        return removed_chars or 1
+        return sum(len(str(item.get("content") or "")) for item in dropped) or 1
 
     def _notify_evict(self, messages: list[dict[str, Any]]) -> None:
         """Віддати викинутий блок у довгострокову пам'ять, якщо її підключено."""
@@ -2056,23 +2044,13 @@ class AgentRunner:
             # про що йдеться.
             if len(self.session.messages) <= 2:
                 break
-            first = self.session.messages[0]
-            self.session.messages.pop(0)
-            evicted.append(first)
-            # Результати інструментів цього виклику йдуть разом із ним.
-            calls = first.get("tool_calls") if isinstance(first, dict) else None
-            wanted = {str(call["id"]) for call in (calls or ())
-                      if isinstance(call, dict) and call.get("id")}
-            while (self.session.messages
-                   and str(self.session.messages[0].get("role") or "") == "tool"):
-                nxt = self.session.messages[0]
-                call_id = str(nxt.get("tool_call_id") or "")
-                if wanted and call_id and call_id not in wanted:
-                    break
-                self.session.messages.pop(0)
-                evicted.append(nxt)
-                if len(evicted) >= target:
-                    break
+            if AgentSession._visual_pin(self.session) is self.session.messages[0]:
+                break
+            end=AgentSession._oldest_block_end(self.session.messages,keep=2)
+            if not end:
+                break
+            evicted.extend(self.session.messages[:end])
+            del self.session.messages[:end]
         if evicted:
             self._archive_evicted_context(evicted)
         return evicted
@@ -2812,7 +2790,15 @@ class AgentRunner:
             return 0
         # Лишаємо останній обмін (або стільки, скільки просив викликач).
         wanted = int(keep) if int(keep or 0) > 0 else self._keep_for_reset(messages)
-        to_archive = messages[:max(0, len(messages) - wanted)]
+        cut=max(0,len(messages)-wanted)
+        # Retain the entire tool-call batch and any active image request.
+        while 0<cut<len(messages) and messages[cut].get("role")=="tool":
+            cut-=1
+        pin=AgentSession._visual_pin(self.session)
+        if pin is not None:
+            index=next((idx for idx,item in enumerate(messages) if item is pin),0)
+            cut=min(cut,index)
+        to_archive = messages[:cut]
         if not to_archive:
             return 0
         # У пам'ять іде РІВНО те, що зникає з вікна — і лише після того, як
@@ -2877,6 +2863,7 @@ class AgentRunner:
         """
         if getattr(self.state, "private", False):
             return
+        messages=[AgentSession._history_entry(item) for item in messages if isinstance(item,dict)]
         goal = str(getattr(self.state, "goal", "") or "")
         # 1. Хроніка — зв'язний слід розмови (він іде в КОЖЕН промпт).
         digest = getattr(self, "digest", None)
@@ -2921,6 +2908,7 @@ class AgentRunner:
         """
         if getattr(self.state, "private", False):
             return
+        messages=[AgentSession._history_entry(item) for item in messages if isinstance(item,dict)]
         # ── 1. Хроніка: завжди, навіть якщо пам'ять недоступна ────────────
         digest = getattr(self, "digest", None)
         if digest is not None and getattr(self.agent_settings, "long_chat", True):

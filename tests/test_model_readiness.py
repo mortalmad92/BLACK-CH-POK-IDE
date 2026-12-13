@@ -1002,3 +1002,70 @@ class ContextHardCeilingTests(unittest.TestCase):
                 self.assertTrue(any("замалий" in note for note in budget.notes))
         with patch.object(c,"WORKING_LIMIT_OFF",True):
             self.assertEqual(c.plan(32768,ceiling=1024).effective,1024)
+
+
+class ContextEvictionBoundaryTests(unittest.TestCase):
+    def session(self,root):
+        from blackchpok_ide import agent
+        return agent.AgentSession(SimpleNamespace(),root)
+
+    @staticmethod
+    def batch():
+        return [{"role":"assistant","content":"","tool_calls":[{"id":"a"},{"id":"b"}]},
+                {"role":"tool","tool_call_id":"a","content":"A"},
+                {"role":"tool","tool_call_id":"b","content":"B"}]
+
+    def test_automatic_compaction_never_splits_parallel_results(self):
+        from blackchpok_ide import agent
+        with tempfile.TemporaryDirectory() as folder:
+            session=self.session(Path(folder))
+            batch=self.batch()
+            suffix=[{"role":"user","content":"one"},
+                    {"role":"assistant","content":"two"},
+                    {"role":"user","content":"three"}]
+            session.messages=batch+suffix
+            runner=SimpleNamespace(session=session,_archive_evicted_context=Mock())
+            self.assertEqual(agent.AgentRunner._evict_oldest_for_compact(runner,share=.05),batch)
+            self.assertEqual(session.messages,suffix)
+            runner._archive_evicted_context.assert_called_once_with(batch)
+
+    def test_auto_compaction_stops_at_visual_request(self):
+        from blackchpok_ide import agent
+        with tempfile.TemporaryDirectory() as folder:
+            session=self.session(Path(folder))
+            old={"role":"user","content":"old"}
+            target={"role":"user","content":"inspect"}
+            suffix=[target]+self.batch()+[{"role":"assistant","content":"working"}]
+            session.messages=[old]+suffix
+            session._image_target=target
+            runner=SimpleNamespace(session=session,_archive_evicted_context=Mock())
+            self.assertEqual(agent.AgentRunner._evict_oldest_for_compact(runner,share=.9),[old])
+            self.assertEqual(session.messages,suffix)
+
+    def test_turn_reset_keeps_assistant_call_with_tool_results(self):
+        from blackchpok_ide import agent
+        with tempfile.TemporaryDirectory() as folder:
+            session=self.session(Path(folder))
+            old={"role":"user","content":"old"}
+            batch=self.batch()
+            session.messages=[old]+batch
+            runner=SimpleNamespace(session=session,state=SimpleNamespace(private=False),
+                                   _archive_turn_context=Mock(),_emit=Mock())
+            self.assertEqual(agent.AgentRunner.turn_reset(runner,keep=1),1)
+            self.assertEqual(session.messages,batch)
+            runner._archive_turn_context.assert_called_once_with([old])
+
+    def test_direct_archive_paths_remove_provider_metadata(self):
+        from blackchpok_ide import agent
+        message={"role":"assistant","content":"","tool_calls":[
+            {"id":"a","_chpok_gemini_scope":"process",
+             "extra_content":{"google":{"thought_signature":"private"}}}]}
+        runner=SimpleNamespace(state=SimpleNamespace(private=False,goal="fixture"),
+                               digest=Mock(),agent_settings=SimpleNamespace(long_chat=True),
+                               memory_bridge=Mock(),_archive_to_rag=Mock())
+        for archive in (agent.AgentRunner._archive_evicted_context,
+                        agent.AgentRunner._archive_turn_context):
+            archive(runner,[message])
+            stored=runner._archive_to_rag.call_args.args[0][0]["tool_calls"][0]
+            self.assertEqual(stored,{"id":"a"})
+        self.assertIn("extra_content",message["tool_calls"][0])
