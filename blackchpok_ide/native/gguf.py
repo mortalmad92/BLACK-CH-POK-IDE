@@ -1,7 +1,8 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-05 SEC-01 GGUF metadata bounds, type admission and file identity.
 # Pass 75: checked tensor directory, quantized extents and native admission.
-# Remaining: cache durability, full content authenticity and physical model compatibility.
+# Pass 76: bounded metadata cache schema, serialized atomic publication and stale revision fencing.
+# Remaining: cross-process cache coherence, content authenticity and physical model compatibility.
 """Читання метаданих GGUF-файлу.
 
 Навіщо власний читач, якщо є ``llama_model_meta_*``: щоб показати
@@ -26,12 +27,14 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import math
 import os
 import stat
 import struct
 import threading
-import time
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator
@@ -473,9 +476,12 @@ def read_meta_safe(path: str | Path, *, keep_arrays: bool = False,
 #: отримують нульову вартість.
 
 _META_CACHE_NAME = ".gguf-meta-cache.json"
-_META_CACHE_VERSION = 2
+_META_CACHE_VERSION = 3
+_CACHE_ENTRIES = 128
+_CACHE_ENTRY_BYTES = 64 * 1024
+_CACHE_FILE_BYTES = 9 * 1024 * 1024
 _META_CACHE: dict[str, dict[str, Any]] = {}
-_META_CACHE_LOCK = threading.Lock()
+_META_CACHE_LOCK = threading.RLock()
 _META_CACHE_LOADED = False
 _META_CACHE_DIRTY = False
 
@@ -491,128 +497,164 @@ def _cache_path() -> Path:
 
 
 def _fingerprint(path: Path) -> str:
-    """Відбиток файлу: ``mtime_ns:size``. Змінився — кеш не діє."""
+    """Cooperative file revision, never a content authentication proof."""
     try:
-        stat = path.stat()
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode):
+            return ""
     except OSError:
         return ""
-    return ":".join(map(str, _stat_identity(stat)))
-
-
-def _load_cache() -> None:
-    """Прочитати кеш із диска (один раз за процес)."""
-    global _META_CACHE_LOADED
-    if _META_CACHE_LOADED:
-        return
-    _META_CACHE_LOADED = True
-    try:
-        import json
-
-        raw = _cache_path().read_text(encoding="utf-8")
-        data = json.loads(raw)
-    except (OSError, ValueError):
-        return
-    if not isinstance(data, dict):
-        return
-    if data.get("version") != _META_CACHE_VERSION:
-        return
-    entries = data.get("entries")
-    if isinstance(entries, dict):
-        with _META_CACHE_LOCK:
-            _META_CACHE.update(
-                {str(k): v for k, v in entries.items() if isinstance(v, dict)}
-            )
-
-
-def _save_cache() -> None:
-    """Записати кеш на диск (не частіше, ніж він справді змінився)."""
-    global _META_CACHE_DIRTY
-    with _META_CACHE_LOCK:
-        if not _META_CACHE_DIRTY:
-            return
-        snapshot = dict(_META_CACHE)
-        _META_CACHE_DIRTY = False
-    try:
-        import json
-
-        target = _cache_path()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        temp = target.with_suffix(".tmp")
-        temp.write_text(
-            json.dumps({"version": _META_CACHE_VERSION, "entries": snapshot},
-                       ensure_ascii=False),
-            encoding="utf-8")
-        os.replace(temp, target)
-    except (OSError, ValueError):
-        # Кеш — оптимізація, а не джерело істини: його відсутність не ламає
-        # нічого, тому помилку тільки фіксуємо в журналі.
-        import logging
-
-        logging.getLogger("blackchpok.gguf").debug(
-            "Кеш метаданих не записано", exc_info=True)
-
-
-@dataclass
-class _MetaSnapshot:
-    """Те, що зберігається в кеші для одного файлу."""
-
-    version: int = 0
-    tensor_count: int = 0
-    kv_count: int = 0
-    values: dict[str, Any] = field(default_factory=dict)
-    arrays: dict[str, int] = field(default_factory=dict)
+    return ":".join(map(str, _stat_identity(info)))
 
 
 def _meta_to_cache(meta: GgufMeta) -> dict[str, Any]:
-    """Серіалізувати метадані (значення лише JSON-сумісні)."""
     values = {k: v for k, v in meta.values.items()
-              if isinstance(v, (str, int, float, bool)) or v is None}
-    return {"version": int(meta.version), "tensor_count": int(meta.tensor_count),
-            "kv_count": int(meta.kv_count), "values": values,
+              if type(v) in (str, int, float, bool) or v is None}
+    return {"version": meta.version, "tensor_count": meta.tensor_count,
+            "kv_count": meta.kv_count, "values": values,
             "arrays": dict(meta.array_lengths)}
 
 
 def _meta_from_cache(data: dict[str, Any], path: str) -> GgufMeta:
-    """Відновити метадані з кешу."""
-    meta = GgufMeta(path=path)
-    meta.version = int(data.get("version") or 0)
-    meta.tensor_count = int(data.get("tensor_count") or 0)
-    meta.kv_count = int(data.get("kv_count") or 0)
-    values = data.get("values")
-    if isinstance(values, dict):
-        meta.values.update(values)
-    arrays = data.get("arrays")
-    if isinstance(arrays, dict):
-        meta.array_lengths.update({str(k): int(v) for k, v in arrays.items()})
-    return meta
+    """Validate cached display metadata, not native admission evidence."""
+    version = data.get("version")
+    tensors, keys = data.get("tensor_count"), data.get("kv_count")
+    values, arrays = data.get("values"), data.get("arrays")
+    if (type(version) is not int or version not in (2, 3)
+            or type(tensors) is not int or not 0 <= tensors <= _MAX_TENSORS
+            or type(keys) is not int or not 0 <= keys <= _MAX_KEYS
+            or not isinstance(values, dict) or not isinstance(arrays, dict)
+            or len(values) + len(arrays) != keys):
+        raise GgufError("Invalid cached GGUF metadata header")
+    for key in (*values, *arrays):
+        if (not isinstance(key, str) or not key or key == "_error"
+                or len(key.encode("utf-8")) > _MAX_KEY or "\x00" in key):
+            raise GgufError("Invalid cached GGUF metadata key")
+    if values.keys() & arrays.keys():
+        raise GgufError("Duplicate cached GGUF metadata keys")
+    for value in values.values():
+        if type(value) not in (str, int, float, bool):
+            raise GgufError("Invalid cached GGUF scalar")
+        if type(value) is float and not math.isfinite(value):
+            raise GgufError("Non-finite cached GGUF scalar")
+        if type(value) is int and not -(1 << 63) <= value < 1 << 64:
+            raise GgufError("Cached GGUF integer outside format range")
+    if (any(type(value) is not int or not 0 <= value <= _MAX_ARRAY_ITEMS
+            for value in arrays.values())
+            or sum(arrays.values()) > _MAX_ARRAY_ITEMS):
+        raise GgufError("Invalid cached GGUF array lengths")
+    return GgufMeta(path=path, version=version, tensor_count=tensors,
+                    kv_count=keys, values=dict(values), array_lengths=dict(arrays))
+
+
+def _entry_valid(key: str, entry: Any) -> bool:
+    if (not isinstance(key, str) or not key or len(key) > 4096
+            or not isinstance(entry, dict) or not isinstance(entry.get("stamp"), str)
+            or len(entry["stamp"]) > 256 or not isinstance(entry.get("meta"), dict)):
+        return False
+    try:
+        _meta_from_cache(entry["meta"], key)
+        return len(json.dumps({key: entry}, ensure_ascii=True,
+                              allow_nan=False).encode("utf-8")) <= _CACHE_ENTRY_BYTES
+    except (ValueError, TypeError, OverflowError, RecursionError, UnicodeError):
+        return False
+
+
+def _load_cache() -> None:
+    """Bound disk input and publish only independently validated entries."""
+    global _META_CACHE_LOADED
+    with _META_CACHE_LOCK:
+        if _META_CACHE_LOADED:
+            return
+        _META_CACHE_LOADED = True
+        try:
+            target = _cache_path()
+            if target.is_symlink():
+                return
+            with _open_regular(target) as handle:
+                raw = handle.read(_CACHE_FILE_BYTES + 1)
+            if len(raw) > _CACHE_FILE_BYTES:
+                return
+            data = json.loads(raw)
+        except (OSError, ValueError, RecursionError):
+            return
+        if (not isinstance(data, dict) or data.get("version") != _META_CACHE_VERSION
+                or not isinstance(data.get("entries"), dict)):
+            return
+        for key, value in list(data["entries"].items())[-_CACHE_ENTRIES:]:
+            if _entry_valid(key, value):
+                _META_CACHE[key] = value
+
+
+def _save_cache() -> None:
+    """Serialize same-process writers and publish via a unique atomic stage."""
+    global _META_CACHE_DIRTY
+    with _META_CACHE_LOCK:
+        if not _META_CACHE_DIRTY:
+            return
+        stage = None
+        try:
+            target = _cache_path()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            raw = json.dumps({"version": _META_CACHE_VERSION, "entries": _META_CACHE},
+                             ensure_ascii=True, allow_nan=False).encode("utf-8")
+            if len(raw) > _CACHE_FILE_BYTES:
+                raise ValueError("GGUF cache serialization exceeds limit")
+            with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".gguf-meta-",
+                                             suffix=".tmp", delete=False) as handle:
+                stage = Path(handle.name)
+                handle.write(raw)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(stage, target)
+            _META_CACHE_DIRTY = False
+        except (OSError, ValueError, TypeError, RecursionError):
+            logging.getLogger("blackchpok.gguf").debug(
+                "GGUF metadata cache publication failed", exc_info=True)
+        finally:
+            if stage is not None:
+                try:
+                    stage.unlink(missing_ok=True)
+                except OSError:
+                    logging.getLogger("blackchpok.gguf").debug("Cache stage cleanup failed")
 
 
 def read_meta_cached(path: str | Path, *, keep_arrays: bool = False) -> GgufMeta:
-    """``read_meta`` з кешем на диску.
-
-    Поведінка ідентична :func:`read_meta` (включно з помилками в
-    ``values['_error']``), але повторний виклик для того самого файлу не
-    перечитує його. Це те, чим користуються список моделей і агент.
-    """
+    """Return a revision-scoped cache hint or reparse the actual file."""
+    global _META_CACHE_DIRTY
     target = Path(path)
-    key = str(target)
-    stamp = _fingerprint(target)
-    if not stamp:
-        # Файлу немає або він недоступний — хай відповідає read_meta.
+    try:
+        key = str(target.resolve())
+    except (OSError, RuntimeError):
         return read_meta_safe(target, keep_arrays=keep_arrays)
-    if not keep_arrays:
-        _load_cache()
-        with _META_CACHE_LOCK:
-            hit = _META_CACHE.get(key)
+    stamp = _fingerprint(target)
+    if not stamp or keep_arrays:
+        return read_meta_safe(target, keep_arrays=keep_arrays)
+    _load_cache()
+    with _META_CACHE_LOCK:
+        hit = _META_CACHE.get(key)
         if isinstance(hit, dict) and hit.get("stamp") == stamp:
-            payload = hit.get("meta")
-            if isinstance(payload, dict):
-                return _meta_from_cache(payload, key)
-    meta = read_meta_safe(target, keep_arrays=keep_arrays)
-    if not keep_arrays and "_error" not in meta.values:
-        global _META_CACHE_DIRTY
+            try:
+                meta = _meta_from_cache(hit["meta"], str(target))
+                if _fingerprint(target) == stamp:
+                    _META_CACHE.pop(key)
+                    _META_CACHE[key] = hit
+                    return meta
+            except (KeyError, TypeError, ValueError, UnicodeError):
+                _META_CACHE.pop(key, None)
+                _META_CACHE_DIRTY = True
+    meta = read_meta_safe(target, keep_arrays=False)
+    if "_error" in meta.values:
+        return meta
+    if _fingerprint(target) != stamp:
+        return GgufMeta(path=str(target), values={"_error": "GGUF revision changed during cache read"})
+    entry = {"stamp": stamp, "meta": _meta_to_cache(meta)}
+    if _entry_valid(key, entry):
         with _META_CACHE_LOCK:
-            _META_CACHE[key] = {"stamp": stamp, "meta": _meta_to_cache(meta)}
+            _META_CACHE.pop(key, None)
+            _META_CACHE[key] = entry
+            while len(_META_CACHE) > _CACHE_ENTRIES:
+                _META_CACHE.pop(next(iter(_META_CACHE)))
             _META_CACHE_DIRTY = True
         _save_cache()
     return meta
@@ -622,6 +664,7 @@ def clear_meta_cache() -> None:
     """Забути кеш метаданих (напр., після видалення моделей)."""
     global _META_CACHE_DIRTY
     with _META_CACHE_LOCK:
+        _load_cache()
         _META_CACHE.clear()
         _META_CACHE_DIRTY = True
     _save_cache()

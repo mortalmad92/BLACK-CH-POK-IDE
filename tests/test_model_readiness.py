@@ -2018,3 +2018,49 @@ class NativeGGUFTensorLayoutTests(unittest.TestCase):
             self.assertIs(runtime.context, context)
             model.free.assert_not_called()
             context.free.assert_not_called()
+
+
+class NativeGGUFCacheSafetyTests(unittest.TestCase):
+    def test_poisoned_cache_reparses_real_metadata(self):
+        from blackchpok_ide.native import gguf
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.gguf"
+            NativeGGUFMetadataBoundsTests.fixture(path)
+            key = str(path.resolve())
+            fake = {"stamp": gguf._fingerprint(path),
+                    "meta": {"version": 3, "tensor_count": "invalid",
+                             "kv_count": 0, "values": {}, "arrays": {}}}
+            with patch.object(gguf, "_META_CACHE", {key: fake}), \
+                 patch.object(gguf, "_META_CACHE_LOADED", True), \
+                 patch.object(gguf, "_META_CACHE_DIRTY", False), \
+                 patch.object(gguf, "_cache_path", return_value=Path(folder) / "cache.json"):
+                result = gguf.read_meta_cached(path)
+                self.assertEqual(result.tensor_count, 1)
+                self.assertFalse(result.layout_verified)
+
+    def test_oversized_cache_is_not_parsed(self):
+        from blackchpok_ide.native import gguf
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder) / "cache.json"
+            cache.write_bytes(b"x" * 65)
+            with patch.object(gguf, "_META_CACHE", {}), \
+                 patch.object(gguf, "_META_CACHE_LOADED", False), \
+                 patch.object(gguf, "_CACHE_FILE_BYTES", 64), \
+                 patch.object(gguf, "_cache_path", return_value=cache), \
+                 patch.object(gguf.json, "loads") as loads:
+                gguf._load_cache()
+                loads.assert_not_called()
+
+    def test_failed_publication_retains_dirty_state_and_old_file(self):
+        from blackchpok_ide.native import gguf
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder) / "cache.json"
+            cache.write_bytes(b"old")
+            with patch.object(gguf, "_META_CACHE", {}), \
+                 patch.object(gguf, "_META_CACHE_DIRTY", True), \
+                 patch.object(gguf, "_cache_path", return_value=cache), \
+                 patch.object(gguf.os, "replace", side_effect=OSError("fixture")):
+                gguf._save_cache()
+                self.assertTrue(gguf._META_CACHE_DIRTY)
+                self.assertEqual(cache.read_bytes(), b"old")
+                self.assertEqual(list(Path(folder).iterdir()), [cache])
