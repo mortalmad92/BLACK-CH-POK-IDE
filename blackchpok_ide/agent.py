@@ -67,6 +67,10 @@ from .i18n import tr
 
 LOG = logging.getLogger("blackchpok.agent")
 
+
+class ContextBudgetError(LLMError):
+    """Local request admission failure, not an unavailable model endpoint."""
+
 #: Дії MCP-роутера, які варто показати моделі напряму:
 #: (intent, опис, параметри, обов'язкові)
 _ROUTER_ACTIONS: tuple[tuple[str, str, dict[str, Any], list[str]], ...] = (
@@ -5375,13 +5379,40 @@ class AgentRunner:
             return configured
         return _DEFAULT_ANSWER_BUDGET
 
+    def _limit_request_answer(self,messages,schemas,requested,*,default=None):
+        """Apply the known context ceiling to the final assembled request."""
+        window=int(getattr(self.session,"context_limit",0) or 0)
+        if window<=0:
+            return requested
+        budget=getattr(self,"_context_budget",None)
+        budget_window=int(getattr(budget,"window",0) or 0)
+        if budget_window>0:
+            window=min(window,budget_window)
+        try:
+            ceiling=int(getattr(self.agent_settings,"working_context",0) or 0)
+        except (TypeError,ValueError,OverflowError):
+            ceiling=0
+        if ceiling>0:
+            window=min(window,ceiling)
+        desired=requested if requested is not None else default
+        if type(desired) is not int or desired<=0:
+            desired=_DEFAULT_ANSWER_BUDGET
+        try:
+            estimated=context_budget.estimate_request_tokens(
+                messages,schemas,counter=getattr(self,"_token_counter",None))
+            return context_budget.bounded_output_tokens(window,estimated,desired)
+        except (TypeError,ValueError,RecursionError) as exc:
+            raise ContextBudgetError(
+                f"Недостатньо контексту для запиту / Request exceeds estimated context budget ({window})"
+            ) from exc
+
     def _answer_budget_cap(self) -> int:
         """Верхня межа для повторної спроби після порожньої відповіді."""
         window = int(getattr(self.session, "context_limit", 0) or 0)
         if window > 0:
             # Ніколи не просимо більше за половину вікна: інакше після
             # одного повтору запит сам переповнить контекст.
-            return max(256, int(window * 0.5))
+            return max(1, int(window * 0.5))
         return _DEFAULT_ANSWER_BUDGET * 4
 
     def _route_conversation(self, client: LLMClient) -> bool:
@@ -5430,6 +5461,7 @@ class AgentRunner:
         query = getattr(self, "_turn_user_text", "")
         if (not owner or not query or getattr(self, "_independent_turn", False)
                 or getattr(self.state, "private", False) or session.pending_images
+                or getattr(session,"_image_parts",None)
                 or not getattr(self.agent_settings, "long_chat", True)
                 or not getattr(self.agent_settings, "memory_participates", True)
                 or not local_endpoint(getattr(client, "base_url", ""))):
@@ -5525,6 +5557,7 @@ class AgentRunner:
                 return
             self.lifecycle.model_request()
             try:
+                answer_budget=self._limit_request_answer(messages,None,answer_budget)
                 result = client.chat(messages, tools=None, temperature=0.6,
                                      max_tokens=answer_budget)
             except LLMError as exc:
@@ -5544,15 +5577,11 @@ class AgentRunner:
                              "completion_tokens"))
                 answer_budget = min(self._answer_budget_cap(),
                                     answer_budget * 3)
-                self.session.add_user(
+                # Keep the validated image/context snapshot. Retry guidance
+                # belongs only to the outgoing request, not session history.
+                messages=[*messages,{"role":"user","content":
                     "Ти відповів порожнім текстом. Дай коротку відповідь "
-                    "звичайними словами, без розгорнутих міркувань.")
-                messages = self._build_chat_request(client)
-                self.session.messages.pop()   # підказку в історію не лишаємо
-                if any(m.get("role") == "system" for m in messages[1:]):
-                    messages = [{"role": "system", "content": "\n\n".join(
-                        str(m.get("content") or "") for m in messages if m.get("role") == "system")},
-                        *(m for m in messages if m.get("role") != "system")]
+                    "звичайними словами, без розгорнутих міркувань."}]
         # ── СТАТИСТИКА Й У РОЗМОВІ ────────────────────────────────────────
         # Раніше цей шлях НЕ емітував ``stats`` узагалі, тому на «привіт»,
         # «дякую» чи будь-яку розмову шкала контексту лишалась «0 / 32.8K»,
@@ -6118,9 +6147,9 @@ class AgentRunner:
             self._loop(client)
             ok = not self._error
         except LLMError as exc:
-            if isinstance(exc,llm_client.AttachmentError) or had_images:
-                # Do not rebuild a request without its consumed attachments,
-                # change provider, or run an offline action on missing evidence.
+            if isinstance(exc,(llm_client.AttachmentError,ContextBudgetError)) or had_images:
+                # Do not switch endpoints or run offline actions when the
+                # request itself is invalid or cannot fit the context.
                 self._error=str(exc)
                 self._emit("error",self._error)
                 return
@@ -6841,7 +6870,9 @@ class AgentRunner:
         # Use the output reserve computed for this request, not an unrelated
         # stale client default. An unknown budget leaves the provider default.
         planned_answer = int(getattr(getattr(self, "_context_budget", None), "answer", 0) or 0)
-        answer_limit = planned_answer if planned_answer > 0 else None
+        answer_limit = self._limit_request_answer(messages,tools_arg,
+            planned_answer if planned_answer > 0 else None,
+            default=getattr(client,"max_tokens",None))
         if not getattr(self.agent_settings, "stream", True):
             return client.chat(messages, tools=tools_arg, tool_choice="auto",
                                max_tokens=answer_limit, known_tools=known)

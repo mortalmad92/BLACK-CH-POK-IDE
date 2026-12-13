@@ -1069,3 +1069,39 @@ class ContextEvictionBoundaryTests(unittest.TestCase):
             stored=runner._archive_to_rag.call_args.args[0][0]["tool_calls"][0]
             self.assertEqual(stored,{"id":"a"})
         self.assertIn("extra_content",message["tool_calls"][0])
+
+
+class RequestBudgetAdmissionTests(unittest.TestCase):
+    def test_vision_estimate_does_not_tokenize_base64_or_provider_signatures(self):
+        from blackchpok_ide import context_budget as c
+        tokenized=[]
+        def counter(text):
+            tokenized.append(text)
+            return len(text)
+        message={"role":"user","content":[{"type":"text","text":"inspect"},
+            {"type":"image_url","image_url":{"url":"data:image/png;base64,"+"A"*10000}}]}
+        call={"role":"assistant","content":"","tool_calls":[
+            {"id":"a","type":"function","function":{"name":"read_file","arguments":"fixture path"},
+             "extra_content":{"google":{"thought_signature":"opaque-secret"}}}]}
+        estimate=c.estimate_request_tokens([message,call],counter=counter)
+        self.assertGreater(estimate,c.IMAGE_TOKEN_RESERVE)
+        self.assertTrue(any("fixture path" in text for text in tokenized))
+        self.assertFalse(any("base64" in text or "opaque-secret" in text for text in tokenized))
+
+    def test_response_capacity_accounts_for_final_prompt_and_safety(self):
+        from blackchpok_ide import context_budget as c
+        self.assertEqual(c.bounded_output_tokens(4096,3500,2048,safety=128),468)
+        self.assertEqual(c.bounded_output_tokens(4096,1000,256,safety=128),256)
+        with self.assertRaises(ValueError):
+            c.bounded_output_tokens(1024,1000,2048,safety=128)
+
+    def test_agent_caps_request_to_user_ceiling_and_refuses_no_room(self):
+        from blackchpok_ide import agent
+        runner=SimpleNamespace(session=SimpleNamespace(context_limit=4096),
+            agent_settings=SimpleNamespace(working_context=1024),_token_counter=len)
+        messages=[{"role":"user","content":"x"*500}]
+        self.assertLess(agent.AgentRunner._limit_request_answer(runner,messages,None,2048),512)
+        with self.assertRaises(agent.ContextBudgetError):
+            agent.AgentRunner._limit_request_answer(runner,[{"role":"user","content":"x"*1024}],None,2048)
+        runner.session.context_limit=0
+        self.assertIsNone(agent.AgentRunner._limit_request_answer(runner,messages,None,None))

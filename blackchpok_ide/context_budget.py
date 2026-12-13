@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: pass 56 IDE-02/05 context hard ceilings, measured small windows, and bounded reserves.
-# Remaining: request-level multimodal token accounting and model-specific acceptance.
+# Pass 58: final-request text/tool estimate and bounded response capacity; provisional vision allowance.
+# Remaining: exact multimodal token accounting and model-specific acceptance.
 """Автоматичне регулювання контексту для БУДЬ-ЯКОЇ моделі.
 
 Навіщо окремий модуль. Реальний збій, який користувач бачив як «модель не
@@ -32,6 +33,7 @@ n_ctx_slot = 16384          ← стільки РЕАЛЬНО дав серве�
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass, field
 from typing import Any, Iterable
@@ -478,6 +480,51 @@ def estimate_tokens(text: str, *, counter=None) -> int:
     cyrillic = sum(1 for ch in body if "\u0400" <= ch <= "\u04FF")
     latin = len(body) - cyrillic
     return int(cyrillic / 1.6 + latin / 3.6) + PER_MESSAGE_OVERHEAD + 2
+
+
+# Planning allowance, not a tokenizer guarantee. Vision encoders vary by model.
+IMAGE_TOKEN_RESERVE = 1024
+
+
+def estimate_request_tokens(messages, schemas=None, *, counter=None):
+    """Estimate the final request, excluding encoded image bytes and opaque metadata."""
+    total=0
+    for message in messages:
+        total+=PER_MESSAGE_OVERHEAD
+        content=message.get("content")
+        if isinstance(content,list):
+            for part in content:
+                if not isinstance(part,dict):
+                    continue
+                if part.get("type") in ("image","image_url"):
+                    total+=IMAGE_TOKEN_RESERVE
+                elif isinstance(part.get("text"),str):
+                    total+=estimate_tokens(part["text"],counter=counter)
+        elif isinstance(content,str):
+            total+=estimate_tokens(content,counter=counter)
+        for key in ("name","tool_call_id"):
+            if isinstance(message.get(key),str):
+                total+=estimate_tokens(message[key],counter=counter)
+        calls=message.get("tool_calls")
+        if isinstance(calls,list):
+            for call in calls:
+                if isinstance(call,dict):
+                    body={key:call[key] for key in ("id","type","function") if key in call}
+                    total+=estimate_tokens(json.dumps(body,ensure_ascii=False),counter=counter)
+    if schemas:
+        total+=estimate_tokens(json.dumps(schemas,ensure_ascii=False),counter=counter)
+    return total
+
+
+def bounded_output_tokens(window, prompt_tokens, requested, *, safety=None):
+    """Cap output using the estimated final prompt and a separate safety reserve."""
+    if window<=0 or requested<=0 or prompt_tokens<0:
+        raise ValueError("Invalid context budget")
+    reserve=max(128,int(window*SAFETY_SHARE)) if safety is None else max(0,int(safety))
+    room=window-prompt_tokens-reserve
+    if room<=0:
+        raise ValueError("No response room in the estimated context budget")
+    return min(requested,room)
 
 
 def fit_messages(messages: Iterable[dict[str, Any]], budget_tokens: int, *,
