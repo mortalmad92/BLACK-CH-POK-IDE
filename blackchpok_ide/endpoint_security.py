@@ -7,6 +7,10 @@ import sys
 LOG = logging.getLogger(__name__)
 
 
+class _AmsiApiError(RuntimeError):
+    """Only fixed API stage and HRESULT are permitted in diagnostic text."""
+
+
 def _amsi_result(text: str) -> int:
     import ctypes as c
     # Resolve the Windows system DLL, never a workspace-supplied DLL.
@@ -24,12 +28,12 @@ def _amsi_result(text: str) -> int:
     context = c.c_void_p()
     hr = initialize("BlackChpok Guardian", c.byref(context))
     if hr != 0 or not context.value:
-        raise RuntimeError(f"AMSI initialization failed (HRESULT 0x{hr & 0xffffffff:08x})")
+        raise _AmsiApiError(f"AMSI initialization failed (HRESULT 0x{hr & 0xffffffff:08x})")
     try:
         result = c.c_uint32(0xFFFFFFFF)
         hr = scan(context, text, "Guardian input", None, c.byref(result))
         if hr != 0:
-            raise RuntimeError(f"AMSI scan failed (HRESULT 0x{hr & 0xffffffff:08x})")
+            raise _AmsiApiError(f"AMSI scan failed (HRESULT 0x{hr & 0xffffffff:08x})")
         return result.value
     finally:
         close(context)
@@ -47,9 +51,12 @@ def scan_findings(text: str) -> tuple[str, ...]:
         return ("amsi-invalid-input",)
     try:
         result = _amsi_result(text)
-    except (OSError, RuntimeError) as exc:
-        # Fixed API diagnostic only: never record the inspected input.
+    except _AmsiApiError as exc:
         LOG.warning("Guardian Windows AMSI scan unavailable: %s", exc)
+        return ("amsi-unavailable",)
+    except OSError as exc:
+        LOG.warning("Guardian Windows AMSI DLL unavailable (winerror=%s, errno=%s)",
+                    getattr(exc, "winerror", None), exc.errno)
         return ("amsi-unavailable",)
     except Exception as exc:
         LOG.warning("Guardian Windows AMSI scan unavailable (%s)", type(exc).__name__)
