@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-05 use original sample time for admission expiry and recover from failed sampler startup.
 """Conservative owner-first resource observations for CPU testnet providers.
 
 Host sampling runs in a small background thread. Never use an observation
@@ -82,7 +84,12 @@ class CapacityMonitor:
                 raise RuntimeError("Create a new monitor after stop")
             self.gate.set_spare_capacity(False)
             self._thread=Thread(target=self._loop,name="BlackChpokCapacity",daemon=True)
-            self._thread.start()
+            try:
+                self._thread.start()
+            except BaseException:
+                self._thread = None
+                self._snapshot = {"available": False, "reason": "observation_unavailable"}
+                raise
 
     def stop(self):
         # Immediately deny new remote work and request cooperative cancel.
@@ -122,11 +129,13 @@ class CapacityMonitor:
                 self._observed_at=None
                 report={"available":False,"reason":reason}
             else:
-                self._observed_at=now
+                self._observed_at=started
                 report={"available":available,
                         "reason":"idle_grace" if reason=="idle" and not available else reason,
                         "cpu_percent":cpu,"free_mib":free}
-            self.gate.set_spare_capacity(available,valid_for_s=self._valid_for_s)
+            lifetime = (self._valid_for_s - (now - started)
+                        if reason != "observation_unavailable" else self._valid_for_s)
+            self.gate.set_spare_capacity(available,valid_for_s=lifetime)
             self._snapshot=report
 
     def _loop(self):

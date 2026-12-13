@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: GPU-04/17 tolerate transient route lookup failure without aborting the mixed task graph.
 """Bounded mixed task coordinator for controlled synthetic testnet jobs.
 
 Adapters are explicitly provisioned by the trusted host, not constructed
@@ -73,7 +75,11 @@ class MixedCoordinator:
         refs=self.journal.dependency_refs(key)
         if refs is None or stop():
             return False
-        route=self.adapters[node.kind].choose(node,refs,self.journal.node_budget(key))
+        try:
+            route=self.adapters[node.kind].choose(node,refs,self.journal.node_budget(key))
+        except OSError:
+            # A transient route lookup must not stop other ready/active tasks.
+            return False
         if route is None or stop():
             return False
         if type(route) is not Route:
