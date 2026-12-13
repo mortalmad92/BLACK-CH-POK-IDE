@@ -3,7 +3,9 @@ import threading
 import unittest
 from unittest.mock import patch
 
+from blackchpok_ide.codemesh_background import BackgroundExecutor, Outcome
 from blackchpok_ide.codemesh_capacity import CapacityMonitor, CapacityPolicy
+from blackchpok_ide.codemesh_execution import RemoteRequest
 from blackchpok_ide.provider_admission import OwnerFirstAdmission
 
 
@@ -118,6 +120,18 @@ class ProviderAdmissionTests(unittest.TestCase):
         self.assertTrue(self.gate.finish_remote(lease))
         self.assertTrue(self.gate.local_ready(ticket))
 
+    def test_complete_remote_releases_only_exact_returned_lease(self):
+        self.enable()
+        old = self.gate.try_remote(64)
+        self.assertTrue(self.gate.complete_remote(old))
+        new = self.gate.try_remote(64)
+        self.assertFalse(self.gate.complete_remote(old))
+        self.assertIsNone(self.gate.try_remote(64))
+        ticket = self.gate.request_local()
+        self.assertFalse(self.gate.local_ready(ticket))
+        self.assertFalse(self.gate.complete_remote(new))
+        self.assertTrue(self.gate.local_ready(ticket))
+
     def test_invalid_config_rejected(self):
         for kwargs in ({"token_cap": True}, {"token_cap": 1025},
                        {"idle_grace_s": float("nan")}, {"idle_grace_s": -1}):
@@ -127,6 +141,103 @@ class ProviderAdmissionTests(unittest.TestCase):
             self.gate.configure(enabled=1, cancellation_verified=True)
         with self.assertRaises(ValueError):
             self.gate.set_spare_capacity("yes")
+
+
+class CandidateCompletionTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 10.0
+        self.gate = OwnerFirstAdmission(clock=lambda: self.now, idle_grace_s=0)
+        self.gate.configure(enabled=True, cancellation_verified=True)
+        self.gate.set_spare_capacity(True, valid_for_s=3)
+        d = "a" * 64
+        self.request = RemoteRequest(d, "piece", "attempt", d, "coder", d, d,
+                                     (d,), 1, 0, 100)
+        self.returned = False
+        self.ticket = None
+
+        def execute(request, should_stop):
+            self.returned = True
+            return b"synthetic candidate"
+
+        self.executor = BackgroundExecutor(
+            self.gate, admit=lambda req: True, execute=execute,
+            clock=lambda: self.now)
+        self.executor._states[self.request.digest] = "queued"
+        self.executor._cancel[self.request.digest] = threading.Event()
+
+    def run_candidate(self, during_final_authorization=lambda: None):
+        # Deterministically inject a competing action after the last gate
+        # poll but before the result is published. No sleeps or live backend.
+        def authorize(request):
+            if self.returned:
+                during_final_authorization()
+            return True
+
+        self.executor._run(self.request, 64, self.request.digest, authorize)
+        outcome = self.executor.state(self.request.digest)
+        self.assertIsInstance(outcome, Outcome)
+        return outcome
+
+    def test_cancel_accepted_after_last_stop_poll_wins(self):
+        def cancel():
+            self.assertTrue(self.executor.cancel(self.request.digest))
+
+        outcome = self.run_candidate(cancel)
+        self.assertEqual((outcome.status, outcome.output), ("canceled", b""))
+        self.assertIsNotNone(self.gate.try_remote(64))
+
+    def test_owner_demand_after_last_gate_poll_wins(self):
+        def demand():
+            self.ticket = self.gate.request_local()
+            self.assertFalse(self.gate.local_ready(self.ticket))
+
+        outcome = self.run_candidate(demand)
+        self.assertEqual((outcome.status, outcome.output), ("canceled", b""))
+        self.assertTrue(self.gate.local_ready(self.ticket))
+        self.assertIsNone(self.gate.try_remote(64))
+
+    def test_observation_expiry_after_last_gate_poll_wins(self):
+        def expire():
+            self.now += 3
+
+        outcome = self.run_candidate(expire)
+        self.assertEqual((outcome.status, outcome.output), ("canceled", b""))
+        self.assertIsNone(self.gate.try_remote(64))
+        self.gate.set_spare_capacity(True, valid_for_s=3)
+        self.assertIsNotNone(self.gate.try_remote(64))
+
+    def test_deadline_after_last_poll_wins(self):
+        def expire():
+            self.now = self.request.deadline
+
+        outcome = self.run_candidate(expire)
+        self.assertEqual((outcome.status, outcome.output), ("expired", b""))
+
+    def test_uncanceled_candidate_releases_backend_and_is_terminal(self):
+        outcome = self.run_candidate()
+        self.assertEqual((outcome.status, outcome.output),
+                         ("completed", b"synthetic candidate"))
+        self.assertFalse(self.executor.cancel(self.request.digest))
+        self.assertIsNotNone(self.gate.try_remote(64))
+
+    def test_pre_backend_clock_error_does_not_fence_owner(self):
+        # Admission succeeded, but the deadline clock failed before execute.
+        calls = 0
+
+        def clock():
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("synthetic clock failure")
+            return self.now
+
+        self.executor.clock = clock
+        with self.assertRaises(RuntimeError):
+            self.executor._run(self.request, 64, self.request.digest)
+        self.assertFalse(self.returned)
+        self.assertIsNone(self.executor._uncertain_lease)
+        ticket = self.gate.request_local()
+        self.assertTrue(self.gate.local_ready(ticket))
 
 
 class CapacityMonitorTests(unittest.TestCase):
