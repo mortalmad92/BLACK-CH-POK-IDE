@@ -111,6 +111,19 @@ consensus and verified wallet RPC exist. The draft domain is intentionally
 incompatible with live transactions. A password or key file lost without a
 backup cannot be recovered by this prototype.
 
+## Encrypted wallet backup and restore (implementation, acceptance pending)
+
+The wallet cabinet offers Backup and Restore. Headless usage:
+
+    python -m blackchpok_light wallet-backup --source WALLET.pem --destination BACKUP.pem
+    python -m blackchpok_light wallet-restore --source BACKUP.pem --destination RESTORED.pem --expected-address CHPOK_ADDRESS
+
+Both require a local interactive password, validate the Ed25519 identity and copy
+the exact encrypted bytes. Existing destination files are never replaced.
+Choose private trusted directories; the filesystem must support exclusive hard-link
+publication. No plaintext fallback, service-key conversion, live transfer,
+reward or network activation is added. Cross-platform runtime tests are pending.
+
 Host singleton enforcement is cooperative, not Sybil resistance.
 No hardware fingerprint, IP address, or local process count can establish
 unique physical machines on a permissionless network. A separate independently

@@ -1,3 +1,5 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# Scope: SEC-01: fence interrupted encrypted wallet operations and require session reopening.
 """Explicit encrypted member-wallet storage session.
 
 No plaintext fallback or identity creation. Explicit constructor integration only. Session
@@ -44,7 +46,8 @@ class EncryptedWalletStorage:
                 return device.open_pinned_wallet_data(
                     self.address, self.local_dir, self.cloud_dir,
                     expected_checkpoint=self._checkpoint, wallet_only=True, require_pair=True)
-            except Exception:
+            except BaseException:
+                # Interruptions also invalidate the session: a commit may have started.
                 self._closed = True
                 raise
 
@@ -57,7 +60,8 @@ class EncryptedWalletStorage:
                     self.address, changes, self.local_dir, self.cloud_dir,
                     expected_checkpoint=self._checkpoint, wallet_only=True)
                 return self.read()
-            except Exception:
+            except BaseException:
+                # Interruptions also invalidate the session: a commit may have started.
                 self._closed = True
                 raise
 
@@ -76,7 +80,8 @@ class EncryptedWalletStorage:
                     totp_code=totp_code, vault_pin=vault_pin,
                     ledger_commitment=ledger_commitment, consent=consent)
                 self.read()
-            except Exception:
+            except BaseException:
+                # Interruptions also invalidate the session: a commit may have started.
                 self._closed = True
                 raise
 
@@ -89,7 +94,8 @@ class EncryptedWalletStorage:
                     self.address, self.local_dir, self.cloud_dir,
                     expected_checkpoint=self._checkpoint, **credentials)
                 self.read()
-            except Exception:
+            except BaseException:
+                # Interruptions also invalidate the session: a commit may have started.
                 self._closed = True
                 raise
 
