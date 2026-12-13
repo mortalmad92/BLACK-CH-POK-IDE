@@ -36,6 +36,7 @@ class SkillsPanel(tk.Frame):
         self.on_use = on_use
         self.on_queue = on_queue
         self.on_open_file = on_open_file
+        self._npm_audit_running = False
         self._build()
         # Відкладений перший refresh: читання теки скілів — це файловий
         # обхід, і в конструкторі він додає час до запуску вікна. Панель
@@ -73,8 +74,47 @@ class SkillsPanel(tk.Frame):
             wraplength=260,
         )
         self.hint.grid(row=3, column=0, sticky="ew", padx=(12, 8), pady=(0, 10))
+        widgets.Chip(self, i18n.tr("guardian.npm_audit"), self._audit_npm,
+                     font=theme.font(8)).grid(row=4, column=0, sticky="w", padx=12, pady=(0, 8))
 
     # ── дії ────────────────────────────────────────────────────────────────
+    def _audit_npm(self) -> None:
+        from tkinter import messagebox
+        from queue import Empty, Queue
+        from threading import Thread
+        from . import guardian_npm_artifacts
+        if self._npm_audit_running:
+            return
+        root = self.book.root.resolve()
+        if not messagebox.askyesno("Guardian", i18n.tr("guardian.npm_audit_confirm"), parent=self):
+            return
+        self._npm_audit_running = True
+        results = Queue(maxsize=1)
+        self._notify(i18n.tr("guardian.npm_audit_running"))
+
+        def worker():
+            try:
+                result = guardian_npm_artifacts.audit(root)
+            except Exception:
+                result = guardian_npm_artifacts.AuditResult(False, 0, 0, "npm-audit-unavailable")
+            results.put_nowait(result)
+
+        def poll():
+            try:
+                result = results.get_nowait()
+            except Empty:
+                self.after(250, poll)
+                return
+            self._npm_audit_running = False
+            if self.book.root.resolve() != root:
+                self._notify(i18n.tr("guardian.npm_audit_stale"))
+                return
+            key = "guardian.npm_audit_done" if result.ok else "guardian.npm_audit_blocked"
+            self._notify(i18n.tr(key, checked=result.checked, total=result.total, reason=result.reason))
+
+        Thread(target=worker, daemon=True, name="guardian-npm-audit").start()
+        self.after(250, poll)
+
     def reload(self) -> None:
         self.book.reload()
         self.refresh()

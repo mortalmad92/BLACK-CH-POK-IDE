@@ -515,5 +515,87 @@ class GuardianNpmLockTests(unittest.TestCase):
             spawn.assert_not_called()
 
 
+class GuardianNpmArchiveTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        scanner = patch("blackchpok_ide.endpoint_security.scan_findings", return_value=())
+        scanner.start()
+        self.addCleanup(scanner.stop)
+
+    @staticmethod
+    def archive(extra=None):
+        import base64
+        import hashlib
+        import io
+        import tarfile
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            for name, data in [("package/package.json", b'{"name":"fixture","version":"1.0.0"}'),
+                               ("package/index.js", b"module.exports = 1;")]:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+            if extra is not None:
+                archive.addfile(extra)
+        raw = buffer.getvalue()
+        return raw, "sha512-" + base64.b64encode(hashlib.sha512(raw).digest()).decode("ascii")
+
+    def test_archive_integrity_and_endpoint_scan(self):
+        from blackchpok_ide.guardian_npm_artifacts import review_archive
+        raw, integrity = self.archive()
+        review_archive(raw, integrity)
+        with self.assertRaises(PermissionError):
+            review_archive(raw + b"changed", integrity)
+        with patch("blackchpok_ide.endpoint_security.scan_findings", side_effect=[(), ("amsi-malware",)]):
+            with self.assertRaises(PermissionError):
+                review_archive(raw, integrity)
+
+    def test_archive_links_and_path_traversal_are_denied(self):
+        import tarfile
+        from blackchpok_ide.guardian_npm_artifacts import review_archive
+        link = tarfile.TarInfo("package/link")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "index.js"
+        for member in (link, tarfile.TarInfo("package/../outside")):
+            with self.subTest(name=member.name):
+                with self.assertRaises(PermissionError):
+                    review_archive(*self.archive(member))
+
+    def test_audit_locked_archive_without_installing(self):
+        import json
+        from blackchpok_ide import guardian_npm_artifacts as scanner
+        raw, integrity = self.archive()
+        deps = {"fixture": "1.0.0"}
+        (self.root / "package.json").write_text(json.dumps({"dependencies": deps}), encoding="utf-8")
+        lock = self.root / "package-lock.json"
+        lock.write_text(json.dumps({"lockfileVersion": 3, "packages": {
+            "": {"dependencies": deps}, "node_modules/fixture": {
+                "resolved": "https://registry.npmjs.org/fixture/-/fixture-1.0.0.tgz",
+                "integrity": integrity}}}), encoding="utf-8")
+        with patch.object(scanner, "fetch_archive", return_value=raw), patch("subprocess.Popen") as spawn:
+            result = scanner.audit(self.root)
+            self.assertEqual((result.ok, result.checked, result.total), (True, 1, 1))
+            spawn.assert_not_called()
+        def changed(*args):
+            lock.write_text("{}", encoding="utf-8")
+            return raw
+        with patch.object(scanner, "fetch_archive", side_effect=changed):
+            self.assertFalse(scanner.audit(self.root).ok)
+
+    def test_registry_redirect_is_not_followed(self):
+        from blackchpok_ide import guardian_npm_artifacts as scanner
+        from time import monotonic
+        with patch.object(scanner.http.client, "HTTPSConnection") as connect:
+            response = connect.return_value.getresponse.return_value
+            response.status = 302
+            with self.assertRaises(PermissionError):
+                scanner.fetch_archive("https://registry.npmjs.org/fixture/-/fixture.tgz", monotonic() + 10, 1024)
+            connect.assert_called_once()
+            connect.return_value.request.assert_called_once()
+            connect.return_value.close.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

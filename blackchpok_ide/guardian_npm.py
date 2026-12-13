@@ -35,7 +35,8 @@ def _registry_tarball(value) -> bool:
     try:
         url = urlsplit(value)
         return (url.scheme == "https" and url.netloc == "registry.npmjs.org"
-                and url.path.startswith("/") and url.path.endswith(".tgz")
+                and re.fullmatch(r"/(?:@[a-zA-Z0-9_.-]+/)?[a-zA-Z0-9_.-]+/-/[a-zA-Z0-9_.-]+\.tgz", url.path) is not None
+                and not any(part in (".", "..") for part in url.path.split("/"))
                 and not url.query and not url.fragment)
     except ValueError:
         return False

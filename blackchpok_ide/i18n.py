@@ -667,3 +667,12 @@ _STRINGS.update({
     "guardian.quarantine_failed": {"uk": "Guardian: переміщення не підтверджено. Перевірте стан файлів; автоматичного копіювання або видалення немає.", "en": "Guardian: relocation not confirmed. Inspect file state; no automatic copying or deletion is performed."},
     "guardian.quarantine_saved": {"uk": "Guardian: пакет переміщено до {path}. Збережено запис походження.", "en": "Guardian: bundle relocated to {path}. Origin receipt retained."},
 })
+
+_STRINGS.update({
+    "guardian.npm_audit": {"uk": "Перевірити npm-архіви", "en": "Audit npm archives"},
+    "guardian.npm_audit_confirm": {"uk": "Завантажити архіви з registry.npmjs.org відповідно до lock-файлу для перевірки? Реєстр отримає запити з назвами пакетів. Встановлення та виконання не відбуватимуться.", "en": "Download locked archives from registry.npmjs.org for inspection? The registry receives package-name requests. Nothing will be installed or executed."},
+    "guardian.npm_audit_running": {"uk": "Guardian: перевірка npm-архівів виконується.", "en": "Guardian: npm archive audit running."},
+    "guardian.npm_audit_done": {"uk": "Guardian: перевірено {checked}/{total} архівів. Це не перевірка встановлених файлів і не дозвіл на встановлення.", "en": "Guardian: reviewed {checked}/{total} archives. Installed files are not verified; installation is not authorized."},
+    "guardian.npm_audit_blocked": {"uk": "Guardian: аудит не пройдено ({checked}/{total}): {reason}.", "en": "Guardian: audit not passed ({checked}/{total}): {reason}."},
+    "guardian.npm_audit_stale": {"uk": "Guardian: робочий проєкт змінився; результат попереднього аудиту не застосовано.", "en": "Guardian: workspace changed; previous audit result not applied."},
+})
