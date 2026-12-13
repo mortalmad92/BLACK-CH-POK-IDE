@@ -1,5 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: GPU-04/14 validate exact chunk boundaries and enforce request deadline around trusted worker execution.
+# Scope: GPU-04/14 immutable adapter policy, clock rollback fence and cancellation before worker callbacks.
+# Remaining: actual backend isolation, interruptibility and physical resource acceptance.
 """Trusted worker-side role adapter for the controlled CodeMesh testnet.
 
 Only approved immutable request/blob grants are accepted. No arbitrary
@@ -10,6 +11,9 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from hashlib import sha256
+import math
+from threading import Lock
+from types import MappingProxyType
 
 from .codemesh_execution import RemoteRequest
 from .codemesh_protocol import Manifest, canonical, digest_value, blob_digest, integer
@@ -35,8 +39,8 @@ class WorkerRoleAdapter:
         self.manifest,self.store,self.identity = manifest,store,identity
         self.key = key
         self.grants = frozenset(digest_value(x) for x in granted_requests)
-        self.plans = dict(plans)
-        self.registry = dict(registry)
+        self.plans = MappingProxyType(dict(plans))
+        self.registry = MappingProxyType(dict(registry))
         self.coder = coder
         if clock is None:
             from time import time
@@ -44,14 +48,37 @@ class WorkerRoleAdapter:
         if not callable(clock):
             raise ValueError("Expected trusted clock")
         self.clock=clock
+        self._clock_lock = Lock()
+        self._last_now = None
+        self._clock_fault = False
+
+    def _now(self):
+        with self._clock_lock:
+            if self._clock_fault:
+                raise PermissionError("Worker clock unavailable")
+            try:
+                value = self.clock()
+                if (type(value) not in (int, float) or not math.isfinite(value)
+                        or not 0 <= value < 2**63 - 1
+                        or (self._last_now is not None and value < self._last_now)):
+                    raise ValueError("Invalid or rolled-back worker clock")
+                self._last_now = value
+                return int(value)
+            except Exception as exc:
+                self._clock_fault = True
+                raise PermissionError("Worker clock unavailable") from exc
 
     def admit(self,request):
         if type(request) is not RemoteRequest:
             return False
+        try:
+            now = self._now()
+        except PermissionError:
+            return False
         if (request.digest not in self.grants
                 or request.manifest_digest!=self.manifest.digest
                 or request.peer_key!=self.key
-                or not int(self.clock())<request.deadline<=self.manifest.deadline
+                or not now<request.deadline<=self.manifest.deadline
                 or request.charge_cap_micro>self.manifest.cap_micro):
             return False
         spec = next((p for p in self.manifest.pieces if p.piece_id==request.piece_id),None)
@@ -74,6 +101,8 @@ class WorkerRoleAdapter:
         result = {}
         total = 0
         for digest in request.blob_digests:
+            if stop():
+                return None
             chunks,offset = [],0
             size = self.store.complete_size((digest,),authorized=request.blob_digests)
             if size is None:
@@ -106,11 +135,20 @@ class WorkerRoleAdapter:
 
     def execute(self,request,stop):
         """Called by BackgroundExecutor only after local admission."""
+        if not callable(stop):
+            raise ValueError("Expected cooperative cancellation callback")
+        if stop():
+            return b""
         if not self.admit(request):
             raise PermissionError("Request not locally authorized")
         original_stop=stop
         def stop():
-            return original_stop() or int(self.clock())>=request.deadline
+            if original_stop():
+                return True
+            try:
+                return self._now() >= request.deadline
+            except PermissionError:
+                return True
         blobs = self._read(request,stop)
         if blobs is None or stop():
             return b""
@@ -152,7 +190,6 @@ class WorkerRoleAdapter:
         context = {digest:blobs[digest] for digest in data["context"]}
         # The trusted gate registry receives the approved context as a
         # read-only mapping, not mutable host files or remote commands.
-        from types import MappingProxyType
         from .codemesh_cache import CachedGate
         bound = {}
         gate_names = {gate.implementation: gate.name for gate in plan.gates}
@@ -166,7 +203,9 @@ class WorkerRoleAdapter:
                 def gate(subject,stopping,check=check):
                     return check(subject,MappingProxyType(context),stopping)
                 bound[implementation] = gate
+        if stop():
+            return b""
         evidence = verify_piece(self.manifest,plan,attempt=request.attempt_id,
             inputs=request.input_digest,body=body,worker_key=data["worker"],
-            signer=self.identity,registry=bound,stop=stop,clock=self.clock)
+            signer=self.identity,registry=bound,stop=stop,clock=self._now)
         return b"" if evidence is None or stop() else canonical(asdict(evidence))

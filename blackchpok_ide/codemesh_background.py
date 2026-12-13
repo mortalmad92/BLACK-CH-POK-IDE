@@ -1,5 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: GPU-05/18 single final authorization and explicit clock fault, release never-started backend.
+# Scope: GPU-05/18 recheck final authorization, explicit clock fault, release never-started backend.
+# Remaining: consent and publication cannot be atomic across external policy adapters; actual backend stop confirmation.
 """Owner-first bounded background execution adapter (review/testnet).
 
 No actual GPU or OS sandbox implementation here. A trusted backend adapter
@@ -33,8 +34,8 @@ class Outcome:
             raise ValueError("Unknown execution state")
         if type(self.output) is not bytes or len(self.output) > MAX_OUTPUT:
             raise ValueError("Invalid bounded output")
-        if self.status != "completed" and self.output:
-            raise ValueError("Failed jobs cannot publish successful output")
+        if (self.status == "completed") != bool(self.output):
+            raise ValueError("Only nonempty completed jobs may publish output")
 
 
 class BackgroundExecutor:
@@ -194,7 +195,7 @@ class BackgroundExecutor:
             self._states[key] = Outcome(key, status, output)
             self._active = None
 
-    def _publish_candidate(self, request, key, lease, output):
+    def _publish_candidate(self, request, key, lease, output, permitted):
         # Serialize publication with cancel()/stop(). An accepted cancel
         # cannot be followed by a completed outcome for the same request.
         # The gate separately serializes actual release with owner demand.
@@ -203,6 +204,8 @@ class BackgroundExecutor:
                 status = "canceled"
             elif self._now() >= request.deadline:
                 status = "expired"
+            elif not permitted():
+                status = "canceled"
             elif not self.gate.complete_remote(lease):
                 status = "canceled"
             else:
@@ -278,7 +281,7 @@ class BackgroundExecutor:
             else:
                 # Final should_stop checked consent; publication checks cancel,
                 # deadline and owner gate again under the respective locks.
-                self._publish_candidate(request,key,lease,output)
+                self._publish_candidate(request,key,lease,output,permitted)
         finally:
             if backend_returned:
                 # Candidate publication may already have released this lease.

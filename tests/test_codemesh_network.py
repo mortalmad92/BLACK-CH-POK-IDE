@@ -106,6 +106,65 @@ class MeshNetworkTests(unittest.TestCase):
         self.assertFalse(self.store.claim_job(D,200,now=101))
         self.assertFalse(self.store.claim_job(D,200,now=200))
 
+    def test_worker_clock_rollback_blocks_further_admission(self):
+        from blackchpok_ide.codemesh_worker import WorkerRoleAdapter
+        from blackchpok_ide.codemesh_execution import RemoteRequest
+        manifest = Manifest("testnet","job",D,D,D,
+            (PieceSpec("piece",D,(),GATES),),GROUP,100,1000)
+        store = TransferStore(Path(self.tmp.name)/"worker.db",
+                              manifest=manifest.digest,recipient=self.b)
+        body = b"synthetic input"
+        digest = sha256(body).hexdigest()
+        store.begin(digest,len(body),authorized={digest})
+        store.put(digest,0,body,digest,authorized={digest})
+        request = RemoteRequest(manifest.digest,"piece","attempt",D,"coder",self.b,D,
+                                (digest,),len(body),0,900)
+        now = [100.0]
+        adapter = WorkerRoleAdapter(manifest=manifest,store=store,identity=self.receiver,
+            granted_requests=(request.digest,),plans={},registry={},
+            coder=lambda req,blobs,stop: b"candidate",clock=lambda:now[0])
+        self.assertTrue(adapter.admit(request))
+        now[0] = 99.5
+        self.assertFalse(adapter.admit(request))
+        now[0] = 101
+        self.assertFalse(adapter.admit(request))
+
+    def test_worker_cancelled_before_admission_never_reads_inputs(self):
+        from unittest.mock import Mock
+        from blackchpok_ide.codemesh_worker import WorkerRoleAdapter
+        adapter = WorkerRoleAdapter.__new__(WorkerRoleAdapter)
+        adapter.admit = Mock(return_value=True)
+        adapter._read = Mock()
+        self.assertEqual(adapter.execute(None, lambda: True), b"")
+        adapter.admit.assert_not_called()
+        adapter._read.assert_not_called()
+
+    def test_background_publication_rechecks_withdrawn_consent(self):
+        from threading import Event
+        from unittest.mock import Mock
+        from blackchpok_ide.codemesh_background import BackgroundExecutor, Outcome
+        from blackchpok_ide.provider_admission import OwnerFirstAdmission
+        from blackchpok_ide.codemesh_execution import RemoteRequest
+        gate = OwnerFirstAdmission(idle_grace_s=0)
+        gate.configure(enabled=True,cancellation_verified=True)
+        gate.set_spare_capacity(True)
+        executor = BackgroundExecutor(gate,admit=lambda req:True,
+                                      execute=Mock(),clock=lambda:100)
+        request = RemoteRequest(D,"piece","attempt",D,"coder",self.b,D,(D,),1,0,200)
+        lease = gate.try_remote(1)
+        self.assertIsNotNone(lease)
+        try:
+            executor._cancel[request.digest] = Event()
+            executor._publish_candidate(request,request.digest,lease,b"candidate",lambda:False)
+            self.assertEqual(executor.state(request.digest),Outcome(request.digest,"canceled"))
+        finally:
+            gate.finish_remote(lease)
+
+    def test_completed_outcome_requires_nonempty_candidate(self):
+        from blackchpok_ide.codemesh_background import Outcome
+        with self.assertRaises(ValueError):
+            Outcome(D,"completed",b"")
+
     def test_dependency_impact_and_unknown_escalation(self):
         idx = DependencyIndex(D,D,True,(
             IndexedFile("a.py",D,(),("test_a",)),
