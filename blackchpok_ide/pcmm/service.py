@@ -178,10 +178,31 @@ class Neuromesh:
     def governor(self) -> BudgetGovernor:
         """Губернатор бюджету на реальному токенайзері, якщо він є."""
         engine = getattr(self, "engine", None)
-        model = getattr(engine, "model", None) if engine else None
-        tokenizer = getattr(model, "tokenizer", None) if model else None
-        if tokenizer is not None:
-            return BudgetGovernor.for_tokenizer(tokenizer)
+        guard = getattr(engine, "_lock", None)
+        if guard is not None:
+            if not guard.acquire(blocking=False):
+                return BudgetGovernor.heuristic()
+            try:
+                model = getattr(engine, "model", None)
+                tokenizer = getattr(model, "tokenizer", None)
+                if tokenizer is not None:
+                    def count(text):
+                        if not guard.acquire(blocking=False):
+                            raise RuntimeError("Native tokenizer busy")
+                        try:
+                            if getattr(engine, "model", None) is not model:
+                                raise RuntimeError("Native model changed")
+                            return tokenizer.count(text, add_special=False)
+                        finally:
+                            guard.release()
+                    return BudgetGovernor(count, exact=True)
+            finally:
+                guard.release()
+        elif engine is not None:
+            model = getattr(engine, "model", None)
+            tokenizer = getattr(model, "tokenizer", None)
+            if tokenizer is not None:
+                return BudgetGovernor.for_tokenizer(tokenizer)
         if self._counter is not None:
             return BudgetGovernor(self._counter, exact=True)
         return BudgetGovernor.heuristic()
@@ -581,9 +602,8 @@ class Neuromesh:
         accuracy = self.predictor.accuracy()
         embedder = self.embedder
         engine = getattr(self, "engine", None)
-        tokenizer = None
-        if engine is not None and getattr(engine, "model", None) is not None:
-            tokenizer = getattr(engine.model, "tokenizer", None)
+        model = getattr(engine, "model", None)
+        tokenizer = getattr(model, "tokenizer", None)
         return {
             "ok": True,
             "db": str(self.store.path),

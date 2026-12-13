@@ -1608,3 +1608,38 @@ class NativeModelFileAdmissionTests(unittest.TestCase):
                     manager.download("https://example.invalid/model", filename=path.name)
                 request.assert_not_called()
             self.assertEqual(path.read_bytes(), b"preserve")
+
+
+class NativeVocabularyLifetimeTests(unittest.TestCase):
+    def test_count_cache_separates_special_token_policy(self):
+        from blackchpok_ide.native.tokenizer import Tokenizer
+        lib = Mock()
+        lib.llama_vocab_n_tokens.return_value = 10
+        tokenizer = Tokenizer(lib, 1)
+        with patch.object(tokenizer, "_encode_uncached", side_effect=lambda text, **kw:
+                          [1, 2] if kw["add_special"] else [2]):
+            self.assertEqual(tokenizer.count("x", add_special=False), 1)
+            self.assertEqual(tokenizer.count("x", add_special=True), 2)
+
+    def test_retained_tokenizer_refuses_native_calls_after_invalidation(self):
+        from blackchpok_ide.native.tokenizer import Tokenizer, TokenizerError
+        lib = Mock()
+        lib.llama_vocab_n_tokens.return_value = 10
+        tokenizer = Tokenizer(lib, 1)
+        tokenizer.invalidate()
+        with self.assertRaises(TokenizerError):
+            tokenizer.count("x")
+        with self.assertRaises(TokenizerError):
+            tokenizer.is_eog(1)
+        lib.llama_tokenize.assert_not_called()
+        lib.llama_vocab_is_eog.assert_not_called()
+
+    def test_budget_recalculates_after_native_counter_loss(self):
+        from blackchpok_ide.pcmm.budget import BudgetGovernor, ContextPiece
+        def counter(text):
+            raise RuntimeError("model changed")
+        governor = BudgetGovernor(counter)
+        report = governor.fit([ContextPiece("fixture text", tokens=-100)], window=1024)
+        self.assertFalse(report.exact)
+        self.assertGreater(report.used, 0)
+        self.assertLessEqual(report.used, report.budget)

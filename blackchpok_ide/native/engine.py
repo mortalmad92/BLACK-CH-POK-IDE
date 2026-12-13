@@ -441,6 +441,9 @@ class LoadedModel:
         return result
 
     def free(self) -> None:
+        tokenizer = getattr(self, "tokenizer", None)
+        if tokenizer is not None:
+            tokenizer.invalidate()
         if self.handle:
             self.lib.llama_model_free(self.handle)
             self.handle = 0

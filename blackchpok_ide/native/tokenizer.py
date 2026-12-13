@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05 QA-01 native vocabulary lifetime, token bounds and cache identity.
+# Remaining: real tokenizer ABI and throughput acceptance.
 """Реальний tokenizer моделі — замість оцінки «символів на токен».
 
 Ідея: підрахунок токенів мусить іти через ту саму модель, яка потім
@@ -31,6 +34,16 @@ _INITIAL_TOKENS = 1024
 
 class TokenizerError(RuntimeError):
     """Токенізація неможлива (немає словника або помилка рушія)."""
+
+
+def _live_vocab(method):
+    @functools.wraps(method)
+    def guarded(self, *args, **kwargs):
+        with self._lock:
+            if not self._vocab:
+                raise TokenizerError("Model vocabulary has been released")
+            return method(self, *args, **kwargs)
+    return guarded
 
 
 @dataclass(frozen=True)
@@ -112,8 +125,8 @@ class Tokenizer:
         self._n_tokens = int(lib.llama_vocab_n_tokens(vocab))
         self._lock = threading.RLock()
         self._encode_cache: dict[tuple[str, bool, bool], tuple[int, ...]] = {}
-        self._decode_cache: dict[int, str] = {}
-        self._count_cache: dict[str, int] = {}
+        self._decode_cache: dict[tuple[int, bool], str] = {}
+        self._count_cache: dict[tuple[str, bool], int] = {}
         self._stats = {"encoded_calls": 0, "encoded_hits": 0, "tokens_counted": 0}
 
     # ── властивості ────────────────────────────────────────────────────────
@@ -123,14 +136,17 @@ class Tokenizer:
         return self._n_tokens
 
     @property
+    @_live_vocab
     def bos(self) -> int:
         return int(self._lib.llama_vocab_bos(self._vocab))
 
     @property
+    @_live_vocab
     def eos(self) -> int:
         return int(self._lib.llama_vocab_eos(self._vocab))
 
     @property
+    @_live_vocab
     def adds_bos(self) -> bool:
         return bool(self._lib.llama_vocab_get_add_bos(self._vocab))
 
@@ -141,6 +157,7 @@ class Tokenizer:
         return data
 
     # ── токенізація ────────────────────────────────────────────────────────
+    @_live_vocab
     def encode(self, text: str, *, add_special: bool | None = None,
                parse_special: bool = True) -> list[int]:
         """Перетворити текст у токени.
@@ -168,6 +185,7 @@ class Tokenizer:
             self._encode_cache[key] = tuple(tokens)
         return tokens
 
+    @_live_vocab
     def _encode_uncached(self, text: str, *, add_special: bool,
                          parse_special: bool) -> list[int]:
         raw = text.encode("utf-8")
@@ -179,6 +197,8 @@ class Tokenizer:
                     self._vocab, raw, len(raw), buffer, capacity,
                     add_special, parse_special))
                 if produced >= 0:
+                    if produced > capacity:
+                        raise TokenizerError("Native tokenizer returned an invalid count")
                     return [int(buffer[i]) for i in range(produced)]
                 # Від'ємне значення — скільки токенів потрібно насправді.
                 need = -produced
@@ -187,6 +207,7 @@ class Tokenizer:
                 capacity = need + 8
         raise TokenizerError("Не вдалось виділити буфер токенів.")
 
+    @_live_vocab
     def decode(self, tokens: list[int], *, skip_special: bool = True) -> str:
         """Перетворити токени назад у текст.
 
@@ -207,8 +228,11 @@ class Tokenizer:
             return ""
         return bytes(raw).decode("utf-8", "replace")
 
+    @_live_vocab
     def _token_bytes(self, token: int, *, skip_special: bool) -> bytes:
         """Сирий UTF-8 фрагмент одного токена (без декодування)."""
+        if not 0 <= token < self._n_tokens:
+            raise TokenizerError("Token ID outside vocabulary")
         buffer = ctypes.create_string_buffer(256)
         with self._lock:
             length = int(self._lib.llama_token_to_piece(
@@ -221,18 +245,23 @@ class Tokenizer:
             return b""
         return buffer.raw[:length]
 
+    @_live_vocab
     def token_text(self, token: int, *, skip_special: bool = True) -> str:
         """Текст одного токена (з кешем)."""
-        cached = self._decode_cache.get(token)
+        key = (token, skip_special)
+        cached = self._decode_cache.get(key)
         if cached is not None:
             return cached
         piece = self._piece_uncached(token, skip_special=skip_special)
         with self._lock:
             if len(self._decode_cache) < CACHE_LIMIT * 4:
-                self._decode_cache[token] = piece
+                self._decode_cache[key] = piece
         return piece
 
+    @_live_vocab
     def _piece_uncached(self, token: int, *, skip_special: bool) -> str:
+        if not 0 <= token < self._n_tokens:
+            raise TokenizerError("Token ID outside vocabulary")
         buffer = ctypes.create_string_buffer(256)
         with self._lock:
             length = int(self._lib.llama_token_to_piece(
@@ -246,12 +275,14 @@ class Tokenizer:
         return buffer.raw[:length].decode("utf-8", "replace")
 
     # ── підрахунок ─────────────────────────────────────────────────────────
+    @_live_vocab
     def count(self, text: str, *, add_special: bool = False) -> int:
         """Скільки токенів у тексті (для бюджету контексту)."""
         if not text:
             return 0
+        key = (text, add_special)
         with self._lock:
-            cached = self._count_cache.get(text)
+            cached = self._count_cache.get(key)
         if cached is not None:
             return cached
         value = len(self.encode(text, add_special=add_special))
@@ -260,9 +291,10 @@ class Tokenizer:
             if len(self._count_cache) >= CACHE_LIMIT:
                 for stale in list(self._count_cache)[: CACHE_LIMIT // 2]:
                     self._count_cache.pop(stale, None)
-            self._count_cache[text] = value
+            self._count_cache[key] = value
         return value
 
+    @_live_vocab
     def count_messages(self, messages: list[dict], *,
                        formatter: "object | None" = None) -> int:
         """Токени в списку повідомлень чату.
@@ -280,14 +312,24 @@ class Tokenizer:
             total += 4                     # службові токени ролі й розділювачі
         return total
 
+    @_live_vocab
     def is_eog(self, token: int) -> bool:
         """Чи токен завершує генерацію (EOS/EOT)."""
+        if not 0 <= token < self._n_tokens:
+            raise TokenizerError("Token ID outside vocabulary")
         return bool(self._lib.llama_vocab_is_eog(self._vocab, token))
 
+    @_live_vocab
     def tokens_and_pieces(self, text: str) -> list[Token]:
         """Розбір тексту на токени з текстом — для діагностики й навчання."""
-        return [Token(token=token, text=self.token_text(token, skip_special=False))
+        return [Token(id=token, text=self.token_text(token, skip_special=False))
                 for token in self.encode(text)]
+
+    def invalidate(self) -> None:
+        """Fence all retained vocabulary users before the owning model is freed."""
+        with self._lock:
+            self._vocab = 0
+            self.clear_cache()
 
     def clear_cache(self) -> None:
         with self._lock:
