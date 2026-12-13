@@ -1,6 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-02 operation-bound completion identity, report verified queue outcome instead of raw model success.
-# Remaining: main window full lifecycle, chat/runner event identity, preview/editor and all remaining UI sections; physical acceptance pending.
+# Scope: IDE-02/06 operation-bound completion and native Polyglot run approval bound to active chat/workspace and permission; bounded preview candidate search and shutdown.
+# Remaining: Main window full lifecycle, runner event identities, editor and remaining UI sections; physical acceptance pending.
 """Головне вікно BlackChpok IDE у стилі сучасного агентного редактора.
 
 Розкладка повторює дизайн, до якого ми прагнемо:
@@ -7628,11 +7628,15 @@ class BlackChpokIDE(tk.Tk):
                                 self._ui_call(_stream_whole_webapp)
                             elif suffix in {".py", ".cpp", ".cc", ".c", ".rs", ".go",
                                             ".ps1", ".bat", ".sh"}:
-                                def _stream_polyglot_code(target_f=target, ws=root):
+                                def _stream_polyglot_code(target_f=root/changed_path, root_scope=root,
+                                                          chat_scope=self._active_chat_id()):
                                     from . import polyglot_live
+                                    if chat_scope!=self._active_chat_id() or Path(self.settings.workspace).resolve()!=root_scope:
+                                        return
                                     self.file_tree.refresh()
                                     self._auto_show_preview()
-                                    live_url = polyglot_live.get_polyglot_live().notify_file_changed(ws, target_f)
+                                    live_url=polyglot_live.get_polyglot_live().notify_file_changed(
+                                        root_scope,target_f,authorize=self._polyglot_authorizer(chat_scope))
                                     if live_url and live_url not in str(getattr(self.live_preview, "url", "") or ""):
                                         self.live_preview.open_url(live_url)
                                 self._ui_call(_stream_polyglot_code)
@@ -9084,19 +9088,52 @@ class BlackChpokIDE(tk.Tk):
                 pass
         return self._preview_shown
 
-    def _show_code_phrase_hook(self, user_text: str) -> None:
-        low = (user_text or "").lower()
-        if any(k in low for k in ("покажи", "відкрий", "превю", "браузер")) and any(w in low for w in ("програм", "гру", "гра", "код", "скрипт", "файл", ".py", ".cpp", ".js")):
-            from . import polyglot_live
+    def _polyglot_authorizer(self,chat_scope):
+        """Mandatory host-side approval; no autonomous or browser bypass."""
+        def active(root):
+            try:
+                return (not getattr(self,"_closing",False)
+                        and self._active_chat_id()==chat_scope
+                        and Path(self.settings.workspace).resolve()==root
+                        and Path(self.registry.root).resolve()==root
+                        and self.agent.permission_mode in (permissions.WORKSPACE,permissions.FULL))
+            except (AttributeError,OSError,ValueError,RuntimeError):
+                return False
+
+        def authorize(root,target,digest,source,gui):
+            if not active(root):
+                return False
+            review=("Run project code as the local user / Виконання від імені користувача.\n"
+                    "Not an OS sandbox / Це не пісочниця ОС.\n"
+                    f"Workspace: {root}\nFile: {target.relative_to(root)}\n"
+                    f"SHA256: {digest}\nGUI: {gui}\n\n{source}")
+            return self._confirm_guardian_tool(review) is True and active(root)
+        return authorize
+
+    def _show_code_phrase_hook(self,user_text:str) -> None:
+        low=(user_text or "").lower()
+        if not (any(k in low for k in ("покажи","відкрий","превю","браузер"))
+                and any(w in low for w in ("програм","гру","гра","код","скрипт","файл",".py",".cpp",".js"))):
+            return
+        from . import polyglot_live
+        root=Path(self.settings.workspace).resolve()
+        latest=None
+        newest=-1
+        for candidate in ws.walk_text_files(root,limit=5000):
+            if candidate.suffix.lower() not in polyglot_live.CODE_EXTS or skills_module.is_skill_path(root,candidate):
+                continue
+            try:
+                stamp=candidate.stat().st_mtime_ns
+            except OSError:
+                continue
+            if stamp>newest:
+                latest,newest=candidate,stamp
+        if latest is not None:
             self._auto_show_preview()
-            ws = Path(self.settings.workspace).resolve()
-            exts = (".py", ".cpp", ".cc", ".c", ".rs", ".go", ".ts", ".js", ".mjs", ".php", ".ps1")
-            cands = [f for f in ws.rglob("*") if f.is_file() and f.suffix.lower() in exts and ".venv" not in f.parts]
-            if cands:
-                latest = max(cands, key=lambda x: x.stat().st_mtime)
-                u = polyglot_live.get_polyglot_live().notify_file_changed(ws, latest)
-                if u and u not in str(getattr(self.live_preview, "url", "") or ""):
-                    self.live_preview.open_url(u)
+            url=polyglot_live.get_polyglot_live().notify_file_changed(
+                root,latest,authorize=self._polyglot_authorizer(self._active_chat_id()))
+            if url and url not in str(getattr(self.live_preview,"url","") or ""):
+                self.live_preview.open_url(url)
 
     def _auto_show_preview(self) -> None:
         """Агент запустив застосунок — показуємо сайт і відкриваємо адресу.
@@ -11167,6 +11204,11 @@ class BlackChpokIDE(tk.Tk):
                 self.task_queue.save()
         except Exception:  # noqa: BLE001 - закриття не має падати
             LOG.debug("Чергу не вдалось зберегти під час закриття", exc_info=True)
+        try:
+            from .polyglot_live import close_polyglot_live
+            close_polyglot_live()
+        except Exception:
+            LOG.debug("Polyglot preview shutdown unavailable",exc_info=True)
         try:
             self.live_preview.on_close()
         except Exception:  # noqa: BLE001

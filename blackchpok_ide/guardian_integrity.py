@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: Protect lexical installed paths as well as resolved security modules.
+# Scope: SEC-01 protect installed Polyglot execution gate as well as existing Guardian modules.
 """Protect the running Guardian's code from direct IDE file tools.
 
 Not an OS ACL or a defense against arbitrary host shell execution. Separate
@@ -10,7 +10,7 @@ from pathlib import Path
 
 _PACKAGE = Path(__file__).resolve().parent
 _NAMES = ("skill_security.py", "endpoint_security.py", "guardian_sandbox.py",
-          "guardian_integrity.py", "guardian_skill_import.py", "guardian_npm_install.py", "guardian_npm_shims.py", "guardian_npm_installed.py", "guardian_npm_artifacts.py", "guardian_npm.py", "guardian_dependencies.py", "env_setup.py", "guardian_quarantine.py", "guardian_launch.py", "web_server.py", "codemesh_sandbox.py", "skills.py", "skills_panel.py",
+          "guardian_integrity.py", "guardian_skill_import.py", "guardian_npm_install.py", "guardian_npm_shims.py", "guardian_npm_installed.py", "guardian_npm_artifacts.py", "guardian_npm.py", "guardian_dependencies.py", "env_setup.py", "guardian_quarantine.py", "guardian_launch.py", "web_server.py", "polyglot_live.py", "codemesh_sandbox.py", "skills.py", "skills_panel.py",
           "permissions.py", "agent.py", "agent_tools.py", "extensions.py",
           "main_window.py", "selfrepair.py")
 _PROTECTED = tuple(_PACKAGE / name for name in _NAMES)
