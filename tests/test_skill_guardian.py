@@ -523,6 +523,27 @@ class GuardianNpmLockTests(unittest.TestCase):
             self.assertEqual(audit.call_count, 2)
             audit.assert_called_with(self.root, verify_installed=True)
 
+    def test_node_environment_override_blocks_both_launch_surfaces(self):
+        from blackchpok_ide import web_server
+        from blackchpok_ide.agent_tools import ToolRegistry, ToolError
+        from blackchpok_ide.guardian_npm import environment_findings
+        self.write_lock()
+        recipe = web_server.Recipe(kind=web_server.NODE, command=["npm", "run", "dev"],
+                                   cwd=str(self.root), port=8765)
+        for key in ("NODE_OPTIONS", "node_path", "NPM_CONFIG_SCRIPT_SHELL"):
+            with self.subTest(key=key):
+                self.assertEqual(environment_findings({key: "fixture"}),
+                                 ("npm-environment-review-required",))
+                with patch.dict("os.environ", {key: "fixture"}, clear=True):
+                    with patch("subprocess.Popen") as spawn:
+                        with self.assertRaises(ToolError):
+                            ToolRegistry(self.root).run_command("npm run dev")
+                        ok, message = web_server.DevServer(recipe).start()
+                        self.assertFalse(ok)
+                        self.assertIn("npm-environment-review-required", message)
+                        spawn.assert_not_called()
+        self.assertEqual(environment_findings({"PATH": "fixture"}), ())
+
     def test_project_npmrc_blocks_launch_before_audit(self):
         from blackchpok_ide.guardian_launch import npm_execution_findings
         self.write_lock()
