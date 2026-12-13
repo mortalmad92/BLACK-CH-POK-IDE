@@ -5,6 +5,7 @@ replacement for OS endpoint protection. Never execute content to scan it.
 """
 from __future__ import annotations
 
+import ast
 import os
 import re
 import stat
@@ -91,3 +92,49 @@ def read_skill_text(path: Path, root: Path) -> str:
     if findings:
         raise PermissionError(",".join(findings))
     return text
+
+
+# Custom tools execute model-authored Python, not merely instructions. These
+# restrictions catch direct high-risk operations; they are not an OS sandbox.
+_CUSTOM_IMPORTS = frozenset({"subprocess", "ctypes", "winreg", "socket", "pty", "importlib"})
+_CUSTOM_CALLS = frozenset({"eval", "exec", "compile", "__import__", "os.system",
+                           "os.popen", "os.startfile", "os.execv", "os.execve",
+                           "os.spawnv", "os.spawnve", "os.fork", "os.forkpty"})
+
+
+def custom_code_findings(code: str) -> tuple[str, ...]:
+    if len(code.encode("utf-8")) > MAX_SKILL_BYTES:
+        return ("custom-code-too-large",)
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError):
+        return ("custom-code-invalid",)
+    findings = set(command_findings(code))
+    aliases = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for item in node.names:
+                aliases[item.asname or item.name.split(".")[0]] = item.name
+                if item.name.split(".")[0] in _CUSTOM_IMPORTS:
+                    findings.add("custom-high-risk-import")
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if module.split(".")[0] in _CUSTOM_IMPORTS:
+                findings.add("custom-high-risk-import")
+            for item in node.names:
+                aliases[item.asname or item.name] = module + "." + item.name
+
+    def dotted(node):
+        if isinstance(node, ast.Name):
+            return aliases.get(node.id, node.id)
+        if isinstance(node, ast.Attribute):
+            base = dotted(node.value)
+            return base + "." + node.attr if base else ""
+        return ""
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            name = dotted(node.func)
+            if name in _CUSTOM_CALLS or name.removeprefix("builtins.") in _CUSTOM_CALLS:
+                findings.add("custom-high-risk-call")
+    return tuple(sorted(findings))

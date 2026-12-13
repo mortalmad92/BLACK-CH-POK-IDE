@@ -241,8 +241,8 @@ class ExtensionStore:
         # ``create_skill`` навмисно не перезаписує наявний SKILL.md, тому
         # перевірка самим записом була б марною (раніше вона ще й подвійно
         # викликала ``create_skill`` і завжди звітувала «новий»).
-        existed = skills_module.skill_path(self.root, clean).exists()
         try:
+            existed = skills_module.skill_path(self.root, clean).exists()
             path = skills_module.create_skill(self.root, clean, description, body)
         except OSError as exc:
             return ExtensionResult(kind="skill", name=clean,
@@ -573,6 +573,10 @@ def run_custom_tool(tool: CustomTool, arguments: dict[str, Any] | None = None,
     import subprocess
     import sys
 
+    from .skill_security import custom_code_findings
+    findings = custom_code_findings(tool.code)
+    if findings:
+        return False, "Guardian: custom tool blocked (" + ", ".join(findings) + ")."
     payload = json.dumps({"code": tool.code, "arguments": dict(arguments or {})},
                          ensure_ascii=False)
     try:

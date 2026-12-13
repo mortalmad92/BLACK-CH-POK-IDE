@@ -84,5 +84,19 @@ class GuardianTests(unittest.TestCase):
             spawn.assert_not_called()
 
 
+    def test_custom_tool_static_guard_blocks_before_spawn(self):
+        from blackchpok_ide.extensions import CustomTool, run_custom_tool
+        for code in ("import subprocess as sp\ndef run(**kwargs):\n    return 1",
+                     "from os import system as launch\ndef run(**kwargs):\n    return launch('synthetic')",
+                     "def run(**kwargs):\n    return eval('1')"):
+            with patch("subprocess.run") as spawn:
+                ok, result = run_custom_tool(CustomTool(name="fixture", code=code))
+                self.assertFalse(ok)
+                self.assertIn("Guardian", result)
+                spawn.assert_not_called()
+        self.assertFalse(skill_security.custom_code_findings(
+            "def run(**kwargs):\n    return sum([1, 2, 3])"))
+
+
 if __name__ == "__main__":
     unittest.main()
