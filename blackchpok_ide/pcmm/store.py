@@ -1,6 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-04 QA-01 atomic schema migration, nested savepoints and serialized connection lifecycle.
-# Pass 106: isolated verified snapshots, non-overwriting publication and SQLite restore.
+# Pass 106/109: verify snapshot schema, FTS content and non-overwriting publication.
 # Remaining: repository read-modify-write atomicity, backup authenticity and physical platform acceptance.
 """Сховище PCMM: SQLite з WAL, версійованими міграціями й бекапами.
 
@@ -398,22 +398,56 @@ class MemoryStore:
         source.backup(target, pages=256, progress=progress, sleep=0.05)
 
     @staticmethod
-    def _validate_snapshot(conn: sqlite3.Connection) -> None:
-        # Restore accepts current-schema local backups, not arbitrary SQLite
-        # files or a downgrade. Older backups require migration of a copy.
+    def _schema_objects(conn: sqlite3.Connection) -> dict:
+        return {(kind, name): (table, " ".join(sql.split()) if sql else None)
+                for kind, name, table, sql in conn.execute(
+                    "SELECT type,name,tbl_name,sql FROM sqlite_master "
+                    "WHERE substr(name,1,7) != 'sqlite_'")}
+
+    @classmethod
+    def _validate_snapshot(cls, conn: sqlite3.Connection) -> None:
+        """Accept only known current-schema local backups, not arbitrary SQLite."""
+        if conn.in_transaction:
+            raise StoreError("Unfinished NEUROMESH snapshot transaction")
+        conn.execute("PRAGMA trusted_schema=OFF")
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version != SCHEMA_VERSION:
             raise StoreError("Unsupported NEUROMESH backup schema")
-        required = {"memories", "memory_links", "memory_events", "task_history",
-                    "predictions", "feedback", "stats", "contradictions",
-                    "memory_versions", "memory_fts"}
-        tables = {row[0] for row in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'")}
-        if not required.issubset(tables):
-            raise StoreError("Incomplete NEUROMESH backup schema")
+        actual = cls._schema_objects(conn)
+        # Derive expected core schema from the same migration definitions.
+        # A legacy installation may share its database with the embedding
+        # cache. Accept only the known cache schema, not arbitrary objects.
+        with closing(sqlite3.connect(":memory:")) as reference:
+            for number in range(1, SCHEMA_VERSION + 1):
+                for statement in MIGRATIONS[number]:
+                    reference.execute(statement)
+            if ("table", "embed_cache") in actual:
+                reference.execute("""CREATE TABLE IF NOT EXISTS embed_cache (
+                    key TEXT PRIMARY KEY,
+                    model TEXT NOT NULL,
+                    dim INTEGER NOT NULL,
+                    vector TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                )""")
+                reference.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_embed_model ON embed_cache(model, dim)")
+                if ("index", "idx_embed_created") in actual:
+                    reference.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_embed_created ON embed_cache(created_at, key)")
+            expected = cls._schema_objects(reference)
+        if actual != expected:
+            raise StoreError("Unexpected NEUROMESH backup schema objects")
         if (any(row[0] != "ok" for row in conn.execute("PRAGMA integrity_check"))
                 or conn.execute("PRAGMA foreign_key_check").fetchone() is not None):
             raise StoreError("NEUROMESH backup integrity check failed")
+        # FTS5's external content index can disagree with the memories table
+        # even when SQLite's ordinary integrity_check succeeds.
+        try:
+            conn.execute("INSERT INTO memory_fts(memory_fts,rank) VALUES('integrity-check',1)")
+        except sqlite3.Error as exc:
+            raise StoreError("NEUROMESH FTS index integrity check failed") from exc
+        finally:
+            conn.rollback()
 
     def _idle_connection(self) -> sqlite3.Connection:
         conn = self._connection()
@@ -427,8 +461,12 @@ class MemoryStore:
         with self._lock:
             conn = self._idle_connection()
             try:
-                if destination.exists() or destination.is_symlink():
-                    raise StoreError("Backup destination already exists")
+                def destination_clear():
+                    return not any(Path(str(destination) + suffix).exists()
+                                   or Path(str(destination) + suffix).is_symlink()
+                                   for suffix in ("", "-wal", "-shm", "-journal"))
+                if not destination_clear():
+                    raise StoreError("Backup destination or sidecar already exists")
                 # Do not create a live SQLite sidecar as a backup target.
                 if destination.resolve() in {
                     Path(str(self.path) + suffix).resolve()
@@ -451,6 +489,8 @@ class MemoryStore:
                         os.fsync(stream.fileno())
                     # Atomic no-replace publication on filesystems supporting
                     # hard links. No unsafe overwrite fallback.
+                    if not destination_clear():
+                        raise StoreError("Backup destination changed during snapshot")
                     os.link(stage, destination)
             except (OSError, sqlite3.Error) as exc:
                 raise StoreError("NEUROMESH backup failed") from exc
@@ -542,8 +582,12 @@ def timestamped_backup(store: MemoryStore, *, keep: int = 8) -> Path:
     stamp = time.strftime("%Y%m%d-%H%M%S")
     target = backup_dir() / f"memory-{stamp}-{uuid.uuid4().hex}.db"
     store.backup(target)
-    backups = sorted(backup_dir().glob("memory-*.db"), key=lambda item: item.name)
-    for stale in backups[:-keep] if keep > 0 else []:
+    # Always retain the newly published snapshot even for same-second
+    # backups (UUID lexical order is not creation order).
+    backups = sorted((item for item in target.parent.glob("memory-*.db")
+                      if item != target and item.is_file() and not item.is_symlink()),
+                     key=lambda item: (item.stat().st_mtime_ns, item.name), reverse=True)
+    for stale in backups[max(0, keep - 1):] if keep > 0 else []:
         try:
             stale.unlink()
         except OSError:

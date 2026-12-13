@@ -96,6 +96,54 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
         self.assertEqual(self.store.one("SELECT key FROM stats")[0], "keep")
         self.assertEqual(list(self.path.parent.glob("*.before-restore-*.db")), [])
 
+    def test_restore_rejects_wrong_columns_even_with_expected_table_names(self):
+        target = self.store.backup(self.path.with_name("bad.db"))
+        with closing(sqlite3.connect(target)) as conn, conn:
+            conn.execute("DROP TABLE stats")
+            conn.execute("CREATE TABLE stats(wrong TEXT)")
+        with self.assertRaises(StoreError):
+            self.store.restore(target)
+        self.assertIsNotNone(self.store.one("SELECT COUNT(*) FROM stats"))
+
+    def test_restore_rejects_unexpected_trigger(self):
+        target = self.store.backup(self.path.with_name("bad.db"))
+        with closing(sqlite3.connect(target)) as conn, conn:
+            conn.execute("CREATE TRIGGER unexpected AFTER INSERT ON stats BEGIN SELECT 1; END")
+        with self.assertRaises(StoreError):
+            self.store.restore(target)
+        self.assertFalse(list(self.path.parent.glob("*.before-restore-*.db")))
+
+    def test_backup_rejects_inconsistent_external_fts_index(self):
+        with self.store.transaction() as conn:
+            conn.execute("INSERT INTO memory_fts(rowid,content,summary,tags) VALUES (123,'orphan','','')")
+        target = self.path.with_name("bad.db")
+        with self.assertRaises(StoreError):
+            self.store.backup(target)
+        self.assertFalse(target.exists())
+
+    def test_backup_refuses_preexisting_sidecar(self):
+        target = self.path.with_name("saved.db")
+        sidecar = Path(str(target) + "-wal")
+        sidecar.write_bytes(b"existing sidecar")
+        with self.assertRaises(StoreError):
+            self.store.backup(target)
+        self.assertEqual(sidecar.read_bytes(), b"existing sidecar")
+        self.assertFalse(target.exists())
+
+    def test_rotation_never_discards_just_published_backup(self):
+        from types import SimpleNamespace
+        from blackchpok_ide.pcmm.store import timestamped_backup
+        directory = self.path.parent / "backups"
+        directory.mkdir()
+        older = directory / "memory-20261213-000000-ffff.db"
+        older.write_bytes(b"older")
+        with patch("blackchpok_ide.pcmm.store.backup_dir", return_value=directory), \
+             patch("blackchpok_ide.pcmm.store.time.strftime", return_value="20261213-000000"), \
+             patch("blackchpok_ide.pcmm.store.uuid.uuid4", return_value=SimpleNamespace(hex="0000")):
+            target = timestamped_backup(self.store, keep=1)
+        self.assertTrue(target.is_file())
+        self.assertFalse(older.exists())
+
     def test_snapshot_operations_refuse_active_transaction(self):
         with self.store.transaction():
             with self.assertRaises(StoreError):
