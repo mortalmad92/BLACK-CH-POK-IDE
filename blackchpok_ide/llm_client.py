@@ -586,7 +586,7 @@ def image_message(text: str, images: Iterable[str | Path],
     import math
     if (type(limit_mb) not in (int,float) or not math.isfinite(limit_mb)
             or not 0<limit_mb<=8):
-        raise LLMError("Invalid image preparation budget")
+        raise AttachmentError("Invalid image preparation budget")
     limit=int(limit_mb*1024**2)
     parts: list[dict[str, Any]]=[]
     body=(text or "").strip()
@@ -596,24 +596,24 @@ def image_message(text: str, images: Iterable[str | Path],
     for item in images:
         count+=1
         if count>provider_adapters.MAX_INLINE_IMAGES:
-            raise LLMError("Too many image attachments")
+            raise AttachmentError("Too many image attachments")
         try:
             path=Path(item)
             raw=read_bounded_bytes(path,path.parent,limit=screenshot.MAX_PNG_BYTES)
         except (OSError,ValueError,TypeError,RuntimeError) as exc:
-            raise LLMError("Image attachment unavailable or exceeds read limit") from exc
+            raise AttachmentError("Image attachment unavailable or exceeds read limit") from exc
         if not raw:
-            raise LLMError("Empty image attachment")
+            raise AttachmentError("Empty image attachment")
         mime=image_mime(path)
         payload=raw
         if len(raw)>limit:
             payload=_shrink_png(path,raw,limit_mb)
             if payload is None:
-                raise LLMError("Image cannot be reduced to the attachment limit")
+                raise AttachmentError("Image cannot be reduced to the attachment limit")
             mime="image/png"
         total+=len(payload)
         if total>provider_adapters.MAX_INLINE_TOTAL_BYTES:
-            raise LLMError("Combined image attachment limit exceeded")
+            raise AttachmentError("Combined image attachment limit exceeded")
         encoded=base64.b64encode(payload).decode("ascii")
         parts.append({"type":"image_url","image_url":{"url":f"data:{mime};base64,{encoded}"}})
         LOG.info("Image attachment prepared (%.2f MiB)",len(payload)/1024**2)
@@ -758,6 +758,17 @@ def _balanced_end(text: str, start: int) -> int | None:
 
 class LLMError(RuntimeError):
     """Помилка спілкування з моделлю."""
+
+
+class AttachmentError(LLMError):
+    """Invalid attachment: never retry as a text-only turn."""
+
+
+def validate_request_images(messages):
+    try:
+        return provider_adapters.validate_message_images(messages)
+    except provider_adapters.InlineImageError as exc:
+        raise AttachmentError(str(exc)) from exc
 
 
 def _human_error_body(body: str) -> str:
@@ -1163,6 +1174,8 @@ class LLMClient:
     ) -> ChatResult:
         if not self.model and not self._use_embedded_default_model():
             raise LLMError("Модель не вибрана. Відкрий Налаштування → Модель і натисни «Оновити список».")
+        if self.style not in (provider_adapters.ANTHROPIC,provider_adapters.GEMINI):
+            validate_request_images(messages)
         # Preserve image input for the explicitly selected provider. A local
         # request must never silently disclose images to a cloud API.
         payload: dict[str, Any] = {
@@ -1412,7 +1425,7 @@ class LLMClient:
                 stream=True,
             )
         except provider_adapters.InlineImageError as exc:
-            raise LLMError(str(exc)) from exc
+            raise AttachmentError(str(exc)) from exc
         url = self.adapter.url(self.base_url, self.adapter.chat_path, self.api_key)
         request = urllib.request.Request(
             url, data=json.dumps(_inject_gemini_thought_sig(payload), ensure_ascii=False).encode("utf-8"),
@@ -1590,7 +1603,7 @@ class LLMClient:
                 tools=tools,
             )
         except provider_adapters.InlineImageError as exc:
-            raise LLMError(str(exc)) from exc
+            raise AttachmentError(str(exc)) from exc
         path = provider_adapters.gemini_chat_path(self.model, stream=True)
         url = self.adapter.url(self.base_url, path, self.api_key)
         request = urllib.request.Request(
@@ -1705,7 +1718,7 @@ class LLMClient:
                 stream=False,
             )
         except provider_adapters.InlineImageError as exc:
-            raise LLMError(str(exc)) from exc
+            raise AttachmentError(str(exc)) from exc
         data = self._request(self.adapter.chat_path, payload)
         if not isinstance(data, dict):
             raise LLMError(f"Неочікувана відповідь Anthropic: {str(data)[:300]}")
@@ -1752,7 +1765,7 @@ class LLMClient:
                 tools=tools,
             )
         except provider_adapters.InlineImageError as exc:
-            raise LLMError(str(exc)) from exc
+            raise AttachmentError(str(exc)) from exc
         path = provider_adapters.gemini_chat_path(self.model)
         data = self._request(path, payload)
         if not isinstance(data, dict):
@@ -1811,6 +1824,9 @@ class LLMClient:
             return ChatResult("", [], finish_reason="cancelled")
         if not self.model and not self._use_embedded_default_model():
             raise LLMError("Модель не вибрана. Відкрий Налаштування → Модель і натисни «Оновити список».")
+
+        if self.style not in (provider_adapters.ANTHROPIC,provider_adapters.GEMINI):
+            validate_request_images(messages)
 
         # ── Не-OpenAI протокол: інший формат стріму ───────────────────────
         # Anthropic і Gemini віддають зовсім інші SSE-події, тому окремі гілки.

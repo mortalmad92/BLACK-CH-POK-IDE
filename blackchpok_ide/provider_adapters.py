@@ -327,6 +327,33 @@ def _inline_image(url, budget, *, media_types):
     return media,payload
 
 
+def _image_url_from_part(part):
+    holder=part.get("image_url")
+    if isinstance(holder,dict):
+        return holder.get("url")
+    if isinstance(holder,str):
+        return holder
+    return part.get("url")
+
+
+def validate_message_images(messages, *, media_types=_INLINE_MEDIA):
+    """Bound images across all messages before provider or native dispatch."""
+    budget=[0,0]
+    for message in messages:
+        if not isinstance(message,dict):
+            continue
+        content=message.get("content")
+        if not isinstance(content,list):
+            continue
+        for part in content:
+            if not isinstance(part,dict) or part.get("type") not in ("image_url","image"):
+                continue
+            if message.get("role")!="user":
+                raise InlineImageError("Image attachments require a user message")
+            _inline_image(_image_url_from_part(part),budget,media_types=media_types)
+    return tuple(budget)
+
+
 def _anthropic_blocks(content: Any, budget=None) -> list[dict[str, Any]]:
     """Частини повідомлення → блоки Anthropic.
 
@@ -391,6 +418,7 @@ def anthropic_payload(messages: list[dict[str, Any]], *, model: str,
     * виклики інструментів — блоки ``tool_use`` в ``assistant``;
     * ``max_tokens`` обов'язковий.
     """
+    validate_message_images(messages or [],media_types=_INLINE_MEDIA-{"image/bmp"})
     system_parts: list[str] = []
     converted: list[dict[str, Any]] = []
     image_budget=[0,0]
@@ -613,6 +641,7 @@ def gemini_payload(messages: list[dict[str, Any]], *,
                    max_tokens: int = 4096,
                    tools: Optional[list[dict[str, Any]]] = None) -> dict[str, Any]:
     """Наші повідомлення → ``generateContent`` Gemini."""
+    validate_message_images(messages or [])
     system_parts: list[str] = []
     contents: list[dict[str, Any]] = []
     image_budget=[0,0]

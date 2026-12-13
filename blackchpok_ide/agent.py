@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-02/05 SEC-01 attachment admission, queue consumption and no text-only recovery after attachment errors.
+# Remaining: full agent orchestration, asynchronous context ownership, tools, memory and physical model acceptance.
 """Автономний агент: діалог з моделлю, виклики інструментів, MCP і скіли.
 
 Агент свідомо не залежить від tkinter: він спілкується з інтерфейсом через
@@ -1217,9 +1220,14 @@ class AgentSession:
         # той самий скріншот не дублюється в кожному наступному запиті.
         if self.pending_images:
             images = [path for path in self.pending_images if path]
-            self.pending_images = []
             if images:
                 messages = _attach_images(messages, images)
+                llm_client.validate_request_images(messages)
+            # Consume only successfully prepared attachments; keep newly queued
+            # entries and preserve the original queue on preparation failure.
+            for path in images:
+                if path in self.pending_images:
+                    self.pending_images.remove(path)
         return messages
 
 
@@ -1518,47 +1526,23 @@ def _png_paths_in(output: str) -> list[str]:
 
 def _attach_images(messages: list[dict[str, Any]],
                    images: list[str]) -> list[dict[str, Any]]:
-    """Приєднати зображення до останнього повідомлення користувача.
-
-    Формат OpenAI vision: ``content`` стає списком частин, де є ``text`` і
-    ``image_url`` з data-URL. Локальний llama.cpp з ``--mmproj`` читає саме
-    такий формат. Якщо зображення прочитати не вдалось — текст лишається
-    як був, щоб запит не зірвався.
-    """
+    """Attach selected images to the last user message, or fail explicitly."""
     if not images:
         return messages
-    # Останнє повідомлення користувача — туди й додаємо картинки.
-    index = -1
-    for position in range(len(messages) - 1, -1, -1):
-        if str(messages[position].get("role") or "") == "user":
-            index = position
-            break
-    if index < 0:
-        return messages
-    target = messages[index]
-    text = target.get("content")
-    if isinstance(text, list):
-        # Уже мультимодальне — додаємо картинки в кінець.
-        try:
-            extra = llm_client.image_message("", images)["content"]
-        except Exception:  # noqa: BLE001 - картинка не має ламати запит
-            return messages
-        updated = dict(target)
-        updated["content"] = list(text) + [part for part in extra
-                                           if part.get("type") != "text"]
-        result = list(messages)
-        result[index] = updated
-        return result
-    try:
-        built = llm_client.image_message(str(text or ""), images)
-    except Exception:  # noqa: BLE001
-        LOG.debug("Зображення не приєднано", exc_info=True)
-        return messages
-    parts = built.get("content")
-    if not isinstance(parts, list) or len(parts) < 2:
-        return messages
-    result = list(messages)
-    result[index] = {"role": "user", "content": parts}
+    index=next((pos for pos in range(len(messages)-1,-1,-1)
+                if messages[pos].get("role")=="user"),-1)
+    if index<0:
+        raise llm_client.AttachmentError("No user message for image attachments")
+    target=messages[index]
+    content=target.get("content")
+    updated=dict(target)
+    if isinstance(content,list):
+        extra=llm_client.image_message("",images)["content"]
+        updated["content"]=list(content)+extra
+    else:
+        updated["content"]=llm_client.image_message(str(content or ""),images)["content"]
+    result=list(messages)
+    result[index]=updated
     return result
 
 
@@ -5746,6 +5730,7 @@ class AgentRunner:
         prepare_runtime = getattr(self, "prepare_runtime", None)
         runtime_prepared = not callable(prepare_runtime)
         verified_selection = None
+        had_images=bool(getattr(self.session,"pending_images",()))
         try:
             if operation_context is not None:
                 self._operation_context = operation_context
@@ -6055,6 +6040,12 @@ class AgentRunner:
             self._loop(client)
             ok = not self._error
         except LLMError as exc:
+            if isinstance(exc,llm_client.AttachmentError) or had_images:
+                # Do not rebuild a request without its consumed attachments,
+                # change provider, or run an offline action on missing evidence.
+                self._error=str(exc)
+                self._emit("error",self._error)
+                return
             LOG.info("LLM недоступна: %s", exc)
             if self._cancel.is_set():
                 return
@@ -6837,6 +6828,8 @@ class AgentRunner:
         except Exception as exc:
             if self._cancel.is_set():
                 return ChatResult("", [], finish_reason="cancelled")
+            if isinstance(exc,llm_client.AttachmentError):
+                raise
             detail = str(exc)
             if isinstance(exc, LLMError) and any(
                 marker in detail

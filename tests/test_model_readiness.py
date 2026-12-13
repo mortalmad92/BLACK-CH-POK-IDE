@@ -670,3 +670,57 @@ class ImagePreparationSafetyTests(unittest.TestCase):
                 llm_client.image_message("",[path],limit_mb=0.00001)
             with self.assertRaises(llm_client.LLMError):
                 llm_client.image_message("",[path.with_name("missing.png")])
+
+
+class SharedImageAdmissionTests(unittest.TestCase):
+    def test_openai_and_embedded_reject_invalid_images_before_dispatch(self):
+        from blackchpok_ide import llm_client
+        message=NativeProviderImageTests.message("data:image/png;base64,%%%")
+        for endpoint in ("http://127.0.0.1:8080/v1","native://blackchpok"):
+            client=llm_client.LLMClient(endpoint,model="fixture")
+            with patch.object(client,"_chat_embedded") as embedded, \
+                    patch.object(client,"_stream_embedded") as streaming, \
+                    patch.object(llm_client.urllib.request,"urlopen") as opened:
+                for method in (client.chat,client.chat_stream):
+                    with self.assertRaises(llm_client.AttachmentError):
+                        method([message])
+                embedded.assert_not_called()
+                streaming.assert_not_called()
+                opened.assert_not_called()
+
+    def test_no_image_role_silently_discarded_by_native_adapters(self):
+        from blackchpok_ide import provider_adapters as p
+        message=NativeProviderImageTests.message("data:image/png;base64,YWJj")
+        for role in ("system","tool"):
+            message["role"]=role
+            for builder in (lambda m:p.anthropic_payload(m,model="fixture",max_tokens=16),
+                            p.gemini_payload):
+                with self.assertRaises(p.InlineImageError):
+                    builder([message])
+
+    def test_agent_preserves_image_only_request_and_refuses_missing_image(self):
+        from blackchpok_ide import agent,llm_client,screenshot
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/"image.png"
+            path.write_bytes(screenshot.to_png(1,1,b"\xff"*4))
+            messages=[{"role":"user","content":""}]
+            result=agent._attach_images(messages,[str(path)])
+            self.assertEqual(result[0]["content"][0]["type"],"image_url")
+            self.assertEqual(messages[0]["content"],"")
+            with self.assertRaises(llm_client.AttachmentError):
+                agent._attach_images(messages,[str(path.with_name("missing.png"))])
+            with self.assertRaises(llm_client.AttachmentError):
+                agent._attach_images([], [str(path)])
+
+    def test_failed_preparation_retains_pending_images(self):
+        from blackchpok_ide import agent,llm_client
+        with tempfile.TemporaryDirectory() as folder:
+            session=agent.AgentSession(SimpleNamespace(),Path(folder))
+            session.messages=[{"role":"user","content":"fixture"}]
+            session.pending_images=[str(Path(folder)/"missing.png")]
+            with patch.object(session,"trim"), \
+                    patch.object(session,"system_message",return_value={"role":"system","content":""}), \
+                    patch.object(session,"context_tail",return_value=None):
+                with self.assertRaises(llm_client.AttachmentError):
+                    session.build()
+            self.assertEqual(session.pending_images,[str(Path(folder)/"missing.png")])
