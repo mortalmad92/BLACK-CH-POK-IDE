@@ -762,3 +762,13 @@ Owner delegated prioritization. This is the implementation order inside the inte
 - v2 transfer replay: 82bb81e, in-memory rehearsal; немає фінальності та production settlement.
 - Light Node 0.1: 194c476, окремий CLI, DHT scan, singleton, encrypted wallet draft, benchmark; нові тести не підтверджені запуском, WAN reachability і реальна винагорода відсутні.
 - Поточні архітектурні обмеження: [SECURITY_ARCHITECTURE.md](SECURITY_ARCHITECTURE.md), [TEST_SUITES.md](TEST_SUITES.md), [Light Node README](../light_node/README.md).
+
+### Windows, кандидат інтеграції 2026-12-13
+
+Ревізія `ce03425c6436800d3ce088db0f3da6e65c1f2a7b`, Python 3.12.14, ізольований профіль.
+
+- CHAIN-01, NET-02. Спільний ліміт читання запиту для review та локального relay. Перевірки `test_local_input_deadline_covers_line_headers_and_body` і `test_local_close_interrupts_readers_but_drains_admitted_work` охоплюють повільне читання, вісім слотів та завершення прийнятої операції. Потрібна перевірка під тривалим навантаженням на трьох ОС.
+- IDE-06, IDE-08. Виправлено запуск Tk на Windows, розрахунок ширини карток чату й доступ до сторінок результатів. `tools/ide_startup_smoke.py --windows-isolated` підтвердив відкриття та штатне закриття. Потрібні тривалі завдання зі справжньою моделлю та перевірка інтерфейсу на інших ОС.
+- QA-01, LIGHT-01. `run_tests.py all -v` виявив 999 тестів, пройшли 998, пропущено одну перевірку POSIX. Окремо пройшли 15 тестів Light Node. Залишаються WAN, дві незалежні мережі, 24 години безперервної роботи, аудит і підписаний реліз.
+
+Оцінки готовності без змін. Це локальні докази кандидата, інтеграція та виробнича активація не підтверджені.

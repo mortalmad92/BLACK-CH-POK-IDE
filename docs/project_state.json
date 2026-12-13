@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-12T22:25:34+00:00",
-  "last_code_sha": "af37e628b2cc93c576899fadad5e92d6628b732b",
+  "updated_at": "2026-12-13T08:21:55+00:00",
+  "last_code_sha": "ce03425c6436800d3ce088db0f3da6e65c1f2a7b",
   "source_code_sha": "f4367bd54ef316be7d7047b288aa602dcee0055d",
   "integrated_code_sha": "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e",
   "code_provenance": {
@@ -14,7 +14,7 @@
       "merge-pr29"
     ]
   },
-  "work_branch": "automation/agent-runtime",
+  "work_branch": "integration/acceptance-20261213",
   "canonical_branch": "integration/design-and-blockchain",
   "pull_request": {
     "number": 29,
@@ -1796,6 +1796,38 @@
       "observed_at": "2026-12-12T22:25:34+00:00",
       "environment": "GitHub source-only review; local checkout unavailable (DNS); no Tk or platform tests executed.",
       "summary": "Pinned worker w05 source 9ab2d7a64ff30bf14f45ef83e9f5d7f26fe14fae reviewed against the unchanged canonical product paths. Candidate includes 128 retained artifacts in 64-row pages, exact path/revision selection and busy-state navigation guards, UA/EN strings and regression cases. Worker history preserved; branch-local lease receipt omitted from integration tree. Runtime CI and review remain required."
+    },
+    {
+      "id": "windows-acceptance-ce03425",
+      "kind": "implementation",
+      "outcome": "recorded",
+      "subject_sha": "ce03425c6436800d3ce088db0f3da6e65c1f2a7b",
+      "subject_tree_sha": "c092829447db8f94e4abda9803d9d8177052335e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/ce03425c6436800d3ce088db0f3da6e65c1f2a7b",
+      "scope": [
+        "CHAIN-01",
+        "GPU-05",
+        "GPU-11",
+        "GPU-14",
+        "GPU-15",
+        "IDE-04",
+        "IDE-06",
+        "IDE-08",
+        "LIGHT-01",
+        "NET-02",
+        "P0",
+        "QA-01",
+        "S0",
+        "S1",
+        "S2"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "skips": 1,
+      "observed_at": "2026-12-13T08:21:55+00:00",
+      "environment": "Windows, Python 3.12.14, isolated profiles, synthetic loopback",
+      "summary": "Windows run_tests.py all -v: 999 discovered, 998 passed, 1 POSIX-only skip. Light Node 15 passed separately. ide_startup_smoke.py --windows-isolated confirmed window and normal close. Worker sources: W02 83afa7b, W03 b1a04cd, W05 9ab2d7a, W07 1f76673, W08 17338d2, W09 c1c8f22. No product changes in W01/W04/W06 source branches. Candidate adds W01 behavior. PR CI, real models, remote execution and platform acceptance outstanding."
     }
   ],
   "requirements": [
@@ -2696,17 +2728,18 @@
     {
       "id": "S0-LOCAL-CHAIN-REQUEST-LIFETIME",
       "title": "Bound client request lifetime and drain the local chain listener on shutdown",
-      "status": "todo",
+      "status": "review",
       "scope": [
         "S0",
         "P0",
         "NET-02",
         "QA-01"
       ],
-      "next_action": "Initial task for w01 in automation/w01-chain-lifetime; current self-selected task/scope and ready source SHAs are in docs/automation_runs/w01.json on that branch. Реалізуй загальний строк читання локального HTTP-запиту від request line до body та зупинку очікуваного клієнтського I/O під час закриття review/serve. Збережи завершення вже прийнятих ledger-операцій, 8 слотів, exclusive listener, автентифікацію і non-daemon lifecycle. Перевір на синтетичному loopback; без публічного listener. Після цього самостійно обери наступний потрібний пакет запуску/встановлення за roadmap. After finishing or a real blocker, independently select the next ready roadmap implementation and publish a bounded code batch for coordinator integration.",
+      "next_action": "Check new local listener implementation on integration/acceptance-20261213 at ce03425c6436800d3ce088db0f3da6e65c1f2a7b against canonical integration and PR CI. Reconcile newer worker commits before advancing the integration cursor. No release acceptance.",
       "blocker": "",
       "evidence_ids": [
-        "local-http-static-f436"
+        "local-http-static-f436",
+        "windows-acceptance-ce03425"
       ],
       "affected_paths": [
         "blackchpok_ide/chain_http.py",
@@ -2720,16 +2753,18 @@
     {
       "id": "AUTO-W02-MESH-TIMEOUTS",
       "title": "BlackChpok — мережевий транспорт",
-      "status": "todo",
+      "status": "review",
       "scope": [
         "S0",
         "P0",
         "NET-02",
         "QA-01"
       ],
-      "next_action": "Initial task for w02 in automation/w02-mesh-timeouts; current self-selected task/scope and ready source SHAs are in docs/automation_runs/w02.json on that branch. Перевір відсутність загального deadline у явному loopback CodeMesh listener. Реалізуй обмеження TLS handshake та керованих клієнтом HTTP-читань, щоб повільне з'єднання звільняло обробник. Збережи TLS, signed frames, disclosure/authentication, припинення і коректну зупинку. Без WAN-активації; лише синтетичний loopback. After finishing or a real blocker, independently select the next ready roadmap implementation and publish a bounded code batch for coordinator integration.",
+      "next_action": "Check 83afa7b on integration/acceptance-20261213 at ce03425c6436800d3ce088db0f3da6e65c1f2a7b against canonical integration and PR CI. Reconcile newer worker commits before advancing the integration cursor. No release acceptance.",
       "blocker": "",
-      "evidence_ids": [],
+      "evidence_ids": [
+        "windows-acceptance-ce03425"
+      ],
       "affected_paths": [
         "blackchpok_ide/codemesh_transport.py",
         "tests/test_codemesh_network.py"
@@ -2739,15 +2774,17 @@
     {
       "id": "AUTO-W03-MEMORY-CONTEXT",
       "title": "BlackChpok — пам’ять і контекст",
-      "status": "todo",
+      "status": "review",
       "scope": [
         "S1",
         "IDE-04",
         "QA-01"
       ],
-      "next_action": "Initial task for w03 in automation/w03-memory-context; current self-selected task/scope and ready source SHAs are in docs/automation_runs/w03.json on that branch. Перевір _from_context та фактичний формат producer metadata: джерельний перегляд виявив рядки знаків питання як маркери епізодів/обмежень. Виправ відбір за структурованими kind/critical даними та підтвердженими legacy labels, обмеж доданий provenance-текст, збережи важливі constraints і виключи нерелевантні епізоди. Працюй із синтетичною локальною пам'яттю; якщо спостереження вже виправлено, самостійно обери актуальну незавершену поведінку за своєю місією. After finishing or a real blocker, independently select the next ready roadmap implementation and publish a bounded code batch for coordinator integration.",
+      "next_action": "Check b1a04cd on integration/acceptance-20261213 at ce03425c6436800d3ce088db0f3da6e65c1f2a7b against canonical integration and PR CI. Reconcile newer worker commits before advancing the integration cursor. No release acceptance.",
       "blocker": "",
-      "evidence_ids": [],
+      "evidence_ids": [
+        "windows-acceptance-ce03425"
+      ],
       "affected_paths": [
         "blackchpok_ide/memory_bridge.py",
         "tests/test_context_policy.py"
@@ -2782,10 +2819,11 @@
         "IDE-08",
         "QA-01"
       ],
-      "next_action": "Pinned w05 batch 9ab2d7a64ff30bf14f45ef83e9f5d7f26fe14fae incorporated into work-branch product candidate af37e628b2cc93c576899fadad5e92d6628b732b. Verify exact candidate PR CI, including workspace dock, project results, and bilingual catalog; merge only after applicable checks/review. Advance w05 integration cursor only after merge. No full S1 acceptance.",
+      "next_action": "Check 9ab2d7a + Tk fixes on integration/acceptance-20261213 at ce03425c6436800d3ce088db0f3da6e65c1f2a7b against canonical integration and PR CI. Reconcile newer worker commits before advancing the integration cursor. No release acceptance.",
       "blocker": "",
       "evidence_ids": [
-        "source-w05-pagination-9ab2"
+        "source-w05-pagination-9ab2",
+        "windows-acceptance-ce03425"
       ],
       "affected_paths": [
         "blackchpok_ide/i18n.py",
@@ -2818,16 +2856,18 @@
     {
       "id": "AUTO-W07-IMPACT-GATES",
       "title": "BlackChpok — залежності коду",
-      "status": "todo",
+      "status": "review",
       "scope": [
         "S2",
         "GPU-15",
         "GPU-14",
         "QA-01"
       ],
-      "next_action": "Initial task for w07 in automation/w07-impact-gates; current self-selected task/scope and ready source SHAs are in docs/automation_runs/w07.json on that branch. Перевір verification_plan: path-critical правила мають враховувати також уражені reverse dependencies, навіть якщо їхній risk tag normal. Реалізуй правильну ескалацію до необхідного повного gate за графом залежностей. Збережи frozen quality contract і remote-only виконання, не послаблюй перевірки. Це код планувальника перевірок, не роль для повторних запусків CI. After finishing or a real blocker, independently select the next ready roadmap implementation and publish a bounded code batch for coordinator integration.",
+      "next_action": "Check 1f76673 on integration/acceptance-20261213 at ce03425c6436800d3ce088db0f3da6e65c1f2a7b against canonical integration and PR CI. Reconcile newer worker commits before advancing the integration cursor. No release acceptance.",
       "blocker": "",
-      "evidence_ids": [],
+      "evidence_ids": [
+        "windows-acceptance-ce03425"
+      ],
       "affected_paths": [
         "blackchpok_ide/codemesh_impact.py",
         "tests/test_codemesh_incremental.py"
@@ -2837,16 +2877,18 @@
     {
       "id": "AUTO-W08-CAPACITY-FRESHNESS",
       "title": "BlackChpok — ресурси провайдера",
-      "status": "todo",
+      "status": "review",
       "scope": [
         "S1",
         "S2",
         "GPU-05",
         "QA-01"
       ],
-      "next_action": "Initial task for w08 in automation/w08-capacity-freshness; current self-selected task/scope and ready source SHAs are in docs/automation_runs/w08.json on that branch. Перевір CapacityMonitor.snapshot() при зупиненому sampling: cached availability має чесно відображати прострочене спостереження згідно admission lease. Реалізуй unavailable/recovery/owner-busy/stop переходи без розширення admission або прихованого запуску роботи. CPU sampling не є дозволом чи доказом GPU-готовності. After finishing or a real blocker, independently select the next ready roadmap implementation and publish a bounded code batch for coordinator integration.",
+      "next_action": "Check 17338d2 on integration/acceptance-20261213 at ce03425c6436800d3ce088db0f3da6e65c1f2a7b against canonical integration and PR CI. Reconcile newer worker commits before advancing the integration cursor. No release acceptance.",
       "blocker": "",
-      "evidence_ids": [],
+      "evidence_ids": [
+        "windows-acceptance-ce03425"
+      ],
       "affected_paths": [
         "blackchpok_ide/codemesh_capacity.py",
         "tests/test_provider_admission.py"
@@ -2856,16 +2898,18 @@
     {
       "id": "AUTO-W09-DELIVERY-PREFLIGHT",
       "title": "BlackChpok — доставка CodeMesh",
-      "status": "todo",
+      "status": "review",
       "scope": [
         "S2",
         "GPU-11",
         "IDE-06",
         "QA-01"
       ],
-      "next_action": "Initial task for w09 in automation/w09-delivery-preflight; current self-selected task/scope and ready source SHAs are in docs/automation_runs/w09.json on that branch. Реалізуй чисту all-file preflight перевірку delivery manifest: дозволені шляхи, поточні preimages, передані editor-state metadata та immutable staged blobs. Відхиляй missing/stale/dirty target до записів і повертай конкретні конфлікти. Це готова складова наступної recoverable delivery transaction; не застосовуй workspace-записи без окремо завершених recovery/group-evidence/editor gates, не видавай preflight за завершений S2. After finishing or a real blocker, independently select the next ready roadmap implementation and publish a bounded code batch for coordinator integration.",
+      "next_action": "Check c1c8f22 on integration/acceptance-20261213 at ce03425c6436800d3ce088db0f3da6e65c1f2a7b against canonical integration and PR CI. Reconcile newer worker commits before advancing the integration cursor. No release acceptance.",
       "blocker": "",
-      "evidence_ids": [],
+      "evidence_ids": [
+        "windows-acceptance-ce03425"
+      ],
       "affected_paths": [
         "blackchpok_ide/codemesh_delivery.py",
         "tests/test_codemesh.py"
@@ -2921,7 +2965,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "af37e628b2cc93c576899fadad5e92d6628b732b",
+    "expected_ref": "ce03425c6436800d3ce088db0f3da6e65c1f2a7b",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -3358,6 +3402,6 @@
       "ci-source-f436",
       "ci-i18n-f436"
     ],
-    "note": "Latest product-code integration passed all four push workflows/13 jobs; the source PR passed all five workflows/16 jobs including the three-platform bilingual catalog. Exact source/integration tree equality is recorded. Later documentation-only handoff commits do not change this product baseline. Windows has one explicit POSIX-only test skip. Actual-model/GPU, full macOS GUI and release acceptance remain separate. Recheck live refs, PR and CI before new work. The later automation-team setup changes only operational documentation/instructions, not this verified product-code baseline. New w05 product candidate af37e628b2cc93c576899fadad5e92d6628b732b is published for review; this historical successful snapshot does not verify it. Exact-head PR checks not yet observed."
+    "note": "Latest product-code integration passed all four push workflows/13 jobs; the source PR passed all five workflows/16 jobs including the three-platform bilingual catalog. Exact source/integration tree equality is recorded. Later documentation-only handoff commits do not change this product baseline. Windows has one explicit POSIX-only test skip. Actual-model/GPU, full macOS GUI and release acceptance remain separate. Recheck live refs, PR and CI before new work. The later automation-team setup changes only operational documentation/instructions, not this verified product-code baseline. New w05 product candidate af37e628b2cc93c576899fadad5e92d6628b732b is published for review; this historical successful snapshot does not verify it. Exact-head PR checks not yet observed. This snapshot predates ce03425. Verify candidate checks before integration."
   }
 }
