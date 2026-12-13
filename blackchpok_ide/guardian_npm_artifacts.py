@@ -174,8 +174,10 @@ def audit(root: Path, *, verify_installed: bool = False) -> AuditResult:
             return AuditResult(False, 0, total, "npm-audit-count-limit")
         remaining = MAX_BATCH
         deadline = monotonic() + MAX_SECONDS
-        from .guardian_npm_installed import ComparisonBudget, compare_package
+        from .guardian_npm_installed import ComparisonBudget, compare_package, compare_tree
         budget = ComparisonBudget(deadline=deadline)
+        if verify_installed:
+            compare_tree(root, set(packages) - {""}, budget)
         for url, integrity in sorted(items):
             raw = fetch_archive(url, deadline, remaining)
             if len(raw) > remaining:
@@ -189,6 +191,8 @@ def audit(root: Path, *, verify_installed: bool = False) -> AuditResult:
             checked += 1
             if monotonic() >= deadline:
                 raise PermissionError("npm-audit-budget")
+        if verify_installed:
+            compare_tree(root, set(packages) - {""}, budget)
         if (skill_security.read_bounded_text(root / "package.json", root) != manifest_text
                 or skill_security.read_bounded_text(root / "package-lock.json", root) != lock_text
                 or (root / "npm-shrinkwrap.json").exists()

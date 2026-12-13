@@ -2,7 +2,8 @@
 
 Nested node_modules directories are intentionally excluded from a package's
 own inventory. Locked nested packages are checked separately by the caller.
-Generated shims, unlocked packages and runtime resolution are not certified.
+The separate tree inventory rejects unlocked package directories. Generated
+shims and runtime resolution are not certified.
 No network, execution, modification or persistent trust is provided here.
 """
 from __future__ import annotations
@@ -80,3 +81,65 @@ def compare_package(root: Path, key: str, inventory: dict[str, tuple[int, str]],
                 seen.add(relative)
     if seen != inventory.keys():
         raise PermissionError("npm-installed-file-missing")
+
+
+
+def compare_tree(root: Path, keys: set[str], budget: ComparisonBudget) -> None:
+    """Check top-level and nested node_modules against the exact lock paths.
+
+    Inspect scope containers, not arbitrary source subdirectories. Only npm's
+    .bin directory and hidden lock metadata are excluded from this inventory;
+    their presence is not a trust decision. Reject linked containers even
+    where their contents are excluded.
+    """
+    from .guardian_npm import _PACKAGE_PATH
+    expected = set(keys)
+    for key in expected:
+        if not _PACKAGE_PATH.fullmatch(key) or any(p in (".", "..") for p in key.split("/")):
+            raise PermissionError("npm-unsafe-lock-path")
+    seen = set()
+    pending = [(root / "node_modules", 0)]
+    while pending:
+        folder, depth = pending.pop()
+        if depth > MAX_DEPTH:
+            raise PermissionError("npm-installed-depth")
+        folder = skill_security.checked_skill_path(folder, root)
+        if not folder.exists():
+            continue
+        if not stat.S_ISDIR(folder.lstat().st_mode):
+            raise PermissionError("npm-installed-invalid-container")
+        with os.scandir(folder) as children:
+            for child in children:
+                budget.visit()
+                path = skill_security.checked_skill_path(Path(child.path), root)
+                info = path.lstat()
+                if child.name == ".bin":
+                    if not stat.S_ISDIR(info.st_mode):
+                        raise PermissionError("npm-installed-invalid-container")
+                    continue
+                if child.name == ".package-lock.json":
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                        raise PermissionError("npm-installed-special-file")
+                    continue
+                if not stat.S_ISDIR(info.st_mode):
+                    raise PermissionError("npm-installed-unlocked-entry")
+                if child.name.startswith("@"):
+                    with os.scandir(path) as scoped:
+                        for entry in scoped:
+                            budget.visit()
+                            candidate = skill_security.checked_skill_path(Path(entry.path), root)
+                            if not stat.S_ISDIR(candidate.lstat().st_mode):
+                                raise PermissionError("npm-installed-unlocked-entry")
+                            key = candidate.relative_to(root).as_posix()
+                            if key not in expected:
+                                raise PermissionError("npm-installed-unlocked-package")
+                            seen.add(key)
+                            pending.append((candidate / "node_modules", depth + 1))
+                else:
+                    key = path.relative_to(root).as_posix()
+                    if key not in expected:
+                        raise PermissionError("npm-installed-unlocked-package")
+                    seen.add(key)
+                    pending.append((path / "node_modules", depth + 1))
+    if seen != expected:
+        raise PermissionError("npm-installed-package-missing")

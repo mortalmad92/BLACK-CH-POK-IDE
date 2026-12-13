@@ -666,6 +666,33 @@ class GuardianInstalledNpmTests(unittest.TestCase):
             self.skipTest("symlinks unavailable")
         self.assertFalse(self.audit().ok)
 
+    def test_unlocked_top_level_nested_and_scoped_packages_are_rejected(self):
+        for path in (self.root / "node_modules" / "extra",
+                     self.package / "node_modules" / "extra",
+                     self.root / "node_modules" / "@scope" / "extra"):
+            with self.subTest(path=path.name):
+                path.mkdir(parents=True)
+                self.assertEqual(self.audit().reason, "npm-installed-unlocked-package")
+                path.rmdir()
+
+    def test_normal_npm_metadata_and_bin_directory_are_excluded(self):
+        modules = self.root / "node_modules"
+        (modules / ".bin").mkdir()
+        (modules / ".package-lock.json").write_text("{}", encoding="utf-8")
+        self.assertTrue(self.audit().ok)
+
+    def test_unlocked_file_at_node_modules_root_is_rejected(self):
+        (self.root / "node_modules" / "extra.js").write_text("fixture", encoding="utf-8")
+        self.assertEqual(self.audit().reason, "npm-installed-unlocked-entry")
+
+    def test_new_package_added_during_archive_fetch_is_rejected(self):
+        from unittest.mock import patch
+        def fetch(*args):
+            (self.root / "node_modules" / "extra").mkdir()
+            return self.raw
+        with patch.object(self.scanner, "fetch_archive", side_effect=fetch):
+            self.assertEqual(self.audit().reason, "npm-installed-unlocked-package")
+
     def test_budget_exhaustion_is_not_success(self):
         from blackchpok_ide import guardian_npm_installed
         with patch.object(guardian_npm_installed, "MAX_BYTES", 1):

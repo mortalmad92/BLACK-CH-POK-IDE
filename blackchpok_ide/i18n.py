@@ -680,5 +680,5 @@ _STRINGS.update({
 _STRINGS.update({
     "guardian.npm_installed_audit": {"uk": "Звірити встановлені npm-файли", "en": "Compare installed npm files"},
     "guardian.npm_installed_confirm": {"uk": "Завантажити зафіксовані архіви з registry.npmjs.org та порівняти їх із файлами встановлених пакетів? Реєстр отримає запити з назвами пакетів. Файли не будуть змінені, встановлені або виконані.", "en": "Fetch locked archives from registry.npmjs.org and compare them with installed package files? The registry receives package-name requests. Nothing is modified, installed or executed."},
-    "guardian.npm_installed_done": {"uk": "Guardian: звірено файли пакетів із {checked}/{total} архівів. Це разова перевірка; shims, незареєстровані пакети та запуск не сертифіковано.", "en": "Guardian: compared package files against {checked}/{total} archives. Point-in-time check only; shims, unlocked packages and execution are not certified."},
+    "guardian.npm_installed_done": {"uk": "Guardian: звірено файли пакетів із {checked}/{total} архівів. Це разова перевірка; сторонні пакети відхиляються. Командні обгортки та запуск не сертифіковано.", "en": "Guardian: compared package files against {checked}/{total} archives. Point-in-time check; unlocked packages are rejected. Generated shims and execution are not certified."},
 })
