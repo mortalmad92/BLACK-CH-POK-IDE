@@ -1140,7 +1140,7 @@ class AgentSession:
             total += self._tokens_in(str(tail.get("content") or ""))
         if with_tools:
             total += self._tools_tokens()
-        return total
+        return total + getattr(self, "_recall_reserve", 0)
 
     @staticmethod
     def _tokens_in(text: str) -> int:
@@ -2545,6 +2545,7 @@ class AgentRunner:
         self._lesson_hints = []
         self._memory_snapshot = memory_bridge.MemorySnapshot()
         self._turn_user_text = text
+        self._independent_turn = fresh
         self._touched_files = []
         self.intent = None
         self.semantic_decision = None
@@ -5324,6 +5325,62 @@ class AgentRunner:
             self._emit("error", self._error)
         return True
 
+    def _build_chat_request(self, client):
+        """Retrieve from this transcript only for a local, non-private turn.
+
+        Reserve space during normal trimming. Never persist the retrieved
+        passage in session history, the digest, tool arguments or system text.
+        """
+        session = self.session
+        recall = getattr(self, "transcript_recall", None)
+        if recall is None:
+            return session.build()
+        from .transcript_recall import local_endpoint
+        owner = getattr(self, "_project_chat_id", "")
+        query = getattr(self, "_turn_user_text", "")
+        if (not owner or not query or getattr(self, "_independent_turn", False)
+                or getattr(self.state, "private", False) or session.pending_images
+                or not getattr(self.agent_settings, "long_chat", True)
+                or not getattr(self.agent_settings, "memory_participates", True)
+                or not local_endpoint(getattr(client, "base_url", ""))):
+            return session.build()
+        try:
+            window = session._working_limit()
+            allowance = min(1024, window // 10)
+            recent = [m.get("content") for m in session.messages[-4:]
+                      if isinstance(m.get("content"), str)]
+            prefix = recall.find(owner, self.workspace, query, budget=allowance,
+                                 count=session._tokens_in, visible=recent)
+        except Exception:
+            LOG.debug("Chat transcript recall unavailable")
+            prefix = ""
+        if not prefix:
+            return session.build()
+        reserve = session._tokens_in(prefix) + 8
+        session._recall_reserve = reserve
+        try:
+            messages = session.build()
+        finally:
+            session._recall_reserve = 0
+        if (recall.active(owner, self.workspace) is None
+                or not local_endpoint(getattr(client, "base_url", ""))
+                or getattr(self.state, "private", False)):
+            return messages
+        budget = getattr(session, "_context_budget", None)
+        ceiling = (budget.effective - budget.answer - budget.safety
+                   if getattr(budget, "window", 0) else
+                   window - max(256, int(window * context_budget.ANSWER_SHARE)))
+        for index in range(len(messages) - 1, -1, -1):
+            msg = messages[index]
+            if msg.get("role") != "user" or msg.get("content") != query:
+                continue
+            combined = prefix + query
+            delta = session._tokens_in(combined) - session._tokens_in(query)
+            if session._estimate_tokens() + delta <= ceiling:
+                messages[index] = dict(msg, content=combined)
+            break
+        return messages
+
     def _chat_only(self, client: LLMClient) -> None:
         """Один хід без інструментів: звичайна відповідь на репліку.
 
@@ -5353,7 +5410,7 @@ class AgentRunner:
             self._announce_budget(tuned)
         except Exception:  # noqa: BLE001 - бюджет не має ламати розмову
             LOG.debug("Бюджет розмови не перераховано", exc_info=True)
-        messages = self.session.build()
+        messages = self._build_chat_request(client)
         # Qwen accepts one leading system message, not a trailing system turn.
         if any(m.get("role") == "system" for m in messages[1:]):
             messages = [{"role": "system", "content": "\n\n".join(
@@ -5399,7 +5456,7 @@ class AgentRunner:
                 self.session.add_user(
                     "Ти відповів порожнім текстом. Дай коротку відповідь "
                     "звичайними словами, без розгорнутих міркувань.")
-                messages = self.session.build()
+                messages = self._build_chat_request(client)
                 self.session.messages.pop()   # підказку в історію не лишаємо
                 if any(m.get("role") == "system" for m in messages[1:]):
                     messages = [{"role": "system", "content": "\n\n".join(
@@ -6981,7 +7038,7 @@ class AgentRunner:
                 self.refresh_budget_for_request(with_tools=True)
             except Exception:  # noqa: BLE001 - не має ламати хід
                 LOG.debug("Бюджет кроку не перераховано", exc_info=True)
-            messages = self.session.build()
+            messages = self._build_chat_request(client)
             if length_recovery_pending:
                 # Shorten only the request copy of bulky tool output. Keep
                 # the full recorded observations, call IDs, user instructions
