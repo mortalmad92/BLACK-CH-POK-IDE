@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: IDE-02 QA-01 validate exact opened source and refuse stale syntax evidence.
+# Scope: IDE-02 QA-01 native cross-platform validated source snapshots and exact post-parser readback; retain syntax and time-budget checks.
 """Deterministic runtime checks; no natural-language intent classification."""
 from __future__ import annotations
 
@@ -120,7 +120,8 @@ def workspace_diagnostics(root: Path, paths: list[str]) -> list[Diagnostic]:
             break
         seen.add(relative)
         try:
-            target = (root / relative).resolve()
+            from .skill_security import checked_skill_path,read_bounded_bytes
+            target=checked_skill_path(root/relative,root)
             if not target.is_relative_to(root):
                 diagnostics.append(Diagnostic(relative, "OUTSIDE_WORKSPACE",
                                               "Path escapes workspace"))
@@ -142,21 +143,14 @@ def workspace_diagnostics(root: Path, paths: list[str]) -> list[Diagnostic]:
                 continue
             def revision(info):
                 return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
-            flags=(os.O_RDONLY | getattr(os,"O_BINARY",0)
-                   | getattr(os,"O_NOFOLLOW",0) | getattr(os,"O_NONBLOCK",0))
-            with os.fdopen(os.open(target,flags),"rb") as stream:
-                opened=os.fstat(stream.fileno())
-                if not stat.S_ISREG(opened.st_mode) or revision(opened)!=revision(before):
-                    raise OSError("Source changed before validation")
-                raw=stream.read(MAX_VALIDATION_BYTES+1)
-                finished=os.fstat(stream.fileno())
+            raw=read_bounded_bytes(target,root,limit=MAX_VALIDATION_BYTES)
             after=target.stat()
             if len(raw) > MAX_VALIDATION_BYTES:
                 diagnostics.append(Diagnostic(relative, "VALIDATION_LIMIT",
                                               "Source exceeds syntax validation size limit"))
                 continue
-            if (revision(before)!=revision(finished) or revision(finished)!=revision(after)
-                    or len(raw)!=after.st_size or (root/relative).resolve()!=target):
+            if (revision(before)!=revision(after) or len(raw)!=after.st_size
+                    or checked_skill_path(root/relative,root)!=target):
                 diagnostics.append(Diagnostic(relative, "VALIDATION_UNAVAILABLE",
                                               "Source changed during validation"))
                 continue
@@ -172,7 +166,9 @@ def workspace_diagnostics(root: Path, paths: list[str]) -> list[Diagnostic]:
             else:
                 # Python's compiler handles the source encoding declaration.
                 compile(raw, relative, "exec", dont_inherit=True)
-            if (root/relative).resolve()!=target or revision(target.stat())!=revision(after):
+            if (checked_skill_path(root/relative,root)!=target
+                    or revision(target.stat())!=revision(after)
+                    or read_bounded_bytes(target,root,limit=MAX_VALIDATION_BYTES)!=raw):
                 diagnostics.append(Diagnostic(relative, "VALIDATION_UNAVAILABLE",
                                               "Source changed while syntax checker was running"))
         except SyntaxError as exc:

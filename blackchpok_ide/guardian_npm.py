@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: SEC-01 reject path-prefix aliases and ASCII-confusable package names; preserve project-specific denial.
+# Scope: SEC-01 preserve all independent npm launch denial reasons including environment overrides.
 """Conservative npm lockfile policy for managed project launches.
 
 This validates metadata only, not the contents of installed dependencies.
@@ -151,11 +151,10 @@ def direct_command_findings(command: str, root: Path, *, env: dict[str, str] | N
     if not match:
         return ()
     action=match.group(1).lower()
+    environment=environment_findings(env) if env is not None else ()
     if action in {"install", "i", "ci", "add", "update", "up", "upgrade", "exec", "x", "rebuild"}:
-        return ("npm-install-review-required",)
+        return ("npm-install-review-required",)+environment
     if action in {"run", "run-script", "start", "test", "restart", "stop"}:
         from .guardian_launch import npm_execution_findings
-        findings=npm_execution_findings(root)
-        if findings:
-            return findings
-    return environment_findings(env) if env is not None else ()
+        return tuple(dict.fromkeys(npm_execution_findings(root)+environment))
+    return environment

@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: SEC-01 managed launch checks project and inherited environment before spawn.
+# Scope: SEC-01 collect project and environment launch denials; never spawn on either.
 # Remaining: static server, recipe parsing, process teardown, logs and full environment audit.
 """Запуск сайтів для тестування: визначення стеку й керування сервером.
 
@@ -513,8 +513,8 @@ class DevServer:
         from .guardian_npm import environment_findings
         findings=managed_findings(command,Path(cwd or "."),kind=self.recipe.kind,
                                   entry=self.recipe.entry)
-        if not findings and self.recipe.kind==NODE:
-            findings=environment_findings(launch_env)
+        if self.recipe.kind==NODE:
+            findings=tuple(dict.fromkeys(findings+environment_findings(launch_env)))
         if findings:
             record_block("managed-launch", findings)
             return False, "Guardian: managed launch blocked (" + ", ".join(findings) + ")."
