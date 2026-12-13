@@ -619,3 +619,31 @@ class ExternalQueueReconciliationTests(unittest.TestCase):
             self.assertTrue(queue.storage_fault)
             self.assertTrue(task.recovery_required)
             self.assertEqual(path.read_text(encoding="utf-8"),'{"tasks":[],"paused":false}')
+
+
+class PlannerDependencyNormalizationTests(unittest.TestCase):
+    def test_cycle_is_not_hidden_by_identical_step_deduplication(self):
+        from blackchpok_ide.task_planner import PlanStep, _finalise
+        steps=[PlanStep("Inspect output",depends_on=[2]),
+               PlanStep("Inspect output",depends_on=[1])]
+        self.assertEqual(_finalise(steps),[])
+
+    def test_identical_step_after_another_step_is_preserved(self):
+        from blackchpok_ide.task_planner import PlanStep, _finalise
+        steps=[PlanStep("Check output"),PlanStep("Change output",depends_on=[1]),
+               PlanStep("Check output",depends_on=[2])]
+        result=_finalise(steps)
+        self.assertEqual(len(result),3)
+        self.assertEqual([step.depends_on for step in result],[[],[1],[2]])
+
+    def test_path_spelling_is_not_collapsed(self):
+        from blackchpok_ide.task_planner import PlanStep, _finalise
+        for names in (("app.py","App.py"),("a-b.py","ab.py")):
+            steps=[PlanStep("Edit "+name) for name in names]
+            self.assertEqual(len(_finalise(steps)),2)
+
+    def test_strict_order_rejects_invalid_single_step_dependency(self):
+        from blackchpok_ide.task_planner import PlanStep, order_by_dependencies
+        for dep in (True,0,1,2):
+            with self.assertRaises(ValueError):
+                order_by_dependencies([PlanStep("Inspect",depends_on=[dep])],strict=True)

@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-06/08 scoped queue actions, recovery details and redraw signatures.
-# Remaining: scroll preservation, UI callback lifecycle and physical Tk acceptance.
+# Pass 43: scope idle selection, cancel pending callbacks on destruction, preserve scroll position and report durable pause results.
+# Remaining: physical Tk acceptance and large-list performance.
 """Центр завдань: нижня панель керування чергою локального агента.
 
 Це не «список задач», а робочий інструмент керування роботою:
@@ -106,6 +107,8 @@ class TaskCenter(tk.Frame):
         self._signature: tuple = ()
         self._last_selected: str = ""
         self._detail_signature: tuple = ()
+        self._selection_job = None
+        self._scroll_job = None
         self._build()
         self._language_root = self.winfo_toplevel()
         self._language_binding = self._language_root.bind(
@@ -119,7 +122,17 @@ class TaskCenter(tk.Frame):
         self.refresh()
 
     def _destroyed(self, event) -> None:
-        if event.widget is self and self._language_binding:
+        if event.widget is not self:
+            return
+        for field in ("_selection_job","_scroll_job"):
+            job=getattr(self,field,None)
+            if job is not None:
+                try:
+                    self.after_cancel(job)
+                except tk.TclError:
+                    pass
+                setattr(self,field,None)
+        if self._language_binding:
             try:
                 self._language_root.unbind(i18n.LANGUAGE_CHANGED, self._language_binding)
             except tk.TclError:
@@ -315,8 +328,9 @@ class TaskCenter(tk.Frame):
         if self.on_pause is not None:
             self.on_pause()
             return
-        self.queue.set_paused(True)
-        self._notify("Чергу поставлено на паузу.")
+        saved=self.queue.set_paused(True)
+        self._notify("Чергу поставлено на паузу." if saved else
+                     "Queue pause persistence unconfirmed / Збереження паузи не підтверджено")
 
     def _resume(self) -> None:
         if self.queue.storage_fault:
@@ -325,18 +339,19 @@ class TaskCenter(tk.Frame):
         if self.on_resume is not None:
             self.on_resume()
             return
-        self.queue.set_paused(False)
-        self._notify("Чергу продовжено.")
+        saved=self.queue.set_paused(False)
+        self._notify("Чергу продовжено." if saved else
+                     "Queue resume persistence unconfirmed / Збереження продовження не підтверджено")
 
     def _stop(self) -> None:
         if self.on_stop is not None:
             self.on_stop()
             return
-        active = next((task for task in self.queue.tasks if task.active), None)
-        if active is not None:
-            self.queue.mark_paused(active.id, "зупинено користувачем")
-        self.queue.set_paused(True)
-        self._notify("Виконання зупинено.")
+        active = next((task for task in self._visible_tasks() if task.active), None)
+        saved=active is None or self.queue.mark_paused(active.id, "зупинено користувачем")
+        paused=self.queue.set_paused(True)
+        self._notify("Чергу поставлено на паузу." if saved and paused else
+                     "Queue stop persistence unconfirmed / Збереження зупинки не підтверджено")
 
     def _retry_selected(self) -> None:
         task = self._selected()
@@ -560,6 +575,13 @@ class TaskCenter(tk.Frame):
         selected = self.selected_id
         if signature == self._signature and selected == self._last_selected:
             return
+        if self._scroll_job is not None:
+            self.after_cancel(self._scroll_job)
+            self._scroll_job=None
+        try:
+            previous_view=self.list_view.canvas.yview()[0] if self._signature and self._signature[0]==signature[0] else 0.0
+        except (tk.TclError,IndexError):
+            previous_view=0.0
         for row in self._rows.values():
             try:
                 row.destroy()
@@ -582,6 +604,17 @@ class TaskCenter(tk.Frame):
             self._rows[task.id]=self._row(task)
         self._signature=signature
         self._last_selected=selected
+        def restore_scroll():
+            self._scroll_job=None
+            if self._signature!=signature or self._chat_id()!=signature[0]:
+                return
+            try:
+                self.list_view.sync_scrollregion()
+                if self._signature==signature and self._chat_id()==signature[0]:
+                    self.list_view.canvas.yview_moveto(previous_view)
+            except tk.TclError:
+                pass
+        self._scroll_job=self.after_idle(restore_scroll)
 
     def _row(self, task: queue_engine.QueueTask) -> tk.Frame:
         status = task.status
@@ -654,7 +687,14 @@ class TaskCenter(tk.Frame):
             spacer.grid(row=1, column=2, sticky="ew")
 
         def select_row(_event=None):
-            self.after_idle(self.select, task.id)
+            scope=self._chat_id()
+            if self._selection_job is not None:
+                self.after_cancel(self._selection_job)
+            def apply_selection():
+                self._selection_job=None
+                if self._chat_id()==scope and any(item is task for item in self._visible_tasks()):
+                    self.select(task.id)
+            self._selection_job=self.after_idle(apply_selection)
             return "break"
         for widget in (row, *row.winfo_children()):
             widget.bind("<ButtonRelease-1>", select_row)

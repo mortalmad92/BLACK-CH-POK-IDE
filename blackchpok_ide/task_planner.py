@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-02 strict structured plan parser, dependency identity, bounded prompt and complete line-list admission.
-# Remaining: caller integration and long local model plan acceptance; audit normalization for distinct task semantics.
+# Pass 43: validate original dependency graph before deduplication and preserve distinct prerequisites and path spellings.
+# Remaining: caller integration and long local model plan acceptance; further semantic normalization audit.
 """Планування роботи локальною моделлю: запит → нумерована черга кроків.
 
 Головна ідея: користувач пише ОДНЕ велике завдання, а зміст кроків визначає
@@ -464,9 +465,13 @@ def _clean_depends(value: Any) -> list[int]:
 
 def _finalise(steps: list[PlanStep]) -> list[PlanStep]:
     """Прибрати дублікати й самопосилання, відновити порядок за залежностями."""
+    try:
+        order_by_dependencies(steps,strict=True)
+    except (ValueError,TypeError):
+        return []
     unique: list[PlanStep] = []
-    seen: dict[tuple[str,str],int] = {}
-    seen_meaning: dict[tuple[str, tuple[str, ...]], int] = {}
+    seen: dict[tuple,int] = {}
+    seen_meaning: dict[tuple,int] = {}
     remap: dict[int,int] = {}
     original_dependencies: list[list[int]] = []
     for number,step in enumerate(steps,1):
@@ -484,13 +489,18 @@ def _finalise(steps: list[PlanStep]) -> list[PlanStep]:
         # Порівнюємо ЗМІСТ: дієслово + згадані файли. Якщо збігається —
         # лишаємо перший крок, а докладніший опис переносимо в нього.
         meaning = _meaning_key(step.title)
-        identity=(key,step.detail)
+        # Punctuation/case in paths and explicit execution prerequisites are
+        # meaningful, even if the normalized title is identical.
+        paths=tuple(re.findall(r"[\w./\\-]+\.\w{1,8}",step.title))
+        prerequisites=tuple(sorted(set(step.depends_on)))
+        identity=(key,step.detail,paths,prerequisites)
+        semantic_identity=(meaning,paths,prerequisites)
         duplicate=seen.get(identity)
         # Same file and verb alone do not prove duplicate work: auth and
         # billing may both be edits of app.py. Merge semantic variants only
         # when the actual normalized detail also matches.
         if duplicate is None and step.detail:
-            candidate=seen_meaning.get(meaning)
+            candidate=seen_meaning.get(semantic_identity)
             if candidate is not None and unique[candidate].detail==step.detail:
                 duplicate=candidate
         if duplicate is not None:
@@ -502,7 +512,7 @@ def _finalise(steps: list[PlanStep]) -> list[PlanStep]:
             remap[number]=duplicate+1
             seen[identity]=duplicate
             continue
-        seen_meaning[meaning]=len(unique)
+        seen_meaning[semantic_identity]=len(unique)
         seen[identity]=len(unique)
         remap[number]=len(unique)+1
         unique.append(PlanStep(step.title,step.detail,list(step.tools),[]))
@@ -570,6 +580,11 @@ def order_by_dependencies(steps: list[PlanStep], *, strict: bool = False) -> lis
     переставили.
     """
     total = len(steps)
+    if strict:
+        for position,step in enumerate(steps,1):
+            if any(type(dep) is not int or not 1<=dep<=total or dep==position
+                   for dep in step.depends_on):
+                raise ValueError("Invalid plan dependency")
     if total <= 1:
         return list(steps)
     original = list(steps)
