@@ -987,6 +987,11 @@ class ToolRegistry:
         if not (command or "").strip():
             raise ToolError("Порожня команда.", code=Code.INVALID_ARGUMENTS.value,
                             details={"not_executed": True})
+        from .skill_security import command_findings
+        if command_findings(command):
+            raise ToolError("Guardian: unsafe command blocked.",
+                            code=Code.PERMISSION_DENIED.value,
+                            details={"not_executed": True, "guardian_blocked": True})
         try:
             workdir = self.resolve(cwd or ".")
         except ws.WorkspaceError as exc:

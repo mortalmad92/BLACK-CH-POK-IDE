@@ -71,6 +71,7 @@ GROUPS = {
         "test_operation_dispatch.py",
         "test_tool_protocol.py",
         "test_tool_registry_budget.py",
+        "test_skill_guardian.py",
         "test_workspace_binding.py",
         "test_suite_runner.py",
     ),

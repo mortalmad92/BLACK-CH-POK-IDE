@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
+from . import skill_security
+
 LOG = logging.getLogger("blackchpok.skills")
 
 SKILL_FILE = "SKILL.md"
@@ -93,13 +95,14 @@ def parse_skill(text: str, *, fallback_name: str = "") -> tuple[str, str, str]:
     return name or fallback_name, description, body
 
 
-def load_skill(path: Path) -> Optional[Skill]:
+def load_skill(path: Path, *, root: Optional[Path] = None) -> Optional[Skill]:
     # Шлях приходить рядком від панелі скілів і з налаштувань; без
     # приведення ``path.read_text()`` падав ``AttributeError``.
     path = Path(path)
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+        text = skill_security.read_skill_text(path, root if root is not None else path.parent)
+    except (OSError, ValueError, UnicodeError, RuntimeError):
+        LOG.warning("Guardian blocked an unreadable or unsafe skill.")
         return None
     name, description, body = parse_skill(text, fallback_name=path.parent.name)
     if not name:
@@ -133,7 +136,7 @@ def discover_skills(root: Path) -> list[Skill]:
         if not sdir.is_dir():
             continue
         for md in sorted(sdir.glob(f"*/{SKILL_FILE}")):
-            sk = load_skill(md)
+            sk = load_skill(md, root=base)
             if sk and sk.name not in seen and is_meaningful(sk):
                 seen.add(sk.name)
                 found.append(sk)
@@ -161,17 +164,21 @@ def skill_path(root: Path, name: str) -> Path:
                   flags=re.UNICODE).strip("-")
     if not slug:
         slug = "новий-скіл"
+    if slug in {".", ".."}:
+        raise PermissionError("Invalid skill name")
     return Path(root) / SEARCH_DIRS[0] / slug / SKILL_FILE
 
 
 def create_skill(root: Path, name: str, description: str = "", body: str = "") -> Path:
     """Створити теку скіла й файл SKILL.md. Повертає шлях до файлу."""
-    path = skill_path(root, name)
+    path = skill_security.checked_skill_path(skill_path(root, name), root)
+    text = make_skill_text(name or path.parent.name, description, body)
+    if skill_security.skill_findings(text):
+        raise PermissionError("Guardian blocked unsafe skill content")
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
-        path.write_text(
-            make_skill_text(name or path.parent.name, description, body),
-            encoding="utf-8")
+        with path.open("x", encoding="utf-8") as stream:
+            stream.write(text)
     return path
 
 
@@ -284,11 +291,13 @@ class SkillBook:
 
     def set_root(self, root: Path) -> None:
         self.root = Path(root)
+        self.enabled.clear()
         self.auto.clear()
         self.reload()
         self._load_state()
 
     def get(self, name: str) -> Optional[Skill]:
+        self.reload()  # Re-scan disk; a cached skill is not a trust decision.
         key = (name or "").strip().lower()
         for skill in self.skills:
             if skill.name.lower() == key or skill.folder.lower() == key:
@@ -332,6 +341,7 @@ class SkillBook:
 
         Повертає список увімкнених автоматично (для журналу).
         """
+        self.reload()
         body = " ".join(str(text or "").lower().split())
         if not body:
             return []
@@ -381,31 +391,14 @@ class SkillBook:
         return chosen
 
     def prompt(self) -> str:
-        """Блок інструкцій для системного промпта.
-
-        Окремо позначаємо скіл, який користувач увімкнув САМ: його інструкція
-        важливіша за автоматично підібрану, і тест-охоронець
-        (``test_features``) перевіряє саме такий блок.
-        """
-        block = skills_prompt(self.skills)
-        manual = [skill for skill in self.skills
-                  if skill.enabled and skill.name in self.enabled]
-        auto = [skill for skill in self.skills
-                if skill.enabled and skill.name not in self.enabled]
-        parts: list[str] = []
-        if manual:
-            parts.append(skills_prompt(manual))
-        if auto:
-            # Автоматично підібрані — окремим блоком: модель має знати, що це
-            # доречно ЗАРАЗ, а не постійне правило проєкту.
-            parts.append("Скіли, доречні для поточного запиту:\n\n"
-                         + "\n\n".join(skill.prompt for skill in auto))
-        return "\n\n".join(part for part in parts if part).strip() or block
+        """Workspace skill text never receives system-prompt authority."""
+        return ""
 
     def describe(self) -> str:
         """Текстовий перелік — його бачить агент через інструмент list_skills."""
+        self.reload()
         if not self.skills:
-            return "Скілів не знайдено. Додай теку .agents/skills/<назва>/SKILL.md."
+            return "No available skills. Guardian excludes unsafe or unreadable files. Add a valid .agents/skills/<name>/SKILL.md."
         lines = []
         for skill in self.skills:
             mark = "[x]" if skill.enabled else "[ ]"

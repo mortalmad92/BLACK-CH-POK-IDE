@@ -237,6 +237,9 @@ def check_tool(
         if active == READ_ONLY:
             return Decision(False, "Режим «лише читання»: команди заборонені.")
         command = str(args.get("command") or "")
+        from .skill_security import command_findings
+        if command_findings(command):
+            return Decision(False, "Guardian: unsafe command blocked.")
         if _dangerous_command(command) and active != FULL:
             return Decision(False, "Небезпечна команда дозволена лише в режимі "
                                    "«повний доступ».")
