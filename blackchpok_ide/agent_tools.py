@@ -1041,7 +1041,9 @@ class ToolRegistry:
         from .guardian_launch import text_findings, record_block
         effective_command = unwrap_shell_prefix(command)
         from .guardian_npm import direct_command_findings
-        findings = text_findings(effective_command) or direct_command_findings(effective_command, workdir)
+        launch_env = _shell_env()
+        findings = text_findings(effective_command) or direct_command_findings(
+            effective_command, workdir, env=launch_env)
         if findings:
             record_block("agent-command", findings)
             raise ToolError("Guardian: command preflight blocked (" + ", ".join(findings) + ").",
@@ -1060,7 +1062,7 @@ class ToolRegistry:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                env=_shell_env(),
+                env=launch_env,
             )
         except OSError as exc:
             raise ToolError(f"Команда не запустилась: {exc}") from exc
