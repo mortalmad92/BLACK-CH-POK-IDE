@@ -681,6 +681,28 @@ class GuardianInstalledNpmTests(unittest.TestCase):
         (modules / ".package-lock.json").write_text("{}", encoding="utf-8")
         self.assertTrue(self.audit().ok)
 
+    def test_nonempty_bin_fails_closed_at_each_dependency_level(self):
+        for modules in (self.root / "node_modules", self.package / "node_modules"):
+            with self.subTest(modules=modules):
+                shims = modules / ".bin"
+                shims.mkdir(parents=True, exist_ok=True)
+                for name in ("fixture", "fixture.cmd", "fixture.ps1"):
+                    launcher = shims / name
+                    launcher.write_text("fixture", encoding="utf-8")
+                    try:
+                        self.assertEqual(self.audit().reason, "npm-installed-unverified-shim")
+                    finally:
+                        launcher.unlink()
+
+    def test_shim_added_during_archive_fetch_is_rejected(self):
+        def fetch(*args):
+            shims = self.root / "node_modules" / ".bin"
+            shims.mkdir()
+            (shims / "fixture.cmd").write_text("fixture", encoding="utf-8")
+            return self.raw
+        with patch.object(self.scanner, "fetch_archive", side_effect=fetch):
+            self.assertEqual(self.audit().reason, "npm-installed-unverified-shim")
+
     def test_unlocked_file_at_node_modules_root_is_rejected(self):
         (self.root / "node_modules" / "extra.js").write_text("fixture", encoding="utf-8")
         self.assertEqual(self.audit().reason, "npm-installed-unlocked-entry")
