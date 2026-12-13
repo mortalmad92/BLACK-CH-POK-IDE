@@ -669,8 +669,12 @@ _STRINGS.update({
 })
 
 _STRINGS.update({
+    "guardian.import_zip": {"uk": "Імпорт Skill ZIP", "en": "Import Skill ZIP"},
+    "guardian.import_confirm": {"uk": "Перевірити завантажений ZIP без виконання? Приймаються лише текстові Skills. Після імпорту потрібен окремий дозвіл користувача.", "en": "Inspect the downloaded ZIP without executing it? Only text-only Skills are accepted. Separate human approval is required after import."},
+    "guardian.import_blocked": {"uk": "Guardian заблокував імпорт. Архів не активовано; оригінал залишено без змін.", "en": "Guardian blocked the import. The archive was not activated; the original is unchanged."},
+    "guardian.import_done": {"uk": "Skill перевірено та імпортовано. Для використання потрібен окремий дозвіл.", "en": "Skill inspected and imported. Separate approval is required before use."},
     "guardian.center": {"uk": "Центр безпеки Guardian", "en": "Guardian Security Center"},
-    "guardian.center_notice": {"uk": "Блокування запуску за поточний сеанс IDE (до 200 подій). Це не загальносистемний моніторинг.", "en": "Launch blocks in this IDE session (up to 200 events). This is not system-wide monitoring."},
+    "guardian.center_notice": {"uk": "Блокування операцій за поточний сеанс IDE (до 200 подій). Це не загальносистемний моніторинг.", "en": "Operation blocks in this IDE session (up to 200 events). This is not system-wide monitoring."},
     "guardian.center_empty": {"uk": "Немає зареєстрованих блокувань запуску.", "en": "No recorded launch blocks."},
     "guardian.center_refresh": {"uk": "Оновити журнал", "en": "Refresh history"},
     "guardian.npm_install": {"uk": "Встановити перевірені npm-пакети", "en": "Install reviewed npm packages"},
