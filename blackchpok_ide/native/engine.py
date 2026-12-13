@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-02/05 SEC-01 native prompt admission and terminal tool dispatch.
+# Remaining: multimodal prefill, model lifecycle/concurrency, cancellation latency and physical GPU acceptance.
 """Ядро власного рушія: завантаження моделі, генерація, streaming, скасування.
 
 Це серце BLACKCHPOK NATIVE INFERENCE ENGINE. Тут немає жодного зовнішнього
@@ -969,27 +972,11 @@ class NativeEngine:
         prompt = self._prepare_prompt(messages, tools)
         prompt_tokens = tokenizer.encode(prompt, add_special=tokenizer.adds_bos)
         budget = context.n_ctx
-        truncated_from_head = 0
-        if len(prompt_tokens) >= budget:
-            # Лишаємо місце під відповідь: інакше рушій відмовить у декодуванні.
-            keep = max(1, budget - min(settings.max_tokens, max(64, budget // 4)))
-            # Голова промпту — це СИСТЕМНИЙ промпт (роль, правила, списки
-            # інструментів і обмежень). Відрізаючи її, ми мовчки позбавляли
-            # модель інструкцій і дозволяли їй «вигадувати» поведінку.
-            # Тому: (1) явно фіксуємо, СКІЛЬКИ відрізано; (2) зберігаємо
-            # початок у статистиці, щоб викликач міг попередити людину.
-            truncated_from_head = max(0, len(prompt_tokens) - keep)
-            LOG.warning(
-                "Промпт %d токенів не влазить у %d — відрізано %d токенів "
-                "З ГОЛОВИ (там системний промпт і правила). Модель може "
-                "втратити інструкції.",
-                len(prompt_tokens), budget, truncated_from_head)
-            prompt_tokens = prompt_tokens[-keep:]
-
+        if not prompt_tokens or len(prompt_tokens)>=budget:
+            # Never delete system instructions or user evidence to fit the
+            # physical context; the caller must rebuild a valid request.
+            raise EngineError(f"Native prompt does not fit context ({len(prompt_tokens)}/{budget})")
         stats = GenerationStats(prompt_tokens=len(prompt_tokens))
-        if truncated_from_head:
-            # Не нова метрика, а чесний слід наявної: скільки втрачено.
-            setattr(stats, "truncated_head_tokens", truncated_from_head)
         started = time.perf_counter()
         with context._lock:                            # noqa: SLF001 - спільний м'ютекс
             context.reset_cancel()
@@ -1084,7 +1071,8 @@ class NativeEngine:
             decode_started = time.perf_counter()
             finish_reason = "length"
             try:
-                for _ in range(settings.max_tokens):
+                occupied=vision_past if vision_past>0 else len(prompt_tokens)
+                for _ in range(min(settings.max_tokens,max(0,budget-occupied))):
                     if should_stop is not None and should_stop():
                         context.cancel()
                     if context.cancelled:
@@ -1204,21 +1192,24 @@ class NativeEngine:
         searchable = tool_parser.text or full_text
         # Спершу — ВЛАСНИЙ формат моделі: ``[TOOL_CALLS]`` у Mistral не є
         # JSON, тож загальний розбирач його не бачить і виклик губився.
-        tool_calls = tool_parser.native_calls()
-        if not tool_calls:
-            tool_calls = self._extract_calls(searchable, tools, matcher.stopped)
-        else:
-            # Розбирач уже віддав виклики; про всяк випадок додаємо те, що
-            # знайшов рушій у прихованому тексті.
-            seen = {(call["function"]["name"], call["function"]["arguments"])
-                    for call in tool_calls}
-            for call in self._extract_calls(searchable, tools, matcher.stopped):
-                key = (call["function"]["name"], call["function"]["arguments"])
-                if key not in seen:
-                    seen.add(key)
-                    tool_calls.append(call)
-        if tool_calls:
-            finish_reason = "tool_calls"
+        tool_calls=[]
+        # A parsed JSON object does not make interrupted generation complete.
+        if finish_reason=="stop":
+            tool_calls = tool_parser.native_calls()
+            if not tool_calls:
+                tool_calls = self._extract_calls(searchable, tools, matcher.stopped)
+            else:
+                # Розбирач уже віддав виклики; про всяк випадок додаємо те, що
+                # знайшов рушій у прихованому тексті.
+                seen = {(call["function"]["name"], call["function"]["arguments"])
+                        for call in tool_calls}
+                for call in self._extract_calls(searchable, tools, matcher.stopped):
+                    key = (call["function"]["name"], call["function"]["arguments"])
+                    if key not in seen:
+                        seen.add(key)
+                        tool_calls.append(call)
+            if tool_calls:
+                finish_reason = "tool_calls"
         payload = StreamChunk(done=True, stats=stats, finish_reason=finish_reason,
                               tokens=produced, tool_calls=tool_calls,
                               text="", reasoning="".join(reasoning_parts))

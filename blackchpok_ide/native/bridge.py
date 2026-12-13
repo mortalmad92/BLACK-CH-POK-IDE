@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-02/05 native terminal status, timeout and stream cleanup.
+# Remaining: full lifecycle admission, model identity, cancellation during prefill and physical GPU acceptance.
 """Міст між наявним LLM-шаром IDE і власним рушієм.
 
 Завдання: дати ``LLMClient`` (який уміє лише HTTP) можливість працювати з
@@ -189,13 +192,17 @@ def chat(
     text = payload_in.get("text") or ""
     text, reasoning = _split_thinking(text)
     tool_calls = payload_in.get("tool_calls") or []
-    finish_reason = payload_in.get("finish_reason") or "stop"
+    finish_reason = str(payload_in.get("finish_reason") or "incomplete")
     # ``NativeRuntime.generate`` віддає вже словник ``stats.to_dict()``,
     # а ``_usage`` уміє і об'єкт, і словник.
     usage = _usage(payload_in.get("stats") or {}, rt)
     if payload_in.get("timed_out"):
-        finish_reason = "stop"
+        finish_reason = "cancelled"
         usage["timed_out"] = True
+    if finish_reason not in ("stop","tool_calls","function_call"):
+        tool_calls=[]
+    elif finish_reason in ("tool_calls","function_call") and not tool_calls:
+        finish_reason="incomplete"
     payload = {
         "id": f"native-{int(started * 1000)}",
         "object": "chat.completion",
@@ -252,53 +259,67 @@ def chat_stream(
     text_parts: list[str] = []
     stats = None
     tool_calls: list[dict[str, Any]] = []
-    finish_reason = "stop"
+    finish_reason = "incomplete"
+    timed_out=False
     started = time.perf_counter()
-    for chunk in rt.generate_stream(
+    stream=rt.generate_stream(
             messages, params=_params(temperature, max_tokens), tools=tools,
             should_stop=should_stop, known_tools=known_tools,
-            timeout=float(timeout) if timeout and timeout > 0 else 0.0):
-        if chunk.get("done"):
-            stats = chunk.get("stats")
-            tool_calls = chunk.get("tool_calls") or []
-            finish_reason = chunk.get("finish_reason") or "stop"
-            break
-        piece = chunk.get("text") or ""
-        if not piece:
-            continue
-        text_parts.append(piece)
-        if phase != "answer":
-            pending += piece
-            if phase == "prefix":
-                prefix = pending.lstrip()
-                if not prefix or ("<think>".startswith(prefix) and prefix != "<think>"):
-                    continue
-                if prefix.startswith("<think>"):
-                    pending = prefix[len("<think>"):]
-                    phase = "thinking"
-                else:
+            timeout=float(timeout) if timeout and timeout > 0 else 0.0)
+    try:
+        for chunk in stream:
+            if chunk.get("done"):
+                stats = chunk.get("stats")
+                tool_calls = chunk.get("tool_calls") or []
+                finish_reason = str(chunk.get("finish_reason") or "incomplete")
+                timed_out=bool(chunk.get("timed_out"))
+                break
+            piece = chunk.get("text") or ""
+            if not piece:
+                continue
+            text_parts.append(piece)
+            if phase != "answer":
+                pending += piece
+                if phase == "prefix":
+                    prefix = pending.lstrip()
+                    if not prefix or ("<think>".startswith(prefix) and prefix != "<think>"):
+                        continue
+                    if prefix.startswith("<think>"):
+                        pending = prefix[len("<think>"):]
+                        phase = "thinking"
+                    else:
+                        phase = "answer"
+                if phase == "thinking":
+                    before, end, after = pending.partition("</think>")
+                    if not end:
+                        # Keep a possible closing tag split across token boundaries.
+                        cut = max(0, len(pending) - len("</think>") + 1)
+                        before, pending = pending[:cut], pending[cut:]
+                    if on_reasoning and before:
+                        try:
+                            on_reasoning(before)
+                        except Exception:
+                            LOG.debug("on_reasoning callback failed", exc_info=True)
+                    if not end:
+                        continue
+                    pending = after
                     phase = "answer"
-            if phase == "thinking":
-                before, end, after = pending.partition("</think>")
-                if not end:
-                    # Keep a possible closing tag split across token boundaries.
-                    cut = max(0, len(pending) - len("</think>") + 1)
-                    before, pending = pending[:cut], pending[cut:]
-                if on_reasoning and before:
-                    try:
-                        on_reasoning(before)
-                    except Exception:
-                        LOG.debug("on_reasoning callback failed", exc_info=True)
-                if not end:
-                    continue
-                pending = after
-                phase = "answer"
-            piece, pending = pending, ""
-        if on_text is not None:
-            try:
-                on_text(piece)
-            except Exception:                    # noqa: BLE001 - UI не має ламати стрім
-                LOG.debug("on_text упав", exc_info=True)
+                piece, pending = pending, ""
+            if on_text is not None:
+                try:
+                    on_text(piece)
+                except Exception:                    # noqa: BLE001 - UI не має ламати стрім
+                    LOG.debug("on_text упав", exc_info=True)
+    finally:
+        close=getattr(stream,"close",None)
+        if callable(close):
+            close()
+    if timed_out:
+        finish_reason="cancelled"
+    if finish_reason not in ("stop","tool_calls","function_call"):
+        tool_calls=[]
+    elif finish_reason in ("tool_calls","function_call") and not tool_calls:
+        finish_reason="incomplete"
     full = "".join(text_parts)
     answer, reasoning = _split_thinking(full)
     content = _strip_calls(answer, tool_calls)
@@ -306,6 +327,8 @@ def chat_stream(
     usage = _usage(stats, rt) if stats is not None else {
         "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     usage["total_duration_ms"] = round(elapsed_ms, 1)
+    if timed_out:
+        usage["timed_out"]=True
     return {
         "id": f"native-stream-{int(started * 1000)}",
         "object": "chat.completion",

@@ -1144,3 +1144,57 @@ class ContextTelemetryBoundaryTests(unittest.TestCase):
             session._clip_oversized_messages(10)
             self.assertIs(session.messages[0]["content"],parts)
             self.assertEqual(target["content"],"y"*1000)
+
+
+class NativeTerminalBoundaryTests(unittest.TestCase):
+    def test_blocking_native_timeout_and_incomplete_status_never_release_tools(self):
+        from blackchpok_ide.native import bridge
+        call={"id":"a","function":{"name":"read_file","arguments":"{}"}}
+        rt=SimpleNamespace(engine=SimpleNamespace(model_path="fixture.gguf"),generate=Mock())
+        for status,timed_out,expected in (("stop",True,"cancelled"),("length",False,"length"),
+                                         ("error",False,"error"),("",False,"incomplete"),
+                                         ("stop",False,"tool_calls")):
+            rt.generate.return_value={"text":"fixture","tool_calls":[call],"finish_reason":status,
+                                      "stats":{},"timed_out":timed_out}
+            with patch.object(bridge,"_ensure_loaded",return_value=rt):
+                result=bridge.chat([{"role":"user","content":"inspect"}])
+            choice=result["choices"][0]
+            self.assertEqual(choice["finish_reason"],expected)
+            self.assertEqual(bool(choice["message"].get("tool_calls")),expected=="tool_calls")
+            if timed_out:
+                self.assertTrue(result["usage"]["timed_out"])
+
+    def test_native_stream_closes_generator_and_preserves_terminal_failure(self):
+        from blackchpok_ide.native import bridge
+        call={"id":"a","function":{"name":"read_file","arguments":"{}"}}
+        for terminal,expected in (({"done":True,"finish_reason":"stop","timed_out":True,"tool_calls":[call]},"cancelled"),
+                                  ({"done":True,"finish_reason":"length","tool_calls":[call]},"length"),
+                                  (None,"incomplete"),
+                                  ({"done":True,"finish_reason":"stop","tool_calls":[call]},"tool_calls")):
+            closed=[]
+            def chunks():
+                try:
+                    yield {"text":"fixture"}
+                    if terminal is not None:
+                        yield terminal
+                finally:
+                    closed.append(True)
+            rt=SimpleNamespace(engine=SimpleNamespace(model_path="fixture.gguf"),
+                               generate_stream=lambda *args,**kwargs:chunks())
+            with patch.object(bridge,"_ensure_loaded",return_value=rt):
+                result=bridge.chat_stream([{"role":"user","content":"inspect"}])
+            choice=result["choices"][0]
+            self.assertEqual(closed,[True])
+            self.assertEqual(choice["finish_reason"],expected)
+            self.assertEqual(bool(choice["message"].get("tool_calls")),expected=="tool_calls")
+
+    def test_native_oversized_prompt_is_rejected_before_cache_or_decode(self):
+        from blackchpok_ide.native import engine
+        rt=engine.NativeEngine()
+        rt.model=SimpleNamespace(tokenizer=SimpleNamespace(encode=Mock(return_value=list(range(10))),adds_bos=False))
+        rt.context=SimpleNamespace(n_ctx=10,cache=Mock(),decode=Mock())
+        with patch.object(rt,"_prepare_prompt",return_value="system instructions and request"):
+            with self.assertRaisesRegex(engine.EngineError,"does not fit"):
+                next(rt.generate_stream([{"role":"user","content":"fixture"}]))
+        rt.context.cache.prepare.assert_not_called()
+        rt.context.decode.assert_not_called()
