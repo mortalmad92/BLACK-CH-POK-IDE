@@ -456,5 +456,64 @@ class GuardianDependencyTests(unittest.TestCase):
             self.assertEqual(process.call_count, 2)
 
 
+class GuardianNpmLockTests(unittest.TestCase):
+    def setUp(self):
+        import base64
+        import json
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.manifest = {"scripts": {"dev": "vite"}, "dependencies": {"vite": "^1.0.0"}}
+        self.lock = {"lockfileVersion": 3, "packages": {
+            "": {"dependencies": self.manifest["dependencies"]},
+            "node_modules/vite": {
+                "resolved": "https://registry.npmjs.org/vite/-/vite-1.0.0.tgz",
+                "integrity": "sha512-" + base64.b64encode(bytes(64)).decode("ascii")
+            }
+        }}
+        (self.root / "package.json").write_text(json.dumps(self.manifest), encoding="utf-8")
+        scanner = patch("blackchpok_ide.endpoint_security.scan_findings", return_value=())
+        scanner.start()
+        self.addCleanup(scanner.stop)
+
+    def write_lock(self):
+        import json
+        (self.root / "package-lock.json").write_text(json.dumps(self.lock), encoding="utf-8")
+
+    def test_lock_required_and_registry_metadata_accepted(self):
+        from blackchpok_ide.guardian_launch import npm_findings
+        self.assertEqual(npm_findings(self.root), ("npm-lock-required",))
+        self.write_lock()
+        self.assertEqual(npm_findings(self.root), ())
+
+    def test_untrusted_resolution_and_integrity_are_denied(self):
+        from blackchpok_ide.guardian_launch import npm_findings
+        self.lock["packages"]["node_modules/vite"]["resolved"] = "https://example.invalid/vite.tgz"
+        self.write_lock()
+        self.assertEqual(npm_findings(self.root), ("npm-nonregistry-resolution",))
+        self.lock["packages"]["node_modules/vite"]["resolved"] = "https://registry.npmjs.org/vite/-/vite.tgz"
+        self.lock["packages"]["node_modules/vite"]["integrity"] = "sha512-invalid"
+        self.write_lock()
+        self.assertEqual(npm_findings(self.root), ("npm-integrity-required",))
+
+    def test_lock_mismatch_and_shrinkwrap_are_denied(self):
+        from blackchpok_ide.guardian_launch import npm_findings
+        self.lock["packages"][""]["dependencies"] = {"vite": "2.0"}
+        self.write_lock()
+        self.assertEqual(npm_findings(self.root), ("npm-lock-manifest-mismatch",))
+        (self.root / "npm-shrinkwrap.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(npm_findings(self.root), ("npm-shrinkwrap-review-required",))
+
+    def test_direct_npm_install_and_unlocked_run_do_not_spawn(self):
+        from blackchpok_ide.agent_tools import ToolRegistry, ToolError
+        registry = ToolRegistry(self.root)
+        with patch("blackchpok_ide.agent_tools.subprocess.Popen") as spawn:
+            for command in ("npm install", "npm.cmd ci", "npm run dev"):
+                with self.subTest(command=command):
+                    with self.assertRaises(ToolError):
+                        registry.run_command(command)
+            spawn.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

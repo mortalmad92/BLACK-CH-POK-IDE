@@ -48,6 +48,8 @@ def npm_findings(root: Path) -> tuple[str, ...]:
                 return ("npm-invalid-script",)
             if text_findings(script):
                 return ("npm-script-blocked",)
+        from .guardian_npm import lock_findings
+        return lock_findings(root, data)
     except (OSError, ValueError, UnicodeError, RuntimeError):
         return ("npm-manifest-unavailable",)
     return ()

@@ -1,0 +1,115 @@
+"""Conservative npm lockfile policy for managed project launches.
+
+This validates metadata only, not the contents of installed dependencies.
+It does not sandbox npm or prevent arbitrary shell execution.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+import re
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from . import skill_security
+
+MAX_LOCK_BYTES = skill_security.MAX_SKILL_BYTES
+MAX_PACKAGES = 2048
+_DEPENDENCY_FIELDS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+_PACKAGE_PATH = re.compile(r"(?:node_modules/(?:@[a-z0-9_.-]+/)?[a-z0-9_.-]+)(?:/node_modules/(?:@[a-z0-9_.-]+/)?[a-z0-9_.-]+)*", re.I)
+
+
+def _unique(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError("duplicate JSON key")
+        value[key] = item
+    return value
+
+
+def _registry_tarball(value) -> bool:
+    if not isinstance(value, str) or any(ord(c) <= 32 for c in value):
+        return False
+    try:
+        url = urlsplit(value)
+        return (url.scheme == "https" and url.netloc == "registry.npmjs.org"
+                and url.path.startswith("/") and url.path.endswith(".tgz")
+                and not url.query and not url.fragment)
+    except ValueError:
+        return False
+
+
+def _integrity(value) -> bool:
+    if not isinstance(value, str) or not value.startswith("sha512-"):
+        return False
+    try:
+        return len(base64.b64decode(value[7:], validate=True)) == 64
+    except (ValueError, binascii.Error):
+        return False
+
+
+def lock_findings(root: Path, manifest: dict) -> tuple[str, ...]:
+    """Require registry-only locked dependencies when dependencies are declared."""
+    if manifest.get("workspaces"):
+        return ("npm-workspaces-review-required",)
+    for field in _DEPENDENCY_FIELDS:
+        values = manifest.get(field, {})
+        if not isinstance(values, dict):
+            return ("npm-invalid-dependencies",)
+        for name, spec in values.items():
+            # Restrict to ordinary registry version/range/tag specifications.
+            if (not isinstance(spec, str) or not spec.strip()
+                    or not re.fullmatch(r"[a-zA-Z0-9.*^~<>=| +_-]+", spec)):
+                return ("npm-nonregistry-dependency",)
+    lock = root / "package-lock.json"
+    shrinkwrap = root / "npm-shrinkwrap.json"
+    if shrinkwrap.exists() or shrinkwrap.is_symlink():
+        return ("npm-shrinkwrap-review-required",)
+    if not lock.exists() and not lock.is_symlink():
+        return ("npm-lock-required",) if any(manifest.get(k) for k in _DEPENDENCY_FIELDS) else ()
+    try:
+        raw = skill_security.read_bounded_text(lock, root)
+        data = json.loads(raw, object_pairs_hook=_unique)
+        if not isinstance(data, dict) or type(data.get("lockfileVersion")) is not int or data["lockfileVersion"] not in (2, 3):
+            return ("npm-unsupported-lock",)
+        packages = data.get("packages")
+        if not isinstance(packages, dict) or len(packages) > MAX_PACKAGES:
+            return ("npm-invalid-lock-packages",)
+        main = packages.get("")
+        if not isinstance(main, dict):
+            return ("npm-invalid-lock-root",)
+        for field in _DEPENDENCY_FIELDS:
+            if main.get(field, {}) != manifest.get(field, {}):
+                return ("npm-lock-manifest-mismatch",)
+        for key, item in packages.items():
+            if key == "":
+                continue
+            if not _PACKAGE_PATH.fullmatch(key) or not isinstance(item, dict):
+                return ("npm-unsafe-lock-path",)
+            if any(part in (".", "..") for part in key.split("/")):
+                return ("npm-unsafe-lock-path",)
+            if item.get("link") or item.get("inBundle"):
+                return ("npm-unverified-linked-package",)
+            if not _registry_tarball(item.get("resolved")):
+                return ("npm-nonregistry-resolution",)
+            if not _integrity(item.get("integrity")):
+                return ("npm-integrity-required",)
+    except (OSError, ValueError, UnicodeError, RuntimeError):
+        return ("npm-lock-unavailable",)
+    return ()
+
+
+def direct_command_findings(command: str, root: Path) -> tuple[str, ...]:
+    """Recognize common direct npm invocations; not a general shell parser."""
+    match = re.match(r"^\s*npm(?:\.cmd|\.exe)?\s+([a-z-]+)(?:\s|$)", command, re.I)
+    if not match:
+        return ()
+    action = match.group(1).lower()
+    if action in {"install", "i", "ci", "add", "update", "up", "upgrade", "exec", "x", "rebuild"}:
+        return ("npm-install-review-required",)
+    if action in {"run", "run-script", "start", "test", "restart", "stop"}:
+        from .guardian_launch import npm_findings
+        return npm_findings(root)
+    return ()
