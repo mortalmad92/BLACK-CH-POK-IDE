@@ -20,6 +20,15 @@ class GuardianTests(unittest.TestCase):
         self.clean = "---\nname: review\ndescription: Review source\n---\nRead the project tests, inspect the relevant code, and report the findings with exact file references."
         self.path.write_text(self.clean, encoding="utf-8")
 
+    def test_endpoint_denial_blocks_manually_copied_skill_before_activation(self):
+        with patch("blackchpok_ide.endpoint_security.scan_findings",
+                   return_value=("amsi-malware",)):
+            book = skills.SkillBook(self.root)
+            self.assertIsNone(book.get("review"))
+            self.assertIn(self.path, book.blocked)
+            self.assertFalse(book.approve_reviewed(book.get("review")))
+            self.assertTrue(self.path.exists())
+
     def test_downloaded_zip_import_is_unapproved_and_preserves_original(self):
         import zipfile
         from blackchpok_ide.guardian_skill_import import import_zip
@@ -244,6 +253,9 @@ class EndpointPolicyTests(unittest.TestCase):
 
 class GuardianBundleTests(unittest.TestCase):
     def setUp(self):
+        scanner = patch("blackchpok_ide.endpoint_security.scan_findings", return_value=())
+        scanner.start()
+        self.addCleanup(scanner.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
@@ -370,6 +382,9 @@ class GuardianLaunchTests(unittest.TestCase):
 
 class GuardianQuarantineTests(unittest.TestCase):
     def setUp(self):
+        scanner = patch("blackchpok_ide.endpoint_security.scan_findings", return_value=())
+        scanner.start()
+        self.addCleanup(scanner.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         base = Path(temp.name).resolve()
