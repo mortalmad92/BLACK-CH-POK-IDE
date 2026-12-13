@@ -22,12 +22,14 @@ def _amsi_result(text: str) -> int:
     close.argtypes = [c.c_void_p]
     close.restype = None
     context = c.c_void_p()
-    if initialize("BlackChpok Guardian", c.byref(context)) != 0 or not context.value:
-        raise RuntimeError("AMSI initialization failed")
+    hr = initialize("BlackChpok Guardian", c.byref(context))
+    if hr != 0 or not context.value:
+        raise RuntimeError(f"AMSI initialization failed (HRESULT 0x{hr & 0xffffffff:08x})")
     try:
         result = c.c_uint32(0xFFFFFFFF)
-        if scan(context, text, "Guardian input", None, c.byref(result)) != 0:
-            raise RuntimeError("AMSI scan failed")
+        hr = scan(context, text, "Guardian input", None, c.byref(result))
+        if hr != 0:
+            raise RuntimeError(f"AMSI scan failed (HRESULT 0x{hr & 0xffffffff:08x})")
         return result.value
     finally:
         close(context)
@@ -45,8 +47,12 @@ def scan_findings(text: str) -> tuple[str, ...]:
         return ("amsi-invalid-input",)
     try:
         result = _amsi_result(text)
-    except Exception:
-        LOG.warning("Guardian Windows AMSI scan unavailable")
+    except (OSError, RuntimeError) as exc:
+        # Fixed API diagnostic only: never record the inspected input.
+        LOG.warning("Guardian Windows AMSI scan unavailable: %s", exc)
+        return ("amsi-unavailable",)
+    except Exception as exc:
+        LOG.warning("Guardian Windows AMSI scan unavailable (%s)", type(exc).__name__)
         return ("amsi-unavailable",)
     if result >= 32768:
         return ("amsi-malware",)

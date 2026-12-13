@@ -6,9 +6,17 @@ them. This is not dependency scanning, a shell parser or OS containment.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
 from . import endpoint_security, skill_security
+
+LOG = logging.getLogger("blackchpok.guardian")
+
+
+def record_block(surface: str, findings: tuple[str, ...]) -> None:
+    # Call sites supply only fixed surface and rule identifiers, never input.
+    LOG.warning("Guardian blocked surface=%s rules=%s", surface, ",".join(findings))
 
 
 def text_findings(text: str) -> tuple[str, ...]:

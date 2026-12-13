@@ -1038,10 +1038,11 @@ class ToolRegistry:
             raise ToolError("Користувач відхилив виконання команди.",
                             code=Code.PERMISSION_DENIED.value,
                             details={"not_executed": True})
-        from .guardian_launch import text_findings
+        from .guardian_launch import text_findings, record_block
         effective_command = unwrap_shell_prefix(command)
         findings = text_findings(effective_command)
         if findings:
+            record_block("agent-command", findings)
             raise ToolError("Guardian: command preflight blocked (" + ", ".join(findings) + ").",
                             code=Code.PERMISSION_DENIED.value,
                             details={"not_executed": True, "guardian_blocked": True})

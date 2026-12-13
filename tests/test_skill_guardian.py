@@ -283,6 +283,16 @@ class GuardianLaunchTests(unittest.TestCase):
                 self.assertIn("launch-entry-blocked", message)
                 spawn.assert_not_called()
 
+    def test_guardian_log_excludes_command_contents(self):
+        from blackchpok_ide.agent_tools import ToolRegistry, ToolError
+        registry = ToolRegistry(self.root)
+        with patch("blackchpok_ide.endpoint_security.scan_findings", return_value=("amsi-admin-block",)):
+            with self.assertLogs("blackchpok.guardian", level="WARNING") as records:
+                with self.assertRaises(ToolError):
+                    registry.run_command("echo synthetic-private-value")
+        self.assertIn("amsi-admin-block", records.output[0])
+        self.assertNotIn("synthetic-private-value", "\n".join(records.output))
+
     def test_endpoint_scan_blocks_direct_command_before_spawn(self):
         from blackchpok_ide.agent_tools import ToolRegistry, ToolError
         registry = ToolRegistry(self.root)

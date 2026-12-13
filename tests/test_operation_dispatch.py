@@ -130,7 +130,8 @@ class OperationDispatchTests(unittest.TestCase):
         self.assertTrue(self.runner.call_tool("write_file", {
             "path": "notes.txt", "content": "corrected action"}).ok)
 
-    def test_exact_command_confirmation_is_once_and_does_not_leak(self):
+    @patch("blackchpok_ide.endpoint_security.scan_findings", return_value=())
+    def test_exact_command_confirmation_is_once_and_does_not_leak(self, scanner):
         self.runner.agent_settings.confirm_commands = True
         self.runner.registry.confirm_commands = True
         guard = self.runner.registry.command_guard = Mock(return_value=True)
@@ -143,6 +144,22 @@ class OperationDispatchTests(unittest.TestCase):
             "command": "echo approved", "approved_command": "echo approved", "confirm": True})
         self.assertFalse(result.ok)
         self.assertEqual(guard.call_count, 2)
+        scanner.assert_called_once_with("echo approved")
+
+    def test_endpoint_failure_denies_even_human_approved_command(self):
+        self.runner.agent_settings.confirm_commands = True
+        self.runner.registry.confirm_commands = True
+        guard = self.runner.registry.command_guard = Mock(return_value=True)
+        with patch("blackchpok_ide.endpoint_security.scan_findings", return_value=("amsi-unavailable",)), \
+                patch("blackchpok_ide.agent_tools.subprocess.Popen") as spawn:
+            result = self.runner.call_tool("run_command", {"command": "echo approved"})
+            self.assertFalse(result.ok)
+            self.assertEqual(result.code, "permission_denied")
+            self.assertTrue(result.details["not_executed"])
+            spawn.assert_not_called()
+        guard.assert_called_once_with("echo approved")
+        self.assertEqual(self.runner._operation_session.summary()["uncertain"], 0)
+        self.assertTrue(self.runner.call_tool("write_file", {"path": "notes.txt", "content": "safe action"}).ok)
 
     def test_cancel_during_confirmation_never_claims_or_executes(self):
         self.runner.agent_settings.confirm_commands = True
