@@ -55,13 +55,37 @@ def npm_findings(root: Path) -> tuple[str, ...]:
     return ()
 
 
+def npm_execution_findings(root: Path) -> tuple[str, ...]:
+    """Require a fresh installed-file audit for managed dependency launches."""
+    findings = npm_findings(root)
+    if findings:
+        return findings
+    try:
+        lock = root / "package-lock.json"
+        modules = root / "node_modules"
+        if not lock.exists() and not lock.is_symlink():
+            return ("npm-installed-unlocked-tree",) if modules.exists() or modules.is_symlink() else ()
+        data = json.loads(skill_security.read_bounded_text(lock, root),
+                          object_pairs_hook=_unique_object)
+        packages = data["packages"]
+        if set(packages) == {""} and not modules.exists() and not modules.is_symlink():
+            return ()
+        from .guardian_npm_artifacts import audit
+        result = audit(root, verify_installed=True)
+        return () if result.ok and result.reason == "npm-installed-files-reviewed" else (
+            result.reason if not result.ok else "npm-installed-review-required",
+        )
+    except (OSError, ValueError, UnicodeError, RuntimeError, KeyError, TypeError):
+        return ("npm-installed-review-unavailable",)
+
+
 def managed_findings(command: tuple[str, ...], root: Path, *, kind: str,
                      entry: str = "") -> tuple[str, ...]:
     findings = text_findings(" ".join(command))
     if findings:
         return findings
     if kind == "node":
-        return npm_findings(root)
+        return npm_execution_findings(root)
     if entry:
         try:
             source = skill_security.read_bounded_text(root / entry, root)
