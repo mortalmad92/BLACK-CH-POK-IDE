@@ -2446,3 +2446,40 @@ class HardwareObservationSafetyTests(unittest.TestCase):
             self.assertEqual(second.vram_budget_gb, 2)
             first.gpus[0].vram_gb = 99
             self.assertEqual(second.gpus[0].vram_gb, 12)
+
+
+class HardwarePlacementSafetyTests(unittest.TestCase):
+    def test_cpu_target_is_hard_ceiling(self):
+        from blackchpok_ide import hardware as hw
+        profile = hw.HardwareProfile(ram_total_gb=32, ram_available_gb=24)
+        result = hw.fit(profile, hw.MODEL_CATALOG[0], target_ctx=777)
+        self.assertTrue(result.fits_memory)
+        self.assertLessEqual(result.plan.ctx_size, 777)
+        self.assertLessEqual(result.plan.batch, result.plan.ctx_size)
+
+    def test_insufficient_memory_is_not_a_launchable_plan(self):
+        from blackchpok_ide import hardware as hw
+        profile = hw.HardwareProfile(ram_total_gb=64, ram_available_known=True)
+        result = hw.fit(profile, hw.MODEL_CATALOG[0])
+        self.assertFalse(result.fits_memory)
+        with self.assertRaises(ValueError):
+            result.plan.args()
+
+    def test_hybrid_checks_both_memory_budgets(self):
+        from blackchpok_ide import hardware as hw
+        profile = hw.HardwareProfile(ram_available_gb=16, ram_total_gb=32,
+            gpus=[hw.GpuInfo("GPU", 8, backend="cuda", vram_available_gb=8)])
+        choice = hw.MODEL_CATALOG[5]
+        result = hw.fit(profile, choice, target_ctx=4096)
+        self.assertTrue(result.fits_memory)
+        self.assertEqual(result.speed, "hybrid")
+        self.assertLessEqual(result.ram_needed_gb, profile.ram_budget_gb)
+        self.assertLessEqual(result.vram_needed_gb, profile.vram_budget_gb)
+
+    def test_ram_kv_cannot_make_oversized_gpu_weights_fit(self):
+        from blackchpok_ide import hardware as hw
+        profile = hw.HardwareProfile(ram_available_gb=8, ram_total_gb=8,
+            gpus=[hw.GpuInfo("GPU", 4, backend="cuda")])
+        result = hw.fit(profile, hw.MODEL_CATALOG[-1], target_ctx=4096)
+        self.assertFalse(result.fits_memory)
+        self.assertFalse(result.fits_vram)

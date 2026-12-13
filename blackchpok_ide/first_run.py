@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05 UX-01 explicit memory fit status and launch refusal.
+# Remaining: wizard cancellation, installation lifecycle, full bilingual UI and physical acceptance.
 """Майстер першого запуску: залізо → бібліотеки → програми → модель.
 
 Сценарій для користувача:
@@ -392,7 +395,7 @@ class FirstRunWizard(tk.Toplevel):
                         fitted: hw.ModelFit) -> None:
         self.profile = profile
         self.choice = choice
-        ram = profile.ram_available_gb or profile.ram_total_gb
+        ram = profile.ram_observed_gb
         gpu = profile.best_gpu
         self.hw_rows["cpu"].configure(
             text=f"{profile.cpu_name or 'невідомо'} ({profile.cpu_threads} потоків)")
@@ -410,8 +413,9 @@ class FirstRunWizard(tk.Toplevel):
                  "cpu": "на CPU (повільно)"}[fitted.speed]
         self.model_label.configure(text=f"{choice.label} · {size_gb:.1f} ГБ")
         self.model_note.configure(
-            text=f"{choice.note}. Працюватиме {speed}, контекст "
-                 f"{fitted.plan.ctx_size // 1024}K токенів.")
+            text=(f"{choice.note}. Оцінка: {speed}, контекст "
+                  f"{fitted.plan.ctx_size} токенів." if fitted.fits_memory
+                  else "Недостатньо доступної пам'яті. Вибери меншу модель."))
 
         options = []
         self._option_map: dict[str, hw.ModelChoice] = {}
@@ -457,8 +461,8 @@ class FirstRunWizard(tk.Toplevel):
                  "cpu": "на CPU (повільно)"}[fitted.speed]
         self.model_label.configure(text=f"{chosen.label} · {chosen.approx_gb:.1f} ГБ")
         self.model_note.configure(
-            text=f"{chosen.note}. Працюватиме {speed}, "
-                 f"контекст {fitted.plan.ctx_size // 1024}K.")
+            text=(f"{chosen.note}. Оцінка: {speed}, контекст {fitted.plan.ctx_size}."
+                  if fitted.fits_memory else "Недостатньо доступної пам'яті."))
         self._paint_model_page()
 
     def _paint_model_page(self) -> None:
@@ -683,7 +687,11 @@ class FirstRunWizard(tk.Toplevel):
                 return
             self._stage = "start"
             self._ui(self._stage_text, "Запускаю модель…")
-            plan = hw.fit(self.profile, self.choice).plan
+            fresh = hw.detect()
+            fitted = hw.fit(fresh, self.choice)
+            if not fitted.fits_memory:
+                raise RuntimeError("Недостатньо доступної пам'яті для запуску моделі.")
+            plan = fitted.plan
             port = rt.free_port(8080)
             config = rt.ServerConfig(
                 model_path=str(target), port=port, plan=plan,

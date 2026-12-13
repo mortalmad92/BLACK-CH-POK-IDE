@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-05 UX-01 fresh memory estimate at local server launch.
+# Remaining: complete model hub lifecycle, downloads, UI concurrency and physical acceptance.
 """Панель «Хаб моделей»: пошук у реальному часі, смуга завантаження, локальні моделі.
 
 Один екран закриває весь шлях «знайшов → скачав → запустив»:
@@ -918,10 +921,12 @@ class ModelHubPanel(ttk.Frame):
                 want_ctx = int(getattr(self.settings.engine, "ctx_size", 0) or 0)
             except (AttributeError, TypeError, ValueError):
                 want_ctx = 0
-            plan = (hw.fit(self.profile, choice, target_ctx=want_ctx).plan
-                    if self.profile.cpu_threads else None)
-            if plan is not None:
-                self._ui(self._set_status, f"План запуску: {plan.summary()}")
+            fresh = hw.detect(path=Path(path).parent)
+            fitted = hw.fit(fresh, choice, target_ctx=want_ctx)
+            if not fitted.fits_memory:
+                raise RuntimeError("Недостатньо доступної пам'яті для запуску моделі.")
+            plan = fitted.plan
+            self._ui(self._set_status, f"План запуску: {plan.summary()}")
             port = rt.free_port(8080)
             config = rt.ServerConfig(model_path=str(path), port=port, plan=plan)
             server = rt.LocalServer(config)

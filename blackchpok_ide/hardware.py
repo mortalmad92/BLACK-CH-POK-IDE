@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-05 hardware memory observations, selected device identity and snapshot isolation.
-# Remaining: AMD/Intel/native backend capability probe, model-specific fit and physical acceptance.
+# Pass 85: independent RAM/VRAM placement budgets, explicit no-fit and target context ceiling.
+# Remaining: model-specific layout/overhead estimates, AMD/Intel backend capability and physical acceptance.
 """Визначення «заліза» і підбір моделі під нього.
 
 Модуль не залежить від tkinter і не потребує сторонніх бібліотек: усе
@@ -569,130 +570,102 @@ class ModelFit:
     fits_vram: bool
     speed: str            # gpu | hybrid | cpu
     vram_needed_gb: float
+    fits_memory: bool = True
+    ram_needed_gb: float = 0.0
 
     @property
     def is_speed_ok(self) -> bool:
         """Швидкість, з якою приємно працювати (не «кілька токенів за секунду»)."""
-        return self.speed in {"gpu", "hybrid"}
+        return self.fits_memory and self.speed in {"gpu", "hybrid"}
 
     def describe(self) -> str:
+        if not self.fits_memory:
+            return f"{self.choice.label} · недостатньо доступної пам'яті (оцінка)"
         mode = {"gpu": "повністю на GPU", "hybrid": "частково на GPU", "cpu": "на CPU"}[self.speed]
         return f"{self.choice.label} · {mode} · {self.plan.ctx_size // 1024}K контекст"
 
 
+def _context_candidates(target_ctx: int = 0) -> list[int]:
+    if type(target_ctx) is not int or not 0 <= target_ctx <= 2_097_152:
+        raise ValueError("Invalid target context")
+    ceiling = target_ctx or max(CTX_LADDER)
+    steps = set(CTX_LADDER) | set(CTX_LADDER_RAM) | {512, 1024, ceiling}
+    return sorted((ctx for ctx in steps if 0 < ctx <= ceiling), reverse=True)
+
+
 def fit(profile: HardwareProfile, choice: ModelChoice, *,
         target_ctx: int = 0) -> ModelFit:
-    """Приміряти модель: чи влізе, як швидко, з якими параметрами.
+    """Conservative placement estimate; actual allocation remains a native test."""
+    contexts = _context_candidates(target_ctx)
+    if (not math.isfinite(choice.approx_gb) or choice.approx_gb <= 0
+            or type(choice.layers) is not int or not 1 <= choice.layers <= 65536
+            or not math.isfinite(choice.params_b) or choice.params_b <= 0):
+        raise ValueError("Invalid model geometry")
+    threads = max(1, min(profile.cpu_threads or 4, 16))
+    ram, vram = profile.ram_budget_gb, profile.vram_budget_gb
+    overhead = RUNTIME_OVERHEAD_GB
 
-    ``target_ctx`` — скільки контексту просить користувач (0 = авто).
-    Коли ваги не влазять разом із точним KV-кешем, план сам переходить на
-    стиснутий кеш (``q8_0``), а далі — на кеш у RAM. Це дає більший
-    контекст без переїзду всієї моделі в системну пам'ять.
-    """
-    threads = max(2, min(profile.cpu_threads or 4, 16))
-    gpu = profile.best_gpu
-    vram_budget = profile.vram_budget_gb
-    ram_budget = profile.ram_budget_gb
+    def estimate(ctx, layers, cache, kv_in_ram):
+        share = 1.0 if layers == FULL_OFFLOAD else layers / choice.layers
+        # q8_0: 32 values + fp16 scale, rather than an exact half of f16.
+        kv = kv_cache_gb(choice, ctx) * (34 / 64 if cache == "q8_0" else 1)
+        gpu_kv = 0.0 if kv_in_ram else kv * share
+        gpu_need = choice.approx_gb * share + gpu_kv + (overhead if share else 0.0)
+        ram_need = choice.approx_gb * (1 - share) + kv - gpu_kv + overhead
+        return gpu_need, ram_need
 
-    if not gpu or vram_budget <= 0:
-        # Лише CPU: контекст тримаємо скромним, інакше генерація «повзе».
-        ctx = _pick_ctx(choice, ram_budget, vram_budget=0.0)
-        plan = LaunchPlan(gpu_layers=0, ctx_size=ctx, threads=threads,
-                          flash_attn="off", batch=256, cache_type="q8_0")
-        return ModelFit(choice, plan, False, "cpu", 0.0)
-    # 1. Чи влізе повністю у VRAM? Спершу точний KV, далі стиснутий.
-    #
-    # Коли користувач просить БІЛЬШИЙ контекст, «перший, що влізе» — не
-    # відповідь: 8192 влізе завжди, і саме він повертався б на запит 16384.
-    # Тому беремо найбільший контекст, що задовольняє ціль.
-    def _ladder() -> list[int]:
-        """Контексти від більшого до меншого (стеля — те, що просить користувач)."""
-        steps = [ctx for ctx in CTX_LADDER if ctx >= MIN_CTX]
-        if target_ctx:
-            steps = [ctx for ctx in steps if ctx <= target_ctx]
-        return sorted(steps, reverse=True)
+    def candidate(ctx, layers, cache, kv_in_ram):
+        gpu_need, ram_need = estimate(ctx, layers, cache, kv_in_ram)
+        if gpu_need > vram or ram_need > ram:
+            return None
+        speed = "gpu" if layers == FULL_OFFLOAD else "hybrid" if layers else "cpu"
+        plan = LaunchPlan(gpu_layers=layers, ctx_size=ctx, threads=threads,
+                          flash_attn="auto" if layers else "off",
+                          batch=min(ctx, 512 if layers and vram >= 8 and not kv_in_ram else 256),
+                          cache_type=cache, kv_in_ram=kv_in_ram)
+        return ModelFit(choice, plan, layers == FULL_OFFLOAD, speed,
+                        round(gpu_need, 3), True, round(ram_need, 3))
 
-    # 1. Один прохід драбиною. На кожному кроці пробуємо розміщення кешу в
-    #    порядку переваги: стиснутий KV у VRAM → точний KV у VRAM → KV у RAM.
-    #
-    # ЧОМУ q8_0 ПЕРШИЙ, а не f16: заміряно на справжньому сервері
-    # (Qwen2.5-Coder-14B, RTX 3060 12 ГБ). При ОДНАКОВОМУ контексті 8K:
-    #   f16  → 32.2 ток/с;  q8_0 → 31.6 ток/с  (різниця 2%, у межах шуму).
-    # При 16K: f16 у 12 ГБ VRAM не влазить зовсім, і рушій тихо деградує до
-    # 14 ток/с, тоді як q8_0 дає 31.7 ток/с. Тобто стиснутий кеш дає вдвічі
-    # більший контекст за ту саму швидкість — це очевидно кращий вибір.
-    extended = sorted(set(CTX_LADDER) | set(CTX_LADDER_RAM), reverse=True)
-    for ctx in extended:
-        if ctx < MIN_CTX:
-            continue
-        if target_ctx and ctx > target_ctx:
-            continue
-        # а) стиснутий KV (q8_0) у VRAM — той самий контекст, удвічі менше VRAM
-        need_q8 = (choice.approx_gb + kv_cache_gb(choice, ctx) / 2
-                   + RUNTIME_OVERHEAD_GB)
-        if need_q8 <= vram_budget:
-            plan = LaunchPlan(gpu_layers=FULL_OFFLOAD, ctx_size=ctx, threads=threads,
-                              flash_attn="auto",
-                              batch=512 if vram_budget >= 8 else 256,
-                              cache_type="q8_0")
-            return ModelFit(choice, plan, True, "gpu", round(need_q8, 2))
-        # б) точний KV у VRAM — коли q8_0 чомусь не підходить, але влазить
-        if est_vram_gb(choice, ctx, FULL_OFFLOAD) <= vram_budget:
-            plan = LaunchPlan(gpu_layers=FULL_OFFLOAD, ctx_size=ctx, threads=threads,
-                              flash_attn="auto",
-                              batch=512 if vram_budget >= 8 else 256)
-            return ModelFit(choice, plan, True, "gpu",
-                            round(est_vram_gb(choice, ctx, FULL_OFFLOAD), 2))
-        # в) ваги на GPU, KV-кеш у RAM — контекст, який у VRAM не влазить
-        #
-        # Це ДОРОГО: заміряно 20.7 ток/с проти 31.7 для кешу у VRAM (−35%).
-        # Тому в режимі «авто» (target_ctx = 0) сюди не йдемо: краще віддати
-        # 16K на повній швидкості, ніж 32K на третину повільніше. У RAM
-        # переходимо лише коли користувач ЯВНО попросив більший контекст.
-        if (target_ctx or ram_budget >= 24.0) and choice.approx_gb + RUNTIME_OVERHEAD_GB <= vram_budget:
-            need_ram = kv_cache_gb(choice, ctx) / 2 + RUNTIME_OVERHEAD_GB
-            if need_ram <= ram_budget:
-                plan = LaunchPlan(gpu_layers=FULL_OFFLOAD, ctx_size=ctx, threads=threads,
-                                  flash_attn="auto", batch=256,
-                                  cache_type="q8_0", kv_in_ram=True)
-                return ModelFit(choice, plan, True, "gpu",
-                                round(choice.approx_gb + RUNTIME_OVERHEAD_GB, 2))
+    if vram > 0:
+        for ctx in contexts:
+            for cache, in_ram in (("q8_0", False), ("f16", False), ("q8_0", True)):
+                if in_ram and not (target_ctx or ram >= 24):
+                    continue
+                result = candidate(ctx, FULL_OFFLOAD, cache, in_ram)
+                if result is not None:
+                    return result
+        # Hybrid weights and KV each need independent capacity. Compute the
+        # maximum permitted share, then check both budgets before returning.
+        for ctx in contexts:
+            kv = kv_cache_gb(choice, ctx) * (34 / 64)
+            for in_ram in (False, True):
+                gpu_cost = choice.approx_gb + (0.0 if in_ram else kv)
+                share = max(0.0, (vram - overhead) / gpu_cost)
+                layers = min(choice.layers - 1, int(choice.layers * share))
+                if layers < 1:
+                    continue
+                result = candidate(ctx, layers, "q8_0", in_ram)
+                if result is not None:
+                    return result
 
-    # 2. Часткове вивантаження: ваги в RAM, скільки шарів — на GPU.
-    if choice.approx_gb + RUNTIME_OVERHEAD_GB <= ram_budget:
-        ctx = _pick_ctx(choice, ram_budget, vram_budget)
-        kv = kv_cache_gb(choice, ctx)
-        vram_for_weights = max(0.0, vram_budget - RUNTIME_OVERHEAD_GB - kv * 0.5)
-        share = vram_for_weights / max(choice.approx_gb, 0.01)
-        layers = int(choice.layers * min(1.0, share))
-        # Хоча б половина шарів на GPU — інакше сенсу в гібриді немає.
-        if layers >= max(4, choice.layers // 3):
-            plan = LaunchPlan(gpu_layers=layers, ctx_size=ctx, threads=threads,
-                              flash_attn="auto", batch=256, cache_type="q8_0")
-            needed = est_vram_gb(choice, ctx, layers)
-            return ModelFit(choice, plan, False, "hybrid", round(needed, 2))
-
-    # 3. Не влізає з прийнятним контекстом.
-    ctx = MIN_CTX
+    for ctx in contexts:
+        result = candidate(ctx, 0, "q8_0", False)
+        if result is not None:
+            return result
+    ctx = contexts[-1]
+    _, ram_need = estimate(ctx, 0, "q8_0", False)
     plan = LaunchPlan(gpu_layers=0, ctx_size=ctx, threads=threads,
-                      flash_attn="off", batch=256, cache_type="q8_0")
-    return ModelFit(choice, plan, False, "cpu", 0.0)
+                      flash_attn="off", batch=min(ctx, 256), cache_type="q8_0",
+                      estimated_fit=False)
+    return ModelFit(choice, plan, False, "cpu", 0.0, False, round(ram_need, 3))
 
 
 def _pick_ctx(choice: ModelChoice, ram_budget: float, vram_budget: float) -> int:
-    """Найбільший контекст із драбини, який ще вміщається у бюджети."""
-    for ctx in CTX_LADDER:
-        if ctx < MIN_CTX:
-            break
-        kv = kv_cache_gb(choice, ctx)
-        if vram_budget > 0:
-            need_vram = RUNTIME_OVERHEAD_GB + kv + min(choice.approx_gb, vram_budget)
-            if need_vram <= vram_budget:
-                return ctx
-        else:
-            if choice.approx_gb + kv + RUNTIME_OVERHEAD_GB <= ram_budget:
-                return ctx
-    return MIN_CTX
+    """Legacy context hint, not a fit assertion."""
+    for ctx in _context_candidates():
+        if choice.approx_gb + kv_cache_gb(choice, ctx) + RUNTIME_OVERHEAD_GB <= ram_budget + vram_budget:
+            return ctx
+    return 512
 
 
 def recommend(profile: HardwareProfile) -> ModelChoice:
@@ -705,14 +678,15 @@ def recommend(profile: HardwareProfile) -> ModelChoice:
     fitted = [(fit(profile, choice), choice) for choice in MODEL_CATALOG]
 
     for speed in ("gpu", "hybrid"):
-        candidates = [choice for result, choice in fitted if result.speed == speed]
+        candidates = [choice for result, choice in fitted if result.fits_memory and result.speed == speed]
         if candidates:
             return candidates[-1]
 
     # Лише CPU: дуже велика модель на процесорі дає 1–2 токени за секунду,
     # тому обмежуємо розмір залежно від обсягу пам'яті.
     cap = 8.0 if profile.ram_budget_gb >= 24 else 4.0
-    cpu_ok = [choice for result, choice in fitted if result.speed == "cpu" and choice.params_b <= cap]
+    cpu_ok = [choice for result, choice in fitted if result.fits_memory
+              and result.speed == "cpu" and choice.params_b <= cap]
     return cpu_ok[-1] if cpu_ok else MODEL_CATALOG[0]
 
 
@@ -749,8 +723,11 @@ class LaunchPlan:
     #: (64 ГБ замість 12). Плата — трохи повільніше читання довгого
     #: промпту, зате контекст можна підняти утричі.
     kv_in_ram: bool = False
+    estimated_fit: bool = True
 
     def args(self) -> list[str]:
+        if not self.estimated_fit:
+            raise ValueError("Estimated model placement exceeds available memory")
         args = [
             "--n-gpu-layers", str(self.gpu_layers),
             "--ctx-size", str(self.ctx_size),
@@ -770,6 +747,8 @@ class LaunchPlan:
 
     def summary(self) -> str:
         """Людський підпис плану (для панелі хабу)."""
+        if not self.estimated_fit:
+            return "Недостатньо доступної пам'яті (оцінка)"
         mode = "GPU" if self.gpu_layers < 0 or self.gpu_layers >= 999 else (
             f"гібрид {self.gpu_layers} шарів" if self.gpu_layers else "CPU")
         cache = "KV у RAM" if self.kv_in_ram else f"KV {self.cache_type}"
@@ -810,37 +789,8 @@ def fit_ctx_for_ram(profile: HardwareProfile, choice: ModelChoice,
 
     ``target_ctx`` — що хоче користувач (0 = якомога більше).
     """
-    vram = profile.vram_budget_gb
-    ram = profile.ram_budget_gb
-    want = int(target_ctx or 0)
-    ladder = [want] if want else list(CTX_LADDER_RAM)
-    ladder = [ctx for ctx in ladder if ctx >= MIN_CTX] or [MIN_CTX]
-
-    if vram <= 0:
-        # Без GPU контекст у RAM — єдиний варіант; обмежуємо бюджетом RAM.
-        for ctx in ladder:
-            need = choice.approx_gb + kv_cache_gb(choice, ctx) + RUNTIME_OVERHEAD_GB
-            if need <= ram:
-                return ctx, "q8_0", False
-        return MIN_CTX, "q8_0", False
-
-    # 1. Точний KV повністю у VRAM.
-    for ctx in ladder:
-        need = choice.approx_gb + kv_cache_gb(choice, ctx) + RUNTIME_OVERHEAD_GB
-        if need <= vram:
-            return ctx, "f16", False
-    # 2. Стиснутий KV (q8_0) у VRAM.
-    for ctx in ladder:
-        need = (choice.approx_gb + kv_cache_gb(choice, ctx) / 2
-                + RUNTIME_OVERHEAD_GB)
-        if need <= vram:
-            return ctx, "q8_0", False
-    # 3. KV у RAM: ваги (8.4 ГБ для 14B) лишаються на GPU, кеш — у системній.
-    for ctx in ladder:
-        need_ram = kv_cache_gb(choice, ctx) / 2 + RUNTIME_OVERHEAD_GB
-        if need_ram <= ram:
-            return ctx, "q8_0", True
-    return MIN_CTX, "q8_0", True
+    result = fit(profile, choice, target_ctx=target_ctx)
+    return result.plan.ctx_size, result.plan.cache_type, result.plan.kv_in_ram
 
 
 def plan_for(profile: HardwareProfile, choice: ModelChoice) -> LaunchPlan:
