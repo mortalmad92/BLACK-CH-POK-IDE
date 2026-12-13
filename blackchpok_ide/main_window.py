@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-02 operation-bound completion identity, report verified queue outcome instead of raw model success.
+# Remaining: main window full lifecycle, chat/runner event identity, preview/editor and all remaining UI sections; physical acceptance pending.
 """Головне вікно BlackChpok IDE у стилі сучасного агентного редактора.
 
 Розкладка повторює дизайн, до якого ми прагнемо:
@@ -7078,6 +7081,7 @@ class BlackChpokIDE(tk.Tk):
                     ok, text,
                     changed=files,
                     error=(text or reason or "крок завершився з помилкою"),
+                    operation_context=operation_context,
                 )
             elif ok:
                 self.task_queue.mark_done(task_id, text)
@@ -7085,9 +7089,12 @@ class BlackChpokIDE(tk.Tk):
                 self.task_queue.mark_failed(task_id, text or reason or "невідома помилка")
         finally:
             self.task_queue.on_change = saved
-        if ok:
+        completed=self.task_queue.get(task_id)
+        accepted=bool(completed is not None and completed.status==queue_engine.DONE
+                      and not completed.recovery_required and not self.task_queue.storage_fault)
+        if accepted:
             self._record_chat_gpu_telemetry_bg(text)
-        self._ui_call(self._after_task_finished, ok)
+        self._ui_call(self._after_task_finished,accepted)
 
     def _collect_changed_files(self, task_id: str) -> list[str]:
         """Return freshly verified recorded revisions, never paths inferred from prose."""

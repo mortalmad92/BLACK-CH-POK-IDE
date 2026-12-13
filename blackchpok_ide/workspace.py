@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: IDE-06 SEC-01 bounded editor reads, atomic backup and restore, skip linked files during indexing.
+# Scope: IDE-06 SEC-01 preserve trusted root spelling in bounded editor reads.
 """Робота з файлами робочої теки: безпечні шляхи, читання, запис, пошук."""
 
 from __future__ import annotations
@@ -113,7 +113,7 @@ def _read_file(path):
     # Explicit editor paths may be outside a workspace; this helper does
     # not grant workspace access. It refuses linked or oversized files.
     path=Path(path).absolute()
-    return read_bounded_bytes(path,path.parent.resolve(),limit=MAX_READ_BYTES)
+    return read_bounded_bytes(path,path.parent,limit=MAX_READ_BYTES)
 
 
 def _atomic_bytes(path,data,*,expected):

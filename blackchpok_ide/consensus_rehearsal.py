@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: CHAIN-02/03 validate bounded scalar event snapshot before opening-state verification and replay.
+# Scope: CHAIN-02 preserve denied-transfer semantics for malformed signed integer fields.
 """Deterministic v2 transfer-rule rehearsal, never connected to live consensus.
 
 The opening candidate is authenticated by the existing three-party rotation.
@@ -52,9 +52,9 @@ def replay(raw: bytes, receipt: dict, staged: dict, events: list[dict]) -> dict:
         for field, value in event.items():
             if field in ("sequence", "amount_micro_chpok"):
                 if type(value) is not int:
-                    raise ValueError("Invalid integer transfer field.")
+                    raise PermissionError("Invalid integer transfer field.")
             elif type(value) is not str or len(value)>256:
-                raise ValueError("Invalid text transfer field.")
+                raise PermissionError("Invalid text transfer field.")
         frozen.append(event)
     events = frozen
     candidate = opening_state.prepare(raw, receipt, staged)

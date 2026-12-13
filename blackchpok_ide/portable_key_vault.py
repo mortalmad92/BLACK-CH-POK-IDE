@@ -1,5 +1,6 @@
-# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: SEC-01 reject linked vault directory components and verify exact encrypted copy reads.
+# CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
+# Scope: SEC-01/02 preserve encrypted reader error contract for unavailable copies without plaintext fallback.
+# Remaining: full portable vault publication, revision selection and recovery audit; runtime checks pending.
 """Portable encrypted key format and non-destructive encrypted-copy staging.
 
 This module does not discover or migrate live keys automatically. The caller
@@ -88,7 +89,10 @@ def _destination(directory: Path, kind: str) -> Path:
 def _read(path: Path) -> bytes:
     path=Path(path)
     from .skill_security import read_bounded_bytes
-    raw=read_bounded_bytes(path,path.parent,limit=_MAX_ENVELOPE_BYTES)
+    try:
+        raw=read_bounded_bytes(path,path.parent,limit=_MAX_ENVELOPE_BYTES)
+    except FileNotFoundError as exc:
+        raise ValueError("Encrypted key copy unavailable.") from exc
     if not raw or len(raw)>_MAX_ENVELOPE_BYTES:
         raise ValueError("Encrypted key file too large.")
     return raw

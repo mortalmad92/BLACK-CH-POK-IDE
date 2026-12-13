@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: SEC-01 bounded normalization and scan lines, exact source revision including link metadata, portable skill aliases.
+# Scope: SEC-01 stable bounded file read across Windows short paths and POSIX root aliases; preserve link rejection.
 """BlackChpok Guardian: bounded static checks for untrusted skill text and commands.
 
 This is a conservative first-line policy, not a malware verdict, sandbox, or
@@ -72,11 +72,21 @@ def skill_findings(text: str) -> tuple[str, ...]:
 
 def checked_skill_path(path: Path, root: Path) -> Path:
     """Reject paths outside the workspace and symlink/reparse-point components."""
-    root = Path(root).resolve(strict=True)
-    candidate = Path(os.path.abspath(path))
-    # Compare the lexical path first; do not follow an outside symlink to enter.
-    relative = candidate.relative_to(root)
-    current = root
+    # The caller supplies the trusted root. Keep its original spelling for
+    # lexical containment (Windows 8.3 names, macOS /var), then resolve only
+    # that root, not the untrusted child path.
+    lexical_root=Path(os.path.abspath(root))
+    root=lexical_root.resolve(strict=True)
+    candidate=Path(os.path.abspath(path))
+    try:
+        relative=candidate.relative_to(lexical_root)
+    except ValueError:
+        try:
+            relative=candidate.relative_to(root)
+        except ValueError as exc:
+            raise PermissionError("skill-outside-workspace") from exc
+    candidate=root/relative
+    current=root
     for part in relative.parts:
         current /= part
         try:
@@ -95,7 +105,7 @@ def read_bounded_bytes(path: Path, root: Path, *, limit: int) -> bytes:
         raise ValueError("Invalid file read budget")
     candidate = checked_skill_path(path, root)
     def revision(info):
-        return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns,info.st_nlink,info.st_mode,getattr(info,"st_file_attributes",0))
+        return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns,info.st_nlink)
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     before = candidate.lstat()
     if not stat.S_ISREG(before.st_mode) or before.st_nlink!=1 or getattr(before,"st_file_attributes",0)&0x400:
@@ -111,8 +121,13 @@ def read_bounded_bytes(path: Path, root: Path, *, limit: int) -> bytes:
         after = os.fstat(stream.fileno())
         if revision(after)!=revision(opened):
             raise PermissionError("skill-file-changed")
-    current = checked_skill_path(candidate, root).lstat()
-    if revision(current)!=revision(after):
+    selected=checked_skill_path(path,root)
+    current=selected.lstat()
+    if (selected!=candidate or not stat.S_ISREG(current.st_mode)
+            or getattr(current,"st_file_attributes",0)&0x400
+            or revision(current)!=revision(after)
+            or current.st_mode!=before.st_mode
+            or getattr(current,"st_file_attributes",0)!=getattr(before,"st_file_attributes",0)):
         raise PermissionError("skill-file-changed")
     if len(data) > limit or len(data) != after.st_size:
         raise PermissionError("file-size-limit-or-changed")

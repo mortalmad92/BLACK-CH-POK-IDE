@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: Fence diagnostic callbacks when widgets are destroyed and release failed worker slot.
+# Scope: NET-01 support headless scheduling hosts while fencing destroyed real Tk widgets.
 """Read-only Mainline DHT diagnostics shared by the IDE's Tk controls."""
 from __future__ import annotations
 
@@ -39,7 +39,8 @@ def check_dht(host: tk.Misc, status: tk.Label) -> None:
 
     def poll() -> None:
         try:
-            if not host.winfo_exists() or not status.winfo_exists():
+            exists=getattr(host,"winfo_exists",None)
+            if (callable(exists) and not exists()) or not status.winfo_exists():
                 stopped.set()
                 return
             if getattr(status, "_dht_worker", None) is not worker:

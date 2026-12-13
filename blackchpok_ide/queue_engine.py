@@ -1,6 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-02 queue admission, persistence, recovery-safe cleanup, ordering and cancellation guards.
-# Remaining: cross-process dispatch/result identity and atomic persistence; verify all legacy call sites before full acceptance.
+# Scope: IDE-02 queue recovery, strict completion persistence and fail-closed dispatch.
+# Remaining: cross-process atomicity, hot-sync reconciliation and full queue mutation/caller audit.
 """Черга завдань агента: послідовне виконання запитів без ручного запуску.
 
 Ідея: користувач складає список задач («прогнати тести», «оновити README»),
@@ -437,6 +437,7 @@ class TaskQueue:
                 from .config import write_json_atomic
 
                 if self._storage_fault or self._revision()!=self._disk_revision:
+                    self._storage_fault=True
                     raise OSError("Queue storage requires reconciliation")
                 if len(self.tasks)>MAX_QUEUE_TASKS or len(json.dumps(payload,ensure_ascii=False,indent=2,default=str,allow_nan=False).encode("utf-8"))>MAX_QUEUE_BYTES:
                     raise OSError("Queue storage limit")
@@ -456,6 +457,7 @@ class TaskQueue:
                 return True
             except (OSError,ValueError,TypeError,RecursionError) as exc:
                 self.paused=True
+                self._storage_fault=True
                 LOG.warning("Не вдалось зберегти чергу: %s", type(exc).__name__)
                 if strict:
                     raise OSError("Queue persistence unavailable") from exc
@@ -601,13 +603,14 @@ class TaskQueue:
         except Exception:
             pass
 
-    def _changed(self) -> None:
-        self.save()
+    def _changed(self) -> bool:
+        saved=self.save()
         if self.on_change:
             try:
                 self.on_change()
             except Exception:  # noqa: BLE001 - інтерфейс не має ламати чергу
                 LOG.debug("on_change впав", exc_info=True)
+        return saved
 
     # ── додавання ──────────────────────────────────────────────────────────
     def add(self, text: str, *, skill: str = "", use_skills: bool = True,
@@ -1188,19 +1191,46 @@ class TaskQueue:
         self._changed()
         return True
 
-    def mark_done(self, task_id: str, result: str = "") -> None:
-        task = self.get(task_id)
-        if task is None:
-            return
+    def mark_done(self, task_id: str, result: str = "") -> bool:
+        with self._save_lock:
+            return self._mark_done(task_id,result)
+
+    def _mark_done(self,task_id,result):
+        task=self.get(task_id)
+        if task is None or self._storage_fault:
+            return False
+        if task.operation_scope:
+            summary=sanitize_operation_summary(task.operation_summary)
+            if (self.running_id!=task_id or not task.active
+                    or summary["status"]!="available" or summary["pending"] or summary["uncertain"]):
+                return False
         task.status = DONE
         task.recovery_required = False
         task.finished_at = time.time()
         task.result = (result or "")[:4000]
         task.current_step = ""
         task.add_history("done", "завершено")
-        if self.running_id == task_id:
-            self.running_id = ""
-        self._changed()
+        if self.running_id==task_id:
+            self.running_id=""
+        try:
+            self.save(strict=True)
+        except OSError:
+            task.status=PAUSED
+            task.recovery_required=True
+            task.error="Queue completion persistence unavailable"
+            task.add_history("paused",task.error)
+            if self.on_change:
+                try:
+                    self.on_change()
+                except Exception:
+                    LOG.debug("Queue callback failed",exc_info=True)
+            return False
+        if self.on_change:
+            try:
+                self.on_change()
+            except Exception:
+                LOG.debug("Queue callback failed",exc_info=True)
+        return True
 
     def mark_failed(self, task_id: str, error: str) -> None:
         task = self.get(task_id)

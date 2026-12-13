@@ -1,6 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-02 dispatch, receipt acceptance, scoped file evidence and retry/recovery guards.
-# Remaining: bind asynchronous completion callbacks to exact dispatch identities in main_window and runner; verify physical local execution.
+# Scope: IDE-02 completion identity and durable acceptance, preserve uncertainty on failed persistence.
+# Remaining: full asynchronous lifecycle and runner retry integration, real local model acceptance.
 """Виконавець плану: веде чергу крок за кроком реальними діями агента.
 
 Це «диригент» між трьома речами, які вже є в проєкті:
@@ -518,7 +518,7 @@ class QueueExecutor:
         self._changed()
 
     def finish(self, ok: bool, answer: str = "", *, changed: Iterable[str] = (),
-               error: str = "") -> None:
+               error: str = "", operation_context=None) -> None:
         """Агент завершив крок: перевіряємо результат і закриваємо статус.
 
         «Готово» ставимо лише тоді, коли перевірка підтвердила результат.
@@ -531,12 +531,12 @@ class QueueExecutor:
         залежні. Тепер даємо ОДНУ повторну спробу з коригувальною
         підказкою — але лише якщо ліміт спроб не вичерпано.
         """
-        task = self.current
-        self.current_id = ""
-        if task is None:
+        task=self.current
+        if task is None or not task.active or self.queue.running_id!=task.id:
             return
-        if not task.active or self.queue.running_id!=task.id:
+        if task.operation_scope and (operation_context is None or self.queue.operation_task(operation_context) is not task):
             return
+        self.current_id=""
         if task.operation_scope or task.result_files:
             # Keep actual partial effects even when the turn fails. Historical
             # text and a caller's guessed filenames cannot enter this ledger.
@@ -581,8 +581,12 @@ class QueueExecutor:
         if verdict.ok:
             if verdict.files and not task.files_changed:
                 task.files_changed = list(verdict.files)
-            self.queue.mark_done(task.id, answer)
-            self._notify(f"Крок {self._label(task)} завершено.")
+            if self.queue.mark_done(task.id,answer):
+                self._notify(f"Крок {self._label(task)} завершено.")
+            else:
+                task.recovery_required=True
+                self.queue.mark_paused(task.id,"Queue completion not confirmed")
+                self._notify("Результат потребує відновлення / Completion requires recovery")
         else:
             # Не підтверджений результат. Спершу пробуємо ОДИН раз
             # повторити з прямою підказкою — локальні моделі часто
