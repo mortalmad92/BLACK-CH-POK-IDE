@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-02/05 SEC-01 native prompt admission and terminal tool dispatch.
-# Remaining: multimodal prefill, model lifecycle/concurrency, cancellation latency and physical GPU acceptance.
+# Pass 62: model/context/projector lifetime ownership across generation and embeddings.
+# Remaining: bridge/API selection atomicity, read-only handle access, prefill cancellation and physical GPU acceptance.
 """Ядро власного рушія: завантаження моделі, генерація, streaming, скасування.
 
 Це серце BLACKCHPOK NATIVE INFERENCE ENGINE. Тут немає жодного зовнішнього
@@ -31,6 +32,7 @@ import logging
 import os
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
@@ -636,6 +638,7 @@ class NativeEngine:
         self.model: LoadedModel | None = None
         self.context: EngineContext | None = None
         self._lock = threading.RLock()
+        self._active_operation = ""
         self._formatter: Any = None
         #: Кеш діалекту інструментів: ``(id(моделі), Dialect)``. Рахуємо один
         #: раз на модель — шаблон у пам'яті не змінюється.
@@ -685,8 +688,32 @@ class NativeEngine:
     def model_path(self) -> str:
         return str(self.model.path) if self.model else ""
 
+    @contextmanager
+    def _model_access(self, operation: str, *, wait: bool = True):
+        """Own the model/context/projector before dereferencing native handles."""
+        acquired=self._lock.acquire(blocking=wait)
+        if not acquired:
+            raise EngineError("Native engine is busy; cancel the active request first")
+        try:
+            # RLock admits the same thread: callbacks must not reenter native
+            # generation or free the handles held by the outer request.
+            if getattr(self,"_active_operation",""):
+                raise EngineError("Native engine operation already active")
+            self._active_operation=operation
+            try:
+                yield
+            finally:
+                self._active_operation=""
+        finally:
+            self._lock.release()
+
     def load(self, path: str | Path, options: LoadOptions | None = None, *,
              on_progress: Callable[[str], None] | None = None) -> dict[str, Any]:
+        with self._model_access("load",wait=False):
+            return self._load_locked(path,options,on_progress=on_progress)
+
+    def _load_locked(self, path: str | Path, options: LoadOptions | None = None, *,
+                     on_progress: Callable[[str], None] | None = None) -> dict[str, Any]:
         """Завантажити модель; попередню вивантажити.
 
         Якщо рушій не зміг виділити пам'ять (OOM), контекст зменшується
@@ -722,7 +749,7 @@ class NativeEngine:
             settings.n_threads_batch = settings.n_threads
 
         with self._lock:
-            self.unload()
+            self._unload_locked()
             report = None
             try:
                 report = inspect_mod.inspect(target)
@@ -782,66 +809,35 @@ class NativeEngine:
             raise EngineError(f"Модель не завантажилась: {last_error}")
 
     def unload(self) -> bool:
-        v = getattr(self, "_vision", None)
-        if v is not None:
-            v.free()
-            self._vision = None
-        """Вивантажити модель і звільнити пам'ять.
+        """Release native handles only when no request owns them."""
+        with self._model_access("unload",wait=False):
+            return self._unload_locked()
 
-        ── ЧОМУ НЕ ЛИШЕ ``self._lock`` ─────────────────────────────────────
-        Генерація виконується у ФОНОВОМУ потоці агента й тримає
-        ``context._lock`` (див. ``generate_stream`` і ``_decode_chunk``), а
-        не ``engine._lock``. Тому ``unload`` із головного потоку (закриття
-        вікна, простій, зміна моделі) звільняв контекст ПІД ЧАС декодування:
-
-            D:/a/llama.cpp/src/llama-kv-cache.cpp:735:
-            GGML_ASSERT(seq_id >= 0 && (size_t) seq_id < seq_to_stream.size())
-            failed
-
-        Це аварія ВСЬОГО процесу (0xC0000409), не виняток Python: вона
-        вбивала IDE під час автономного режиму. Перевірено faulthandler-ом:
-        потік ``Thread-13 (_run)`` у ``_decode_chunk`` і головний потік у
-        ``EngineContext.free`` одночасно.
-
-        Тепер порядок такий:
-
-        1. просимо генерацію зупинитись (``cancel``) — інакше чекали б
-           повний хід;
-        2. беремо ``context._lock`` — дочікуємось, поки поточний
-           ``llama_decode`` завершиться;
-        3. лише тоді звільняємо.
-
-        Порядок блокувань узгоджений зі всіма іншими місцями:
-        ``engine._lock`` → ``context._lock``.
-        """
-        with self._lock:
-            context = self.context
-            model = self.model
-            if context is not None:
-                # 1. Зупинити роботу, яка вже йде.
-                try:
-                    context.cancel()
-                except Exception:                  # noqa: BLE001
-                    LOG.debug("Скасування перед вивантаженням не вдалось",
-                              exc_info=True)
-                # 2. Дочекатись завершення поточного декодування.
-                lock = getattr(context, "_lock", None)
-                if lock is not None:
-                    with lock:
-                        context.free()
-                else:
-                    context.free()
-            if model is not None:
-                model.free()
-                self._stats["unloads"] += 1
-            had = model is not None
-            self.model = None
-            self.context = None
-            self._formatter = None
-            self._dialect_cache = None
-            if had:
-                gc.collect()
-            return had
+    def _unload_locked(self) -> bool:
+        context=self.context
+        model=self.model
+        vision=getattr(self,"_vision",None)
+        if context is not None:
+            context.cancel()
+            with context._lock:
+                if vision is not None:
+                    vision.free()
+                    self._vision=None
+                context.free()
+        elif vision is not None:
+            vision.free()
+            self._vision=None
+        if model is not None:
+            model.free()
+            self._stats["unloads"]+=1
+        had=model is not None
+        self.model=None
+        self.context=None
+        self._formatter=None
+        self._dialect_cache=None
+        if had:
+            gc.collect()
+        return had
 
     def describe(self) -> dict[str, Any]:
         """Опис завантаженої моделі (фактичні числа з рушія)."""
@@ -926,24 +922,35 @@ class NativeEngine:
                  should_stop: Callable[[], bool] | None = None,
                  stop: tuple[str, ...] | None = None) -> GenerationResult:
         """Згенерувати відповідь (блокуюче); токени йдуть у ``on_text``."""
-        result = GenerationResult(model=self.model_path)
-        for chunk in self.generate_stream(
-                messages, params=params, tools=tools, should_stop=should_stop,
-                stop=stop):
-            if chunk.text:
-                result.text += chunk.text
-                if on_text is not None:
-                    on_text(chunk.text)
-            if chunk.reasoning and on_reasoning is not None:
-                on_reasoning(chunk.reasoning)
-            if chunk.done:
-                result.stats = chunk.stats
-                result.finish_reason = chunk.finish_reason
-                result.tokens = chunk.tokens
-                result.tool_calls = chunk.tool_calls
-        return result
+        with self._lock:
+            result = GenerationResult(model=self.model_path)
+            for chunk in self.generate_stream(
+                    messages, params=params, tools=tools, should_stop=should_stop,
+                    stop=stop):
+                if chunk.text:
+                    result.text += chunk.text
+                    if on_text is not None:
+                        on_text(chunk.text)
+                if chunk.reasoning and on_reasoning is not None:
+                    on_reasoning(chunk.reasoning)
+                if chunk.done:
+                    result.stats = chunk.stats
+                    result.finish_reason = chunk.finish_reason
+                    result.tokens = chunk.tokens
+                    result.tool_calls = chunk.tool_calls
+            return result
 
     def generate_stream(self, messages: list[dict] | str, *,
+                        params: SamplingParams | None = None,
+                        tools: list[dict] | None = None,
+                        should_stop: Callable[[], bool] | None = None,
+                        stop: tuple[str, ...] | None = None,
+                        known_tools: Iterable[str] | None = None) -> Iterator["StreamChunk"]:
+        with self._model_access("generate"):
+            yield from self._generate_stream_locked(messages,params=params,tools=tools,
+                should_stop=should_stop,stop=stop,known_tools=known_tools)
+
+    def _generate_stream_locked(self, messages: list[dict] | str, *,
                         params: SamplingParams | None = None,
                         tools: list[dict] | None = None,
                         should_stop: Callable[[], bool] | None = None,
@@ -996,6 +1003,10 @@ class NativeEngine:
         started = time.perf_counter()
         with context._lock:                            # noqa: SLF001 - спільний м'ютекс
             context.reset_cancel()
+            if should_stop is not None and should_stop():
+                stats.cancelled=True
+                yield StreamChunk(done=True,stats=stats,finish_reason="cancelled")
+                return
             skip = context.cache.prepare(prompt_tokens) if context.cache and not image_blobs else 0
             # Випадок «промпт повністю в кеші»: декодувати нічого, але й
             # логітів для семплінгу тоді немає. Тому відкочуємось на один
@@ -1305,6 +1316,11 @@ class NativeEngine:
     # ── embeddings ────────────────────────────────────────────────────────
     def embed(self, texts: list[str], *, normalize: bool = True,
               batch_size: int = 8) -> list[list[float]]:
+        with self._model_access("embed"):
+            return self._embed_locked(texts,normalize=normalize,batch_size=batch_size)
+
+    def _embed_locked(self, texts: list[str], *, normalize: bool = True,
+                      batch_size: int = 8) -> list[list[float]]:
         """Локальні вектори тією самою моделлю (mean pooling).
 
         Чому mean pooling, а не «останній токен»: у генеративних моделях

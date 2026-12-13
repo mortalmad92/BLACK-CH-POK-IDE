@@ -1254,3 +1254,75 @@ class NativeVisionAdmissionTests(unittest.TestCase):
         from blackchpok_ide.native import vision
         raw=ImagePreparationSafetyTests.png(100000,100000,b"x")
         self.assertEqual(vision._decode_to_rgb(raw),(0,0,b""))
+
+
+class NativeLifetimeBoundaryTests(unittest.TestCase):
+    def test_explicit_paths_with_same_basename_are_not_same_model(self):
+        from blackchpok_ide.native import bridge
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            a=root/"one"/"model.gguf"
+            b=root/"two"/"model.gguf"
+            for path in (a,b):
+                path.parent.mkdir()
+                path.touch()
+            self.assertFalse(bridge.same_model(str(a),str(b)))
+            self.assertTrue(bridge.same_model(str(a),str(a)))
+            self.assertTrue(bridge.same_model(str(a),"model"))
+
+    def test_native_handles_cannot_be_freed_while_stream_is_active(self):
+        from blackchpok_ide.native import engine
+        rt=engine.NativeEngine()
+        rt.model=Mock()
+        rt.context=SimpleNamespace(_lock=threading.RLock(),cancel=Mock(),free=Mock())
+        rt._vision=Mock()
+        def chunks(*args,**kwargs):
+            yield engine.StreamChunk(text="fixture")
+        with patch.object(rt,"_generate_stream_locked",side_effect=chunks):
+            stream=rt.generate_stream("fixture")
+            self.assertEqual(next(stream).text,"fixture")
+            with self.assertRaises(engine.EngineError):
+                rt.unload()
+            errors=[]
+            def unload():
+                try:
+                    rt.unload()
+                except engine.EngineError as exc:
+                    errors.append(str(exc))
+            worker=threading.Thread(target=unload)
+            worker.start()
+            worker.join(2)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(len(errors),1)
+            rt._vision.free.assert_not_called()
+            rt.context.free.assert_not_called()
+            vision,context,model=rt._vision,rt.context,rt.model
+            stream.close()
+            self.assertTrue(rt.unload())
+            vision.free.assert_called_once()
+            context.free.assert_called_once()
+            model.free.assert_called_once()
+
+    def test_embedding_and_generation_cannot_reenter_same_context(self):
+        from blackchpok_ide.native import engine
+        rt=engine.NativeEngine()
+        with rt._model_access("fixture"):
+            with self.assertRaises(engine.EngineError):
+                next(rt.generate_stream("fixture"))
+            with self.assertRaises(engine.EngineError):
+                rt.embed(["fixture"])
+        self.assertEqual(rt._active_operation,"")
+
+    def test_stream_exception_releases_lifetime_ownership(self):
+        from blackchpok_ide.native import engine
+        rt=engine.NativeEngine()
+        def fail(*args,**kwargs):
+            yield engine.StreamChunk(text="fixture")
+            raise engine.EngineError("fixture failure")
+        with patch.object(rt,"_generate_stream_locked",side_effect=fail):
+            stream=rt.generate_stream("fixture")
+            next(stream)
+            with self.assertRaises(engine.EngineError):
+                next(stream)
+        self.assertEqual(rt._active_operation,"")
+        self.assertFalse(rt.unload())

@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from pathlib import Path
@@ -76,25 +77,23 @@ def pending_model() -> str:
 
 
 def same_model(loaded: str, wanted: str) -> bool:
-    """Чи це та сама модель: повний шлях, ім'я файлу або ключ без розширення."""
-    left = str(loaded or "").strip()
-    right = str(wanted or "").strip()
+    """Match explicit paths by identity; only bare keys may match a basename."""
+    left=str(loaded or "").strip()
+    right=str(wanted or "").strip()
     if not right:
         return True
     if not left:
         return False
-    a = Path(left)
-    b = Path(right)
-    names = {a.name.lower(), a.stem.lower()}
-    if b.name.lower() in names or b.stem.lower() in names:
-        return True
+    a,b=Path(left),Path(right)
+    explicit=b.is_absolute() or "/" in right or "\\" in right or bool(b.drive)
     try:
-        if a.exists() and b.exists() and a.resolve() == b.resolve():
-            return True
-    except OSError:
-        pass
-    return (left.replace("/", "\\").rstrip("\\").lower()
-            == right.replace("/", "\\").rstrip("\\").lower())
+        if explicit:
+            return os.path.normcase(str(a.resolve()))==os.path.normcase(str(b.resolve()))
+        if b.is_file():
+            return os.path.normcase(str(a.resolve()))==os.path.normcase(str(b.resolve()))
+        return os.path.normcase(right) in {os.path.normcase(a.name),os.path.normcase(a.stem)}
+    except (OSError,RuntimeError,ValueError):
+        return False
 
 
 def _ensure_loaded(model: str = "") -> NativeRuntime:
