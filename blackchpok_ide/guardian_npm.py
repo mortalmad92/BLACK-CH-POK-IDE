@@ -51,7 +51,7 @@ def _integrity(value) -> bool:
         return False
 
 
-def lock_findings(root: Path, manifest: dict) -> tuple[str, ...]:
+def lock_findings(root: Path, manifest: dict, *, lock_text: str | None = None) -> tuple[str, ...]:
     """Require registry-only locked dependencies when dependencies are declared."""
     if manifest.get("workspaces"):
         return ("npm-workspaces-review-required",)
@@ -71,7 +71,7 @@ def lock_findings(root: Path, manifest: dict) -> tuple[str, ...]:
     if not lock.exists() and not lock.is_symlink():
         return ("npm-lock-required",) if any(manifest.get(k) for k in _DEPENDENCY_FIELDS) else ()
     try:
-        raw = skill_security.read_bounded_text(lock, root)
+        raw = skill_security.read_bounded_text(lock, root) if lock_text is None else lock_text
         data = json.loads(raw, object_pairs_hook=_unique)
         if not isinstance(data, dict) or type(data.get("lockfileVersion")) is not int or data["lockfileVersion"] not in (2, 3):
             return ("npm-unsupported-lock",)

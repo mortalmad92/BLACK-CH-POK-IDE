@@ -584,6 +584,20 @@ class GuardianNpmArchiveTests(unittest.TestCase):
         with patch.object(scanner, "fetch_archive", side_effect=changed):
             self.assertFalse(scanner.audit(self.root).ok)
 
+    def test_snapshot_validation_rejects_invalid_integrity_even_if_disk_lock_is_valid(self):
+        import json
+        from blackchpok_ide.guardian_npm import lock_findings
+        deps = {"fixture": "1.0.0"}
+        raw, integrity = self.archive()
+        data = {"lockfileVersion": 3, "packages": {
+            "": {"dependencies": deps}, "node_modules/fixture": {
+                "resolved": "https://registry.npmjs.org/fixture/-/fixture.tgz",
+                "integrity": integrity}}}
+        (self.root / "package-lock.json").write_text(json.dumps(data), encoding="utf-8")
+        data["packages"]["node_modules/fixture"]["integrity"] = "sha512-invalid"
+        self.assertEqual(lock_findings(self.root, {"dependencies": deps}, lock_text=json.dumps(data)),
+                         ("npm-integrity-required",))
+
     def test_registry_redirect_is_not_followed(self):
         from blackchpok_ide import guardian_npm_artifacts as scanner
         from time import monotonic

@@ -13,6 +13,7 @@ import http.client
 import io
 import json
 import tarfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
@@ -153,10 +154,10 @@ def audit(root: Path) -> AuditResult:
         if not isinstance(manifest, dict):
             return AuditResult(False, 0, 0, "npm-invalid-manifest")
         lock_text = skill_security.read_bounded_text(root / "package-lock.json", root)
-        findings = guardian_npm.lock_findings(root, manifest)
+        findings = guardian_npm.lock_findings(root, manifest, lock_text=lock_text)
         if findings:
             return AuditResult(False, 0, 0, findings[0])
-        # Recheck the exact snapshot; lock_findings read the file separately.
+        # Validate and use the same immutable snapshot, then check for edits.
         if skill_security.read_bounded_text(root / "package-lock.json", root) != lock_text:
             return AuditResult(False, 0, 0, "npm-lock-changed")
         packages = json.loads(lock_text, object_pairs_hook=guardian_npm._unique)["packages"]
@@ -176,7 +177,9 @@ def audit(root: Path) -> AuditResult:
             if monotonic() >= deadline:
                 raise PermissionError("npm-audit-budget")
         if (skill_security.read_bounded_text(root / "package.json", root) != manifest_text
-                or skill_security.read_bounded_text(root / "package-lock.json", root) != lock_text):
+                or skill_security.read_bounded_text(root / "package-lock.json", root) != lock_text
+                or (root / "npm-shrinkwrap.json").exists()
+                or (root / "npm-shrinkwrap.json").is_symlink()):
             return AuditResult(False, checked, total, "npm-audit-input-changed")
         return AuditResult(True, checked, total, "npm-archives-reviewed")
     except PermissionError as exc:
@@ -187,5 +190,5 @@ def audit(root: Path) -> AuditResult:
             reason = "npm-audit-blocked"
         return AuditResult(False, checked, total, reason)
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, EOFError,
-            tarfile.TarError, http.client.HTTPException):
+            tarfile.TarError, http.client.HTTPException, zlib.error):
         return AuditResult(False, checked, total, "npm-audit-unavailable")
