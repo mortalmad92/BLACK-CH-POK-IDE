@@ -7646,7 +7646,7 @@ class BlackChpokIDE(tk.Tk):
                                     self.file_tree.refresh()
                                     self._auto_show_preview()
                                     live_url=polyglot_live.get_polyglot_live().notify_file_changed(
-                                        root_scope,target_f,authorize=self._polyglot_authorizer(chat_scope))
+                                        root_scope,target_f,**self._polyglot_authorizer(chat_scope))
                                     if live_url and live_url not in str(getattr(self.live_preview, "url", "") or ""):
                                         self.live_preview.open_url(live_url)
                                 self._ui_call(_stream_polyglot_code)
@@ -7721,6 +7721,9 @@ class BlackChpokIDE(tk.Tk):
     def _on_permission_change(self, mode: str) -> None:
         """Режим дозволів змінився в композері — застосовуємо до агента й реєстру."""
         active = permissions.normalise_mode(mode)
+        if active != self.agent.permission_mode:
+            from .polyglot_live import clear_polyglot_selection
+            clear_polyglot_selection()
         self.agent.permission_mode = active
         self.settings.agent.permission_mode = active
         self.settings.save()
@@ -9120,7 +9123,7 @@ class BlackChpokIDE(tk.Tk):
                     f"Workspace: {root}\nFile: {target.relative_to(root)}\n"
                     f"SHA256: {digest}\nGUI: {gui}\n\n{source}")
             return self._confirm_guardian_tool(review) is True and active(root)
-        return authorize
+        return {"authorize": authorize, "validate": active}
 
     def _show_code_phrase_hook(self,user_text:str) -> None:
         low=(user_text or "").lower()
@@ -9143,7 +9146,7 @@ class BlackChpokIDE(tk.Tk):
         if latest is not None:
             self._auto_show_preview()
             url=polyglot_live.get_polyglot_live().notify_file_changed(
-                root,latest,authorize=self._polyglot_authorizer(self._active_chat_id()))
+                root,latest,**self._polyglot_authorizer(self._active_chat_id()))
             if url and url not in str(getattr(self.live_preview,"url","") or ""):
                 self.live_preview.open_url(url)
 

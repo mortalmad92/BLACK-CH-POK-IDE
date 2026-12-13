@@ -2,6 +2,7 @@
 # Scope: SEC-01 IDE-06 replace automatic execution with syntax-only notification and native per-revision approval; capability URL, origin checks, argv launch and bounded output.
 # Pass 39: generation-bound browser commands and capability revocation on context changes.
 # Pass 40: fence in-flight source notifications and repeat launch-input audits after approval.
+# Pass 41: mandatory live permission callback, irreversible shutdown, fail-closed process cleanup.
 # Remaining: Full native UI and compiler/GUI acceptance, child-process containment, dependency and workspace transition audit. Batch and unavailable native interpreters require managed terminal.
 from __future__ import annotations
 import hashlib
@@ -90,6 +91,8 @@ class PolyglotLiveServer:
         self._raw=b""
         self._code=""
         self._authorize=None
+        self._validate=None
+        self._closed=False
         self._generation=0
         self._rev=1
         self._auto_run=True  # compatibility: automatic syntax check ONLY
@@ -110,6 +113,8 @@ class PolyglotLiveServer:
 
     def ensure_started(self) -> str:
         with self._lock:
+            if self._closed:
+                return ""
             if self.running:
                 return self.url
             owner=self
@@ -228,8 +233,10 @@ class PolyglotLiveServer:
                     "status":self._status,"output":self._output,"rc_text":self._rc_text,
                     "ok":self._ok,"auto_run":self._auto_run,"code":self._code[:40000]}
 
-    def notify_file_changed(self,workspace:Path,file_path:Path,*,authorize=None) -> str:
+    def notify_file_changed(self,workspace:Path,file_path:Path,*,authorize=None,validate=None) -> str:
         with self._lock:
+            if self._closed:
+                return ""
             initial_generation=self._generation
         try:
             root,target,raw,code=self._source(workspace,file_path)
@@ -239,14 +246,17 @@ class PolyglotLiveServer:
                     self.clear_selection()
             return ""
         with self._lock:
-            if initial_generation!=self._generation:
+            if self._closed or initial_generation!=self._generation:
                 return ""
             url=self.ensure_started()
+            if not url:
+                return ""
             self._cancel.set()
             self._generation+=1
             self._workspace,self._current_file=root,target
             self._raw,self._code=raw,code
             self._authorize=authorize
+            self._validate=validate
             self._status="Перегляд коду / Read-only preview"
             self._output="Натисніть «Запустити» для одноразового дозволу / Run requires approval."
             self._rc_text=""
@@ -272,7 +282,7 @@ class PolyglotLiveServer:
             self._generation+=1
             if self._token:
                 self._token=secrets.token_urlsafe(32)
-            self._workspace=self._current_file=self._authorize=None
+            self._workspace=self._current_file=self._authorize=self._validate=None
             self._raw=b""
             self._code=""
             self._status="Перегляд недоступний / Preview unavailable"
@@ -294,11 +304,12 @@ class PolyglotLiveServer:
         try:
             with self._lock:
                 if (not self._current_file or not callable(self._authorize)
+                        or not callable(self._validate) or self._closed
                         or self._uncertain or not self.running):
                     self._run_lock.release()
                     return False
                 args=(self._generation,self._workspace,self._current_file,
-                      self._raw,self._authorize,allow_gui)
+                      self._raw,self._authorize,allow_gui,self._validate)
                 self._cancel.clear()
             threading.Thread(target=self._execute,args=args,daemon=True).start()
             return True
@@ -349,12 +360,19 @@ class PolyglotLiveServer:
                     guardian_launch.record_block("polyglot-npm",findings)
                     raise PermissionError("Guardian refused dependencies")
 
-    def _run_process(self,argv,cwd,env,*,gui=False):
+    @staticmethod
+    def _permission_current(validate,root):
+        try:
+            return callable(validate) and validate(root) is True
+        except Exception:
+            return False
+
+    def _run_process(self,argv,cwd,env,*,gui=False,permitted):
         from .agent_tools import _kill_process_tree
         options={"creationflags":getattr(subprocess,"CREATE_NEW_PROCESS_GROUP",0)} if os.name=="nt" else {"start_new_session":True}
         with self._lock:
-            if self._cancel.is_set():
-                raise PermissionError("Run canceled")
+            if self._closed or self._cancel.is_set() or not permitted():
+                raise PermissionError("Run canceled or permission revoked")
             process=subprocess.Popen(argv,cwd=str(cwd),env=env,shell=False,
                 stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL if gui else subprocess.PIPE,
                 stderr=subprocess.STDOUT,**options)
@@ -384,7 +402,7 @@ class PolyglotLiveServer:
             deadline=time.monotonic()+RUN_TIMEOUT
             reason=""
             while process.poll() is None:
-                if self._cancel.is_set() or overflow.is_set() or failed.is_set() or (not gui and time.monotonic()>=deadline):
+                if self._cancel.is_set() or not permitted() or overflow.is_set() or failed.is_set() or (not gui and time.monotonic()>=deadline):
                     reason="Stopped: cancellation, output or time limit"
                     _kill_process_tree(process.pid)
                     try:
@@ -403,26 +421,38 @@ class PolyglotLiveServer:
             output=chunks.decode("utf-8",errors="replace")
             if overflow.is_set() or failed.is_set():
                 reason="Stopped: output limit or read failure"
-            if reason or self._cancel.is_set():
+            if reason or self._cancel.is_set() or not permitted():
                 return False,output,reason or "Canceled"
             return process.returncode==0,output,f"exit={process.returncode}"
         finally:
-            if process.poll() is None:
-                _kill_process_tree(process.pid)
-                try:
-                    process.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    with self._lock:
+            try:
+                if process.poll() is None:
+                    _kill_process_tree(process.pid)
+                    try:
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=2)
+            except (OSError,subprocess.SubprocessError):
+                with self._lock:
+                    self._uncertain=True
+            finally:
+                with self._lock:
+                    if process.poll() is None or (reader is not None and reader.is_alive()):
                         self._uncertain=True
-            if process.stdout is not None and (reader is None or not reader.is_alive()):
-                process.stdout.close()
-            with self._lock:
-                if self._process is process:
-                    self._process=None
+                    elif self._process is process:
+                        self._process=None
+                if process.stdout is not None and (reader is None or not reader.is_alive()):
+                    process.stdout.close()
 
-    def _execute(self,generation,root,target,raw,authorize,allow_gui):
+    def _execute(self,generation,root,target,raw,authorize,allow_gui,validate):
+        def permitted():
+            return self._permission_current(validate,root)
+
         try:
             self._current(generation,root,target,raw)
+            if not permitted():
+                raise PermissionError("Run permission revoked")
             source=raw.decode("utf-8-sig")
             findings=guardian_launch.text_findings(source)
             if findings:
@@ -445,6 +475,8 @@ class PolyglotLiveServer:
             env.update(PYTHONUTF8="1",GOPROXY="off",GOSUMDB="off",GOTOOLCHAIN="local")
             self._audit_dependencies(root,target,ext)
             digest=hashlib.sha256(raw).hexdigest()
+            if not permitted():
+                raise PermissionError("Run permission revoked")
             self._report(generation,True,"Потрібна згода / Approval required")
             if authorize(root,target,digest,source,allow_gui) is not True:
                 raise PermissionError("Run not approved")
@@ -454,6 +486,8 @@ class PolyglotLiveServer:
                     or self._interpreter_revision(tool)!=tool_revision):
                 raise PermissionError("Interpreter changed; request new approval")
             self._current(generation,root,target,raw)
+            if not permitted():
+                raise PermissionError("Run permission revoked")
             self._report(generation,True,"Виконується / Running")
             with tempfile.TemporaryDirectory(prefix="chpok-preview-") as folder:
                 artifact=str(Path(folder)/("preview.exe" if os.name=="nt" else "preview"))
@@ -461,7 +495,7 @@ class PolyglotLiveServer:
                     argv=[tool,str(target),"-o",artifact]
                     if ext in (".cpp",".cc"):
                         argv.insert(1,"-std=c++17")
-                    ok,output,rc=self._run_process(argv,target.parent,env)
+                    ok,output,rc=self._run_process(argv,target.parent,env,permitted=permitted)
                     if not ok:
                         self._report(generation,False,"Компіляцію не підтверджено / Compile failed",output,rc)
                         return
@@ -475,17 +509,18 @@ class PolyglotLiveServer:
                     argv=[tool,"-NoProfile","-NonInteractive","-File",str(target)]
                 else:
                     argv=[tool,str(target)]
-                ok,output,rc=self._run_process(argv,target.parent,env,gui=allow_gui)
+                ok,output,rc=self._run_process(argv,target.parent,env,gui=allow_gui,permitted=permitted)
             self._report(generation,ok,"Готово / Finished" if ok else "Зупинено / Not confirmed",
                          output or "(empty output)",rc)
-        except (OSError,ValueError,RuntimeError,KeyError,TypeError) as exc:
+        except (OSError,ValueError,RuntimeError,KeyError,TypeError,subprocess.SubprocessError) as exc:
             self._report(generation,False,"Відхилено / Refused",str(exc)[:500])
         finally:
             self._run_lock.release()
 
     def close(self):
-        self.clear_selection()
         with self._lock:
+            self._closed=True
+            self.clear_selection()
             server=self._httpd
             self._httpd=None
             self._token=""

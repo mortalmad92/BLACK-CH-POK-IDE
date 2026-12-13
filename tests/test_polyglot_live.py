@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
-# Scope: SEC-01 IDE-06 regression checks for no automatic execution, denied browser authority and source revision changes.
+# Scope: SEC-01 IDE-06 regression checks for no automatic execution, browser authority, source/dependency/interpreter revisions, permission revocation and shutdown.
 # Remaining: Actual native UI approval, real compilers and process teardown need physical tests.
 """Regression checks for the local Polyglot preview execution boundary."""
 import sys
@@ -122,7 +122,7 @@ class PolyglotApprovalTests(unittest.TestCase):
                 patch.object(self.server,"_run_process") as spawn:
             self.server._run_lock.acquire()
             self.server._execute(generation,self.root.resolve(),script.resolve(),
-                                 self.server._raw,lambda *args: True,False)
+                                 self.server._raw,lambda *args: True,False,lambda root: True)
             self.assertEqual(audit.call_count,2)
             spawn.assert_not_called()
         self.assertIn("Guardian refused dependencies",self.server.snapshot()["output"])
@@ -135,6 +135,48 @@ class PolyglotApprovalTests(unittest.TestCase):
                 patch.object(self.server,"_run_process") as spawn:
             self.server._run_lock.acquire()
             self.server._execute(self.server._generation,self.root.resolve(),self.path.resolve(),
-                                 self.server._raw,lambda *args: True,False)
+                                 self.server._raw,lambda *args: True,False,lambda root: True)
             spawn.assert_not_called()
         self.assertIn("Interpreter changed",self.server.snapshot()["output"])
+
+    def test_authorizer_without_live_permission_callback_cannot_run(self):
+        self.server.notify_file_changed(self.root,self.path,authorize=lambda *args: True)
+        with patch.object(self.server,"_execute") as execute:
+            self.assertFalse(self.server.execute_current())
+            execute.assert_not_called()
+
+    def test_permission_revoked_during_second_audit_refuses_launch(self):
+        self.server.notify_file_changed(self.root,self.path)
+        self.server._cancel.clear()
+        active=True
+        audits=0
+        def audit(*args):
+            nonlocal active,audits
+            audits+=1
+            if audits==2:
+                active=False
+        with patch.object(self.server,"_audit_dependencies",side_effect=audit), \
+                patch("blackchpok_ide.guardian_npm.environment_findings",return_value=()), \
+                patch.object(self.server,"_run_process") as spawn:
+            self.server._run_lock.acquire()
+            self.server._execute(self.server._generation,self.root.resolve(),self.path.resolve(),
+                                 self.server._raw,lambda *args: True,False,lambda root: active)
+            spawn.assert_not_called()
+        self.assertEqual(audits,2)
+        self.assertIn("permission revoked",self.server.snapshot()["output"])
+
+    def test_process_gate_checks_live_permission_before_spawn(self):
+        self.server.notify_file_changed(self.root,self.path)
+        self.server._cancel.clear()
+        with patch("blackchpok_ide.polyglot_live.subprocess.Popen") as spawn:
+            with self.assertRaises(PermissionError):
+                self.server._run_process([sys.executable],self.root,{},permitted=lambda: False)
+            spawn.assert_not_called()
+
+    def test_closed_server_cannot_restart_from_late_notification(self):
+        self.server.notify_file_changed(self.root,self.path)
+        self.server.close()
+        self.assertEqual(self.server.ensure_started(),"")
+        self.assertEqual(self.server.notify_file_changed(self.root,self.path),"")
+        self.assertFalse(self.server.running)
+        self.assertFalse(self.server.execute_current())
