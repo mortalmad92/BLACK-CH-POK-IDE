@@ -707,7 +707,7 @@ _STRINGS.update({
     "computer.select": {"uk": "Виберіть вікно зі списку.", "en": "Select a window from the list."},
     "computer.grant_prompt": {"uk": "Дозволити агенту вибрану ціль на один хід (до 15 хв)? Кожне читання й дія потребують окремого підтвердження. Вміст може потрапити в локальний контекст моделі; не дозволяйте доступ до секретів.", "en": "Grant this target for one turn (up to 15 min)? Each read and action requires separate approval. Content may enter local model context; do not allow access to secrets."},
     "computer.unavailable": {"uk": "Ціль або дозволи недоступні. Перевірте локальну Native-модель, активний чат, повний режим і доступність UI Automation.", "en": "Target or permission unavailable. Check native local model, active chat, full mode, and UI Automation availability."},
-    "computer.active": {"uk": "АКТИВНО — напишіть завдання в чаті агента", "en": "ACTIVE — enter the task in agent chat"},
+    "computer.active": {"uk": "АКТИВНО — введіть завдання нижче", "en": "ACTIVE — enter the task below"},
     "computer.selecting": {"uk": "Перевірка вибраної цілі…", "en": "Verifying selected target…"},
     "computer.stopped": {"uk": "ЗУПИНЕНО — керує користувач", "en": "STOPPED — user control"},
     "computer.revoked": {"uk": "ДОЗВІЛ ВІДКЛИКАНО — зупиніть сеанс перед новим завданням.", "en": "GRANT REVOKED — stop the session before a new task."},
@@ -722,4 +722,10 @@ _STRINGS.update({
 
 _STRINGS.update({
     "computer.image_notice": {"uk": "Перевірте точний знімок. Він буде переданий лише локальній Native-моделі. Якщо видно приватні дані або секрети, відхиліть.", "en": "Review this exact image before sending it to the local Native model. Reject if private data or secrets are visible."},
+})
+
+_STRINGS.update({
+    "computer.task": {"uk": "Завдання для локального агента (без історії чату)", "en": "Local agent task (not in chat history)"},
+    "computer.run": {"uk": "Виконати в дозволеній цілі", "en": "Run on approved target"},
+    "computer.use_panel": {"uk": "Активне керування ПК. Введіть завдання у панелі Computer Control або зупиніть сеанс.", "en": "Desktop control reserved. Enter the task in Computer Control or stop the session."},
 })

@@ -3038,7 +3038,16 @@ class ChatPanel(tk.Frame):
             return ""
         return self.input_box.get("1.0", "end-1c").strip()
 
+    def _desktop_reserved(self) -> bool:
+        runner = getattr(self, "runner", None)
+        session = getattr(runner, "desktop_session", None)
+        return bool(getattr(runner, "_desktop_turn", False) is True or
+                    (session is not None and session.status()["state"] != "stopped"))
+
     def _send_from_box(self) -> None:
+        if self._desktop_reserved():
+            self._note(i18n.tr("computer.use_panel"), kind="error")
+            return
         if self._maybe_slash():
             return
         text = self._composer_text()
@@ -3131,6 +3140,9 @@ class ChatPanel(tk.Frame):
         self._show_placeholder()
 
     def _queue_current(self) -> None:
+        if self._desktop_reserved():
+            self._note(i18n.tr("computer.use_panel"), kind="error")
+            return
         text = self._composer_text()
         if not text:
             self._note("Напиши задачу, щоб додати її в чергу.")
@@ -3342,6 +3354,9 @@ class ChatPanel(tk.Frame):
         # The task executor owns refused queue attempts. Never duplicate one
         # in the ordinary hot queue, where its recovery context would be lost.
         runner = getattr(self, "runner", None)
+        if ChatPanel._desktop_reserved(self):
+            self._note(i18n.tr("computer.use_panel"), kind="error")
+            return False
         if (plan_step or operation_context is not None) and runner is not None and runner.busy:
             return False
         # BlackChpok IDE 3.0.0

@@ -5038,7 +5038,8 @@ class BlackChpokIDE(tk.Tk):
                 or not getattr(agent, "tools_enabled", False)
                 or str(agent.llm_settings.base_url).rstrip("/") != "native://blackchpok"
                 or not str(agent.llm_settings.model or "").strip()
-                or getattr(agent, "_operation_context", None) is not None
+                or (getattr(agent, "busy", False) and
+                    not getattr(agent, "_desktop_turn", False))
                 or getattr(getattr(self, "autonomous_engine", None), "active", False)):
             return None
         chat_id = self._active_chat_id()

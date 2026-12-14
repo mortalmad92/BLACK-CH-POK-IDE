@@ -2578,12 +2578,10 @@ class AgentRunner:
             return False
         desktop = getattr(self, "desktop_session", None)
         desktop_state = desktop.status()["state"] if desktop is not None else "stopped"
-        desktop_turn = desktop_state == "active"
-        if desktop_state in ("selecting", "revoked") or (desktop_turn and (
-                fresh or operation_context is not None or not self.tools_enabled)):
-            self.events.put(AgentEvent("error", "Desktop session requires an explicit interactive agent turn."))
+        if desktop_state != "stopped":
+            self.events.put(AgentEvent("error", tr("computer.use_panel")))
             return False
-        self._desktop_turn = desktop_turn
+        self._desktop_turn = False
         if fresh:
             self.session.reset()
         else:
@@ -2653,8 +2651,7 @@ class AgentRunner:
         self._specs = {}
         self._observations = []
         # ── Профіль моделі ─────────────────────────────────────────────────
-        target = self._run_desktop_turn if desktop_turn else self._run
-        self._thread = threading.Thread(target=target,
+        self._thread = threading.Thread(target=self._run,
                                         args=(text, operation_context, runtime_selection), daemon=True)
         self._thread.start()
         return True
@@ -3679,10 +3676,6 @@ class AgentRunner:
         зникнути з поля зору моделі — він лише перестає займати місце
         повною схемою.
         """
-        desktop = getattr(self, "desktop_session", None)
-        if desktop is not None and desktop.status()["state"] == "active":
-            from .computer_use import schemas as desktop_schemas
-            return desktop_schemas()
         schemas = list(TOOL_SCHEMAS)
         # Пам'ять NEUROMESH: інструменти додаються лише якщо її підключено.
         schemas.extend(self.registry_memory_schemas())
@@ -5855,13 +5848,43 @@ class AgentRunner:
             LOG.debug("Semantic routing unavailable", exc_info=True)
             self._emit("status", "Модель не повернула валідний намір; використовую сумісний контекст.")
 
-    def _run_desktop_turn(self, text, operation_context, runtime_selection) -> None:
-        """Private native-only loop; never archive desktop observations or use general tools."""
+    def start_desktop(self, text: str, notify) -> bool:
+        """Explicit panel-only entry; never use normal chat state or task queues."""
+        from . import computer_use_agent, runtime
+        desktop = getattr(self, "desktop_session", None)
+        if (self.busy or desktop is None or desktop.status()["state"] != "active"
+                or not self.tools_enabled or self.permission_mode != permissions.FULL
+                or not callable(notify) or not isinstance(text, str)
+                or not text.strip() or len(text) > computer_use_agent.MAX_REQUEST):
+            return False
+        selection = runtime.RuntimeSelection.capture(self.llm_settings)
+        if selection.base_url.rstrip("/") != "native://blackchpok":
+            return False
+        self._cancel.clear()
+        self._desktop_turn = True
+        self._thread = threading.Thread(target=self._run_desktop_turn,
+                                        args=(text, notify, selection), daemon=True)
+        try:
+            self._thread.start()
+        except Exception:
+            self._desktop_turn = False
+            desktop.stop()
+            return False
+        return True
+
+    def _run_desktop_turn(self, text, notify, runtime_selection) -> None:
+        """Private native-only loop; all output goes to the panel, not chat events."""
         from . import computer_use_agent, runtime, provider_adapters
         desktop = self.desktop_session
+        summary = tr("computer.unconfirmed")
         ok = False
+        def publish(kind, message):
+            try:
+                notify(kind, message)
+            except Exception:
+                pass
         try:
-            if operation_context is not None or runtime_selection.base_url.rstrip("/") != "native://blackchpok":
+            if runtime_selection.base_url.rstrip("/") != "native://blackchpok":
                 raise computer_use_agent.DesktopTurnError("Native interactive desktop only")
             def guard():
                 if (self._cancel.is_set() or desktop.status()["state"] != "active"
@@ -5877,37 +5900,32 @@ class AgentRunner:
             prepare = getattr(self, "prepare_runtime", None)
             if not callable(prepare):
                 raise computer_use_agent.DesktopTurnError("Verified local runtime unavailable")
-            self._prepare_native_context(client)
+            from .native import bridge
+            bridge.prepare_context(client.model)
             guard()
             ready = prepare(runtime_selection, self._cancel.is_set)
             if not isinstance(ready, runtime.ModelReadiness) or not ready.ok:
                 raise computer_use_agent.DesktopTurnError("Local model not ready")
             guard()
-            self._emit("status", tr("computer.turn_active"))
+            publish("status", tr("computer.turn_active"))
             outcome = computer_use_agent.run(
                 text, desktop, guard,
                 lambda messages, schemas: client.chat_stream(
                     messages, tools=schemas, max_tokens=768,
                     should_stop=lambda: self._cancel.is_set() or desktop.status()["state"] != "active"),
                 computer_use_agent.image_parts,
-                lambda name, success: self._emit("status", tr(
+                lambda name, success: publish("status", tr(
                     "computer.tool_ok" if success else "computer.tool_failed", tool=name)),
             )
-            self._last_answer = outcome.summary
+            summary = outcome.summary
             ok = outcome.ok
-            if not ok:
-                self._error = tr("computer.unconfirmed")
-            self._emit("assistant", self._last_answer, final=True)
         except Exception:
-            # Never log a model reply, window text, input, screenshot path or backend exception.
-            self._error = tr("computer.unconfirmed")
-            self._last_answer = self._error
-            self._emit("assistant", self._error, final=True)
+            # No model replies, window content or backend exceptions in ordinary logs.
+            pass
         finally:
             desktop.stop()
-            self.session.finish_image_turn()
-            # Dedicated turn has no project result/trace/memory/digest/queue finalizer.
-            self._emit("done", ok=ok, degraded=not ok)
+            self._desktop_turn = False
+            publish("done" if ok else "unconfirmed", summary)
 
     def _run(self, text: str,
              operation_context: task_operations.OperationContext | None = None,

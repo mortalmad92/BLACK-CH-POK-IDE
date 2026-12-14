@@ -159,6 +159,26 @@ class DesktopTests(unittest.TestCase):
 
 
 class DesktopAgentTests(unittest.TestCase):
+    def test_normal_start_cannot_consume_desktop_grant(self):
+        from blackchpok_ide.agent import AgentRunner
+        for state in ("active", "selecting", "revoked"):
+            runner = AgentRunner.__new__(AgentRunner)
+            runner._thread = None
+            runner.desktop_session = Mock()
+            runner.desktop_session.status.return_value = {"state": state}
+            runner.events = Mock()
+            self.assertFalse(runner.start("ordinary request"))
+            self.assertFalse(runner.busy)
+
+    def test_desktop_start_cannot_run_without_explicit_grant(self):
+        from blackchpok_ide.agent import AgentRunner
+        runner = AgentRunner.__new__(AgentRunner)
+        runner._thread = None
+        runner.desktop_session = Mock()
+        runner.desktop_session.status.return_value = {"state": "stopped"}
+        self.assertFalse(runner.start_desktop("synthetic", Mock()))
+        self.assertFalse(runner.busy)
+
     def response(self, name=None, raw="{}", *, reason="tool_calls"):
         return SimpleNamespace(finish_reason=reason,
             content="Observed state" if name is None else "",
