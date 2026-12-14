@@ -2579,7 +2579,7 @@ class AgentRunner:
         desktop = getattr(self, "desktop_session", None)
         desktop_state = desktop.status()["state"] if desktop is not None else "stopped"
         desktop_turn = desktop_state == "active"
-        if desktop_state == "selecting" or (desktop_turn and (
+        if desktop_state in ("selecting", "revoked") or (desktop_turn and (
                 fresh or operation_context is not None or not self.tools_enabled)):
             self.events.put(AgentEvent("error", "Desktop session requires an explicit interactive agent turn."))
             return False

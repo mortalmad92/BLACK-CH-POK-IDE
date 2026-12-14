@@ -72,6 +72,19 @@ class DesktopTests(unittest.TestCase):
         with self.assertRaises(DesktopError):
             self.observe()
 
+    def test_revocation_is_latched_until_explicit_stop(self):
+        self.grant()
+        self.scope = ("different", "project", "native")
+        self.assertEqual(self.session.status()["state"], "revoked")
+        self.scope = ("chat", "project", "native")
+        self.assertEqual(self.session.status()["state"], "revoked")
+        with self.assertRaises(DesktopError):
+            self.observe()
+        self.session.stop()
+        self.assertEqual(self.session.status()["state"], "stopped")
+        self.grant()
+        self.assertEqual(self.session.status()["state"], "active")
+
     def test_stop_during_approval(self):
         self.grant()
         snap = self.observe()

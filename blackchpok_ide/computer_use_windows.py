@@ -259,7 +259,6 @@ class WindowsBackend:
 
     def screenshot(self, binding):
         import win32gui
-        import win32ui
         from ctypes import wintypes
         from PIL import Image
         root = self._root(binding)
@@ -276,29 +275,59 @@ class WindowsBackend:
         if binding.choice.browser and not (0 <= crop[0] < crop[2] <= width
                                            and 0 <= crop[1] < crop[3] <= height):
             raise DesktopError("Browser document capture outside window")
-        dc = win32gui.GetWindowDC(hwnd)
+        user = ctypes.WinDLL("user32", use_last_error=True)
+        gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+        def api(lib, name, result, *args):
+            fn = getattr(lib, name)
+            fn.restype, fn.argtypes = result, args
+            return fn
+        handle = wintypes.HANDLE
+        get_dc = api(user, "GetWindowDC", handle, wintypes.HWND)
+        release_dc = api(user, "ReleaseDC", ctypes.c_int, wintypes.HWND, handle)
+        create_dc = api(gdi, "CreateCompatibleDC", handle, handle)
+        delete_dc = api(gdi, "DeleteDC", wintypes.BOOL, handle)
+        select = api(gdi, "SelectObject", handle, handle, handle)
+        delete = api(gdi, "DeleteObject", wintypes.BOOL, handle)
+        print_window = api(user, "PrintWindow", wintypes.BOOL, wintypes.HWND, handle, wintypes.UINT)
+
+        class BitmapInfoHeader(ctypes.Structure):
+            _fields_ = [("size", wintypes.DWORD), ("width", wintypes.LONG),
+                        ("height", wintypes.LONG), ("planes", wintypes.WORD),
+                        ("bits", wintypes.WORD), ("compression", wintypes.DWORD),
+                        ("image_size", wintypes.DWORD), ("xppm", wintypes.LONG),
+                        ("yppm", wintypes.LONG), ("used", wintypes.DWORD),
+                        ("important", wintypes.DWORD)]
+        create_dib = api(gdi, "CreateDIBSection", handle, handle,
+                         ctypes.POINTER(BitmapInfoHeader), wintypes.UINT,
+                         ctypes.POINTER(ctypes.c_void_p), handle, wintypes.DWORD)
+        dc = get_dc(hwnd)
         if not dc:
             raise DesktopError("Window DC unavailable")
-        source = memory = bitmap = None
-        previous = None
+        memory = bitmap = previous = None
         try:
-            source = win32ui.CreateDCFromHandle(dc)
-            memory = source.CreateCompatibleDC()
-            bitmap = win32ui.CreateBitmap()
-            bitmap.CreateCompatibleBitmap(source, width, height)
-            previous = memory.SelectObject(bitmap)
-            print_window = ctypes.WinDLL("user32", use_last_error=True).PrintWindow
-            print_window.argtypes = (wintypes.HWND, wintypes.HDC, wintypes.UINT)
-            print_window.restype = wintypes.BOOL
-            if not print_window(hwnd, memory.GetSafeHdc(), 2):
+            memory = create_dc(dc)
+            if not memory:
+                raise DesktopError("Window capture DC unavailable")
+            header = BitmapInfoHeader()
+            header.size = ctypes.sizeof(header)
+            header.width, header.height = width, -height  # top-down pixels
+            header.planes, header.bits = 1, 32
+            pixels = ctypes.c_void_p()
+            bitmap = create_dib(dc, ctypes.byref(header), 0, ctypes.byref(pixels), None, 0)
+            if not bitmap or not pixels.value:
+                raise DesktopError("Window capture bitmap unavailable")
+            previous = select(memory, bitmap)
+            if not previous or previous == ctypes.c_void_p(-1).value:
+                previous = None
+                raise DesktopError("Window capture bitmap selection failed")
+            if not print_window(hwnd, memory, 2):
                 raise DesktopError("Window capture unavailable; no desktop fallback")
-            raw = bitmap.GetBitmapBits(True)
+            raw = ctypes.string_at(pixels, width * height * 4)
             image = Image.frombuffer("RGB", (width, height), raw, "raw", "BGRX", 0, 1)
             if binding.choice.browser:
                 image = image.crop(crop)
             if all(lo == hi for lo, hi in image.getextrema()):
                 raise DesktopError("Blank window capture")
-            # Revalidate identity and crop after capture; never capture desktop.
             current = self._root(binding)
             if binding.choice.browser and self._wrap(current).rectangle() != rect:
                 raise DesktopError("Browser document moved")
@@ -308,13 +337,10 @@ class WindowsBackend:
             image.save(out, format="PNG")
             return out.getvalue()
         finally:
-            if memory is not None:
-                if previous is not None:
-                    memory.SelectObject(previous)
-                memory.DeleteDC()
-            if bitmap is not None:
-                win32gui.DeleteObject(bitmap.GetHandle())
-            if source is not None:
-                # The source HDC belongs to GetWindowDC, not CreateDC.
-                source.Detach()
-            win32gui.ReleaseDC(hwnd, dc)
+            if memory and previous:
+                select(memory, previous)
+            if memory:
+                delete_dc(memory)
+            if bitmap:
+                delete(bitmap)
+            release_dc(hwnd, dc)

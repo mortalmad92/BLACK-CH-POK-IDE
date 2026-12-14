@@ -15,6 +15,7 @@ class ComputerPanel(tk.Toplevel):
         self.host = host
         self.session = session
         self._choices = []
+        self._target_label = ""
         self._refreshing = False
         self._closed = False
         self.title(i18n.tr("computer.title"))
@@ -80,6 +81,7 @@ class ComputerPanel(tk.Toplevel):
             return
         try:
             lease = self.session.begin_grant()
+            self._target_label = choice.executable + " | " + self.session._safe_label(choice.title)
         except Exception:
             messagebox.showwarning(i18n.tr("computer.title"), i18n.tr("computer.unavailable"), parent=self)
             return
@@ -108,8 +110,13 @@ class ComputerPanel(tk.Toplevel):
             label = i18n.tr("computer.finishing")
         else:
             label = i18n.tr("computer." + state)
+        if state == "stopped" and not status["busy"]:
+            self._target_label = ""
+        if self._target_label:
+            label += "\n" + self._target_label
         self.state.configure(text=label)
         can_grant = state == "stopped" and not status["busy"] and not self._refreshing
+        self.list.configure(state="normal" if can_grant else "disabled")
         self.grant_button.configure(state="normal" if can_grant else "disabled")
         self.refresh_button.configure(state="normal" if can_grant else "disabled")
         rows = self.session.journal()[-16:]

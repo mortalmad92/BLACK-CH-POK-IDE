@@ -81,16 +81,24 @@ class DesktopSession:
         with self._lock:
             active = self._valid(self._lease)
             return {"state": "active" if active and self._binding is not None
-                    else "selecting" if active else "stopped",
+                    else "selecting" if active else "revoked" if self._lease else "stopped",
                     "busy": self._operation.locked() or
                     (self._outstanding is not None and not self._outstanding.is_set())}
 
     def _valid(self, lease):
-        try:
-            return bool(lease and lease == self._lease and self.clock() < self._expires
-                        and self._scope is not None and self.authority() == self._scope)
-        except Exception:
+        if not lease or lease != self._lease or self._scope is None:
             return False
+        try:
+            valid = self.clock() < self._expires and self.authority() == self._scope
+        except Exception:
+            valid = False
+        if not valid:
+            # Observed loss of authority cannot be undone by switching back.
+            self._scope = self._binding = None
+            self._revision = ""
+            self._nodes.clear()
+            self._record("session", "revoked")
+        return bool(valid)
 
     def _require(self, lease):
         with self._lock:
@@ -99,10 +107,12 @@ class DesktopSession:
 
     def stop(self):
         with self._lock:
+            had_lease = self._lease is not None
             self._lease = self._binding = self._scope = None
             self._revision = ""
             self._nodes.clear()
-        self._record("session", "stopped")
+            if had_lease:
+                self._record("session", "stopped")
 
     def begin_grant(self):
         """Called by the UI only, after the human selects and approves a target."""
@@ -129,6 +139,8 @@ class DesktopSession:
                 box["error"] = True
             finally:
                 done.set()
+                # Do not retain the previous operation's closures or result.
+                del call, box, done
 
     def _os(self, fn):
         with self._lock:

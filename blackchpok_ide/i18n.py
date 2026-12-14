@@ -710,6 +710,7 @@ _STRINGS.update({
     "computer.active": {"uk": "АКТИВНО — напишіть завдання в чаті агента", "en": "ACTIVE — enter the task in agent chat"},
     "computer.selecting": {"uk": "Перевірка вибраної цілі…", "en": "Verifying selected target…"},
     "computer.stopped": {"uk": "ЗУПИНЕНО — керує користувач", "en": "STOPPED — user control"},
+    "computer.revoked": {"uk": "ДОЗВІЛ ВІДКЛИКАНО — зупиніть сеанс перед новим завданням.", "en": "GRANT REVOKED — stop the session before a new task."},
     "computer.finishing": {"uk": "Завершується вже допущена операція; нові заблоковані.", "en": "Previously admitted operation finishing; new actions blocked."},
     "computer.journal": {"uk": "Журнал сеансу (без вмісту)", "en": "Session journal (no content)"},
     "computer.turn_active": {"uk": "Локальне керування: лише вибрана ціль.", "en": "Local desktop control: selected target only."},
