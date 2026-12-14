@@ -451,6 +451,17 @@ class WorkspaceDockTests(unittest.TestCase):
         McpPanel.restart(ui)
         ui._notify.assert_called_once()
 
+    def test_workspace_mcp_panel_delegates_to_review_controller(self):
+        from blackchpok_ide.mcp_panel import McpPanel
+        ui = SimpleNamespace(on_restart=Mock(), _notify=Mock(), _loading=False,
+                             manager=Mock())
+        McpPanel.load_from_workspace(ui)
+        ui.on_restart.assert_called_once_with()
+        ui.manager.start_all.assert_not_called()
+        ui.on_restart = None
+        McpPanel.load_from_workspace(ui)
+        ui._notify.assert_called_once()
+
     def test_mcp_catalog_expands_all_tools_and_survives_refresh(self):
         from blackchpok_ide import theme
         from blackchpok_ide.mcp_panel import McpPanel

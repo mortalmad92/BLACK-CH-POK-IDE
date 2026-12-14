@@ -396,7 +396,7 @@ class BlackChpokIDE(tk.Tk):
         #: Останній план, який склала модель (щоб показати/перепланувати).
         self._last_plan: list[task_planner.PlanStep] = []
         self._planning = False
-        self.mcp_manager = mcp_client.McpManager()
+        self.mcp_manager = mcp_client.McpManager(require_workspace_grant=True)
         # Наглядач MCP: періодично перевіряє, що сервери ЖИВІ, а не лише
         # «колись ініціалізувались». Без нього померлий або завислий сервер
         # лишався зі статусом «працює», і агент отримував помилки на кожному
@@ -3677,32 +3677,92 @@ class BlackChpokIDE(tk.Tk):
         self._load_mcp_async()
 
     def _load_mcp_async(self) -> None:
-        if not self.settings.mcp.enabled or self._mcp_busy:
+        if (not self.settings.mcp.enabled or not self.settings.mcp.auto_load_workspace
+                or self._mcp_busy or getattr(self, "_mcp_loaded", False)):
             return
-        # Позначаємо спробу: далі або ``_after_mcp``, або тихий вихід
-        # (немає конфігів) — в обох випадках повторний автозапуск не потрібен.
         self._mcp_loaded = True
-        root = Path(self.settings.workspace)
-        paths = mcp_panel.workspace_config_paths(root)
-        if not paths:
+        self._review_workspace_mcp()
+
+    def reload_mcp(self) -> None:
+        if self._mcp_busy:
+            self.set_status("Операція MCP вже виконується.")
             return
-        configs = mcp_client.McpManager.load_configs(paths)
-        configs = [c for c in configs if c.name not in set(self.settings.mcp.servers)]
-        if not configs:
+        self._review_workspace_mcp()
+
+    def _review_workspace_mcp(self) -> None:
+        """All startup and panel launch paths use one explicit host review."""
+        import json
+        from . import secrets
+        root = self._project_root()
+        if not self.settings.mcp.enabled or root is None:
+            self.set_status("MCP вимкнено або проєкт не вибрано.")
             return
+        root = root.resolve()
         self._mcp_busy = True
-        self.set_status(f"Підключаю MCP-сервери: {len(configs)}…")
-        # Наглядач має знати конфіги, щоб уміти перезапустити сервер.
         try:
-            self.mcp_watcher.remember(configs)
-        except Exception:  # noqa: BLE001 - наглядач не має ламати старт
-            LOG.debug("Конфіги MCP не передано наглядачу", exc_info=True)
+            configs = mcp_client.McpManager.load_workspace_configs(
+                root, mcp_panel.workspace_config_paths(root))
+            disabled = set(self.settings.mcp.servers)
+            configs = [c for c in configs if c.enabled and c.name not in disabled]
+            if not configs:
+                self.mcp_manager.revoke_workspace()
+                threading.Thread(target=self.mcp_manager.stop_revoked, daemon=True).start()
+                self.set_status("Немає дозволених MCP-серверів.")
+                self._mcp_busy = False
+                return
+            details = []
+            for config in configs:
+                # Escape control characters; omit environment values from UI.
+                record = config.to_dict()
+                record["env"] = sorted(record["env"])
+                details.append(secrets.redact(json.dumps(record, ensure_ascii=True)))
+            review = "\n\n".join(details)
+            if len(review) > 12000:
+                raise mcp_client.McpError("MCP review exceeds display budget")
+            approved = messagebox.askyesno(
+                "Guardian — MCP",
+                "Дозволити запуск зовнішніх процесів для цього проєкту? / "
+                "Allow external processes for this workspace?\n"
+                "Процеси матимуть права користувача; це не пісочниця. "
+                "Environment values are hidden; trust the source before approving.\n\n" + review,
+                default=messagebox.NO, icon=messagebox.WARNING, parent=self)
+            current = self._project_root()
+            if (approved is not True or current is None or current.resolve() != root
+                    or not self.settings.mcp.enabled or set(self.settings.mcp.servers) != disabled
+                    or getattr(self, "_closing", False)):
+                self._mcp_busy = False
+                self.set_status("Запуск MCP не дозволено.")
+                return
+            grant = self.mcp_manager.approve_workspace(root, configs)
+        except Exception:
+            self._mcp_busy = False
+            self.set_status("Конфігурація MCP недоступна або відхилена.")
+            return
+
+        def finished(statuses: dict[str, str], failed: bool = False) -> None:
+            self._mcp_busy = False
+            if not self.mcp_manager.workspace_grant_current(grant):
+                return
+            self._after_mcp(statuses)
+            if failed:
+                self.set_status("Помилка запуску MCP.")
 
         def work() -> None:
-            statuses = self.mcp_manager.start_all(configs)
-            self._ui_call(self._after_mcp, statuses)
+            try:
+                self.mcp_manager.stop_revoked()
+                statuses = self.mcp_manager.start_all(configs, grant=grant)
+            except Exception:
+                self._ui_call(finished, {}, True)
+            else:
+                self._ui_call(finished, statuses)
 
-        threading.Thread(target=work, daemon=True).start()
+        self.set_status("Підключаю дозволені MCP-сервери…")
+        try:
+            threading.Thread(target=work, daemon=True).start()
+        except Exception:
+            self.mcp_manager.revoke_workspace()
+            self._mcp_busy = False
+            self.set_status("Помилка запуску MCP.")
 
     def _after_mcp(self, statuses: dict[str, str]) -> None:
         self._mcp_busy = False
@@ -3711,47 +3771,11 @@ class BlackChpokIDE(tk.Tk):
         self.mcp_panel.refresh()
         self.set_status(f"MCP: працює {running} з {len(statuses)} · інструментів "
                         f"{len(self.mcp_manager.tool_catalog())}")
-        # Після старту вмикаємо наглядач: він перевірятиме ЖИВІСТЬ серверів,
-        # а не лише факт «initialize не впав». Без цього померлий сервер
-        # лишався зі статусом «працює».
         if statuses and not self.mcp_watcher.running:
             try:
                 self.mcp_watcher.start()
-            except Exception:  # noqa: BLE001 - наглядач необов'язковий
+            except Exception:
                 LOG.debug("MCP-наглядач не запустився", exc_info=True)
-
-    def reload_mcp(self) -> None:
-        if self._mcp_busy:
-            self.set_status("Операція MCP вже виконується.")
-            return
-        if not self.has_project():
-            self.set_status("Спершу відкрий проєкт для перезапуску MCP.")
-            return
-        root = Path(self.settings.workspace)
-        self._mcp_busy = True
-        self.set_status("Перезапускаю MCP-сервери…")
-
-        def failed(detail: str) -> None:
-            self._mcp_busy = False
-            self.mcp_panel.refresh()
-            self.set_status(f"Помилка перезапуску MCP: {detail}")
-
-        def work() -> None:
-            try:
-                configs = mcp_client.McpManager.load_configs(mcp_panel.workspace_config_paths(root))
-                configs = [c for c in configs if c.name not in set(self.settings.mcp.servers)]
-                self.mcp_manager.stop_all()
-                try:
-                    self.mcp_watcher.remember(configs)
-                except Exception:  # noqa: BLE001
-                    LOG.debug("Конфіги MCP не оновлено", exc_info=True)
-                statuses = self.mcp_manager.start_all(configs) if configs else {}
-                self._ui_call(self._after_mcp, statuses)
-            except Exception as exc:
-                LOG.exception("MCP restart failed")
-                self._ui_call(failed, str(exc))
-
-        threading.Thread(target=work, daemon=True).start()
 
     # ── агент і модель ─────────────────────────────────────────────────────
     def _on_model_changed(self) -> None:
@@ -8241,6 +8265,12 @@ class BlackChpokIDE(tk.Tk):
         from .polyglot_live import clear_polyglot_selection
         clear_polyglot_selection()
         self._revoke_computer()
+        if not chat_store.same_folder(str(self.settings.workspace), str(folder)):
+            manager = getattr(self, "mcp_manager", None)
+            if manager is not None:
+                manager.revoke_workspace()
+                threading.Thread(target=manager.stop_revoked, daemon=True).start()
+            self._mcp_loaded = False
         self._last_project_dir = str(folder)
         self.settings.remember_workspace(str(folder))
         self.settings.save()
@@ -11490,6 +11520,7 @@ class BlackChpokIDE(tk.Tk):
         except Exception:  # noqa: BLE001
             pass
         try:
+            self.mcp_manager.revoke_workspace()
             threading.Thread(target=self.mcp_manager.stop_all, daemon=True).start()
         except Exception:  # noqa: BLE001
             pass

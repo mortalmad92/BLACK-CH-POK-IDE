@@ -5,7 +5,8 @@
 # Pass 124: validate negotiated handshake and fence complete paginated catalog publication.
 # Pass 133: bounded stdin admission and communication; stalled writer quarantines child.
 # Pass 134: bind dispatch admission to exact child and catalog revision; latch alias reuse.
-# Remaining: model-turn catalog binding across manager replacement, descendant process containment, UI workspace admission.
+# Pass 135: strict workspace config reader and revocable exact launch admission.
+# Remaining: model-turn catalog binding across manager replacement, descendant process containment, executable/dependency integrity and physical MCP acceptance.
 """Клієнт MCP (Model Context Protocol) для BlackChpok IDE — лише stdlib.
 
 Транспорт — stdio: кожен рядок stdin/stdout є одним JSON-RPC 2.0 об'єктом.
@@ -61,6 +62,8 @@ MAX_PENDING = 64
 MAX_PAGES = 5
 MAX_TOOLS = 1024
 MAX_ALIAS_HISTORY = 4096
+MAX_WORKSPACE_CONFIG_BYTES = 128 * 1024
+MAX_WORKSPACE_SERVERS = 16
 MAX_CURSOR_CHARS = 4096
 NAME_LIMIT = 64
 NAMESPACE_PREFIX = "mcp__"
@@ -1145,7 +1148,7 @@ def _stop_client_with_timeout(client: Any, timeout: float) -> bool:
 
 class McpManager:
     """Набір запущених MCP-серверів із наскрізним маршрутизацією викликів."""
-    def __init__(self) -> None:
+    def __init__(self, *, require_workspace_grant: bool = False) -> None:
         self.servers: dict[str, McpClient] = {}
         self._status: dict[str, str] = {}
         self._lock = threading.RLock()
@@ -1155,6 +1158,116 @@ class McpManager:
         self._configs: dict[str, McpServerConfig] = {}
         #: Активний супервізор (якщо стеження ввімкнено).
         self._watching = None
+        self._require_workspace_grant = require_workspace_grant
+        self._workspace_epoch = 0
+        self._workspace_root: Path | None = None
+        self._workspace_configs: dict[str, dict[str, Any]] = {}
+
+    def revoke_workspace(self) -> None:
+        """Revoke routing and future launch/restart before asynchronous cleanup."""
+        with self._lock:
+            self._workspace_epoch += 1
+            self._workspace_root = None
+            self._workspace_configs.clear()
+            self._configs.clear()
+            clients = list(self.servers.items())
+            self._blocked.update(self.servers)
+            for name, _client in clients:
+                self._status[name] = "дозвіл відкликано"
+        for _name, client in clients:
+            client._set_dead("MCP workspace permission revoked")
+
+    def approve_workspace(self, root: Path, configs: list[McpServerConfig]) -> int:
+        """Host-only session grant for the exact reviewed configuration values."""
+        root = Path(root).resolve(strict=True)
+        if not root.is_dir():
+            raise McpError("MCP workspace unavailable")
+        snapshots = {}
+        for config in configs:
+            if config.name in snapshots or not config.name:
+                raise McpError("Ambiguous MCP configuration")
+            snapshots[config.name] = copy.deepcopy(config.to_dict())
+        self.revoke_workspace()
+        with self._lock:
+            self._workspace_root = root
+            self._workspace_configs = snapshots
+            return self._workspace_epoch
+
+    def workspace_grant_current(self, grant: int) -> bool:
+        with self._lock:
+            return self._workspace_root is not None and self._workspace_epoch == grant
+
+    def _launch_allowed(self, config: McpServerConfig, grant: int | None) -> bool:
+        # Called under the registry lock. A grant cannot be reconstructed
+        # from model tool arguments or a configuration file.
+        return (not self._require_workspace_grant or
+                (self._workspace_root is not None and grant == self._workspace_epoch
+                 and self._workspace_configs.get(config.name) == config.to_dict()))
+
+    def stop_revoked(self) -> dict[str, bool]:
+        """Retire only blocked handles; never stop a newer admitted server."""
+        with self._mutation_lock:
+            with self._lock:
+                names = [name for name in self.servers if name in self._blocked]
+            return {name: self.remove(name) for name in names}
+
+    @staticmethod
+    def load_workspace_configs(root: Path, paths: Iterable[Path]) -> list[McpServerConfig]:
+        """Read bounded, non-linked project files with strict launch types.
+
+        The old permissive loader remains for explicit legacy callers only.
+        Any malformed or ambiguous project file blocks the complete plan.
+        """
+        from .skill_security import checked_skill_path, read_bounded_bytes
+        try:
+            root = Path(root).resolve(strict=True)
+            if not root.is_dir():
+                raise ValueError("missing workspace")
+            found = {}
+            for index, path in enumerate(paths):
+                if index >= 4:
+                    raise ValueError("too many configuration files")
+                path = Path(path)
+                raw = read_bounded_bytes(path, root, limit=MAX_WORKSPACE_CONFIG_BYTES)
+                data = json.loads(raw.decode("utf-8-sig"),
+                                  object_pairs_hook=McpClient._unique_fields,
+                                  parse_constant=McpClient._reject_constant)
+                if not isinstance(data, dict):
+                    raise ValueError("invalid config object")
+                entries = data.get("mcpServers", data)
+                if not isinstance(entries, dict):
+                    raise ValueError("invalid server mapping")
+                for name, entry in entries.items():
+                    if (not isinstance(name, str) or not name or name != name.strip()
+                            or len(name) > 128 or name in found
+                            or len(found) >= MAX_WORKSPACE_SERVERS
+                            or not isinstance(entry, dict)):
+                        raise ValueError("invalid or duplicate server")
+                    enabled = entry.get("enabled", True)
+                    command = entry.get("command", "")
+                    args = entry.get("args", [])
+                    env = entry.get("env", {})
+                    cwd = entry.get("cwd", "")
+                    if (type(enabled) is not bool or not isinstance(command, str)
+                            or (enabled and not command.strip()) or not isinstance(cwd, str)
+                            or not isinstance(args, list) or len(args) > 128
+                            or not all(isinstance(a, str) for a in args)
+                            or not isinstance(env, dict) or len(env) > 128
+                            or not all(isinstance(k, str) and k and "=" not in k
+                                       and isinstance(v, str) for k, v in env.items())):
+                        raise ValueError("invalid launch field")
+                    values = [name, command, cwd, *args, *env.keys(), *env.values()]
+                    if any("\x00" in value or len(value) > 4096 for value in values):
+                        raise ValueError("invalid launch text")
+                    directory = checked_skill_path(root / cwd if cwd else root, root)
+                    if not directory.is_dir():
+                        raise ValueError("invalid launch directory")
+                    found[name] = McpServerConfig(
+                        name=name, command=command, args=list(args), env=dict(env),
+                        cwd=str(directory), enabled=enabled, source=str(path))
+            return list(found.values())
+        except (OSError, ValueError, TypeError, RuntimeError, UnicodeError) as exc:
+            raise McpError("Invalid, oversized, linked or ambiguous workspace MCP configuration") from exc
 
     # ── конфігурація з файлів ────────────────────────────────────────────────
 
@@ -1193,7 +1306,8 @@ class McpManager:
 
     # ── запуск/зупинка ───────────────────────────────────────────────────────
 
-    def start_all(self, configs: list[McpServerConfig]) -> dict[str, str]:
+    def start_all(self, configs: list[McpServerConfig], *,
+                  grant: int | None = None) -> dict[str, str]:
         """Запустити й ініціалізувати всі увімкнені сервери.
 
         Помилки окремих серверів не переривають решту; повертає статуси
@@ -1208,8 +1322,12 @@ class McpManager:
                 if name in statuses:
                     LOG.warning("Duplicate MCP server configuration: %s", name)
                     continue
-                self.add(config, start=True)
-                statuses[name] = self.status.get(name, "не запущено")
+                try:
+                    self.add(config, start=True, grant=grant)
+                except McpError:
+                    statuses[name] = "запуск заблоковано"
+                else:
+                    statuses[name] = self.status.get(name, "не запущено")
         return statuses
 
     def stop_all(self, timeout: float = 5.0) -> dict[str, bool]:
@@ -1301,11 +1419,15 @@ class McpManager:
         if watcher is not None:
             watcher.stop()
 
-    def add(self, config: McpServerConfig, start: bool = True) -> McpClient:
+    def add(self, config: McpServerConfig, start: bool = True, *,
+            grant: int | None = None) -> McpClient:
         """Serialize replacement and never abandon an unconfirmed child."""
+        config = copy.deepcopy(config)
         name = config.name.strip() or "mcp-server"
         with self._mutation_lock:
             with self._lock:
+                if not self._launch_allowed(config, grant):
+                    raise McpError("Workspace MCP launch requires a current host grant")
                 previous = self.servers.get(name)
                 self._blocked.add(name)
                 self._configs.pop(name, None)
@@ -1314,9 +1436,27 @@ class McpManager:
                     with self._lock:
                         self._status[name] = "не підтверджено зупинку"
                     return previous
-            config = copy.deepcopy(config)
+            if self._require_workspace_grant and config.enabled and start:
+                from . import guardian_launch
+                from .skill_security import checked_skill_path
+                with self._lock:
+                    root = self._workspace_root
+                try:
+                    if (root is None or not checked_skill_path(Path(config.cwd), root).is_dir()
+                            or not checked_skill_path(Path(config.source), root).is_file()):
+                        raise ValueError("scope unavailable")
+                    launch = "\n".join([config.command, " ".join([config.command, *config.args]),
+                                         config.cwd, *config.env.keys(), *config.env.values()])
+                    findings = guardian_launch.text_findings(launch)
+                except Exception:
+                    findings = ("mcp-launch-inspection-unavailable",)
+                if findings:
+                    guardian_launch.record_block("mcp-workspace", ("mcp-launch-blocked",))
+                    raise McpError("Guardian denied workspace MCP launch")
             client = McpClient(config)
             with self._lock:
+                if not self._launch_allowed(config, grant):
+                    raise McpError("Workspace MCP grant changed before launch")
                 self.servers[name] = client
             if not config.enabled:
                 text = "вимкнено"
@@ -1328,14 +1468,26 @@ class McpManager:
                     client.initialize()
                     text = "працює" if client.running else "не запустився"
                 except Exception as exc:  # noqa: BLE001
-                    client.stop()
-                    text = f"не запустився: {self._short_error(exc)}"
-                    LOG.warning("MCP «%s»: %s", name, text)
+                    stopped = _stop_client_with_timeout(client, 5.0)
+                    text = ("не запустився" if self._require_workspace_grant else
+                            f"не запустився: {self._short_error(exc)}")
+                    if not stopped:
+                        with self._lock:
+                            self._status[name] = "не підтверджено зупинку"
+                        return client
                 with self._lock:
-                    self._configs[name] = config
-                    self._blocked.discard(name)
+                    allowed = self._launch_allowed(config, grant)
+                    if allowed:
+                        self._configs[name] = config
+                        self._blocked.discard(name)
+                if not allowed:
+                    self.remove(name)
+                    raise McpError("Workspace MCP grant revoked during launch")
             with self._lock:
-                self._status[name] = text
+                if self._launch_allowed(config, grant):
+                    self._status[name] = text
+                else:
+                    self._blocked.add(name)
             return client
 
     def restart_if_current(self, name: str, expected: McpClient,
@@ -1347,7 +1499,8 @@ class McpManager:
                 if (cancel.is_set() or name in self._blocked or config is None
                         or not config.enabled or self.servers.get(name) is not expected):
                     return None
-            return self.add(config, start=True)
+                grant = self._workspace_epoch if self._require_workspace_grant else None
+            return self.add(config, start=True, grant=grant)
 
     def watch_snapshot(self) -> dict[str, McpClient]:
         with self._lock:

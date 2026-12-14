@@ -412,5 +412,72 @@ class TestMcpCatalogAdmission(unittest.TestCase):
 
 
 
+class TestWorkspaceMcpGrant(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.path = self.root / ".mcp.json"
+        self.path.write_text('{"mcpServers":{"fs":{"command":"python","args":["server.py"]}}}',
+                             encoding="utf-8")
+        self.manager = McpManager(require_workspace_grant=True)
+
+    def config(self):
+        return self.manager.load_workspace_configs(self.root, [self.path])[0]
+
+    def test_strict_workspace_parser_rejects_malformed_and_duplicate_values(self):
+        for source in (
+            '{"fs":{"command":"python","enabled":"false"}}',
+            '{"fs":{"command":"python","command":"other"}}',
+            '{"fs":{"command":"python","args":"server.py"}}',
+            '{"fs":{"command":"python","env":{"X":NaN}}}',
+            '{"fs":{"command":"python","cwd":".."}}',
+        ):
+            self.path.write_text(source, encoding="utf-8")
+            with self.assertRaises(McpError):
+                self.config()
+
+    def test_workspace_config_read_is_bounded(self):
+        from blackchpok_ide import mcp_client
+        with patch.object(mcp_client, "MAX_WORKSPACE_CONFIG_BYTES", 10):
+            with self.assertRaises(McpError):
+                self.config()
+
+    def test_unapproved_or_changed_config_cannot_start_process(self):
+        config = self.config()
+        self.assertEqual(config.cwd, str(self.root))
+        with patch("blackchpok_ide.mcp_client.McpClient.start") as start:
+            with self.assertRaises(McpError):
+                self.manager.add(config)
+            grant = self.manager.approve_workspace(self.root, [config])
+            config.args.append("changed")
+            with self.assertRaises(McpError):
+                self.manager.add(config, grant=grant)
+            start.assert_not_called()
+
+    def test_guardian_denial_precedes_child_launch(self):
+        config = self.config()
+        grant = self.manager.approve_workspace(self.root, [config])
+        with patch("blackchpok_ide.guardian_launch.text_findings",
+                   return_value=("amsi-unavailable",)), \
+             patch("blackchpok_ide.mcp_client.McpClient.start") as start:
+            with self.assertRaisesRegex(McpError, "Guardian denied"):
+                self.manager.add(config, grant=grant)
+            start.assert_not_called()
+
+    def test_revoked_grant_cannot_relaunch(self):
+        config = self.config()
+        grant = self.manager.approve_workspace(self.root, [config])
+        self.manager.revoke_workspace()
+        self.assertFalse(self.manager.workspace_grant_current(grant))
+        with patch("blackchpok_ide.mcp_client.McpClient.start") as start:
+            with self.assertRaises(McpError):
+                self.manager.add(config, grant=grant)
+            start.assert_not_called()
+
+
+
 if __name__ == "__main__":
     unittest.main()

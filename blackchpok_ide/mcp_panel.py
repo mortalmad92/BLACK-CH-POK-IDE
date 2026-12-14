@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-14 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-03 SEC-01 workspace launch uses the central host approval path.
+# Remaining: stale diagnostics/UI refresh and physical acceptance.
 """Панель «MCP-сервери»: перелік підключених серверів, їхні інструменти.
 
 MCP (Model Context Protocol) дає агенту додаткові інструменти із зовнішніх
@@ -135,51 +138,13 @@ class McpPanel(tk.Frame):
         self.on_restart()
 
     def load_from_workspace(self) -> None:
-        if self._loading:
+        # The panel is not a separate process-launch authority.
+        if getattr(self, "_loading", False):
             return
-        root = self.root_provider() if self.root_provider else None
-        if not root:
-            self._notify("Спочатку відкрий теку проєкту.")
+        if not self.on_restart:
+            self._notify("Запуск MCP недоступний без дозволу контролера.")
             return
-        paths = workspace_config_paths(Path(root))
-        if not paths:
-            self._notify("У теці немає .mcp.json або .cursor/mcp.json.")
-            return
-        configs = mcp_client.McpManager.load_configs(paths)
-        if not configs:
-            self._notify("Конфігурація MCP порожня.")
-            return
-        import threading
-
-        # Сервери, підняті звідси, мусять бути ПІД НАГЛЯДОМ: раніше цей
-        # шлях запускав їх напряму, без ``watchdog.remember`` і без старту
-        # наглядача — і померлий сервер лишався зі статусом «працює».
-        if self.watcher is not None:
-            try:
-                self.watcher.remember(configs)
-            except Exception:  # noqa: BLE001 - наглядач необов'язковий
-                pass
-
-        # Результат із фонового потоку повертаємо через чергу: викликати
-        # ``after()`` поза головним циклом Tk небезпечно (а в Release-збірці
-        # це падає з «main thread is not in main loop»).
-        def work() -> None:
-            try:
-                statuses = self.manager.start_all(configs)
-            except Exception as exc:
-                self._ui_queue.put(exc)
-            else:
-                self._ui_queue.put(statuses)
-
-        self._set_loading(True)
-        self._notify(f"Запускаю MCP-сервери: {len(configs)}…")
-        try:
-            threading.Thread(target=work, daemon=True).start()
-        except Exception as exc:
-            self._set_loading(False)
-            self._notify(f"Помилка запуску MCP: {exc}")
-            return
-        self._schedule_drain()
+        self.on_restart()
 
     def show_diagnostics(self) -> None:
         """Показати стан серверів із наглядача (він знає більше за статус)."""
