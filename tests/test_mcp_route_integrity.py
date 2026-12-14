@@ -169,5 +169,65 @@ class TestMcpManagerLifecycle(unittest.TestCase):
 
 
 
+class TestMcpHandshakeCatalog(unittest.TestCase):
+    def test_handshake_rejects_missing_or_unsupported_fields(self):
+        client = McpClient(McpServerConfig(name="fs"))
+        client._process = Mock()
+        client._process.poll.return_value = None
+        client._notify = Mock()
+        for reply in (None, {}, {"protocolVersion": "unknown",
+                "capabilities": {}, "serverInfo": {"name": "fs", "version": "1"}}):
+            client._request = Mock(return_value=reply)
+            with self.assertRaises(McpError):
+                client.initialize()
+            self.assertFalse(client.running)
+        client._notify.assert_not_called()
+
+    def test_valid_handshake_negotiates_supported_version(self):
+        client = McpClient(McpServerConfig(name="fs"))
+        client._process = Mock()
+        client._process.poll.return_value = None
+        client._notify = Mock()
+        client._request = Mock(return_value={"protocolVersion": "2025-03-26",
+            "capabilities": {}, "serverInfo": {"name": "fs", "version": "1"}})
+        client.list_tools = Mock(return_value=[])
+        self.assertEqual(client.initialize()["name"], "fs")
+        self.assertEqual(client.protocol_version, "2025-03-26")
+        self.assertTrue(client.running)
+        client.initialize()
+        client._request.assert_called_once()
+
+    def test_cyclic_or_incomplete_catalog_fails_closed(self):
+        client = _client("fs", "read")
+        del client.list_tools
+        client._request = Mock(return_value={"tools": [], "nextCursor": "loop"})
+        with self.assertRaises(McpError):
+            client.refresh_tools()
+        self.assertEqual(client.tools, [])
+        self.assertIsNone(client.resolve_tool_name(client.full_tool_name("read")))
+        client._request.side_effect = [
+            {"tools": [{"name": "read"}], "nextCursor": "next"}, {}
+        ]
+        with self.assertRaises(McpError):
+            client.refresh_tools()
+        self.assertEqual(client.tools, [])
+
+    def test_old_catalog_cannot_publish_after_process_change(self):
+        client = _client("fs", "read")
+        client._process = object()
+
+        def change():
+            client._process = object()
+            client._tools = []
+            client._tool_names = {}
+            return [{"name": "old"}]
+
+        client.list_tools.side_effect = change
+        with self.assertRaises(McpError):
+            client.refresh_tools()
+        self.assertEqual(client.tools, [])
+
+
+
 if __name__ == "__main__":
     unittest.main()

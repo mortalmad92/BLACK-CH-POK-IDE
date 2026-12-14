@@ -2,7 +2,8 @@
 # Scope: IDE-03 SEC-01 QA-01 exact advertised MCP tool routing and collision rejection.
 # Pass 122: bounded stdio frames, strict response parsing and process identity fencing.
 # Pass 123: authoritative manager restart/removal fencing and retained failed-stop handles.
-# Remaining: blocking stdin deadline, full handshake negotiation, UI workspace admission.
+# Pass 124: validate negotiated handshake and fence complete paginated catalog publication.
+# Remaining: blocking stdin deadline, dispatch-to-catalog revision binding, UI workspace admission.
 """Клієнт MCP (Model Context Protocol) для BlackChpok IDE — лише stdlib.
 
 Транспорт — stdio: кожен рядок stdin/stdout є одним JSON-RPC 2.0 об'єктом.
@@ -47,6 +48,7 @@ from typing import Any, Iterable
 LOG = logging.getLogger("blackchpok.mcp")
 
 PROTOCOL_VERSION = "2025-06-18"
+SUPPORTED_PROTOCOL_VERSIONS = frozenset(("2024-11-05", "2025-03-26", PROTOCOL_VERSION))
 CLIENT_INFO: dict[str, str] = {"name": "BlackChpokIDE", "version": "1.0"}
 
 STDERR_TAIL_LINES = 60
@@ -54,6 +56,8 @@ MAX_STDOUT_CHARS = 2 * 1024 * 1024
 MAX_STDERR_CHARS = 4096
 MAX_PENDING = 64
 MAX_PAGES = 5
+MAX_TOOLS = 1024
+MAX_CURSOR_CHARS = 4096
 NAME_LIMIT = 64
 NAMESPACE_PREFIX = "mcp__"
 
@@ -325,6 +329,8 @@ class McpClient:
         self._lock = threading.RLock()
         self._write_lock = threading.Lock()
         self._lifecycle_lock = threading.RLock()
+        self._initialize_lock = threading.Lock()
+        self._refresh_lock = threading.Lock()
         self._stderr_lock = threading.Lock()
         self._pending: dict[int, _Pending] = {}
         self._next_id = 0
@@ -542,63 +548,94 @@ class McpClient:
     # ── рукостискання і протокол ─────────────────────────────────────────────
 
     def initialize(self) -> dict[str, Any]:
-        """MCP-handshake: ``initialize`` + нотифікація ``initialized``.
-
-        Повертає ``serverInfo`` сервера. Повторний виклик нічого не робить.
-        """
-        if self._initialized:
-            return dict(self.server_info)
-        self._ensure_alive()
-        params = {
-            "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": dict(CLIENT_INFO),
-        }
-        result = self._request("initialize", params)
-        if isinstance(result, dict):
+        """Negotiate a supported protocol for exactly one child generation."""
+        with self._initialize_lock:
+            with self._lock:
+                self._ensure_alive()
+                process = self._process
+                if self._initialized:
+                    return copy.deepcopy(self.server_info)
+            result = self._request(
+                "initialize",
+                {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
+                 "clientInfo": dict(CLIENT_INFO)},
+                expected_process=process,
+            )
+            if not isinstance(result, dict):
+                raise McpError("Invalid MCP initialize result")
             info = result.get("serverInfo")
-            self.server_info = info if isinstance(info, dict) else {}
             version = result.get("protocolVersion")
-            self.protocol_version = str(version) if version else PROTOCOL_VERSION
-        else:
-            self.server_info = {}
-            self.protocol_version = PROTOCOL_VERSION
-        # Нотифікація — JSON-RPC повідомлення БЕЗ "id", відповіді не чекаємо.
-        self._notify("notifications/initialized")
-        self._initialized = True
-        try:
-            self.refresh_tools()
-        except McpError as exc:
-            LOG.warning("MCP «%s»: tools/list не вдався: %s", self.config.name, exc)
-        except Exception:  # noqa: BLE001 - дивна відповідь сервера не має валити initialize
-            LOG.warning("MCP «%s»: tools/list не вдався", self.config.name, exc_info=True)
-        return dict(self.server_info)
+            if (not isinstance(version, str) or version not in SUPPORTED_PROTOCOL_VERSIONS
+                    or not isinstance(result.get("capabilities"), dict)
+                    or not isinstance(info, dict)
+                    or not isinstance(info.get("name"), str) or not info["name"].strip()
+                    or not isinstance(info.get("version"), str) or not info["version"].strip()):
+                raise McpError("Unsupported or malformed MCP handshake")
+            self._notify("notifications/initialized", expected_process=process)
+            with self._lock:
+                if process is not self._process or self._dead:
+                    raise McpError("MCP process changed during initialization")
+                self.server_info = copy.deepcopy(info)
+                self.protocol_version = version
+                self._initialized = True
+            try:
+                self.refresh_tools(expected_process=process)
+            except McpError as exc:
+                LOG.warning("MCP «%s»: tools/list не вдався: %s", self.config.name, exc)
+            with self._lock:
+                if process is not self._process or self._dead:
+                    raise McpError("MCP process changed during initialization")
+                return copy.deepcopy(self.server_info)
 
-    def refresh_tools(self) -> list[dict[str, Any]]:
-        """Оновити кеш інструментів через ``tools/list``."""
-        tools = self.list_tools()
-        with self._lock:
-            self._tools = copy.deepcopy(tools)
-            self._refresh_tool_names()
-        return copy.deepcopy(tools)
+    def refresh_tools(self, *, expected_process: Any = None) -> list[dict[str, Any]]:
+        """Publish only a complete catalog from the still-current child."""
+        with self._refresh_lock:
+            with self._lock:
+                process = self._process
+                if expected_process is not None and process is not expected_process:
+                    raise McpError("MCP process changed before catalog refresh")
+            try:
+                tools = self.list_tools()
+            except Exception:
+                with self._lock:
+                    if process is self._process:
+                        self._tools = []
+                        self._tool_names = {}
+                raise
+            with self._lock:
+                if process is not self._process or self._dead:
+                    raise McpError("MCP process changed during catalog refresh")
+                self._tools = copy.deepcopy(tools)
+                self._refresh_tool_names()
+                return copy.deepcopy(tools)
 
     def list_tools(self) -> list[dict[str, Any]]:
-        """Отримати інструменти, достроково зупинившись після 5 сторінок."""
+        """Reject incomplete or cyclic tool lists rather than expose partial routes."""
+        with self._lock:
+            process = self._process
         collected: list[dict[str, Any]] = []
+        seen: set[str] = set()
         cursor: str | None = None
         for _page in range(MAX_PAGES):
             params: dict[str, Any] = {"cursor": cursor} if cursor else {}
-            result = self._request("tools/list", params)
-            if not isinstance(result, dict):
-                break
-            page_tools = result.get("tools")
-            if isinstance(page_tools, list):
-                collected.extend(item for item in page_tools if isinstance(item, dict))
+            result = self._request("tools/list", params, expected_process=process)
+            if not isinstance(result, dict) or not isinstance(result.get("tools"), list):
+                raise McpError("Invalid MCP tool list")
+            page_tools = result["tools"]
+            if len(collected) + len(page_tools) > MAX_TOOLS:
+                raise McpError("MCP tool count exceeds limit")
+            if any(not isinstance(item, dict) for item in page_tools):
+                raise McpError("Invalid MCP tool descriptor")
+            collected.extend(page_tools)
             next_cursor = result.get("nextCursor")
-            cursor = next_cursor if isinstance(next_cursor, str) and next_cursor else None
-            if not cursor:
-                break
-        return collected
+            if next_cursor is None or next_cursor == "":
+                return collected
+            if (not isinstance(next_cursor, str) or len(next_cursor) > MAX_CURSOR_CHARS
+                    or next_cursor in seen):
+                raise McpError("Invalid or repeated MCP pagination cursor")
+            seen.add(next_cursor)
+            cursor = next_cursor
+        raise McpError("MCP tool list exceeds page limit")
 
     def call_tool(
         self, name: str, arguments: dict[str, Any] | None = None
@@ -625,7 +662,10 @@ class McpClient:
                     text = json.dumps(structured, ensure_ascii=False, indent=2)
                 except (TypeError, ValueError):
                     text = str(structured)
-        is_error = bool(result.get("isError"))
+        error_flag = result.get("isError", False)
+        if not isinstance(error_flag, bool):
+            return False, "Invalid MCP tool result error flag"
+        is_error = error_flag
         if not text:
             text = "Інструмент не повернув тексту." if not is_error else "Інструмент повернув помилку без опису."
         return (not is_error, text)
@@ -681,13 +721,16 @@ class McpClient:
     # ── внутрішнє: запити ────────────────────────────────────────────────────
 
     def _request(
-        self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None
+        self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None,
+        *, expected_process: Any = None
     ) -> Any:
         """Надіслати запит і дочекатися відповіді з id (або впасти швидко)."""
         limit = self.timeout if timeout is None else max(0.1, float(timeout))
         with self._lock:
             self._ensure_alive()
             process = self._process
+            if expected_process is not None and process is not expected_process:
+                raise McpError("MCP process changed before request")
             if len(self._pending) >= MAX_PENDING:
                 raise McpError("Too many pending MCP requests")
             self._next_id += 1
@@ -723,12 +766,13 @@ class McpClient:
             raise slot.error
         return slot.result
 
-    def _notify(self, method: str, params: dict[str, Any] | None = None) -> None:
+    def _notify(self, method: str, params: dict[str, Any] | None = None,
+                *, expected_process: Any = None) -> None:
         """JSON-RPC нотифікація (без ``id``) — відповіді не буде."""
         payload: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
         if params:
             payload["params"] = params
-        self._write(payload)
+        self._write(payload, expected_process=expected_process)
 
     def _write(self, payload: dict[str, Any], *, expected_process: Any = None) -> None:
         """Записати один обмежений JSON-об'єкт у stdin його процесу."""
