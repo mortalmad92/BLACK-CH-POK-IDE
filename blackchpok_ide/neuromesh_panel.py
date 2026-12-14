@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-14 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-04 QA-01 explicit user restoration and serialized panel maintenance.
+# Remaining: physical UI/bilingual acceptance, cross-process ownership and hostile filesystem races.
 """Панель NEUROMESH MEMORY: стан пам'яті, пошук, прогноз, обслуговування.
 
 Кожен елемент керування підключений до реального backend'а
@@ -17,6 +20,7 @@ import queue
 import threading
 import time
 import tkinter as tk
+from tkinter import filedialog, messagebox
 from typing import Any, Callable, Optional
 
 from . import theme, widgets
@@ -51,6 +55,7 @@ class NeuromeshPanel(tk.Frame):
         self._queue: "queue.Queue[tuple[str, object]]" = queue.Queue()
         self._after: Optional[str] = None
         self._busy = False
+        self._maintenance_busy = False
         self._status: dict[str, Any] = {}
         self._hits: list[dict[str, Any]] = []
         self._results_mode = False
@@ -149,6 +154,8 @@ class NeuromeshPanel(tk.Frame):
         for label, command, tip in (
             ("Консолідація", self.run_consolidate, "Злити дублікати й знайти конфлікти"),
             ("Резервна копія", self.run_backup, "Створити резервну копію через SQLite Backup API"),
+            ("Відновити копію / Restore", self.run_restore,
+             "Вибрати резервну копію та підтвердити відновлення / Select and confirm"),
             ("Імпорт зі старого RAG", self.run_migrate, "Перенести спогади з rag_memory"),
             ("Знання проєкту", self.run_seed_knowledge, "Записати перевірені факти про проєкт"),
             ("Перевірка цілісності", self.run_integrity_check, "Перевірити цілісність SQLite"),
@@ -230,6 +237,9 @@ class NeuromeshPanel(tk.Frame):
                 elif kind == "error":
                     self._message(f"✗ {payload}")
                 elif kind == "reload":
+                    self.refresh()
+                elif kind == "maintenance_done":
+                    self._maintenance_busy = False
                     self.refresh()
         except queue.Empty:
             pass
@@ -369,6 +379,30 @@ class NeuromeshPanel(tk.Frame):
         threading.Thread(target=work, daemon=True, name="neuromesh-predict").start()
         self._schedule_pump()
 
+    def _launch_maintenance(self, work: Callable[[], None], name: str) -> bool:
+        # Admission occurs on the UI thread. Release only when the worker
+        # actually finishes; queued clicks cannot start a second mutation.
+        if self._maintenance_busy:
+            self._message("Інша операція пам'яті ще виконується.")
+            return False
+        self._maintenance_busy = True
+
+        def guarded() -> None:
+            try:
+                work()
+            finally:
+                self._queue.put(("maintenance_done", None))
+
+        try:
+            threading.Thread(target=guarded, daemon=True,
+                             name=f"neuromesh-{name}").start()
+        except Exception as exc:
+            self._maintenance_busy = False
+            self._message(f"✗ {exc}")
+            return False
+        self._schedule_pump()
+        return True
+
     def run_consolidate(self) -> None:
         service = self.service
         if service is None:
@@ -388,8 +422,7 @@ class NeuromeshPanel(tk.Frame):
             except Exception as exc:             # noqa: BLE001
                 self._queue.put(("error", str(exc)))
 
-        threading.Thread(target=work, daemon=True, name="neuromesh-consolidate").start()
-        self._schedule_pump()
+        self._launch_maintenance(work, "consolidate")
 
     def run_backup(self) -> None:
         service = self.service
@@ -407,8 +440,45 @@ class NeuromeshPanel(tk.Frame):
             except Exception as exc:             # noqa: BLE001
                 self._queue.put(("error", str(exc)))
 
-        threading.Thread(target=work, daemon=True, name="neuromesh-backup").start()
-        self._schedule_pump()
+        self._launch_maintenance(work, "backup")
+
+    def run_restore(self) -> None:
+        """Restore only after a local file choice and explicit human approval."""
+        service = self.service
+        if service is None or not callable(getattr(service, "restore", None)):
+            self._message("Відновлення пам'яті недоступне / Restore unavailable.")
+            return
+        if self._maintenance_busy:
+            self._message("Інша операція пам'яті ще виконується.")
+            return
+        source = filedialog.askopenfilename(
+            parent=self, title="Резервна копія NEUROMESH / Select backup",
+            filetypes=[("SQLite backup", "*.db"), ("All files", "*")])
+        if not source:
+            return
+        approved = messagebox.askyesno(
+            "Відновити пам'ять / Restore memory",
+            "Поточну базу буде замінено після перевірки копії. "
+            "Перед цим буде створено страхову копію.\n"
+            "Current memory will be replaced after verification and a safety backup.\n\n"
+            f"{source}\n\nПродовжити? / Continue?",
+            default=messagebox.NO, parent=self)
+        if not approved:
+            return
+        if self.service is not service:
+            self._message("Сервіс пам'яті змінився / Memory service changed.")
+            return
+
+        def work() -> None:
+            try:
+                if service.restore(source) is True:
+                    self._queue.put(("message", "Пам'ять відновлено / Memory restored."))
+                else:
+                    self._queue.put(("error", "Відновлення не підтверджено / Restore not confirmed."))
+            except Exception as exc:
+                self._queue.put(("error", str(exc)))
+
+        self._launch_maintenance(work, "restore")
 
     def run_migrate(self) -> None:
         service = self.service
@@ -428,8 +498,7 @@ class NeuromeshPanel(tk.Frame):
             except Exception as exc:             # noqa: BLE001
                 self._queue.put(("error", str(exc)))
 
-        threading.Thread(target=work, daemon=True, name="neuromesh-migrate").start()
-        self._schedule_pump()
+        self._launch_maintenance(work, "migrate")
 
     def run_seed_knowledge(self) -> None:
         """Записати в пам'ять перевірені знання про проєкт.
@@ -463,8 +532,7 @@ class NeuromeshPanel(tk.Frame):
             except Exception as exc:             # noqa: BLE001
                 self._queue.put(("error", str(exc)))
 
-        threading.Thread(target=work, daemon=True, name="neuromesh-knowledge").start()
-        self._schedule_pump()
+        self._launch_maintenance(work, "knowledge")
 
     def _project_root(self):
         """Use only an explicitly bound project, never the process cwd."""
@@ -499,8 +567,7 @@ class NeuromeshPanel(tk.Frame):
             except Exception as exc:
                 self._queue.put(("error", f"{label}: {exc}"))
 
-        threading.Thread(target=work, daemon=True, name=f"neuromesh-{method}").start()
-        self._schedule_pump()
+        self._launch_maintenance(work, method)
 
     def run_integrity_check(self) -> None:
         self._run_maintenance("integrity", "Цілісність пам'яті")

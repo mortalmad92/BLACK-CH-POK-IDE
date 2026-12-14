@@ -361,8 +361,8 @@ class MemoryBridge:
             if is_rule:
                 # Never turn an instruction into a different instruction by
                 # cutting off its qualifier. Keep the whole rule or drop it.
-                text = str(payload.get("content") or getattr(piece, "text", "")).strip()
-                if len(text) > 16384:
+                text = str(payload.get("content") or getattr(piece, "text", ""))
+                if not text.strip() or len(text) > 16384:
                     dropped += 1
                     continue
             elif len(text) > available:
@@ -479,7 +479,7 @@ class MemoryBridge:
                 continue
             content = memory.get("content")
             if isinstance(content, str) and 0 < len(content.strip()) <= 16384:
-                rules.append(content.strip())
+                rules.append(content)
                 if len(rules) >= max(1, int(limit)):
                     break
         return rules

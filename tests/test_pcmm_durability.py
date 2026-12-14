@@ -460,6 +460,34 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             outcomes = service.remember_many([{"content":"zero confidence","confidence":0}])
             self.assertEqual(outcomes[0]["memory"]["confidence"],0.0)
 
+    def test_agent_maintenance_cannot_mutate_database_or_backup_history(self):
+        from unittest.mock import Mock
+        from blackchpok_ide.pcmm.tools import MemoryTools, MEMORY_SCHEMA_BY_NAME
+        service = Mock()
+        tools = MemoryTools(service)
+        for action in ("restore", "backup", "consolidate", "migrate_legacy", "unknown"):
+            with self.subTest(action=action):
+                self.assertTrue(tools.call("memory_recover", {"action": action}).startswith("✗"))
+                self.assertTrue(tools.recover(action, "fixture.db").startswith("✗"))
+                self.assertTrue(tools.handler("memory_recover")(action).startswith("✗"))
+        self.assertEqual(service.mock_calls, [])
+        schema = MEMORY_SCHEMA_BY_NAME["memory_recover"]["function"]["parameters"]
+        self.assertEqual(schema["properties"]["action"]["enum"], ["status", "integrity"])
+
+    def test_agent_maintenance_readonly_status_and_integrity_remain_available(self):
+        from unittest.mock import Mock
+        from blackchpok_ide.pcmm.tools import MemoryTools
+        service = Mock()
+        service.status.return_value = {"counts": {"memories": 7}}
+        service.backups.return_value = []
+        service.integrity.return_value = {"ok": True, "version": SCHEMA_VERSION}
+        tools = MemoryTools(service)
+        self.assertIn("7", tools.call("memory_recover", {"action": "status"}))
+        self.assertIn("гаразд", tools.call("memory_recover", {"action": "integrity"}))
+        service.status.assert_called_once_with()
+        service.integrity.assert_called_once_with()
+        service.restore.assert_not_called()
+
     def test_snapshot_operations_refuse_active_transaction(self):
         with self.store.transaction():
             with self.assertRaises(StoreError):

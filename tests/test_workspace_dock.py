@@ -506,7 +506,7 @@ class WorkspaceDockTests(unittest.TestCase):
         panel.maintenance_btn.invoke()
         self.root.update()
         self.assertTrue(panel.maintenance_host.winfo_ismapped())
-        self.assertEqual(len(panel.maintenance_buttons), 6)
+        self.assertEqual(len(panel.maintenance_buttons), 7)
         panel.maintenance_btn.invoke()
         self.root.update()
         self.assertFalse(panel.maintenance_host.winfo_ismapped())
@@ -525,6 +525,52 @@ class WorkspaceDockTests(unittest.TestCase):
         panel.recent_btn.invoke()
         self.assertFalse(panel._results_mode)
         self.assertEqual(panel.results_title.cget("text"), "Останні спогади")
+
+    def test_neuromesh_restore_requires_local_confirmation_and_same_service(self):
+        from queue import Queue
+        from unittest.mock import patch
+        from blackchpok_ide.neuromesh_panel import NeuromeshPanel
+        service = Mock()
+        service.restore.return_value = True
+        host = SimpleNamespace(service=service, _maintenance_busy=False,
+                               _message=Mock(), _queue=Queue(),
+                               _launch_maintenance=Mock(side_effect=lambda work, name: work()))
+        with patch("blackchpok_ide.neuromesh_panel.filedialog.askopenfilename",
+                   return_value="fixture.db"), \
+             patch("blackchpok_ide.neuromesh_panel.messagebox.askyesno",
+                   return_value=False) as confirm:
+            NeuromeshPanel.run_restore(host)
+            service.restore.assert_not_called()
+            self.assertEqual(confirm.call_args.kwargs["default"], "no")
+            confirm.return_value = True
+            NeuromeshPanel.run_restore(host)
+            service.restore.assert_called_once_with("fixture.db")
+        service.restore.reset_mock()
+        def change_service(*args, **kwargs):
+            host.service = Mock()
+            return True
+        with patch("blackchpok_ide.neuromesh_panel.filedialog.askopenfilename",
+                   return_value="fixture.db"), \
+             patch("blackchpok_ide.neuromesh_panel.messagebox.askyesno",
+                   side_effect=change_service):
+            NeuromeshPanel.run_restore(host)
+        service.restore.assert_not_called()
+
+    def test_neuromesh_maintenance_admission_and_completion(self):
+        from queue import Queue
+        from unittest.mock import patch
+        from blackchpok_ide.neuromesh_panel import NeuromeshPanel
+        host = SimpleNamespace(_maintenance_busy=False, _message=Mock(),
+                               _queue=Queue(), _schedule_pump=Mock())
+        task = Mock()
+        with patch("blackchpok_ide.neuromesh_panel.threading.Thread") as thread:
+            self.assertTrue(NeuromeshPanel._launch_maintenance(host, task, "fixture"))
+            self.assertFalse(NeuromeshPanel._launch_maintenance(host, task, "fixture"))
+            thread.assert_called_once()
+            thread.call_args.kwargs["target"]()
+            task.assert_called_once_with()
+            self.assertEqual(host._queue.get_nowait(), ("maintenance_done", None))
+        self.assertTrue(host._maintenance_busy)
 
     def test_memory_project_never_falls_back_to_process_directory(self):
         from blackchpok_ide.neuromesh_panel import NeuromeshPanel

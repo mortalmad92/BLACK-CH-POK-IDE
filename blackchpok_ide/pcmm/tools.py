@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-14 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-04 QA-01 bounded, unambiguous memory tool arguments and prediction identity.
-# Remaining: trusted user authorization of destructive recovery, output-size policy and full runtime acceptance.
+# Pass 117: restrict model-facing maintenance to read-only status/integrity.
+# Remaining: workspace authority, external tool isolation and full runtime acceptance.
 """Інструменти пам'яті NEUROMESH для агента (``memory_*``).
 
 Реалізує повний набір, який вимагає продукт:
@@ -355,15 +356,15 @@ MEMORY_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "memory_recover",
-            "description": "Стан пам'яті, цілісність, бекапи й відновлення.",
+            "description": ("Лише стан та перевірка цілісності пам'яті. "
+                            "Бекап, відновлення, міграція та консолідація — "
+                            "тільки через панель NEUROMESH користувача."),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string",
-                               "enum": ["status", "integrity", "backup", "restore",
-                                        "consolidate", "migrate_legacy"],
-                               "description": "Що зробити"},
-                    "path": {"type": "string", "description": "Файл бекапу для restore"},
+                               "enum": ["status", "integrity"],
+                               "description": "Що перевірити"},
                 },
                 "required": ["action"],
             },
@@ -662,31 +663,17 @@ class MemoryTools:
         return "\n".join(lines)
 
     def recover(self, action: str = "status", path: str = "") -> str:
+        # The agent's input is never proof of user consent. This check also
+        # protects direct handler calls that do not pass through call().
+        if action not in ("status", "integrity") or path:
+            return ("✗ Зміни резервних копій та обслуговування пам'яті "
+                    "виконує користувач через панель NEUROMESH.")
         if action == "integrity":
             data = self.service.integrity()
             verdict = "гаразд" if data.get("ok") else "ПРОБЛЕМИ"
             problems = "; ".join(data.get("problems") or [])
             return (f"Цілісність: {verdict} (версія схеми {data.get('version')})\n"
                     f"База: {data.get('path')}\n{problems}".strip())
-        if action == "backup":
-            data = self.service.backup()
-            return f"Бекап створено: {data['path']} ({data['size_bytes']} байт)"
-        if action == "restore":
-            if not path:
-                return "✗ Для відновлення вкажи шлях до бекапу."
-            ok = self.service.restore(path)
-            return "Відновлено." if ok else "✗ Відновлення не вдалось."
-        if action == "consolidate":
-            report = self.service.consolidate()
-            return ("Консолідація: злито "
-                    f"{len(report.get('merged') or [])}, позначено застарілими "
-                    f"{len(report.get('superseded') or [])}, конфліктів "
-                    f"{report.get('contradictions', 0)}.")
-        if action == "migrate_legacy":
-            data = self.service.migrate_legacy_rag()
-            return (f"Перенесено зі старого RAG: {data['imported']} "
-                    f"(пропущено дублів {data['skipped']}) "
-                    f"з {', '.join(data.get('sources') or []) or 'нічого'}")
         status = self.service.status()
         counts = status.get("counts") or {}
         backups = self.service.backups()
