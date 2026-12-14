@@ -488,6 +488,62 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
         service.integrity.assert_called_once_with()
         service.restore.assert_not_called()
 
+    def test_restore_invalidates_cached_context_and_uses_restored_memory(self):
+        from blackchpok_ide.pcmm.service import Neuromesh
+        with closing(Neuromesh(self.path.with_name("service.db"), counter=len)) as service:
+            service.remember("backup historical fixture", with_vector=False)
+            target = self.path.with_name("service-backup.db")
+            service.backup(target)
+            later = service.remember("later unique fixture", with_vector=False)["memory"]["id"]
+            service.project_context(query="later unique fixture", window=8192)
+            self.assertIsNotNone(service.last_context())
+            self.assertTrue(service.restore(target))
+            self.assertIsNone(service.last_context())
+            self.assertIsNone(service.repository.get(later))
+            self.assertEqual(service.record_prediction_outcome(used_ids=[later])["predicted"], 0)
+
+    def test_failed_restore_invalidates_context_without_claiming_success(self):
+        from blackchpok_ide.pcmm.service import Neuromesh
+        with closing(Neuromesh(self.path.with_name("service.db"), counter=len)) as service:
+            service.remember("fixture", with_vector=False)
+            service.project_context(query="fixture", window=8192)
+            with patch.object(service.store, "restore", side_effect=StoreError("fixture")):
+                with self.assertRaises(StoreError):
+                    service.restore("unavailable.db")
+            self.assertIsNone(service.last_context())
+            self.assertEqual(service.repository.count(), 1)
+
+    def test_context_and_restore_share_lifecycle_lock(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from blackchpok_ide.pcmm.service import Neuromesh
+        entered, release = Event(), Event()
+        with closing(Neuromesh(self.path.with_name("service.db"))) as service:
+            def context(**kwargs):
+                entered.set()
+                if not release.wait(timeout=5):
+                    raise RuntimeError("fixture deadline")
+                service._last_bundle = object()
+                return service._last_bundle
+            with patch.object(service, "_project_context", side_effect=context), \
+                 patch.object(service.store, "restore", return_value=True) as restore, \
+                 ThreadPoolExecutor(max_workers=2) as pool:
+                future = pool.submit(service.project_context, query="fixture", window=8192)
+                try:
+                    self.assertTrue(entered.wait(timeout=5))
+                    acquired = service._lock.acquire(blocking=False)
+                    if acquired:
+                        service._lock.release()
+                    self.assertFalse(acquired)
+                    restoring = pool.submit(service.restore, "fixture.db")
+                    restore.assert_not_called()
+                finally:
+                    release.set()
+                self.assertIsNotNone(future.result(timeout=5))
+                self.assertTrue(restoring.result(timeout=5))
+                restore.assert_called_once_with("fixture.db")
+                self.assertIsNone(service.last_context())
+
     def test_snapshot_operations_refuse_active_transaction(self):
         with self.store.transaction():
             with self.assertRaises(StoreError):

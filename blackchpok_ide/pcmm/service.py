@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-04/05 QA-01 embedding ownership, batch persistence and revision-fenced reindex.
-# Remaining: native tokenizer lifetime, backup/migration, context selection and hardware acceptance.
+# Pass 118: serialize context publication against database restore; invalidate cached context.
+# Remaining: global agent-operation fencing, backup revision binding and hardware acceptance.
 """Фасад NEUROMESH для IDE та інструментів агента.
 
 Тут зведені всі операції, які потрібні агентові (``memory_search``,
@@ -372,6 +373,15 @@ class Neuromesh:
         правила й уроки. Передай ``kinds=()``, щоб узяти все (для огляду
         пам'яті в панелі).
         """
+        # Context selection performs multiple reads and prediction writes.
+        # Do not let restore split these across two database generations.
+        with self._lock:
+            return self._project_context(query=query, window=window, task=task,
+                                         files=files, kinds=kinds, max_share=max_share)
+
+    def _project_context(self, *, query: str, window: int, task: str,
+                         files: Sequence[str], kinds: Sequence[str] | None,
+                         max_share: float) -> ContextBundle:
         governor = self.governor()
         policy = choose_policy(query, vectors_ready=self.retriever.vectors_ready)
         # ``None`` — типове значення «лише знання»; ``()`` — «усе».
@@ -441,21 +451,24 @@ class Neuromesh:
         return bundle
 
     def last_context(self) -> dict[str, Any] | None:
-        return self._last_bundle.to_dict() if self._last_bundle else None
+        with self._lock:
+            bundle = self._last_bundle
+            return bundle.to_dict() if bundle is not None else None
 
     def record_prediction_outcome(self, *, used_ids: Sequence[str],
                                   prediction_id: str = "") -> dict[str, Any]:
         """Persist accuracy only with the identity returned by predict/context."""
-        if prediction_id:
+        with self._lock:
+            if prediction_id:
+                return self.predictor.record_outcome(used_ids=used_ids,
+                                                     prediction_id=prediction_id)
+            # Compatibility: an unbound caller may obtain an estimate, but it
+            # cannot attribute an outcome to whichever request finished last.
+            bundle = self._last_bundle
+            predicted = ([hit.memory.id for hit in bundle.prediction.memories]
+                         if bundle is not None and bundle.prediction is not None else [])
             return self.predictor.record_outcome(used_ids=used_ids,
-                                                 prediction_id=prediction_id)
-        # Compatibility: an unbound caller may obtain an estimate, but it
-        # cannot attribute an outcome to whichever request finished last.
-        bundle = self._last_bundle
-        predicted = ([hit.memory.id for hit in bundle.prediction.memories]
-                     if bundle is not None and bundle.prediction is not None else [])
-        return self.predictor.record_outcome(used_ids=used_ids,
-                                             predicted_ids=predicted)
+                                                 predicted_ids=predicted)
 
     # ── обслуговування ────────────────────────────────────────────────────
     def consolidate(self, *, dry_run: bool = False) -> dict[str, Any]:
@@ -473,7 +486,13 @@ class Neuromesh:
         return {"path": str(path), "size_bytes": Path(path).stat().st_size}
 
     def restore(self, source: str | Path) -> bool:
-        return self.store.restore(source)
+        # Even a failed maintenance attempt invalidates the cached snapshot.
+        # Never publish a pre-restore context as the current one afterward.
+        with self._lock:
+            try:
+                return self.store.restore(source)
+            finally:
+                self._last_bundle = None
 
     def backups(self) -> list[dict[str, Any]]:
         from .store import backup_dir
