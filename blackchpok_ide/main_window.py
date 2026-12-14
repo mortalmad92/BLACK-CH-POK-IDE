@@ -591,6 +591,12 @@ class BlackChpokIDE(tk.Tk):
             pass
 
         self.agent = AgentRunner(self.registry, settings.llm, settings.agent, root)
+        from .computer_use import DesktopSession
+        from .computer_use_windows import WindowsBackend
+        self._computer_session = DesktopSession(
+            WindowsBackend(), self._computer_authority, self._confirm_computer_action)
+        self.agent.desktop_session = self._computer_session
+        self._computer_panel = None
         self._runtime_start_lock = threading.Lock()
         self.agent.prepare_runtime = self._prepare_agent_runtime
         self.agent.skill_book = self.skill_book
@@ -793,6 +799,7 @@ class BlackChpokIDE(tk.Tk):
         agent_menu.add_command(label="Додати задачу в чергу", accelerator="Ctrl+Alt+Q", command=self.add_queue_dialog)
         agent_menu.add_command(label="Запустити наступну задачу", command=self.run_next_task)
         agent_menu.add_command(label="Зупинити агента", command=self.stop_agent)
+        agent_menu.add_command(label=i18n.tr("computer.title"), command=self.open_computer_control)
         agent_menu.add_separator()
         # ── план роботи: центр завдань і керування ним
         agent_menu.add_command(label="Центр завдань", accelerator="Ctrl+Alt+W",
@@ -3747,6 +3754,7 @@ class BlackChpokIDE(tk.Tk):
 
     # ── агент і модель ─────────────────────────────────────────────────────
     def _on_model_changed(self) -> None:
+        self._revoke_computer()
         model = self.settings.llm.model or "модель не вибрана"
         self.agent.llm_settings = self.settings.llm
         self.agent.agent_settings = self.settings.agent
@@ -4498,6 +4506,7 @@ class BlackChpokIDE(tk.Tk):
         if self.agent.busy:
             self.set_status("Агент ще працює — дочекайся завершення або зупини його (■).")
             return
+        self._revoke_computer()
         bound = str(chat.workspace or "").strip()
         if not bound:
             chosen = filedialog.askdirectory(
@@ -4821,6 +4830,11 @@ class BlackChpokIDE(tk.Tk):
         запис створюється на перше справжнє повідомлення. Без теки проєкту
         запис не створюємо: такий чат не має до чого прив'язатись.
         """
+        desktop = getattr(self, "_computer_session", None)
+        if (desktop is not None and desktop.status()["state"] != "stopped") or (
+                role == "assistant" and getattr(getattr(self, "agent", None), "_desktop_turn", False)):
+            # Desktop task text and summaries stay visible in the live UI, not history.
+            return
         if not self.chat_store.active():
             self._ensure_pending_chat()
         if not self.chat_store.active():
@@ -4990,6 +5004,8 @@ class BlackChpokIDE(tk.Tk):
         self.chat_list.refresh()
 
     def _on_chat_busy(self, busy: bool) -> None:
+        if not busy and getattr(self.agent, "_desktop_turn", False):
+            self._revoke_computer()
         self._set_agent_state("працює" if busy else "очікує")
         # Хід завершився — зберігаємо побажання, які могли з'явитись у
         # розмові («завжди відповідай українською»). Пишемо лише зміни.
@@ -5013,7 +5029,64 @@ class BlackChpokIDE(tk.Tk):
         if not busy and self._autonomous_stop_pending:
             self._finish_autonomous_stop()
 
+    def _computer_authority(self):
+        """Trusted, read-only host scope; safe to call on an agent/OS worker."""
+        agent = getattr(self, "agent", None)
+        if (os.name != "nt" or agent is None or getattr(self, "_closing", False)
+                or agent.permission_mode != permissions.FULL
+                or not getattr(agent, "tools_enabled", False)
+                or str(agent.llm_settings.base_url).rstrip("/") != "native://blackchpok"
+                or not str(agent.llm_settings.model or "").strip()
+                or getattr(agent, "_operation_context", None) is not None
+                or getattr(getattr(self, "autonomous_engine", None), "active", False)):
+            return None
+        chat_id = self._active_chat_id()
+        if not chat_id:
+            return None
+        return (chat_id, str(self.registry.root), id(agent.session),
+                str(agent.llm_settings.base_url), str(agent.llm_settings.model))
+
+    def _confirm_computer_action(self, description: str) -> bool:
+        """Guardian UI review: one action, default deny, no model bypass."""
+        done = threading.Event()
+        approved = [False]
+        def ask():
+            try:
+                if not done.is_set() and self._computer_session.status()["state"] == "active":
+                    approved[0] = messagebox.askyesno(
+                        i18n.tr("computer.review"), description,
+                        parent=self._computer_panel or self,
+                        default=messagebox.NO, icon=messagebox.WARNING)
+            finally:
+                done.set()
+        if threading.current_thread() is threading.main_thread():
+            ask()
+        else:
+            self._ui_call(ask)
+            if not done.wait(120):
+                done.set()
+                return False
+        return approved[0] is True
+
+    def open_computer_control(self) -> None:
+        if os.name != "nt":
+            messagebox.showinfo(i18n.tr("computer.title"), i18n.tr("computer.windows_only"), parent=self)
+            return
+        from .computer_use_panel import ComputerPanel
+        panel = getattr(self, "_computer_panel", None)
+        if panel is not None and panel.winfo_exists():
+            panel.deiconify()
+            panel.lift()
+            return
+        self._computer_panel = ComputerPanel(self, self._computer_session)
+
+    def _revoke_computer(self) -> None:
+        session = getattr(self, "_computer_session", None)
+        if session is not None:
+            session.stop()
+
     def stop_agent(self) -> None:
+        self._revoke_computer()
         self.chat.stop()
 
     # ── автономний режим ───────────────────────────────────────────────────
@@ -7722,6 +7795,7 @@ class BlackChpokIDE(tk.Tk):
         """Режим дозволів змінився в композері — застосовуємо до агента й реєстру."""
         active = permissions.normalise_mode(mode)
         if active != self.agent.permission_mode:
+            self._revoke_computer()
             from .polyglot_live import clear_polyglot_selection
             clear_polyglot_selection()
         self.agent.permission_mode = active
@@ -8107,6 +8181,7 @@ class BlackChpokIDE(tk.Tk):
             return
         from .polyglot_live import clear_polyglot_selection
         clear_polyglot_selection()
+        self._revoke_computer()
         self._last_project_dir = str(folder)
         self.settings.remember_workspace(str(folder))
         self.settings.save()
@@ -11169,6 +11244,7 @@ class BlackChpokIDE(tk.Tk):
             return
         self._closing = True
         self._remember_layout()
+        self._revoke_computer()
         # Контекст активної розмови зберігаємо на диск: інакше після
         # перезапуску чат відкривався б із повідомленнями, але агент не
         # пам'ятав би жодного кроку попередньої роботи.

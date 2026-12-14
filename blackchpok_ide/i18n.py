@@ -694,3 +694,27 @@ _STRINGS.update({
     "guardian.npm_installed_confirm": {"uk": "Завантажити зафіксовані архіви з registry.npmjs.org та порівняти їх із файлами встановлених пакетів? Реєстр отримає запити з назвами пакетів. Файли не будуть змінені, встановлені або виконані.", "en": "Fetch locked archives from registry.npmjs.org and compare them with installed package files? The registry receives package-name requests. Nothing is modified, installed or executed."},
     "guardian.npm_installed_done": {"uk": "Guardian: звірено файли пакетів із {checked}/{total} архівів. Це разова перевірка; сторонні пакети відхиляються. Командні обгортки та запуск не сертифіковано.", "en": "Guardian: compared package files against {checked}/{total} archives. Point-in-time check; unlocked packages are rejected. Generated shims and execution are not certified."},
 })
+
+
+_STRINGS.update({
+    "computer.title": {"uk": "Керування комп’ютером", "en": "Computer Control"},
+    "computer.windows_only": {"uk": "Керування комп’ютером доступне лише у Windows.", "en": "Computer Control is available only on Windows."},
+    "computer.review": {"uk": "Guardian — підтвердити одну дію", "en": "Guardian — approve one action"},
+    "computer.intro": {"uk": "Виберіть одне вікно (у браузері — поточну активну вкладку). Лише локальна Native-модель, повний режим, окремий інтерактивний хід. Не вибирайте вікна з секретами.", "en": "Select one window (in a browser, the active tab). Native local model, full mode and a separate interactive turn only. Never select a window containing secrets."},
+    "computer.refresh": {"uk": "Оновити вікна", "en": "Refresh windows"},
+    "computer.grant": {"uk": "Дозволити вибрану ціль", "en": "Grant selected target"},
+    "computer.stop": {"uk": "Зупинити / передати керування", "en": "Stop / return control"},
+    "computer.select": {"uk": "Виберіть вікно зі списку.", "en": "Select a window from the list."},
+    "computer.grant_prompt": {"uk": "Дозволити агенту вибрану ціль на один хід (до 15 хв)? Кожне читання й дія потребують окремого підтвердження. Вміст може потрапити в локальний контекст моделі; не дозволяйте доступ до секретів.", "en": "Grant this target for one turn (up to 15 min)? Each read and action requires separate approval. Content may enter local model context; do not allow access to secrets."},
+    "computer.unavailable": {"uk": "Ціль або дозволи недоступні. Перевірте локальну Native-модель, активний чат, повний режим і доступність UI Automation.", "en": "Target or permission unavailable. Check native local model, active chat, full mode, and UI Automation availability."},
+    "computer.active": {"uk": "АКТИВНО — напишіть завдання в чаті агента", "en": "ACTIVE — enter the task in agent chat"},
+    "computer.selecting": {"uk": "Перевірка вибраної цілі…", "en": "Verifying selected target…"},
+    "computer.stopped": {"uk": "ЗУПИНЕНО — керує користувач", "en": "STOPPED — user control"},
+    "computer.finishing": {"uk": "Завершується вже допущена операція; нові заблоковані.", "en": "Previously admitted operation finishing; new actions blocked."},
+    "computer.journal": {"uk": "Журнал сеансу (без вмісту)", "en": "Session journal (no content)"},
+    "computer.turn_active": {"uk": "Локальне керування: лише вибрана ціль.", "en": "Local desktop control: selected target only."},
+    "computer.tool_ok": {"uk": "Керування: {tool} — отримано стан.", "en": "Desktop: {tool} — state obtained."},
+    "computer.tool_failed": {"uk": "Керування: {tool} — не підтверджено.", "en": "Desktop: {tool} — not confirmed."},
+    "computer.unconfirmed": {"uk": "Керування припинено: виконання або потрібний результат не підтверджено. Перевірте ціль вручну.", "en": "Desktop control stopped: execution or intended result not confirmed. Inspect the target manually."},
+    "computer.busy": {"uk": "Спочатку зупиніть поточний хід агента.", "en": "Stop the current agent turn first."},
+})

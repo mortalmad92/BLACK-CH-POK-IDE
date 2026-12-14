@@ -105,13 +105,23 @@ def _same_choice(old, now):
 class WindowsBackend:
     def _init(self):
         # Imports occur on the dedicated worker, never at IDE startup.
-        from pywinauto.windows.uia_defines import IUIA
+        if not getattr(self, "_com_ready", False):
+            import pythoncom
+            pythoncom.CoInitializeEx(pythoncom.COINIT_MULTITHREADED)
+            self._com_ready = True
+        try:
+            from pywinauto.uia_defines import IUIA
+        except ImportError:
+            from pywinauto.windows.uia_defines import IUIA
         return IUIA()
 
     @staticmethod
     def _wrap(element):
         from pywinauto.controls.uiawrapper import UIAWrapper
-        from pywinauto.uia_element_info import UIAElementInfo
+        try:
+            from pywinauto.uia_element_info import UIAElementInfo
+        except ImportError:
+            from pywinauto.windows.uia_element_info import UIAElementInfo
         return UIAWrapper(UIAElementInfo(element))
 
     def _walk(self, root, *, chrome=False):

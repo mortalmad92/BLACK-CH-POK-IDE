@@ -206,6 +206,8 @@ class DesktopSession:
     def execute(self, name, args):
         if name not in TOOLS or not isinstance(args, dict):
             raise DesktopError("Invalid desktop tool")
+        if not permissions.check_tool(name, args, mode=permissions.FULL).allowed:
+            raise DesktopError("Desktop tool denied by permissions")
         if not self._operation.acquire(blocking=False):
             raise DesktopError("Desktop operation in progress")
         action = "observe" if name == "computer_observe" else (

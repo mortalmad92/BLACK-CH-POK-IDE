@@ -221,6 +221,10 @@ def check_tool(
             return Decision(False, "Зміна зовнішнього стану потребує повного доступу.")
         return Decision(True)
 
+    if name in {"computer_observe", "computer_screenshot", "computer_action"}:
+        if active != FULL:
+            return Decision(False, "Desktop Control requires full mode and explicit host grant.")
+        return Decision(True)  # DesktopSession independently enforces human review.
     if name in READ_TOOLS:
         return Decision(True)
 
@@ -310,7 +314,8 @@ def allowed_tools(mode: str, tools: Iterable[str]) -> list[str]:
     if active == FULL:
         return items
     if active == WORKSPACE:
-        return [name for name in items if name not in MCP_MUTATING and not (
+        return [name for name in items if name not in MCP_MUTATING
+                and name not in {"computer_observe", "computer_screenshot", "computer_action"} and not (
             (name.startswith("mcp__") or name.startswith("router:")) and _mcp_looks_mutating(name))]
     return [name for name in items if name in READ_TOOLS]
 

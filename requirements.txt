@@ -36,3 +36,6 @@ pygments>=2.17.0
 #
 # Відсутність будь-якої з них не ламає IDE: панелі показують причину й
 # кнопку дії.
+
+# Scoped Windows UI Automation; never imported on other platforms.
+pywinauto>=0.6.9,<0.7; sys_platform == "win32"
