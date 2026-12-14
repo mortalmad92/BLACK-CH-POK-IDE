@@ -833,6 +833,15 @@ class McpClient:
                 self._pending.pop(request_id, None)
         if slot.error is not None:
             raise slot.error
+        if not slot.event.is_set() or time.monotonic() >= deadline:
+            raise McpError(self._timeout_text(method, limit))
+        if admission is not None and not admission():
+            raise McpError("MCP turn route revoked; outcome unconfirmed")
+        with self._lock:
+            if process is not self._process or self._dead:
+                raise McpError("MCP process retired; outcome unconfirmed")
+            if expected_catalog is not None and expected_catalog != self._catalog_revision:
+                raise McpError("MCP catalog changed; outcome unconfirmed")
         return slot.result
 
     def _notify(self, method: str, params: dict[str, Any] | None = None,
@@ -967,12 +976,20 @@ class McpClient:
     def _reject_constant(value: str) -> Any:
         raise ValueError("non-finite JSON constant")
 
+    @staticmethod
+    def _finite_float(value: str) -> float:
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("JSON number exceeds finite float range")
+        return number
+
     def _handle_line(self, raw: Any, *, process: Any = None) -> None:
         if not isinstance(raw, str) or len(raw) > MAX_STDOUT_CHARS:
             return
         try:
             message = json.loads(raw, object_pairs_hook=self._unique_fields,
-                                 parse_constant=self._reject_constant)
+                                 parse_constant=self._reject_constant,
+                                 parse_float=self._finite_float)
         except (ValueError, RecursionError):
             return
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":

@@ -73,6 +73,8 @@ class TestMcpFrameIntegrity(unittest.TestCase):
         for raw in (
             '{"jsonrpc":"2.0","id":1,"result":1,"result":2}',
             '{"jsonrpc":"2.0","id":1,"result":NaN}',
+            '{"jsonrpc":"2.0","id":1,"result":1e400}',
+            '{"jsonrpc":"2.0","id":1,"result":{"value":-1e400}}',
             '{"jsonrpc":"2.0","id":1,"result":1,"error":null}',
             '{"jsonrpc":"2.0","id":"1","result":1}',
             '{"jsonrpc":"1.0","id":1,"result":1}',
@@ -724,6 +726,38 @@ class TestMcpTransportRetirement(unittest.TestCase):
         reader.is_alive.return_value = False
         self.assertTrue(manager.remove("fs"))
         self.assertIsNone(manager.get("fs"))
+
+
+
+class TestMcpResponseAdmission(unittest.TestCase):
+    def test_reply_from_retired_process_is_not_confirmed(self):
+        client = McpClient(McpServerConfig(name="fs"))
+        process = Mock()
+        process.poll.return_value = None
+        client._process = process
+        def reply(payload, **kwargs):
+            client._handle_line('{"jsonrpc":"2.0","id":%d,"result":{}}' % payload["id"],
+                                process=process)
+            client._set_dead("revoked", expected_process=process)
+        with patch.object(client, "_write", side_effect=reply):
+            with self.assertRaisesRegex(McpError, "outcome unconfirmed"):
+                client._request("tools/call")
+        self.assertEqual(client._pending, {})
+
+    def test_revoked_turn_cannot_confirm_already_received_reply(self):
+        client = McpClient(McpServerConfig(name="fs"))
+        process = Mock()
+        process.poll.return_value = None
+        client._process = process
+        allowed = [True]
+        def reply(payload, **kwargs):
+            client._handle_line('{"jsonrpc":"2.0","id":%d,"result":{}}' % payload["id"],
+                                process=process)
+            allowed[0] = False
+        with patch.object(client, "_write", side_effect=reply):
+            with self.assertRaisesRegex(McpError, "outcome unconfirmed"):
+                client._request("tools/call", admission=lambda: allowed[0])
+        self.assertEqual(client._pending, {})
 
 
 

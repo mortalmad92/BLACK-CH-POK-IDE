@@ -362,6 +362,13 @@ class GuardianBundleTests(unittest.TestCase):
 
 
 class GuardianLaunchTests(unittest.TestCase):
+    def test_live_desktop_and_mcp_security_modules_are_protected(self):
+        from blackchpok_ide import guardian_integrity
+        for name in ("computer_use.py", "computer_use_agent.py", "computer_use_windows.py",
+                     "computer_use_panel.py", "mcp_client.py", "mcp_supervisor.py", "mcp_watch.py"):
+            with self.subTest(name=name):
+                self.assertTrue(guardian_integrity.protected_write(guardian_integrity._PACKAGE / name))
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

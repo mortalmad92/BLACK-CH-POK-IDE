@@ -1,4 +1,5 @@
-# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# CHPOK-STABLE-REVIEW: 2026-12-14 | scoped-static-reviewed; runtime-tests=pending
+# Pass 141: protect live desktop and MCP admission modules from direct IDE writes.
 # Scope: SEC-01 protect installed Polyglot execution gate as well as existing Guardian modules.
 """Protect the running Guardian's code from direct IDE file tools.
 
@@ -12,7 +13,9 @@ _PACKAGE = Path(__file__).resolve().parent
 _NAMES = ("skill_security.py", "endpoint_security.py", "guardian_sandbox.py",
           "guardian_integrity.py", "guardian_skill_import.py", "guardian_npm_install.py", "guardian_npm_shims.py", "guardian_npm_installed.py", "guardian_npm_artifacts.py", "guardian_npm.py", "guardian_dependencies.py", "env_setup.py", "guardian_quarantine.py", "guardian_launch.py", "web_server.py", "polyglot_live.py", "codemesh_sandbox.py", "skills.py", "skills_panel.py",
           "permissions.py", "agent.py", "agent_tools.py", "extensions.py",
-          "main_window.py", "selfrepair.py")
+          "main_window.py", "selfrepair.py", "computer_use.py", "computer_use_agent.py",
+          "computer_use_windows.py", "computer_use_panel.py", "mcp_client.py",
+          "mcp_supervisor.py", "mcp_watch.py")
 _PROTECTED = tuple(_PACKAGE / name for name in _NAMES)
 
 
