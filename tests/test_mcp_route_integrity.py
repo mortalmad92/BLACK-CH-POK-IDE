@@ -62,5 +62,64 @@ class TestMcpRouteIntegrity(unittest.TestCase):
         client.call_tool.assert_called_once_with("read", {})
 
 
+class TestMcpFrameIntegrity(unittest.TestCase):
+    def test_malformed_frames_do_not_complete_request(self):
+        from blackchpok_ide.mcp_client import _Pending
+        client = _client("fs")
+        slot = _Pending()
+        client._pending[1] = slot
+        for raw in (
+            '{"jsonrpc":"2.0","id":1,"result":1,"result":2}',
+            '{"jsonrpc":"2.0","id":1,"result":NaN}',
+            '{"jsonrpc":"2.0","id":1,"result":1,"error":null}',
+            '{"jsonrpc":"2.0","id":"1","result":1}',
+            '{"jsonrpc":"1.0","id":1,"result":1}',
+            '{"jsonrpc":"2.0","id":1,"error":null}',
+        ):
+            client._handle_line(raw)
+            self.assertFalse(slot.event.is_set(), raw)
+        client._handle_line('{"jsonrpc":"2.0","id":1,"result":null}')
+        self.assertTrue(slot.event.is_set())
+        self.assertIsNone(slot.result)
+
+    def test_stale_reader_cannot_complete_or_kill_current_process(self):
+        from blackchpok_ide.mcp_client import _Pending
+        client = _client("fs")
+        old, current = object(), object()
+        client._process = current
+        slot = _Pending()
+        client._pending[1] = slot
+        client._handle_line('{"jsonrpc":"2.0","id":1,"result":1}', process=old)
+        client._set_dead("old EOF", expected_process=old)
+        self.assertFalse(slot.event.is_set())
+        self.assertFalse(client._dead)
+        client._handle_line('{"jsonrpc":"2.0","id":1,"result":2}', process=current)
+        self.assertEqual(slot.result, 2)
+
+    def test_oversized_stdout_and_bounded_stderr(self):
+        import io
+        from blackchpok_ide import mcp_client
+        client = _client("fs")
+        process = object()
+        client._process = process
+        with patch.object(mcp_client, "MAX_STDOUT_CHARS", 16):
+            client._reader_loop(io.StringIO("x" * 40), process)
+        self.assertTrue(client._dead)
+        self.assertIn("frame limit", client._dead_reason)
+        with patch.object(mcp_client, "MAX_STDERR_CHARS", 8):
+            client._stderr_loop(io.StringIO("x" * 80), process)
+        self.assertTrue(client.stderr_tail)
+        self.assertLessEqual(max(map(len, client.stderr_tail)), 8)
+
+    def test_invalid_outbound_json_is_rejected_before_write(self):
+        client = _client("fs")
+        process = Mock()
+        client._process = process
+        with self.assertRaises(McpError):
+            client._write({"value": float("nan")}, expected_process=process)
+        process.stdin.write.assert_not_called()
+
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-14 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-03 SEC-01 QA-01 exact advertised MCP tool routing and collision rejection.
-# Remaining: process lifecycle, stdio limits, handshake and supervisor integration.
+# Pass 122: bounded stdio frames, strict response parsing and process identity fencing.
+# Remaining: blocking stdin deadline, full handshake negotiation, manager/supervisor integration.
 """Клієнт MCP (Model Context Protocol) для BlackChpok IDE — лише stdlib.
 
 Транспорт — stdio: кожен рядок stdin/stdout є одним JSON-RPC 2.0 об'єктом.
@@ -48,6 +49,9 @@ PROTOCOL_VERSION = "2025-06-18"
 CLIENT_INFO: dict[str, str] = {"name": "BlackChpokIDE", "version": "1.0"}
 
 STDERR_TAIL_LINES = 60
+MAX_STDOUT_CHARS = 2 * 1024 * 1024
+MAX_STDERR_CHARS = 4096
+MAX_PENDING = 64
 MAX_PAGES = 5
 NAME_LIMIT = 64
 NAMESPACE_PREFIX = "mcp__"
@@ -287,8 +291,6 @@ def _message_id(value: Any) -> int | None:
         return None
     if isinstance(value, int):
         return value
-    if isinstance(value, str) and value.isdigit():
-        return int(value)
     return None
 
 
@@ -321,6 +323,7 @@ class McpClient:
         self._threads: list[threading.Thread] = []
         self._lock = threading.RLock()
         self._write_lock = threading.Lock()
+        self._lifecycle_lock = threading.RLock()
         self._stderr_lock = threading.Lock()
         self._pending: dict[int, _Pending] = {}
         self._next_id = 0
@@ -378,10 +381,18 @@ class McpClient:
 
         Багаторазовий виклик нічого не робить, якщо процес уже живий.
         """
+        with self._lifecycle_lock:
+            self._start()
+
+    def _start(self) -> None:
         with self._lock:
             process = self._process
-            if process is not None and process.poll() is None:
+            if process is not None and process.poll() is None and not self._dead:
                 return
+        if process is not None:
+            self.stop()
+            if self.started:
+                raise McpError("Previous MCP process has not stopped")
         command = (self.config.command or "").strip()
         if not command:
             raise McpError(f"MCP-сервер «{self.config.display}»: не вказано команду запуску")
@@ -428,13 +439,13 @@ class McpClient:
 
         reader = threading.Thread(
             target=self._reader_loop,
-            args=(process.stdout,),
+            args=(process.stdout, process),
             name=f"mcp-stdout-{self.config.name or 'server'}",
             daemon=True,
         )
         drainer = threading.Thread(
             target=self._stderr_loop,
-            args=(process.stderr,),
+            args=(process.stderr, process),
             name=f"mcp-stderr-{self.config.name or 'server'}",
             daemon=True,
         )
@@ -447,6 +458,10 @@ class McpClient:
 
         Ідемпотентний і ніколи не кидає винятків.
         """
+        with self._lifecycle_lock:
+            self._stop(grace)
+
+    def _stop(self, grace: float) -> None:
         try:
             grace_seconds = max(0.05, float(grace))
         except (TypeError, ValueError):
@@ -454,7 +469,6 @@ class McpClient:
         label = self.config.name or "mcp"
         with self._lock:
             process = self._process
-            self._process = None
             self._initialized = False
             if not self._dead:
                 self._dead = True
@@ -488,12 +502,10 @@ class McpClient:
                                 self.config.name or "mcp")
             except OSError as exc:
                 LOG.debug("MCP: завершення процесу: %s", exc)
-            for stream in (process.stdin, process.stdout, process.stderr):
-                try:
-                    if stream is not None:
-                        stream.close()
-                except (OSError, ValueError) as exc:
-                    LOG.debug("MCP: потік не закрито: %s", exc)
+            if process.poll() is None:
+                # Keep ownership of an unconfirmed live child. Never launch
+                # a replacement while this handle still represents it.
+                return
 
         deadline = time.monotonic() + 1.5
         for thread in list(self._threads):
@@ -504,8 +516,25 @@ class McpClient:
                 thread.join(remaining)
             except RuntimeError:
                 pass
+        # A descendant can retain a pipe after the direct child exits.
+        # Do not block close() on a reader still holding its stream lock.
+        if process is not None:
+            for stream, thread in zip((process.stdout, process.stderr), self._threads):
+                if not thread.is_alive() and stream is not None:
+                    try:
+                        stream.close()
+                    except (OSError, ValueError):
+                        pass
+            if process.stdin is not None and self._write_lock.acquire(blocking=False):
+                try:
+                    process.stdin.close()
+                except (OSError, ValueError):
+                    pass
+                finally:
+                    self._write_lock.release()
         self._threads = []
         with self._lock:
+            self._process = None
             self._tools = []
             self._tool_names = {}
 
@@ -654,9 +683,12 @@ class McpClient:
         self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None
     ) -> Any:
         """Надіслати запит і дочекатися відповіді з id (або впасти швидко)."""
-        self._ensure_alive()
         limit = self.timeout if timeout is None else max(0.1, float(timeout))
         with self._lock:
+            self._ensure_alive()
+            process = self._process
+            if len(self._pending) >= MAX_PENDING:
+                raise McpError("Too many pending MCP requests")
             self._next_id += 1
             request_id = self._next_id
             slot = _Pending()
@@ -666,8 +698,8 @@ class McpClient:
         if params is not None:
             payload["params"] = params
         try:
-            self._write(payload)
-        except McpError:
+            self._write(payload, expected_process=process)
+        except (McpError, TypeError, ValueError, RecursionError):
             with self._lock:
                 self._pending.pop(request_id, None)
             raise
@@ -697,12 +729,18 @@ class McpClient:
             payload["params"] = params
         self._write(payload)
 
-    def _write(self, payload: dict[str, Any]) -> None:
-        """Записати один JSON-об'єкт одним рядком у stdin сервера."""
-        data = json.dumps(payload, ensure_ascii=False)
+    def _write(self, payload: dict[str, Any], *, expected_process: Any = None) -> None:
+        """Записати один обмежений JSON-об'єкт у stdin його процесу."""
+        try:
+            data = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+            if len(data) > MAX_STDOUT_CHARS:
+                raise ValueError("MCP request exceeds frame limit")
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise McpError("Invalid MCP request payload") from exc
         with self._write_lock:
             process = self._process
-            if process is None or process.stdin is None:
+            if (process is None or process.stdin is None or self._dead
+                    or (expected_process is not None and process is not expected_process)):
                 raise McpError(f"MCP-сервер «{self.config.name or 'mcp'}» вже зупинено.")
             try:
                 process.stdin.write(data + "\n")
@@ -712,7 +750,7 @@ class McpClient:
                     f"Не вдалося надіслати запит MCP-серверу «{self.config.name or 'mcp'}»: {exc}"
                 ) from exc
 
-    def _safe_write(self, payload: dict[str, Any]) -> None:
+    def _safe_write(self, payload: dict[str, Any], *, expected_process: Any = None) -> None:
         """Відповісти серверу, ігноруючи будь-які помилки каналу.
 
         Це відповідь на вхідний запит сервера (не наш виклик інструмента):
@@ -721,83 +759,105 @@ class McpClient:
         відповідь, яку ми не надіслали.
         """
         try:
-            self._write(payload)
+            self._write(payload, expected_process=expected_process)
         except McpError as exc:
             LOG.debug("MCP: відповідь серверу не надіслано: %s", exc)
 
     # ── внутрішнє: читання потоків ───────────────────────────────────────────
 
-    def _reader_loop(self, stream: Any) -> None:
-        """Читати stdout: відповіді за id, шум і нотифікації — пропускати."""
+    def _reader_loop(self, stream: Any, process: Any) -> None:
+        """Read bounded frames; old readers cannot poison a replacement."""
+        reason = "server closed response stream"
         try:
             if stream is not None:
-                for raw in stream:
-                    try:
-                        self._handle_line(raw)
-                    except Exception:  # noqa: BLE001 - фоновий потік не має падати
-                        LOG.debug("MCP: помилка обробки рядка", exc_info=True)
+                while True:
+                    raw = stream.readline(MAX_STDOUT_CHARS + 1)
+                    if not raw:
+                        break
+                    if len(raw) > MAX_STDOUT_CHARS:
+                        reason = "MCP response exceeds frame limit"
+                        break
+                    if not raw.endswith("\n"):
+                        reason = "MCP response has no newline"
+                        break
+                    self._handle_line(raw, process=process)
         except (OSError, ValueError) as exc:
-            # Потік закрився. Це нормальне завершення роботи сервера, але
-            # саме воно пояснює, чому інструменти раптом стали недоступні:
-            # без цього рядка в журналі була лише «тиша».
-            if not self._dead:
-                LOG.info("MCP: канал читання закрито (%s)", exc)
+            LOG.debug("MCP: response stream closed: %s", exc)
         finally:
-            self._set_dead(self._exit_reason())
+            self._set_dead(reason, expected_process=process)
 
-    def _handle_line(self, raw: Any) -> None:
-        text = raw.strip() if isinstance(raw, str) else str(raw).strip()
-        if not text:
+    @staticmethod
+    def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON field")
+            result[key] = value
+        return result
+
+    @staticmethod
+    def _reject_constant(value: str) -> Any:
+        raise ValueError("non-finite JSON constant")
+
+    def _handle_line(self, raw: Any, *, process: Any = None) -> None:
+        if not isinstance(raw, str) or len(raw) > MAX_STDOUT_CHARS:
             return
         try:
-            message = json.loads(text)
-        except ValueError:
-            return  # сервер пише логи в stdout — це нормально
-        if not isinstance(message, dict):
+            message = json.loads(raw, object_pairs_hook=self._unique_fields,
+                                 parse_constant=self._reject_constant)
+        except (ValueError, RecursionError):
+            return
+        if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
             return
         message_id = message.get("id")
-        if message_id is not None and ("result" in message or "error" in message):
+        has_result = "result" in message
+        has_error = "error" in message
+        if message_id is not None and (has_result or has_error):
             key = _message_id(message_id)
-            if key is None:
+            if key is None or has_result == has_error or "method" in message:
+                return
+            if has_error and not isinstance(message["error"], dict):
                 return
             with self._lock:
+                if self._dead or (process is not None and process is not self._process):
+                    return
                 slot = self._pending.pop(key, None)
-            if slot is None:
-                return
-            if message.get("error") is not None:
-                slot.error = McpError(self._server_error_text(message.get("error")))
-            else:
-                slot.result = message.get("result")
-            slot.event.set()
+                if slot is None:
+                    return
+                if has_error:
+                    slot.error = McpError(self._server_error_text(message["error"]))
+                else:
+                    slot.result = message["result"]
+                slot.event.set()
             return
-        if "method" in message and message_id is not None:
-            # Запит від сервера до клієнта — ми таких не підтримуємо.
+        if isinstance(message.get("method"), str) and message_id is not None:
+            if isinstance(message_id, bool) or not isinstance(message_id, (int, str)):
+                return
             self._safe_write(
-                {
-                    "jsonrpc": "2.0",
-                    "id": message_id,
-                    "error": {
-                        "code": -32601,
-                        "message": "Клієнт BlackChpok IDE не підтримує цей метод",
-                    },
-                }
+                {"jsonrpc": "2.0", "id": message_id,
+                 "error": {"code": -32601, "message": "Unsupported client method"}},
+                expected_process=process,
             )
 
-    def _stderr_loop(self, stream: Any) -> None:
-        """Збирати stderr у кільцевий буфер (останні 60 рядків)."""
+    def _stderr_loop(self, stream: Any, process: Any) -> None:
+        """Bound retained diagnostic text even if a line has no newline."""
         try:
             if stream is None:
                 return
-            for raw in stream:
-                line = str(raw).rstrip("\r\n")
+            while True:
+                raw = stream.readline(MAX_STDERR_CHARS)
+                if not raw:
+                    break
+                line = raw.rstrip("\r\n")
                 if not line.strip():
                     continue
-                with self._stderr_lock:
-                    self._stderr.append(line)
+                with self._lock:
+                    if process is not self._process:
+                        return
+                    with self._stderr_lock:
+                        self._stderr.append(line)
         except (OSError, ValueError) as exc:
-            # stderr — це діагностика самої серверної частини; коли він
-            # закривається, причину збою вже не побачити ніде.
-            LOG.debug("MCP: потік stderr закрито: %s", exc)
+            LOG.debug("MCP: stderr stream closed: %s", exc)
 
     def _exit_reason(self) -> str:
         process = self._process
@@ -837,9 +897,9 @@ class McpClient:
                 continue
             return
 
-    def _set_dead(self, reason: str) -> None:
+    def _set_dead(self, reason: str, *, expected_process: Any = None) -> None:
         with self._lock:
-            if self._dead:
+            if self._dead or (expected_process is not None and expected_process is not self._process):
                 return
             self._dead = True
             self._dead_reason = str(reason)
@@ -929,7 +989,7 @@ def _stop_client_with_timeout(client: Any, timeout: float) -> bool:
     def _run() -> None:
         try:
             client.stop()
-            box["ok"] = True
+            box["ok"] = not bool(getattr(client, "started", False))
         except Exception as exc:  # noqa: BLE001 - причина йде в результат
             box["error"] = exc
             LOG.debug("зупинка MCP-клієнта впала", exc_info=True)
