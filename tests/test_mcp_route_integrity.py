@@ -121,5 +121,53 @@ class TestMcpFrameIntegrity(unittest.TestCase):
 
 
 
+class TestMcpManagerLifecycle(unittest.TestCase):
+    def test_stale_watchdog_cannot_restart_replaced_or_removed_client(self):
+        import threading
+        manager = McpManager()
+        config = McpServerConfig(name="fs")
+        old = manager.add(config, start=False)
+        cancel = threading.Event()
+        with patch.object(manager, "add", wraps=manager.add) as add:
+            self.assertIsNone(manager.restart_if_current("fs", old, cancel))
+            add.assert_not_called()
+        self.assertTrue(manager.remove("fs"))
+        self.assertIsNone(manager.restart_if_current("fs", old, cancel))
+
+    def test_failed_stop_retains_handle_but_revokes_routes(self):
+        manager = McpManager()
+        client = _client("fs", "read")
+        manager.servers["fs"] = client
+        manager._configs["fs"] = client.config
+        with patch("blackchpok_ide.mcp_client._stop_client_with_timeout", return_value=False):
+            self.assertFalse(manager.remove("fs"))
+            self.assertIs(manager.get("fs"), client)
+            self.assertEqual(manager.watch_snapshot(), {})
+            self.assertFalse(manager.handles(client.full_tool_name("read")))
+            self.assertIs(manager.add(McpServerConfig(name="fs")), client)
+
+    def test_disabled_configuration_retires_previous(self):
+        manager = McpManager()
+        old = manager.add(McpServerConfig(name="fs"), start=False)
+        old.stop = Mock()
+        new = manager.add(McpServerConfig(name="fs", enabled=False))
+        old.stop.assert_called_once()
+        self.assertIsNot(old, new)
+        self.assertEqual(manager.watch_snapshot(), {})
+        self.assertEqual(manager.status["fs"], "вимкнено")
+
+    def test_watchdog_stop_does_not_restart_old_live_worker(self):
+        from blackchpok_ide.mcp_watch import Watcher
+        watcher = Watcher(McpManager())
+        thread = Mock()
+        thread.is_alive.return_value = True
+        watcher._thread = thread
+        watcher.stop()
+        watcher.start()
+        self.assertTrue(watcher._stop.is_set())
+        self.assertIs(watcher._thread, thread)
+
+
+
 if __name__ == "__main__":
     unittest.main()

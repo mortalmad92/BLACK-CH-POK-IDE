@@ -1,7 +1,8 @@
 # CHPOK-STABLE-REVIEW: 2026-12-14 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-03 SEC-01 QA-01 exact advertised MCP tool routing and collision rejection.
 # Pass 122: bounded stdio frames, strict response parsing and process identity fencing.
-# Remaining: blocking stdin deadline, full handshake negotiation, manager/supervisor integration.
+# Pass 123: authoritative manager restart/removal fencing and retained failed-stop handles.
+# Remaining: blocking stdin deadline, full handshake negotiation, UI workspace admission.
 """Клієнт MCP (Model Context Protocol) для BlackChpok IDE — лише stdlib.
 
 Транспорт — stdio: кожен рядок stdin/stdout є одним JSON-RPC 2.0 об'єктом.
@@ -1008,6 +1009,8 @@ class McpManager:
         self.servers: dict[str, McpClient] = {}
         self._status: dict[str, str] = {}
         self._lock = threading.RLock()
+        self._mutation_lock = threading.RLock()
+        self._blocked: set[str] = set()
         #: Конфіги запущених серверів — потрібні watchdog'у для перезапуску.
         self._configs: dict[str, McpServerConfig] = {}
         #: Активний супервізор (якщо стеження ввімкнено).
@@ -1057,63 +1060,37 @@ class McpManager:
         (``працює`` / ``не запустився: ...`` / ``вимкнено``).
         """
         statuses: dict[str, str] = {}
-        for config in configs or []:
-            if not isinstance(config, McpServerConfig):
-                continue
-            name = config.name.strip() or "mcp-server"
-            if name in statuses:
-                name = f"{name}-{len(statuses) + 1}"
-            if not config.enabled:
-                statuses[name] = "вимкнено"
-                with self._lock:
-                    self._status[name] = "вимкнено"
-                continue
-            client = McpClient(config)
-            with self._lock:
-                previous = self.servers.get(name)
-                self.servers[name] = client
-                # Конфіг запам'ятовуємо: без нього watchdog не зможе
-                # перезапустити сервер, що помер.
-                if not hasattr(self, "_configs"):
-                    self._configs = {}
-                self._configs[name] = config
-            if previous is not None:
-                previous.stop()
-            try:
-                client.start()
-                client.initialize()
-                text = "працює"
-            except Exception as exc:  # noqa: BLE001 - один сервер не має ламати решту
-                client.stop()
-                text = f"не запустився: {self._short_error(exc)}"
-                LOG.warning("MCP «%s»: %s", name, text)
-            statuses[name] = text
-            with self._lock:
-                self._status[name] = text
+        with self._mutation_lock:
+            for config in configs or []:
+                if not isinstance(config, McpServerConfig):
+                    continue
+                name = config.name.strip() or "mcp-server"
+                if name in statuses:
+                    LOG.warning("Duplicate MCP server configuration: %s", name)
+                    continue
+                self.add(config, start=True)
+                statuses[name] = self.status.get(name, "не запущено")
         return statuses
 
     def stop_all(self, timeout: float = 5.0) -> dict[str, bool]:
-        """Зупинити всі сервери й **дочекатися** цього.
-
-        ``docs/MCP_SUPERVISOR.md`` §5: раніше «graceful shutdown із
-        очікуванням — частково: ``stop_all`` у потоці без очікування».
-        Тепер кожен сервер зупиняється з обмеженням часу, і результат
-        видно: ``{ім'я: чи справді зупинився}``. Сервер, що завис, чесно
-        позначений ``False``, а не виданий за зупинений.
-        """
+        """Revoke routing/restart admission before stopping owned children."""
         self.stop_watchdog()
-        with self._lock:
-            clients = list(self.servers.values())
-            names = list(self.servers)
-            self.servers.clear()
-            self._status.clear()
-            self._configs.clear()
-        results: dict[str, bool] = {}
-        for name, client in zip(names, clients):
-            results[name] = _stop_client_with_timeout(client, timeout)
-            if not results[name]:
-                LOG.warning("MCP «%s» не зупинився за %.0f с", name, timeout)
-        return results
+        with self._mutation_lock:
+            with self._lock:
+                clients = dict(self.servers)
+                self._blocked.update(clients)
+                self._configs.clear()
+                self._status.clear()
+            results: dict[str, bool] = {}
+            for name, client in clients.items():
+                results[name] = _stop_client_with_timeout(client, timeout)
+                with self._lock:
+                    if results[name]:
+                        self.servers.pop(name, None)
+                        self._blocked.discard(name)
+                    else:
+                        self._status[name] = "не підтверджено зупинку"
+            return results
 
     # ── супервізор ───────────────────────────────────────────────────────────
     # ``docs/MCP_SUPERVISOR.md`` §5: health-check, ретрай із бекофом і
@@ -1169,62 +1146,92 @@ class McpManager:
         return {name: self.health_check(name) for name in names}
 
     def start_watchdog(self, interval: float = 5.0) -> None:
-        """Підняти стеження за процесами (перезапуск мертвих із бекофом)."""
-        supervisor = self._supervisor()
+        """Watch the authoritative manager registry, not a detached copy."""
+        from .mcp_watch import Watcher
         with self._lock:
-            self._watching = supervisor
-            configs = dict(getattr(self, "_configs", {}))
-        for name, client in list(self.servers.items()):
-            config = configs.get(name)
-            if config is not None:
-                supervisor._configs[name] = config
-            supervisor._clients[name] = client
-        supervisor.start_watchdog(interval=interval)
+            watcher = self._watching
+            if watcher is None:
+                watcher = Watcher(self, interval=interval)
+                self._watching = watcher
+            watcher.start()
 
     def stop_watchdog(self) -> None:
-        supervisor = getattr(self, "_watching", None)
-        if supervisor is not None:
-            supervisor.stop_watchdog()
-            self._watching = None
+        with self._lock:
+            watcher = self._watching
+        if watcher is not None:
+            watcher.stop()
 
     def add(self, config: McpServerConfig, start: bool = True) -> McpClient:
-        """Приєднати сервер під час роботи IDE (за потреби — одразу запустити)."""
+        """Serialize replacement and never abandon an unconfirmed child."""
         name = config.name.strip() or "mcp-server"
-        client = McpClient(config)
-        with self._lock:
-            previous = self.servers.get(name)
-            self.servers[name] = client
-        if previous is not None:
-            previous.stop()
-        if not config.enabled:
+        with self._mutation_lock:
             with self._lock:
-                self._status[name] = "вимкнено"
-            return client
-        if not start:
+                previous = self.servers.get(name)
+                self._blocked.add(name)
+                self._configs.pop(name, None)
+            if previous is not None:
+                if not _stop_client_with_timeout(previous, 5.0):
+                    with self._lock:
+                        self._status[name] = "не підтверджено зупинку"
+                    return previous
+            config = copy.deepcopy(config)
+            client = McpClient(config)
             with self._lock:
-                self._status[name] = "не запущено"
+                self.servers[name] = client
+            if not config.enabled:
+                text = "вимкнено"
+            elif not start:
+                text = "не запущено"
+            else:
+                try:
+                    client.start()
+                    client.initialize()
+                    text = "працює" if client.running else "не запустився"
+                except Exception as exc:  # noqa: BLE001
+                    client.stop()
+                    text = f"не запустився: {self._short_error(exc)}"
+                    LOG.warning("MCP «%s»: %s", name, text)
+                with self._lock:
+                    self._configs[name] = config
+                    self._blocked.discard(name)
+            with self._lock:
+                self._status[name] = text
             return client
-        try:
-            client.start()
-            client.initialize()
-            text = "працює"
-        except Exception as exc:  # noqa: BLE001
-            client.stop()
-            text = f"не запустився: {self._short_error(exc)}"
-            LOG.warning("MCP «%s»: %s", name, text)
+
+    def restart_if_current(self, name: str, expected: McpClient,
+                           cancel: threading.Event) -> McpClient | None:
+        """Restart only the still-authorized instance observed by the watcher."""
+        with self._mutation_lock:
+            with self._lock:
+                config = self._configs.get(name)
+                if (cancel.is_set() or name in self._blocked or config is None
+                        or not config.enabled or self.servers.get(name) is not expected):
+                    return None
+            return self.add(config, start=True)
+
+    def watch_snapshot(self) -> dict[str, McpClient]:
         with self._lock:
-            self._status[name] = text
-        return client
+            return {name: client for name, client in self.servers.items()
+                    if name in self._configs and name not in self._blocked}
 
     def remove(self, name: str) -> bool:
-        """Від'єднати й зупинити сервер. ``True`` — якщо він існував."""
-        with self._lock:
-            client = self.servers.pop(name, None)
-            self._status.pop(name, None)
-        if client is None:
-            return False
-        client.stop()
-        return True
+        """Revoke a server even if its process refuses to stop."""
+        with self._mutation_lock:
+            with self._lock:
+                client = self.servers.get(name)
+                self._configs.pop(name, None)
+                self._blocked.add(name)
+            if client is None:
+                return False
+            stopped = _stop_client_with_timeout(client, 5.0)
+            with self._lock:
+                if stopped:
+                    self.servers.pop(name, None)
+                    self._status.pop(name, None)
+                    self._blocked.discard(name)
+                else:
+                    self._status[name] = "не підтверджено зупинку"
+            return stopped
 
     # ── інформація для UI ────────────────────────────────────────────────────
 
@@ -1240,7 +1247,8 @@ class McpManager:
 
     def running_servers(self) -> list[McpClient]:
         with self._lock:
-            clients = list(self.servers.values())
+            clients = [client for name, client in self.servers.items()
+                       if name not in self._blocked]
         return [client for client in clients if client.running]
 
     def tool_schemas(self) -> list[dict[str, Any]]:

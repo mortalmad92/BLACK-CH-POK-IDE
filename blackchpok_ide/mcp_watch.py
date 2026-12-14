@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-14 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-03 QA-01 cancellable watchdog and exact manager-owned recovery.
+# Remaining: live health timing, hung stdin, workspace admission and real MCP acceptance.
 """Наглядач за MCP-серверами: здоров'я, зависання, відновлення.
 
 Навіщо. ``McpManager.start_all`` вважає сервер робочим, якщо ``initialize``
@@ -114,24 +117,27 @@ class Watcher:
     def remember(self, configs: list[Any]) -> None:
         """Запам'ятати конфіги, щоб уміти перезапустити сервер."""
         with self._lock:
-            for config in configs or []:
-                name = str(getattr(config, "name", "") or "").strip()
-                if name:
-                    self._configs[name] = config
+            self._configs = {
+                str(config.name).strip(): config for config in configs or []
+                if str(getattr(config, "name", "") or "").strip()
+            }
 
     # ── життєвий цикл ──────────────────────────────────────────────────────
 
     def start(self) -> None:
-        if self._thread is not None and self._thread.is_alive():
-            return
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._run, daemon=True,
-                                        name="mcp-watchdog")
-        self._thread.start()
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._run, daemon=True,
+                                            name="mcp-watchdog")
+            self._thread.start()
 
     def stop(self) -> None:
-        self._stop.set()
-        self._thread = None
+        with self._lock:
+            self._stop.set()
+            # Keep the thread reference until it actually exits. Do not
+            # clear the cancellation event under an older live worker.
 
     @property
     def running(self) -> bool:
@@ -155,10 +161,12 @@ class Watcher:
         """Перевірити всі сервери один раз (синхронно)."""
         report = WatchReport()
         try:
-            servers = dict(getattr(self.manager, "servers", {}) or {})
+            servers = self.manager.watch_snapshot()
         except Exception:  # noqa: BLE001
             servers = {}
         for name, client in servers.items():
+            if self._stop.is_set():
+                break
             report.checked += 1
             health = self._inspect(name, client)
             # ЛІЧИЛЬНИК СПРОБ має переживати перевірки. ``_inspect`` створює
@@ -241,9 +249,8 @@ class Watcher:
             config = self._configs.get(name)
             health.restarts = int(health.restarts)
             restarted_at = float(self._restarted_at.get(name, 0.0) or 0.0)
-        if config is None:
-            health.last_error = health.last_error or "немає конфігу для перезапуску"
-            return False
+        # Restart authority belongs exclusively to the manager's current
+        # registry, not to this historical configuration cache.
         # ── Вікно підозри ──────────────────────────────────────────────────
         # Якщо сервер упав ЗНОВУ невдовзі після перезапуску, це цикл
         # падінь: миттєвий повтор лише крутить його по колу. ``BACKOFF``
@@ -268,20 +275,31 @@ class Watcher:
         LOG.info("MCP «%s»: відновлення через %.0f с (спроба %s)",
                  name, pause, health.restarts + 1)
         self._notify(f"MCP «{name}» не відповідає — перезапускаю…")
-        time.sleep(min(pause, 5.0))     # не блокуємо наглядач надовго
+        if self._stop.wait(pause):
+            return False
         try:
-            new_client = self.manager.add(config, start=True)
+            new_client = self.manager.restart_if_current(name, client, self._stop)
+            if new_client is None:
+                health.last_error = "сервер замінено, вимкнено або зупинено"
+                return False
         except Exception as exc:  # noqa: BLE001
             health.last_error = str(exc)[:160]
             health.restarts += 1
             return False
         try:
-            tools = new_client.list_tools() if hasattr(new_client, "list_tools") else []
+            if (self._stop.is_set() or not new_client.running
+                    or self.manager.watch_snapshot().get(name) is not new_client):
+                health.last_error = "відновлення не підтверджено"
+                return False
+            tools = new_client.refresh_tools()
         except Exception as exc:  # noqa: BLE001
             health.last_error = str(exc)[:160]
             health.restarts += 1
             return False
         health.restarts += 1
+        if (self._stop.is_set()
+                or self.manager.watch_snapshot().get(name) is not new_client):
+            return False
         if not tools:
             health.last_error = "після перезапуску немає інструментів"
             health.status = FAILED
