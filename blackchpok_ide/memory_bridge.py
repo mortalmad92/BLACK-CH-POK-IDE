@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-14 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-04 QA-01 final prompt budgeting and typed memory constraints.
+# Remaining: full agent-prompt admission, project/user provenance authority and physical tokenizer acceptance.
 """Міст до NEUROMESH: пам'ять бере участь у розумінні, а не лише в пошуку.
 
 До цього шару пам'ять працювала «за викликом»: модель мала сама здогадатись
@@ -118,6 +121,7 @@ class MemorySnapshot:
     #: Спогади, які не влізли в бюджет (щоб не вдавати, що їх немає).
     dropped: int = 0
     note: str = ""
+    tokens_exact: bool = False
 
     @property
     def empty(self) -> bool:
@@ -135,7 +139,7 @@ class MemorySnapshot:
         if self.episodes:
             parts.append("Релевантні епізоди історії (не поточні інструкції):")
             parts.extend(f"- {item}" for item in self.episodes)
-        if self.dropped:
+        if self.dropped and parts:
             parts.append(f"(Не вмістилося спогадів: {self.dropped}.)")
         return "\n".join(parts)
 
@@ -295,6 +299,8 @@ class MemoryBridge:
                                           max_chars=cap)
             if snapshot is not None:
                 return snapshot
+            # A failed budgeted retrieval must not silently bypass its budget.
+            return MemorySnapshot(note="Не вдалося підготувати контекст у межах бюджету.")
 
         snap = self._from_search(clean_query, task=task, files=files,
                                  limit=effective, max_chars=cap)
@@ -320,8 +326,6 @@ class MemoryBridge:
             return None
         pieces = list(getattr(report, "pieces", ()) or ())
         dropped = len(list(getattr(report, "dropped", ()) or ()))
-        tokens = int(getattr(report, "used", 0) or 0)
-
         memories: list[str] = []
         constraints: list[str] = []
         episodes: list[str] = []
@@ -335,9 +339,7 @@ class MemoryBridge:
             p_kind = str(payload.get("kind") or getattr(piece, "kind", "") or "").lower()
             text = " ".join(str(payload.get("content") or text).split())
             p_source = str(payload.get("source") or getattr(piece, "source", "") or "").strip().lower()
-            critical = bool(getattr(piece, "critical", False))
             label = str(getattr(piece, "label", "") or "")
-            reason = str(getattr(piece, "reason", "") or "")
 
             legacy_kind = label.split(":", 1)[0].strip().lower()
             if p_kind in ("", "memory"):
@@ -347,8 +349,8 @@ class MemoryBridge:
                 or p_source in ("контекст: вивільнено з вікна", "контекст: хід завершено")
                 or text.casefold().startswith((ARCHIVE_PREFIX.casefold() + ".", "хід розмови."))
             )
-            is_rule = (p_kind == "constraint" or critical
-                       or reason.strip().casefold() == "обов'язкове обмеження проєкту") and not is_episode
+            # A generic critical/priority flag is not an instruction type.
+            is_rule = p_kind in ("constraint", "preference") and not is_episode
 
             if not is_rule and not _is_relevant_to_query(query, text):
                 continue
@@ -356,7 +358,14 @@ class MemoryBridge:
             label = " ".join(label.split())[:min(48, cap // 3)]
             suffix = f" [{label}]" if label else ""
             available = cap - len(suffix)
-            if len(text) > available:
+            if is_rule:
+                # Never turn an instruction into a different instruction by
+                # cutting off its qualifier. Keep the whole rule or drop it.
+                text = str(payload.get("content") or getattr(piece, "text", "")).strip()
+                if len(text) > 16384:
+                    dropped += 1
+                    continue
+            elif len(text) > available:
                 text = text[:available - 1] + "…"
             body = text + suffix
             if is_rule:
@@ -365,11 +374,51 @@ class MemoryBridge:
                 episodes.append(body)
             else:
                 memories.append(body)
-        return MemorySnapshot(memories=memories[:cap_limit],
-                              constraints=constraints[:cap_limit],
-                              episodes=episodes[:max(2, cap_limit // 2)],
-                              tokens=tokens, dropped=dropped,
-                              note=str(getattr(bundle, "note", "") or ""))
+        note = str(getattr(bundle, "note", "") or "")
+        episode_limit = max(2, cap_limit // 2)
+        dropped += max(0, len(memories) - cap_limit) + max(0, len(episodes) - episode_limit)
+        snapshot = MemorySnapshot(memories=memories[:cap_limit],
+                                  constraints=constraints,
+                                  episodes=episodes[:episode_limit],
+                                  dropped=dropped, note=note)
+        return self._fit_snapshot(snapshot, report=report, window=window)
+
+    def _fit_snapshot(self, snapshot: MemorySnapshot, *, report: Any,
+                      window: int) -> MemorySnapshot:
+        """Recount the final formatted prompt, including headers and separators."""
+        from .pcmm.budget import BudgetGovernor, MIN_RESPONSE_TOKENS
+
+        ceiling = max(0, int(window * MEMORY_WINDOW_SHARE) - MIN_RESPONSE_TOKENS)
+        reported = getattr(report, "budget", ceiling)
+        if type(reported) is int and reported >= 0:
+            ceiling = min(ceiling, reported)
+        try:
+            factory = getattr(self.service, "governor", None)
+            governor = factory() if callable(factory) else BudgetGovernor.heuristic()
+            if not isinstance(governor, BudgetGovernor):
+                governor = BudgetGovernor.heuristic()
+        except Exception:
+            governor = BudgetGovernor.heuristic()
+        omitted_rules = 0
+        while not snapshot.empty:
+            count = governor.count(snapshot.prompt_block())
+            if count <= ceiling:
+                snapshot.tokens = count
+                snapshot.tokens_exact = governor.exact
+                break
+            # Prefer complete rules over lower-priority context.
+            if snapshot.episodes:
+                snapshot.episodes.pop()
+            elif snapshot.memories:
+                snapshot.memories.pop()
+            else:
+                snapshot.constraints.pop()
+                omitted_rules += 1
+            snapshot.dropped += 1
+        if omitted_rules:
+            snapshot.note = "; ".join(filter(None, (
+                snapshot.note, "Не всі обмеження вмістилися в бюджет.")))
+        return snapshot
 
     def _from_search(self, query: str, *, task: str, files: Sequence[str],
                      limit: int, max_chars: int = DEFAULT_ITEM_CHARS) -> MemorySnapshot:
@@ -419,7 +468,21 @@ class MemoryBridge:
         except Exception:                            # noqa: BLE001
             return []
         hits = result.get("hits") if isinstance(result, Mapping) else result
-        return format_memories(hits or [], limit=limit)
+        # Old search adapters may ignore the kind filter. Never elevate
+        # ordinary returned facts to project constraints.
+        rules = []
+        for hit in hits or ():
+            if not isinstance(hit, Mapping):
+                continue
+            memory = hit.get("memory") if isinstance(hit.get("memory"), Mapping) else hit
+            if memory.get("kind") != "constraint":
+                continue
+            content = memory.get("content")
+            if isinstance(content, str) and 0 < len(content.strip()) <= 16384:
+                rules.append(content.strip())
+                if len(rules) >= max(1, int(limit)):
+                    break
+        return rules
 
     # ── запис ─────────────────────────────────────────────────────────────
     def remember_fact(self, content: str, *, kind: str = "fact",

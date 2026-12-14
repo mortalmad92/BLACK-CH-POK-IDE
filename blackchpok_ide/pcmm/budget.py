@@ -1,6 +1,7 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-04/05 QA-01 context count degradation, stale counts and final token budget.
-# Remaining: model-specific token estimates and critical constraint policy acceptance.
+# Pass 115: honest default counter and exact-text context deduplication.
+# Remaining: model-specific estimates and critical constraint policy acceptance.
 """Бюджет контексту: реальні токени моделі, а не «символи на токен».
 
 Завдання модуля — зібрати з кандидатів (спогади, файли, результати
@@ -113,7 +114,7 @@ class BudgetGovernor:
     def __init__(self, counter: Callable[[str], int] | None = None, *,
                  exact: bool = True) -> None:
         self._counter = counter
-        self.exact = exact
+        self.exact = bool(exact and counter is not None)
 
     @classmethod
     def for_tokenizer(cls, tokenizer: Any) -> "BudgetGovernor":
@@ -139,7 +140,7 @@ class BudgetGovernor:
             return BudgetGovernor.heuristic().count(text)
         try:
             value = self._counter(text)
-            if type(value) is not int or value < 0:
+            if type(value) is not int or value < 0 or (text.strip() and value == 0):
                 raise ValueError("Invalid token count")
             return value
         except Exception:
@@ -170,10 +171,11 @@ class BudgetGovernor:
             text = (piece.text or "").strip()
             if not text:
                 continue
-            normalised = " ".join(text.split()).lower()
-            if normalised in seen:
+            # Case and whitespace may be meaningful in source code, file
+            # names, shell commands and project constraints.
+            if piece.text in seen:
                 continue
-            seen.add(normalised)
+            seen.add(piece.text)
             prepared.append(replace(piece, tokens=self.count(piece.text)))
         if report.exact and not self.exact:
             # Do not mix exact and heuristic counts within the same report.
