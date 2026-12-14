@@ -115,6 +115,7 @@ class AgentRuntimeTests(unittest.TestCase):
 
         with patch("blackchpok_ide.agent_runtime.shutil.which", return_value=sys.executable), \
              patch("blackchpok_ide.agent_runtime.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("blackchpok_ide.agent_runtime.JS_CHECK_TIMEOUT", 10.0), \
              patch("blackchpok_ide.agent_runtime.subprocess.run", side_effect=check):
             self.assertEqual(workspace_diagnostics(self.root, ["module.js"]), [])
         self.assertEqual(timeouts, [10.0, 4.0])
@@ -133,6 +134,7 @@ class AgentRuntimeTests(unittest.TestCase):
 
         with patch("blackchpok_ide.agent_runtime.shutil.which", return_value=sys.executable), \
              patch("blackchpok_ide.agent_runtime.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("blackchpok_ide.agent_runtime.JS_CHECK_TIMEOUT", 10.0), \
              patch("blackchpok_ide.agent_runtime.subprocess.run", side_effect=slow_creation) as run:
             errors = workspace_diagnostics(self.root, ["module.js"])
         run.assert_called_once()
@@ -160,6 +162,7 @@ class AgentRuntimeTests(unittest.TestCase):
 
         with patch("blackchpok_ide.agent_runtime.shutil.which", return_value=sys.executable), \
              patch("blackchpok_ide.agent_runtime.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("blackchpok_ide.agent_runtime.JS_CHECK_TIMEOUT", 10.0), \
              patch("blackchpok_ide.agent_runtime.JS_BATCH_TIMEOUT", 12.0), \
              patch("blackchpok_ide.agent_runtime.subprocess.run", side_effect=check) as run:
             errors = workspace_diagnostics(self.root, names)
@@ -170,6 +173,32 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertIn("timed out in commonjs mode", errors[0].message)
         self.assertIn("batch validation time budget exhausted", errors[1].message)
         self.assertFalse(json.loads(validation_feedback(errors))["ok"])
+
+    def test_javascript_default_budget_allows_observed_cold_start(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import sys
+        self.write("main.js", "function calculate() { } catch(e) {}")
+        clock = [0.0]
+
+        def check(args, **kwargs):
+            self.assertGreaterEqual(kwargs["timeout"], 11.0)
+            clock[0] += 11.0 if "--input-type=commonjs" in args else 1.0
+            return SimpleNamespace(returncode=1, stderr=b"SyntaxError: Unexpected token 'catch'")
+
+        # Cold first process uses 11 seconds; the second must share the
+        # remaining 9 seconds, not receive a fresh file budget.
+        def parse(args, **kwargs):
+            if "--input-type=commonjs" in args:
+                return check(args, **kwargs)
+            self.assertEqual(kwargs["timeout"], 9.0)
+            return SimpleNamespace(returncode=1, stderr=b"SyntaxError: Unexpected token 'catch'")
+
+        with patch("blackchpok_ide.agent_runtime.shutil.which", return_value=sys.executable), \
+             patch("blackchpok_ide.agent_runtime.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("blackchpok_ide.agent_runtime.subprocess.run", side_effect=parse):
+            errors = workspace_diagnostics(self.root, ["main.js"])
+        self.assertEqual([d.code for d in errors], ["JAVASCRIPT_SYNTAX"], errors)
 
     def test_javascript_infrastructure_failures_are_explicit_and_not_retried(self):
         from types import SimpleNamespace

@@ -1,4 +1,4 @@
-# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
+# CHPOK-STABLE-REVIEW: 2026-12-14 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-02 QA-01 preserve outside-path diagnostics, refuse linked source, and recheck exact bytes for both successful and failed parser results.
 """Deterministic runtime checks; no natural-language intent classification."""
 from __future__ import annotations
@@ -20,7 +20,9 @@ JS_SUFFIXES = frozenset({".js", ".mjs", ".cjs"})
 VALIDATED_SUFFIXES = frozenset({".py", ".pyw", ".pyi", ".json"}) | JS_SUFFIXES
 # Share one file budget between CommonJS/ESM instead of giving each process
 # a fresh timeout. A cold Node startup can use the available file budget.
-JS_CHECK_TIMEOUT = 10.0
+# Windows CI observed a cold Node process exceeding 10s. Keep a bounded
+# shared budget and do not reinterpret timeouts as successful validation.
+JS_CHECK_TIMEOUT = 20.0
 JS_BATCH_TIMEOUT = 60.0
 
 

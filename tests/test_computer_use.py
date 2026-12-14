@@ -117,6 +117,19 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.backend.calls, 0)
         self.assertNotIn("synthetic", repr(self.session.journal()))
 
+    def test_amsi_unavailable_denies_input_even_with_human_approval(self):
+        from blackchpok_ide import endpoint_security
+        self.grant()
+        snap = self.observe()
+        with patch.object(endpoint_security.sys, "platform", "win32"), \
+             patch.object(endpoint_security, "_amsi_result", side_effect=OSError("synthetic scanner unavailable")):
+            with self.assertRaises(DesktopError):
+                self.session.execute("computer_action", {"revision": snap["revision"],
+                    "element": snap["nodes"][0]["id"], "action": "type", "text": "synthetic"})
+        self.assertEqual(self.backend.calls, 0)
+        self.assertEqual(self.approve.call_count, 1)  # observation only
+        self.assertNotIn("synthetic", repr(self.session.journal()))
+
     def test_changed_element_not_executed(self):
         self.grant()
         snap = self.observe()

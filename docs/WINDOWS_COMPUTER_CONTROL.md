@@ -27,3 +27,7 @@ credentials or other sensitive data; masking is not a complete DLP mechanism.
   The isolated fixture tests native tree, type, click, scroll, capture and revoke.
 - Do not equate a synthetic adapter test with acceptance of real browser,
   external applications, local vision model or physical desktop.
+
+### Acceptance blocker — 2026-12-14
+
+At revision `cb8f12e`, [Windows runtime job 151588207372](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49270026774/job/151588207372) passed the 671-test runtime suite (3 skips), then the real WindowsDesktopSmoke fixture reached accessibility observation and failed at text admission: AMSI returned HRESULT 0x80070015. Guardian rejected the text before dispatch. The full Windows scenario is **not accepted**; later actions were not exercised in that run. The same revision's other smoke run failed as well. Keep the fail-closed scanner rule and mandatory CI smoke step; do not mock AMSI, skip the blocked step, or treat this result as success. Independent Stable tasks may continue. A real Windows environment with working AMSI, actual browser and Native model acceptance remain necessary before release.
