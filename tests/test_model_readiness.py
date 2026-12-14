@@ -349,6 +349,7 @@ class RuntimeDispatchTests(unittest.TestCase):
         runner.session = SimpleNamespace(add_user=Mock())
         runner.llm_settings = LLMSettings(base_url=base_url, model="fixture-model")
         runner.agent_settings = SimpleNamespace(offline_fallback=True)
+        runner.mcp_manager = None
         runner.tools_enabled = True
         runner._cancel = threading.Event()
         runner._emit = Mock()
@@ -373,6 +374,20 @@ class RuntimeDispatchTests(unittest.TestCase):
         runner._retry_once.assert_not_called()
         runner._finish_turn.assert_called_once_with(False, operation_context=None)
         self.assertTrue(runner._error)
+
+    def test_unavailable_mcp_catalog_does_not_abort_runtime_preparation(self):
+        runner = self.make_runner()
+        runner.mcp_manager = Mock()
+        runner.mcp_manager.capture_turn_routes.side_effect = RuntimeError("synthetic catalog failure")
+        runner.prepare_runtime = Mock(return_value=runtime.ModelReadiness(reason="authentication_failed"))
+        with patch("blackchpok_ide.agent.LLMClient", return_value=SimpleNamespace(
+                base_url=runner.llm_settings.base_url)):
+            runner._run("Create main.py")
+        runner.mcp_manager.capture_turn_routes.assert_called_once_with()
+        runner.prepare_runtime.assert_called_once()
+        runner._loop.assert_not_called()
+        runner._offline.assert_not_called()
+        self.assertIsNone(runner._mcp_turn_routes)
 
     def test_native_load_failure_cannot_enter_recovery_or_offline_dispatch(self):
         from blackchpok_ide.llm_client import LLMError

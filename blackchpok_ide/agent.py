@@ -5945,9 +5945,10 @@ class AgentRunner:
         had_images=bool(getattr(self.session,"pending_images",()))
         try:
             self._mcp_turn_routes = {}
-            if self.mcp_manager is not None and self.tools_enabled:
+            manager = getattr(self, "mcp_manager", None)
+            if manager is not None and self.tools_enabled:
                 try:
-                    self._mcp_turn_routes = self.mcp_manager.capture_turn_routes()
+                    self._mcp_turn_routes = manager.capture_turn_routes()
                 except Exception:
                     LOG.warning("MCP turn catalog unavailable")
             if operation_context is not None:
