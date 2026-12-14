@@ -616,7 +616,12 @@ class McpClient:
                 if expected_process is not None and process is not expected_process:
                     raise McpError("MCP process changed before catalog refresh")
             try:
-                tools = self.list_tools()
+                tools = self.list_tools(expected_process=process)
+                from .mcp_supervisor import schema_is_usable
+                if (not isinstance(tools, list)
+                        or any(not schema_is_usable(item) or "inputSchema" not in item for item in tools)
+                        or len({item["name"] for item in tools}) != len(tools)):
+                    raise McpError("Malformed or duplicate MCP tool schema")
             except Exception:
                 with self._lock:
                     if process is self._process:
@@ -627,14 +632,18 @@ class McpClient:
             with self._lock:
                 if process is not self._process or self._dead:
                     raise McpError("MCP process changed during catalog refresh")
-                self._tools = copy.deepcopy(tools)
-                self._refresh_tool_names()
+                # An unchanged health refresh does not invalidate admitted calls.
+                if self._tools != tools:
+                    self._tools = copy.deepcopy(tools)
+                    self._refresh_tool_names()
                 return copy.deepcopy(tools)
 
-    def list_tools(self) -> list[dict[str, Any]]:
+    def list_tools(self, *, expected_process: Any = None) -> list[dict[str, Any]]:
         """Reject incomplete or cyclic tool lists rather than expose partial routes."""
         with self._lock:
             process = self._process
+            if expected_process is not None and process is not expected_process:
+                raise McpError("MCP process changed before listing tools")
         collected: list[dict[str, Any]] = []
         seen: set[str] = set()
         cursor: str | None = None

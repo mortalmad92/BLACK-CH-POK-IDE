@@ -7,7 +7,7 @@ from blackchpok_ide.mcp_client import McpClient, McpError, McpManager, McpServer
 
 def _client(server, *names):
     client = McpClient(McpServerConfig(name=server))
-    client.list_tools = Mock(return_value=[{"name": n} for n in names])
+    client.list_tools = Mock(return_value=[{"name": n, "inputSchema": {"type": "object"}} for n in names])
     client.refresh_tools()
     client.call_tool = Mock(return_value=(True, "ok"))
     return client
@@ -21,7 +21,7 @@ class TestMcpRouteIntegrity(unittest.TestCase):
         client.call_tool.assert_called_once_with("read-file", {}, expected_process=None,
                                                  expected_catalog=client._catalog_revision)
         client.call_tool.reset_mock()
-        client.list_tools.return_value = [{"name": "other"}]
+        client.list_tools.return_value = [{"name": "other", "inputSchema": {"type": "object"}}]
         client.refresh_tools()
         with self.assertRaises(McpError):
             client.call_namespaced(name, {})
@@ -218,11 +218,11 @@ class TestMcpHandshakeCatalog(unittest.TestCase):
         client = _client("fs", "read")
         client._process = object()
 
-        def change():
+        def change(**_kwargs):
             client._process = object()
             client._tools = []
             client._tool_names = {}
-            return [{"name": "old"}]
+            return [{"name": "old", "inputSchema": {"type": "object"}}]
 
         client.list_tools.side_effect = change
         with self.assertRaises(McpError):
@@ -351,10 +351,10 @@ class TestMcpCatalogAdmission(unittest.TestCase):
     def test_alias_cannot_be_rebound_to_different_raw_name(self):
         client = _client("fs", "read-file")
         alias = client.full_tool_name("read-file")
-        client.list_tools.return_value = [{"name": "read_file"}]
+        client.list_tools.return_value = [{"name": "read_file", "inputSchema": {"type": "object"}}]
         client.refresh_tools()
         self.assertIsNone(client.resolve_tool_name(alias))
-        client.list_tools.return_value = [{"name": "read-file"}]
+        client.list_tools.return_value = [{"name": "read-file", "inputSchema": {"type": "object"}}]
         client.refresh_tools()
         self.assertIsNone(client.resolve_tool_name(alias))
         with self.assertRaises(McpError):
@@ -369,7 +369,7 @@ class TestMcpCatalogAdmission(unittest.TestCase):
         client._process = process
         original = client.call_tool
         def dispatch(*args, **kwargs):
-            client.list_tools.return_value = [{"name": "other"}]
+            client.list_tools.return_value = [{"name": "other", "inputSchema": {"type": "object"}}]
             client.refresh_tools()
             return original(*args, **kwargs)
         with patch.object(client, "call_tool", side_effect=dispatch):
@@ -387,7 +387,7 @@ class TestMcpCatalogAdmission(unittest.TestCase):
         original = client._write_lock
         class ChangingLock:
             def acquire(self, **kwargs):
-                client.list_tools.return_value = [{"name": "other"}]
+                client.list_tools.return_value = [{"name": "other", "inputSchema": {"type": "object"}}]
                 client.refresh_tools()
                 return original.acquire(**kwargs)
             def release(self):
@@ -403,10 +403,10 @@ class TestMcpCatalogAdmission(unittest.TestCase):
         from blackchpok_ide import mcp_client
         client = _client("fs", "one")
         with patch.object(mcp_client, "MAX_ALIAS_HISTORY", 1):
-            client.list_tools.return_value = [{"name": "two"}]
+            client.list_tools.return_value = [{"name": "two", "inputSchema": {"type": "object"}}]
             client.refresh_tools()
             self.assertEqual(client.tool_schemas(), [])
-            client.list_tools.return_value = [{"name": "one"}]
+            client.list_tools.return_value = [{"name": "one", "inputSchema": {"type": "object"}}]
             client.refresh_tools()
             self.assertEqual(client.tool_schemas(), [])
 
@@ -523,6 +523,74 @@ class TestWorkspaceMcpGrant(unittest.TestCase):
         self.assertFalse(self.manager.health_check("fs").ok)
         self.assertFalse(self.manager.health_check("fs").ok)
         client.list_tools.assert_called_once()
+
+
+
+class TestMcpWatchHealth(unittest.TestCase):
+    def fixture(self):
+        from blackchpok_ide.mcp_watch import Watcher
+        manager = Mock()
+        client = _client("fs", "read")
+        client._process = Mock()
+        client._process.poll.return_value = None
+        client._initialized = True
+        manager.watch_snapshot.return_value = {"fs": client}
+        return Watcher(manager), manager, client
+
+    def test_health_refresh_updates_catalog_without_unchanged_revision_churn(self):
+        watcher, manager, client = self.fixture()
+        original = client._catalog_revision
+        self.assertEqual(watcher.check_once().healthy, 1)
+        self.assertEqual(client._catalog_revision, original)
+        client.list_tools.return_value = [{"name": "other", "inputSchema": {"type": "object"}}]
+        self.assertEqual(watcher.check_once().healthy, 1)
+        self.assertIsNone(client.resolve_tool_name(client.full_tool_name("read")))
+        self.assertEqual(client.resolve_tool_name(client.full_tool_name("other")), "other")
+        manager.restart_if_current.assert_not_called()
+
+    def test_malformed_schema_clears_catalog_before_recovery(self):
+        watcher, manager, client = self.fixture()
+        client.list_tools.return_value = [{"name": "read", "inputSchema": {"properties": []}}]
+        with patch.object(watcher, "_recover", return_value=(client, False)):
+            self.assertEqual(watcher.check_once().failed, ["fs"])
+        self.assertEqual(client.tool_schemas(), [])
+        self.assertFalse(watcher.report()[0].ok)
+
+    def test_stale_health_is_not_published_and_cannot_restart(self):
+        watcher, manager, client = self.fixture()
+        self.assertEqual(watcher.check_once().healthy, 1)
+        replacement = _client("fs", "other")
+        def changed(**_kwargs):
+            manager.watch_snapshot.return_value = {"fs": replacement}
+            return [{"name": "read", "inputSchema": {"type": "object"}}]
+        client.list_tools.side_effect = changed
+        self.assertEqual(watcher.check_once().skipped, ["fs"])
+        self.assertEqual(watcher.report(), [])
+        manager.restart_if_current.assert_not_called()
+
+    def test_failed_replacement_keeps_retry_counter(self):
+        from blackchpok_ide import mcp_watch
+        watcher, manager, client = self.fixture()
+        client._initialized = False
+        replacement = _client("fs", "read")
+        def replace(*_args):
+            manager.watch_snapshot.return_value = {"fs": replacement}
+            return replacement
+        manager.restart_if_current.side_effect = replace
+        with patch.object(mcp_watch, "BACKOFF", (0.0, 0.0, 0.0)), \
+             patch.object(mcp_watch, "SUSPECT_SECONDS", 0.0):
+            self.assertEqual(watcher.check_once().failed, ["fs"])
+            self.assertEqual(watcher.report()[0].restarts, 1)
+            self.assertEqual(watcher.check_once().failed, ["fs"])
+            self.assertEqual(watcher.report()[0].restarts, 2)
+
+    def test_report_returns_copy_and_hides_stopped_results(self):
+        watcher, _, _ = self.fixture()
+        watcher.check_once()
+        watcher.report()[0].ok = False
+        self.assertTrue(watcher.report()[0].ok)
+        watcher.stop()
+        self.assertEqual(watcher.report(), [])
 
 
 

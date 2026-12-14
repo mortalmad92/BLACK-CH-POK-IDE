@@ -93,6 +93,11 @@ def schema_is_usable(schema: Any) -> bool:
         params = schema.get("parameters")
     if not isinstance(params, dict):
         return False
+    if "properties" in params and not isinstance(params["properties"], dict):
+        return False
+    if "required" in params and (not isinstance(params["required"], list)
+            or not all(isinstance(item, str) for item in params["required"])):
+        return False
     kind = params.get("type")
     # ``type`` може бути відсутнім (деякі сервери так роблять) — тоді
     # вважаємо схему придатною, якщо є словник властивостей.
