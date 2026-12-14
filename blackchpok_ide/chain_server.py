@@ -18,7 +18,8 @@ import signal
 from contextlib import contextmanager
 
 from . import chain_process, ledger_audit, swarm_mesh, chain_control
-from .chain_http import LocalChainHTTPServer as ReviewHTTPServer, control_response, install_bounded_input
+from .chain_http import (LocalChainHTTPServer as ReviewHTTPServer, control_response,
+                         discard_refused_body, install_bounded_input)
 
 
 def review_handler(directory: Path, control=None):
@@ -39,8 +40,11 @@ def review_handler(directory: Path, control=None):
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "close")
+            self.close_connection = True
             self.end_headers()
             self.wfile.write(raw)
+            self.wfile.flush()
 
         def do_GET(self):
             if isinstance(self.server, ReviewHTTPServer) and not self.server.admit(self.request):
@@ -52,6 +56,10 @@ def review_handler(directory: Path, control=None):
 
         def do_POST(self):
             if self.path != chain_control.PATH or control is None:
+                try:
+                    discard_refused_body(self)
+                except (OSError, ValueError):
+                    return
                 self._reply(403, {"error": "Historical review is read-only"})
                 return
             try:

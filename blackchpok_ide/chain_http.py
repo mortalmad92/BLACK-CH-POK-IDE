@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: CHAIN-01 NET-02 aggregate request size bound across header and body reads.
+# Scope: CHAIN-01 NET-02 bounded HTTP input and safe refusal of read-only POST bodies.
 """Bounded local HTTP transport shared by standalone chain server modes."""
 from __future__ import annotations
 
@@ -120,6 +120,28 @@ class LocalChainHTTPServer(ThreadingHTTPServer):
         finally:
             self._discard_input(request)
             self._slots.release()
+
+
+def discard_refused_body(handler):
+    """Consume only an unambiguous bounded body, never decode or dispatch it.
+
+    Closing a socket with unread input may reset the peer before it receives
+    the refusal (observed on Windows). Invalid framing remains untrusted; do
+    not drain arbitrary streams. The server's existing input deadline applies.
+    """
+    handler.close_connection = True
+    lengths = handler.headers.get_all("Content-Length", [])
+    if (handler.headers.get_all("Transfer-Encoding", []) or len(lengths) != 1
+            or not lengths[0].isascii() or not lengths[0].isdigit()
+            or len(lengths[0]) > 6):
+        return
+    length = int(lengths[0])
+    if length > chain_control.MAX_BODY:
+        return
+    if len(handler.rfile.read(length)) != length:
+        raise ValueError("Incomplete refused body")
+    if isinstance(handler.server, LocalChainHTTPServer) and not handler.server.admit(handler.request):
+        raise TimeoutError("Refused request input expired")
 
 
 def control_response(handler, control, provider):

@@ -1048,12 +1048,11 @@ class LedgerAuditTests(unittest.TestCase):
     def test_historical_review_http_exposes_only_redacted_audit(self):
         import urllib.request
         import urllib.error
-        from http.server import ThreadingHTTPServer
         from blackchpok_ide import chain_server as server
         self.write([self.genesis, self.block(1, self.genesis.block_hash, "OWNER_MINT",
                                           self.address, "fixture", "a"*64, amount=1.)])
         raw = self.path.read_bytes()
-        with ThreadingHTTPServer(("127.0.0.1", 0), server.review_handler(self.path.parent)) as http:
+        with server.ReviewHTTPServer(("127.0.0.1", 0), server.review_handler(self.path.parent)) as http:
             thread = threading.Thread(target=http.serve_forever, daemon=True)
             thread.start()
             try:
@@ -1333,6 +1332,62 @@ class LedgerAuditTests(unittest.TestCase):
                 chain_http.control_response(handler, control, provider)
         control.respond.assert_not_called()
         provider.assert_not_called()
+
+    def test_refused_post_drains_only_bounded_unambiguous_body(self):
+        from email.message import Message
+        from io import BytesIO
+        from types import SimpleNamespace
+        from blackchpok_ide import chain_http
+        for fields, expected in (
+            ([("Content-Length", "2")], 2),
+            ([("Content-Length", "999999")], 0),
+            ([("Content-Length", "2"), ("Content-Length", "2")], 0),
+            ([("Content-Length", "2"), ("Transfer-Encoding", "chunked")], 0),
+        ):
+            headers = Message()
+            for key, value in fields:
+                headers[key] = value
+            stream = BytesIO(b"{}")
+            handler = SimpleNamespace(headers=headers, rfile=stream, server=None)
+            chain_http.discard_refused_body(handler)
+            self.assertTrue(handler.close_connection)
+            self.assertEqual(stream.tell(), expected)
+
+    def test_refused_post_incomplete_body_never_dispatches(self):
+        from email.message import Message
+        from io import BytesIO
+        from types import SimpleNamespace
+        from blackchpok_ide import chain_http
+        headers = Message()
+        headers["Content-Length"] = "3"
+        handler = SimpleNamespace(headers=headers, rfile=BytesIO(b"{}"), server=None)
+        with self.assertRaises(ValueError):
+            chain_http.discard_refused_body(handler)
+        self.assertTrue(handler.close_connection)
+
+    def test_read_only_refusal_waits_for_fragmented_body(self):
+        import socket
+        from http.client import HTTPResponse
+        from blackchpok_ide import chain_server as server
+        with server.ReviewHTTPServer(("127.0.0.1", 0), server.review_handler(self.path.parent)) as http:
+            thread = threading.Thread(target=http.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with socket.create_connection(("127.0.0.1", http.server_port), timeout=5) as sock:
+                    sock.sendall(b"POST /swarm/tx HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n")
+                    sock.settimeout(0.15)
+                    with self.assertRaises(TimeoutError):
+                        sock.recv(1)
+                    sock.settimeout(5)
+                    sock.sendall(b"{}")
+                    response = HTTPResponse(sock)
+                    response.begin()
+                    self.assertEqual(response.status, 403)
+                    self.assertEqual(json.loads(response.read())["error"], "Historical review is read-only")
+                    response.close()
+            finally:
+                http.shutdown()
+                thread.join(5)
 
     def test_standalone_transport_rejects_non_loopback_binding(self):
         from blackchpok_ide import chain_http, chain_server
