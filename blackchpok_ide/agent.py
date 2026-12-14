@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import queue
@@ -1811,6 +1812,7 @@ class AgentRunner:
         self.events: "queue.Queue[AgentEvent]" = queue.Queue()
         self.planner = OfflinePlanner(self.workspace, registry)
         self.mcp_manager: Any = None
+        self._mcp_turn_routes: dict | None = None
         self.skill_book: Optional[skills_module.SkillBook] = None
         #: Саморозширення: скіли й інструменти, які агент створює сам
         #: (див. :mod:`extensions`). Живе в робочій теці проєкту.
@@ -2646,6 +2648,7 @@ class AgentRunner:
         if self.mode_prompt.strip():
             self.session.extra_prompt = "\n\n".join(
                 part for part in (self.mode_prompt.strip(), extra_prompt.strip()) if part)
+        self._mcp_turn_routes = {}
         # Каталог дій рахуємо у фоновому потоці (``_build_action_prompt``):
         # тут лише скидаємо стан.
         self._specs = {}
@@ -3694,7 +3697,11 @@ class AgentRunner:
         manager = self.mcp_manager
         if manager is not None:
             try:
-                mcp_schemas = manager.tool_schemas()
+                routes = getattr(self, "_mcp_turn_routes", None)
+                if routes is None:
+                    routes = manager.capture_turn_routes()
+                mcp_schemas = [copy.deepcopy(route.schema) for route in routes.values()
+                               if route.manager is manager]
                 # Багатофункціональний роутер MCP ховає десятки дій за одним
                 # інструментом — моделі важко здогадатись про intent. Тому
                 # додаємо прямі схеми для найуживаніших дій.
@@ -3704,7 +3711,7 @@ class AgentRunner:
                     if schema["function"]["name"] not in provided
                 ]
                 schemas.extend(mcp_schemas)
-                schemas.extend(self._router_schemas(provided))
+                schemas.extend(self._router_schemas(provided, routes))
             except Exception as exc:  # noqa: BLE001 - MCP не має ламати агента
                 LOG.warning("MCP-схеми недоступні: %s", exc)
         return schemas
@@ -4013,7 +4020,7 @@ class AgentRunner:
             return "інструментів не пораховано"
         return router.indicator_text()
 
-    def _router_schemas(self, existing: set[str]) -> list[dict[str, Any]]:
+    def _router_schemas(self, existing: set[str], routes=None) -> list[dict[str, Any]]:
         """Прямі схеми для дій MCP-сервера (коли роутер підключено).
 
         Дії, які вже забезпечує ВЛАСНА пам'ять NEUROMESH (``memory_search``,
@@ -4027,13 +4034,14 @@ class AgentRunner:
         manager = self.mcp_manager
         if manager is None:
             return []
-        has_router = False
         try:
-            has_router = any(item.get("name") == "master_agent_router"
-                             for item in manager.tool_catalog())
-        except Exception:  # noqa: BLE001
+            if routes is None:
+                routes = manager.capture_turn_routes()
+            matches = [route for route in routes.values()
+                       if route.manager is manager and route.raw_name == "master_agent_router"]
+        except Exception:
             return []
-        if not has_router:
+        if len(matches) != 1:
             return []
         # Якщо власна пам'ять підключена — її інструменти головніші.
         memory_owns = self.registry.memory_ready() if hasattr(
@@ -4484,7 +4492,11 @@ class AgentRunner:
         manager = self.mcp_manager
         if name.startswith("mcp__") and manager is not None:
             try:
-                ok, text = manager.call(name, data)
+                route = (getattr(self, "_mcp_turn_routes", None) or {}).get(name)
+                if route is None:
+                    return ToolResult(False, "MCP tool was not in this turn's approved catalog",
+                                      tool_protocol.Code.PERMISSION_DENIED.value)
+                ok, text = manager.call_bound(route, data)
             except Exception as exc:  # noqa: BLE001
                 return ToolResult(False, f"{type(exc).__name__}: {exc}")
             return ToolResult(ok, text)
@@ -4926,19 +4938,14 @@ class AgentRunner:
         for key in ("query", "file_path", "extra", "request"):
             if arguments.get(key):
                 payload[key] = arguments[key]
-        # Знаходимо ім'я інструмента роутера серед підключених серверів.
-        names: list[str] = []
-        try:
-            for item in manager.tool_catalog():
-                if item.get("name") == "master_agent_router":
-                    names.append(item.get("full_name") or "")
-        except Exception:  # noqa: BLE001
-            names = []
-        for full_name in [n for n in names if n]:
+        routes = getattr(self, "_mcp_turn_routes", None) or {}
+        matches = [route for route in routes.values()
+                   if route.manager is manager and route.raw_name == "master_agent_router"]
+        if len(matches) == 1 and intent in {item[0] for item in _ROUTER_ACTIONS}:
             try:
-                ok, text = manager.call(full_name, payload)
-            except Exception as exc:  # noqa: BLE001
-                return ToolResult(False, f"{type(exc).__name__}: {exc}")
+                ok, text = manager.call_bound(matches[0], payload)
+            except Exception:
+                return ToolResult(False, "MCP router dispatch failed")
             return ToolResult(ok, text)
         # MCP підключений, але роутера серед його інструментів немає.
         # Кажемо це так, щоб моделі було зрозуміло, що повторювати марно.
@@ -5937,6 +5944,12 @@ class AgentRunner:
         verified_selection = None
         had_images=bool(getattr(self.session,"pending_images",()))
         try:
+            self._mcp_turn_routes = {}
+            if self.mcp_manager is not None and self.tools_enabled:
+                try:
+                    self._mcp_turn_routes = self.mcp_manager.capture_turn_routes()
+                except Exception:
+                    LOG.warning("MCP turn catalog unavailable")
             if operation_context is not None:
                 self._operation_context = operation_context
                 try:
@@ -6334,6 +6347,7 @@ class AgentRunner:
             try:
                 self._finish_turn(ok, operation_context=operation_context)
             finally:
+                self._mcp_turn_routes = None
                 operations = getattr(self, "_operation_session", None)
                 if operation_context is not None and operations is not None:
                     operations.close()

@@ -7,7 +7,8 @@
 # Pass 134: bind dispatch admission to exact child and catalog revision; latch alias reuse.
 # Pass 135: strict workspace config reader and revocable exact launch admission.
 # Pass 136: atomic grant epoch, final process admission check and stale health fencing.
-# Remaining: model-turn catalog binding across manager replacement, descendant process containment, executable/dependency integrity and physical MCP acceptance.
+# Pass 139: exact model-turn route snapshot with manager/child/catalog admission fences.
+# Remaining: descendant process containment, executable/dependency integrity and physical MCP acceptance.
 """Клієнт MCP (Model Context Protocol) для BlackChpok IDE — лише stdlib.
 
 Транспорт — stdio: кожен рядок stdin/stdout є одним JSON-RPC 2.0 об'єктом.
@@ -670,7 +671,8 @@ class McpClient:
 
     def call_tool(
         self, name: str, arguments: dict[str, Any] | None = None, *,
-        expected_process: Any = None, expected_catalog: int | None = None
+        expected_process: Any = None, expected_catalog: int | None = None,
+        admission: Callable[[], bool] | None = None
     ) -> tuple[bool, str]:
         """Викликати інструмент сервера.
 
@@ -685,7 +687,7 @@ class McpClient:
         args = arguments or {}
         result = self._request("tools/call", {"name": tool_name, "arguments": args},
                                expected_process=expected_process,
-                               expected_catalog=expected_catalog)
+                               expected_catalog=expected_catalog, admission=admission)
         if not isinstance(result, dict):
             return False, str(result)
         text = content_to_text(result.get("content"))
@@ -760,7 +762,8 @@ class McpClient:
 
     def _request(
         self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None,
-        *, expected_process: Any = None, expected_catalog: int | None = None
+        *, expected_process: Any = None, expected_catalog: int | None = None,
+        admission: Callable[[], bool] | None = None
     ) -> Any:
         """Надіслати запит і дочекатися відповіді з id (або впасти швидко)."""
         try:
@@ -771,6 +774,8 @@ class McpClient:
         except (TypeError, ValueError, OverflowError) as exc:
             raise McpError("Invalid MCP request timeout") from exc
         deadline = time.monotonic() + limit
+        if admission is not None and not admission():
+            raise McpError("MCP turn route revoked before request")
         with self._lock:
             self._ensure_alive()
             process = self._process
@@ -790,7 +795,7 @@ class McpClient:
             payload["params"] = params
         try:
             self._write(payload, expected_process=process, deadline=deadline,
-                        expected_catalog=expected_catalog)
+                        expected_catalog=expected_catalog, admission=admission)
         except (McpError, TypeError, ValueError, RecursionError):
             with self._lock:
                 self._pending.pop(request_id, None)
@@ -824,7 +829,8 @@ class McpClient:
         self._write(payload, expected_process=expected_process)
 
     def _write(self, payload: dict[str, Any], *, expected_process: Any = None,
-               deadline: float | None = None, expected_catalog: int | None = None) -> None:
+               deadline: float | None = None, expected_catalog: int | None = None,
+               admission: Callable[[], bool] | None = None) -> None:
         """Bound caller wait even if the child stops reading stdin.
 
         One writer owns the channel lock until the actual OS call returns.
@@ -858,6 +864,10 @@ class McpClient:
 
         def write_one() -> None:
             try:
+                # Never acquire the manager lock while holding a client lock.
+                if admission is not None and not admission():
+                    rejected.set()
+                    return
                 with self._lock:
                     if (process is not self._process or self._dead
                             or time.monotonic() >= deadline):
@@ -1159,6 +1169,20 @@ def _stop_client_with_timeout(client: Any, timeout: float) -> bool:
     thread.start()
     thread.join(timeout=max(0.1, float(timeout)))
     return bool(done.is_set() and box.get("ok"))
+
+
+@dataclass(frozen=True)
+class McpTurnRoute:
+    """Host-only route evidence; never reconstructed from model arguments."""
+    manager: Any
+    client: McpClient
+    process: Any
+    revision: int
+    epoch: int
+    server: str
+    alias: str
+    raw_name: str
+    schema: dict[str, Any] = field(compare=False, repr=False)
 
 
 class McpManager:
@@ -1641,6 +1665,59 @@ class McpManager:
     def handles(self, name: str) -> bool:
         """Чи відповідає назва ``mcp__сервер__...`` живому серверу."""
         return self._match(name) is not None
+
+    def capture_turn_routes(self) -> dict[str, McpTurnRoute]:
+        """Snapshot unique advertised routes, with the exact schema and child."""
+        routes = {}
+        ambiguous = set()
+        with self._lock:
+            epoch = self._workspace_epoch
+            for server, client in self.servers.items():
+                if server in self._blocked:
+                    continue
+                with client._lock:
+                    if not client.running:
+                        continue
+                    for schema in client.tool_schemas():
+                        alias = schema["function"]["name"]
+                        raw = client._tool_names.get(alias)
+                        if raw is None:
+                            continue
+                        if alias in routes:
+                            ambiguous.add(alias)
+                        routes[alias] = McpTurnRoute(
+                            self, client, client._process, client._catalog_revision,
+                            epoch, server, alias, raw, copy.deepcopy(schema))
+            return {alias: route for alias, route in routes.items() if alias not in ambiguous}
+
+    def _turn_route_current(self, route: McpTurnRoute) -> bool:
+        with self._lock:
+            if (route.manager is not self or route.epoch != self._workspace_epoch
+                    or self.servers.get(route.server) is not route.client
+                    or route.server in self._blocked):
+                return False
+            client = route.client
+            with client._lock:
+                if (not client.running or client._process is not route.process
+                        or client._catalog_revision != route.revision
+                        or client._tool_names.get(route.alias) != route.raw_name):
+                    return False
+            # A new cross-server alias collision must not change dispatch.
+            return self._match(route.alias) is client
+
+    def call_bound(self, route: McpTurnRoute, arguments: dict[str, Any]) -> tuple[bool, str]:
+        if not isinstance(route, McpTurnRoute) or not isinstance(arguments, dict):
+            return False, "Invalid MCP turn route"
+        def admission():
+            return self._turn_route_current(route)
+        try:
+            if not admission():
+                return False, "MCP route changed; start a new turn to review the current catalog"
+            return route.client.call_tool(
+                route.raw_name, arguments, expected_process=route.process,
+                expected_catalog=route.revision, admission=admission)
+        except McpError as exc:
+            return False, str(exc)
 
     def call(self, name: str, arguments: dict[str, Any] | None = None) -> tuple[bool, str]:
         """Викликати ``mcp__сервер__інструмент``; невідомі назви — ``(False, текст)``."""

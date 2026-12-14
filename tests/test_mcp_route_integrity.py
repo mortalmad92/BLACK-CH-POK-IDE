@@ -594,5 +594,80 @@ class TestMcpWatchHealth(unittest.TestCase):
 
 
 
+class TestMcpTurnRoutes(unittest.TestCase):
+    def running_client(self, server="fs", name="read"):
+        client = _client(server, name)
+        client._process = Mock()
+        client._process.poll.return_value = None
+        client._initialized = True
+        return client
+
+    def test_bound_route_cannot_move_to_replacement_client(self):
+        manager = McpManager()
+        first = self.running_client()
+        second = self.running_client()
+        manager.servers["fs"] = first
+        route = manager.capture_turn_routes()[first.full_tool_name("read")]
+        manager.servers["fs"] = second
+        self.assertFalse(manager.call_bound(route, {})[0])
+        first.call_tool.assert_not_called()
+        second.call_tool.assert_not_called()
+
+    def test_bound_route_rejects_catalog_change_and_collision(self):
+        manager = McpManager()
+        first = self.running_client("a-b")
+        manager.servers["a-b"] = first
+        route = manager.capture_turn_routes()[first.full_tool_name("read")]
+        manager.servers["a_b"] = self.running_client("a_b")
+        self.assertFalse(manager.call_bound(route, {})[0])
+        manager.servers.pop("a_b")
+        first.list_tools.return_value = [{"name": "read", "inputSchema": {
+            "type": "object", "properties": {"new": {"type": "string"}}}}]
+        first.refresh_tools()
+        self.assertFalse(manager.call_bound(route, {})[0])
+        first.call_tool.assert_not_called()
+
+    def test_revocation_while_waiting_for_writer_prevents_dispatch(self):
+        manager = McpManager()
+        client = self.running_client()
+        manager.servers["fs"] = client
+        route = manager.capture_turn_routes()[client.full_tool_name("read")]
+        del client.call_tool
+        lock = client._write_lock
+        class ChangingLock:
+            def acquire(self, **kwargs):
+                manager.revoke_workspace()
+                return lock.acquire(**kwargs)
+            def release(self):
+                lock.release()
+        client._write_lock = ChangingLock()
+        self.assertFalse(manager.call_bound(route, {})[0])
+        client._process.stdin.write.assert_not_called()
+        self.assertEqual(client._pending, {})
+
+    def test_bound_route_dispatches_only_exact_raw_name(self):
+        manager = McpManager()
+        client = self.running_client("fs", "read-file")
+        manager.servers["fs"] = client
+        route = manager.capture_turn_routes()[client.full_tool_name("read-file")]
+        self.assertTrue(manager.call_bound(route, {"path": "fixture"})[0])
+        args, kwargs = client.call_tool.call_args
+        self.assertEqual(args, ("read-file", {"path": "fixture"}))
+        self.assertIs(kwargs["expected_process"], client._process)
+        self.assertTrue(kwargs["admission"]())
+        manager.revoke_workspace()
+        self.assertFalse(kwargs["admission"]())
+
+    def test_agent_cannot_dispatch_tool_absent_from_turn_catalog(self):
+        from blackchpok_ide.agent import AgentRunner
+        runner = AgentRunner.__new__(AgentRunner)
+        runner.mcp_manager = Mock()
+        runner._mcp_turn_routes = {}
+        result = runner._dispatch_tool("mcp__fs__read", {})
+        self.assertFalse(result.ok)
+        runner.mcp_manager.call_bound.assert_not_called()
+
+
+
 if __name__ == "__main__":
     unittest.main()
