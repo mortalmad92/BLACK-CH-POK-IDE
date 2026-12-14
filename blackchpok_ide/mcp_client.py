@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-14 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-03 SEC-01 QA-01 exact advertised MCP tool routing and collision rejection.
+# Remaining: process lifecycle, stdio limits, handshake and supervisor integration.
 """Клієнт MCP (Model Context Protocol) для BlackChpok IDE — лише stdlib.
 
 Транспорт — stdio: кожен рядок stdin/stdout є одним JSON-RPC 2.0 об'єктом.
@@ -26,6 +29,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -356,7 +360,7 @@ class McpClient:
     def tools(self) -> list[dict[str, Any]]:
         """Кеш інструментів; порожній до ``initialize``."""
         with self._lock:
-            return list(self._tools)
+            return copy.deepcopy(self._tools)
 
     @property
     def namespace_prefix(self) -> str:
@@ -544,9 +548,9 @@ class McpClient:
         """Оновити кеш інструментів через ``tools/list``."""
         tools = self.list_tools()
         with self._lock:
-            self._tools = tools
-        self._refresh_tool_names()
-        return list(tools)
+            self._tools = copy.deepcopy(tools)
+            self._refresh_tool_names()
+        return copy.deepcopy(tools)
 
     def list_tools(self) -> list[dict[str, Any]]:
         """Отримати інструменти, достроково зупинившись після 5 сторінок."""
@@ -599,11 +603,16 @@ class McpClient:
     def tool_schemas(self) -> list[dict[str, Any]]:
         """OpenAI-схеми функцій для всіх інструментів сервера."""
         schemas: list[dict[str, Any]] = []
-        for tool in self.tools:
-            tool_name = str(tool.get("name") or "")
-            if not tool_name:
+        with self._lock:
+            tools = copy.deepcopy(self._tools)
+            names = dict(self._tool_names)
+        for tool in tools:
+            tool_name = tool.get("name")
+            if not isinstance(tool_name, str) or not tool_name:
                 continue
             full_name = self.full_tool_name(tool_name)
+            if names.get(full_name) != tool_name:
+                continue
             parameters = tool.get("inputSchema")
             if not isinstance(parameters, dict):
                 parameters = {"type": "object", "properties": {}}
@@ -627,17 +636,17 @@ class McpClient:
         """Викликати інструмент за повним ім'ям ``mcp__сервер__інструмент``."""
         if not isinstance(name, str) or not name:
             raise McpError("Порожня назва MCP-інструмента.")
-        prefix = self.namespace_prefix
-        if not name.startswith(prefix):
-            raise McpError(
-                f"Інструмент «{name}» не належить MCP-серверу «{self.config.name or 'mcp'}»"
-            )
-        remainder = name[len(prefix):]
-        with self._lock:
-            tool_name = self._tool_names.get(name) or remainder
-        if not tool_name:
-            raise McpError(f"Не вдалося визначити інструмент за назвою «{name}»")
+        tool_name = self.resolve_tool_name(name)
+        if tool_name is None:
+            raise McpError(f"Невідомий або неоднозначний MCP-інструмент «{name}»")
         return self.call_tool(tool_name, arguments)
+
+    def resolve_tool_name(self, name: str) -> str | None:
+        """Resolve only an exact, unique name in the last advertised tool list."""
+        if not isinstance(name, str):
+            return None
+        with self._lock:
+            return self._tool_names.get(name)
 
     # ── внутрішнє: запити ────────────────────────────────────────────────────
 
@@ -884,14 +893,20 @@ class McpClient:
 
     def _refresh_tool_names(self) -> None:
         with self._lock:
-            tools = list(self._tools)
-        mapping: dict[str, str] = {}
-        for tool in tools:
-            tool_name = str(tool.get("name") or "")
-            if tool_name:
-                mapping[self.full_tool_name(tool_name)] = tool_name
-        with self._lock:
-            self._tool_names = mapping
+            mapping: dict[str, str] = {}
+            ambiguous: set[str] = set()
+            for tool in self._tools:
+                tool_name = tool.get("name")
+                if not isinstance(tool_name, str) or not tool_name.strip():
+                    continue
+                full_name = self.full_tool_name(tool_name)
+                if full_name in mapping:
+                    ambiguous.add(full_name)
+                mapping[full_name] = tool_name
+            self._tool_names = {
+                name: original for name, original in mapping.items()
+                if name not in ambiguous
+            }
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1171,9 +1186,13 @@ class McpManager:
     def tool_schemas(self) -> list[dict[str, Any]]:
         """Усі OpenAI-схеми всіх працюючих серверів."""
         schemas: list[dict[str, Any]] = []
-        for client in self.running_servers():
+        clients = self.running_servers()
+        for client in clients:
             try:
-                schemas.extend(client.tool_schemas())
+                for schema in client.tool_schemas():
+                    name = schema["function"]["name"]
+                    if self._match(name, clients=clients) is client:
+                        schemas.append(schema)
             except Exception:  # noqa: BLE001 - кеш уже перевірений
                 LOG.debug("MCP: не вдалося побудувати схеми", exc_info=True)
         return schemas
@@ -1181,11 +1200,16 @@ class McpManager:
     def tool_catalog(self) -> list[dict[str, Any]]:
         """Плоский список інструментів для вікна налаштувань."""
         catalog: list[dict[str, Any]] = []
-        for client in self.running_servers():
+        clients = self.running_servers()
+        for client in clients:
             server_label = client.config.name or "mcp"
             for tool in client.tools:
-                tool_name = str(tool.get("name") or "")
-                if not tool_name:
+                tool_name = tool.get("name")
+                if not isinstance(tool_name, str) or not tool_name:
+                    continue
+                full_name = client.full_tool_name(tool_name)
+                if (client.resolve_tool_name(full_name) != tool_name
+                        or self._match(full_name, clients=clients) is not client):
                     continue
                 description = tool.get("description")
                 catalog.append(
@@ -1221,17 +1245,14 @@ class McpManager:
         except McpError as exc:
             return False, str(exc)
 
-    def _match(self, name: str) -> McpClient | None:
+    def _match(self, name: str, *, clients: list[McpClient] | None = None) -> McpClient | None:
         if not isinstance(name, str) or not name.startswith(NAMESPACE_PREFIX):
             return None
-        best: McpClient | None = None
-        best_length = -1
-        for client in self.running_servers():
-            prefix = client.namespace_prefix
-            if name.startswith(prefix) and len(prefix) > best_length:
-                best = client
-                best_length = len(prefix)
-        return best
+        matches = [
+            client for client in (self.running_servers() if clients is None else clients)
+            if client.resolve_tool_name(name) is not None
+        ]
+        return matches[0] if len(matches) == 1 else None
 
     @staticmethod
     def _short_error(exc: BaseException) -> str:
