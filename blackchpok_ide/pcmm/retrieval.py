@@ -1,7 +1,8 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-04/05 QA-01 exact embedding model filter and malformed vector handling.
 # Pass 112: current-validity retrieval, bounded lexical candidates and exact file membership.
-# Remaining: semantic scan memory budget, prediction correlation and large database performance.
+# Pass 113: bounded paged semantic scan, revision checks and graph candidate budget.
+# Remaining: prediction correlation, approximate retrieval quality and large-store benchmarks.
 """Гібридний пошук по пам'яті: лексемний + векторний + граф + час.
 
 Чому не «просто BM25» і не «просто косинус»:
@@ -23,6 +24,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import math
 import re
@@ -48,6 +51,10 @@ BASE_WEIGHTS = {
 
 #: Скільки кандидатів бере кожен канал.
 CHANNEL_LIMIT = 60
+SEMANTIC_PAGE = 8
+SEMANTIC_SCAN_LIMIT = 5000
+SEMANTIC_BYTE_BUDGET = 64 * 1024 * 1024
+MAX_VECTOR_BYTES = 4_000_000
 #: Стала часового спаду: за 30 днів вага падає приблизно вдвічі.
 TIME_HALF_LIFE_DAYS = 30.0
 
@@ -111,8 +118,12 @@ def choose_policy(query: str, *, vectors_ready: bool, limit: int = 12) -> Search
     if len(words) <= 2:
         policy.graph = False
         policy.temporal = False
-        policy.weights["lexical"] += BASE_WEIGHTS["graph"] * 0.5
-        policy.weights["semantic"] += policy.weights["graph"] * 0.5
+        freed = policy.weights["graph"] + policy.weights["temporal"]
+        if policy.semantic:
+            policy.weights["lexical"] += freed * 0.5
+            policy.weights["semantic"] += freed * 0.5
+        else:
+            policy.weights["lexical"] += freed
         policy.weights["graph"] = 0.0
         policy.weights["temporal"] = 0.0
     return policy
@@ -330,49 +341,85 @@ class Retriever:
         except Exception:                            # noqa: BLE001
             LOG.debug("Вектор запиту не пораховано", exc_info=True)
             return
-        if not query_vector:
+        query_vector = _valid_vector(query_vector)
+        if query_vector is None or not isinstance(tag, str) or not tag or tag == "none":
             return
+        left_norm = math.hypot(*query_vector)
+        if not left_norm or not math.isfinite(left_norm):
+            return
+        unit = [value / left_norm for value in query_vector]
         stamp = time.time()
         filters = " AND kind IN (" + ",".join("?" for _ in kinds) + ")" if kinds else ""
-        rows = self.store.query(
-            "SELECT * FROM memories WHERE embedding != '' AND superseded_by = '' "
-            "AND embed_model = ? AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
-            "AND length(embedding) <= 4000000" + filters +
-            " ORDER BY updated_at DESC, id LIMIT 5000",
-            (tag, stamp, stamp, *(kinds or ())))
-        scored: list[tuple[float, sqlite3.Row]] = []
-        import json
-
-        skipped_other = 0
-        for row in rows:
-            # Чужий простір векторів: інша модель або взагалі без підпису.
-            owner = str(row["embed_model"] or "") if "embed_model" in row.keys() else ""
-            if tag and owner != tag:
-                skipped_other += 1
-                continue
-            try:
+        # Only load vectors and revision keys, never 5000 complete memories.
+        # Keyset pagination is deterministic for an unchanged database.
+        # Concurrent edits may reduce recall; stale results are checked again.
+        base = (
+            "SELECT id, updated_at, content_hash, embedding FROM memories "
+            "WHERE embedding != '' AND superseded_by = '' AND embed_model = ? "
+            "AND valid_from <= ? AND (valid_to = 0 OR valid_to > ?) "
+            "AND length(CAST(embedding AS BLOB)) <= ?" + filters)
+        params = (tag, stamp, stamp, MAX_VECTOR_BYTES, *(kinds or ()))
+        scored = []
+        seen = set()
+        scanned = consumed = 0
+        cursor = None
+        exhausted = False
+        while scanned < SEMANTIC_SCAN_LIMIT and not exhausted:
+            clause = ""
+            paging = ()
+            if cursor is not None:
+                clause = " AND (updated_at < ? OR (updated_at = ? AND id > ?))"
+                paging = (cursor[0], cursor[0], cursor[1])
+            rows = self.store.query(base + clause +
+                                    " ORDER BY updated_at DESC, id LIMIT ?",
+                                    (*params, *paging, min(SEMANTIC_PAGE, SEMANTIC_SCAN_LIMIT - scanned)))
+            if not rows:
+                break
+            for row in rows:
+                scanned += 1
+                cursor = (row["updated_at"], row["id"])
                 raw = row["embedding"]
-                if not isinstance(raw, str) or len(raw) > 4_000_000:
+                if not isinstance(raw, str):
                     continue
-                vector = _valid_vector(json.loads(raw), len(query_vector))
-            except (ValueError, TypeError, RecursionError):
+                encoded = raw.encode("utf-8")
+                consumed += len(encoded)
+                if consumed > SEMANTIC_BYTE_BUDGET:
+                    exhausted = True
+                    break
+                identifier = row["id"]
+                if identifier in seen:
+                    continue
+                seen.add(identifier)
+                try:
+                    vector = _valid_vector(json.loads(raw), len(unit))
+                except (ValueError, TypeError, RecursionError):
+                    continue
+                if vector is None:
+                    continue
+                right_norm = math.hypot(*vector)
+                if not right_norm or not math.isfinite(right_norm):
+                    continue
+                dot = math.fsum(a * (b / right_norm) for a, b in zip(unit, vector))
+                if math.isfinite(dot) and dot > 0:
+                    scored.append((dot, identifier, row["updated_at"], row["content_hash"],
+                                   hashlib.sha256(encoded).digest()))
+            scored.sort(key=lambda item: (-item[0], item[1]))
+            del scored[CHANNEL_LIMIT:]
+        for dot, identifier, updated, digest, vector_hash in scored:
+            row = self.store.one(
+                "SELECT * FROM memories WHERE id = ? AND updated_at = ? "
+                "AND content_hash = ? AND embed_model = ? AND superseded_by = '' "
+                "AND length(CAST(embedding AS BLOB)) <= ?",
+                (identifier, updated, digest, tag, MAX_VECTOR_BYTES))
+            if row is None or not isinstance(row["embedding"], str):
                 continue
-            if vector is None:
+            if hashlib.sha256(row["embedding"].encode("utf-8")).digest() != vector_hash:
                 continue
-            left_norm, right_norm = math.hypot(*query_vector), math.hypot(*vector)
-            if not left_norm or not right_norm or not math.isfinite(left_norm + right_norm):
-                continue
-            dot = sum((a / left_norm) * (b / right_norm) for a, b in zip(query_vector, vector))
-            if math.isfinite(dot):
-                scored.append((dot, row))
-        if skipped_other:
-            LOG.debug("Семантика: пропущено %d спогадів іншої embedding-моделі",
-                      skipped_other)
-        scored.sort(key=lambda item: item[0], reverse=True)
-        for dot, row in scored[:CHANNEL_LIMIT]:
             memory = Memory.from_row(row)
+            if not memory.is_active:
+                continue
             memories[memory.id] = memory
-            candidates.setdefault(memory.id, {})["semantic"] = max(0.0, min(1.0, dot))
+            candidates.setdefault(memory.id, {})["semantic"] = min(1.0, dot)
 
     def _graph(self, candidates: dict[str, dict[str, float]],
                memories: dict[str, Memory]) -> None:
@@ -383,19 +430,23 @@ class Retriever:
             return
         marks = ",".join("?" * len(seeds))
         rows = self.store.query(
-            f"SELECT src, dst, weight FROM memory_links "
-            f"WHERE src IN ({marks}) OR dst IN ({marks})",
-            [*seeds, *seeds],
+            f"SELECT other, MAX(weight) AS weight FROM ("
+            f"SELECT dst AS other, weight FROM memory_links WHERE src IN ({marks}) "
+            f"UNION ALL SELECT src AS other, weight FROM memory_links WHERE dst IN ({marks})"
+            ") GROUP BY other ORDER BY weight DESC, other LIMIT ?",
+            [*seeds, *seeds, CHANNEL_LIMIT],
         )
         for row in rows:
-            other = str(row["dst"]) if str(row["src"]) in seeds else str(row["src"])
+            other = str(row["other"])
             if other in candidates:
                 continue
             memory = self.repository.get(other)
             if memory is None or not memory.is_active:
                 continue
             memories[memory.id] = memory
-            candidates.setdefault(memory.id, {})["graph"] = float(row["weight"] or 0.5)
+            weight = float(row["weight"] or 0)
+            if math.isfinite(weight) and weight > 0:
+                candidates.setdefault(memory.id, {})["graph"] = min(1.0, weight)
 
     def _by_files(self, files: Sequence[str], candidates: dict[str, dict[str, float]],
                   memories: dict[str, Memory]) -> None:

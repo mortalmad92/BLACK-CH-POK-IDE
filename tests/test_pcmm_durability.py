@@ -305,6 +305,57 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
         memory = repo.remember("zero confidence", confidence=0).memory
         self.assertEqual(repo.get(memory.id).confidence, 0.0)
 
+    def test_semantic_scan_pages_and_keeps_best_candidate(self):
+        from blackchpok_ide.pcmm.models import Memory
+        from blackchpok_ide.pcmm.repository import MemoryRepository
+        from blackchpok_ide.pcmm.retrieval import Retriever, SearchPolicy
+        repo = MemoryRepository(self.store)
+        best = repo.save(Memory(content="best match", embedding=[1, 0],
+                                embed_model="fixture", updated_at=1),
+                         check_duplicates=False).memory
+        for index in range(5):
+            repo.save(Memory(content=f"other {index}", embedding=[0.1, 1],
+                             embed_model="fixture", updated_at=index+2),
+                      check_duplicates=False)
+        retriever = Retriever(repo, embedder=object())
+        with patch("blackchpok_ide.pcmm.retrieval.encode_tagged_one",
+                   return_value=([1, 0], "fixture")), \
+             patch("blackchpok_ide.pcmm.retrieval.SEMANTIC_PAGE", 2), \
+             patch.object(self.store, "query", wraps=self.store.query) as query:
+            hits = retriever.search("fixture", policy=SearchPolicy(
+                lexical=False, graph=False, temporal=False,
+                weights={"semantic": 1.0}), activate=False)
+        self.assertEqual(hits[0].memory.id, best.id)
+        pages = [call for call in query.call_args_list
+                 if "SELECT id, updated_at, content_hash, embedding" in call.args[0]]
+        self.assertGreaterEqual(len(pages), 3)
+        self.assertTrue(all(call.args[1][-1] <= 2 for call in pages))
+
+    def test_semantic_byte_budget_stops_scan(self):
+        from blackchpok_ide.pcmm.models import Memory
+        from blackchpok_ide.pcmm.repository import MemoryRepository
+        from blackchpok_ide.pcmm.retrieval import Retriever, SearchPolicy
+        repo = MemoryRepository(self.store)
+        for index in range(4):
+            repo.save(Memory(content=f"fixture {index}", embedding=[1, 0],
+                             embed_model="fixture", updated_at=index+1),
+                      check_duplicates=False)
+        retriever = Retriever(repo, embedder=object())
+        with patch("blackchpok_ide.pcmm.retrieval.encode_tagged_one",
+                   return_value=([1, 0], "fixture")), \
+             patch("blackchpok_ide.pcmm.retrieval.SEMANTIC_BYTE_BUDGET", 6):
+            hits = retriever.search("fixture", policy=SearchPolicy(
+                lexical=False, graph=False, temporal=False,
+                weights={"semantic": 1.0}), activate=False)
+        self.assertEqual(len(hits), 1)
+
+    def test_short_lexical_policy_does_not_allocate_disabled_semantic_weight(self):
+        from blackchpok_ide.pcmm.retrieval import choose_policy
+        policy = choose_policy("needle", vectors_ready=False)
+        self.assertFalse(policy.semantic)
+        self.assertEqual(policy.weights["semantic"], 0.0)
+        self.assertAlmostEqual(sum(policy.weights.values()), 1.0)
+
     def test_snapshot_operations_refuse_active_transaction(self):
         with self.store.transaction():
             with self.assertRaises(StoreError):
