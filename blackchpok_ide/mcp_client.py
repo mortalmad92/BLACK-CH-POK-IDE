@@ -8,7 +8,8 @@
 # Pass 135: strict workspace config reader and revocable exact launch admission.
 # Pass 136: atomic grant epoch, final process admission check and stale health fencing.
 # Pass 139: exact model-turn route snapshot with manager/child/catalog admission fences.
-# Remaining: descendant process containment, executable/dependency integrity and physical MCP acceptance.
+# Pass 140: retain transport ownership until all old readers and writers retire.
+# Remaining: OS-level descendant process containment, executable/dependency integrity and physical MCP acceptance.
 """Клієнт MCP (Model Context Protocol) для BlackChpok IDE — лише stdlib.
 
 Транспорт — stdio: кожен рядок stdin/stdout є одним JSON-RPC 2.0 об'єктом.
@@ -377,6 +378,16 @@ class McpClient:
         return process is not None and process.poll() is None
 
     @property
+    def transport_retired(self) -> bool:
+        """True only after stop has released the entire owned transport.
+
+        A dead direct child does not prove its descendants closed inherited
+        pipes. Do not replace a quarantined generation while its I/O lives.
+        """
+        with self._lock:
+            return self._process is None and not self._threads and not self._write_lock.locked()
+
+    @property
     def stderr_tail(self) -> list[str]:
         """Останні рядки stderr сервера (до 60)."""
         with self._stderr_lock:
@@ -414,8 +425,8 @@ class McpClient:
                 return
         if process is not None:
             self.stop()
-            if self.started:
-                raise McpError("Previous MCP process has not stopped")
+            if not self.transport_retired:
+                raise McpError("Previous MCP transport has not retired")
         command = (self.config.command or "").strip()
         if not command:
             raise McpError(f"MCP-сервер «{self.config.display}»: не вказано команду запуску")
@@ -491,8 +502,11 @@ class McpClient:
 
     def _stop(self, grace: float) -> None:
         try:
-            grace_seconds = max(0.05, float(grace))
-        except (TypeError, ValueError):
+            duration = float(grace)
+            if not math.isfinite(duration):
+                raise ValueError("non-finite grace")
+            grace_seconds = min(10.0, max(0.05, duration))
+        except (TypeError, ValueError, OverflowError):
             grace_seconds = 3.0
         label = self.config.name or "mcp"
         with self._lock:
@@ -545,21 +559,22 @@ class McpClient:
             except RuntimeError:
                 pass
         # A descendant can retain a pipe after the direct child exits.
-        # Do not block close() on a reader still holding its stream lock.
-        if process is not None:
-            for stream, thread in zip((process.stdout, process.stderr), self._threads):
-                if not thread.is_alive() and stream is not None:
-                    try:
-                        stream.close()
-                    except (OSError, ValueError):
-                        pass
-            if process.stdin is not None and self._write_lock.acquire(blocking=False):
-                try:
-                    process.stdin.close()
-                except (OSError, ValueError):
-                    pass
-                finally:
-                    self._write_lock.release()
+        # Keep the entire ownership record until all readers and the writer
+        # finish. A later explicit stop can retry cleanup without spawning.
+        if any(thread.is_alive() for thread in self._threads):
+            return
+        if not self._write_lock.acquire(blocking=False):
+            return
+        try:
+            if process is not None:
+                for stream in (process.stdout, process.stderr, process.stdin):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except (OSError, ValueError):
+                            pass
+        finally:
+            self._write_lock.release()
         self._threads = []
         with self._lock:
             self._process = None
@@ -1158,7 +1173,10 @@ def _stop_client_with_timeout(client: Any, timeout: float) -> bool:
     def _run() -> None:
         try:
             client.stop()
-            box["ok"] = not bool(getattr(client, "started", False))
+            if isinstance(client, McpClient):
+                box["ok"] = client.transport_retired
+            else:
+                box["ok"] = not bool(getattr(client, "started", False))
         except Exception as exc:  # noqa: BLE001 - причина йде в результат
             box["error"] = exc
             LOG.debug("зупинка MCP-клієнта впала", exc_info=True)

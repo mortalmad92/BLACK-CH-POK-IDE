@@ -669,5 +669,63 @@ class TestMcpTurnRoutes(unittest.TestCase):
 
 
 
+class TestMcpTransportRetirement(unittest.TestCase):
+    def exited_client(self):
+        client = McpClient(McpServerConfig(name="fs", command="python"))
+        child = Mock()
+        child.poll.return_value = 0
+        client._process = child
+        return client, child
+
+    def test_exited_child_with_live_reader_keeps_ownership(self):
+        from blackchpok_ide.mcp_client import _stop_client_with_timeout
+        client, child = self.exited_client()
+        reader = Mock()
+        reader.is_alive.return_value = True
+        client._threads = [reader]
+        self.assertFalse(_stop_client_with_timeout(client, 2))
+        self.assertIs(client._process, child)
+        self.assertEqual(client._threads, [reader])
+        self.assertFalse(client.transport_retired)
+        with patch("blackchpok_ide.mcp_client.subprocess.Popen") as spawn:
+            with self.assertRaisesRegex(McpError, "transport has not retired"):
+                client.start()
+            spawn.assert_not_called()
+        child.stdout.close.assert_not_called()
+        reader.is_alive.return_value = False
+        self.assertTrue(_stop_client_with_timeout(client, 2))
+        self.assertTrue(client.transport_retired)
+        child.stdout.close.assert_called_once()
+
+    def test_exited_child_with_writer_cannot_be_replaced(self):
+        client, child = self.exited_client()
+        client._write_lock.acquire()
+        try:
+            client.stop()
+            self.assertFalse(client.transport_retired)
+            self.assertIs(client._process, child)
+            child.stdin.close.assert_not_called()
+        finally:
+            client._write_lock.release()
+        client.stop()
+        self.assertTrue(client.transport_retired)
+        child.stdin.close.assert_called_once()
+
+    def test_manager_retains_exited_but_unretired_transport(self):
+        manager = McpManager()
+        client, child = self.exited_client()
+        manager.servers["fs"] = client
+        reader = Mock()
+        reader.is_alive.return_value = True
+        client._threads = [reader]
+        self.assertFalse(manager.remove("fs"))
+        self.assertIs(manager.get("fs"), client)
+        self.assertEqual(manager.watch_snapshot(), {})
+        reader.is_alive.return_value = False
+        self.assertTrue(manager.remove("fs"))
+        self.assertIsNone(manager.get("fs"))
+
+
+
 if __name__ == "__main__":
     unittest.main()

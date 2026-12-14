@@ -380,7 +380,11 @@ def _stop_with_timeout(client: Any, timeout: float) -> bool:
     def _run() -> None:
         try:
             client.stop()
-            box["ok"] = not bool(getattr(client, "started", getattr(client, "running", False)))
+            from .mcp_client import McpClient
+            if isinstance(client, McpClient):
+                box["ok"] = client.transport_retired
+            else:
+                box["ok"] = not bool(getattr(client, "started", getattr(client, "running", False)))
         except Exception as exc:  # noqa: BLE001 - причина у результат
             box["error"] = exc
         finally:
