@@ -52,6 +52,7 @@ GROUPS = {
         "test_agent_runtime.py",
         "test_mcp_route_integrity.py",
         "test_config_admission.py",
+        "test_computer_use.py",
         "test_context_policy.py",
         "test_transcript_recall.py",
         "test_file_evidence.py",
