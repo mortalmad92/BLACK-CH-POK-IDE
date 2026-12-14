@@ -407,6 +407,59 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
                          "VALUES('legacy','m-one','m-one',1,1,1)")
         self.assertEqual(predictor.accuracy()["samples"], 0)
 
+    def test_memory_tool_rejects_ambiguous_and_nonfinite_arguments(self):
+        from unittest.mock import Mock
+        from blackchpok_ide.pcmm.tools import MemoryTools
+        service = Mock()
+        tools = MemoryTools(service)
+        for payload in (
+            '{"content":"one","content":"two"}',
+            '{"content":"text","confidence":NaN}',
+            '{"content":"text","confidence":1e999}',
+            {"content":"text","confidence":True},
+            {"content":"text","confidence":float("inf")},
+            {"content":"  "},
+            {"content":"text","files":["x"]*257},
+            {"content":"text","files":["x"*4097]},
+            {"content":"text","unrecognized":1},
+        ):
+            with self.subTest(payload_type=type(payload).__name__):
+                self.assertTrue(tools.call("memory_store",payload).startswith("✗"))
+        service.remember.assert_not_called()
+
+    def test_memory_tool_recall_alias_does_not_coerce_or_accept_ambiguity(self):
+        from unittest.mock import Mock
+        from blackchpok_ide.pcmm.tools import MemoryTools
+        service = Mock()
+        service.recall.return_value = {"memory":{"id":"m-one","kind":"fact",
+                                                "confidence":0.5,"content":"fixture"}}
+        tools = MemoryTools(service)
+        self.assertTrue(tools.call("memory_recall",{"id":123}).startswith("✗"))
+        self.assertTrue(tools.call("memory_recall",{"id":"a","key":"b"}).startswith("✗"))
+        service.recall.assert_not_called()
+        self.assertIn("m-one",tools.call("memory_recall",{"id":"m-one"}))
+        service.recall.assert_called_once_with("m-one")
+
+    def test_memory_tool_history_contains_malformed_file_metadata(self):
+        from unittest.mock import Mock
+        from blackchpok_ide.pcmm.tools import MemoryTools
+        service = Mock()
+        service.task_history.return_value = [
+            {"action":"one","files":"123"},
+            {"action":"two","files":'["valid.py",null,3]'},
+            {"action":"three","files":"{broken"},
+        ]
+        report = MemoryTools(service).call("memory_task_history",{})
+        self.assertIn("one",report)
+        self.assertIn("valid.py",report)
+        self.assertIn("three",report)
+
+    def test_memory_batch_preserves_explicit_zero_confidence(self):
+        from blackchpok_ide.pcmm.service import Neuromesh
+        with closing(Neuromesh(self.path.with_name("batch.db"))) as service:
+            outcomes = service.remember_many([{"content":"zero confidence","confidence":0}])
+            self.assertEqual(outcomes[0]["memory"]["confidence"],0.0)
+
     def test_snapshot_operations_refuse_active_transaction(self):
         with self.store.transaction():
             with self.assertRaises(StoreError):

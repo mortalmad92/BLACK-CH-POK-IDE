@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-14 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-04 QA-01 bounded, unambiguous memory tool arguments and prediction identity.
+# Remaining: trusted user authorization of destructive recovery, output-size policy and full runtime acceptance.
 """Інструменти пам'яті NEUROMESH для агента (``memory_*``).
 
 Реалізує повний набір, який вимагає продукт:
@@ -30,6 +33,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
 
@@ -39,6 +43,10 @@ LOG = logging.getLogger("blackchpok.pcmm.tools")
 TEXT_LIMIT = 6
 #: Скільки символів одного спогаду показуємо в текстовій відповіді.
 SNIPPET = 300
+MAX_ARGUMENT_JSON = 1024 * 1024
+MAX_ARGUMENT_TEXT = 262144
+MAX_ARGUMENT_ITEMS = 256
+MAX_ITEM_TEXT = 4096
 
 
 class MemoryToolError(RuntimeError):
@@ -74,7 +82,7 @@ def validate_arguments(schema: dict[str, Any], arguments: dict[str, Any]) -> lis
     """Перевірити аргументи за JSON-схемою (підмножина стандарту).
 
     Підтримуються ``type``, ``required``, ``enum``, ``minimum``/``maximum``,
-    ``items`` і вкладені ``properties``. Цього достатньо для наших схем і
+    ``items`` для масивів скалярів. Цього достатньо для наших схем і
     не тягне зовнішніх залежностей.
     """
     errors: list[ValidationError] = []
@@ -91,24 +99,35 @@ def validate_arguments(schema: dict[str, Any], arguments: dict[str, Any]) -> lis
     properties = parameters.get("properties") or {}
     required = parameters.get("required") or []
 
+    if not isinstance(arguments, dict) or len(arguments) > len(properties):
+        return [ValidationError("arguments", "некоректний об'єкт або забагато аргументів")]
+
     for name in required:
-        if name not in arguments or arguments[name] in (None, "", [], {}):
+        if (name not in arguments or arguments[name] in (None, "", [], {})
+                or (isinstance(arguments[name], str) and not arguments[name].strip())):
             errors.append(ValidationError(name, "обов'язковий аргумент відсутній"))
 
     for name, value in arguments.items():
         spec = properties.get(name)
         if spec is None:
-            continue                       # невідомі поля ігноруємо
+            errors.append(ValidationError(str(name)[:80], "невідомий аргумент"))
+            continue
         expected = spec.get("type")
         if expected and expected in _TYPES:
             # bool — підклас int, тому перевіряємо окремо.
-            if expected == "integer" and isinstance(value, bool):
-                errors.append(ValidationError(name, "очікувалось ціле число"))
+            if expected in ("integer", "number") and isinstance(value, bool):
+                errors.append(ValidationError(name, "очікувалось число, а не boolean"))
                 continue
             if not isinstance(value, _TYPES[expected]):
                 errors.append(ValidationError(
                     name, f"очікувався тип {expected}, отримано {type(value).__name__}"))
                 continue
+        if isinstance(value, str) and len(value) > MAX_ARGUMENT_TEXT:
+            errors.append(ValidationError(name, "текст перевищує ліміт"))
+            continue
+        if type(value) is float and not math.isfinite(value):
+            errors.append(ValidationError(name, "число має бути скінченним"))
+            continue
         if "enum" in spec and value not in spec["enum"]:
             errors.append(ValidationError(
                 name, f"допустимі значення: {', '.join(map(str, spec['enum']))}"))
@@ -117,13 +136,19 @@ def validate_arguments(schema: dict[str, Any], arguments: dict[str, Any]) -> lis
                 errors.append(ValidationError(name, f"мінімум {spec['minimum']}"))
             if "maximum" in spec and value > spec["maximum"]:
                 errors.append(ValidationError(name, f"максимум {spec['maximum']}"))
-        if isinstance(value, list) and spec.get("items"):
-            item_type = spec["items"].get("type")
+        if isinstance(value, list):
+            if len(value) > MAX_ARGUMENT_ITEMS:
+                errors.append(ValidationError(name, "забагато елементів"))
+                continue
+            item_type = (spec.get("items") or {}).get("type")
             if item_type in _TYPES:
                 for index, item in enumerate(value):
-                    if not isinstance(item, _TYPES[item_type]):
+                    if (not isinstance(item, _TYPES[item_type])
+                            or (item_type in ("integer", "number") and isinstance(item, bool))
+                            or (type(item) is float and not math.isfinite(item))
+                            or (isinstance(item, str) and len(item) > MAX_ITEM_TEXT)):
                         errors.append(ValidationError(
-                            f"{name}[{index}]", f"очікувався тип {item_type}"))
+                            f"{name}[{index}]", f"некоректний елемент типу {item_type}"))
                         break
     return errors
 
@@ -386,6 +411,19 @@ def _json(payload: Any) -> str:
     return json.dumps(payload, ensure_ascii=False, indent=2)[:6000]
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Повторний ключ JSON")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value):
+    raise ValueError("Нескінченне або невизначене число JSON")
+
+
 class MemoryTools:
     """Виконавці ``memory_*`` поверх :class:`~.service.Neuromesh`."""
 
@@ -427,9 +465,12 @@ class MemoryTools:
             return f"✗ Невідомий інструмент пам'яті: {name}"
         payload: dict[str, Any]
         if isinstance(arguments, str):
+            if len(arguments) > MAX_ARGUMENT_JSON:
+                return "✗ Аргументи перевищують ліміт JSON."
             try:
-                payload = json.loads(arguments or "{}")
-            except json.JSONDecodeError as exc:
+                payload = json.loads(arguments or "{}", object_pairs_hook=_unique_object,
+                                     parse_constant=_reject_constant)
+            except (ValueError, RecursionError) as exc:
                 return f"✗ Аргументи не JSON: {exc}"
         elif isinstance(arguments, dict) or arguments is None:
             payload = dict(arguments or {})
@@ -438,10 +479,11 @@ class MemoryTools:
         if not isinstance(payload, dict):
             return "✗ Аргументи мають бути об'єктом JSON."
         if name == "memory_recall" and not payload.get("memory_id"):
-            for alt_k in ("id", "key", "memory", "query", "name"):
-                if payload.get(alt_k):
-                    payload["memory_id"] = str(payload.pop(alt_k))
-                    break
+            aliases = [key for key in ("id", "key", "memory", "query", "name") if key in payload]
+            if len(aliases) > 1:
+                return "✗ Неоднозначний ідентифікатор спогаду."
+            if aliases:
+                payload["memory_id"] = payload.pop(aliases[0])
         schema = MEMORY_SCHEMA_BY_NAME.get(name)
         if schema is not None:
             errors = validate_arguments(schema, payload)
@@ -566,6 +608,8 @@ class MemoryTools:
         memories = data.get("memories") or []
         lines = [f"Прогноз (впевненість {data.get('confidence', 0)}): "
                  f"{data.get('reason') or 'сигналів мало'}"]
+        if data.get("prediction_id"):
+            lines.append(f"Ідентифікатор прогнозу: {data['prediction_id']}")
         if data.get("files"):
             lines.append("Файли, які ймовірно знадобляться:")
             for path in data["files"][:8]:
@@ -605,9 +649,13 @@ class MemoryTools:
         for row in rows[:min(self.max_results * 3, 30)]:
             files = row.get("files") or "[]"
             try:
-                files_list = json.loads(files) if isinstance(files, str) else files
-            except json.JSONDecodeError:
+                files_list = (json.loads(files) if isinstance(files, str) and len(files) <= MAX_ARGUMENT_TEXT
+                              else files if isinstance(files, list) else [])
+            except (ValueError, TypeError, RecursionError):
                 files_list = []
+            if not isinstance(files_list, list):
+                files_list = []
+            files_list = [item[:256] for item in files_list[:16] if isinstance(item, str)]
             extra = f" · файли: {', '.join(files_list)}" if files_list else ""
             lines.append(f"  · [{row.get('status')}] {row.get('action')}"
                          f" — {_snippet(str(row.get('detail')), 120)}{extra}")

@@ -247,7 +247,7 @@ class Neuromesh:
                 kind=str(entry.get("kind") or "fact"),
                 source=str(entry.get("source") or ""),
                 provenance=str(entry.get("provenance") or ""),
-                confidence=float(entry.get("confidence") or 0.6),
+                confidence=float(entry["confidence"] if entry.get("confidence") is not None else 0.6),
                 task=str(entry.get("task") or ""),
                 files=entry.get("files") or [],
                 tags=entry.get("tags") or [],
