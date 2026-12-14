@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-14 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-03/05 SEC-01 QA-01 managed endpoint identity, numeric parsing and MCP settings admission.
+# Remaining: legacy migrations, profile storage, atomic settings and runtime acceptance.
 """Конфігурація BlackChpok IDE: шляхи, налаштування, журналювання.
 
 Модуль не залежить від tkinter, тому його можна використовувати у тестах
@@ -8,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import sys
 import threading
@@ -16,6 +20,7 @@ from dataclasses import dataclass, field, fields, asdict
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 from . import secrets
 
@@ -154,19 +159,22 @@ def _points_at_managed_server(url: str, engine: "EngineSettings") -> bool:
     Без цього розрізнення міграція нищила б робочу конфігурацію з чужим
     сервером — саме це зламало ``test_ide_core.TestSettings.test_roundtrip``.
     """
-    text = (url or "").strip().lower()
-    if not text or text.startswith(("native://", "inproc://", "blackchpok://")):
+    if not isinstance(url, str):
         return False
-    if not any(host in text for host in ("127.0.0.1", "localhost", "0.0.0.0")):
+    try:
+        parsed = urlsplit(url.strip())
+        if (parsed.scheme not in ("http", "https")
+                or parsed.hostname not in ("127.0.0.1", "localhost", "0.0.0.0", "::1")
+                or parsed.username is not None or parsed.password is not None):
+            return False
+        port = parsed.port
+    except ValueError:
         return False
     ports = set(MANAGED_PORTS)
-    configured = int(getattr(engine, "port", 0) or 0)
-    if configured:
+    configured = _as_int(getattr(engine, "port", 0), 0)
+    if 1 <= configured <= 65535:
         ports.add(configured)
-    for port in ports:
-        if f":{port}/" in text or text.endswith(f":{port}"):
-            return True
-    return False
+    return port in ports
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -210,10 +218,15 @@ def _as_int(value: Any, default: int) -> int:
     if value is None or (isinstance(value, str) and not value.strip()):
         return default
     try:
-        return int(float(str(value).strip()))
-    except (TypeError, ValueError):
-        LOG.warning("Очікувалось ціле число, отримано %r — використано %s",
-                    value, default)
+        if isinstance(value, bool):
+            raise ValueError("boolean is not an integer setting")
+        text = str(value).strip()
+        try:
+            return int(text)
+        except ValueError:
+            return int(float(text))
+    except (TypeError, ValueError, OverflowError):
+        LOG.warning("Очікувалось ціле число — використано %s", default)
         return default
 
 
@@ -222,10 +235,12 @@ def _as_float(value: Any, default: float) -> float:
     if value is None or (isinstance(value, str) and not value.strip()):
         return default
     try:
-        return float(str(value).strip())
-    except (TypeError, ValueError):
-        LOG.warning("Очікувалось число, отримано %r — використано %s",
-                    value, default)
+        number = float(str(value).strip())
+        if not math.isfinite(number):
+            raise ValueError("non-finite setting")
+        return number
+    except (TypeError, ValueError, OverflowError):
+        LOG.warning("Очікувалось скінченне число — використано %s", default)
         return default
 
 
@@ -234,7 +249,9 @@ def _as_bool(value: Any, default: bool) -> bool:
     if isinstance(value, bool):
         return value
     if isinstance(value, (int, float)):
-        return bool(value)
+        if value in (0, 1):
+            return bool(value)
+        return default
     if isinstance(value, str):
         clean = value.strip().lower()
         if clean in ("1", "true", "yes", "так", "on"):
@@ -1104,12 +1121,19 @@ class Settings:
                     engine.auto_start = True
                     LOG.info("Автозапуск моделі повернено: увімкнено вбудований рушій")
         mcp_data = data.get("mcp") if isinstance(data.get("mcp"), dict) else {}
+        raw_servers = mcp_data.get("servers")
+        valid_servers = (raw_servers is None or
+                         (isinstance(raw_servers, list)
+                          and all(isinstance(name, str) and name.strip()
+                                  for name in raw_servers)))
         mcp = McpSettings(
-            enabled=bool(mcp_data.get("enabled", True)),
-            auto_load_workspace=bool(mcp_data.get("auto_load_workspace", True)),
-            servers=[str(name) for name in (mcp_data.get("servers") or []) if name],
-            allow_external_page_inspection=bool(
-                mcp_data.get("allow_external_page_inspection", False)),
+            enabled=valid_servers and _as_bool(mcp_data.get("enabled", True), False),
+            auto_load_workspace=valid_servers and _as_bool(
+                mcp_data.get("auto_load_workspace", True), False),
+            servers=list(raw_servers) if valid_servers and isinstance(raw_servers, list) else [],
+            # A privacy permission must not be granted by a truthy string/list.
+            allow_external_page_inspection=(
+                mcp_data.get("allow_external_page_inspection") is True),
         )
         cloud_data = data.get("cloud") if isinstance(data.get("cloud"), dict) else {}
         cloud_key = ""
@@ -1161,7 +1185,9 @@ class Settings:
             for key, entry in accounts.items():
                 if isinstance(entry, dict):
                     social.set_values(str(key), entry)
-        recent = [str(item) for item in (data.get("recent") or []) if item]
+        raw_recent = data.get("recent")
+        recent = [item for item in raw_recent if isinstance(item, str) and item] \
+            if isinstance(raw_recent, list) else []
         preferences: list[dict[str, Any]] = []
         raw_prefs = data.get("preferences")
         if isinstance(raw_prefs, list):
