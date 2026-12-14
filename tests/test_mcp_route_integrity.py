@@ -229,5 +229,69 @@ class TestMcpHandshakeCatalog(unittest.TestCase):
 
 
 
+class TestStandaloneSupervisor(unittest.TestCase):
+    def make_client(self):
+        client = Mock()
+        client.running = True
+        client.started = True
+        client.list_tools.return_value = [{"name": "read", "inputSchema": {"type": "object"}}]
+        def stop():
+            client.running = client.started = False
+        client.stop.side_effect = stop
+        return client
+
+    def test_failed_stop_retains_handle_and_blocks_replacement(self):
+        from blackchpok_ide.mcp_supervisor import MpcSupervisor
+        client = self.make_client()
+        factory = Mock(return_value=client)
+        supervisor = MpcSupervisor(factory)
+        config = McpServerConfig(name="fs")
+        self.assertTrue(supervisor.start("fs", config).ok)
+        client.stop.side_effect = lambda: None
+        self.assertEqual(supervisor.stop_all(), {"fs": False})
+        self.assertIs(supervisor.client("fs"), client)
+        self.assertFalse(supervisor.start("fs", config).ok)
+        factory.assert_called_once()
+
+    def test_disabled_config_stops_previous_and_revokes_watchdog(self):
+        from blackchpok_ide.mcp_supervisor import MpcSupervisor
+        client = self.make_client()
+        factory = Mock(return_value=client)
+        supervisor = MpcSupervisor(factory)
+        self.assertTrue(supervisor.start("fs", McpServerConfig(name="fs")).ok)
+        result = supervisor.start_all([McpServerConfig(name="fs", enabled=False)])
+        self.assertFalse(result["fs"].ok)
+        self.assertIsNone(supervisor.client("fs"))
+        supervisor._handle_death("fs", expected=client)
+        factory.assert_called_once()
+        client.stop.assert_called_once()
+
+    def test_health_report_cannot_publish_after_replacement(self):
+        from blackchpok_ide.mcp_supervisor import MpcSupervisor
+        first, second = self.make_client(), self.make_client()
+        supervisor = MpcSupervisor(Mock(side_effect=[first, second]))
+        config = McpServerConfig(name="fs")
+        self.assertTrue(supervisor.start("fs", config).ok)
+        def replace():
+            self.assertTrue(supervisor.start("fs", config).ok)
+            return [{"name": "obsolete", "inputSchema": {}}]
+        first.list_tools.side_effect = replace
+        self.assertFalse(supervisor.health_check("fs").ok)
+        self.assertTrue(supervisor.reports()["fs"].ok)
+        self.assertIs(supervisor.client("fs"), second)
+
+    def test_stopped_watchdog_reference_is_not_discarded_early(self):
+        from blackchpok_ide.mcp_supervisor import MpcSupervisor
+        supervisor = MpcSupervisor(Mock())
+        thread = Mock()
+        thread.is_alive.return_value = True
+        supervisor._watchdog = thread
+        supervisor.stop_watchdog()
+        supervisor.start_watchdog()
+        self.assertTrue(supervisor._stop_watchdog.is_set())
+        self.assertIs(supervisor._watchdog, thread)
+
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,3 +1,6 @@
+# CHPOK-STABLE-REVIEW: 2026-12-14 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-03 QA-01 serialized ownership, confirmed stop, stale health and watchdog fencing.
+# Remaining: bounded start/health RPC and real external MCP acceptance.
 """Супервізор MCP-серверів: health-check, ретрай із бекофом, watchdog.
 
 ``docs/MCP_SUPERVISOR.md`` §5 перелічує, чого не було (дослівно):
@@ -24,6 +27,7 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 import threading
 import time
@@ -108,6 +112,8 @@ class MpcSupervisor:
         self._backoff_index: dict[str, int] = {}
         self._reports: dict[str, HealthReport] = {}
         self._lock = threading.RLock()
+        self._mutation_lock = threading.RLock()
+        self._blocked: set[str] = set()
         self._watchdog: Optional[threading.Thread] = None
         self._stop_watchdog = threading.Event()
         self._restarting: set[str] = set()
@@ -132,7 +138,7 @@ class MpcSupervisor:
 
     def reports(self) -> dict[str, HealthReport]:
         with self._lock:
-            return dict(self._reports)
+            return copy.deepcopy(self._reports)
 
     # ── health-check ─────────────────────────────────────────────────────
     def health_check(self, name: str) -> HealthReport:
@@ -144,45 +150,46 @@ class MpcSupervisor:
         """
         with self._lock:
             client = self._clients.get(name)
+            authorized = name in self._configs and name not in self._blocked
         report = HealthReport(name=name)
-        if client is None:
-            report.reason = "клієнта не створено"
+
+        def publish() -> HealthReport:
             with self._lock:
-                self._reports[name] = report
+                if (self._clients.get(name) is not client or
+                        name in self._blocked or name not in self._configs):
+                    return HealthReport(name=name, reason="перевірка застаріла")
+                self._reports[name] = copy.deepcopy(report)
             return report
+
+        if client is None or not authorized:
+            return HealthReport(name=name, reason="клієнт недоступний")
         try:
             running = bool(getattr(client, "running", False))
-        except Exception:  # noqa: BLE001
+        except Exception:
             running = False
         if not running:
             report.reason = "процес не працює"
-            with self._lock:
-                self._reports[name] = report
-            return report
+            return publish()
         try:
-            schemas = client.list_tools() or []
-        except Exception as exc:  # noqa: BLE001 - причина йде у звіт
-            report.reason = f"tools/list не відповів: {exc}"
-            with self._lock:
-                self._reports[name] = report
-            return report
+            schemas = client.list_tools()
+            if not isinstance(schemas, list):
+                raise ValueError("invalid catalog")
+        except Exception:
+            report.reason = "tools/list не відповів або каталог некоректний"
+            return publish()
 
-        usable = [s for s in schemas if schema_is_usable(s)]
+        usable = [item for item in schemas if schema_is_usable(item)]
         report.tools = len(schemas)
         report.valid_schemas = len(usable)
         if not schemas:
             report.reason = "сервер не віддав жодного інструмента"
-        elif not usable:
-            report.reason = (f"{len(schemas)} схем, жодна не придатна "
-                             f"(немає імені або inputSchema)")
+        elif len(usable) != len(schemas):
+            report.reason = "каталог містить непридатні схеми"
+        elif len({item["name"] for item in usable}) != len(usable):
+            report.reason = "каталог містить дубльовані імена"
         else:
             report.ok = True
-            if len(usable) < len(schemas):
-                report.reason = (f"придатних {len(usable)} з {len(schemas)} — "
-                                 f"решту відкинуто")
-        with self._lock:
-            self._reports[name] = report
-        return report
+        return publish()
 
     def health_check_all(self) -> dict[str, HealthReport]:
         return {name: self.health_check(name) for name in self.names()}
@@ -196,52 +203,66 @@ class MpcSupervisor:
         health-check провалився — це теж привід повторити (саме так ловиться
         «handshake є, інструменти зламані»).
         """
+        with self._mutation_lock:
+            return self._start(name, config, attempts=attempts, sleep=sleep)
+
+    def _retire(self, name: str, timeout: float = STOP_TIMEOUT) -> bool:
+        """Keep a failed-stop handle; revoke restart authorization first."""
+        with self._lock:
+            self._blocked.add(name)
+            self._configs.pop(name, None)
+            self._reports.pop(name, None)
+            client = self._clients.get(name)
+        if client is not None and not _stop_with_timeout(client, timeout):
+            with self._lock:
+                self._reports[name] = HealthReport(name=name, reason="зупинку не підтверджено")
+            return False
+        with self._lock:
+            self._clients.pop(name, None)
+            self._blocked.discard(name)
+            self._backoff_index.pop(name, None)
+        return True
+
+    def _start(self, name: str, config: Any, *, attempts: int,
+               sleep: Optional[Callable[[float], None]]) -> HealthReport:
         wait = sleep or time.sleep
+        if not self._retire(name):
+            return self.reports()[name]
+        if not bool(getattr(config, "enabled", True)):
+            report = HealthReport(name=name, reason="вимкнено")
+            with self._lock:
+                self._reports[name] = report
+            return copy.deepcopy(report)
+        config = copy.deepcopy(config)
         last = HealthReport(name=name, reason="спроб не було")
         for attempt in range(max(1, attempts)):
-            with self._lock:
-                previous = self._clients.get(name)
-                self._configs[name] = config
-            if previous is not None:
-                try:
-                    previous.stop()
-                except Exception:  # noqa: BLE001
-                    LOG.debug("попередній клієнт не зупинився", exc_info=True)
-            client = self._factory(config)
+            try:
+                client = self._factory(config)
+            except Exception:
+                last = HealthReport(name=name, reason="не вдалося створити клієнта")
+                break
             with self._lock:
                 self._clients[name] = client
+                self._configs[name] = config
             try:
                 client.start()
                 client.initialize()
-            except Exception as exc:  # noqa: BLE001 - причина у звіт
-                last = HealthReport(name=name, reason=f"старт: {exc}")
-                LOG.warning("MCP «%s», спроба %s: %s", name, attempt + 1, exc)
-                try:
-                    client.stop()
-                except Exception:  # noqa: BLE001
-                    LOG.debug("зупинка після збою впала", exc_info=True)
-            else:
                 last = self.health_check(name)
-                if last.ok:
-                    with self._lock:
-                        self._backoff_index[name] = 0
-                    self._status(f"MCP «{name}»: {last.text()}")
-                    return last
-                LOG.warning("MCP «%s», спроба %s: health-check провалено (%s)",
-                            name, attempt + 1, last.reason)
-                try:
-                    client.stop()
-                except Exception:  # noqa: BLE001
-                    LOG.debug("зупинка після невдалого health-check", exc_info=True)
-
+            except Exception:
+                last = HealthReport(name=name, reason="не вдалося запустити клієнта")
+            if last.ok:
+                with self._lock:
+                    self._backoff_index[name] = 0
+                self._status(f"MCP «{name}»: {last.text()}")
+                return last
+            if not self._retire(name):
+                return self.reports()[name]
             if attempt + 1 < attempts:
                 delay = BACKOFF[min(attempt, len(BACKOFF) - 1)]
-                self._status(
-                    f"MCP «{name}» не піднявся — повтор через {delay:.0f} с")
+                self._status(f"MCP «{name}» не піднявся — повтор через {delay:.0f} с")
                 wait(delay)
-
         with self._lock:
-            self._reports[name] = last
+            self._reports[name] = copy.deepcopy(last)
         self._status(f"MCP «{name}»: не вдалось підняти ({last.reason})")
         return last
 
@@ -251,11 +272,7 @@ class MpcSupervisor:
         results: dict[str, HealthReport] = {}
         for config in configs or []:
             name = str(getattr(config, "name", "") or "mcp-server")
-            enabled = bool(getattr(config, "enabled", True))
-            if not enabled:
-                results[name] = HealthReport(name=name, reason="вимкнено")
-                with self._lock:
-                    self._reports[name] = results[name]
+            if name in results:
                 continue
             results[name] = self.start(name, config, attempts=attempts, sleep=sleep)
         return results
@@ -273,7 +290,8 @@ class MpcSupervisor:
                     for name in self.names():
                         with self._lock:
                             client = self._clients.get(name)
-                        if client is None:
+                            allowed = name in self._configs and name not in self._blocked
+                        if client is None or not allowed or self._stop_watchdog.is_set():
                             continue
                         try:
                             alive = bool(getattr(client, "running", False))
@@ -281,16 +299,18 @@ class MpcSupervisor:
                             alive = False
                         if alive:
                             continue
-                        self._handle_death(name)
+                        self._handle_death(name, expected=client)
 
             self._watchdog = threading.Thread(
                 target=_watch, name="mcp-watchdog", daemon=True)
             self._watchdog.start()
 
-    def _handle_death(self, name: str) -> None:
+    def _handle_death(self, name: str, *, expected: Any = None) -> None:
         """Процес помер — перезапустити з бекофом (не нескінченно)."""
         with self._lock:
-            if name in self._restarting:
+            client = self._clients.get(name)
+            if (name in self._restarting or name in self._blocked
+                    or client is None or (expected is not None and expected is not client)):
                 return
             self._restarting.add(name)
             config = self._configs.get(name)
@@ -306,10 +326,16 @@ class MpcSupervisor:
             self._stop_watchdog.wait(delay)
             if self._stop_watchdog.is_set():
                 return
-            report = self.start(name, config, attempts=1, sleep=lambda _s: None)
-            if report.ok:
+            with self._mutation_lock:
                 with self._lock:
-                    self._backoff_index[name] = 0
+                    if (self._stop_watchdog.is_set() or name in self._blocked
+                            or self._clients.get(name) is not client
+                            or self._configs.get(name) is not config):
+                        return
+                report = self._start(name, config, attempts=1, sleep=lambda _s: None)
+                if report.ok:
+                    with self._lock:
+                        self._backoff_index[name] = 0
         finally:
             with self._lock:
                 self._restarting.discard(name)
@@ -318,9 +344,10 @@ class MpcSupervisor:
         self._stop_watchdog.set()
         with self._lock:
             thread = self._watchdog
-            self._watchdog = None
-        if thread is not None and thread.is_alive():
+        if thread is not None and thread is not threading.current_thread() and thread.is_alive():
             thread.join(timeout=2.0)
+        # Keep the live thread identity so start_watchdog cannot clear its
+        # cancellation event while it is still exiting.
 
     # ── зупинка ──────────────────────────────────────────────────────────
     def stop_all(self, timeout: float = STOP_TIMEOUT) -> dict[str, bool]:
@@ -331,17 +358,13 @@ class MpcSupervisor:
         це чесно, ніж показати «зупинено» й лишити процес живим.
         """
         self.stop_watchdog()
-        with self._lock:
-            clients = dict(self._clients)
-            self._clients.clear()
-            self._reports.clear()
-        results: dict[str, bool] = {}
-        for name, client in clients.items():
-            stopped = _stop_with_timeout(client, timeout)
-            results[name] = stopped
-            if not stopped:
-                LOG.warning("MCP «%s» не зупинився за %.0f с", name, timeout)
-        return results
+        with self._mutation_lock:
+            with self._lock:
+                names = list(self._clients)
+                self._blocked.update(names)
+                self._configs.clear()
+                self._reports.clear()
+            return {name: self._retire(name, timeout) for name in names}
 
 
 def _stop_with_timeout(client: Any, timeout: float) -> bool:
@@ -352,7 +375,7 @@ def _stop_with_timeout(client: Any, timeout: float) -> bool:
     def _run() -> None:
         try:
             client.stop()
-            box["ok"] = True
+            box["ok"] = not bool(getattr(client, "started", getattr(client, "running", False)))
         except Exception as exc:  # noqa: BLE001 - причина у результат
             box["error"] = exc
         finally:
