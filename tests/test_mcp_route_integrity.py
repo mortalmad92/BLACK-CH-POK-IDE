@@ -293,5 +293,57 @@ class TestStandaloneSupervisor(unittest.TestCase):
 
 
 
+class TestMcpWriteDeadline(unittest.TestCase):
+    def test_blocked_stdin_returns_and_quarantines_process(self):
+        import threading
+        import time
+        client = McpClient(McpServerConfig(name="fs"), timeout=0.1)
+        process = Mock()
+        process.poll.return_value = None
+        client._process = process
+        entered, release = threading.Event(), threading.Event()
+        def blocked(_data):
+            entered.set()
+            release.wait(5)
+        process.stdin.write.side_effect = blocked
+        try:
+            started = time.monotonic()
+            with self.assertRaisesRegex(McpError, "stdin write timed out"):
+                client._request("tools/list")
+            self.assertLess(time.monotonic() - started, 2.0)
+            self.assertTrue(entered.is_set())
+            self.assertTrue(client._dead)
+            self.assertEqual(client._pending, {})
+            with self.assertRaises(McpError):
+                client._request("tools/list")
+            process.stdin.write.assert_called_once()
+        finally:
+            release.set()
+            if client._write_lock.acquire(timeout=2):
+                client._write_lock.release()
+
+    def test_reply_deadline_includes_write_time(self):
+        import time
+        client = McpClient(McpServerConfig(name="fs"), timeout=0.15)
+        process = Mock()
+        process.poll.return_value = None
+        client._process = process
+        def slow_write(_payload, **_kwargs):
+            time.sleep(0.16)
+        with patch.object(client, "_write", side_effect=slow_write):
+            with self.assertRaises(McpError):
+                client._request("tools/list")
+        self.assertEqual(client._pending, {})
+
+    def test_nonfinite_timeout_rejected_before_dispatch(self):
+        client = McpClient(McpServerConfig(name="fs"), timeout=float("inf"))
+        self.assertEqual(client.timeout, 30.0)
+        with patch.object(client, "_write") as write:
+            with self.assertRaisesRegex(McpError, "Invalid MCP request timeout"):
+                client._request("tools/list", timeout=float("nan"))
+            write.assert_not_called()
+
+
+
 if __name__ == "__main__":
     unittest.main()

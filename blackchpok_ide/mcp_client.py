@@ -3,7 +3,8 @@
 # Pass 122: bounded stdio frames, strict response parsing and process identity fencing.
 # Pass 123: authoritative manager restart/removal fencing and retained failed-stop handles.
 # Pass 124: validate negotiated handshake and fence complete paginated catalog publication.
-# Remaining: blocking stdin deadline, dispatch-to-catalog revision binding, UI workspace admission.
+# Pass 133: bounded stdin admission and communication; stalled writer quarantines child.
+# Remaining: descendant pipe/process containment, dispatch-to-catalog revision binding, UI workspace admission.
 """Клієнт MCP (Model Context Protocol) для BlackChpok IDE — лише stdlib.
 
 Транспорт — stdio: кожен рядок stdin/stdout є одним JSON-RPC 2.0 об'єктом.
@@ -35,6 +36,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import math
 import os
 import re
 import subprocess
@@ -317,8 +319,11 @@ class McpClient:
         else:
             self.config = McpServerConfig.from_dict(config)
         try:
-            self.timeout = max(0.1, float(timeout))
-        except (TypeError, ValueError):
+            duration = float(timeout)
+            if not math.isfinite(duration):
+                raise ValueError("non-finite timeout")
+            self.timeout = min(threading.TIMEOUT_MAX, max(0.1, duration))
+        except (TypeError, ValueError, OverflowError):
             self.timeout = 30.0
 
         self.server_info: dict[str, Any] = {}
@@ -725,7 +730,14 @@ class McpClient:
         *, expected_process: Any = None
     ) -> Any:
         """Надіслати запит і дочекатися відповіді з id (або впасти швидко)."""
-        limit = self.timeout if timeout is None else max(0.1, float(timeout))
+        try:
+            limit = self.timeout if timeout is None else float(timeout)
+            if not math.isfinite(limit):
+                raise ValueError("non-finite timeout")
+            limit = min(threading.TIMEOUT_MAX, max(0.1, limit))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise McpError("Invalid MCP request timeout") from exc
+        deadline = time.monotonic() + limit
         with self._lock:
             self._ensure_alive()
             process = self._process
@@ -742,14 +754,15 @@ class McpClient:
         if params is not None:
             payload["params"] = params
         try:
-            self._write(payload, expected_process=process)
+            self._write(payload, expected_process=process, deadline=deadline)
         except (McpError, TypeError, ValueError, RecursionError):
             with self._lock:
                 self._pending.pop(request_id, None)
             raise
 
-        deadline = time.monotonic() + limit
         try:
+            if time.monotonic() >= deadline:
+                raise McpError(self._timeout_text(method, limit))
             while not slot.event.is_set():
                 if self._dead:
                     if slot.error is None:
@@ -774,26 +787,67 @@ class McpClient:
             payload["params"] = params
         self._write(payload, expected_process=expected_process)
 
-    def _write(self, payload: dict[str, Any], *, expected_process: Any = None) -> None:
-        """Записати один обмежений JSON-об'єкт у stdin його процесу."""
+    def _write(self, payload: dict[str, Any], *, expected_process: Any = None,
+               deadline: float | None = None) -> None:
+        """Bound caller wait even if the child stops reading stdin.
+
+        One writer owns the channel lock until the actual OS call returns.
+        A timed-out write may have reached the server; never retry it here.
+        Quarantine that generation so further writes cannot be admitted.
+        """
+        if deadline is None:
+            deadline = time.monotonic() + self.timeout
         try:
             data = json.dumps(payload, ensure_ascii=False, allow_nan=False)
             if len(data) > MAX_STDOUT_CHARS:
                 raise ValueError("MCP request exceeds frame limit")
         except (ValueError, TypeError, RecursionError) as exc:
             raise McpError("Invalid MCP request payload") from exc
-        with self._write_lock:
+        with self._lock:
             process = self._process
             if (process is None or process.stdin is None or self._dead
                     or (expected_process is not None and process is not expected_process)):
-                raise McpError(f"MCP-сервер «{self.config.name or 'mcp'}» вже зупинено.")
+                raise McpError("MCP process unavailable")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not self._write_lock.acquire(timeout=remaining):
+            # No write by this caller occurred. The existing owner may still
+            # be blocked, so do not leave this process eligible for dispatch.
+            self._set_dead("MCP stdin admission timed out", expected_process=process)
+            raise McpError("MCP stdin admission timed out")
+        done = threading.Event()
+        failed = threading.Event()
+
+        def write_one() -> None:
             try:
+                with self._lock:
+                    if (process is not self._process or self._dead
+                            or time.monotonic() >= deadline):
+                        failed.set()
+                        return
                 process.stdin.write(data + "\n")
                 process.stdin.flush()
-            except (OSError, ValueError) as exc:
-                raise McpError(
-                    f"Не вдалося надіслати запит MCP-серверу «{self.config.name or 'mcp'}»: {exc}"
-                ) from exc
+            except Exception:
+                failed.set()
+            finally:
+                self._write_lock.release()
+                done.set()
+
+        try:
+            worker = threading.Thread(target=write_one, name="mcp-stdin", daemon=True)
+            worker.start()
+        except Exception as exc:
+            self._write_lock.release()
+            raise McpError("MCP writer could not start") from exc
+        remaining = max(0.0, deadline - time.monotonic())
+        if not done.wait(remaining):
+            self._set_dead("MCP stdin write timed out", expected_process=process)
+            raise McpError("MCP stdin write timed out; delivery unconfirmed")
+        if failed.is_set():
+            self._set_dead("MCP stdin write failed", expected_process=process)
+            raise McpError("MCP stdin write failed; delivery unconfirmed")
+        with self._lock:
+            if process is not self._process or self._dead:
+                raise McpError("MCP process changed during write")
 
     def _safe_write(self, payload: dict[str, Any], *, expected_process: Any = None) -> None:
         """Відповісти серверу, ігноруючи будь-які помилки каналу.
