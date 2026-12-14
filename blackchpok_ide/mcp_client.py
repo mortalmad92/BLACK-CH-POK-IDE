@@ -357,6 +357,7 @@ class McpClient:
         self._alias_history: dict[str, str | None] = {}
         self._alias_history_exhausted = False
         self._launch_guard: Callable[[], bool] | None = None
+        self._reviewed_executable = None
 
     # ── властивості ──────────────────────────────────────────────────────────
 
@@ -450,11 +451,18 @@ class McpClient:
         if os.name == "nt":  # Windows: без вікна консолі
             popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
-        argv = [command, *[str(item) for item in self.config.args]]
+        argv = [str(self._reviewed_executable.path) if self._reviewed_executable is not None else command,
+                *[str(item) for item in self.config.args]]
         # Recheck immediately before the OS admission point. A Popen already
         # admitted cannot be forcibly recalled; manager retires that child.
         if self._launch_guard is not None and not self._launch_guard():
             raise McpError("MCP workspace launch authorization revoked")
+        if self._reviewed_executable is not None:
+            from .guardian_launch import mcp_executable_current
+            if not mcp_executable_current(self._reviewed_executable, scan=True):
+                raise McpError("MCP executable changed or Guardian refused binary")
+            if self._launch_guard is not None and not self._launch_guard():
+                raise McpError("MCP workspace launch authorization revoked")
         try:
             process = subprocess.Popen(argv, shell=False, **popen_kwargs)
         except (OSError, ValueError) as exc:
@@ -1236,11 +1244,13 @@ class McpManager:
         self._workspace_epoch = 0
         self._workspace_root: Path | None = None
         self._workspace_configs: dict[str, dict[str, Any]] = {}
+        self._workspace_executables: dict[str, Any] = {}
 
     def _invalidate_workspace_locked(self) -> list[McpClient]:
         self._workspace_epoch += 1
         self._workspace_root = None
         self._workspace_configs.clear()
+        self._workspace_executables.clear()
         self._configs.clear()
         clients = list(self.servers.items())
         self._blocked.update(self.servers)
@@ -1259,8 +1269,17 @@ class McpManager:
         with self._lock:
             return self._workspace_epoch
 
+    @staticmethod
+    def review_workspace_executables(root: Path, configs: list[McpServerConfig]) -> dict:
+        from .guardian_launch import review_mcp_executable
+        try:
+            return {config.name: review_mcp_executable(config.command, root, config.env)
+                    for config in configs if config.enabled}
+        except (OSError, ValueError, RuntimeError, UnicodeError) as exc:
+            raise McpError("MCP executable review unavailable or denied") from exc
+
     def approve_workspace(self, root: Path, configs: list[McpServerConfig], *,
-                          expected_epoch: int | None = None) -> int:
+                          expected_epoch: int | None = None, executables=None) -> int:
         """Host-only session grant for the exact reviewed configuration values."""
         root = Path(root).resolve(strict=True)
         if not root.is_dir():
@@ -1270,12 +1289,19 @@ class McpManager:
             if config.name in snapshots or not config.name:
                 raise McpError("Ambiguous MCP configuration")
             snapshots[config.name] = copy.deepcopy(config.to_dict())
+        from .guardian_launch import McpExecutable
+        reviewed = (self.review_workspace_executables(root, configs)
+                    if executables is None else dict(executables))
+        if (set(reviewed) != {config.name for config in configs if config.enabled}
+                or not all(isinstance(value, McpExecutable) for value in reviewed.values())):
+            raise McpError("Incomplete MCP executable review")
         with self._lock:
             if expected_epoch is not None and self._workspace_epoch != expected_epoch:
                 raise McpError("MCP workspace review is stale")
             clients = self._invalidate_workspace_locked()
             self._workspace_root = root
             self._workspace_configs = snapshots
+            self._workspace_executables = reviewed
             grant = self._workspace_epoch
         for client in clients:
             client._set_dead("MCP workspace permission revoked")
@@ -1545,6 +1571,7 @@ class McpManager:
                 from .skill_security import checked_skill_path
                 with self._lock:
                     root = self._workspace_root
+                    executable = self._workspace_executables.get(config.name)
                 try:
                     if (root is None or not checked_skill_path(Path(config.cwd), root).is_dir()
                             or not checked_skill_path(Path(config.source), root).is_file()):
@@ -1552,6 +1579,9 @@ class McpManager:
                     launch = "\n".join([config.command, " ".join([config.command, *config.args]),
                                          config.cwd, *config.env.keys(), *config.env.values()])
                     findings = guardian_launch.text_findings(launch)
+                    if not findings and (executable is None or
+                            not guardian_launch.mcp_executable_current(executable)):
+                        findings = ("mcp-executable-changed",)
                 except Exception:
                     findings = ("mcp-launch-inspection-unavailable",)
                 if findings:
@@ -1562,6 +1592,8 @@ class McpManager:
                 if not self._launch_allowed(config, grant):
                     raise McpError("Workspace MCP grant changed before launch")
                 self.servers[name] = client
+                if self._require_workspace_grant:
+                    client._reviewed_executable = self._workspace_executables.get(config.name)
             if self._require_workspace_grant:
                 def guard() -> bool:
                     with self._lock:

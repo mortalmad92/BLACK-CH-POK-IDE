@@ -425,9 +425,15 @@ class TestWorkspaceMcpGrant(unittest.TestCase):
         self.path.write_text('{"mcpServers":{"fs":{"command":"python","args":["server.py"]}}}',
                              encoding="utf-8")
         self.manager = McpManager(require_workspace_grant=True)
+        import os
+        self.executable = self.root / ("fixture.exe" if os.name == "nt" else "fixture")
+        self.executable.write_bytes((b"MZ" if os.name == "nt" else b"\x7fELF") + b"synthetic")
+        self.executable.chmod(0o700)
 
     def config(self):
-        return self.manager.load_workspace_configs(self.root, [self.path])[0]
+        config = self.manager.load_workspace_configs(self.root, [self.path])[0]
+        config.command = str(self.executable)
+        return config
 
     def test_strict_workspace_parser_rejects_malformed_and_duplicate_values(self):
         for source in (
@@ -525,6 +531,45 @@ class TestWorkspaceMcpGrant(unittest.TestCase):
         self.assertFalse(self.manager.health_check("fs").ok)
         self.assertFalse(self.manager.health_check("fs").ok)
         client.list_tools.assert_called_once()
+
+
+
+    def test_executable_change_after_review_blocks_launch(self):
+        config = self.config()
+        reviewed = self.manager.review_workspace_executables(self.root, [config])
+        grant = self.manager.approve_workspace(self.root, [config], executables=reviewed)
+        self.executable.write_bytes(self.executable.read_bytes() + b"changed")
+        with patch("blackchpok_ide.guardian_launch.text_findings", return_value=()), \
+             patch.object(McpClient, "start") as start:
+            with self.assertRaisesRegex(McpError, "Guardian denied"):
+                self.manager.add(config, grant=grant)
+            start.assert_not_called()
+
+    def test_project_path_override_and_shell_wrapper_are_rejected(self):
+        config = self.config()
+        config.env["PATH"] = str(self.root)
+        with self.assertRaises(McpError):
+            self.manager.review_workspace_executables(self.root, [config])
+        config.env.clear()
+        self.executable.write_bytes(b"#!/bin/sh\nexit 0")
+        with self.assertRaises(McpError):
+            self.manager.review_workspace_executables(self.root, [config])
+
+    def test_binary_scan_denial_prevents_os_spawn(self):
+        config = self.config()
+        grant = self.manager.approve_workspace(self.root, [config])
+        with patch("blackchpok_ide.guardian_launch.text_findings", return_value=()), \
+             patch("blackchpok_ide.endpoint_security.scan_findings", return_value=("amsi-unavailable",)), \
+             patch("blackchpok_ide.mcp_client.subprocess.Popen") as spawn:
+            statuses = self.manager.start_all([config], grant=grant)
+        self.assertNotEqual(statuses["fs"], "працює")
+        spawn.assert_not_called()
+
+    def test_implicit_project_executable_is_not_trusted_via_host_path(self):
+        from blackchpok_ide import guardian_launch
+        with patch("blackchpok_ide.guardian_launch.os.get_exec_path", return_value=[str(self.root)]):
+            with self.assertRaises(PermissionError):
+                guardian_launch.review_mcp_executable(self.executable.name, self.root, {})
 
 
 

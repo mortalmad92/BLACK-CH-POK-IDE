@@ -3711,11 +3711,14 @@ class BlackChpokIDE(tk.Tk):
                 self.set_status("Немає дозволених MCP-серверів.")
                 self._mcp_busy = False
                 return
+            executables = self.mcp_manager.review_workspace_executables(root, configs)
             details = []
             for config in configs:
                 # Escape control characters; omit environment values from UI.
                 record = config.to_dict()
                 record["env"] = sorted(record["env"])
+                record["resolved_executable"] = str(executables[config.name].path)
+                record["executable_sha256"] = executables[config.name].sha256
                 details.append(secrets.redact(json.dumps(record, ensure_ascii=True)))
             review = "\n\n".join(details)
             if len(review) > 12000:
@@ -3734,7 +3737,8 @@ class BlackChpokIDE(tk.Tk):
                 self._mcp_busy = False
                 self.set_status("Запуск MCP не дозволено.")
                 return
-            grant = self.mcp_manager.approve_workspace(root, configs, expected_epoch=review_epoch)
+            grant = self.mcp_manager.approve_workspace(
+                root, configs, expected_epoch=review_epoch, executables=executables)
         except Exception:
             self._mcp_busy = False
             self.set_status("Конфігурація MCP недоступна або відхилена.")

@@ -7,8 +7,11 @@ them. This is not dependency scanning, a shell parser or OS containment.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import endpoint_security, skill_security
@@ -151,3 +154,74 @@ def managed_findings(command: tuple[str, ...], root: Path, *, kind: str,
     elif kind == "python":
         return ("launch-entry-unavailable",)
     return ()
+
+
+# Workspace MCP starts only a specifically reviewed native executable.
+# This is a file identity check, not a publisher signature or a sandbox.
+MAX_MCP_EXECUTABLE = 64 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class McpExecutable:
+    path: Path
+    sha256: str
+
+
+def _mcp_executable_bytes(path: Path) -> bytes:
+    if not path.is_absolute() or path.resolve(strict=True) != path:
+        raise PermissionError("mcp-executable-path-changed")
+    data = skill_security.read_bounded_bytes(path, path.parent, limit=MAX_MCP_EXECUTABLE)
+    if os.name == "nt":
+        valid = path.suffix.lower() == ".exe" and data.startswith(b"MZ")
+    else:
+        valid = os.access(path, os.X_OK) and data[:4] in {
+            b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
+            b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
+            b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
+            b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca",
+        }
+    if not valid:
+        raise PermissionError("mcp-native-executable-required")
+    return data
+
+
+def review_mcp_executable(command: str, root: Path, env: dict) -> McpExecutable:
+    """Resolve using host PATH only; never project PATH, shell or implicit cwd."""
+    if any(key.upper() in {"PATH", "PATHEXT", "COMSPEC", "PYTHONPATH",
+                           "PYTHONHOME", "PYTHONSTARTUP", "NODE_OPTIONS", "NODE_PATH"}
+           or key.upper().startswith(("LD_", "DYLD_")) for key in env):
+        raise PermissionError("mcp-launch-environment-override")
+    root = root.resolve(strict=True)
+    requested = Path(command)
+    if requested.is_absolute():
+        selected = requested.resolve(strict=True)
+    else:
+        if requested.drive or requested.parent != Path(".") or "/" in command or "\\" in command:
+            raise PermissionError("mcp-executable-absolute-path-required")
+        filename = command
+        if os.name == "nt" and not requested.suffix:
+            filename += ".exe"
+        selected = None
+        for entry in os.get_exec_path():
+            directory = Path(entry)
+            if not directory.is_absolute():
+                continue
+            candidate = directory / filename
+            if candidate.is_file():
+                resolved = candidate.resolve(strict=True)
+                if resolved.is_relative_to(root):
+                    raise PermissionError("mcp-implicit-workspace-executable")
+                selected = resolved
+                break
+        if selected is None:
+            raise FileNotFoundError("mcp-executable-not-found")
+    return McpExecutable(selected, hashlib.sha256(_mcp_executable_bytes(selected)).hexdigest())
+
+
+def mcp_executable_current(review: McpExecutable, *, scan: bool = False) -> bool:
+    try:
+        data = _mcp_executable_bytes(review.path)
+        return (hashlib.sha256(data).hexdigest() == review.sha256
+                and (not scan or not endpoint_security.scan_findings(data)))
+    except (OSError, ValueError, RuntimeError, UnicodeError):
+        return False
