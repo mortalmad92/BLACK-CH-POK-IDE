@@ -4,7 +4,8 @@
 # Pass 123: authoritative manager restart/removal fencing and retained failed-stop handles.
 # Pass 124: validate negotiated handshake and fence complete paginated catalog publication.
 # Pass 133: bounded stdin admission and communication; stalled writer quarantines child.
-# Remaining: descendant pipe/process containment, dispatch-to-catalog revision binding, UI workspace admission.
+# Pass 134: bind dispatch admission to exact child and catalog revision; latch alias reuse.
+# Remaining: model-turn catalog binding across manager replacement, descendant process containment, UI workspace admission.
 """Клієнт MCP (Model Context Protocol) для BlackChpok IDE — лише stdlib.
 
 Транспорт — stdio: кожен рядок stdin/stdout є одним JSON-RPC 2.0 об'єктом.
@@ -59,6 +60,7 @@ MAX_STDERR_CHARS = 4096
 MAX_PENDING = 64
 MAX_PAGES = 5
 MAX_TOOLS = 1024
+MAX_ALIAS_HISTORY = 4096
 MAX_CURSOR_CHARS = 4096
 NAME_LIMIT = 64
 NAMESPACE_PREFIX = "mcp__"
@@ -345,6 +347,9 @@ class McpClient:
         self._stderr: deque[str] = deque(maxlen=STDERR_TAIL_LINES)
         self._tools: list[dict[str, Any]] = []
         self._tool_names: dict[str, str] = {}
+        self._catalog_revision = 0
+        self._alias_history: dict[str, str | None] = {}
+        self._alias_history_exhausted = False
 
     # ── властивості ──────────────────────────────────────────────────────────
 
@@ -445,6 +450,7 @@ class McpClient:
             self.protocol_version = ""
             self._tools = []
             self._tool_names = {}
+            self._catalog_revision += 1
             self._pending.clear()
             with self._stderr_lock:
                 self._stderr.clear()
@@ -549,6 +555,7 @@ class McpClient:
             self._process = None
             self._tools = []
             self._tool_names = {}
+            self._catalog_revision += 1
 
     # ── рукостискання і протокол ─────────────────────────────────────────────
 
@@ -606,6 +613,7 @@ class McpClient:
                     if process is self._process:
                         self._tools = []
                         self._tool_names = {}
+                        self._catalog_revision += 1
                 raise
             with self._lock:
                 if process is not self._process or self._dead:
@@ -643,7 +651,8 @@ class McpClient:
         raise McpError("MCP tool list exceeds page limit")
 
     def call_tool(
-        self, name: str, arguments: dict[str, Any] | None = None
+        self, name: str, arguments: dict[str, Any] | None = None, *,
+        expected_process: Any = None, expected_catalog: int | None = None
     ) -> tuple[bool, str]:
         """Викликати інструмент сервера.
 
@@ -656,7 +665,9 @@ class McpClient:
         if arguments is not None and not isinstance(arguments, dict):
             return False, "Аргументи MCP-інструмента мають бути об'єктом JSON."
         args = arguments or {}
-        result = self._request("tools/call", {"name": tool_name, "arguments": args})
+        result = self._request("tools/call", {"name": tool_name, "arguments": args},
+                               expected_process=expected_process,
+                               expected_catalog=expected_catalog)
         if not isinstance(result, dict):
             return False, str(result)
         text = content_to_text(result.get("content"))
@@ -711,10 +722,14 @@ class McpClient:
         """Викликати інструмент за повним ім'ям ``mcp__сервер__інструмент``."""
         if not isinstance(name, str) or not name:
             raise McpError("Порожня назва MCP-інструмента.")
-        tool_name = self.resolve_tool_name(name)
-        if tool_name is None:
-            raise McpError(f"Невідомий або неоднозначний MCP-інструмент «{name}»")
-        return self.call_tool(tool_name, arguments)
+        with self._lock:
+            tool_name = self._tool_names.get(name)
+            if tool_name is None:
+                raise McpError(f"Невідомий або неоднозначний MCP-інструмент «{name}»")
+            process = self._process
+            revision = self._catalog_revision
+        return self.call_tool(tool_name, arguments, expected_process=process,
+                              expected_catalog=revision)
 
     def resolve_tool_name(self, name: str) -> str | None:
         """Resolve only an exact, unique name in the last advertised tool list."""
@@ -727,7 +742,7 @@ class McpClient:
 
     def _request(
         self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None,
-        *, expected_process: Any = None
+        *, expected_process: Any = None, expected_catalog: int | None = None
     ) -> Any:
         """Надіслати запит і дочекатися відповіді з id (або впасти швидко)."""
         try:
@@ -743,6 +758,8 @@ class McpClient:
             process = self._process
             if expected_process is not None and process is not expected_process:
                 raise McpError("MCP process changed before request")
+            if expected_catalog is not None and expected_catalog != self._catalog_revision:
+                raise McpError("MCP catalog changed before request")
             if len(self._pending) >= MAX_PENDING:
                 raise McpError("Too many pending MCP requests")
             self._next_id += 1
@@ -754,7 +771,8 @@ class McpClient:
         if params is not None:
             payload["params"] = params
         try:
-            self._write(payload, expected_process=process, deadline=deadline)
+            self._write(payload, expected_process=process, deadline=deadline,
+                        expected_catalog=expected_catalog)
         except (McpError, TypeError, ValueError, RecursionError):
             with self._lock:
                 self._pending.pop(request_id, None)
@@ -788,7 +806,7 @@ class McpClient:
         self._write(payload, expected_process=expected_process)
 
     def _write(self, payload: dict[str, Any], *, expected_process: Any = None,
-               deadline: float | None = None) -> None:
+               deadline: float | None = None, expected_catalog: int | None = None) -> None:
         """Bound caller wait even if the child stops reading stdin.
 
         One writer owns the channel lock until the actual OS call returns.
@@ -808,6 +826,8 @@ class McpClient:
             if (process is None or process.stdin is None or self._dead
                     or (expected_process is not None and process is not expected_process)):
                 raise McpError("MCP process unavailable")
+            if expected_catalog is not None and expected_catalog != self._catalog_revision:
+                raise McpError("MCP catalog changed before write")
         remaining = deadline - time.monotonic()
         if remaining <= 0 or not self._write_lock.acquire(timeout=remaining):
             # No write by this caller occurred. The existing owner may still
@@ -816,13 +836,17 @@ class McpClient:
             raise McpError("MCP stdin admission timed out")
         done = threading.Event()
         failed = threading.Event()
+        rejected = threading.Event()
 
         def write_one() -> None:
             try:
                 with self._lock:
                     if (process is not self._process or self._dead
                             or time.monotonic() >= deadline):
-                        failed.set()
+                        rejected.set()
+                        return
+                    if expected_catalog is not None and expected_catalog != self._catalog_revision:
+                        rejected.set()
                         return
                 process.stdin.write(data + "\n")
                 process.stdin.flush()
@@ -842,6 +866,8 @@ class McpClient:
         if not done.wait(remaining):
             self._set_dead("MCP stdin write timed out", expected_process=process)
             raise McpError("MCP stdin write timed out; delivery unconfirmed")
+        if rejected.is_set():
+            raise McpError("MCP process or catalog changed before write admission")
         if failed.is_set():
             self._set_dead("MCP stdin write failed", expected_process=process)
             raise McpError("MCP stdin write failed; delivery unconfirmed")
@@ -1062,9 +1088,25 @@ class McpClient:
                 if full_name in mapping:
                     ambiguous.add(full_name)
                 mapping[full_name] = tool_name
+            self._catalog_revision += 1
+            # Never let a previously observed alias acquire a different raw
+            # name in this client, including across child restarts. Once an
+            # alias is ambiguous or rebound, it remains unavailable.
+            if (self._alias_history_exhausted or
+                    len(self._alias_history.keys() | mapping.keys()) > MAX_ALIAS_HISTORY):
+                self._alias_history_exhausted = True
+                self._tool_names = {}
+                return
+            for alias, raw in mapping.items():
+                if alias in ambiguous:
+                    self._alias_history[alias] = None
+                elif alias not in self._alias_history:
+                    self._alias_history[alias] = raw
+                elif self._alias_history[alias] != raw:
+                    self._alias_history[alias] = None
             self._tool_names = {
-                name: original for name, original in mapping.items()
-                if name not in ambiguous
+                alias: raw for alias, raw in mapping.items()
+                if self._alias_history.get(alias) == raw
             }
 
 

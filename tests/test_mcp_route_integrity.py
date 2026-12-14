@@ -18,7 +18,8 @@ class TestMcpRouteIntegrity(unittest.TestCase):
         client = _client("fs", "read-file")
         name = client.full_tool_name("read-file")
         self.assertEqual(client.call_namespaced(name, {}), (True, "ok"))
-        client.call_tool.assert_called_once_with("read-file", {})
+        client.call_tool.assert_called_once_with("read-file", {}, expected_process=None,
+                                                 expected_catalog=client._catalog_revision)
         client.call_tool.reset_mock()
         client.list_tools.return_value = [{"name": "other"}]
         client.refresh_tools()
@@ -59,7 +60,8 @@ class TestMcpRouteIntegrity(unittest.TestCase):
             self.assertTrue(manager.handles(name))
             self.assertEqual(manager.call(name), (True, "ok"))
             self.assertFalse(manager.handles(client.namespace_prefix + "unknown"))
-        client.call_tool.assert_called_once_with("read", {})
+        client.call_tool.assert_called_once_with("read", {}, expected_process=None,
+                                                 expected_catalog=client._catalog_revision)
 
 
 class TestMcpFrameIntegrity(unittest.TestCase):
@@ -342,6 +344,71 @@ class TestMcpWriteDeadline(unittest.TestCase):
             with self.assertRaisesRegex(McpError, "Invalid MCP request timeout"):
                 client._request("tools/list", timeout=float("nan"))
             write.assert_not_called()
+
+
+
+class TestMcpCatalogAdmission(unittest.TestCase):
+    def test_alias_cannot_be_rebound_to_different_raw_name(self):
+        client = _client("fs", "read-file")
+        alias = client.full_tool_name("read-file")
+        client.list_tools.return_value = [{"name": "read_file"}]
+        client.refresh_tools()
+        self.assertIsNone(client.resolve_tool_name(alias))
+        client.list_tools.return_value = [{"name": "read-file"}]
+        client.refresh_tools()
+        self.assertIsNone(client.resolve_tool_name(alias))
+        with self.assertRaises(McpError):
+            client.call_namespaced(alias, {})
+        client.call_tool.assert_not_called()
+
+    def test_catalog_change_between_resolution_and_request_is_rejected(self):
+        client = _client("fs", "read")
+        del client.call_tool
+        process = Mock()
+        process.poll.return_value = None
+        client._process = process
+        original = client.call_tool
+        def dispatch(*args, **kwargs):
+            client.list_tools.return_value = [{"name": "other"}]
+            client.refresh_tools()
+            return original(*args, **kwargs)
+        with patch.object(client, "call_tool", side_effect=dispatch):
+            with self.assertRaisesRegex(McpError, "catalog changed"):
+                client.call_namespaced(client.full_tool_name("read"), {})
+        process.stdin.write.assert_not_called()
+        self.assertEqual(client._pending, {})
+
+    def test_catalog_change_while_waiting_for_writer_is_rejected(self):
+        client = _client("fs", "read")
+        process = Mock()
+        process.poll.return_value = None
+        client._process = process
+        revision = client._catalog_revision
+        original = client._write_lock
+        class ChangingLock:
+            def acquire(self, **kwargs):
+                client.list_tools.return_value = [{"name": "other"}]
+                client.refresh_tools()
+                return original.acquire(**kwargs)
+            def release(self):
+                original.release()
+        client._write_lock = ChangingLock()
+        with self.assertRaisesRegex(McpError, "catalog changed"):
+            client._request("tools/call", {"name": "read"}, expected_catalog=revision)
+        process.stdin.write.assert_not_called()
+        self.assertFalse(client._dead)
+        self.assertEqual(client._pending, {})
+
+    def test_alias_history_exhaustion_fails_closed(self):
+        from blackchpok_ide import mcp_client
+        client = _client("fs", "one")
+        with patch.object(mcp_client, "MAX_ALIAS_HISTORY", 1):
+            client.list_tools.return_value = [{"name": "two"}]
+            client.refresh_tools()
+            self.assertEqual(client.tool_schemas(), [])
+            client.list_tools.return_value = [{"name": "one"}]
+            client.refresh_tools()
+            self.assertEqual(client.tool_schemas(), [])
 
 
 
