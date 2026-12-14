@@ -6,6 +6,7 @@
 # Pass 133: bounded stdin admission and communication; stalled writer quarantines child.
 # Pass 134: bind dispatch admission to exact child and catalog revision; latch alias reuse.
 # Pass 135: strict workspace config reader and revocable exact launch admission.
+# Pass 136: atomic grant epoch, final process admission check and stale health fencing.
 # Remaining: model-turn catalog binding across manager replacement, descendant process containment, executable/dependency integrity and physical MCP acceptance.
 """Клієнт MCP (Model Context Protocol) для BlackChpok IDE — лише stdlib.
 
@@ -47,7 +48,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 LOG = logging.getLogger("blackchpok.mcp")
 
@@ -353,6 +354,7 @@ class McpClient:
         self._catalog_revision = 0
         self._alias_history: dict[str, str | None] = {}
         self._alias_history_exhausted = False
+        self._launch_guard: Callable[[], bool] | None = None
 
     # ── властивості ──────────────────────────────────────────────────────────
 
@@ -437,6 +439,10 @@ class McpClient:
             popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
         argv = [command, *[str(item) for item in self.config.args]]
+        # Recheck immediately before the OS admission point. A Popen already
+        # admitted cannot be forcibly recalled; manager retires that child.
+        if self._launch_guard is not None and not self._launch_guard():
+            raise McpError("MCP workspace launch authorization revoked")
         try:
             process = subprocess.Popen(argv, shell=False, **popen_kwargs)
         except (OSError, ValueError) as exc:
@@ -1163,21 +1169,30 @@ class McpManager:
         self._workspace_root: Path | None = None
         self._workspace_configs: dict[str, dict[str, Any]] = {}
 
+    def _invalidate_workspace_locked(self) -> list[McpClient]:
+        self._workspace_epoch += 1
+        self._workspace_root = None
+        self._workspace_configs.clear()
+        self._configs.clear()
+        clients = list(self.servers.items())
+        self._blocked.update(self.servers)
+        for name, _client in clients:
+            self._status[name] = "дозвіл відкликано"
+        return [client for _name, client in clients]
+
     def revoke_workspace(self) -> None:
         """Revoke routing and future launch/restart before asynchronous cleanup."""
         with self._lock:
-            self._workspace_epoch += 1
-            self._workspace_root = None
-            self._workspace_configs.clear()
-            self._configs.clear()
-            clients = list(self.servers.items())
-            self._blocked.update(self.servers)
-            for name, _client in clients:
-                self._status[name] = "дозвіл відкликано"
-        for _name, client in clients:
+            clients = self._invalidate_workspace_locked()
+        for client in clients:
             client._set_dead("MCP workspace permission revoked")
 
-    def approve_workspace(self, root: Path, configs: list[McpServerConfig]) -> int:
+    def workspace_review_epoch(self) -> int:
+        with self._lock:
+            return self._workspace_epoch
+
+    def approve_workspace(self, root: Path, configs: list[McpServerConfig], *,
+                          expected_epoch: int | None = None) -> int:
         """Host-only session grant for the exact reviewed configuration values."""
         root = Path(root).resolve(strict=True)
         if not root.is_dir():
@@ -1187,11 +1202,16 @@ class McpManager:
             if config.name in snapshots or not config.name:
                 raise McpError("Ambiguous MCP configuration")
             snapshots[config.name] = copy.deepcopy(config.to_dict())
-        self.revoke_workspace()
         with self._lock:
+            if expected_epoch is not None and self._workspace_epoch != expected_epoch:
+                raise McpError("MCP workspace review is stale")
+            clients = self._invalidate_workspace_locked()
             self._workspace_root = root
             self._workspace_configs = snapshots
-            return self._workspace_epoch
+            grant = self._workspace_epoch
+        for client in clients:
+            client._set_dead("MCP workspace permission revoked")
+        return grant
 
     def workspace_grant_current(self, grant: int) -> bool:
         with self._lock:
@@ -1249,7 +1269,8 @@ class McpManager:
                     env = entry.get("env", {})
                     cwd = entry.get("cwd", "")
                     if (type(enabled) is not bool or not isinstance(command, str)
-                            or (enabled and not command.strip()) or not isinstance(cwd, str)
+                            or (enabled and (not command or command != command.strip()))
+                            or not isinstance(cwd, str)
                             or not isinstance(args, list) or len(args) > 128
                             or not all(isinstance(a, str) for a in args)
                             or not isinstance(env, dict) or len(env) > 128
@@ -1326,6 +1347,9 @@ class McpManager:
                     self.add(config, start=True, grant=grant)
                 except McpError:
                     statuses[name] = "запуск заблоковано"
+                    with self._lock:
+                        if self._launch_allowed(config, grant):
+                            self._status[name] = statuses[name]
                 else:
                     statuses[name] = self.status.get(name, "не запущено")
         return statuses
@@ -1372,7 +1396,11 @@ class McpManager:
 
         with self._lock:
             client = self.servers.get(name)
+            blocked = name in self._blocked
         report = HealthReport(name=name)
+        if blocked:
+            report.reason = "дозвіл відкликано"
+            return report
         if client is None:
             report.reason = "сервер не запущено"
             return report
@@ -1380,22 +1408,27 @@ class McpManager:
             report.reason = "процес не працює"
             return report
         try:
-            schemas = client.list_tools() or []
-        except Exception as exc:  # noqa: BLE001 - причина йде у звіт
-            report.reason = f"tools/list не відповів: {exc}"
+            schemas = client.list_tools()
+            if not isinstance(schemas, list):
+                raise ValueError("invalid catalog")
+        except Exception:
+            report.reason = "tools/list не відповів або каталог некоректний"
             return report
+        with self._lock:
+            if self.servers.get(name) is not client or name in self._blocked:
+                report.reason = "перевірка застаріла"
+                return report
         usable = [s for s in schemas if schema_is_usable(s)]
         report.tools = len(schemas)
         report.valid_schemas = len(usable)
         if not schemas:
             report.reason = "сервер не віддав жодного інструмента"
-        elif not usable:
-            report.reason = (f"{len(schemas)} схем, жодна не придатна")
+        elif len(usable) != len(schemas):
+            report.reason = "каталог містить непридатні схеми"
+        elif len({item["name"] for item in usable}) != len(usable):
+            report.reason = "каталог містить дубльовані імена"
         else:
             report.ok = True
-            if len(usable) < len(schemas):
-                report.reason = (f"придатних {len(usable)} з {len(schemas)} — "
-                                 f"решту відкинуто")
         return report
 
     def health_check_all(self) -> dict:
@@ -1436,6 +1469,9 @@ class McpManager:
                     with self._lock:
                         self._status[name] = "не підтверджено зупинку"
                     return previous
+                with self._lock:
+                    if self.servers.get(name) is previous:
+                        self.servers.pop(name, None)
             if self._require_workspace_grant and config.enabled and start:
                 from . import guardian_launch
                 from .skill_security import checked_skill_path
@@ -1458,6 +1494,12 @@ class McpManager:
                 if not self._launch_allowed(config, grant):
                     raise McpError("Workspace MCP grant changed before launch")
                 self.servers[name] = client
+            if self._require_workspace_grant:
+                def guard() -> bool:
+                    with self._lock:
+                        return (self.servers.get(name) is client
+                                and self._launch_allowed(config, grant))
+                client._launch_guard = guard
             if not config.enabled:
                 text = "вимкнено"
             elif not start:
@@ -1465,6 +1507,8 @@ class McpManager:
             else:
                 try:
                     client.start()
+                    if client._launch_guard is not None and not client._launch_guard():
+                        raise McpError("Workspace MCP grant revoked during startup")
                     client.initialize()
                     text = "працює" if client.running else "не запустився"
                 except Exception as exc:  # noqa: BLE001

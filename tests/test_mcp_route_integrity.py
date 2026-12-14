@@ -479,5 +479,52 @@ class TestWorkspaceMcpGrant(unittest.TestCase):
 
 
 
+    def test_stale_review_cannot_reauthorize_after_scope_change(self):
+        config = self.config()
+        epoch = self.manager.workspace_review_epoch()
+        self.manager.revoke_workspace()
+        with self.assertRaisesRegex(McpError, "review is stale"):
+            self.manager.approve_workspace(self.root, [config], expected_epoch=epoch)
+        self.assertFalse(self.manager.workspace_grant_current(epoch))
+
+    def test_revocation_before_popen_blocks_actual_process_creation(self):
+        config = self.config()
+        grant = self.manager.approve_workspace(self.root, [config])
+        original = McpClient.start
+        def revoke_then_start(client):
+            self.manager.revoke_workspace()
+            return original(client)
+        with patch("blackchpok_ide.guardian_launch.text_findings", return_value=()), \
+             patch.object(McpClient, "start", autospec=True, side_effect=revoke_then_start), \
+             patch("blackchpok_ide.mcp_client.subprocess.Popen") as spawn:
+            with self.assertRaises(McpError):
+                self.manager.add(config, grant=grant)
+            spawn.assert_not_called()
+        self.assertEqual(self.manager.watch_snapshot(), {})
+
+    def test_blocked_launch_status_is_visible_without_child(self):
+        config = self.config()
+        grant = self.manager.approve_workspace(self.root, [config])
+        with patch("blackchpok_ide.guardian_launch.text_findings",
+                   return_value=("amsi-unavailable",)):
+            result = self.manager.start_all([config], grant=grant)
+        self.assertEqual(result["fs"], "запуск заблоковано")
+        self.assertEqual(self.manager.status["fs"], result["fs"])
+        self.assertIsNone(self.manager.get("fs"))
+
+    def test_health_check_cannot_accept_revoked_client(self):
+        client = Mock()
+        client.running = True
+        self.manager.servers["fs"] = client
+        def reply():
+            self.manager.revoke_workspace()
+            return [{"name": "read", "inputSchema": {"type": "object"}}]
+        client.list_tools.side_effect = reply
+        self.assertFalse(self.manager.health_check("fs").ok)
+        self.assertFalse(self.manager.health_check("fs").ok)
+        client.list_tools.assert_called_once()
+
+
+
 if __name__ == "__main__":
     unittest.main()

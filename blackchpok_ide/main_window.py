@@ -3700,6 +3700,7 @@ class BlackChpokIDE(tk.Tk):
         root = root.resolve()
         self._mcp_busy = True
         try:
+            review_epoch = self.mcp_manager.workspace_review_epoch()
             configs = mcp_client.McpManager.load_workspace_configs(
                 root, mcp_panel.workspace_config_paths(root))
             disabled = set(self.settings.mcp.servers)
@@ -3733,7 +3734,7 @@ class BlackChpokIDE(tk.Tk):
                 self._mcp_busy = False
                 self.set_status("Запуск MCP не дозволено.")
                 return
-            grant = self.mcp_manager.approve_workspace(root, configs)
+            grant = self.mcp_manager.approve_workspace(root, configs, expected_epoch=review_epoch)
         except Exception:
             self._mcp_busy = False
             self.set_status("Конфігурація MCP недоступна або відхилена.")
@@ -3742,6 +3743,8 @@ class BlackChpokIDE(tk.Tk):
         def finished(statuses: dict[str, str], failed: bool = False) -> None:
             self._mcp_busy = False
             if not self.mcp_manager.workspace_grant_current(grant):
+                if not getattr(self, "_closing", False):
+                    self.after(0, self._load_mcp_async)
                 return
             self._after_mcp(statuses)
             if failed:
