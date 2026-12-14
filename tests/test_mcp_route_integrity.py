@@ -573,6 +573,46 @@ class TestWorkspaceMcpGrant(unittest.TestCase):
 
 
 
+    def test_configuration_change_after_review_denies_launch(self):
+        config = self.config()
+        grant = self.manager.approve_workspace(self.root, [config])
+        self.path.write_text('{"changed":true}', encoding="utf-8")
+        with patch("blackchpok_ide.guardian_launch.text_findings", return_value=()), \
+             patch.object(McpClient, "start") as start:
+            with self.assertRaisesRegex(McpError, "Guardian denied"):
+                self.manager.add(config, grant=grant)
+            start.assert_not_called()
+
+    def test_executable_change_during_binary_scan_denies_launch(self):
+        from blackchpok_ide import guardian_launch
+        review = self.manager.review_workspace_executables(self.root, [self.config()])["fs"]
+        def scan(_data):
+            self.executable.write_bytes(self.executable.read_bytes() + b"changed")
+            return ()
+        with patch("blackchpok_ide.endpoint_security.scan_findings", side_effect=scan):
+            self.assertFalse(guardian_launch.mcp_executable_current(review, scan=True))
+
+    def test_direct_python_script_review_requires_exact_local_file(self):
+        import os
+        from blackchpok_ide import guardian_launch
+        python = self.root / ("python.exe" if os.name == "nt" else "python")
+        python.write_bytes(self.executable.read_bytes())
+        python.chmod(0o700)
+        script = self.root / "server.py"
+        script.write_text("print('fixture')", encoding="utf-8")
+        review = guardian_launch.review_mcp_executable(
+            str(python), self.root, {}, args=("-u", "server.py"), cwd=str(self.root))
+        self.assertEqual(review.inputs[0].path, script)
+        self.assertTrue(guardian_launch.mcp_executable_current(review))
+        script.write_text("print('modified')", encoding="utf-8")
+        self.assertFalse(guardian_launch.mcp_executable_current(review))
+        for args in (("-c", "pass"), ("-m", "fixture"), ("missing.py",)):
+            with self.assertRaises((OSError, ValueError, RuntimeError)):
+                guardian_launch.review_mcp_executable(
+                    str(python), self.root, {}, args=args, cwd=str(self.root))
+
+
+
 class TestMcpWatchHealth(unittest.TestCase):
     def fixture(self):
         from blackchpok_ide.mcp_watch import Watcher

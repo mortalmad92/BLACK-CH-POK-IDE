@@ -1273,7 +1273,9 @@ class McpManager:
     def review_workspace_executables(root: Path, configs: list[McpServerConfig]) -> dict:
         from .guardian_launch import review_mcp_executable
         try:
-            return {config.name: review_mcp_executable(config.command, root, config.env)
+            return {config.name: review_mcp_executable(
+                        config.command, root, config.env, args=tuple(config.args),
+                        cwd=config.cwd, source=config.source)
                     for config in configs if config.enabled}
         except (OSError, ValueError, RuntimeError, UnicodeError) as exc:
             raise McpError("MCP executable review unavailable or denied") from exc

@@ -3719,6 +3719,9 @@ class BlackChpokIDE(tk.Tk):
                 record["env"] = sorted(record["env"])
                 record["resolved_executable"] = str(executables[config.name].path)
                 record["executable_sha256"] = executables[config.name].sha256
+                record["reviewed_inputs"] = [
+                    {"path": str(item.path), "sha256": item.sha256}
+                    for item in executables[config.name].inputs]
                 details.append(secrets.redact(json.dumps(record, ensure_ascii=True)))
             review = "\n\n".join(details)
             if len(review) > 12000:

@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -162,9 +163,18 @@ MAX_MCP_EXECUTABLE = 64 * 1024 * 1024
 
 
 @dataclass(frozen=True)
+class McpLaunchInput:
+    path: Path
+    root: Path
+    sha256: str
+    scan: bool = False
+
+
+@dataclass(frozen=True)
 class McpExecutable:
     path: Path
     sha256: str
+    inputs: tuple[McpLaunchInput, ...] = ()
 
 
 def _mcp_executable_bytes(path: Path) -> bytes:
@@ -185,7 +195,9 @@ def _mcp_executable_bytes(path: Path) -> bytes:
     return data
 
 
-def review_mcp_executable(command: str, root: Path, env: dict) -> McpExecutable:
+def review_mcp_executable(command: str, root: Path, env: dict, *,
+                          args: tuple[str, ...] = (), cwd: str = "",
+                          source: str = "") -> McpExecutable:
     """Resolve using host PATH only; never project PATH, shell or implicit cwd."""
     if any(key.upper() in {"PATH", "PATHEXT", "COMSPEC", "PYTHONPATH",
                            "PYTHONHOME", "PYTHONSTARTUP", "NODE_OPTIONS", "NODE_PATH"}
@@ -215,13 +227,67 @@ def review_mcp_executable(command: str, root: Path, env: dict) -> McpExecutable:
                 break
         if selected is None:
             raise FileNotFoundError("mcp-executable-not-found")
-    return McpExecutable(selected, hashlib.sha256(_mcp_executable_bytes(selected)).hexdigest())
+    inputs = []
+    def capture(path: Path, *, scan: bool) -> None:
+        checked = skill_security.checked_skill_path(path, root)
+        raw = skill_security.read_bounded_bytes(checked, root,
+                                               limit=skill_security.MAX_SKILL_BYTES)
+        if not raw:
+            raise PermissionError("mcp-launch-input-empty")
+        inputs.append(McpLaunchInput(checked, root, hashlib.sha256(raw).hexdigest(), scan))
+
+    # Bind the reviewed configuration file itself. Direct Python/Node
+    # script entrypoints additionally need exact content and a fresh scan.
+    # Module discovery, eval flags and general shell execution are not
+    # admitted by this limited policy.
+    if source:
+        capture(Path(source), scan=False)
+    names = {requested.name.lower().removesuffix(".exe"),
+             selected.name.lower().removesuffix(".exe")}
+    if names & {"cmd", "powershell", "pwsh", "sh", "bash", "zsh", "fish",
+                "csh", "tcsh", "dash", "wscript", "cscript", "mshta"}:
+        raise PermissionError("mcp-shell-launch-denied")
+    python = any(re.fullmatch(r"python(?:[0-9]+(?:\.[0-9]+)*)?", name)
+                 for name in names)
+    node = bool(names & {"node", "nodejs"})
+    if python or node:
+        rest = list(args)
+        if python and rest and rest[0] == "-u":
+            rest.pop(0)
+        if not rest or rest[0].startswith("-"):
+            raise PermissionError("mcp-explicit-script-required")
+        script = Path(rest[0])
+        suffixes = {".py", ".pyw"} if python else {".js", ".mjs", ".cjs"}
+        if script.suffix.lower() not in suffixes:
+            raise PermissionError("mcp-explicit-script-required")
+        if not script.is_absolute():
+            script = Path(cwd or root) / script
+        capture(script, scan=True)
+    return McpExecutable(selected, hashlib.sha256(_mcp_executable_bytes(selected)).hexdigest(),
+                         tuple(inputs))
 
 
 def mcp_executable_current(review: McpExecutable, *, scan: bool = False) -> bool:
     try:
         data = _mcp_executable_bytes(review.path)
-        return (hashlib.sha256(data).hexdigest() == review.sha256
-                and (not scan or not endpoint_security.scan_findings(data)))
+        if hashlib.sha256(data).hexdigest() != review.sha256:
+            return False
+        if scan and endpoint_security.scan_findings(data):
+            return False
+        for item in review.inputs:
+            raw = skill_security.read_bounded_bytes(item.path, item.root,
+                                                   limit=skill_security.MAX_SKILL_BYTES)
+            if hashlib.sha256(raw).hexdigest() != item.sha256:
+                return False
+            if scan and item.scan:
+                if endpoint_security.scan_findings(raw):
+                    return False
+                if skill_security.command_findings(raw.decode("utf-8-sig", errors="strict")):
+                    return False
+        # Scanning can take time. Re-read the exact admitted files after
+        # it completes rather than accepting a pre-scan hash as current.
+        if scan:
+            return mcp_executable_current(review, scan=False)
+        return True
     except (OSError, ValueError, RuntimeError, UnicodeError):
         return False
