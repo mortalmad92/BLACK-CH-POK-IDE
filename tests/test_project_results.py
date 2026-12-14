@@ -119,10 +119,12 @@ class ProjectResultTests(unittest.TestCase):
             _load_chat_context=Mock(), _save_chat_context=Mock(), _close_project_gate=Mock(),
             _hide_welcome=Mock(), _sync_chat_title=Mock(), _sync_chat_model=Mock(),
             _sync_chat_queue=Mock(), set_status=Mock(), _remember_layout=Mock(),
+            _computer_session=Mock(),
         )
         for name in ("open_chat", "_active_chat_id", "_present_project_result",
                      "_restore_chat_project_result", "_project_result_scope_current",
-                     "_refresh_project_results", "_project_result_action", "on_close"):
+                     "_refresh_project_results", "_project_result_action", "on_close",
+                     "_revoke_computer"):
             setattr(host, name, getattr(BlackChpokIDE, name).__get__(host))
         return host, callbacks
 
@@ -143,6 +145,7 @@ class ProjectResultTests(unittest.TestCase):
         self.assertNotIn("unchanged fixture", store.path.read_text(encoding="utf-8"))
         other = store.create(workspace=str(self.root))
         host.open_chat(other.id)
+        host._computer_session.stop.assert_called_once_with()
         self.assertFalse(host.chat._project_result_rows)
         host.open_chat(owner.id)
         self.assertTrue(all(row.status == "unavailable" for row in host.chat._project_result_rows))
@@ -298,6 +301,7 @@ class ProjectResultTests(unittest.TestCase):
             for attempt in (1, 2):
                 host.on_close()
                 self.assertFalse(host._closing)
+                self.assertEqual(host._computer_session.stop.call_count, attempt)
                 self.assertEqual(host.tabs.close_all.call_count, attempt)
                 host.tabs.close_all.assert_called_with()
                 self.assertEqual(host._save_all_silently.call_count, attempt)
