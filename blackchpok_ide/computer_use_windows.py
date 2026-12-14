@@ -142,9 +142,10 @@ class WindowsBackend:
             role = str(wrap.element_info.control_type)
             protected = bool(element.CurrentIsPassword)
             rect = wrap.rectangle()
+            offscreen = bool(element.CurrentIsOffscreen)
             node = Node(_rid(element), role,
-                        "" if protected else str(element.CurrentName or "")[:240],
-                        bool(element.CurrentIsEnabled) and not bool(element.CurrentIsOffscreen),
+                        "" if protected or offscreen else str(element.CurrentName or "")[:240],
+                        bool(element.CurrentIsEnabled) and not offscreen,
                         protected, (rect.left, rect.top, rect.right, rect.bottom), parent)
             index = len(rows)
             rows.append((node, element))
@@ -248,7 +249,13 @@ class WindowsBackend:
                        else "scroll change not verified")
         else:
             raise DesktopError("Unsupported action")
-        return outcome, self.inspect(binding)
+        snapshot = self.inspect(binding)
+        if not snapshot.complete:
+            raise DesktopError("Post-action state incomplete; do not repeat the action")
+        if action == "click":
+            changed = tuple(n for n, _ in rows) != snapshot.nodes
+            outcome = "invoked; state changed" if changed else "invoked; state unchanged"
+        return outcome, snapshot
 
     def screenshot(self, binding):
         import win32gui

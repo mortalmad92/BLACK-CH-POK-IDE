@@ -718,3 +718,7 @@ _STRINGS.update({
     "computer.unconfirmed": {"uk": "Керування припинено: виконання або потрібний результат не підтверджено. Перевірте ціль вручну.", "en": "Desktop control stopped: execution or intended result not confirmed. Inspect the target manually."},
     "computer.busy": {"uk": "Спочатку зупиніть поточний хід агента.", "en": "Stop the current agent turn first."},
 })
+
+_STRINGS.update({
+    "computer.image_notice": {"uk": "Перевірте точний знімок. Він буде переданий лише локальній Native-моделі. Якщо видно приватні дані або секрети, відхиліть.", "en": "Review this exact image before sending it to the local Native model. Reject if private data or secrets are visible."},
+})

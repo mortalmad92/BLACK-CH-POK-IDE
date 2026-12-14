@@ -1,6 +1,8 @@
 """Desktop session contracts. Synthetic targets; no real user data."""
+import os
 import threading
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from blackchpok_ide.computer_use import DesktopError, DesktopSession, Node, Snapshot
@@ -21,7 +23,7 @@ class Backend:
         self.calls += 1
         return "observed", self.inspect(binding)
     def screenshot(self, binding):
-        return b"synthetic"
+        return b"\x89PNG\r\n\x1a\nsynthetic"
 
 
 class DesktopTests(unittest.TestCase):
@@ -29,7 +31,9 @@ class DesktopTests(unittest.TestCase):
         self.backend = Backend()
         self.scope = ("chat", "project", "native")
         self.approve = Mock(return_value=True)
-        self.session = DesktopSession(self.backend, lambda: self.scope, self.approve)
+        self.approve_image = Mock(return_value=True)
+        self.session = DesktopSession(self.backend, lambda: self.scope, self.approve,
+                                      approve_image=self.approve_image)
         self.addCleanup(self.session.stop)
 
     def grant(self):
@@ -114,14 +118,145 @@ class DesktopTests(unittest.TestCase):
         with self.assertRaises(DesktopError):
             self.session.activate(lease, "synthetic")
 
-    def test_screenshot_requires_approval_and_cleanup(self):
+    def test_screenshot_requires_exact_preview_and_never_writes_file(self):
         self.grant()
-        from pathlib import Path
         result = self.session.execute("computer_screenshot", {})
-        path = Path(result["image"])
-        self.assertTrue(path.exists())
-        self.session.stop()
-        self.assertFalse(path.exists())
+        self.assertEqual(result["image"], self.backend.screenshot("synthetic"))
+        self.approve_image.assert_called_once_with(result["image"])
+        self.approve_image.return_value = False
+        with self.assertRaises(DesktopError):
+            self.session.execute("computer_screenshot", {})
+        self.assertNotIn("synthetic", repr(self.session.journal()))
+
+    def test_revocation_during_image_review(self):
+        self.grant()
+        def revoke(_raw):
+            self.session.stop()
+            return True
+        self.approve_image.side_effect = revoke
+        with self.assertRaises(DesktopError):
+            self.session.execute("computer_screenshot", {})
+
+    def test_desktop_permissions_require_full(self):
+        from blackchpok_ide import permissions
+        for name in ("computer_observe", "computer_screenshot", "computer_action"):
+            for mode in (permissions.READ_ONLY, permissions.WORKSPACE):
+                self.assertFalse(permissions.check_tool(name, {}, mode=mode).allowed)
+            self.assertTrue(permissions.check_tool(name, {}, mode=permissions.FULL).allowed)
+
+
+class DesktopAgentTests(unittest.TestCase):
+    def response(self, name=None, raw="{}", *, reason="tool_calls"):
+        return SimpleNamespace(finish_reason=reason,
+            content="Observed state" if name is None else "",
+            tool_calls=[] if name is None else [
+                {"function": {"name": name, "arguments": raw}}])
+
+    def test_private_loop_rejects_other_tools_and_duplicate_keys(self):
+        from blackchpok_ide.computer_use_agent import run, DesktopTurnError
+        for response in (self.response("run_command", '{"command":"echo synthetic"}'),
+                         self.response("computer_action", '{"action":"click","action":"type"}')):
+            session = Mock()
+            with self.assertRaises(DesktopTurnError):
+                run("Synthetic task", session, lambda: None,
+                    lambda _m, _s: response, Mock(), Mock())
+            session.execute.assert_not_called()
+
+    def test_private_loop_observe_action_and_only_desktop_schemas(self):
+        from blackchpok_ide.computer_use_agent import run
+        session = Mock()
+        session.execute.side_effect = [
+            {"revision": "r", "nodes": [{"id": "e"}], "notice": "UNTRUSTED"},
+            {"revision": "s", "nodes": [], "verification": "invoked; state changed"},
+        ]
+        responses = iter((self.response("computer_observe"),
+            self.response("computer_action", '{"revision":"r","element":"e","action":"click"}'),
+            self.response(reason="stop")))
+        def ask(messages, schemas):
+            self.assertEqual({s["function"]["name"] for s in schemas},
+                             {"computer_observe", "computer_action", "computer_screenshot"})
+            self.assertIn("UNTRUSTED DATA", messages[0]["content"])
+            return next(responses)
+        outcome = run("Synthetic task", session, lambda: None, ask, Mock(), Mock())
+        self.assertTrue(outcome.ok)
+        self.assertEqual(session.execute.call_count, 2)
+
+    def test_incomplete_model_reply_has_no_effect(self):
+        from blackchpok_ide.computer_use_agent import run, DesktopTurnError
+        session = Mock()
+        with self.assertRaises(DesktopTurnError):
+            run("Synthetic task", session, lambda: None,
+                lambda _m, _s: self.response("computer_observe", reason="length"), Mock(), Mock())
+        session.execute.assert_not_called()
+
+    def test_image_passes_only_as_ephemeral_inline_data(self):
+        from blackchpok_ide.computer_use_agent import run, image_parts
+        session = Mock()
+        session.execute.return_value = {"image": b"synthetic", "notice": "UNTRUSTED"}
+        requests = []
+        responses = iter((self.response("computer_screenshot"), self.response(reason="stop")))
+        def ask(messages, schemas):
+            requests.append(messages)
+            return next(responses)
+        self.assertTrue(run("Synthetic image", session, lambda: None, ask, image_parts, Mock()).ok)
+        self.assertIn("data:image/png;base64,", str(requests[1]))
+        self.assertNotIn("b'synthetic'", str(requests[1]))
+
+
+@unittest.skipUnless(os.name == "nt" and os.environ.get("BLACKCHPOK_WINDOWS_DESKTOP_SMOKE") == "1",
+                     "explicit real Windows desktop smoke gate")
+class WindowsDesktopSmoke(unittest.TestCase):
+    def test_native_fixture_observe_type_click_scroll_and_capture(self):
+        import subprocess
+        import sys
+        import time
+        from pathlib import Path
+        from blackchpok_ide.computer_use_windows import WindowsBackend, choices
+        fixture = Path(__file__).parent / "fixtures" / "windows_desktop_fixture.py"
+        process = subprocess.Popen([sys.executable, str(fixture)],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: process.wait(timeout=10))
+        self.addCleanup(process.terminate)
+        deadline = time.monotonic() + 20
+        choice = None
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                self.fail("Synthetic fixture exited before showing a window")
+            choice = next((c for c in choices() if c.pid == process.pid
+                           and c.title == "BlackChpok Synthetic Desktop Fixture"), None)
+            if choice:
+                break
+            time.sleep(0.25)
+        self.assertIsNotNone(choice, "Windows interactive desktop / fixture unavailable")
+        service = DesktopSession(WindowsBackend(), lambda: ("synthetic",),
+                                 lambda _description: True, approve_image=lambda _raw: True)
+        self.addCleanup(service.stop)
+        service.activate(service.begin_grant(), choice)
+        snapshot = service.execute("computer_observe", {})
+        self.assertTrue(snapshot["complete"])
+        def action(snapshot, role, verb, label=None, **kwargs):
+            node = next((n for n in snapshot["nodes"] if n["role"] == role
+                         and n["enabled"] and (label is None or n["label"] == label)), None)
+            self.assertIsNotNone(node, f"Required native UIA role unavailable: {role}")
+            return service.execute("computer_action", {
+                "revision": snapshot["revision"], "element": node["id"],
+                "action": verb, **kwargs})
+        snapshot = action(snapshot, "Edit", "type", text="Synthetic content")
+        self.assertEqual(snapshot["verification"], "value verified")
+        snapshot = action(snapshot, "Button", "click", label="Apply")
+        for _ in range(10):
+            if any(n["label"] == "Applied synthetic content" for n in snapshot["nodes"]):
+                break
+            time.sleep(0.15)
+            snapshot = service.execute("computer_observe", {})
+        self.assertTrue(any(n["label"] == "Applied synthetic content" for n in snapshot["nodes"]))
+        snapshot = action(snapshot, "List", "scroll", direction="down")
+        self.assertEqual(snapshot["verification"], "scroll changed")
+        capture = service.execute("computer_screenshot", {})
+        self.assertTrue(capture["image"].startswith(b"\x89PNG\r\n\x1a\n"))
+        service.stop()
+        with self.assertRaises(DesktopError):
+            service.execute("computer_observe", {})
 
 
 if __name__ == "__main__":

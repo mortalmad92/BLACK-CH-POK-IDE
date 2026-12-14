@@ -594,7 +594,8 @@ class BlackChpokIDE(tk.Tk):
         from .computer_use import DesktopSession
         from .computer_use_windows import WindowsBackend
         self._computer_session = DesktopSession(
-            WindowsBackend(), self._computer_authority, self._confirm_computer_action)
+            WindowsBackend(), self._computer_authority, self._confirm_computer_action,
+            approve_image=self._confirm_computer_image)
         self.agent.desktop_session = self._computer_session
         self._computer_panel = None
         self._runtime_start_lock = threading.Lock()
@@ -5004,7 +5005,7 @@ class BlackChpokIDE(tk.Tk):
         self.chat_list.refresh()
 
     def _on_chat_busy(self, busy: bool) -> None:
-        if not busy and getattr(self.agent, "_desktop_turn", False):
+        if not busy and getattr(getattr(self, "agent", None), "_desktop_turn", False):
             self._revoke_computer()
         self._set_agent_state("працює" if busy else "очікує")
         # Хід завершився — зберігаємо побажання, які могли з'явитись у
@@ -5058,6 +5059,63 @@ class BlackChpokIDE(tk.Tk):
                         parent=self._computer_panel or self,
                         default=messagebox.NO, icon=messagebox.WARNING)
             finally:
+                done.set()
+        if threading.current_thread() is threading.main_thread():
+            ask()
+        else:
+            self._ui_call(ask)
+            if not done.wait(120):
+                done.set()
+                return False
+        return approved[0] is True
+
+    def _confirm_computer_image(self, raw: bytes) -> bool:
+        """Review the exact capture in memory; close/timeout/stop mean denial."""
+        done = threading.Event()
+        approved = [False]
+        def ask():
+            if done.is_set() or self._computer_session.status()["state"] != "active":
+                done.set()
+                return
+            dialog = None
+            try:
+                import io
+                from PIL import Image, ImageTk
+                image = Image.open(io.BytesIO(raw))
+                if image.format != "PNG" or image.width * image.height > 8294400:
+                    return
+                image.thumbnail((900, 600))
+                dialog = tk.Toplevel(self._computer_panel or self)
+                dialog.title(i18n.tr("computer.review"))
+                dialog.attributes("-topmost", True)
+                ttk.Label(dialog, text=i18n.tr("computer.image_notice"),
+                          wraplength=880).pack(padx=10, pady=8)
+                preview = ImageTk.PhotoImage(image, master=dialog)
+                tk.Label(dialog, image=preview).pack(padx=10, pady=4)
+                row = ttk.Frame(dialog)
+                row.pack(pady=8)
+                def close(allow=False):
+                    approved[0] = bool(allow and not done.is_set()
+                        and self._computer_session.status()["state"] == "active")
+                    if dialog.winfo_exists():
+                        dialog.destroy()
+                ttk.Button(row, text=i18n.tr("guardian.approve_once"),
+                           command=lambda: close(True)).pack(side="left", padx=5)
+                ttk.Button(row, text=i18n.tr("guardian.reject"),
+                           command=close).pack(side="left", padx=5)
+                dialog.protocol("WM_DELETE_WINDOW", close)
+                dialog.bind("<Escape>", lambda _event: close())
+                dialog.after(115000, close)
+                dialog.wait_window()
+            except Exception:
+                approved[0] = False
+            finally:
+                if dialog is not None:
+                    try:
+                        if dialog.winfo_exists():
+                            dialog.destroy()
+                    except tk.TclError:
+                        pass
                 done.set()
         if threading.current_thread() is threading.main_thread():
             ask()

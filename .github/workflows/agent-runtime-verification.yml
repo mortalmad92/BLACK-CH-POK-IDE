@@ -69,3 +69,9 @@ jobs:
         run: python -m unittest discover -s tests -p test_suite_runner.py -k WatchdogTests -v
       - name: Run isolated suite with stall diagnostics
         run: python -m tools.ci_test_watchdog ${{ matrix.suite }} -v
+      - name: Exercise actual Windows UI Automation on synthetic window
+        if: matrix.suite == 'runtime'
+        timeout-minutes: 4
+        env:
+          BLACKCHPOK_WINDOWS_DESKTOP_SMOKE: "1"
+        run: python -m unittest discover -s tests -p test_computer_use.py -k WindowsDesktopSmoke -v

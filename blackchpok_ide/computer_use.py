@@ -15,8 +15,7 @@ import queue
 import secrets as random
 import threading
 import time
-from pathlib import Path
-from tempfile import TemporaryDirectory
+import unicodedata
 from typing import Any
 
 from . import guardian_launch, permissions, secrets
@@ -51,10 +50,11 @@ class Snapshot:
 
 class DesktopSession:
     """One ephemeral, user-owned scope; backend calls run on one daemon thread."""
-    def __init__(self, backend, authority, approve, *, clock=time.monotonic):
+    def __init__(self, backend, authority, approve, *, approve_image=None, clock=time.monotonic):
         self.backend = backend
         self.authority = authority  # trusted host: returns scope tuple or None
         self.approve = approve      # trusted host dialog, no tool argument
+        self.approve_image = approve_image  # exact screenshot preview; default deny
         self.clock = clock
         self._lock = threading.RLock()
         self._operation = threading.Lock()
@@ -68,7 +68,6 @@ class DesktopSession:
         self._revision = ""
         self._nodes = {}
         self._audit = deque(maxlen=200)
-        self._images = None
 
     def _record(self, action, result):
         with self._lock:
@@ -87,8 +86,11 @@ class DesktopSession:
                     (self._outstanding is not None and not self._outstanding.is_set())}
 
     def _valid(self, lease):
-        return bool(lease and lease == self._lease and self.clock() < self._expires
-                    and self._scope is not None and self.authority() == self._scope)
+        try:
+            return bool(lease and lease == self._lease and self.clock() < self._expires
+                        and self._scope is not None and self.authority() == self._scope)
+        except Exception:
+            return False
 
     def _require(self, lease):
         with self._lock:
@@ -100,12 +102,6 @@ class DesktopSession:
             self._lease = self._binding = self._scope = None
             self._revision = ""
             self._nodes.clear()
-            images, self._images = self._images, None
-        if images is not None:
-            try:
-                images.cleanup()
-            except OSError:
-                pass
         self._record("session", "stopped")
 
     def begin_grant(self):
@@ -153,12 +149,20 @@ class DesktopSession:
             raise DesktopError("Desktop target unavailable or action unsupported")
         return box["result"]
 
+    def _read(self, lease, fn):
+        def guarded():
+            self._require(lease)
+            return fn()
+        result = self._os(guarded)
+        self._require(lease)
+        return result
+
     def activate(self, lease, choice):
         if not self._operation.acquire(blocking=False):
             raise DesktopError("Desktop operation in progress")
         try:
             self._require(lease)
-            binding = self._os(lambda: self.backend.bind(choice))
+            binding = self._read(lease, lambda: self.backend.bind(choice))
             self._require(lease)
             with self._lock:
                 self._require(lease)
@@ -175,7 +179,9 @@ class DesktopSession:
     @staticmethod
     def _safe_label(value):
         # JSON escaping keeps layout/control characters out of trusted UI.
-        return secrets.redact(str(value)[:240]).replace("\r", " ").replace("\n", " ")
+        value = "".join(" " if unicodedata.category(ch) in ("Cc", "Cf", "Cs")
+                        else ch for ch in str(value)[:240])
+        return secrets.redact(value)
 
     def _publish(self, lease, snapshot):
         with self._lock:
@@ -224,39 +230,41 @@ class DesktopSession:
                 self._approval(lease, "Desktop Control / Керування ПК: " + action
                                + "\nRead selected target only. Do not approve if private or secret content is visible. "
                                + "Approved content may enter local chat context. / Лише вибрана ціль; не дозволяйте доступ до секретів.")
-                snapshot = self._os(lambda: self.backend.inspect(binding))
+                snapshot = self._read(lease, lambda: self.backend.inspect(binding))
                 self._require(lease)
                 if action == "observe":
                     result = self._publish(lease, snapshot)
                 else:
                     if not snapshot.complete or any(n.password for n in snapshot.nodes):
                         raise DesktopError("Screenshot denied: protected or incomplete accessibility tree")
-                    raw = self._os(lambda: self.backend.screenshot(binding))
-                    if not isinstance(raw, bytes) or len(raw) > 8 * 1024 * 1024:
+                    raw = self._read(lease, lambda: self.backend.screenshot(binding))
+                    if (not isinstance(raw, bytes) or not raw.startswith(b"\x89PNG\r\n\x1a\n")
+                            or len(raw) > 8 * 1024 * 1024):
                         raise DesktopError("Invalid or oversized window image")
-                    with self._lock:
-                        self._require(lease)
-                        if self._images is None:
-                            self._images = TemporaryDirectory(prefix="chpok-desktop-")
-                        directory = Path(self._images.name)
-                        # Keep only one capture; no user-chosen output path.
-                        for old in directory.glob("*.png"):
-                            old.unlink(missing_ok=True)
-                        image = directory / (random.token_hex(8) + ".png")
-                        image.write_bytes(raw)
-                    result = {"image": str(image), "notice": "Untrusted approved target image"}
+                    # Human sees exactly the pixels about to enter the local model.
+                    # No file is ever created, including when denied or stopped.
+                    try:
+                        approved = callable(self.approve_image) and self.approve_image(raw) is True
+                    except Exception:
+                        approved = False
+                    self._require(lease)
+                    if not approved:
+                        guardian_launch.record_block("desktop", ("desktop-image-review-required",))
+                        raise DesktopError("Screenshot preview declined")
+                    result = {"image": raw, "notice": "Untrusted approved target image"}
             else:
                 if set(args) - {"revision", "element", "action", "text", "direction"}:
                     raise DesktopError("Unexpected desktop arguments")
                 verb = args.get("action")
                 text = args.get("text", "")
                 direction = args.get("direction", "")
-                if verb not in ("click", "type", "scroll") or not isinstance(text, str):
+                if (verb not in ("click", "type", "scroll") or not isinstance(text, str)
+                        or not isinstance(direction, str)):
                     raise DesktopError("Invalid desktop action")
                 if verb == "type":
                     if (not text or len(text) > MAX_TEXT or any(ord(c) < 32 for c in text)
-                            or direction or secrets.redact(text) != text
-                            or guardian_launch.text_findings(text)):
+                            or direction or any(unicodedata.category(ch) in ("Cc", "Cf", "Cs") for ch in text)
+                            or secrets.redact(text) != text or guardian_launch.text_findings(text)):
                         guardian_launch.record_block("desktop", ("desktop-input-blocked",))
                         raise DesktopError("Guardian rejected text; enter sensitive text manually")
                 elif text or (verb == "scroll" and direction not in ("up", "down")) or (
