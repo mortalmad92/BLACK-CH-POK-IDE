@@ -356,6 +356,57 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
         self.assertEqual(policy.weights["semantic"], 0.0)
         self.assertAlmostEqual(sum(policy.weights.values()), 1.0)
 
+    def test_prediction_outcomes_are_correlated_and_measured_once(self):
+        from blackchpok_ide.pcmm.repository import MemoryRepository
+        from blackchpok_ide.pcmm.retrieval import ContextPredictor, Retriever
+        repo = MemoryRepository(self.store)
+        first = repo.remember("alpha", files=["a.py"]).memory
+        second = repo.remember("beta", files=["b.py"]).memory
+        predictor = ContextPredictor(repo, Retriever(repo))
+        a = predictor.predict(current_files=["a.py"])
+        b = predictor.predict(current_files=["b.py"])
+        self.assertTrue(a.prediction_id)
+        self.assertNotEqual(a.prediction_id, b.prediction_id)
+        self.assertEqual(predictor.accuracy()["samples"], 0)
+        self.assertFalse(predictor.record_outcome(
+            used_ids=[first.id], predicted_ids=[first.id])["recorded"])
+        self.assertTrue(predictor.record_outcome(
+            used_ids=[first.id, first.id], prediction_id=a.prediction_id)["recorded"])
+        self.assertFalse(predictor.record_outcome(
+            used_ids=[], prediction_id=a.prediction_id)["recorded"])
+        self.assertEqual(predictor.accuracy()["precision"], 1.0)
+        self.assertTrue(predictor.record_outcome(
+            used_ids=[], prediction_id=b.prediction_id)["recorded"])
+        self.assertEqual(predictor.accuracy()["samples"], 2)
+        self.assertEqual(predictor.accuracy()["precision"], 0.5)
+        self.assertNotEqual(first.id, second.id)
+
+    def test_prediction_id_reuse_with_wrong_nonce_cannot_record(self):
+        from blackchpok_ide.pcmm.repository import MemoryRepository
+        from blackchpok_ide.pcmm.retrieval import ContextPredictor, Retriever
+        repo = MemoryRepository(self.store)
+        item = repo.remember("alpha", files=["a.py"]).memory
+        predictor = ContextPredictor(repo, Retriever(repo))
+        prediction = predictor.predict(current_files=["a.py"])
+        row_id, token = prediction.prediction_id.split(":")
+        wrong = row_id + ":" + ("0"*32 if token != "0"*32 else "1"*32)
+        self.assertFalse(predictor.record_outcome(
+            used_ids=[item.id], prediction_id=wrong)["recorded"])
+        self.assertEqual(predictor.accuracy()["samples"], 0)
+        self.assertFalse(predictor.record_outcome(
+            used_ids=[item.id], predicted_ids=["foreign"],
+            prediction_id=prediction.prediction_id)["recorded"])
+
+    def test_legacy_uncorrelated_prediction_is_excluded_from_accuracy(self):
+        from blackchpok_ide.pcmm.repository import MemoryRepository
+        from blackchpok_ide.pcmm.retrieval import ContextPredictor, Retriever
+        repo = MemoryRepository(self.store)
+        predictor = ContextPredictor(repo, Retriever(repo))
+        with self.store.transaction() as conn:
+            conn.execute("INSERT INTO predictions(context,predicted,actual,score,hit,at) "
+                         "VALUES('legacy','m-one','m-one',1,1,1)")
+        self.assertEqual(predictor.accuracy()["samples"], 0)
+
     def test_snapshot_operations_refuse_active_transaction(self):
         with self.store.transaction():
             with self.assertRaises(StoreError):

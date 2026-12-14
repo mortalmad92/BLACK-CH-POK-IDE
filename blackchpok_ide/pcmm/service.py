@@ -443,12 +443,17 @@ class Neuromesh:
     def last_context(self) -> dict[str, Any] | None:
         return self._last_bundle.to_dict() if self._last_bundle else None
 
-    def record_prediction_outcome(self, *, used_ids: Sequence[str]) -> dict[str, Any]:
-        """Порахувати, наскільки прогноз був точним (реальний вимір)."""
+    def record_prediction_outcome(self, *, used_ids: Sequence[str],
+                                  prediction_id: str = "") -> dict[str, Any]:
+        """Persist accuracy only with the identity returned by predict/context."""
+        if prediction_id:
+            return self.predictor.record_outcome(used_ids=used_ids,
+                                                 prediction_id=prediction_id)
+        # Compatibility: an unbound caller may obtain an estimate, but it
+        # cannot attribute an outcome to whichever request finished last.
         bundle = self._last_bundle
-        if bundle is None or bundle.prediction is None:
-            return {"predicted": 0, "used": len(used_ids), "hits": 0, "precision": 0.0}
-        predicted = [hit.memory.id for hit in bundle.prediction.memories]
+        predicted = ([hit.memory.id for hit in bundle.prediction.memories]
+                     if bundle is not None and bundle.prediction is not None else [])
         return self.predictor.record_outcome(used_ids=used_ids,
                                              predicted_ids=predicted)
 

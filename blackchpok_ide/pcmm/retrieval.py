@@ -2,7 +2,8 @@
 # Scope: IDE-04/05 QA-01 exact embedding model filter and malformed vector handling.
 # Pass 112: current-validity retrieval, bounded lexical candidates and exact file membership.
 # Pass 113: bounded paged semantic scan, revision checks and graph candidate budget.
-# Remaining: prediction correlation, approximate retrieval quality and large-store benchmarks.
+# Pass 114: correlate measured prediction outcomes by persisted row identity and nonce.
+# Remaining: end-to-end caller instrumentation, approximate retrieval quality and large-store benchmarks.
 """Гібридний пошук по пам'яті: лексемний + векторний + граф + час.
 
 Чому не «просто BM25» і не «просто косинус»:
@@ -31,6 +32,7 @@ import math
 import re
 import sqlite3
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 
@@ -500,9 +502,11 @@ class Prediction:
     files: list[str] = field(default_factory=list)
     reason: str = ""
     confidence: float = 0.0
+    prediction_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "prediction_id": self.prediction_id,
             "memories": [hit.to_dict() for hit in self.memories],
             "files": list(self.files),
             "reason": self.reason,
@@ -531,7 +535,9 @@ class ContextPredictor:
 
     def predict(self, *, current_files: Sequence[str] = (),
                 task: str = "", query: str = "", limit: int = 8) -> Prediction:
-        files = [str(item) for item in current_files if item]
+        limit = max(1, min(64, int(limit)))
+        files = list(dict.fromkeys(item for item in current_files[:64]
+                                  if isinstance(item, str) and 0 < len(item) <= 4096))
         prediction = Prediction()
         signals: list[str] = []
 
@@ -544,11 +550,14 @@ class ContextPredictor:
             self.repository.task_history(limit=60)
         transitions = self._transitions(history)
         for path in files:
-            for following, weight in transitions.get(path, {}).items():
-                if following not in prediction.files:
+            ordered = sorted(transitions.get(path, {}).items(),
+                             key=lambda item: (-item[1], item[0]))
+            for following, _ in ordered:
+                if len(prediction.files) >= limit:
+                    break
+                if following not in files and following not in prediction.files:
                     prediction.files.append(following)
                     signals.append(f"після {path} зазвичай іде {following}")
-                del weight
         if query:
             for hit in self.retriever.search(query, limit=limit, activate=False):
                 if any(existing.memory.id == hit.memory.id for existing in prediction.memories):
@@ -564,8 +573,12 @@ class ContextPredictor:
                     explanation="помилка без зафіксованого виправлення"))
                 signals.append("незакрита помилка")
 
-        prediction.memories.sort(key=lambda hit: hit.score, reverse=True)
-        prediction.memories = prediction.memories[:limit]
+        prediction.memories.sort(key=lambda hit: (-hit.score, hit.memory.id))
+        unique = {}
+        for hit in prediction.memories:
+            if hit.memory.is_active:
+                unique.setdefault(hit.memory.id, hit)
+        prediction.memories = list(unique.values())[:limit]
         if signals:
             prediction.reason = "; ".join(dict.fromkeys(signals))
             prediction.confidence = min(1.0, 0.25 + 0.15 * len(set(signals)))
@@ -578,13 +591,18 @@ class ContextPredictor:
         import json
 
         counts: dict[str, dict[str, float]] = {}
-        for row in history:
+        for row in history[:60]:
+            raw = row.get("files") or "[]"
+            if not isinstance(raw, str) or len(raw) > 262144:
+                continue
             try:
-                files = json.loads(row.get("files") or "[]")
-            except (json.JSONDecodeError, TypeError):
+                files = json.loads(raw)
+            except (json.JSONDecodeError, TypeError, RecursionError):
                 continue
             if not isinstance(files, list):
                 continue
+            files = list(dict.fromkeys(path for path in files[:64]
+                                      if isinstance(path, str) and 0 < len(path) <= 4096))
             for index, path in enumerate(files):
                 for following in files[index + 1:]:
                     if following == path:
@@ -604,52 +622,94 @@ class ContextPredictor:
             for item in links["out"] + links["in"]
         )
 
+    @staticmethod
+    def _ids(values: Sequence[str]) -> list[str]:
+        if isinstance(values, (str, bytes)) or len(values) > 4096:
+            raise ValueError("Invalid prediction memory IDs")
+        if any(type(value) is not str or not 0 < len(value) <= 128 for value in values):
+            raise ValueError("Invalid prediction memory ID")
+        return sorted(set(values))
+
     def _record(self, prediction: Prediction) -> None:
+        prediction.prediction_id = ""
         try:
+            ids = self._ids([hit.memory.id for hit in prediction.memories])
+            if not ids:
+                return
+            token = uuid.uuid4().hex
+            # Keep the schema compatible, but use versioned-by-shape JSON
+            # rather than truncated CSV. Old measurements are uncorrelated.
+            payload = json.dumps({"token": token, "ids": ids}, separators=(",", ":"))
             with self.store.transaction() as conn:
-                conn.execute(
+                cursor = conn.execute(
                     "INSERT INTO predictions (context, predicted, score, at) "
                     "VALUES (?,?,?,?)",
-                    (prediction.reason[:300],
-                     ",".join(hit.memory.id for hit in prediction.memories)[:2000],
-                     prediction.confidence, time.time()),
+                    (prediction.reason[:300], payload, 0.0, time.time()),
                 )
+                row_id = cursor.lastrowid
+            prediction.prediction_id = f"{row_id}:{token}"
         except Exception:                            # noqa: BLE001
             LOG.debug("Прогноз не записано", exc_info=True)
 
-    def record_outcome(self, *, used_ids: Sequence[str], predicted_ids: Sequence[str],
-                       context: str = "") -> dict[str, Any]:
-        """Порахувати точність прогнозу (precision) і зберегти її."""
-        used = {str(item) for item in used_ids if item}
-        predicted = [str(item) for item in predicted_ids if item]
-        hits = len(used & set(predicted))
-        precision = (hits / len(predicted)) if predicted else 0.0
-        try:
-            with self.store.transaction() as conn:
-                conn.execute(
-                    "UPDATE predictions SET actual = ?, hit = ?, score = ? "
-                    "WHERE id = (SELECT id FROM predictions ORDER BY id DESC LIMIT 1)",
-                    (",".join(sorted(used))[:2000], 1 if hits else 0, precision),
-                )
-        except Exception:                            # noqa: BLE001
-            LOG.debug("Результат прогнозу не записано", exc_info=True)
+    def record_outcome(self, *, used_ids: Sequence[str],
+                       predicted_ids: Sequence[str] | None = None,
+                       prediction_id: str = "", context: str = "") -> dict[str, Any]:
+        """Measure an exact prediction once; unbound calls never modify history."""
+        used = set(self._ids(used_ids))
+        predicted = set(self._ids(predicted_ids)) if predicted_ids is not None else set()
+        recorded = False
+        match = re.fullmatch(r"([1-9][0-9]{0,18}):([0-9a-f]{32})", prediction_id) if isinstance(prediction_id, str) else None
+        if match and int(match.group(1)) <= 2**63 - 1:
+            try:
+                with self.store.transaction() as conn:
+                    row = conn.execute(
+                        "SELECT predicted, actual FROM predictions WHERE id = ?",
+                        (int(match.group(1)),)).fetchone()
+                    if row is not None and not row["actual"]:
+                        raw = row["predicted"]
+                        if not isinstance(raw, str) or len(raw) > 65536:
+                            raise ValueError("Invalid persisted prediction")
+                        data = json.loads(raw)
+                        if (type(data) is dict and set(data) == {"token", "ids"}
+                                and data["token"] == match.group(2)
+                                and type(data["ids"]) is list):
+                            stored = set(self._ids(data["ids"]))
+                            if stored and (predicted_ids is None or predicted == stored):
+                                predicted = stored
+                                hits = len(used & predicted)
+                                precision = hits / len(predicted)
+                                cursor = conn.execute(
+                                    "UPDATE predictions SET actual = ?, hit = ?, score = ? "
+                                    "WHERE id = ? AND predicted = ? AND actual = ''",
+                                    (json.dumps(sorted(used), separators=(",", ":")),
+                                     int(bool(hits)), precision, int(match.group(1)), raw))
+                                recorded = cursor.rowcount == 1
+            except Exception:                            # noqa: BLE001
+                recorded = False
+                LOG.debug("Результат прогнозу не записано", exc_info=True)
+        hits = len(used & predicted)
+        precision = hits / len(predicted) if predicted else 0.0
         return {"predicted": len(predicted), "used": len(used), "hits": hits,
-                "precision": round(precision, 3), "context": context}
+                "precision": round(precision, 3), "context": context,
+                "prediction_id": prediction_id, "recorded": recorded}
 
     def accuracy(self, limit: int = 200) -> dict[str, Any]:
-        """Спостережувана точність прогнозів (не обіцянка, а вимір)."""
+        """Only explicitly correlated, measured outcomes count as samples."""
         rows = self.store.query(
-            "SELECT score, hit, predicted, actual FROM predictions "
-            "ORDER BY id DESC LIMIT ?", (max(1, limit),))
+            "SELECT score, hit FROM predictions WHERE actual != '' "
+            "AND predicted LIKE '{\"token\":\"%' AND actual LIKE '[%' "
+            "AND json_valid(predicted) AND json_valid(actual) "
+            "AND score BETWEEN 0 AND 1 AND hit IN (0,1) "
+            "ORDER BY id DESC LIMIT ?", (max(1, min(5000, int(limit))),))
         if not rows:
             return {"samples": 0, "precision": 0.0, "hit_rate": 0.0}
-        precisions = [float(row["score"] or 0.0) for row in rows]
-        hits = sum(1 for row in rows if int(row["hit"] or 0))
+        precisions = [float(row["score"]) for row in rows]
+        hits = sum(1 for row in rows if row["hit"])
         return {
             "samples": len(rows),
             "precision": round(sum(precisions) / len(precisions), 3),
             "hit_rate": round(hits / len(rows), 3),
-            "last": rows[0]["score"] if rows else 0.0,
+            "last": rows[0]["score"],
         }
 
 
