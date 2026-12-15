@@ -569,6 +569,98 @@ class DeliveryRecoveryStoreTests(unittest.TestCase):
             self.assess(self.store(),record)
 
 
+class DeliveryControllerTests(unittest.TestCase):
+    def setUp(self):
+        from blackchpok_ide.codemesh_delivery_controller import (
+            apply_prepared_delivery,recovery_journal_scope)
+        from blackchpok_ide.operation_journal import OperationJournal
+        from unittest.mock import Mock
+        from contextlib import nullcontext
+        fixture=DeliveryRecoveryStoreTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.fixture=fixture
+        self.store=fixture.store(create=True)
+        self.record=fixture.prepare(self.store)
+        self.journal=OperationJournal(fixture.path.with_name("operations.sqlite"),
+            recovery_journal_scope(WORKER),create=True)
+        self.apply=apply_prepared_delivery
+        self.confirm=Mock(return_value=True)
+        self.writer=Mock(side_effect=self.write)
+        self.fence=Mock(side_effect=nullcontext)
+        self.workspace=WORKER
+
+    def write(self,path,before,after):
+        self.assertEqual(self.fixture.current[path],before)
+        self.fixture.current[path]=after
+        return True
+
+    def run_apply(self,**kwargs):
+        f=self.fixture
+        args=dict(expected_recovery_digest=self.record.digest,
+            expected_delivery_digest=f.delivery.digest,allowed_paths=tuple(f.editor),
+            current_workspace=lambda:self.workspace,editor_states=lambda _:dict(f.editor),
+            read_current=f.current.get,replace_verified=self.writer,mutation_fence=self.fence,
+            confirm=self.confirm)
+        args.update(kwargs)
+        return self.apply(self.store,self.journal,**args)
+
+    def test_local_readback_committed_and_duplicate_never_writes(self):
+        result=self.run_apply()
+        self.assertEqual(result.state,"confirmed_local_readback")
+        self.assertEqual(result.verified_files,2)
+        self.assertEqual(self.writer.call_count,2)
+        self.assertEqual(self.run_apply().state,"already_confirmed")
+        self.assertEqual(self.writer.call_count,2)
+        self.assertEqual(self.confirm.call_count,1)
+
+    def test_decline_does_not_claim_or_write(self):
+        self.confirm.return_value=False
+        self.assertEqual(self.run_apply().state,"declined")
+        self.writer.assert_not_called()
+        self.fence.assert_not_called()
+        self.assertEqual(self.journal.summary().pending,0)
+
+    def test_modal_workspace_change_rejected_before_claim(self):
+        def changed(_):
+            self.workspace=D
+            return True
+        self.confirm.side_effect=changed
+        with self.assertRaises(PermissionError):
+            self.run_apply()
+        self.writer.assert_not_called()
+        self.assertEqual(self.journal.summary().pending,0)
+
+    def test_open_buffer_refused_even_when_clean(self):
+        entry=self.fixture.delivery.files[0]
+        self.fixture.editor[entry.path]=EditorFileState(True,False,entry.before,"rev")
+        with self.assertRaises(PermissionError):
+            self.run_apply()
+        self.confirm.assert_not_called()
+        self.writer.assert_not_called()
+
+    def test_second_write_failure_is_uncertain_and_never_retried(self):
+        def partial(path,before,after):
+            if self.writer.call_count==2:
+                raise OSError("synthetic interruption")
+            return self.write(path,before,after)
+        self.writer.side_effect=partial
+        with self.assertRaises(OSError):
+            self.run_apply()
+        self.assertEqual(self.journal.summary().uncertain,1)
+        self.assertEqual(self.run_apply().state,"already_uncertain")
+        self.assertEqual(self.writer.call_count,2)
+        self.assertEqual(self.fixture.assess(self.store,self.record).state,"mixed")
+
+    def test_writer_claim_without_actual_write_is_not_confirmed(self):
+        self.writer.side_effect=None
+        self.writer.return_value=True
+        with self.assertRaises(PermissionError):
+            self.run_apply()
+        self.assertEqual(self.journal.summary().uncertain,1)
+        self.assertEqual(self.writer.call_count,1)
+
+
 class DeliveryAssemblyAtomicTests(unittest.TestCase):
     def fixture(self):
         from blackchpok_ide.codemesh_protocol import canonical

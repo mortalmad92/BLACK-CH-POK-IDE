@@ -189,6 +189,25 @@ class DeliveryRecoveryStore:
             raise ValueError("Recovery blob set differs from record")
         return record
 
+    def verified_snapshot(self,*,expected_recovery_digest):
+        """Return the exact record and authenticated immutable before/after bytes.
+
+        Trusted local controller only. No network export or mutation authority.
+        The complete set is checked before returning any bytes.
+        """
+        with self._transaction() as db:
+            record=self._load(db,expected_recovery_digest)
+            blobs={}
+            for item in record.files:
+                for digest,size in ((item.entry.before,item.before_size),
+                                    (item.entry.after,item.entry.size)):
+                    if digest not in blobs:
+                        blobs[digest]=self._read_blob(db,digest)
+                    if type(blobs[digest]) is not bytes or len(blobs[digest])!=size:
+                        raise ValueError("Recovery snapshot size mismatch")
+            return record,tuple((item.entry,blobs[item.entry.before],blobs[item.entry.after])
+                                for item in record.files)
+
     def assess(self,*,expected_recovery_digest,expected_delivery_digest,allowed_paths,
                read_current,editor_states):
         """Read-only recovery observation; no workspace writes or replay."""
