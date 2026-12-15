@@ -75,3 +75,15 @@ A consumed challenge cannot be replayed, nor can a service change destination
 without a future separately authorized rotation protocol. Use only a trusted
 local directory and independent review scope. This is a bounded single-store
 rehearsal, not global registration or money issuance; no live ledger access.
+
+## Witnessed minute allocation rehearsal
+
+The shared `blackchpok_light.minute_review` module accepts explicit pinned
+witness keys, local registry records and scope/minute. Its observation helper
+uses a real signed reachability transcript and a second witness signature.
+The pure allocation function refuses repeated witness/service pairs, unknown
+registrations, wrong scope/minute and insufficient quorum. It uses the integer
+20-year proposed budget and aggregates simulated credits by wallet address.
+This is a developer/test API, not a live RPC. Point-in-time reachability is
+not proof of a full minute of service; witness independence, global eligibility,
+finality, durable settlement and payment are not implemented.

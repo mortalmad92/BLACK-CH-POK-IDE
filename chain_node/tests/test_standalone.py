@@ -113,6 +113,57 @@ class IndependentChainTests(unittest.TestCase):
                 RewardRegistry(folder,scope="a"*64)
             self.assertFalse((Path(folder)/NAME).exists())
 
+    def minute_fixture(self,folder):
+        from blackchpok_light import minute_review as mr,reward_binding as rb,transport
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from unittest.mock import patch
+        registry,scope,service,wallet,expected,proof=self.registry_fixture(folder)
+        registry.register(proof,minute=10)
+        keys=[Ed25519PrivateKey.generate() for _ in range(3)]
+        roster=frozenset(rb.public_hex(key) for key in keys)
+        def response(host,port,public,*,nonce):
+            self.assertEqual(public,rb.public_hex(service))
+            return transport.RESPONSE+bytes.fromhex(public)+service.sign(transport.DOMAIN+nonce)
+        with patch.object(transport,"probe_transcript",side_effect=response):
+            receipts=[mr.observe("127.0.0.1",39931,expected["service_public"],
+                       scope=scope,minute=11,witness_key=key) for key in keys]
+        args=dict(scope=scope,minute=11,witnesses=roster,quorum=2,
+                  historical_minted=0,lookup=registry.lookup)
+        return mr,receipts,args,expected
+
+    def test_minute_rehearsal_unique_services_and_deterministic_budget(self):
+        with tempfile.TemporaryDirectory() as folder:
+            mr,receipts,args,expected=self.minute_fixture(folder)
+            result=mr.rehearse_minute(receipts,**args)
+            self.assertEqual(result,mr.rehearse_minute(list(reversed(receipts)),**args))
+            self.assertEqual(len(result["entries"]),1)
+            self.assertEqual(result["wallet_simulated_micro"][expected["wallet_address"]],1000)
+            self.assertEqual(result["simulated_allocation_micro"]+result["unissued_micro"],
+                             result["budget_micro"])
+            self.assertFalse(result["activation_authorized"])
+            self.assertFalse(result["reward_eligible"])
+            self.assertFalse(result["wallet_operations_authorized"])
+
+    def test_minute_rehearsal_rejects_replay_wrong_scope_and_missing_quorum(self):
+        with tempfile.TemporaryDirectory() as folder:
+            mr,receipts,args,expected=self.minute_fixture(folder)
+            for bad in ([receipts[0]],receipts+[receipts[0]],
+                        [dict(receipts[0],signature="0"*128),receipts[1]]):
+                with self.assertRaises(PermissionError):
+                    mr.rehearse_minute(bad,**args)
+            for change in (dict(minute=12),dict(scope="b"*64),dict(lookup=lambda _:None)):
+                with self.assertRaises(PermissionError):
+                    mr.rehearse_minute(receipts,**dict(args,**change))
+
+    def test_minute_rehearsal_zero_or_exhausted_budget_is_not_issuance(self):
+        from blackchpok_light import economics
+        with tempfile.TemporaryDirectory() as folder:
+            mr,receipts,args,expected=self.minute_fixture(folder)
+            empty=mr.rehearse_minute([],**args)
+            self.assertEqual(empty["simulated_allocation_micro"],0)
+            exhausted=mr.rehearse_minute(receipts,**dict(args,historical_minted=economics.CAP))
+            self.assertEqual(exhausted["simulated_allocation_micro"],0)
+
     def test_real_loopback_health_and_write_refusal(self):
         with tempfile.TemporaryDirectory() as folder:
             directory=Path(folder)/"not-created"

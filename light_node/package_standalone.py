@@ -16,7 +16,7 @@ FILES=(
     "blackchpok_light/cabinet.py","blackchpok_light/dht.py",
     "blackchpok_light/economics.py","blackchpok_light/file_io.py",
     "blackchpok_light/metrics.py","blackchpok_light/service.py",
-    "blackchpok_light/reward_binding.py",
+    "blackchpok_light/reward_binding.py","blackchpok_light/minute_review.py",
     "blackchpok_light/singleton.py","blackchpok_light/transport.py",
     "blackchpok_light/wallet.py","tests/test_standalone.py",
 )

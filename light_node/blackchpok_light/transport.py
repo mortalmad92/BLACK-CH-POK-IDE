@@ -241,19 +241,26 @@ def make_server(host: str, port: int, key):
     return Server((host, port), Handler)
 
 
-def probe(host: str, port: int, expected_public: str) -> dict:
-    if not isinstance(expected_public, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_public):
-        raise ValueError("Pinned peer identity required.")
-    host, _ = _validate_endpoint(host, port)
-    nonce = secrets.token_bytes(32)
-    start = time.monotonic()
-    deadline=start+TIMEOUT
+def probe_transcript(host,port,expected_public,*,nonce):
+    """Return exact verified response to an externally scoped 32-byte challenge."""
+    if (not isinstance(expected_public,str) or not re.fullmatch(r"[0-9a-f]{64}",expected_public)
+            or type(nonce) is not bytes or len(nonce)!=32):
+        raise ValueError("Pinned identity and exact nonce required.")
+    host,_=_validate_endpoint(host,port)
+    deadline=time.monotonic()+TIMEOUT
     with _connect_deadline(host, port, deadline) as sock:
         sock.settimeout(_remaining(deadline))
         sock.sendall(REQUEST + nonce)
         response = _read_exact(sock, 100, deadline=deadline)
         verify_response(nonce, response, expected_public)
         _remaining(deadline)
+    return response
+
+
+def probe(host: str, port: int, expected_public: str) -> dict:
+    nonce=secrets.token_bytes(32)
+    start=time.monotonic()
+    response=probe_transcript(host,port,expected_public,nonce=nonce)
     return {"status": "REACHABILITY_VERIFIED", "peer_public": expected_public,
             "round_trip_ms": round((time.monotonic() - start) * 1000, 2),
             "observation_sha256": hashlib.sha256(nonce + response).hexdigest(),

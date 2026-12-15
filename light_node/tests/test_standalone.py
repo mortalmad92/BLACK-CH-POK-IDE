@@ -167,6 +167,28 @@ class StandaloneTests(unittest.TestCase):
             args["confirm"]=lambda _:False
             self.assertIsNone(cabinet.sign_reviewed_reward(wallet_path,service_path,challenge,**args))
 
+    def test_witness_observes_real_signed_loopback_transcript(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from blackchpok_light import minute_review as mr,reward_binding as rb
+        node=Ed25519PrivateKey.generate()
+        witness=Ed25519PrivateKey.generate()
+        other=Ed25519PrivateKey.generate()
+        roster=frozenset((rb.public_hex(witness),rb.public_hex(other)))
+        with transport.make_server("127.0.0.1",0,node) as server:
+            server.timeout=3
+            worker=threading.Thread(target=server.handle_request,daemon=True)
+            worker.start()
+            try:
+                receipt=mr.observe("127.0.0.1",server.server_address[1],rb.public_hex(node),
+                                   scope="a"*64,minute=11,witness_key=witness)
+                self.assertTrue(mr.verify_observation(receipt,scope="a"*64,minute=11,witnesses=roster))
+                self.assertFalse(mr.verify_observation(receipt,scope="a"*64,minute=12,witnesses=roster))
+                self.assertFalse(mr.verify_observation(dict(receipt,response="0"*200),
+                                 scope="a"*64,minute=11,witnesses=roster))
+            finally:
+                worker.join(4)
+            self.assertFalse(worker.is_alive())
+
     def test_missing_profile_key_is_not_replaced_on_start(self):
         with tempfile.TemporaryDirectory() as folder:
             profile=Path(folder)/"profile"
