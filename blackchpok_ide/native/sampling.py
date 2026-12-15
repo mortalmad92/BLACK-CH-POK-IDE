@@ -74,6 +74,7 @@ class SamplingParams:
     seed: int = -1
     stop: tuple[str, ...] = field(default_factory=tuple)
     grammar: str = ""
+    strict_output_reserve: bool = False
 
     def normalised(self) -> "SamplingParams":
         """Return request-local normalized settings; reject invalid grammar/stops."""
@@ -102,6 +103,8 @@ class SamplingParams:
             seed = -1
         result.seed = seed if 0 <= seed < 0xffffffff else random.randint(0, 2**31 - 1)
         result.stop = _validated_stops(result.stop)
+        if type(result.strict_output_reserve) is not bool:
+            raise ValueError("Expected explicit output reserve policy")
         if (not isinstance(result.grammar, str) or "\x00" in result.grammar
                 or len(result.grammar.encode("utf-8")) > 65536):
             raise ValueError("Invalid or oversized native grammar")
@@ -130,6 +133,7 @@ class SamplingParams:
             "seed": self.seed,
             "stop": list(self.stop),
             "grammar": self.grammar,
+            "strict_output_reserve": self.strict_output_reserve,
         }
 
     def describe(self) -> str:

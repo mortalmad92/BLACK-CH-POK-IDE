@@ -228,6 +228,18 @@ def write_text_file(path: Path | str, content: str) -> None:
         raise WorkspaceError(f"Не вдалось записати {path.name}: {exc}") from exc
 
 
+def write_new_bytes(path: Path | str, raw: bytes) -> None:
+    """Create only: a concurrent creator must never be overwritten."""
+    path = Path(path)
+    if type(raw) is not bytes or len(raw) > MAX_READ_BYTES:
+        raise WorkspaceError("Invalid bounded new file")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        _atomic_bytes(path, raw, expected=None)
+    except OSError as exc:
+        raise WorkspaceError(f"New file creation failed: {path.name}") from exc
+
+
 def write_bytes_revision(path: Path | str, raw: bytes, *, expected_sha256: str) -> str:
     """Preserve exact bytes and reject a stale preimage before the atomic write.
 

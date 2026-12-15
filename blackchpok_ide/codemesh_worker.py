@@ -20,6 +20,7 @@ from .codemesh_protocol import Manifest, canonical, digest_value, blob_digest, i
 from .codemesh_transfer import TransferStore, MAX_CHUNK
 from .codemesh_verification import VerificationPlan, verify_piece
 from .codemesh_wire import _strict_json, public_key_hex
+from .scoped_code_edit import grants_from_blobs, validate_patch
 
 
 class WorkerRoleAdapter:
@@ -155,12 +156,17 @@ class WorkerRoleAdapter:
         if request.role=="coder":
             # Trusted callback owns model isolation, token limit, cancellation
             # acknowledgement and scoped context interpretation.
+            grants = grants_from_blobs(blobs.values(),
+                contract_digest=self.manifest.contract_digest, piece=request.piece_id)
             result=self.coder(request,blobs,stop)
             if stop():
                 return b""
             spec=next(p for p in self.manifest.pieces if p.piece_id==request.piece_id)
             if type(result) is not bytes or not 1<=len(result)<=spec.max_bytes:
                 raise ValueError("Coder output exceeds piece contract")
+            if grants:
+                validate_patch(result, grants, contract_digest=self.manifest.contract_digest,
+                               piece=request.piece_id)
             return result
         # Coordinator uses the final reference for the canonical verifier
         # metadata. It is bound to the exact approved request digest.
@@ -188,6 +194,11 @@ class WorkerRoleAdapter:
             raise ValueError("Candidate mismatch")
         plan = self.plans[request.piece_id]
         context = {digest:blobs[digest] for digest in data["context"]}
+        grants = grants_from_blobs(context.values(),
+            contract_digest=self.manifest.contract_digest, piece=request.piece_id)
+        if grants:
+            validate_patch(body, grants, contract_digest=self.manifest.contract_digest,
+                           piece=request.piece_id)
         # The trusted gate registry receives the approved context as a
         # read-only mapping, not mutable host files or remote commands.
         from .codemesh_cache import CachedGate

@@ -25,6 +25,7 @@ from .codemesh_wire import _strict_json, validate_trusted_keys
 from .codemesh_transfer import MAX_BLOB
 
 from .codemesh_storage import StorageCodec
+from .scoped_code_edit import grants_from_blobs, validate_patch
 
 MAX_INPUTS = 254
 TERMINAL = frozenset(("failed","expired","canceled","deferred","acknowledged"))
@@ -194,11 +195,22 @@ class MeshCoordinator:
         # router never falls back to advertised scores on failure.
         return observations if self.reputation is None else self.reputation.ranked(observations,role)
 
+    def _scoped_grants(self, piece, blobs):
+        return grants_from_blobs(blobs.values(),
+            contract_digest=self.manifest.contract_digest, piece=piece)
+
+    def _validate_scoped_candidate(self, piece, candidate, blobs):
+        grants = self._scoped_grants(piece, blobs)
+        if grants:
+            validate_patch(candidate, grants, contract_digest=self.manifest.contract_digest,
+                           piece=piece)
+
     def _start(self,piece):
         raw = self.inputs(piece)
         if type(raw) is not tuple or len(raw)>MAX_INPUTS:
             raise ValueError("Invalid approved context")
         blobs,size = approved_bundle(raw)
+        self._scoped_grants(piece, blobs)
         observations = self.peers()
         with self._db() as db:
             remaining = self._remaining(db)
@@ -268,6 +280,7 @@ class MeshCoordinator:
             return False
         attempt=lease["attempt_id"]
         candidate=retained["body"]
+        self._validate_scoped_candidate(piece, candidate, base)
         metadata=canonical({"manifest":self.manifest.digest,"piece":piece,
             "attempt":attempt,"inputs":lease["input_digest"],"worker":coder.peer_key,
             "artifact":blob_digest(candidate),"context":list(coder.blob_digests)})
@@ -356,6 +369,7 @@ class MeshCoordinator:
             base,_ = approved_bundle(original)
             if tuple(base)!=coder.blob_digests:
                 raise ValueError("Approved context changed")
+            self._validate_scoped_candidate(piece, candidate, base)
             metadata = canonical({"manifest":self.manifest.digest,"piece":piece,
                 "attempt":attempt,"inputs":lease["input_digest"],
                 "worker":coder.peer_key,"artifact":artifact,
@@ -380,11 +394,17 @@ class MeshCoordinator:
                 or request.peer_key != verifier.key or request.environment != verifier.environment
                 or request.charge_cap_micro != verifier.max_charge_micro):
             raise ValueError("Verifier request mismatch")
+        # Revalidate the exact immutable grant and patch on recovery too.
+        original = self.inputs(piece)
+        base,_ = approved_bundle(original)
+        if tuple(base) != coder.blob_digests:
+            raise ValueError("Approved context changed")
+        self._validate_scoped_candidate(piece, candidate, base)
         if phase=="verify_submit":
             metadata = canonical({"manifest":self.manifest.digest,"piece":piece,
                 "attempt":attempt,"inputs":lease["input_digest"],"worker":coder.peer_key,
                 "artifact":blob_digest(candidate),"context":list(coder.blob_digests)})
-            blobs,_ = approved_bundle(self.inputs(piece)+(candidate,metadata))
+            blobs,_ = approved_bundle(original+(candidate,metadata))
             report = self._upload_submit(request,blobs,stop)
             if report is None:
                 return

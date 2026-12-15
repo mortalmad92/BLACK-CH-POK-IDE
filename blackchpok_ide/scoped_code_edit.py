@@ -173,13 +173,18 @@ def validate_patch(raw, grants, *, contract_digest, piece):
 def model_request(grants, *, contract_digest, piece):
     """One compact provider-neutral tool, with no workspace or shell powers."""
     check_grants(grants, contract_digest=contract_digest, piece=piece)
-    fragments = [{"fragment": i, "path": grant.path, "objective": grant.objective,
-                  "lines": [{"n": n, "code": grant.fragment[a:b].decode("utf-8")}
-                            for n, (a, b, _) in enumerate(pe._lines(grant.fragment), 1)]}
-                 for i, grant in enumerate(grants, 1)]
-    # Avoid thousands of tiny objects when a source consists of empty lines.
-    if sum(len(item["lines"]) for item in fragments) > 800:
-        raise ValueError("Too many lines; request a smaller fragment")
+    fragments = []
+    count = 0
+    for i, grant in enumerate(grants, 1):
+        data = grant.fragment
+        lines = []
+        for n, (a, b, _) in enumerate(pe._lines(data), 1):
+            count += 1
+            if count > 800:
+                raise ValueError("Too many lines; request a smaller fragment")
+            lines.append({"n": n, "code": data[a:b].decode("utf-8")})
+        fragments.append({"fragment": i, "path": grant.path,
+                          "objective": grant.objective, "lines": lines})
     messages = [
         {"role": "system", "content":
          "Propose exact code edits only through replace_fragment. "

@@ -1237,6 +1237,8 @@ class NativeEngine:
             # Never delete system instructions or user evidence to fit the
             # physical context; the caller must rebuild a valid request.
             raise NativeInputError(f"Native prompt does not fit context ({len(prompt_tokens)}/{budget})")
+        if settings.strict_output_reserve and len(prompt_tokens) + settings.max_tokens > budget:
+            raise NativeInputError("Native prompt plus reserved output exceeds physical context")
         stats = GenerationStats(prompt_tokens=len(prompt_tokens))
         started = time.perf_counter()
         with context._lock, self._vision_cache_scope(context,bool(image_blobs)):
@@ -1272,6 +1274,8 @@ class NativeEngine:
                         raise GenerationCancelled("Native vision prefill cancelled")
                     if not 0<vision_past<budget-1:
                         raise NativeInputError("Native vision prefill failed or exhausted context")
+                    if settings.strict_output_reserve and vision_past + 1 + settings.max_tokens > budget:
+                        raise NativeInputError("Native vision context cannot reserve requested output")
                     tail=tokenizer.encode(" ",add_special=False) or [tokenizer.eos]
                     ok=context.decode(tail[:1],start_pos=vision_past,last_logits=True)
                     vision_past+=1

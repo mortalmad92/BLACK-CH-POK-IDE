@@ -741,6 +741,8 @@ class ToolRegistry:
                                 "and the exact read_file sha256.",
                                 code=Code.INVALID_ARGUMENTS.value)
             ws.write_bytes_revision(target, body.encode("utf-8"), expected_sha256=expected_sha256)
+        elif allow_full_rewrite is not None:
+            ws.write_new_bytes(target, body.encode("utf-8"))
         else:
             ws.write_text_file(target, body)
         message = (f"Записано {rel} ({len(body)} символів, "
@@ -2156,6 +2158,9 @@ class ToolRegistry:
                 # Model-originated tool calls must opt in to full replacement;
                 # existing trusted programmatic callers keep their explicit API.
                 args["allow_full_rewrite"] = args.get("allow_full_rewrite") is True
+            if name == "edit_file" and args.get("start_line") and not args.get("expected_sha256"):
+                raise ToolError("Line edit needs expected_sha256 from read_file; read only the target range.",
+                                code=Code.INVALID_ARGUMENTS.value)
             output = handler(**args)
         except TypeError as exc:
             return ToolResult(False, f"Неправильні аргументи {name}: {exc}",

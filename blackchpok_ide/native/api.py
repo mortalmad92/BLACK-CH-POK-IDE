@@ -424,6 +424,31 @@ class NativeRuntime:
                 payload["tool_calls"] = []
             yield payload
 
+    def propose_scoped_edits(self, grants, *, contract_digest: str, piece: str,
+                             expected_model: str, max_output_tokens: int = 2048,
+                             timeout: float = DEFAULT_TIMEOUT,
+                             should_stop: Callable[[], bool] | None = None) -> dict[str, Any]:
+        """Produce a checked delta with one schema; never execute it or write files."""
+        from ..scoped_code_edit import model_request, patch_from_model_result
+
+        if (type(expected_model) is not str or not expected_model
+                or type(max_output_tokens) is not int or not 64 <= max_output_tokens <= 8192):
+            raise ValueError("Expected selected model and bounded patch output budget")
+        if should_stop is not None and should_stop():
+            raise RuntimeBusy("Scoped edit cancelled")
+        messages, tools = model_request(grants, contract_digest=contract_digest, piece=piece)
+        result = self.generate(messages,
+            params=SamplingParams(temperature=0.1, max_tokens=max_output_tokens,
+                                  strict_output_reserve=True),
+            tools=tools, timeout=timeout, should_stop=should_stop,
+            expected_model=expected_model)
+        if should_stop is not None and should_stop():
+            raise RuntimeBusy("Scoped edit cancelled")
+        patch = patch_from_model_result(result, grants,
+                                        contract_digest=contract_digest, piece=piece)
+        return {"patch": patch, "stats": dict(result.get("stats") or {}),
+                "model": result.get("model", ""), "applied": False}
+
     def cancel_generation(self) -> dict[str, Any]:
         """Скасувати поточну генерацію (рушій зупинить обчислення)."""
         with self._lock:
