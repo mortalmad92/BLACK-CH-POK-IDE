@@ -24,6 +24,10 @@ tkinter.Tcl()
 if len(sys.argv) == 2:
     if pathlib.Path(sys.prefix).resolve() != pathlib.Path(sys.argv[1]).resolve():
         raise SystemExit('Interpreter does not belong to the expected .venv')
+    cfg = pathlib.Path(sys.argv[1]) / "pyvenv.cfg"
+    values = dict(line.lower().strip().split("=", 1) for line in cfg.read_text(encoding="utf-8").splitlines() if "=" in line)
+    if not any(k.strip() == "include-system-site-packages" and v.strip() == "false" for k, v in values.items()):
+        raise SystemExit("An isolated venv without system site packages is required")
 """
 
 
