@@ -58,5 +58,96 @@ class TestConfigAdmission(unittest.TestCase):
         self.assertEqual(settings.mcp.servers, ["disabled"])
 
 
+class SetupSettingsTests(unittest.TestCase):
+    def test_numeric_fields_reject_nonfinite_fractional_and_huge(self):
+        from blackchpok_ide.settings_dialog import _parse_number
+        self.assertEqual(_parse_number("0,85", "float"), 0.85)
+        self.assertEqual(_parse_number("4096", "int"), 4096)
+        for bad in ("NaN", "Infinity", "1e99999", "1.5"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                _parse_number(bad, "int")
+
+    def test_bilingual_section_search(self):
+        from blackchpok_ide.settings_dialog import _matches_section
+        self.assertTrue(_matches_section("GPU context", "AI Runtime", "gpu ram context"))
+        self.assertTrue(_matches_section("ШРИФТ", "Редактор", "шрифт тема"))
+        self.assertFalse(_matches_section("GPU wallet", "AI Runtime", "gpu ram"))
+
+    def test_cancel_does_not_release_operation_before_worker_finishes(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide.first_run import FirstRunWizard
+        ui = SimpleNamespace(_operation=True, _cancelled=False, _stage="download",
+                             download=Mock(), install_job=Mock(),
+                             _sync_controls=Mock(), _set_stage=Mock())
+        FirstRunWizard._cancel(ui)
+        self.assertTrue(ui._cancelled)
+        self.assertTrue(ui._operation)
+        ui.download.cancel.assert_called_once()
+        ui.install_job.cancel.assert_called_once()
+        FirstRunWizard._cancel(ui)
+        ui.download.cancel.assert_called_once()
+
+    def test_recommended_path_does_not_install_optional_tools(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide.first_run import FirstRunWizard
+        ui = SimpleNamespace(_operation=False, _hardware_ready=True, _environment_ready=True,
+                             lib_rows=[SimpleNamespace(required=False, ok=False)],
+                             show_step=Mock(), _set_stage=Mock(), _launch_operation=Mock())
+        FirstRunWizard._run_all(ui)
+        ui.show_step.assert_called_once_with("model")
+        ui._launch_operation.assert_not_called()
+        ui.lib_rows = [SimpleNamespace(required=True, ok=False)]
+        ui.show_step.reset_mock()
+        FirstRunWizard._run_all(ui)
+        ui.show_step.assert_called_once_with("libs")
+
+    def test_cancelled_engine_install_never_fetches_release(self):
+        from unittest.mock import patch
+        from blackchpok_ide import runtime
+        job = runtime.EngineInstall()
+        job.cancel()
+        with patch.object(runtime, "plan_engine_install") as plan:
+            self.assertFalse(job.run_blocking())
+            plan.assert_not_called()
+
+    def test_save_failure_preserves_live_settings_and_no_callback(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from blackchpok_ide.settings_dialog import SettingsDialog
+        live = Settings()
+        previous = live.llm.model
+        ui = SimpleNamespace(settings=live, _first_bad_number=Mock(return_value=None),
+                             on_saved=Mock(), destroy=Mock())
+        def fail():
+            ui.settings.llm.model = "not saved"
+            raise OSError("fixture")
+        ui._apply_fields = fail
+        with patch("blackchpok_ide.settings_dialog.messagebox.showerror"):
+            SettingsDialog._save(ui)
+        self.assertIs(ui.settings, live)
+        self.assertEqual(live.llm.model, previous)
+        ui.on_saved.assert_not_called()
+        ui.destroy.assert_not_called()
+
+    def test_success_applies_saved_draft_and_notifies_once(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide.settings_dialog import SettingsDialog
+        live = Settings()
+        ui = SimpleNamespace(settings=live, _first_bad_number=Mock(return_value=None),
+                             on_saved=Mock(), destroy=Mock())
+        def apply():
+            self.assertIsNot(ui.settings, live)
+            ui.settings.llm.model = "selected"
+        ui._apply_fields = apply
+        SettingsDialog._save(ui)
+        self.assertIs(ui.settings, live)
+        self.assertEqual(live.llm.model, "selected")
+        ui.destroy.assert_called_once()
+        ui.on_saved.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

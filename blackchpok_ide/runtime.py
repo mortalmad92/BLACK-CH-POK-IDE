@@ -496,6 +496,7 @@ class EngineInstall:
         self.on_progress = on_progress
         self.on_status = on_status
         self.download: Download | None = None
+        self._cancel_requested = threading.Event()
         self.error = ""
         self.installed_path = ""
         self._thread: threading.Thread | None = None
@@ -516,6 +517,7 @@ class EngineInstall:
         self._thread.start()
 
     def cancel(self) -> None:
+        self._cancel_requested.set()
         if self.download:
             self.download.cancel()
 
@@ -532,6 +534,9 @@ class EngineInstall:
 
     def _run(self) -> None:
         try:
+            if self._cancel_requested.is_set():
+                self.error = "Installation cancelled"
+                return
             if not managed_engine_download_supported():
                 self.error = ("Automatic llama.cpp installation is not available for this OS/architecture. "
                               "Use a compatible installed runtime or configured local endpoint.")
@@ -549,9 +554,15 @@ class EngineInstall:
                     return
 
             for asset in assets:
+                if self._cancel_requested.is_set():
+                    self.error = "Installation cancelled"
+                    return
                 if not self._fetch_and_extract(asset):
                     return
 
+            if self._cancel_requested.is_set():
+                self.error = "Installation cancelled"
+                return
             exe = server_path()
             if not exe.exists():
                 found = next(runtime_dir().rglob(SERVER_EXE), None)
@@ -583,7 +594,13 @@ class EngineInstall:
             on_progress=self.on_progress,
             expected_size=int(asset.get("size") or 0),
         )
+        if self._cancel_requested.is_set():
+            self.error = "Installation cancelled"
+            return False
         self.download.run_blocking()
+        if self._cancel_requested.is_set():
+            self.error = "Installation cancelled"
+            return False
         if self.download.error:
             self.error = self.download.error
             return False

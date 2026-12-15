@@ -338,7 +338,7 @@ class FirstRunWizard(tk.Toplevel):
     # ── навігація кроками ──────────────────────────────────────────────────
     def show_step(self, key: str) -> None:
         """Показати крок і підсвітити його на смузі кроків."""
-        if self._operation or key not in self.pages:
+        if self._operation or self._stage == "done" or key not in self.pages:
             return
         self.step = key
         for name, page in self.pages.items():
@@ -460,7 +460,7 @@ class FirstRunWizard(tk.Toplevel):
         return labels
 
     def _on_alt_selected(self, _event=None) -> None:
-        if self._operation:
+        if self._operation or self._stage == "done":
             return
         chosen = self._option_map.get(self.alternative.get())
         if chosen is None:
@@ -576,6 +576,14 @@ class FirstRunWizard(tk.Toplevel):
     def _sync_controls(self) -> None:
         """One operation at a time; no optimistic readiness before probes."""
         busy = self._operation
+        if self._stage == "done":
+            for button in (self.all_btn, self.back_btn, self.cancel_btn, self.libs_btn,
+                           self.tools_btn, self.install_model_btn):
+                button.state(["disabled"])
+            self.alternative.configure(state="disabled")
+            for button in (self.go_btn, self.skip_btn):
+                button.state(["disabled"] if busy else ["!disabled"])
+            return
         for button in (self.go_btn, self.skip_btn):
             button.state(["disabled"] if busy else ["!disabled"])
         self.back_btn.state(["disabled"] if busy or self._step_index() == 0 else ["!disabled"])
@@ -604,12 +612,12 @@ class FirstRunWizard(tk.Toplevel):
             except Exception as exc:
                 self._ui(self._fail, f"{type(exc).__name__}: {exc}")
             finally:
-                if self._cancelled and self.server is not None:
-                    try:
+                try:
+                    if self._cancelled and self.server is not None:
                         self.server.stop()
-                    finally:
                         self.server = None
-                self._ui(self._operation_finished)
+                finally:
+                    self._ui(self._operation_finished)
         threading.Thread(target=run, daemon=True).start()
 
     def _operation_finished(self) -> None:
@@ -795,27 +803,27 @@ class FirstRunWizard(tk.Toplevel):
         if self._cancelled or self._closed:
             return
         # Model setup must not silently change the selected workspace.
-        previous = deepcopy(self.settings)
+        draft = deepcopy(self.settings)
+        draft.llm.base_url = base_url
+        draft.llm.model = choice.short_name
+        draft.llm.api_key = rt.MANAGED_API_KEY
+        draft.llm.auto_detect = False
+        draft.first_run_done = True
+        if hasattr(draft, "engine"):
+            draft.engine.managed = True
+            draft.engine.native = False
+            draft.engine.model_path = str(
+                hub.models_dir() / hub.safe_filename(choice.filename))
+            draft.engine.port = self.server.config.port if self.server else 0
+        try:
+            draft.save()
+        except Exception as exc:
+            self._fail(i18n.tr("setup.save_failed", detail=type(exc).__name__))
+            return
+        self.settings.__dict__.update(draft.__dict__)
         self._stage = "done"
         self.progress.configure(value=100)
         self.cancel_btn.state(["disabled"])
-        self.settings.llm.base_url = base_url
-        self.settings.llm.model = choice.short_name
-        self.settings.llm.api_key = rt.MANAGED_API_KEY
-        self.settings.llm.auto_detect = False
-        self.settings.first_run_done = True
-        if hasattr(self.settings, "engine"):
-            self.settings.engine.managed = True
-            self.settings.engine.native = False
-            self.settings.engine.model_path = str(
-                hub.models_dir() / hub.safe_filename(choice.filename))
-            self.settings.engine.port = self.server.config.port if self.server else 0
-        try:
-            self.settings.save()
-        except Exception as exc:
-            self.settings.__dict__.update(previous.__dict__)
-            self._fail(i18n.tr("setup.save_failed", detail=type(exc).__name__))
-            return
         self._set_stage(f"✓ Готово! Модель {choice.label} працює. Можна закривати вікно.")
         self.go_btn.configure(text="Продовжити", command=self._close_ok)
         self.go_btn.state(["!disabled"])

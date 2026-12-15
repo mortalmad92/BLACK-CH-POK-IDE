@@ -110,6 +110,12 @@ def _working_ceiling(value: Any) -> int:
     return 0 if number < 0 else number
 
 
+def _numeric_text(widget):
+    if isinstance(widget, tk.Variable):
+        return str(widget._tk.globalgetvar(widget._name)).strip()
+    return str(widget.get()).strip()
+
+
 def _parse_number(raw, kind):
     text = str(raw).strip().replace(",", ".")
     if len(text) > 64:
@@ -1766,7 +1772,7 @@ class SettingsDialog(tk.Toplevel):
             label, value, hint = bad
             messagebox.showerror(
                 "Налаштування",
-                f"Поле «{label}» містить «{value}».\nОчікується {hint}.",
+                f"Поле «{label}» містить некоректне число.\nОчікується {hint}.",
                 parent=self)
             return
         live = self.settings
@@ -1814,7 +1820,7 @@ class SettingsDialog(tk.Toplevel):
             if widget is None:
                 continue
             try:
-                raw = str(widget.get()).strip()
+                raw = _numeric_text(widget)
             except (AttributeError, tk.TclError):
                 return label, "", hint
             if not raw:
@@ -1838,7 +1844,7 @@ class SettingsDialog(tk.Toplevel):
         """Прочитати число з поля; некоректне значення → типове."""
         widget = getattr(self, attribute, None)
         try:
-            raw = str(widget.get()).strip() if widget is not None else ""
+            raw = _numeric_text(widget) if widget is not None else ""
         except (AttributeError, tk.TclError):
             raw = ""
         if not raw:
