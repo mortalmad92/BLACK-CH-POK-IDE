@@ -1,4 +1,4 @@
-# BlackChpok Light Node 0.1.1 — independent prototype
+# BlackChpok Light Node 0.1.2 — independent prototype
 
 [Master roadmap and readiness register (UA)](../docs/MASTER_ROADMAP.md).
 
@@ -8,6 +8,54 @@ responds to fresh Ed25519 reachability challenges and measures observed
 round-trip latency. It does **not** join live consensus, relay traffic,
 validate headers or earn CHPOK yet. A bounded dual-stack (IPv4 + IPv6) DHT
 discovery experiment is available, with a separate test info hash.
+
+## Windows: окрема папка / standalone folder
+
+Скопіюйте **лише папку `light_node`** на інший ПК. IDE, її userdata,
+моделі та CUDA не потрібні. Не копіюйте `.venv` зі старого комп'ютера.
+Потрібен підтримуваний Python 3.10+ і сумісний бінарний пакет cryptography.
+
+1. Двічі натисніть `start_light_node.bat`.
+2. Підтвердьте встановлення єдиної прямої залежності при першому запуску.
+3. Нода працює у консольному вікні; Ctrl+C зупиняє її.
+
+The launcher creates a separate `.venv` in this folder. Initial setup needs
+Internet access to PyPI; later starts do not install anything if the dependency
+check succeeds. No IDE environment or administrator rights are required.
+No automatic public announcements, payouts or Windows autostart.
+
+    start_light_node.bat --setup
+    start_light_node.bat --check
+    start_light_node.bat --status
+
+The first service start creates a service-only identity at
+`%LOCALAPPDATA%\BlackChpokLightNode\service.key`, outside both source folders.
+Subsequent starts reuse it. If the profile exists but its key is missing or
+invalid, startup refuses; restore the original key from a private backup,
+never silently regenerate it. Protect the user profile with Windows ACLs.
+Do not copy keys to other machines to create duplicate identities.
+
+Default listening is local loopback (127.0.0.1:39931). For an explicitly
+selected private LAN address, after setup use the local Python executable:
+
+    .venv\Scripts\python.exe -I launch_light_node.py start --host YOUR_PRIVATE_LAN_IP
+
+Do not configure public port forwarding. Old hardware is a target, not a
+measured minimum specification: unsupported Windows versions, 32-bit CPUs
+and unavailable binary wheels may prevent setup. No GPU is necessary.
+
+## Linux / macOS
+
+Copy only the same source folder. From inside it:
+
+    python3 -m venv .venv
+    .venv/bin/python -I -m pip install --only-binary=:all: -r requirements.txt
+    .venv/bin/python -I launch_light_node.py --check
+    .venv/bin/python -I launch_light_node.py start
+
+The profile is separate under the user's OS data directory. `--data-dir`
+selects a different private profile explicitly (use a new nonexisting folder).
+Keep the program and profile separate.
 
 ## Local trial
 

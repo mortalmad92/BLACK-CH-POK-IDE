@@ -1,0 +1,59 @@
+"""Independent foreground lifecycle. No IDE, GPU, DHT announcement or wallet."""
+from __future__ import annotations
+
+import os
+import stat
+import sys
+from pathlib import Path
+
+from . import __version__, metrics, transport
+from .singleton import host_lease, LOCK_PORT
+
+
+def default_profile():
+    if os.name=="nt":
+        base=os.environ.get("LOCALAPPDATA")
+        if not base or not Path(base).is_absolute():
+            raise PermissionError("Local Windows user profile unavailable")
+        return Path(base)/"BlackChpokLightNode"
+    if sys.platform=="darwin":
+        return Path.home()/"Library"/"Application Support"/"BlackChpokLightNode"
+    base=os.environ.get("XDG_DATA_HOME")
+    return (Path(base) if base and Path(base).is_absolute()
+            else Path.home()/".local"/"share")/"blackchpok-light-node"
+
+
+def profile_key(data_dir=None):
+    """Create a new profile once. Never replace a missing/corrupt identity."""
+    path=Path(data_dir if data_dir is not None else default_profile()).absolute()
+    try:
+        path.mkdir(mode=0o700,parents=True,exist_ok=False)
+        created=True
+    except FileExistsError:
+        created=False
+    info=path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or getattr(info,"st_file_attributes",0)&0x400
+            or (os.name=="posix" and (info.st_uid!=os.getuid() or info.st_mode&0o077))):
+        raise PermissionError("Expected private local node profile")
+    key=path/"service.key"
+    if created:
+        transport.init_key(key)
+    return key
+
+
+def run_service(*,host,port,key_path=None,data_dir=None,emit):
+    # Validate before creating any new profile. Acquire the host lease before
+    # identity initialization so concurrent starts cannot create extra keys.
+    if port==LOCK_PORT:
+        raise ValueError("Service port reserved for host lease")
+    transport._validate_endpoint(host,port,bind=True)
+    with host_lease():
+        key=transport.load_key(key_path if key_path is not None else profile_key(data_dir))
+        with transport.make_server(host,port,key) as server:
+            emit({"status":"REACHABILITY_SERVICE_RUNNING","version":__version__,
+                  "service_public":transport.public_hex(key),"host":host,
+                  "port":server.server_address[1],"process":metrics.sample_process(),
+                  "host_load":metrics.sample_host_load(),"reward_eligible":False,
+                  "activation_authorized":False})
+            server.serve_forever(poll_interval=0.5)
+    return 0

@@ -7,7 +7,7 @@ import argparse
 import json
 from pathlib import Path
 
-__version__ = "0.1.1"
+from . import __version__
 
 
 def emit(result):
@@ -24,6 +24,11 @@ def main(argv=None):
 
     init = commands.add_parser("init", help="Create a separate service identity")
     init.add_argument("--key", type=Path, required=True)
+
+    start = commands.add_parser("start", help="Initialize a separate local profile once and serve")
+    start.add_argument("--data-dir", type=Path, help="Private profile (defaults to OS user data)")
+    start.add_argument("--host", default="127.0.0.1")
+    start.add_argument("--port", type=int, default=39931)
 
     serve = commands.add_parser("serve", help="Serve signed reachability challenges only")
     serve.add_argument("--key", type=Path, required=True)
@@ -188,31 +193,11 @@ def main(argv=None):
             emit(result)
             return 0 if result["samples"] else 2
 
-        if args.command == "serve":
-            from .singleton import host_lease
-            from . import metrics
-
-            from .singleton import LOCK_PORT
-            if args.port == LOCK_PORT:
-                raise ValueError("Service port reserved for host lease.")
-            key = transport.load_key(args.key)
-            with host_lease(), transport.make_server(args.host, args.port, key) as server:
-                bound_port = server.server_address[1]
-                emit(
-                    {
-                        "status": "REACHABILITY_SERVICE_RUNNING",
-                        "version": __version__,
-                        "service_public": transport.public_hex(key),
-                        "host": args.host,
-                        "port": bound_port,
-                        "process": metrics.sample_process(),
-                        "host_load": metrics.sample_host_load(),
-                        "reward_eligible": False,
-                        "activation_authorized": False,
-                    }
-                )
-                server.serve_forever(poll_interval=0.5)
-            return 0
+        if args.command in ("start","serve"):
+            from .service import run_service
+            return run_service(host=args.host,port=args.port,
+                key_path=args.key if args.command=="serve" else None,
+                data_dir=args.data_dir if args.command=="start" else None,emit=emit)
 
         # Reject a malformed pinned identity before entering watch mode.
         import re
