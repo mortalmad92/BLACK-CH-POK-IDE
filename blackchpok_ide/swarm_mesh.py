@@ -3015,7 +3015,7 @@ class BlackChpokChain:
     def _member_signing_address(self) -> str:
         """Never implicitly spend the treasury from a member route."""
         address = address_from_pubkey(getattr(self, "public_key_hex", ""))
-        if address == OWNER_TREASURY_ADDRESS or self.address != address:
+        if not address or address == OWNER_TREASURY_ADDRESS or self.address != address:
             raise PermissionError("Independent member wallet required; treasury access is explicit.")
         return address
 
@@ -3038,7 +3038,8 @@ class BlackChpokChain:
         if not math.isfinite(amt) or amt <= 0:
             raise ValueError("Amount must be finite and positive.")
         if self.is_2fa_confirmed() or self.get_onchain_2fa_commitment():
-            self.verify_authenticator_login(totp_code)
+            if self.verify_authenticator_login(totp_code) is not True:
+                raise PermissionError("Wallet authenticator verification failed.")
         elif totp_code and not verify_totp_code(self.totp_secret, totp_code):
             raise ValueError("Invalid Google Authenticator 6-digit code.")
         fee = round(amt * (float(self.params.get("treasury_fee_pct", 7.0)) / 100.0), 6)
@@ -3051,7 +3052,8 @@ class BlackChpokChain:
             if treasury and encrypted_owner is None:
                 commitment = self.get_onchain_2fa_commitment(snd_addr)
                 if commitment:
-                    self.verify_authenticator_login(totp_code)
+                    if self.verify_authenticator_login(totp_code) is not True:
+                        raise PermissionError("Treasury authenticator verification failed.")
                     actual = hashlib.sha256(f"CHPOK_2FA_COMMIT:{self.totp_secret}".encode()).hexdigest()
                     if not hmac.compare_digest(commitment, actual):
                         raise PermissionError("Treasury authenticator commitment mismatch.")
@@ -3108,7 +3110,8 @@ class BlackChpokChain:
             idx, ts = prev.index + 1, time.time()
             snd_addr = self._member_signing_address()
             if (self.is_2fa_confirmed() or self.get_onchain_2fa_commitment(snd_addr)) and self.get_2fa_settings().get("chat_require_2fa", False):
-                self.verify_authenticator_login(totp_code)
+                if self.verify_authenticator_login(totp_code) is not True:
+                    raise PermissionError("Chat authenticator verification failed.")
             fee_total, _mult, _burst = self.get_chat_fee_quote(snd_addr)
             if self.balance(snd_addr) + 1e-10 < fee_total:
                 raise ValueError(f"Недостатньо $CHPOK (потрібно {fee_total:.8f} $CHPOK — заробіть на GPU або поповніть гаманець).")

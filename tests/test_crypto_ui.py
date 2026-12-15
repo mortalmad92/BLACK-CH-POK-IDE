@@ -664,6 +664,16 @@ class IndependentChainStatusTests(unittest.TestCase):
             dialog.assert_not_called()
 
 
+class QRLayoutTests(unittest.TestCase):
+    def test_qr_modules_never_clip_even_for_large_matrix(self):
+        for modules in (29, 57, 185):
+            cell, pixels = wallet_dialog._qr_layout(modules)
+            self.assertGreaterEqual(cell, 3)
+            self.assertEqual(pixels, cell * modules)
+        with self.assertRaises(ValueError):
+            wallet_dialog._qr_layout(0)
+
+
 class AuthenticatorKeypadTests(unittest.TestCase):
     def _exercise(self, scenario, *, need_pin=True):
         # Run the actual dialog callbacks without a graphical display or wallet.

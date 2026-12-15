@@ -696,6 +696,14 @@ def offer_configured_wallet_repair(parent) -> bool:
         return True
 
 
+def _qr_layout(module_count: int, *, preferred_pixels: int = 180) -> tuple[int, int]:
+    """Integer module size; keep the four-module quiet zone in the matrix."""
+    if type(module_count) is not int or not 21 <= module_count <= 185:
+        raise ValueError("Invalid QR matrix size")
+    cell = max(3, preferred_pixels // module_count)
+    return cell, cell * module_count
+
+
 def _start_vault_job(window, operation, callback):
     """One job per window; worker never touches Tk. Ignore results after close."""
     if getattr(window, "_vault_job", None) is not None:
@@ -2278,7 +2286,7 @@ class WalletCabinetDialog(tk.Toplevel):
         def _render_2fa_box():
             for w_ch in qr_holder.winfo_children():
                 w_ch.destroy()
-            if self.node.chain.is_2fa_confirmed():
+            if self.node.chain.is_2fa_confirmed() or self.node.chain.get_onchain_2fa_commitment():
                 tk.Label(qr_holder, text="\u2705 On-Chain 2FA ACTIVE (\u0421\u0435\u043a\u0440\u0435\u0442 \u0441\u0442\u0435\u0440\u0442\u043e \u0437 \u0434\u0438\u0441\u043a\u0430 \u00b7 AES-256-GCM)", bg=theme.DIFF_ADD_BG, fg=theme.SUCCESS, font=("Segoe UI", 8, "bold"), justify="left", wraplength=330, padx=8, pady=5).pack(fill="x", pady=(0, 6))
                 cur_cfg = self.node.chain.get_2fa_settings()
                 lock_v = tk.IntVar(value=int(cur_cfg.get("auto_lock_minutes", 2)))
@@ -2303,23 +2311,26 @@ class WalletCabinetDialog(tk.Toplevel):
 
             row_qr = tk.Frame(qr_holder, bg=theme.BG_ALT)
             row_qr.pack(fill="x")
-            cv = tk.Canvas(row_qr, width=112, height=112, bg="#ffffff", highlightthickness=0)
+            cv = tk.Canvas(row_qr, width=180, height=180, bg="#ffffff", highlightthickness=0)
             cv.pack(side="left", padx=(0, 10))
-            uri_s = self.node.chain.totp_uri()
             try:
                 import qrcode as _qr
-                q_obj = _qr.QRCode(border=1, box_size=3)
-                q_obj.add_data(uri_s)
+                q_obj = _qr.QRCode(border=4, box_size=3)
+                q_obj.add_data(self.node.chain.totp_uri())
                 q_obj.make(fit=True)
                 mat = q_obj.get_matrix()
-                cell = max(2, 108 // max(1, len(mat)))
-                off = (112 - cell * len(mat)) // 2
+                cell, pixels = _qr_layout(len(mat))
+                cv.configure(width=pixels, height=pixels)
+                off = 0
                 for r_i, row_m in enumerate(mat):
                     for c_i, val_m in enumerate(row_m):
                         if val_m:
                             cv.create_rectangle(off + c_i * cell, off + r_i * cell, off + (c_i + 1) * cell, off + (r_i + 1) * cell, fill="#000000", outline="")
             except Exception:
-                pass
+                cv.destroy()
+                tk.Label(row_qr, text="QR unavailable / QR недоступний",
+                         bg=theme.BG_ALT, fg=theme.WARN).pack(anchor="w")
+                return
 
             r_ctrl = tk.Frame(row_qr, bg=theme.BG_ALT)
             r_ctrl.pack(side="left", fill="both", expand=True)
@@ -2373,11 +2384,18 @@ class WalletCabinetDialog(tk.Toplevel):
                 if p_txt != p_conf:
                     messagebox.showerror("BlackChpok 2FA", "\u274c PIN-\u043a\u043e\u0434\u0438 \u043d\u0435 \u0437\u0431\u0456\u0433\u0430\u044e\u0442\u044c\u0441\u044f! \u041f\u0435\u0440\u0435\u0432\u0456\u0440\u0442\u0435 \u043e\u0431\u0438\u0434\u0432\u0430 \u043f\u043e\u043b\u044f.", parent=self)
                     return
+                if not self._alive or not self._wallet_authorized or self.node.chain.address != self._login_identity:
+                    return
                 if self.node.chain.confirm_2fa_binding(c2fa_v.get(), vault_pin=p_txt):
+                    self.master._chpok_2fa_verified_until = 0.0
+                    pin_bind_v.set("")
+                    pin_confirm_v.set("")
+                    c2fa_v.set("")
                     p2p = getattr(self.master, "swarm_p2p", None)
                     if p2p is not None and self.node.chain.blocks:
                         threading.Thread(target=p2p.broadcast_block, args=(self.node.chain.blocks[-1],), daemon=True).start()
                     _render_2fa_box()
+                    self._run_live_header_save_sync()
                     messagebox.showinfo("BlackChpok On-Chain 2FA", "\u2705 2FA \u043f\u0440\u0438\u0432'\u044f\u0437\u0430\u043d\u043e, \u0430 \u0432\u0456\u0434\u043a\u0440\u0438\u0442\u0438\u0439 \u0441\u0435\u043a\u0440\u0435\u0442 \u0441\u0442\u0435\u0440\u0442\u043e \u0437 \u0434\u0438\u0441\u043a\u0430!", parent=self)
                 else:
                     messagebox.showerror("BlackChpok On-Chain 2FA", "\u274c \u041d\u0435\u0432\u0456\u0440\u043d\u0438\u0439 6-\u0437\u043d\u0430\u0447\u043d\u0438\u0439 \u043a\u043e\u0434 Google Authenticator.", parent=self)
@@ -3535,7 +3553,7 @@ class GlobalOnChainChatDialog(tk.Toplevel):
                     return
                 blk = self.node.chain.post_chat_message(txt, totp_code=code)
                 self.in_v.set("")
-                p2p_eng = getattr(swarm_p2p, "ACTIVE_SWARM_ENGINE", None)
+                p2p_eng = getattr(self.master, "swarm_p2p", None)
                 if p2p_eng is not None:
                     threading.Thread(target=p2p_eng.broadcast_block, args=(blk,), daemon=True).start()
                 self._refresh(force=True)
