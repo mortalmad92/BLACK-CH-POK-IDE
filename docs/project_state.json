@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 2,
-  "updated_at": "2026-12-15T22:01:55Z",
-  "last_code_sha": "68f9d9138295ff04d9b959dfc4f4f055e24dd0a7",
+  "updated_at": "2026-12-15T22:14:17Z",
+  "last_code_sha": "0582d4fda89977f07e4e551118b983222d6da064",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -2514,6 +2514,64 @@
       "skips": null,
       "observed_at": "2026-12-15T22:01:55Z",
       "summary": "Two Project handoff consistency workflows passed on 80c25c0 (runs 49657103477 and 49657103077). No later code acceptance."
+    },
+    {
+      "id": "installer182-source",
+      "kind": "implementation",
+      "subject_sha": "0582d4fda89977f07e4e551118b983222d6da064",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/0582d4fda89977f07e4e551118b983222d6da064",
+      "scope": [
+        "IDE-07",
+        "IDE-05",
+        "QA-01",
+        "GPU-12",
+        "IDE-CROSS-PLATFORM-INSTALLER"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Source publication on PR #45; six new installer regression methods, cross-platform CI matrix pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-15T22:14:17Z",
+      "summary": "Common source installer, isolated venv/Tcl/Python/pip checks, launch guards, POSIX runtime auto-download blocked, truthful first-run/Model Hub, requirements alignment, clean-install matrix. SQLite release binding regression fixed from previous Windows CI."
+    },
+    {
+      "id": "installer182-local-offline",
+      "kind": "test",
+      "subject_sha": "6a9b770c941b04d5b77ef9ada170e8ca22d6debd",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/6a9b770c941b04d5b77ef9ada170e8ca22d6debd",
+      "scope": [
+        "IDE-07",
+        "QA-01"
+      ],
+      "platforms": [
+        "Linux x86_64"
+      ],
+      "environment": "Local Python 3.13.5, Tcl 8.6.16; manually materialized source and tests verified by exact Git blob SHA a1b492407bdb56f30e4840b003cab0546de150cf / 0934f27fc5151c518a7ab606fa505784fae1234c; subprocesses mocked in five unit methods; real temporary venv/Tcl/pip check on Unicode/space path separately",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-15T22:14:17Z",
+      "summary": "Five selected installer unit tests passed; sixth runtime test not executed, not counted as skip. Actual isolated venv creation and Tcl/pip check passed, shared system site-packages rejected. No dependency download, GUI or full checkout test."
+    },
+    {
+      "id": "installer182-prior-ci-failure",
+      "kind": "ci",
+      "subject_sha": "501731ed2188b050b13ba93e4bbdf9a64772a170",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49658501660",
+      "scope": [
+        "QA-01",
+        "GPU-12",
+        "IDE-07"
+      ],
+      "platforms": [
+        "Windows CI"
+      ],
+      "environment": "Agent runtime workflow, exact prior pass 181 checkpoint; job 152952043219 all, 152952042858 runtime",
+      "outcome": "failed",
+      "skips": 6,
+      "observed_at": "2026-12-15T22:14:17Z",
+      "summary": "All suite ran 1567 tests, 2 errors (SQLite release query missing reservation binding), 6 skipped; runtime ran 769, 2 errors, 3 skipped; separate WindowsDesktopSmoke failed Guardian AMSI unavailable HRESULT 0x80070015. UI, blockchain and CodeMesh jobs succeeded. SQL corrected in 0582d4f, fresh CI pending; no AMSI bypass."
     }
   ],
   "requirements": [
@@ -3770,9 +3828,46 @@
         "blackchpok_ide/codemesh_capacity.py",
         "tests/test_provider_admission.py"
       ]
+    },
+    {
+      "id": "IDE-CROSS-PLATFORM-INSTALLER",
+      "title": "Cross-platform source installation and native runtime compatibility",
+      "status": "review",
+      "scope": [
+        "S0",
+        "IDE-05",
+        "IDE-07",
+        "QA-01"
+      ],
+      "next_action": "Review exact-head Source installer acceptance (Windows/Linux/macOS Python 3.11/3.12), fix observed failures, test full first-run GUI and verified native runtime install on each target; preserve AMSI fail-closed. Resume NeuralMesh transport and GPU integration from NEURALMESH-RESOURCE-ENVELOPE.",
+      "blocker": "Full dependency install, physical first-run and native runtime installation on Linux/macOS not accepted; managed Windows-only runtime auto-download explicitly blocked on other OS. No signed macOS/Linux packages. DNS blocks local full checkout; CI pending.",
+      "evidence_ids": [
+        "installer182-source",
+        "installer182-local-offline",
+        "installer182-prior-ci-failure"
+      ],
+      "affected_paths": [
+        "tools/install_ide.py",
+        "install.bat",
+        "install.sh",
+        "run_ide.sh",
+        "run_ide.bat",
+        "run_ide.ps1",
+        "blackchpok_ide/runtime.py",
+        "blackchpok_ide/first_run.py",
+        "blackchpok_ide/model_hub_panel.py",
+        "main.py",
+        "pyproject.toml",
+        "tests/test_install_ide.py",
+        "run_tests.py",
+        ".github/workflows/source-installer.yml",
+        "blackchpok_ide/gpu_storage_ledger.py",
+        "README.md",
+        "README_UA.md"
+      ]
     }
   ],
-  "active_work_item": "NEURALMESH-RESOURCE-ENVELOPE",
+  "active_work_item": "IDE-CROSS-PLATFORM-INSTALLER",
   "partial_work": [
     {
       "work_item": "DOCS-PUBLISH-FULL",
@@ -3797,10 +3892,34 @@
         "tests/test_provider_admission.py"
       ],
       "note": "Local review cache stages bounded verified chunks, rechecks contents and fences recovery; owner-ticket epoch prevents stale admission. No actual network downloader or GPU integration, no general filesystem sandbox or power-loss certification. Product tests pending."
+    },
+    {
+      "work_item": "IDE-CROSS-PLATFORM-INSTALLER",
+      "state": "published_partial",
+      "paths": [
+        "tools/install_ide.py",
+        "install.bat",
+        "install.sh",
+        "run_ide.sh",
+        "run_ide.bat",
+        "run_ide.ps1",
+        "blackchpok_ide/runtime.py",
+        "blackchpok_ide/first_run.py",
+        "blackchpok_ide/model_hub_panel.py",
+        "main.py",
+        "pyproject.toml",
+        "tests/test_install_ide.py",
+        "run_tests.py",
+        ".github/workflows/source-installer.yml",
+        "blackchpok_ide/gpu_storage_ledger.py",
+        "README.md",
+        "README_UA.md"
+      ],
+      "note": "Common source bootstrap and compatibility guard published; five selected exact-blob local unit tests and real isolated venv probe passed. Six-job clean-install matrix not yet verified. GUI/native model, signed installer and physical acceptance remain open."
     }
   ],
   "coordination": {
-    "expected_ref": "68f9d9138295ff04d9b959dfc4f4f055e24dd0a7",
+    "expected_ref": "0582d4fda89977f07e4e551118b983222d6da064",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
