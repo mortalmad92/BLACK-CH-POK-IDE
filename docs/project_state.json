@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 2,
-  "updated_at": "2026-12-15T22:14:17Z",
-  "last_code_sha": "0582d4fda89977f07e4e551118b983222d6da064",
+  "updated_at": "2026-12-15T22:21:11Z",
+  "last_code_sha": "4f611a17201b68d1a6a335fcb4d09610c00c5d13",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -2572,6 +2572,27 @@
       "skips": 6,
       "observed_at": "2026-12-15T22:14:17Z",
       "summary": "All suite ran 1567 tests, 2 errors (SQLite release query missing reservation binding), 6 skipped; runtime ran 769, 2 errors, 3 skipped; separate WindowsDesktopSmoke failed Guardian AMSI unavailable HRESULT 0x80070015. UI, blockchain and CodeMesh jobs succeeded. SQL corrected in 0582d4f, fresh CI pending; no AMSI bypass."
+    },
+    {
+      "id": "setup183-wizard-settings-review",
+      "kind": "implementation",
+      "subject_sha": "4f611a17201b68d1a6a335fcb4d09610c00c5d13",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/4f611a17201b68d1a6a335fcb4d09610c00c5d13",
+      "scope": [
+        "IDE-01",
+        "IDE-05",
+        "IDE-07",
+        "QA-01",
+        "IDE-CROSS-PLATFORM-INSTALLER"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub source publication; no actual GUI or product test execution in this pass; git ls-remote DNS failure exit 128",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-15T22:21:11Z",
+      "summary": "Four implementation commits: first-run recommended path, explicit install/model confirmation, serialized cancellable operations, fresh memory/disk checks, single wizard, project gate and server handoff; bilingual settings section search, deferred theme, validated draft/save/apply callback, preserved command policy and step limits. Seven new regression methods and extended displayed navigation test; CI pending. Network contribution controls not activated."
     }
   ],
   "requirements": [
@@ -3839,12 +3860,13 @@
         "IDE-07",
         "QA-01"
       ],
-      "next_action": "Review exact-head Source installer acceptance (Windows/Linux/macOS Python 3.11/3.12), fix observed failures, test full first-run GUI and verified native runtime install on each target; preserve AMSI fail-closed. Resume NeuralMesh transport and GPU integration from NEURALMESH-RESOURCE-ENVELOPE.",
-      "blocker": "Full dependency install, physical first-run and native runtime installation on Linux/macOS not accepted; managed Windows-only runtime auto-download explicitly blocked on other OS. No signed macOS/Linux packages. DNS blocks local full checkout; CI pending.",
+      "next_action": "Verify exact-head Source installer and runtime/UI/i18n CI; fix observed failures, test actual first-run wizard cancellation/retry and settings save/reopen on Windows/Linux/macOS; implement reviewed compatible native runtime installation. Continue NeuralMesh cache/transport and host-wide owner arbitration as separate work; no fake network controls.",
+      "blocker": "Local Git DNS unresolved; seven new tests and displayed UI regression not executed locally. Clean installation matrix, first-run GUI, safe native runtime installation on Linux/macOS, hardware acceptance, Windows AMSI remain open. No live network contribution or payments.",
       "evidence_ids": [
         "installer182-source",
         "installer182-local-offline",
-        "installer182-prior-ci-failure"
+        "installer182-prior-ci-failure",
+        "setup183-wizard-settings-review"
       ],
       "affected_paths": [
         "tools/install_ide.py",
@@ -3863,7 +3885,12 @@
         ".github/workflows/source-installer.yml",
         "blackchpok_ide/gpu_storage_ledger.py",
         "README.md",
-        "README_UA.md"
+        "README_UA.md",
+        "blackchpok_ide/settings_dialog.py",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/i18n.py",
+        "tests/test_config_admission.py",
+        "tests/test_workspace_dock.py"
       ]
     }
   ],
@@ -3913,13 +3940,18 @@
         ".github/workflows/source-installer.yml",
         "blackchpok_ide/gpu_storage_ledger.py",
         "README.md",
-        "README_UA.md"
+        "README_UA.md",
+        "blackchpok_ide/settings_dialog.py",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/i18n.py",
+        "tests/test_config_admission.py",
+        "tests/test_workspace_dock.py"
       ],
-      "note": "Common source bootstrap and compatibility guard published; five selected exact-blob local unit tests and real isolated venv probe passed. Six-job clean-install matrix not yet verified. GUI/native model, signed installer and physical acceptance remain open."
+      "note": "Common source bootstrap, first-run single-operation lifecycle and settings search/draft-save path published; previous pass 182 limited Linux offline evidence retained. Fresh clean-install and UI/runtime/i18n regressions pending; native POSIX runtime, GUI/physical acceptance and real network settings remain incomplete."
     }
   ],
   "coordination": {
-    "expected_ref": "0582d4fda89977f07e4e551118b983222d6da064",
+    "expected_ref": "4f611a17201b68d1a6a335fcb4d09610c00c5d13",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
