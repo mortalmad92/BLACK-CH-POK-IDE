@@ -32,7 +32,10 @@ from .tool_protocol import Code
 from . import workspace as ws
 
 LOG = logging.getLogger("blackchpok.tools")
-_READ_FILE_HINT = "Для змін використовуй edit_file(path, start_line, end_line, new_string)"
+_READ_FILE_HINT = "Для змін використовуй edit_file(path, start_line, end_line, new_string, expected_sha256)"
+_READ_DEFAULT_LINES = 200
+_READ_MAX_LINES = 400
+_READ_MAX_CHARS = 32000
 
 
 @dataclass(frozen=True)
@@ -655,27 +658,44 @@ class ToolRegistry:
             record_block("skill-read", ("skill-use-reviewed-reader",))
             raise ToolError("Guardian: use read_skill for reviewed skill content.",
                             code=Code.PERMISSION_DENIED.value)
-        content, _encoding = ws.read_text_file(target)
+        content, _encoding, revision = ws.read_text_revision(target)
         if raw and int(start_line or 1) == 1 and not int(end_line or 0):
             self._show_in_editor(target, content, "open")
             return content
-        lines = content.splitlines()
+        # Match point-edit line semantics (CR/LF only), not Unicode paragraph
+        # separators inside source strings.
+        lines = content.split("\n")
+        if lines[-1] == "":
+            lines.pop()
         rel = ws.relative_to_root(self.root, target)
         if not lines:
             self._show_in_editor(target, content, "open")
-            return f"# {rel} (0 рядків)\n(файл порожній)"
+            return f"# {rel} (0 рядків) | sha256={revision}\n(файл порожній)"
         start = max(1, int(start_line or 1))
-        end = int(end_line or 0) or len(lines)
-        end = min(end, len(lines))
+        end = int(end_line or 0) or (start + _READ_DEFAULT_LINES - 1)
+        end = min(end, len(lines), start + _READ_MAX_LINES - 1)
         if start > len(lines):
             raise ToolError(f"У файлі лише {len(lines)} рядків, а запитано з {start}.")
         if start > end:
             raise ToolError(f"Порожній діапазон рядків: {start}–{end}")
-        body = "\n".join(f"{n:>5} | {lines[n - 1]}" for n in range(start, end + 1))
-        if end < len(lines):
-            body += f"\n… (файл має {len(lines)} рядків, показано до {end})"
+        shown = []
+        chars = 0
+        last = start - 1
+        for n in range(start, end + 1):
+            row = f"{n:>5} | {lines[n - 1]}"
+            if chars + len(row) + 1 > _READ_MAX_CHARS:
+                if not shown:
+                    shown.append(row[:_READ_MAX_CHARS] + "… [line truncated; not an exact preimage]")
+                    last = n
+                break
+            shown.append(row)
+            chars += len(row) + 1
+            last = n
+        body = "\n".join(shown)
+        if last < len(lines):
+            body += f"\n… (файл має {len(lines)} рядків; далі read_file(start_line={last + 1}))"
         self._show_in_editor(target, content, "open")
-        return f"# {rel} ({len(lines)} рядків) | {_READ_FILE_HINT}\n{body}"
+        return f"# {rel} ({len(lines)} рядків) | sha256={revision} | {_READ_FILE_HINT}\n{body}"
 
     def _guardian_write_target(self, path: str) -> Path:
         from .guardian_integrity import protected_write
@@ -685,7 +705,8 @@ class ToolRegistry:
                             details={"not_executed": True, "guardian_blocked": True})
         return target
 
-    def write_file(self, path: str, content: str) -> str:
+    def write_file(self, path: str, content: str, *, allow_full_rewrite: bool | None = None,
+                   expected_sha256: str = "") -> str:
         target = self._guardian_write_target(path)
         body = content or ""
         rel = ws.relative_to_root(self.root, target)
@@ -713,7 +734,15 @@ class ToolRegistry:
                         f"({len(previous)} символів, тепер {len(body)}). "
                         "Якщо просили ДОПИСАТИ — прочитай файл і допиши "
                         "загублене через edit_file.")
-        ws.write_text_file(target, body)
+        if target.exists() and allow_full_rewrite is not None:
+            if allow_full_rewrite is not True or not expected_sha256:
+                raise ToolError("Existing file: use edit_file or append_file. "
+                                "A deliberate full rewrite requires allow_full_rewrite=true "
+                                "and the exact read_file sha256.",
+                                code=Code.INVALID_ARGUMENTS.value)
+            ws.write_bytes_revision(target, body.encode("utf-8"), expected_sha256=expected_sha256)
+        else:
+            ws.write_text_file(target, body)
         message = (f"Записано {rel} ({len(body)} символів, "
                    f"{len(body.splitlines())} рядків).")
         if lost:
@@ -731,98 +760,41 @@ class ToolRegistry:
         return message
 
     def edit_file(self, path: str, old_string: str = "", new_string: str = "",
-                  replace_all: bool = False, start_line: int = 0, end_line: int = 0) -> str:
+                  replace_all: bool = False, start_line: int = 0, end_line: int = 0,
+                  expected_sha256: str = "") -> str:
+        """Exact UTF-8 delta. Never silently fall back to full rewrite or fuzzy matching."""
+        from . import point_edit
         target = self._guardian_write_target(path)
-        content, _encoding = ws.read_text_file(target)
-        sl = int(start_line or 0)
-        el = int(end_line or 0)
-        if sl > 0:
-            lines_arr = content.splitlines()
-            total = len(lines_arr)
-            if sl > total:
-                raise ToolError(f"У файлі лише {total} рядків, а start_line={sl}.")
-            end_idx = min(total, el if el >= sl else sl)
-            repl_lines = (new_string or "").splitlines()
-            updated_lines = lines_arr[:sl - 1] + repl_lines + lines_arr[end_idx:]
-            updated = "\n".join(updated_lines) + ("\n" if content.endswith("\n") else "")
+        try:
+            raw = ws._read_file(target)
+            revision = point_edit.digest(raw)
+            if expected_sha256 and expected_sha256 != revision:
+                raise ValueError("Stale file revision; read the fragment again")
+            if type(start_line) is not int or type(end_line) is not int or start_line < 0 or end_line < 0:
+                raise ValueError("Invalid line range")
+            if start_line:
+                if old_string or replace_all:
+                    raise ValueError("Choose either a line range or an exact old_string")
+                changes = (point_edit.line_change(raw, start_line, end_line or start_line, new_string),)
+            else:
+                if end_line:
+                    raise ValueError("end_line requires start_line")
+                changes = point_edit.exact_changes(raw, old_string, new_string,
+                                                   replace_all=replace_all)
+            updated_raw = point_edit.apply_changes(raw, changes)
+            updated = updated_raw.decode("utf-8-sig")
             issue = _syntax_issue(target, updated) or _json_issue(target, updated)
-            ws.write_text_file(target, updated)
-            rel = ws.relative_to_root(self.root, target)
-            new_total = len(updated_lines)
-            ctx_s = max(1, sl - 2)
-            ctx_e = min(new_total, sl + len(repl_lines) + 2)
-            ctx_preview = "\n".join(f"{n:>4} | {updated_lines[n-1]}" for n in range(ctx_s, ctx_e + 1))
-            msg = f"Точково оновлено {rel} (рядки {sl}{end_idx} -> {len(repl_lines)} рядк.; тепер у файлі {new_total} рядків):\n{ctx_preview}" 
-            if issue:
-                msg += f"\nУВАГА: синтаксична помилка  {issue}\nВиправ зараз же через edit_file."
-            msg += _ast_note(target, updated)
-            self._show_in_editor(target, updated, "write")
-            return msg
-        if old_string == "":
-            raise ToolError("Вкажи start_line/end_line або непорожній old_string; для нового файлу використай write_file.")
-        ast_symbol = ""
-        count = content.count(old_string)
-        if count == 0 and target.suffix.lower() in (".py", ".pyw", ".pyi"):
-            from . import ast_index
-
-            replaced = ast_index.replace_symbol_source(content, old_string, new_string)
-            if replaced is not None:
-                updated, ast_symbol = replaced
-                issue = _syntax_issue(target, updated) or _json_issue(target, updated)
-                ws.write_text_file(target, updated)
-                message = (f"Оновлено {ws.relative_to_root(self.root, target)}: "
-                           f"AST замінив символ «{ast_symbol}».")
-                if issue:
-                    message += f"\nУВАГА: синтаксична помилка — {issue}"
-                    message += "\nВиправ цей файл зараз же."
-                message += _ast_note(target, updated)
-                self._show_in_editor(target, updated, "write")
-                return message
-        if count == 0:
-            # Точний збіг не знайдено — пробуємо пробачити типові розбіжності
-            # локальних моделей: інші лапки, інші відступи, зайві пробіли.
-            # Раніше будь-яка така дрібниця зривала правку з «фрагмент не
-            # знайдено», і агент змушений був переписувати файл цілком —
-            # а це вже ризик втратити чужий код.
-            matched = _fuzzy_fragment(content, old_string)
-            if matched is None:
-                # ── ПОКАЗУЄМО РЕАЛЬНИЙ ВМІСТ, А НЕ ЛИШЕ «НЕ ЗНАЙДЕНО» ─────
-                # Заміряно живим прогоном ``tools/eval_agent.py --one multi``:
-                # модель 14B вигадала фрагмент («# Додай функцію множення
-                # тут»), якого у файлі немає, діставала «Фрагмент не
-                # знайдено. Прочитай файл ще раз» — і ПОВТОРЮВАЛА ту саму
-                # вигадку, бо не бачила, що насправді у файлі. Завдання
-                # провалювалось, хоч файл був простий.
-                #
-                # Тепер у помилці є справжній вміст (з номерами рядків) і
-                # підказка взяти рядок ЗВІДТИ. Це та сама інформація, яку
-                # модель дістала б окремим ``read_file``, але без витраченого
-                # кроку.
-                lines = content.splitlines()
-                shown = []
-                for index, line in enumerate(lines[:40], start=1):
-                    shown.append(f"{index:>4} | {line}")
-                if len(lines) > 40:
-                    shown.append(f"   … ще {len(lines) - 40} рядків")
-                body = "\n".join(shown)
-                raise ToolError(
-                    f"Фрагмент не знайдено у {path}. "
-                    f"Ось СПРАВЖНІЙ вміст файлу — візьми old_string ЗВІДСИ, "
-                    f"дослівно (разом з відступами):\n{body}")
-            actual, old_string = matched
-            count = content.count(actual)
-            old_string = actual
-        if count > 1 and not replace_all:
-            raise ToolError(f"Фрагмент трапляється {count} разів. Уточни текст або постав replace_all=true.")
-        updated = content.replace(old_string, new_string) if replace_all else content.replace(old_string, new_string, 1)
-        issue = _syntax_issue(target, updated) or _json_issue(target, updated)
-        ws.write_text_file(target, updated)
-        message = f"Оновлено {ws.relative_to_root(self.root, target)}: замін {count if replace_all else 1}."
+            after = ws.write_bytes_revision(target, updated_raw, expected_sha256=revision)
+        except (ValueError, ws.WorkspaceError, OSError) as exc:
+            raise ToolError(str(exc), code=Code.INVALID_ARGUMENTS.value) from exc
+        rel = ws.relative_to_root(self.root, target)
+        # Do not echo the entire replacement or file back into the model.
+        message = (f"Точково оновлено {rel}: замін {len(changes)}; "
+                   f"sha256={after}; reread=verified. "
+                   "Для наступної правки прочитай лише потрібний діапазон.")
         if issue:
-            message += f"\nУВАГА: синтаксична помилка — {issue}"
-            message += "\nВиправ цей файл зараз же."
-        message += _ast_note(target, updated)
-        self._show_in_editor(target, updated, "write")
+            message += f"\nУВАГА: синтаксична помилка — {issue}\nВиправ через edit_file."
+        self._show_in_editor(target, updated.replace("\r\n", "\n").replace("\r", "\n"), "write")
         return message
 
     def append_file(self, path: str, content: str) -> str:
@@ -2180,6 +2152,10 @@ class ToolRegistry:
                             break
             if not _has_kw:
                 args = {k: v for k, v in args.items() if k in _params}
+            if name == "write_file":
+                # Model-originated tool calls must opt in to full replacement;
+                # existing trusted programmatic callers keep their explicit API.
+                args["allow_full_rewrite"] = args.get("allow_full_rewrite") is True
             output = handler(**args)
         except TypeError as exc:
             return ToolResult(False, f"Неправильні аргументи {name}: {exc}",
@@ -2397,14 +2373,14 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "read_file",
-            "description": "Прочитати текст файлу. Діапазон рядків або raw=false повертає перегляд із номерами рядків.",
+            "description": "Read a bounded numbered fragment and exact file sha256. Prefer a small start_line/end_line range; continue only as needed.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "Шлях відносно робочої теки"},
                     "start_line": {"type": "integer", "description": "Перший рядок (1)"},
                     "raw": {"type": "boolean", "description": "Повернути точний текст усього файлу без оформлення. Використовуй без діапазону."},
-                    "end_line": {"type": "integer", "description": "Останній рядок (0 = до кінця)"},
+                    "end_line": {"type": "integer", "description": "Last line inclusive; 0 = next 200 lines; bounded output"},
                 },
                 "required": ["path"],
             },
@@ -2414,12 +2390,14 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "write_file",
-            "description": "Створити або повністю перезаписати файл. Стара версія зберігається як .bak.",
+            "description": "Create a new file. For existing code use edit_file, not a whole-file rewrite. A deliberate rewrite requires explicit opt-in and exact revision.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string"},
-                    "content": {"type": "string", "description": "Повний новий вміст файлу"},
+                    "content": {"type": "string", "description": "Complete new file content"},
+                    "allow_full_rewrite": {"type": "boolean", "description": "Explicit deliberate replacement of existing file only"},
+                    "expected_sha256": {"type": "string", "description": "Exact current read_file sha256 for deliberate rewrite"},
                 },
                 "required": ["path", "content"],
             },
@@ -2429,7 +2407,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "edit_file",
-            "description": "Точкове редагування коду БЕЗ перезапису всього файлу. Передай start_line + end_line + new_string (найекономніше за токенами) АБО old_string + new_string.",
+            "description": "Preferred existing-code edit. Read only the target fragment, send start_line/end_line/new_string plus read_file sha256, OR exact old_string/new_string. Unchanged UTF-8 bytes preserved; no fuzzy or full-file fallback.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -2438,7 +2416,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "end_line": {"type": "integer", "description": "Кінцевий рядок (включно) для точкової заміни"},
                     "old_string": {"type": "string", "description": "Точний старий фрагмент (якщо не вказано start_line)"},
                     "new_string": {"type": "string", "description": "Новий код для вставки"},
-                    "replace_all": {"type": "boolean", "description": "Замінити всі входження"},
+                    "replace_all": {"type": "boolean", "description": "Explicitly replace all exact occurrences"},
+                    "expected_sha256": {"type": "string", "description": "Exact revision from read_file; reject stale edits"},
                 },
                 "required": ["path", "new_string"],
             },

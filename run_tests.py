@@ -51,6 +51,7 @@ GROUPS = {
     "runtime": (
         "test_agent_runtime.py",
         "test_install_ide.py",
+        "test_point_edit.py",
         "test_runtime_posix_install.py",
         "test_gpu_fabric.py",
         "test_mcp_route_integrity.py",

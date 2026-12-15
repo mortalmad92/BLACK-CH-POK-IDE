@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import fnmatch
+from hashlib import sha256
 import logging
 import os
 import re
@@ -159,7 +160,8 @@ def _existing(path):
     return info
 
 
-def read_text_file(path: Path | str) -> tuple[str, str]:
+def read_text_revision(path: Path | str) -> tuple[str, str, str]:
+    """Return display text and the digest of the exact same raw read."""
     path = Path(path)
     if not path.exists():
         raise WorkspaceError(f"Файл не знайдено: {path}")
@@ -177,7 +179,12 @@ def read_text_file(path: Path | str) -> tuple[str, str]:
     content, encoding = decode_bytes(raw)
     if "\x00" in content:
         raise WorkspaceError("Це бінарний файл.")
-    return content.replace("\r\n", "\n").replace("\r", "\n"), encoding
+    return content.replace("\r\n", "\n").replace("\r", "\n"), encoding, sha256(raw).hexdigest()
+
+
+def read_text_file(path: Path | str) -> tuple[str, str]:
+    content, encoding, _ = read_text_revision(path)
+    return content, encoding
 
 
 def safe_join(root: Path | str, relative: str) -> Path:
@@ -219,6 +226,38 @@ def write_text_file(path: Path | str, content: str) -> None:
         _atomic_bytes(path,raw,expected=original)
     except OSError as exc:
         raise WorkspaceError(f"Не вдалось записати {path.name}: {exc}") from exc
+
+
+def write_bytes_revision(path: Path | str, raw: bytes, *, expected_sha256: str) -> str:
+    """Preserve exact bytes and reject a stale preimage before the atomic write.
+
+    This is a cooperative revision fence, not a filesystem sandbox or an
+    atomic compare-and-swap against hostile external writers.
+    """
+    path = Path(path)
+    if (type(raw) is not bytes or len(raw) > MAX_READ_BYTES
+            or type(expected_sha256) is not str
+            or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256)):
+        raise WorkspaceError("Invalid bounded revision write")
+    try:
+        original = _existing(path)
+        if original is None:
+            raise WorkspaceError("File no longer exists")
+        old = _read_file(path)
+        if (sha256(old).hexdigest() != expected_sha256
+                or _revision(path.lstat()) != _revision(original)):
+            raise WorkspaceError("File revision changed; read the fragment again")
+        if raw == old:
+            return expected_sha256
+        backup = backup_path(path)
+        _atomic_bytes(backup, old, expected=_existing(backup))
+        _atomic_bytes(path, raw, expected=original)
+        observed = _read_file(path)
+        if observed != raw:
+            raise WorkspaceError("Edited file changed during readback; inspect current revision")
+        return sha256(observed).hexdigest()
+    except OSError as exc:
+        raise WorkspaceError(f"Revision write failed: {path.name}") from exc
 
 
 # --------------------------------------------------------------------------- #

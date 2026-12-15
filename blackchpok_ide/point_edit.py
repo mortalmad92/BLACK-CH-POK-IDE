@@ -29,22 +29,30 @@ def text_bytes(data: bytes, *, limit=MAX_FILE) -> bytes:
 def _lines(base: bytes):
     text_bytes(base)
     start = len(BOM) if base.startswith(BOM) else 0
-    spans = []
     for match in _EOL.finditer(base, start):
-        spans.append((start, match.start(), match.end()))
+        yield start, match.start(), match.end()
         start = match.end()
     if start < len(base):
-        spans.append((start, len(base), len(base)))
-    return spans
+        yield start, len(base), len(base)
+
+
+def _range(base, start, end):
+    if (type(start) is not int or type(end) is not int
+            or not 1 <= start <= end):
+        raise ValueError("Invalid line range")
+    left = None
+    for number, (a, b, c) in enumerate(_lines(base), 1):
+        if number == start:
+            left = a
+        if number == end:
+            return left, b, c
+    raise ValueError("Line range outside current revision")
 
 
 def line_span(base: bytes, start: int, end: int):
     """Absolute byte range, including the selected lines' own terminators."""
-    spans = _lines(base)
-    if (type(start) is not int or type(end) is not int
-            or not 1 <= start <= end <= len(spans)):
-        raise ValueError("Line range outside current revision")
-    return spans[start - 1][0], spans[end - 1][2]
+    left, _, right = _range(base, start, end)
+    return left, right
 
 
 def _replacement(value: str) -> bytes:
@@ -55,10 +63,9 @@ def _replacement(value: str) -> bytes:
 
 def line_change(base: bytes, start: int, end: int, new_string: str):
     """Compute one edit, preserving BOM and untouched mixed line endings."""
-    left, right = line_span(base, start, end)
-    spans = _lines(base)
+    left, last_body, right = _range(base, start, end)
     raw = _replacement(new_string)
-    old_tail = base[spans[end - 1][1]:right]
+    old_tail = base[last_body:right]
     first = _EOL.search(base[left:right])
     style = first.group() if first else b"\n"
     if raw:
