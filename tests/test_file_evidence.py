@@ -70,6 +70,48 @@ class FileEvidenceTests(unittest.TestCase):
         self.assertIsNone(verified_diff(self.root, "../main.py", "", after.digest,
                                         created=True))
 
+    def test_internal_symlink_is_not_mutation_evidence(self):
+        self.file.write_bytes(b"original")
+        alias=self.root/"alias.py"
+        try:
+            alias.symlink_to(self.file)
+        except (OSError,NotImplementedError):
+            self.skipTest("Symlink creation unavailable")
+        real=self.snap()
+        state=snapshot(self.root,"alias.py")
+        self.assertEqual(state.state,"unavailable")
+        self.assertFalse(describe_change(state,state)["change_verified"])
+        self.assertIsNone(verified_diff(self.root,"alias.py","",real.digest,created=True))
+
+    def test_linked_backup_is_not_diff_evidence(self):
+        from hashlib import sha256
+        self.file.write_bytes(b"new")
+        old=self.root/"old.py"
+        old.write_bytes(b"old")
+        try:
+            self.file.with_suffix(".py.bak").symlink_to(old)
+        except (OSError,NotImplementedError):
+            self.skipTest("Symlink creation unavailable")
+        self.assertIsNone(verified_diff(self.root,"main.py",sha256(b"old").hexdigest(),
+                                        self.snap().digest))
+
+    def test_hardlink_alias_refused(self):
+        import os
+        self.file.write_bytes(b"fixture")
+        try:
+            os.link(self.file,self.root/"alias.py")
+        except (OSError,NotImplementedError):
+            self.skipTest("Hardlink unavailable")
+        self.assertEqual(self.snap().state,"unavailable")
+        self.assertEqual(snapshot(self.root,"alias.py").state,"unavailable")
+
+    def test_invalid_budget_and_ambiguous_path_fail_closed(self):
+        self.file.write_bytes(b"fixture")
+        for limit in (-1,True,1.5,2):
+            self.assertEqual(snapshot(self.root,"main.py",max_bytes=limit).state,"unavailable")
+        self.assertEqual(snapshot(self.root,"other/../main.py").state,"unavailable")
+        self.assertEqual(snapshot(self.root,"main.py",max_bytes=7).state,"present")
+
     def test_diff_bound(self):
         from unittest.mock import patch
         self.file.write_text("print(123)", encoding="utf-8")
