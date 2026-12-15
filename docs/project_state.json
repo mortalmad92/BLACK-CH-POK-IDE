@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 4,
-  "updated_at": "2026-12-15T22:59:58Z",
-  "last_code_sha": "e46ac5c0e040e9dea9df23ca4bccb3991f4a2734",
+  "updated_at": "2026-12-15T23:08:38Z",
+  "last_code_sha": "8b7a3845080a92bd44409a5f7005d685d32d742a",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -2791,6 +2791,65 @@
       "skips": null,
       "observed_at": "2026-12-15T22:59:58Z",
       "summary": "Inventory of 15 surfaces; optional ML-KEM-768 and dual Ed25519+ML-DSA-65 ephemeral probe and fail-closed review signatures; verified owner UI displays pending inventory. No actual PQ TLS, peer provisioning, chain migration or production activation. Four new PQ tests authored, not run."
+    },
+    {
+      "id": "security187-explicit-signing",
+      "kind": "implementation",
+      "subject_sha": "3cea3352b61715b81f1727f8676fb2a70747af0c",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3cea3352b61715b81f1727f8676fb2a70747af0c",
+      "scope": [
+        "OWNER-MEMBER-CABINETS",
+        "SEC-01",
+        "CHAIN-04",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "PR45 source candidate, integrated tests pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-15T23:08:38Z",
+      "summary": "Explicit treasury versus member signing, backend chat/transfer authenticator verification, QR quiet zone and full matrix, fixed chat broadcast and regression fixture corrections. No transaction executed on real ledger."
+    },
+    {
+      "id": "security187-pq-policy-local",
+      "kind": "manual",
+      "subject_sha": "a43a011535deb19a30eae82d99d139ebfb7ed0d6",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/a43a011535deb19a30eae82d99d139ebfb7ed0d6",
+      "scope": [
+        "GLOBAL-PQ-MIGRATION",
+        "NET-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Linux x86_64"
+      ],
+      "environment": "Python 3.13.5, OpenSSL 3.5.5, cryptography 46.0.4; exact blobs e82176963db7c9688384e814587884829ce01b0f and 9dba710cfea8252796ab653aa14187f221fcb4db",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-15T23:08:38Z",
+      "summary": "Six offline PQ policy fixtures passed in 0.051 s. Probe returned UNAVAILABLE for ML-KEM and dual signatures; synthetic group tests are not real hybrid TLS evidence. Strict CodeMesh testnet transport guards published, loopback integration fixture pending."
+    },
+    {
+      "id": "installer187-windows-stage",
+      "kind": "implementation",
+      "subject_sha": "8b7a3845080a92bd44409a5f7005d685d32d742a",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/8b7a3845080a92bd44409a5f7005d685d32d742a",
+      "scope": [
+        "IDE-CROSS-PLATFORM-INSTALLER",
+        "IDE-05",
+        "IDE-07",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "PR45 source candidate; no physical Windows loader/GUI execution",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-15T23:08:38Z",
+      "summary": "Fresh Windows install stages verified ZIP bundle and requires loader probe; populated target preserved, destructive flatten removed, automatic upgrade disabled pending recoverable transaction. Two new tests authored; integrated CI pending."
     }
   ],
   "requirements": [
@@ -4058,8 +4117,8 @@
         "IDE-07",
         "QA-01"
       ],
-      "next_action": "Verify exact-head installer, UI, i18n and runtime CI; test official Linux/macOS runtime downloads, real first-run GUI and model/ABI readiness; finish Windows transactional runtime upgrade and POSIX process ownership. Continue NeuralMesh consent/cache/transport and owner-first GPU arbitration from the pending work item.",
-      "blocker": "Five isolated POSIX archive fixtures passed locally; full checkout DNS unresolved and new integrated regressions/clean-install matrix pending. Official binary compatibility, GPU, embedded native ABI, first-run GUI, Windows AMSI and production acceptance remain open. No real network contribution or payments.",
+      "next_action": "Verify exact-head installer/runtime CI, official Windows ZIP and Linux/macOS TAR layout, real first-run/ABI/model GPU probe. Implement recoverable versioned upgrade and ownership fences before re-enabling updates; preserve existing runtime and Guardian fail closed.",
+      "blocker": "Five prior isolated POSIX archive fixtures passed; Windows fresh-install staging and loader probe published, automatic upgrades disabled on all OS until safe recovery exists. Official archives and physical GUI/model/GPU/AMSI not accepted. Full checkout DNS unresolved.",
       "evidence_ids": [
         "installer182-source",
         "installer182-local-offline",
@@ -4069,7 +4128,8 @@
         "setup184-prior-all-suite",
         "setup184-prior-desktop-blocker",
         "setup184-posix-archive-offline",
-        "setup184-runtime-install-implementation"
+        "setup184-runtime-install-implementation",
+        "installer187-windows-stage"
       ],
       "affected_paths": [
         "tools/install_ide.py",
@@ -4151,16 +4211,19 @@
         "IDE-08",
         "QA-01"
       ],
-      "next_action": "Verify exact-head CI and physical QR/TOTP/Google Drive login and reconnect; check stale results, separate role controls, wallet mutation races and explicit personal/treasury signing routes; complete background I/O and member/owner session fences. Resume other independent packages in rotation.",
-      "blocker": "Source published; physical GUI/Drive, bound Authenticator, lifecycle and full security regression tests pending; no absolute OS-level isolation claim.",
+      "next_action": "Verify exact-head blockchain/UI CI and physical OWNER/MEMBER QR/TOTP/Drive; exercise personal and explicit treasury transfers using disposable fixtures only. Finish member/owner session lifetimes, asynchronous send/enrollment, atomic wallet mutation and recovery. Preserve legacy ledger and keys; no production migration.",
+      "blocker": "Explicit signing routes and QR/broadcast fixes published; integrated tests and physical GUI pending. Legacy treasury-address users without an independent MEMBER wallet require deliberate recovery/migration, not automatic identity replacement. Backend chat legacy signature format, OS ACLs and full session concurrency still open.",
       "evidence_ids": [
-        "security186-owner-member-implementation"
+        "security186-owner-member-implementation",
+        "security187-explicit-signing"
       ],
       "affected_paths": [
         "blackchpok_ide/wallet_dialog.py",
         "blackchpok_ide/main_window.py",
         "tests/test_owner_authorization.py",
-        "tests/test_crypto_ui.py"
+        "tests/test_crypto_ui.py",
+        "blackchpok_ide/swarm_mesh.py",
+        "tests/test_2fa_binding_protocol.py"
       ]
     },
     {
@@ -4183,20 +4246,23 @@
         "LIGHT-01",
         "QA-01"
       ],
-      "next_action": "Validate supported crypto backend and test vectors; build independently pinned hybrid identities and versioned testnet transport with verified hybrid TLS and downgrade refusal; migrate one surface at a time with ledger/history/key recovery and cross-platform gates.",
-      "blocker": "Local backend lacks ML-DSA API; no real PQ TLS negotiation or peer enrollment, no consensus migration/production activation. New fixtures and exact-head CI pending.",
+      "next_action": "Validate actual supported cryptography and Python TLS group observer in isolated CI; run positive/negative real hybrid handshakes on target platforms, stage versioned independently pinned hybrid peer signatures and downgrade-resistant enrollment. No live network activation.",
+      "blocker": "Six exact-blob offline policy tests passed. Python 3.13.5/OpenSSL 3.5.5/cryptography 46.0.4 local probe reports UNAVAILABLE for both PQ primitives and no TLS group observer. Actual hybrid key exchange/identity, real CodeMesh testnet, consensus migration and production remain unverified.",
       "evidence_ids": [
-        "security186-pq-review-implementation"
+        "security186-pq-review-implementation",
+        "security187-pq-policy-local"
       ],
       "affected_paths": [
         "blackchpok_ide/pq_migration.py",
         "blackchpok_ide/wallet_dialog.py",
         "tests/test_pq_migration.py",
-        "run_tests.py"
+        "run_tests.py",
+        "blackchpok_ide/codemesh_transport.py",
+        "tests/test_codemesh_network.py"
       ]
     }
   ],
-  "active_work_item": "OWNER-MEMBER-CABINETS",
+  "active_work_item": "GLOBAL-PQ-MIGRATION",
   "partial_work": [
     {
       "work_item": "DOCS-PUBLISH-FULL",
@@ -4252,7 +4318,7 @@
         "blackchpok_ide/runtime_posix_install.py",
         "tests/test_runtime_posix_install.py"
       ],
-      "note": "Common source bootstrap, wizard and settings, official release digest/size admission and staged POSIX first-install candidate published. Five exact-blob offline POSIX fixtures passed; prior 1580-test Windows suite passed with six skips; WindowsDesktopSmoke still failed AMSI. Full source installer, real binary/model, GUI, embedded ABI, GPU and Windows transactional update remain partial; network settings not activated."
+      "note": "Common source bootstrap, wizard and settings, official release digest/size admission and staged POSIX first-install candidate published. Five exact-blob offline POSIX fixtures passed; prior 1580-test Windows suite passed with six skips; WindowsDesktopSmoke still failed AMSI. Full source installer, real binary/model, GUI, embedded ABI, GPU and Windows transactional update remain partial; network settings not activated. Pass 187: entire Windows verified ZIP bundle staged before publication, compatibility probe and empty-target guard, no destructive flatten/overwrite; automatic upgrades temporarily unavailable for populated runtimes. Two new integration fixtures authored, not executed."
     },
     {
       "work_item": "GLOBAL-POINT-EDIT",
@@ -4281,9 +4347,11 @@
         "blackchpok_ide/wallet_dialog.py",
         "blackchpok_ide/main_window.py",
         "tests/test_owner_authorization.py",
-        "tests/test_crypto_ui.py"
+        "tests/test_crypto_ui.py",
+        "blackchpok_ide/swarm_mesh.py",
+        "tests/test_2fa_binding_protocol.py"
       ],
-      "note": "Separate modeless owner window, fail-closed UI grant, member and chain-chat access, async routine Drive I/O and bound login cache published. Full GUI, QR/PIN/phrase paths, concurrency, session and OS-level key access verification pending."
+      "note": "Separate modeless owner window, fail-closed UI grant, member and chain-chat access, async routine Drive I/O and bound login cache published. Full GUI, QR/PIN/phrase paths, concurrency, session and OS-level key access verification pending. Pass 187: member transfer/chat no longer auto-select treasury; separate explicit OWNER transfer, backend chat authenticator check, unclipped QR with four-module quiet zone, fixed chat broadcast reference. No physical acceptance; legacy treasury-only member route intentionally denied."
     },
     {
       "work_item": "GLOBAL-PQ-MIGRATION",
@@ -4292,13 +4360,15 @@
         "blackchpok_ide/pq_migration.py",
         "blackchpok_ide/wallet_dialog.py",
         "tests/test_pq_migration.py",
-        "run_tests.py"
+        "run_tests.py",
+        "blackchpok_ide/codemesh_transport.py",
+        "tests/test_codemesh_network.py"
       ],
-      "note": "Review-only PQ inventory, dual-signature validation/probe and owner UI published; no live protocol changed. Actual primitive and negotiated TLS, versioned hybrid testnet, keys and historical ledger migration remain open."
+      "note": "Review-only PQ inventory, dual-signature validation/probe and owner UI published; no live protocol changed. Actual primitive and negotiated TLS, versioned hybrid testnet, keys and historical ledger migration remain open. Pass 187: strict optional CodeMesh testnet client/server guard requires observed fresh TLS 1.3 X25519MLKEM768 handshake before application data. Six local exact-blob policy tests passed; actual PQ primitives unavailable locally. No live PQ authentication or network migration."
     }
   ],
   "coordination": {
-    "expected_ref": "e46ac5c0e040e9dea9df23ca4bccb3991f4a2734",
+    "expected_ref": "8b7a3845080a92bd44409a5f7005d685d32d742a",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
