@@ -300,7 +300,8 @@ class OwnerOperationDialogTests(unittest.TestCase):
                 ("transfer", self.chain.transfer, {"recipient": "fixture", "amount": 2})):
             self.ask_owner_credentials.return_value = (self.revision, self.digest, self.phrase)
             self.assertIs(self.invoke(operation, **params), method.return_value)
-            method.assert_called_once_with(**params, totp_code="123456",
+            extra = {"owner_treasury": True} if operation == "transfer" else {}
+            method.assert_called_once_with(**params, **extra, totp_code="123456",
                 encrypted_owner=(self.revision, self.digest, self.phrase))
 
     def test_explicit_legacy_choice_does_not_prompt_for_owner_phrase(self):

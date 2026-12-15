@@ -334,6 +334,22 @@ class LoopbackTLSRegression(unittest.TestCase):
                 self.transport(port,identity=Ed25519PrivateKey.generate()).exchange("status",body)
             self.assertEqual(calls,[body])
 
+    def test_strict_hybrid_route_never_sends_body_after_downgrade(self):
+        from unittest.mock import patch
+        body = canonical({"job": D})
+        store = TransferStore(self.path,manifest=D,recipient=self.b)
+        calls = []
+        # Synthetic policy fault injection over actual loopback TLS. This
+        # checks the placement of the guard, not a real PQ handshake.
+        with self.listening(store,lambda h,b: True,lambda h,b: calls.append(b) or b"ok") as port:
+            with patch("blackchpok_ide.codemesh_transport.require_hybrid_tls_context"), patch(
+                    "blackchpok_ide.codemesh_transport.require_hybrid_tls_socket",
+                    side_effect=PermissionError("synthetic downgrade")) as guard:
+                with self.assertRaises(PermissionError):
+                    self.transport(port,require_hybrid_tls=True).exchange("status",body)
+                guard.assert_called_once()
+        self.assertEqual(calls, [])
+
     def test_client_refuses_mutated_tls_policy_before_connect(self):
         import ssl
         from unittest.mock import patch

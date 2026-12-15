@@ -21,6 +21,7 @@ from threading import Timer
 from time import monotonic, time
 
 from .codemesh_protocol import canonical, digest_value, integer
+from .pq_migration import require_hybrid_tls_context, require_hybrid_tls_socket
 from .codemesh_wire import (MAX_BODY, MAX_FRAME, open_frame, public_key_hex, seal,
                             _strict_json, validate_trusted_keys)
 
@@ -52,10 +53,15 @@ def _interrupt_socket(connected):
 
 class TestnetClient:
     def __init__(self, *, host, port, tls, certificate_digest, identity,
-                 peer_key, manifest, network="testnet", timeout=5):
+                 peer_key, manifest, network="testnet", timeout=5, require_hybrid_tls=False):
         if network != "testnet":
             raise ValueError("Only controlled testnet transport is enabled")
         _require_verified_tls(tls)
+        if type(require_hybrid_tls) is not bool:
+            raise ValueError("Explicit hybrid TLS policy must be boolean")
+        if require_hybrid_tls:
+            require_hybrid_tls_context(tls)
+        self.require_hybrid_tls = require_hybrid_tls
         if (type(host) is not str or not host or len(host) > 253
                 or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in host)
                 or any(ch in host for ch in "/\\@?#")):
@@ -147,6 +153,8 @@ class TestnetClient:
 
     def _exchange(self, kind, body, request, privacy):
         _require_verified_tls(self.tls)
+        if self.require_hybrid_tls:
+            require_hybrid_tls_context(self.tls)
         deadline = monotonic() + self.timeout
         now = int(time())
         header, raw = seal(self.identity, network=self.network, manifest=self.manifest,
@@ -170,6 +178,8 @@ class TestnetClient:
             if not certificate or sha256(certificate).hexdigest() != self.pin:
                 raise PermissionError("Peer TLS certificate pin mismatch")
             _require_verified_tls(self.tls)
+            if self.require_hybrid_tls:
+                require_hybrid_tls_socket(connected)
             self._authorize_outgoing(kind,body,request,privacy)
             _remaining(deadline)
             conn.request("POST", PATH, body=raw, headers={
@@ -243,6 +253,8 @@ def testnet_handler(*, identity, manifest, trusted_keys, replay_store, authorize
             self._input_timer.start()
             try:
                 self.request.do_handshake()
+                if getattr(self.server, "require_hybrid_tls", False):
+                    require_hybrid_tls_socket(self.request)
                 super().setup()
             except BaseException:
                 self._stop_input_timer()
@@ -337,7 +349,7 @@ def testnet_handler(*, identity, manifest, trusted_keys, replay_store, authorize
     return Handler
 
 
-def loopback_server(port, tls, handler, *, request_timeout=5):
+def loopback_server(port, tls, handler, *, request_timeout=5, require_hybrid_tls=False):
     """Manual loopback-only TLS listener; caller owns serve/stop lifecycle.
 
     Single connection at a time by design. Incoming TLS/HTTP has a total
@@ -350,8 +362,13 @@ def loopback_server(port, tls, handler, *, request_timeout=5):
         raise ValueError("Invalid listener port")
     if type(request_timeout) not in (int, float) or not 0 < request_timeout <= 15:
         raise ValueError("Invalid incoming request timeout")
+    if type(require_hybrid_tls) is not bool:
+        raise ValueError("Explicit hybrid TLS policy must be boolean")
+    if require_hybrid_tls:
+        require_hybrid_tls_context(tls)
     server = HTTPServer(("127.0.0.1", port), handler, bind_and_activate=False)
     server.request_timeout = request_timeout
+    server.require_hybrid_tls = require_hybrid_tls
     try:
         server.server_bind()
         server.socket = tls.wrap_socket(server.socket, server_side=True,

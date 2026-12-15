@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from hashlib import sha256
 import hmac
+import ssl
 
 HYBRID_SUITE = "Ed25519+ML-DSA-65"
 TLS_GROUP = "X25519MLKEM768"
@@ -89,6 +90,36 @@ def probe():
     elif result["ml_kem_768"] or result["hybrid_signature"]:
         result["status"] = "PARTIAL_REVIEW_ONLY"
     return result
+
+
+def require_hybrid_tls_context(context):
+    """Strict testnet policy. Refuse runtimes that cannot observe the group."""
+    if not isinstance(context, ssl.SSLContext):
+        raise ValueError("Explicit TLS context required")
+    if not callable(getattr(ssl.SSLSocket, "group", None)):
+        raise PermissionError("Negotiated TLS group is not observable on this runtime")
+    if context.minimum_version != ssl.TLSVersion.TLSv1_3:
+        raise PermissionError("Hybrid testnet requires minimum TLS 1.3")
+    groups = getattr(context, "get_groups", None)
+    if not callable(groups) or TLS_GROUP.casefold() not in {
+            name.casefold() for name in groups() if isinstance(name, str)}:
+        raise PermissionError("Hybrid TLS group is not available in configured context")
+
+
+def require_hybrid_tls_socket(connection):
+    """Check the actual handshake before sending or admitting application data.
+
+    TLS cipher name, library version and configured groups alone are not proof.
+    Resumed sessions are refused until their key exchange can be evidenced.
+    """
+    group = getattr(connection, "group", None)
+    if (not callable(group) or connection.version() != "TLSv1.3"
+            or getattr(connection, "session_reused", True) is not False):
+        raise PermissionError("Fresh observable TLS 1.3 handshake required")
+    negotiated = group()
+    if not isinstance(negotiated, str) or negotiated.casefold() != TLS_GROUP.casefold():
+        raise PermissionError("Hybrid TLS downgrade or unknown negotiated group")
+    return TLS_GROUP
 
 
 def migration_inventory():
