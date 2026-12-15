@@ -139,7 +139,7 @@ class RuntimeArchiveTests(unittest.TestCase):
                     destination.write_bytes(b"corrupt")
                     return True
             return Fake()
-        with patch.object(self.runtime, "Download", side_effect=fake_download), \\
+        with patch.object(self.runtime, "Download", side_effect=fake_download), \
                 patch.object(job, "_extract") as extract:
             with self.assertRaisesRegex(self.runtime.EngineError, "SHA-256"):
                 job._fetch_and_extract(self.asset())
