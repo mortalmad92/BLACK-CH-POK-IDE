@@ -64,6 +64,10 @@ def build(repo,output):
         body=read_source(repo,relative)
         verify_imports(relative,body)
         payload[relative]=body
+    # Byte-identical shared Light Node verifier; no spending-key implementation.
+    payload["blackchpok_light/__init__.py"]=b'"""Shared offline reward review protocol."""\n'
+    for name in ("reward_binding.py","file_io.py"):
+        payload["blackchpok_light/"+name]=read_source(repo/"light_node"/"blackchpok_light",name)
     with Path(output).open("xb") as stream:
         with zipfile.ZipFile(stream,"w",compression=zipfile.ZIP_DEFLATED) as archive:
             for name,body in sorted(payload.items()):

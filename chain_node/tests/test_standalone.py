@@ -27,6 +27,32 @@ class IndependentChainTests(unittest.TestCase):
             cwd=ROOT,capture_output=True,text=True,timeout=30,check=True)
         self.assertFalse(json.loads(result.stdout)["activation_authorized"])
 
+    def test_shared_reward_review_matches_chain_address_and_never_authorizes_payment(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from blackchpok_light import reward_binding as rb
+        service=Ed25519PrivateKey.generate()
+        wallet=Ed25519PrivateKey.generate()
+        address=swarm_mesh.address_from_pubkey(rb.public_hex(wallet))
+        self.assertEqual(address,rb.address(rb.public_hex(wallet)))
+        with tempfile.TemporaryDirectory() as folder:
+            challenge=Path(folder)/"challenge.json"
+            proof=Path(folder)/"proof.json"
+            def run(*args):
+                return subprocess.run([sys.executable,"-I",str(ROOT/"launch_chain.py"),*args],
+                    cwd=ROOT,capture_output=True,text=True,timeout=30)
+            create=run("reward-challenge","--service-public",rb.public_hex(service),
+                       "--wallet-address",address,"--minute","10","--output",str(challenge))
+            self.assertEqual(create.returncode,0,create.stderr)
+            expected=rb.decode(challenge.read_bytes())
+            proof.write_bytes(rb.canonical(rb.sign_binding(expected,service,wallet)))
+            checked=run("verify-reward-binding","--challenge",str(challenge),
+                "--proof",str(proof),"--minute","10")
+            self.assertEqual(checked.returncode,0,checked.stderr)
+            report=json.loads(checked.stdout)
+            self.assertFalse(report["activation_authorized"])
+            self.assertFalse(report["reward_eligible"])
+            self.assertFalse(report["wallet_operations_authorized"])
+
     def test_real_loopback_health_and_write_refusal(self):
         with tempfile.TemporaryDirectory() as folder:
             directory=Path(folder)/"not-created"

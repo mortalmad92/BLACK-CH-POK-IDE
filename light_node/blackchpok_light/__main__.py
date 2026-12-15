@@ -67,6 +67,12 @@ def main(argv=None):
         command.add_argument("--destination", type=Path, required=True)
         command.add_argument("--expected-address")
 
+    bind = commands.add_parser("reward-bind", help="Sign an offline reward-address review challenge")
+    bind.add_argument("--challenge", type=Path, required=True)
+    bind.add_argument("--service-key", type=Path, required=True)
+    bind.add_argument("--wallet-key", type=Path, required=True)
+    bind.add_argument("--output", type=Path, required=True)
+
     verify = commands.add_parser("verify-draft", help="Verify a review-only draft offline")
     verify.add_argument("--file", type=Path, required=True)
 
@@ -149,6 +155,39 @@ def main(argv=None):
             emit({"status":"DRAFT_SIGNATURE_VERIFIED" if valid else "DRAFT_INVALID",
                   "activation_authorized":False,"broadcast_allowed":False})
             return 0 if valid else 2
+
+        if args.command == "reward-bind":
+            import getpass
+            import sys
+            import warnings
+            from . import reward_binding, wallet, transport
+            from .file_io import read_bytes,publish_new
+            expected=reward_binding.validate_challenge(
+                reward_binding.decode(read_bytes(args.challenge,limit=8192)))
+            if not sys.stdin.isatty():
+                raise PermissionError("Interactive review required.")
+            service_key=transport.load_key(args.service_key)
+            if transport.public_hex(service_key)!=expected["service_public"]:
+                raise PermissionError("Service identity mismatch.")
+            print("Review-only reward destination; no payments or enrollment.")
+            print(json.dumps(expected,indent=2,sort_keys=True))
+            if input("Type BIND to confirm the exact wallet and service identity: ")!="BIND":
+                return 2
+            with warnings.catch_warnings():
+                warnings.simplefilter("error",getpass.GetPassWarning)
+                try:
+                    password=getpass.getpass("Wallet password: ")
+                except getpass.GetPassWarning as exc:
+                    raise PermissionError("Hidden password input unavailable.") from exc
+            try:
+                proof=reward_binding.sign_binding(expected,service_key,
+                                                  wallet.unlock(args.wallet_key,password))
+                publish_new(args.output,reward_binding.canonical(proof))
+            finally:
+                password=None
+            emit({"status":"REVIEW_BINDING_SIGNED","reward_eligible":False,
+                  "activation_authorized":False})
+            return 0
 
         if args.command == "wallet":
             from .cabinet import run

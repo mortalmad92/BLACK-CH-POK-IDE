@@ -52,3 +52,13 @@ finalized state once that protocol is implemented. Existing local health
 and authenticated read-only status are supported; reward issuance, wallet
 balance proofs, transfer submission, network finality and production
 authorization remain blocked. Do not expose the prototype publicly.
+
+## Offline reward address review
+
+    python -I launch_chain.py reward-challenge --service-public HEX --wallet-address ADDRESS --minute 10 --output CHALLENGE.json
+    python -I launch_chain.py verify-reward-binding --challenge CHALLENGE.json --proof PROOF.json --minute 10
+
+Use the local environment Python. Transfer only the public challenge/proof;
+retain the original challenge independently. The minute is a review fixture,
+not a trusted finalized clock. Verification of the dual-key proof is not
+node admission, reward eligibility, a balance proof or payment.

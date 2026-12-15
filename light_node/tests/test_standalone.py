@@ -83,6 +83,42 @@ class StandaloneTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 pack.build(source,first)
 
+    def test_reward_binding_rejects_wrong_wallet_expiry_and_changed_challenge(self):
+        from copy import deepcopy
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from blackchpok_light import reward_binding as rb,wallet
+        service=Ed25519PrivateKey.generate()
+        spending=Ed25519PrivateKey.generate()
+        expected=rb.challenge(rb.public_hex(service),wallet.address(spending),minute=10)
+        proof=rb.sign_binding(expected,service,spending)
+        self.assertTrue(rb.verify_binding(proof,expected_challenge=expected,finalized_minute=10))
+        self.assertFalse(rb.verify_binding(proof,expected_challenge=expected,finalized_minute=25))
+        altered=deepcopy(proof)
+        altered["challenge"]["nonce"]="0"*64
+        self.assertFalse(rb.verify_binding(altered,expected_challenge=expected,finalized_minute=10))
+        with self.assertRaises(PermissionError):
+            rb.sign_binding(expected,service,Ed25519PrivateKey.generate())
+
+    def test_reward_binding_requires_both_keys_and_strict_review_domain(self):
+        from copy import deepcopy
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from blackchpok_light import reward_binding as rb
+        service=Ed25519PrivateKey.generate()
+        spending=Ed25519PrivateKey.generate()
+        expected=rb.challenge(rb.public_hex(service),rb.address(rb.public_hex(spending)),minute=2)
+        proof=rb.sign_binding(expected,service,spending)
+        for field in ("service_signature","wallet_signature"):
+            changed=dict(proof)
+            changed[field]="0"*128
+            self.assertFalse(rb.verify_binding(changed,expected_challenge=expected,finalized_minute=2))
+        with self.assertRaises(ValueError):
+            rb.challenge(rb.public_hex(service),rb.address(rb.public_hex(service)),minute=2)
+        with self.assertRaises(ValueError):
+            rb.decode(b'{"nonce":"a","nonce":"b"}')
+        with self.assertRaises(ValueError):
+            rb.validate_challenge(dict(expected,activation_authorized=True))
+        self.assertFalse(rb.verify_binding(proof,expected_challenge=expected,finalized_minute=True))
+
     def test_missing_profile_key_is_not_replaced_on_start(self):
         with tempfile.TemporaryDirectory() as folder:
             profile=Path(folder)/"profile"

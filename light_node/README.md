@@ -232,3 +232,16 @@ audited identity-admission and minute-settlement policy is required.
 - Version flag and richer structured JSON status emission.
 - **Dual-stack DHT (IPv4 + IPv6)**: BEP-32 `nodes6` / 18-byte peer values, separate family counters, `getaddrinfo` bootstrap resolution.
 - All reward / activation flags remain false. No consensus or spending authority added.
+
+## Reward destination review (offline prototype)
+
+The service and spending key are separate. The Chain creates an exact
+short-lived review challenge containing the service public key and wallet
+address. On Light Node, explicitly inspect and sign it with both keys:
+
+    python -I launch_light_node.py reward-bind --challenge CHALLENGE.json --service-key SERVICE.key --wallet-key WALLET.pem --output PROOF.json
+
+Use the local environment Python. The spending password is requested
+interactively, never sent to Chain. The Chain verifies both signatures and
+the independently retained challenge against a supplied review minute.
+No persistent enrollment, anti-Sybil proof, reward eligibility or minting.

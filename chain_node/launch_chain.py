@@ -18,6 +18,9 @@ def main():
         print(json.dumps({"status":"CHAIN_DEPENDENCIES_READY",
                           "activation_authorized":False,"wallet_operations_authorized":False}))
         return 0
+    if sys.argv[1:2] in (["reward-challenge"],["verify-reward-binding"]):
+        from blackchpok_light.reward_binding import review_cli
+        return review_cli(sys.argv[1:])
     from blackchpok_ide.chain_server import main as cli
     return cli(sys.argv[1:] or ["review"])
 
