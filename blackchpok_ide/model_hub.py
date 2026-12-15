@@ -599,6 +599,7 @@ def latest_runtime_releases(*, limit: int = 5) -> list[dict[str, Any]]:
                     "name": name,
                     "size": int(asset.get("size") or 0),
                     "url": str(asset.get("browser_download_url") or ""),
+                    "digest": str(asset.get("digest") or ""),
                 }
             )
         if assets:
