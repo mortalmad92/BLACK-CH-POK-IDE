@@ -392,7 +392,7 @@ class ModelHubPanel(ttk.Frame):
             self.profile = hw.detect()
         except Exception:  # noqa: BLE001 - залізо не має ламати панель
             return
-        recommendation = hw.recommend(self.profile)
+        recommendation = hw.recommend(rt.managed_hardware_profile(self.profile))
         text = f"{self.profile.summary()}\nРекомендую: {recommendation.label} ({recommendation.approx_gb:.1f} ГБ)"
         self._ui(self.hw_label.configure, text=text)
         self._ui(self.query.set, recommendation.label.replace("Qwen2.5-Coder ", "qwen2.5 coder "))
@@ -838,25 +838,30 @@ class ModelHubPanel(ttk.Frame):
         except OSError:
             pass
         supported = rt.managed_engine_download_supported()
-        self.install_btn.state(["!disabled"] if supported else ["disabled"])
+        can_install = supported and (not installed or rt.managed_engine_upgrade_supported())
+        self.install_btn.state(["!disabled"] if can_install else ["disabled"])
         if installed:
             text = (f"✓ Рушій встановлено{(' · ' + version) if version else ''}"
                     f"{(' · ' + backend.upper()) if backend else ''}\n"
                     f"Тека: {rt.runtime_dir()}")
-            self.install_btn.configure(text="Перевстановити рушій")
+            self.install_btn.configure(text=("Перевстановити рушій" if can_install
+                                             else "Рушій встановлено"))
         elif not supported:
             text = ("Автовстановлення llama.cpp для цієї системи ще недоступне. "
                     "Налаштуйте сумісний локальний сервер у Settings.")
             self.install_btn.configure(text="Автовстановлення недоступне")
         else:
             text = ("Рушій не встановлено. Натисни «Встановити рушій llama.cpp» — "
-                    "IDE сама скачає збірку з GitHub (Vulkan/CUDA/CPU) під твоє залізо.")
+                    "IDE завантажить сумісну збірку з GitHub та звірить SHA-256.")
             self.install_btn.configure(text="Встановити рушій llama.cpp")
         self.engine_label.configure(text=text)
 
     def install_engine(self) -> None:
         if not rt.managed_engine_download_supported():
             self._set_status("Автовстановлення рушія недоступне для цієї системи.")
+            return
+        if rt.engine_installed() and not rt.managed_engine_upgrade_supported():
+            self._set_status("Автоматичне оновлення цього рушія недоступне; чинні файли збережено.")
             return
         if self.install_job is not None and self.install_job.running:
             self._set_status("Встановлення вже йде.")
@@ -875,7 +880,7 @@ class ModelHubPanel(ttk.Frame):
         if job is None:
             return
         task = job.download
-        if task is not None and task.running:
+        if task is not None and job.running:
             state = task.state
             self.progress.configure(value=state.percent)
             if state.speed_text:
@@ -933,8 +938,8 @@ class ModelHubPanel(ttk.Frame):
                 want_ctx = int(getattr(self.settings.engine, "ctx_size", 0) or 0)
             except (AttributeError, TypeError, ValueError):
                 want_ctx = 0
-            fresh = hw.detect(path=Path(path).parent)
-            fitted = hw.fit(fresh, choice, target_ctx=want_ctx)
+            fresh = hw.detect(path=Path(path).parent, force=True)
+            fitted = hw.fit(rt.managed_hardware_profile(fresh), choice, target_ctx=want_ctx)
             if not fitted.fits_memory:
                 raise RuntimeError("Недостатньо доступної пам'яті для запуску моделі.")
             plan = fitted.plan
@@ -1150,7 +1155,7 @@ class ModelHubPanel(ttk.Frame):
 
         ttk.Label(dialog, text=f"{hit.model_id}", style="Header.TLabel").pack(
             anchor="w", padx=12, pady=(10, 2))
-        budget = self.profile.usable_gb
+        budget = rt.managed_hardware_profile(self.profile).usable_gb
         ttk.Label(dialog, text=f"Твоє залізо вміщає приблизно {budget:.0f} ГБ ваг.",
                   style="Panel.TLabel").pack(anchor="w", padx=12, pady=(0, 6))
 
