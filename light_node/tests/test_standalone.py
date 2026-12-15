@@ -66,6 +66,23 @@ class StandaloneTests(unittest.TestCase):
             self.assertFalse(reports[0]["activation_authorized"])
             self.assertTrue((profile/"service.key").exists())
 
+    def test_distribution_contains_only_explicit_public_files(self):
+        import importlib.util
+        import zipfile
+        source=Path(__file__).resolve().parents[1]
+        spec=importlib.util.spec_from_file_location("standalone_pack",source/"package_standalone.py")
+        pack=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pack)
+        with tempfile.TemporaryDirectory() as folder:
+            first=Path(folder)/"first.zip"
+            second=Path(folder)/"second.zip"
+            self.assertEqual(pack.build(source,first),pack.build(source,second))
+            with zipfile.ZipFile(first) as z:
+                self.assertEqual(set(z.namelist()),{"light_node/"+p for p in pack.FILES})
+                self.assertIsNone(z.testzip())
+            with self.assertRaises(FileExistsError):
+                pack.build(source,first)
+
     def test_missing_profile_key_is_not_replaced_on_start(self):
         with tempfile.TemporaryDirectory() as folder:
             profile=Path(folder)/"profile"

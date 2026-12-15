@@ -48,14 +48,33 @@ and unavailable binary wheels may prevent setup. No GPU is necessary.
 
 Copy only the same source folder. From inside it:
 
-    python3 -m venv .venv
-    .venv/bin/python -I -m pip install --only-binary=:all: -r requirements.txt
-    .venv/bin/python -I launch_light_node.py --check
-    .venv/bin/python -I launch_light_node.py start
+    sh start_light_node.sh
+
+For explicit preparation or diagnostics:
+
+    sh start_light_node.sh --setup
+    sh start_light_node.sh --check
+    sh start_light_node.sh --status
+
+No sudo is used. If venv is missing, install it using the OS package manager
+first. A fresh local environment is needed on each OS/architecture.
 
 The profile is separate under the user's OS data directory. `--data-dir`
 selects a different private profile explicitly (use a new nonexisting folder).
 Keep the program and profile separate.
+
+## Portable distribution / Переносний дистрибутив
+
+Build one source archive (Python standard library only):
+
+    python package_standalone.py --output BlackChpok-LightNode.zip
+
+Extract it and copy the resulting `light_node` folder to another machine.
+It contains both launchers and all node sources, but no Python runtime,
+virtual environment or private keys. GitHub Actions builds the same archive
+and tests the extracted folder on Windows, Linux and macOS. The archive is
+platform-neutral source, not a universal executable. ARM/32-bit/legacy OS
+support depends on compatible Python and cryptography wheels.
 
 ## Local trial
 

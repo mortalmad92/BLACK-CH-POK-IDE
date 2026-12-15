@@ -32,10 +32,15 @@ jobs:
       - name: Copy only standalone folder outside repository
         shell: python
         run: |
-          import os, shutil
+          import os, subprocess, sys, zipfile
           from pathlib import Path
-          target=Path(os.environ["RUNNER_TEMP"])/"Standalone Light Node"
-          shutil.copytree("light_node",target)
+          base=Path(os.environ["RUNNER_TEMP"])/"Standalone Light Node"
+          base.mkdir()
+          archive=base/"BlackChpok-LightNode.zip"
+          subprocess.run([sys.executable,"light_node/package_standalone.py","--output",str(archive)],check=True)
+          with zipfile.ZipFile(archive) as z:
+              z.extractall(base)
+          target=base/"light_node"
           with open(os.environ["GITHUB_ENV"],"a",encoding="utf-8") as f:
               f.write(f"LIGHT_STANDALONE={target}\n")
       - name: Windows batch first setup and offline check
@@ -53,8 +58,14 @@ jobs:
         shell: bash
         run: |
           cd "$LIGHT_STANDALONE"
-          python -m venv .venv
-          .venv/bin/python -I -m pip install --only-binary=:all: -r requirements.txt
-          .venv/bin/python -I launch_light_node.py --check
+          sh start_light_node.sh --setup
+          sh start_light_node.sh --check
+          sh start_light_node.sh --status
           .venv/bin/python -I -m pip install .
           .venv/bin/python -I -m unittest discover -s tests -v
+      - name: Upload tested standalone source distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: BlackChpok-LightNode-${{ matrix.os }}-py${{ matrix.python }}
+          path: ${{ runner.temp }}/Standalone Light Node/BlackChpok-LightNode.zip
+          if-no-files-found: error
