@@ -10,6 +10,7 @@ from unittest.mock import patch
 from blackchpok_ide import runtime_posix_install as installer
 
 
+@unittest.skipUnless(os.name == "posix", "POSIX runtime installation fixtures")
 class PosixRuntimeInstallTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
