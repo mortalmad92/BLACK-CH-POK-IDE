@@ -11,6 +11,7 @@ from __future__ import annotations
 from contextlib import closing, contextmanager
 from pathlib import Path
 import sqlite3
+from shutil import disk_usage
 from uuid import uuid4
 
 from .codemesh_protocol import digest_value, integer, identifier
@@ -19,6 +20,21 @@ from .gpu_weight_artifact import WeightArtifact
 # SQLite signed INTEGER; deliberately leave space for arithmetic.
 MAX_STORAGE = 2**60
 MAX_ROWS = 131072
+
+
+def local_free_bytes(root, *, headroom_bytes):
+    """Measure disk space at a trusted, existing local cache directory.
+
+    This is a conservative observation, not a physical filesystem reservation.
+    The caller must still check actual writes, errors and owned staging bytes.
+    """
+    integer(headroom_bytes, 0, MAX_STORAGE)
+    directory = Path(root)
+    if not directory.is_dir():
+        raise ValueError("Existing approved cache directory required")
+    free = disk_usage(directory).free
+    integer(free, 0, MAX_STORAGE)
+    return max(0, free-headroom_bytes)
 
 
 class StorageLedger:
@@ -83,6 +99,53 @@ class StorageLedger:
         with self._write() as db:
             db.execute("UPDATE budget SET ceiling=? WHERE id=1", (ceiling,))
         return self.snapshot()
+
+    def offer(self, artifact, candidates, *, approved_digest, free_bytes, staging_copies=2):
+        """Plan a bounded partial contribution in trusted demand priority order.
+
+        Not a grant or reservation; reserve each selected piece atomically
+        before any I/O, using a fresh disk observation. Transport chunks
+        are not proof of executable tensor coverage.
+        """
+        if type(artifact) is not WeightArtifact:
+            raise ValueError("Pinned artifact required")
+        digest_value(approved_digest)
+        if artifact.digest != approved_digest:
+            raise PermissionError("Unapproved artifact")
+        integer(free_bytes, 0, MAX_STORAGE)
+        integer(staging_copies, 1, 3)
+        if type(candidates) is not tuple or len(candidates)>MAX_ROWS:
+            raise ValueError("Bounded candidate order required")
+        for index in candidates:
+            artifact.size_at(index)
+        if len(set(candidates)) != len(candidates):
+            raise ValueError("Duplicate candidate")
+        with self._write() as db:
+            ceiling, used, reserved, count = self._totals(db)
+            remaining = max(0, min(ceiling-used-reserved, free_bytes-reserved))
+            existing = db.execute("SELECT DISTINCT artifact FROM pieces WHERE model=?",
+                                  (artifact.model_digest,)).fetchall()
+            if any(row[0] != artifact.digest for row in existing):
+                raise PermissionError("Conflicting artifact for model")
+            present = {row[0] for row in db.execute(
+                "SELECT idx FROM pieces WHERE artifact=?", (artifact.digest,))}
+            slots = min(MAX_ROWS-count, len(artifact.chunks)-1-len(present))
+            pieces = []
+            for index in candidates:
+                if len(pieces)>=slots:
+                    break
+                if index in present:
+                    continue
+                size = artifact.size_at(index)
+                peak = size*staging_copies
+                if peak>remaining:
+                    continue
+                pieces.append({"index": index, "bytes": size, "peak_bytes": peak})
+                remaining -= peak
+            return {"artifact_digest": artifact.digest, "pieces": pieces,
+                    "download_bytes": sum(row["bytes"] for row in pieces),
+                    "peak_bytes": sum(row["peak_bytes"] for row in pieces),
+                    "reservation_authorized": False, "execution_authorized": False}
 
     def reserve(self, artifact, index, *, approved_digest, peak_bytes, free_bytes):
         if type(artifact) is not WeightArtifact:

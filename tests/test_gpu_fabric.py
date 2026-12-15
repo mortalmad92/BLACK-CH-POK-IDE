@@ -452,6 +452,54 @@ class StorageLedgerTests(unittest.TestCase):
                                verified_and_staging_removed=True)
             self.assertEqual(ledger.snapshot()["used_bytes"],3)
 
+    def test_offer_follows_demand_within_dynamic_envelope(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from blackchpok_ide.gpu_storage_ledger import StorageLedger
+        with TemporaryDirectory() as root:
+            ledger=StorageLedger(Path(root)/"storage.sqlite")
+            args=dict(approved_digest=self.artifact.digest,free_bytes=100)
+            self.assertEqual(ledger.offer(self.artifact,(0,1,2),**args)["pieces"],[])
+            ledger.set_limit(8)
+            plan=ledger.offer(self.artifact,(1,0,2),**args)
+            self.assertEqual([x["index"] for x in plan["pieces"]],[1,2])
+            self.assertEqual(plan["download_bytes"],4)
+            self.assertEqual(plan["peak_bytes"],8)
+            self.assertFalse(plan["reservation_authorized"])
+            self.assertEqual(ledger.snapshot()["reserved_bytes"],0)
+            ledger.reserve(self.artifact,1,approved_digest=self.artifact.digest,
+                           peak_bytes=6,free_bytes=100)
+            self.assertEqual([x["index"] for x in ledger.offer(
+                self.artifact,(1,0,2),**args)["pieces"]],[2])
+            ledger.set_limit(20)
+            self.assertEqual(len(ledger.offer(self.artifact,(0,1,2),**args)["pieces"]),1)
+            with self.assertRaises(ValueError):
+                ledger.offer(self.artifact,(True,),**args)
+            with self.assertRaises(ValueError):
+                ledger.offer(self.artifact,(1,1),**args)
+
+    def test_disk_observation_preserves_headroom_and_pending_demand(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from unittest.mock import patch
+        from collections import namedtuple
+        from blackchpok_ide.gpu_storage_ledger import StorageLedger, local_free_bytes
+        with TemporaryDirectory() as root:
+            ledger=StorageLedger(Path(root)/"storage.sqlite")
+            ledger.set_limit(100)
+            Usage=namedtuple("Usage","total used free")
+            with patch("blackchpok_ide.gpu_storage_ledger.disk_usage",
+                       return_value=Usage(100,90,10)):
+                self.assertEqual(local_free_bytes(root,headroom_bytes=3),7)
+                self.assertEqual(local_free_bytes(root,headroom_bytes=20),0)
+            ledger.reserve(self.artifact,0,approved_digest=self.artifact.digest,
+                           peak_bytes=6,free_bytes=7)
+            self.assertEqual(ledger.offer(self.artifact,(1,2),
+                approved_digest=self.artifact.digest,free_bytes=7)["pieces"],[])
+            with self.assertRaises(PermissionError):
+                ledger.reserve(self.artifact,1,approved_digest=self.artifact.digest,
+                               peak_bytes=6,free_bytes=7)
+
     def test_exact_range_rejects_full_body_wrong_offset_and_encoding(self):
         from blackchpok_ide.gpu_weight_artifact import verify_range_response
         args=dict(status=206,content_range="bytes 3-5/7",content_encoding=None,
