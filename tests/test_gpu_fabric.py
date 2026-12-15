@@ -540,7 +540,7 @@ class ChunkCacheTests(unittest.TestCase):
         from pathlib import Path
         from blackchpok_ide.gpu_chunk_cache import ChunkCache
         with TemporaryDirectory() as root:
-            cache=ChunkCache(root)
+            cache=ChunkCache(Path(root).resolve())
             with self.assertRaises(PermissionError):
                 cache.reserve(self.model,self.artifact,0,**self.approvals)
             cache.set_limit(20)
@@ -554,7 +554,7 @@ class ChunkCacheTests(unittest.TestCase):
                 cache.store_range(self.model,self.artifact,0,receipt,b"xyz",**self.headers())
             self.assertFalse((Path(root)/(receipt+".piece")).exists())
             cache.store_range(self.model,self.artifact,0,receipt,b"abc",**self.headers())
-            cache=ChunkCache(root)
+            cache=ChunkCache(Path(root).resolve())
             self.assertEqual(cache.ledger.snapshot()["used_bytes"],3)
             self.assertEqual(cache.read_verified(self.model,self.artifact,0,receipt,
                                                  **self.approvals),b"abc")
@@ -565,17 +565,18 @@ class ChunkCacheTests(unittest.TestCase):
             self.assertEqual(cache.ledger.snapshot()["used_bytes"],0)
 
     def test_interrupted_publish_stays_counted_until_reverified(self):
+        from pathlib import Path
         from tempfile import TemporaryDirectory
         from unittest.mock import patch
         from blackchpok_ide.gpu_chunk_cache import ChunkCache
         with TemporaryDirectory() as root:
-            cache=ChunkCache(root)
+            cache=ChunkCache(Path(root).resolve())
             cache.set_limit(20)
             receipt=cache.reserve(self.model,self.artifact,0,**self.approvals)
             with patch.object(cache,"_sync_root",side_effect=OSError("synthetic sync failure")):
                 with self.assertRaises(OSError):
                     cache.store_range(self.model,self.artifact,0,receipt,b"abc",**self.headers())
-            cache=ChunkCache(root)
+            cache=ChunkCache(Path(root).resolve())
             self.assertEqual(cache.records(),((self.artifact.digest,0,receipt,"reserved"),))
             self.assertEqual(cache.ledger.snapshot()["reserved_bytes"],3)
             cache.set_limit(0)
@@ -586,13 +587,27 @@ class ChunkCacheTests(unittest.TestCase):
             self.assertEqual(cache.read_verified(self.model,self.artifact,0,receipt,
                                                  **self.approvals),b"abc")
 
+    def test_unaccounted_file_blocks_reopen_without_deleting_bytes(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from blackchpok_ide.gpu_chunk_cache import ChunkCache
+        with TemporaryDirectory() as root:
+            root=Path(root).resolve()
+            cache=ChunkCache(root)
+            orphan=root/("a"*32+".piece")
+            orphan.write_bytes(b"abc")
+            with self.assertRaises(PermissionError):
+                ChunkCache(root)
+            self.assertEqual(orphan.read_bytes(),b"abc")
+            self.assertEqual(cache.ledger.snapshot()["used_bytes"],0)
+
     def test_stale_receipt_and_link_cannot_delete_other_files(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path
         import os
         from blackchpok_ide.gpu_chunk_cache import ChunkCache
         with TemporaryDirectory() as root:
-            cache=ChunkCache(root)
+            cache=ChunkCache(Path(root).resolve())
             cache.set_limit(20)
             old=cache.reserve(self.model,self.artifact,0,**self.approvals)
             cache.discard(self.model,self.artifact,0,old,**self.approvals)

@@ -149,7 +149,7 @@ class CapacityMonitor:
             if (not self._valid_clock(finished) or finished < started
                     or finished-started>self.policy.interval_ms/1000):
                 raise ValueError("Stale capacity observation")
-            reason=("owner_busy" if busy else "cpu_pressure"
+            reason=("owner_busy" if busy or self.gate.owner_active() else "cpu_pressure"
                     if cpu>self.policy.max_cpu_percent else "memory_pressure"
                     if free<self.policy.min_free_mib else "idle")
         except Exception:

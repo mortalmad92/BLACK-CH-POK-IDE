@@ -126,6 +126,8 @@ class OwnerFirstAdmission:
             # crossed the previous observation's deadline without polling.
             now=self._now_locked()
             self._expire_capacity_locked(now)
+            if available and self._local:
+                return False
             self._spare = available and now is not None
             self._capacity_until = now+valid_for_s if self._spare and valid_for_s is not None else None
             if not self._spare:
@@ -156,12 +158,23 @@ class OwnerFirstAdmission:
             return (lease is not self._remote or not self._capacity_current_locked()
                     or lease.stop_requested)
 
+    def owner_active(self) -> bool:
+        """Any registered owner task, including tool and remote-result waits."""
+        with self._lock:
+            return bool(self._local)
+
+    def _invalidate_observation_locked(self):
+        self._observation_epoch += 1
+        self._spare = False
+        self._capacity_until = None
+        self._cancel_locked()
+
     def request_local(self) -> object:
         """Register owner demand without waiting for backend cancellation."""
         with self._lock:
             ticket = object()
             self._local.add(ticket)
-            self._cancel_locked()
+            self._invalidate_observation_locked()
             return ticket
 
     def local_ready(self, ticket: object) -> bool:
@@ -174,6 +187,8 @@ class OwnerFirstAdmission:
                 return False
             self._local.remove(ticket)
             if not self._local:
+                # No pre-request or during-request sample may enable sharing.
+                self._invalidate_observation_locked()
                 now = self._now_locked()
                 self._not_before = now + self._grace if now is not None else float("inf")
             return True

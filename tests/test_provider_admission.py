@@ -52,6 +52,8 @@ class ProviderAdmissionTests(unittest.TestCase):
         self.assertTrue(self.gate.finish_local(ticket))
         self.assertIsNone(self.gate.try_remote(64))
         self.now += 2.0
+        self.assertIsNone(self.gate.try_remote(64))
+        self.gate.set_spare_capacity(True)
         self.assertIsNotNone(self.gate.try_remote(64))
 
     def test_multiple_local_tickets_and_stale_completion(self):
@@ -65,6 +67,7 @@ class ProviderAdmissionTests(unittest.TestCase):
         self.assertIsNone(self.gate.try_remote(64))
         self.assertTrue(self.gate.finish_local(second))
         self.now += 2
+        self.gate.set_spare_capacity(True)
         old = self.gate.try_remote(64)
         self.assertTrue(self.gate.finish_remote(old))
         new = self.gate.try_remote(64)
@@ -159,6 +162,27 @@ class ProviderAdmissionTests(unittest.TestCase):
         self.gate.configure(enabled=False,cancellation_verified=True)
         self.gate.configure(enabled=True,cancellation_verified=True)
         self.assertFalse(self.gate.set_spare_capacity(True,observation_epoch=epoch))
+        self.assertIsNone(self.gate.try_remote(64))
+        self.assertTrue(self.gate.set_spare_capacity(
+            True,observation_epoch=self.gate.observation_epoch()))
+        self.assertIsNotNone(self.gate.try_remote(64))
+
+    def test_owner_activity_invalidates_pre_and_inflight_observation(self):
+        self.enable()
+        before=self.gate.observation_epoch()
+        first=self.gate.request_local()
+        second=self.gate.request_local()
+        during=self.gate.observation_epoch()
+        self.assertTrue(self.gate.owner_active())
+        self.assertFalse(self.gate.set_spare_capacity(True,observation_epoch=before))
+        self.assertFalse(self.gate.set_spare_capacity(True,observation_epoch=during))
+        self.assertFalse(self.gate.capacity_current())
+        self.gate.finish_local(first)
+        self.assertTrue(self.gate.owner_active())
+        self.gate.finish_local(second)
+        self.assertFalse(self.gate.owner_active())
+        self.now+=2
+        self.assertFalse(self.gate.set_spare_capacity(True,observation_epoch=during))
         self.assertIsNone(self.gate.try_remote(64))
         self.assertTrue(self.gate.set_spare_capacity(
             True,observation_epoch=self.gate.observation_epoch()))
@@ -437,6 +461,17 @@ class CapacityMonitorTests(unittest.TestCase):
         self.assertEqual(self.observe()["reason"],"idle_grace")
         self.now+=1
         self.assertTrue(self.observe()["available"])
+
+    def test_gate_owner_tickets_override_idle_sampler_and_reset_streak(self):
+        self.idle()
+        ticket=self.gate.request_local()
+        self.assertEqual(self.observe()["reason"],"owner_busy")
+        self.assertIsNone(self.gate.try_remote(64))
+        self.gate.finish_local(ticket)
+        self.assertEqual(self.observe()["reason"],"idle_grace")
+        self.now+=1
+        self.assertTrue(self.observe()["available"])
+        self.assertIsNotNone(self.gate.try_remote(64))
 
     def test_owner_busy_invalid_observation_and_stop_fail_closed(self):
         self.idle()

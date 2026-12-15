@@ -51,6 +51,7 @@ class ChunkCache:
         self.headroom_bytes = integer(headroom_bytes, 0, 2**60)
         self._check_root()
         self.ledger = StorageLedger(self.root / "weight-ledger.sqlite3")
+        self.records()  # Fail closed on unaccounted chunk files after restart.
 
     def _check_root(self):
         if _identity(_plain(self.root.lstat(), directory=True)) != self._root_id:
@@ -78,14 +79,14 @@ class ChunkCache:
             finally:
                 os.close(fd)
 
-    def _read(self, path, size):
+    def _read(self, path, size, *, sync=False):
         before = _plain(path.lstat())
         if before.st_size != size:
             raise ValueError("Wrong stored chunk length")
-        flags = (os.O_RDONLY | getattr(os, "O_BINARY", 0)
+        flags = ((os.O_RDWR if sync else os.O_RDONLY) | getattr(os, "O_BINARY", 0)
                  | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
         fd = os.open(path, flags)
-        with os.fdopen(fd, "rb") as file:
+        with os.fdopen(fd, "r+b" if sync else "rb") as file:
             opened = _plain(os.fstat(file.fileno()))
             if _identity(before) != _identity(opened) or opened.st_size != size:
                 raise PermissionError("Cache entry changed")
@@ -95,6 +96,8 @@ class ChunkCache:
                     or _plain(os.fstat(file.fileno())).st_size != size
                     or after.st_size != size or len(data) != size):
                 raise PermissionError("Cache entry changed")
+            if sync:
+                os.fsync(file.fileno())
         return data
 
     def _row(self, db, artifact, index, reservation):
@@ -137,6 +140,13 @@ class ChunkCache:
                 "SELECT artifact,idx,reservation,state FROM pieces ORDER BY artifact,idx").fetchall()
             if len(rows) > MAX_ROWS:
                 raise ValueError("Too many recovery records")
+            known = {self._path(row[2]).name for row in rows}
+            with os.scandir(self.root) as entries:
+                for count, entry in enumerate(entries, 1):
+                    if count > MAX_ROWS + 8:
+                        raise PermissionError("Unbounded or non-dedicated cache root")
+                    if entry.name.endswith(".piece") and entry.name not in known:
+                        raise PermissionError("Unaccounted weight file; reconcile cache offline")
             return tuple(rows)
 
     def store_range(self, model, artifact, index, reservation, data, **headers):
@@ -170,7 +180,7 @@ class ChunkCache:
         size, _, state = self._row(db, artifact, index, reservation)
         if state != "reserved":
             raise PermissionError("Reservation is not pending")
-        data = self._read(self._path(reservation), size)
+        data = self._read(self._path(reservation), size, sync=True)
         verify_chunk(model, artifact, index, data, **approvals)
         self._sync_root()
         changed = db.execute(
