@@ -580,7 +580,7 @@ def search_github(query: str, *, limit: int = 12) -> list[ModelHit]:
 
 
 def latest_runtime_releases(*, limit: int = 5) -> list[dict[str, Any]]:
-    """Останні збірки llama.cpp для Windows (для авто-встановлення рушія)."""
+    """Official llama.cpp release archives for supported desktop platforms."""
     url = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=" + str(max(1, limit))
     data = fetch_json(url, headers={"Accept": "application/vnd.github+json"}) or []
     releases: list[dict[str, Any]] = []
@@ -592,7 +592,9 @@ def latest_runtime_releases(*, limit: int = 5) -> list[dict[str, Any]]:
             if not isinstance(asset, dict):
                 continue
             name = str(asset.get("name") or "")
-            if not name.endswith(".zip") or "win" not in name:
+            if not ((name.endswith(".zip") and "-bin-win-" in name)
+                    or (name.endswith(".tar.gz") and any(token in name for token in
+                                                        ("-bin-ubuntu-", "-bin-macos-")))):
                 continue
             assets.append(
                 {
@@ -907,11 +909,13 @@ class Download:
         *,
         on_progress: Callable[[Progress], None] | None = None,
         expected_size: int = 0,
+        strict_size: bool = False,
     ) -> None:
         self.url = url
         self.dest = Path(dest)
         self.on_progress = on_progress
         self.expected_size = expected_size
+        self.strict_size = strict_size
         self.state = Progress(total=expected_size, path=str(self.dest))
         self._cancel = threading.Event()
         self._thread: threading.Thread | None = None
@@ -961,6 +965,9 @@ class Download:
             self._emit(error="Файл не завантажено (порожня відповідь).")
             return
         size = part.stat().st_size
+        if self.strict_size and size != self.expected_size:
+            self._emit(error="Runtime download size mismatch")
+            return
         if total and size < total:
             self._emit(downloaded=size, total=total,
                        error=f"Файл обірвано: {size} з {total} байт. Спробуй ще раз.")
@@ -980,6 +987,10 @@ class Download:
             part.parent.mkdir(parents=True, exist_ok=True)
             already = part.stat().st_size if part.exists() else 0
             total = self.expected_size
+            if self.strict_size and (type(total) is not int or total <= 0
+                                     or part.exists() or self.dest.exists()):
+                self._emit(error="Verified runtime download requires a fresh destination and exact size")
+                return
 
             # Докачка з повного файлу: сервер відповів би 416, тож просто
             # доводимо справу до кінця — файл уже цілий.
@@ -994,6 +1005,8 @@ class Download:
 
             request = urllib.request.Request(self.url, method="GET")
             request.add_header("User-Agent", USER_AGENT)
+            if self.strict_size:
+                request.add_header("Accept-Encoding", "identity")
             if already:
                 request.add_header("Range", f"bytes={already}-")
 
@@ -1004,6 +1017,16 @@ class Download:
                     already = 0
                     part.unlink(missing_ok=True)
                 length = int(response.headers.get("Content-Length") or 0)
+                if self.strict_size:
+                    endpoint = urllib.parse.urlsplit(response.geturl())
+                    if (status != 200 or endpoint.scheme != "https" or endpoint.username
+                            or endpoint.password or endpoint.hostname not in {
+                                "github.com", "release-assets.githubusercontent.com",
+                                "objects.githubusercontent.com", "github-releases.githubusercontent.com"}
+                            or response.headers.get("Content-Encoding", "identity").lower() != "identity"
+                            or (response.headers.get("Content-Length") is not None and length != total)):
+                        self._emit(error="Unexpected verified runtime download response")
+                        return
                 total = total or (length + already)
                 self._emit(total=total, downloaded=already)
 
@@ -1019,6 +1042,9 @@ class Download:
                         chunk = response.read(CHUNK)
                         if not chunk:
                             break
+                        if self.strict_size and downloaded + len(chunk) > total:
+                            self._emit(error="Runtime download exceeds verified size")
+                            return
                         handle.write(chunk)
                         downloaded += len(chunk)
                         now = time.monotonic()
@@ -1031,7 +1057,7 @@ class Download:
             self._finalise(part, total)
         except urllib.error.HTTPError as exc:
             # 416 під час докачки означає, що .part уже містить увесь файл.
-            if exc.code == 416 and part.exists() and part.stat().st_size > 0:
+            if not self.strict_size and exc.code == 416 and part.exists() and part.stat().st_size > 0:
                 self._finalise(part, self.expected_size or part.stat().st_size)
                 return
             self._emit(error=f"HTTP {exc.code}: {exc.reason}")
