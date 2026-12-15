@@ -243,6 +243,8 @@ There is no single RAM or VRAM requirement that fits every model. Check the size
 
 ## Installation & Quick Start
 
+**Installer status:** the source installer is a development candidate. Windows, Linux and macOS are target platforms; clean-install CI for Python 3.11/3.12 is pending. A successful source setup is not a native model, GUI, hardware or Guardian acceptance. Managed automatic llama.cpp download currently supports Windows only; on Linux/macOS skip this step and configure a compatible installed local server. No native macOS/Linux application package is released.
+
 ### Windows
 
 1. Install Python 3.11 or newer from [python.org](https://www.python.org/downloads/). During setup, enable **Add Python to PATH** and the **tcl/tk** component.
@@ -271,33 +273,22 @@ There is no single RAM or VRAM requirement that fits every model. Check the size
 
 The repository deliberately excludes `userdata/`, model weights, browser profiles and private keys. Do not copy another user's data directory. On Windows the default writable data location is `%APPDATA%\BlackChpokIDE`; an existing portable `userdata/` beside the source can also supply models and the runtime. Set `BLACKCHPOK_HOME` before launching to select another writable data location.
 
-On first launch, the setup wizard detects hardware and offers to install missing components, download a compatible llama.cpp runtime and a local GGUF model, and verify that the model server responds. Internet access and sufficient disk space are required for downloads. You can skip the model setup and use the model hub later. Vision models may additionally require a matching mmproj file from the model hub. Settings, memory, chats and browser data are created locally; no personal data from the developer is required.
+The first-run wizard detects hardware. On supported Windows configurations it offers llama.cpp and local GGUF model setup; Linux/macOS require a separately configured compatible runtime. Internet access and sufficient disk space are required for downloads. You can skip the model setup and use the model hub later. Vision models may additionally require a matching mmproj file from the model hub. Settings, memory, chats and browser data are created locally; no personal data from the developer is required.
 
-### Linux / Unix-like systems
+### Linux and macOS
 
-1. Install Python 3.11 or newer and make sure Tcl/Tk support is available in your Python installation.
-2. Clone the repository:
+Install 64-bit Python 3.11+ with Tcl/Tk and venv/ensurepip. Debian/Ubuntu and Linux Mint may require the corresponding python3-tk and python3-venv packages; on macOS a python.org installer with Tk support is recommended. Git or a local repository copy is required.
 
-   ~~~bash
-   git clone https://github.com/mortalmad92/BLACK-CH-POK-IDE.git
-   cd BLACK-CH-POK-IDE
-   ~~~
+~~~bash
+git clone https://github.com/mortalmad92/BLACK-CH-POK-IDE.git
+cd BLACK-CH-POK-IDE
+bash install.sh
+bash run_ide.sh
+~~~
 
-3. Create and activate a virtual environment, then install dependencies:
+Both platform wrappers use one Python installer, validate Python and Tcl/Tk, preserve existing .venv, install compatible binary dependencies, run pip check and perform a self-test with a temporary profile. No sudo, model downloads or wallet migration. Inspect and manually rename a broken .venv if necessary; do not delete userdata.
 
-   ~~~bash
-   python3 -m venv .venv
-   source .venv/bin/activate
-   python -m pip install --upgrade pip
-   python -m pip install -r requirements.txt
-   ~~~
-
-4. Run the self-test and launch the application:
-
-   ~~~bash
-   python main.py --selftest
-   bash run_ide.sh
-   ~~~
+Check without installing dependencies: `install.bat --check-only` or `bash install.sh --check-only`. Updating dependencies is explicit with `--upgrade`. From PowerShell use `.\install.bat` and `.\run_ide.bat`.
 
 ### Self-test
 
