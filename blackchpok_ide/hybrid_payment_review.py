@@ -1,0 +1,174 @@
+"""Signed synthetic acceptance and cost review for mixed assistance.
+
+No actual wallet, reservation, settlement, transfer or minting. A trusted
+local caller must retain the exact preview inputs, approved auditor and
+buyer identity. Signatures authenticate review claims, not physical GPU
+time, correctness or independence of operators. Replays are read-only;
+persistent exactly-once settlement is a separate consensus requirement.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict,dataclass
+
+from .codemesh_protocol import commitment,digest_value,identifier,integer
+from .codemesh_payment_contract import valid_signature
+from .compute_market import CAP_MICRO,MAX_TOKENS,quote_micro
+from .gpu_fabric import MAX_DEVICES,MAX_STAGE_MS
+from .hybrid_assistance import ChatPolicy,preview
+
+
+@dataclass(frozen=True)
+class TaskAcceptance:
+    task_id: str
+    result_digest: str
+    evidence_digest: str
+    input_tokens: int
+    output_tokens: int
+
+    def __post_init__(self):
+        identifier(self.task_id)
+        digest_value(self.result_digest)
+        digest_value(self.evidence_digest)
+        integer(self.input_tokens,0,MAX_TOKENS)
+        integer(self.output_tokens,0,MAX_TOKENS)
+
+
+@dataclass(frozen=True)
+class StageAcceptance:
+    device_id: str
+    evidence_digest: str
+    compute_ms: int
+
+    def __post_init__(self):
+        identifier(self.device_id)
+        digest_value(self.evidence_digest)
+        integer(self.compute_ms,1,MAX_STAGE_MS)
+
+
+@dataclass(frozen=True)
+class Acceptance:
+    preview_digest: str
+    buyer: str
+    auditor: str
+    tasks: tuple[TaskAcceptance,...]
+    fabric_result_digest: str | None
+    stages: tuple[StageAcceptance,...]
+    fees_micro: int
+    expires_at: int
+
+    def __post_init__(self):
+        for value in (self.preview_digest,self.buyer,self.auditor):
+            digest_value(value)
+        if self.buyer==self.auditor:
+            raise ValueError("Separate buyer and auditor required")
+        for values,kind,key in ((self.tasks,TaskAcceptance,"task_id"),
+                                (self.stages,StageAcceptance,"device_id")):
+            if (type(values) is not tuple or len(values)>MAX_DEVICES
+                    or any(type(v) is not kind for v in values)
+                    or tuple(sorted(values,key=lambda v:getattr(v,key)))!=values
+                    or len({getattr(v,key) for v in values})!=len(values)):
+                raise ValueError("Expected unique canonical acceptance items")
+        if self.fabric_result_digest is not None:
+            digest_value(self.fabric_result_digest)
+        if bool(self.stages)!=(self.fabric_result_digest is not None):
+            raise ValueError("Fabric usage requires accepted whole-model result")
+        integer(self.fees_micro,0,CAP_MICRO)
+        integer(self.expires_at,1,2**63-1)
+        evidence=[v.evidence_digest for v in (*self.tasks,*self.stages)]
+        if len(set(evidence))!=len(evidence):
+            raise ValueError("Repeated usage evidence")
+
+    @property
+    def digest(self):
+        return commitment("hybrid-accepted-usage-review-v1",asdict(self))
+
+    def message(self,role):
+        if role not in ("buyer","auditor"):
+            raise ValueError("Invalid acceptance role")
+        return bytes.fromhex(commitment("hybrid-acceptance-"+role+"-v1",self.digest))
+
+
+def review(policy,*,preview_inputs,expected_preview_digest,acceptance,
+           buyer_signature,auditor_signature,approved_auditor,now):
+    """Compute accepted cost and unused cap from a freshly recomputed preview.
+
+    Only separately accepted A tasks are charged; B requires a complete
+    accepted session with every planned stage represented exactly once.
+    Local GPU stages are zero-cost. No unaccepted/retry usage is charged.
+    Fees require an accepted remote result and signed aggregate approval.
+    This is neither proof of actual compute nor a settlement authorization.
+    """
+    if type(policy) is not ChatPolicy or type(preview_inputs) is not dict or type(acceptance) is not Acceptance:
+        raise ValueError("Expected trusted preview inputs and frozen acceptance")
+    digest_value(policy.owner_id)
+    digest_value(approved_auditor)
+    digest_value(expected_preview_digest)
+    integer(now,0,2**63-1)
+    plan=preview(policy,**preview_inputs)
+    if (plan["status"] not in ("ASSISTANCE_PREVIEW","LOCAL_ONLY")
+            or plan["preview_digest"]!=expected_preview_digest
+            or acceptance.preview_digest!=expected_preview_digest
+            or acceptance.buyer!=policy.owner_id or acceptance.auditor!=approved_auditor
+            or now>=acceptance.expires_at
+            or not valid_signature(acceptance.buyer,acceptance.message("buyer"),buyer_signature)
+            or not valid_signature(approved_auditor,acceptance.message("auditor"),auditor_signature)):
+        raise PermissionError("Exact independently signed acceptance required")
+    tasks={row["task"]["task_id"]:row for row in plan["independent_tasks"]}
+    fabric=plan["distributed_plan"]
+    stages={row["device_id"]:row for row in fabric["stages"]} if fabric else {}
+    # All paid roles must have pinned public identities distinct from buyer
+    # and auditor. A local stage is allowed only under the owner's own key.
+    for row in (*tasks.values(),*stages.values()):
+        provider=row["provider_id"]
+        digest_value(provider)
+        if provider==approved_auditor or (provider==policy.owner_id)!=row.get("local",False):
+            raise PermissionError("Overlapping payment and independent review identities")
+    task_cost=0
+    stage_cost=0
+    by_provider={}
+    accepted_remote=False
+    def add(provider,amount):
+        if amount:
+            by_provider[provider]=by_provider.get(provider,0)+amount
+    for item in acceptance.tasks:
+        row=tasks.get(item.task_id)
+        if row is None:
+            raise PermissionError("Unplanned task acceptance")
+        task=row["task"]
+        if item.input_tokens>task["input_tokens"] or item.output_tokens>task["max_output_tokens"]:
+            raise PermissionError("Task usage exceeds frozen quote")
+        amount=quote_micro(item.input_tokens,item.output_tokens,
+                           task["input_rate_micro"],task["output_rate_micro"])
+        if amount>row["max_charge_micro"]:
+            raise PermissionError("Task cost exceeds cap")
+        task_cost+=amount
+        accepted_remote=True
+        add(row["provider_id"],amount)
+    if acceptance.fabric_result_digest is not None:
+        if not stages or set(stages)!={item.device_id for item in acceptance.stages}:
+            raise PermissionError("Incomplete distributed result acceptance")
+        for item in acceptance.stages:
+            row=stages[item.device_id]
+            if item.compute_ms>row["max_compute_ms"]:
+                raise PermissionError("Stage usage exceeds frozen quote")
+            amount=(item.compute_ms*row["rate_micro_per_second"]+999)//1000
+            if amount>row["max_charge_micro"] or row["local"] and amount:
+                raise PermissionError("Stage cost exceeds cap")
+            stage_cost+=amount
+            accepted_remote=accepted_remote or not row["local"]
+            add(row["provider_id"],amount)
+    if (acceptance.fees_micro>plan["fees_cap_micro"]
+            or acceptance.fees_micro and not accepted_remote):
+        raise PermissionError("Unapproved fees")
+    total=task_cost+stage_cost+acceptance.fees_micro
+    if total>plan["aggregate_cap_micro"]:
+        raise PermissionError("Aggregate cost exceeds cap")
+    result={"status":"SIGNED_SYNTHETIC_COST_REVIEW_ONLY",
+            "preview_digest":expected_preview_digest,"acceptance_digest":acceptance.digest,
+            "independent_cost_micro":task_cost,"distributed_cost_micro":stage_cost,
+            "reviewed_fees_micro":acceptance.fees_micro,
+            "provider_cost_micro":dict(sorted(by_provider.items())),
+            "total_reviewed_micro":total,
+            "unused_cap_micro":plan["aggregate_cap_micro"]-total,
+            "spend_authorized":False,"settlement_authorized":False,"activation_authorized":False}
+    return dict(result,review_digest=commitment("hybrid-cost-review-v1",result))

@@ -156,5 +156,86 @@ class HybridPreviewTests(unittest.TestCase):
             preview(policy,devices=(device,),tasks=(task,task))
 
 
+class HybridPaymentTests(unittest.TestCase):
+    setUp=FabricPlanTests.setUp
+    device=FabricPlanTests.device
+
+    def fixture(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
+        from blackchpok_ide.hybrid_assistance import ChatPolicy,IndependentTask,preview
+        from blackchpok_ide.hybrid_payment_review import Acceptance,TaskAcceptance,StageAcceptance
+        buyer,auditor,agent,p1,p2=[Ed25519PrivateKey.generate() for _ in range(5)]
+        def public(key):
+            return key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+        policy=ChatPolicy("chat1","e"*64,public(buyer),True,True,False,"medium",1000)
+        devices=(self.device("agent",800,provider_id=public(agent)),
+                 self.device("stage1",250,provider_id=public(p1)),
+                 self.device("stage2",460,provider_id=public(p2)))
+        task=IndependentTask("t","f"*64,"agent",self.model.digest,100*MIB,100,100,1000,1000)
+        inputs=dict(devices=devices,tasks=(task,),fabric_model=self.model,
+                    fabric_device_ids=("stage1","stage2"),fabric_context=1024,
+                    available_micro=1000,approved_fees_micro=10)
+        plan=preview(policy,**inputs)
+        accepted=Acceptance(plan["preview_digest"],public(buyer),public(auditor),
+                    (TaskAcceptance("t","1"*64,"2"*64,100,50),),"3"*64,
+                    (StageAcceptance("stage1","4"*64,1000),StageAcceptance("stage2","5"*64,500)),5,100)
+        return policy,inputs,plan,accepted,buyer,auditor
+
+    def reviewed(self,fixture,accepted=None,**kwargs):
+        from blackchpok_ide.hybrid_payment_review import review
+        policy,inputs,plan,original,buyer,auditor=fixture
+        accepted=original if accepted is None else accepted
+        args=dict(preview_inputs=inputs,expected_preview_digest=plan["preview_digest"],
+            acceptance=accepted,buyer_signature=buyer.sign(accepted.message("buyer")).hex(),
+            auditor_signature=auditor.sign(accepted.message("auditor")).hex(),
+            approved_auditor=original.auditor,now=1)
+        return review(policy,**dict(args,**kwargs))
+
+    def test_signed_mixed_cost_and_exact_unused_cap(self):
+        fixture=self.fixture()
+        result=self.reviewed(fixture)
+        self.assertEqual(result["independent_cost_micro"],150)
+        self.assertEqual(result["distributed_cost_micro"],152)
+        self.assertEqual(result["total_reviewed_micro"],307)
+        self.assertEqual(result["unused_cap_micro"],207)
+        self.assertFalse(result["settlement_authorized"])
+
+    def test_failed_fabric_has_zero_stage_cost_and_no_partial_acceptance(self):
+        fixture=self.fixture()
+        accepted=fixture[3]
+        no_fabric=replace(accepted,fabric_result_digest=None,stages=(),fees_micro=0)
+        result=self.reviewed(fixture,no_fabric)
+        self.assertEqual(result["distributed_cost_micro"],0)
+        self.assertEqual(result["total_reviewed_micro"],150)
+        with self.assertRaises(PermissionError):
+            self.reviewed(fixture,replace(accepted,stages=accepted.stages[:1]))
+        with self.assertRaises(ValueError):
+            replace(accepted,fabric_result_digest=None)
+
+    def test_signature_expiry_changed_preview_and_excess_usage_refused(self):
+        fixture=self.fixture()
+        accepted=fixture[3]
+        for changes in (dict(buyer_signature="0"*128),dict(now=100),
+                        dict(expected_preview_digest="9"*64)):
+            with self.assertRaises(PermissionError):
+                self.reviewed(fixture,**changes)
+        with self.assertRaises(PermissionError):
+            self.reviewed(fixture,replace(accepted,stages=(
+                replace(accepted.stages[0],compute_ms=1501),accepted.stages[1])))
+        with self.assertRaises(ValueError):
+            replace(accepted,stages=(accepted.stages[0],replace(
+                accepted.stages[1],evidence_digest=accepted.stages[0].evidence_digest)))
+
+    def test_no_accepted_remote_work_cannot_charge_fees(self):
+        fixture=self.fixture()
+        rejected=replace(fixture[3],tasks=(),fabric_result_digest=None,stages=(),fees_micro=0)
+        result=self.reviewed(fixture,rejected)
+        self.assertEqual(result["total_reviewed_micro"],0)
+        self.assertEqual(result["unused_cap_micro"],514)
+        with self.assertRaises(PermissionError):
+            self.reviewed(fixture,replace(rejected,fees_micro=1))
+
+
 if __name__=="__main__":
     unittest.main()
