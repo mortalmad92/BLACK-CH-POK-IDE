@@ -12,6 +12,7 @@ from blackchpok_ide.codemesh_media_protocol import (
 )
 from blackchpok_ide.codemesh_media_artifacts import (
     SIGNATURE,inspect_png,decode_png_worker,Asset,AssetDelivery,validate_delivery,
+    preflight_asset_delivery,
 )
 from blackchpok_ide.codemesh_media_privacy import prepare_media_grant,MediaDisclosure
 from blackchpok_ide.codemesh_media_quality import (
@@ -68,6 +69,58 @@ class MultimodalTests(unittest.TestCase):
                                           read_blob=lambda _:raw))
         self.assertFalse(validate_delivery(self.task,delivery,allowed_paths=("assets/other.png",),
                                            read_blob=lambda _:raw))
+
+    def test_worker_preflight_pins_exact_decoded_bytes(self):
+        from unittest.mock import Mock
+        raw=png()
+        task=replace(self.task,output_count=2)
+        ref=inspect_png(raw)
+        delivery=AssetDelivery(task.digest,(Asset("assets/a.png",ref),Asset("assets/b.png",ref)))
+        read=Mock(return_value=raw)
+        result=preflight_asset_delivery(task,delivery,expected_delivery_digest=delivery.digest,
+                                       allowed_paths=("assets/a.png","assets/b.png"),read_blob=read)
+        self.assertEqual(result.delivery_digest,delivery.digest)
+        self.assertEqual(tuple(item.body for item in result.files),(raw,raw))
+        read.assert_called_once_with(ref.digest)
+
+    def test_worker_preflight_refuses_unapproved_digest_before_read(self):
+        from unittest.mock import Mock
+        ref=inspect_png(png())
+        delivery=AssetDelivery(self.task.digest,(Asset("assets/red.png",ref),))
+        read=Mock()
+        with self.assertRaises(ValueError):
+            preflight_asset_delivery(self.task,delivery,expected_delivery_digest=P,
+                                     allowed_paths=("assets/red.png",),read_blob=read)
+        read.assert_not_called()
+
+    def test_worker_preflight_rejects_invalid_pixels_despite_structural_match(self):
+        raw=PNGWorkerRegressions.image((b"bad compressed data",))
+        ref=inspect_png(raw)
+        delivery=AssetDelivery(self.task.digest,(Asset("assets/red.png",ref),))
+        self.assertTrue(validate_delivery(self.task,delivery,allowed_paths=("assets/red.png",),
+                                          read_blob=lambda _:raw))
+        with self.assertRaises(ValueError):
+            preflight_asset_delivery(self.task,delivery,expected_delivery_digest=delivery.digest,
+                                     allowed_paths=("assets/red.png",),read_blob=lambda _:raw)
+
+    def test_asset_directory_alias_and_invalid_allowed_path_are_refused(self):
+        ref=inspect_png(png())
+        task=replace(self.task,output_count=2)
+        with self.assertRaises(ValueError):
+            AssetDelivery(task.digest,(Asset("Assets/a.png",ref),Asset("assets/b.png",ref)))
+        delivery=AssetDelivery(self.task.digest,(Asset("assets/red.png",ref),))
+        self.assertFalse(validate_delivery(self.task,delivery,allowed_paths=("../red.png",),
+                                           read_blob=lambda _:png()))
+
+    def test_worker_preflight_cancel_never_returns_partial_assets(self):
+        from unittest.mock import Mock
+        raw=png()
+        ref=inspect_png(raw)
+        delivery=AssetDelivery(self.task.digest,(Asset("assets/red.png",ref),))
+        stop=Mock(side_effect=[False,True])
+        self.assertIsNone(preflight_asset_delivery(self.task,delivery,
+                          expected_delivery_digest=delivery.digest,
+                          allowed_paths=("assets/red.png",),read_blob=lambda _:raw,stop=stop))
 
     def test_media_consent_and_persistent_revocation(self):
         raw=png()

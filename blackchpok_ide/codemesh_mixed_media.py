@@ -20,7 +20,7 @@ from .codemesh_media_protocol import (MediaTask, MediaRef, MediaRequest, MediaCa
     MODALITIES, IMAGE_OUTPUT, select_media_peer, MAX_IMAGES, MAX_BYTES, MAX_PIXELS)
 from .codemesh_media_client import MediaClient
 from .codemesh_media_backends import MediaOutput
-from .codemesh_media_artifacts import inspect_png
+from .codemesh_media_artifacts import inspect_png, decode_png_worker
 from .codemesh_media_quality import MediaEvidence, acceptance_preview
 from .codemesh_wire import public_key_hex
 from .compute_market import CAP_MICRO
@@ -260,6 +260,13 @@ class MixedMediaAdapter:
             descriptors=tuple(inspect_png(body) for body in output.images)
             if any((r.width,r.height)!=(task.output_width,task.output_height) for r in descriptors):
                 raise ValueError("Unexpected candidate geometry")
+            # A recovered/remote candidate is untrusted even if its container
+            # commitment matches. Decode in this worker before review or publish.
+            for body,descriptor in zip(output.images,descriptors):
+                if stop():
+                    return None
+                client.policy.authorize(recipient=request.capability.peer)
+                decode_png_worker(body,descriptor)
             bundle=VisualBundle(output.digest,descriptors)
         else:
             if output.images or not 1<=len(output.text)<=task.max_output_bytes:

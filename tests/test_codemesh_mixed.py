@@ -267,6 +267,26 @@ class MixedMediaRecoveryTests(unittest.TestCase):
         self.adapter.review.assert_not_called()
         self.adapter.signer.sign.assert_not_called()
 
+    def test_invalid_recovered_image_never_reaches_review(self):
+        import struct
+        import zlib
+        from blackchpok_ide.codemesh_media_artifacts import SIGNATURE
+        def chunk(kind,body):
+            return (struct.pack(">I",len(body))+kind+body+
+                    struct.pack(">I",zlib.crc32(kind+body)&0xffffffff))
+        raw=(SIGNATURE+chunk(b"IHDR",struct.pack(">IIBBBBB",1,1,8,2,0,0,0))
+             +chunk(b"IDAT",b"invalid zlib")+chunk(b"IEND",b""))
+        self.request.task.modality="image_generate"
+        self.request.task.output_count=1
+        self.request.task.output_width=self.request.task.output_height=1
+        self.output=self.output_type(D,images=(raw,))
+        self.adapter.candidate_for.return_value=self.output
+        with self.assertRaises(ValueError):
+            self.advance()
+        self.adapter.review.assert_not_called()
+        self.adapter.publish.assert_not_called()
+        self.adapter.signer.sign.assert_not_called()
+
     def test_mismatched_recovered_bytes_rejected(self):
         self.adapter.candidate_for.return_value=self.output_type(D,text=b"other")
         with self.assertRaises(ValueError):
