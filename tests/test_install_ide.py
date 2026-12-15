@@ -57,6 +57,19 @@ class InstallerTests(unittest.TestCase):
         run.assert_not_called()
         self.assertEqual(marker.read_text(encoding="utf-8"), "preserve")
 
+    def test_linked_environment_is_rejected_without_mutation(self):
+        outside = self.root / "other"
+        outside.mkdir()
+        try:
+            (self.root / ".venv").symlink_to(outside, target_is_directory=True)
+        except OSError:
+            self.skipTest("Directory symlink unavailable")
+        with patch.object(installer, "_run") as run:
+            with self.assertRaises(ValueError):
+                installer.install(self.root)
+        run.assert_not_called()
+        self.assertEqual(list(outside.iterdir()), [])
+
     def test_dependency_failure_blocks_success_and_selftest(self):
         self.fake_venv()
         with patch.object(installer, "_run",

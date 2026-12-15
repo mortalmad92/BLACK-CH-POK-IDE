@@ -837,11 +837,17 @@ class ModelHubPanel(ttk.Frame):
             backend = (rt.runtime_dir() / "backend.txt").read_text(encoding="utf-8").strip()
         except OSError:
             pass
+        supported = rt.managed_engine_download_supported()
+        self.install_btn.state(["!disabled"] if supported else ["disabled"])
         if installed:
             text = (f"✓ Рушій встановлено{(' · ' + version) if version else ''}"
                     f"{(' · ' + backend.upper()) if backend else ''}\n"
                     f"Тека: {rt.runtime_dir()}")
             self.install_btn.configure(text="Перевстановити рушій")
+        elif not supported:
+            text = ("Автовстановлення llama.cpp для цієї системи ще недоступне. "
+                    "Налаштуйте сумісний локальний сервер у Settings.")
+            self.install_btn.configure(text="Автовстановлення недоступне")
         else:
             text = ("Рушій не встановлено. Натисни «Встановити рушій llama.cpp» — "
                     "IDE сама скачає збірку з GitHub (Vulkan/CUDA/CPU) під твоє залізо.")
@@ -849,6 +855,9 @@ class ModelHubPanel(ttk.Frame):
         self.engine_label.configure(text=text)
 
     def install_engine(self) -> None:
+        if not rt.managed_engine_download_supported():
+            self._set_status("Автовстановлення рушія недоступне для цієї системи.")
+            return
         if self.install_job is not None and self.install_job.running:
             self._set_status("Встановлення вже йде.")
             return
@@ -894,6 +903,9 @@ class ModelHubPanel(ttk.Frame):
     # ── запуск сервера ─────────────────────────────────────────────────────
     def _activate_model(self, path: Path) -> None:
         if not rt.engine_installed():
+            if not rt.managed_engine_download_supported():
+                self._set_status("Налаштуйте сумісний локальний сервер; автовстановлення недоступне.")
+                return
             if not messagebox.askyesno(
                 "Потрібен рушій",
                 "Для запуску моделі потрібен llama.cpp. Встановити його зараз (≈200–400 МБ)?",

@@ -117,10 +117,16 @@ def run_selftest() -> int:
 
     choice = hw.recommend(profile)
     fitted = hw.fit(profile, choice)
-    check("модель підібрана під залізо", choice.approx_gb <= profile.usable_gb + 0.01,
-          f"{choice.label} · {fitted.speed} · ctx {fitted.plan.ctx_size}")
-    check("план запуску не порожній", fitted.plan.ctx_size >= hw.MIN_CTX,
-          f"ngl={fitted.plan.gpu_layers} threads={fitted.plan.threads}")
+    # A host may run the editor without enough RAM for any catalog model.
+    # That is a model availability limit, not a failed application install.
+    if fitted.fits_memory:
+        check("модель підібрана під залізо", choice.approx_gb <= profile.usable_gb + 0.01,
+              f"{choice.label} · {fitted.speed} · ctx {fitted.plan.ctx_size}")
+        check("план запуску не порожній", fitted.plan.ctx_size >= hw.MIN_CTX,
+              f"ngl={fitted.plan.gpu_layers} threads={fitted.plan.threads}")
+    else:
+        check("небезпечний план моделі не дозволено", not fitted.plan.estimated_fit,
+              "Недостатньо пам'яті для рекомендованої моделі; редактор доступний")
 
     check("каталог моделей", len(hw.MODEL_CATALOG) >= 5, f"{len(hw.MODEL_CATALOG)} моделей")
     check("розбір посилань HF",

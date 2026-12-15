@@ -77,8 +77,8 @@ def install(root=ROOT, *, check_only=False, upgrade=False):
          "--require-virtualenv", "check", cwd=root)
     _run(python, "-c", "import cryptography, argon2, keyring, pypdf, docx, "
          "openai, ollama, pymupdf, pikepdf, numpy, PIL, pygments; "
-         "import sys; "
-         "exec('import pywinauto' if sys.platform == 'win32' else 'pass')", cwd=root)
+         "import sys, importlib.metadata; "
+         "importlib.metadata.version('pywinauto') if sys.platform == 'win32' else None", cwd=root)
     print("[4/4] Checking application", flush=True)
     # -I would omit the source directory from sys.path; main.py explicitly
     # restores its own checkout before importing the application.
