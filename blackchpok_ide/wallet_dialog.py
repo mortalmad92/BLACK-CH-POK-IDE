@@ -2998,6 +2998,36 @@ class WalletCabinetDialog(tk.Toplevel):
                   fg=theme.FG, relief="flat", font=theme.font(9),
                   padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=14, pady=(5, 0))
 
+        pq_box = tk.LabelFrame(tab_owner, text="Post-quantum migration / Постквантовий захист",
+                               bg=theme.BG, fg=theme.FG, padx=10, pady=8)
+        pq_box.pack(fill="x", padx=14, pady=6)
+        from . import pq_migration
+        pq_status = tk.Label(pq_box, text="REVIEW ONLY · Network migration pending",
+                             bg=theme.BG, fg=theme.WARN, anchor="w", justify="left")
+        pq_status.pack(fill="x")
+        pq_inventory = tk.Label(pq_box,
+            text="\n".join(row["surface"] + " · MIGRATION_PENDING"
+                           for row in pq_migration.migration_inventory()),
+            bg=theme.BG, fg=theme.FG, justify="left", anchor="w")
+        pq_inventory.pack(fill="x", pady=4)
+
+        def probe_pq():
+            if not self._require_owner_access():
+                return
+            pq_button.configure(state="disabled")
+            def finished(ok, result):
+                if not self._owner_access_allowed() or not pq_box.winfo_exists():
+                    return
+                pq_button.configure(state="normal")
+                status = result.get("status", "UNAVAILABLE") if ok and isinstance(result, dict) else "UNAVAILABLE"
+                pq_status.configure(text=status + " · TLS/production NOT VERIFIED", fg=theme.WARN)
+            if not _start_vault_job(self, pq_migration.probe, finished):
+                pq_button.configure(state="normal")
+
+        pq_button = tk.Button(pq_box, text="Перевірити криптобібліотеку / Check crypto backend",
+                              command=probe_pq, bg=theme.BG_INPUT, fg=theme.FG, relief="flat")
+        pq_button.pack(anchor="w", pady=4)
+
         encrypted_history = tk.Frame(tab_owner, bg=theme.BG)
         encrypted_history.pack(fill="x", padx=14, pady=(8, 0))
         tk.Label(encrypted_history, text="Захищений архів історії · HISTORY",
