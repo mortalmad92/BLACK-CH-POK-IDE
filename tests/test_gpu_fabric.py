@@ -77,10 +77,11 @@ class FabricPlanTests(unittest.TestCase):
 class HybridPreviewTests(unittest.TestCase):
     setUp=FabricPlanTests.setUp
     device=FabricPlanTests.device
-    def policy(self,**kwargs):
+
+    def policy(self, **kwargs):
         from blackchpok_ide.hybrid_assistance import ChatPolicy
         args=dict(chat_id="chat1",workspace_digest="e"*64,owner_id="owner",
-                  independent=True,distributed=True,budget_micro=1000)
+                  independent=True,budget_micro=1000)
         return ChatPolicy(**dict(args,**kwargs))
 
     def task(self,device,**kwargs):
@@ -90,38 +91,44 @@ class HybridPreviewTests(unittest.TestCase):
             max_output_tokens=100,input_rate_micro=1000,output_rate_micro=1000)
         return IndependentTask(**dict(args,**kwargs))
 
-    def mixed(self,**kwargs):
-        from blackchpok_ide.hybrid_assistance import preview
-        a=self.device("agent",800)
-        b=self.device("stage1",250)
-        c=self.device("stage2",460)
-        args=dict(devices=(a,b,c),tasks=(self.task(a),),fabric_model=self.model,
-            fabric_device_ids=("agent","stage1","stage2"),fabric_context=1024,
-            available_micro=1000,approved_fees_micro=10)
-        return preview(**dict(dict(policy=self.policy(),**args),**kwargs))
+    def test_combined_mode_rejected(self):
+        with self.assertRaises(ValueError):
+            self.policy(distributed=True)
 
-    def test_both_modes_share_one_quote_and_never_double_allocate(self):
-        result=self.mixed()
-        self.assertEqual(result["status"],"ASSISTANCE_PREVIEW")
-        self.assertEqual(result["independent_cap_micro"],200)
-        self.assertEqual(result["distributed_cap_micro"],304)
-        self.assertEqual(result["aggregate_cap_micro"],514)
-        self.assertEqual([s["device_id"] for s in result["distributed_plan"]["stages"]],
-                         ["stage1","stage2"])
+    def test_independent_budget_and_disabled_fabric(self):
+        from blackchpok_ide.hybrid_assistance import preview
+        device=self.device("agent",800)
+        args=dict(devices=(device,),tasks=(self.task(device),),
+                  available_micro=1000,approved_fees_micro=10)
+        result=preview(self.policy(),**args)
+        self.assertEqual(result["aggregate_cap_micro"],210)
         self.assertFalse(result["execution_authorized"])
         self.assertFalse(result["spend_authorized"])
+        for change in (dict(available_micro=209),):
+            blocked=preview(self.policy(),**dict(args,**change))
+            self.assertEqual(blocked["reason"],"aggregate_budget")
+            self.assertEqual(blocked["independent_tasks"],[])
+        with self.assertRaises(PermissionError):
+            preview(self.policy(),**dict(args,fabric_model=self.model))
 
-    def test_budget_or_balance_block_entire_mixed_preview(self):
-        for change in (dict(available_micro=513),dict(policy=self.policy(budget_micro=513))):
-            result=self.mixed(**change)
-            self.assertEqual(result["reason"],"aggregate_budget")
-            self.assertEqual(result["aggregate_cap_micro"],0)
-            self.assertEqual(result["independent_tasks"],[])
-            self.assertIsNone(result["distributed_plan"])
+    def test_distributed_budget_and_disabled_independent(self):
+        from blackchpok_ide.hybrid_assistance import preview
+        devices=(self.device("stage1",250),self.device("stage2",460))
+        policy=self.policy(independent=False,distributed=True)
+        args=dict(devices=devices,fabric_model=self.model,
+                  fabric_device_ids=("stage1","stage2"),fabric_context=1024,
+                  available_micro=1000,approved_fees_micro=10)
+        result=preview(policy,**args)
+        self.assertEqual(result["aggregate_cap_micro"],314)
+        self.assertFalse(result["execution_authorized"])
+        self.assertEqual(preview(policy,**dict(args,available_micro=313))["reason"],
+                         "aggregate_budget")
+        with self.assertRaises(PermissionError):
+            preview(policy,**dict(args,tasks=(self.task(devices[0]),)))
 
     def test_local_only_zero_cost_and_no_unapproved_tasks(self):
         from blackchpok_ide.hybrid_assistance import preview
-        policy=self.policy(independent=False,distributed=False)
+        policy=self.policy(independent=False)
         self.assertEqual(preview(policy)["status"],"LOCAL_ONLY")
         self.assertEqual(preview(policy)["aggregate_cap_micro"],0)
         self.assertEqual(preview(policy,approved_fees_micro=1)["status"],"BLOCKED")
@@ -131,23 +138,16 @@ class HybridPreviewTests(unittest.TestCase):
 
     def test_owner_alias_or_local_independent_worker_refused(self):
         from blackchpok_ide.hybrid_assistance import preview
-        policy=self.policy(distributed=False)
         alias=self.device("alias",800,provider_id="owner")
         with self.assertRaises(PermissionError):
-            preview(policy,devices=(alias,),tasks=(self.task(alias),))
+            preview(self.policy(),devices=(alias,),tasks=(self.task(alias),))
         own=replace(alias,local=True,rate_micro_per_second=0)
-        result=preview(policy,devices=(own,),tasks=(self.task(own),),available_micro=1000)
+        result=preview(self.policy(),devices=(own,),tasks=(self.task(own),),available_micro=1000)
         self.assertEqual(result["reason"],"independent_capacity_or_admission")
-
-    def test_no_reallocation_of_independent_gpu_when_fabric_cannot_fit(self):
-        result=self.mixed(fabric_device_ids=("agent","stage1"))
-        self.assertEqual(result["status"],"BLOCKED")
-        self.assertEqual(result["independent_tasks"],[])
-        self.assertEqual(result["aggregate_cap_micro"],0)
 
     def test_effort_limit_duplicate_tasks_and_memory_guard(self):
         from blackchpok_ide.hybrid_assistance import preview
-        policy=self.policy(distributed=False,effort="low")
+        policy=self.policy(effort="low")
         device=self.device("agent",150)
         task=self.task(device,required_bytes=140*MIB)
         result=preview(policy,devices=(device,),tasks=(task,),available_micro=1000)
@@ -160,7 +160,7 @@ class HybridPaymentTests(unittest.TestCase):
     setUp=FabricPlanTests.setUp
     device=FabricPlanTests.device
 
-    def fixture(self):
+    def fixture(self, distributed=True):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
         from blackchpok_ide.hybrid_assistance import ChatPolicy,IndependentTask,preview
@@ -168,18 +168,26 @@ class HybridPaymentTests(unittest.TestCase):
         buyer,auditor,agent,p1,p2=[Ed25519PrivateKey.generate() for _ in range(5)]
         def public(key):
             return key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
-        policy=ChatPolicy("chat1","e"*64,public(buyer),True,True,False,"medium",1000)
-        devices=(self.device("agent",800,provider_id=public(agent)),
-                 self.device("stage1",250,provider_id=public(p1)),
-                 self.device("stage2",460,provider_id=public(p2)))
-        task=IndependentTask("t","f"*64,"agent",self.model.digest,100*MIB,100,100,1000,1000)
-        inputs=dict(devices=devices,tasks=(task,),fabric_model=self.model,
-                    fabric_device_ids=("stage1","stage2"),fabric_context=1024,
-                    available_micro=1000,approved_fees_micro=10)
+        policy=ChatPolicy("chat1","e"*64,public(buyer),not distributed,distributed,False,"medium",1000)
+        if distributed:
+            devices=(self.device("stage1",250,provider_id=public(p1)),
+                     self.device("stage2",460,provider_id=public(p2)))
+            inputs=dict(devices=devices,fabric_model=self.model,
+                        fabric_device_ids=("stage1","stage2"),fabric_context=1024,
+                        available_micro=1000,approved_fees_micro=10)
+            tasks=()
+            fabric="3"*64
+            stages=(StageAcceptance("stage1","4"*64,1000),StageAcceptance("stage2","5"*64,500))
+        else:
+            devices=(self.device("agent",800,provider_id=public(agent)),)
+            task=IndependentTask("t","f"*64,"agent",self.model.digest,100*MIB,100,100,1000,1000)
+            inputs=dict(devices=devices,tasks=(task,),available_micro=1000,approved_fees_micro=10)
+            tasks=(TaskAcceptance("t","1"*64,"2"*64,100,50),)
+            fabric=None
+            stages=()
         plan=preview(policy,**inputs)
         accepted=Acceptance(plan["preview_digest"],public(buyer),public(auditor),
-                    (TaskAcceptance("t","1"*64,"2"*64,100,50),),"3"*64,
-                    (StageAcceptance("stage1","4"*64,1000),StageAcceptance("stage2","5"*64,500)),5,100)
+                            tasks,fabric,stages,5,100)
         return policy,inputs,plan,accepted,buyer,auditor
 
     def reviewed(self,fixture,accepted=None,**kwargs):
@@ -192,22 +200,21 @@ class HybridPaymentTests(unittest.TestCase):
             approved_auditor=original.auditor,now=1)
         return review(policy,**dict(args,**kwargs))
 
-    def test_signed_mixed_cost_and_exact_unused_cap(self):
-        fixture=self.fixture()
-        result=self.reviewed(fixture)
-        self.assertEqual(result["independent_cost_micro"],150)
-        self.assertEqual(result["distributed_cost_micro"],152)
-        self.assertEqual(result["total_reviewed_micro"],307)
-        self.assertEqual(result["unused_cap_micro"],207)
-        self.assertFalse(result["settlement_authorized"])
+    def test_signed_exclusive_cost_and_exact_unused_cap(self):
+        for distributed,task,stage,unused in ((True,0,152,157),(False,150,0,55)):
+            result=self.reviewed(self.fixture(distributed))
+            self.assertEqual(result["independent_cost_micro"],task)
+            self.assertEqual(result["distributed_cost_micro"],stage)
+            self.assertEqual(result["total_reviewed_micro"],task+stage+5)
+            self.assertEqual(result["unused_cap_micro"],unused)
+            self.assertFalse(result["settlement_authorized"])
 
     def test_failed_fabric_has_zero_stage_cost_and_no_partial_acceptance(self):
         fixture=self.fixture()
         accepted=fixture[3]
         no_fabric=replace(accepted,fabric_result_digest=None,stages=(),fees_micro=0)
         result=self.reviewed(fixture,no_fabric)
-        self.assertEqual(result["distributed_cost_micro"],0)
-        self.assertEqual(result["total_reviewed_micro"],150)
+        self.assertEqual(result["total_reviewed_micro"],0)
         with self.assertRaises(PermissionError):
             self.reviewed(fixture,replace(accepted,stages=accepted.stages[:1]))
         with self.assertRaises(ValueError):
@@ -228,14 +235,13 @@ class HybridPaymentTests(unittest.TestCase):
                 accepted.stages[1],evidence_digest=accepted.stages[0].evidence_digest)))
 
     def test_no_accepted_remote_work_cannot_charge_fees(self):
-        fixture=self.fixture()
-        rejected=replace(fixture[3],tasks=(),fabric_result_digest=None,stages=(),fees_micro=0)
+        fixture=self.fixture(False)
+        rejected=replace(fixture[3],tasks=(),fees_micro=0)
         result=self.reviewed(fixture,rejected)
         self.assertEqual(result["total_reviewed_micro"],0)
-        self.assertEqual(result["unused_cap_micro"],514)
+        self.assertEqual(result["unused_cap_micro"],210)
         with self.assertRaises(PermissionError):
             self.reviewed(fixture,replace(rejected,fees_micro=1))
-
 
 
 class WeightArtifactTests(unittest.TestCase):
@@ -343,6 +349,98 @@ class MeasuredPreviewTests(unittest.TestCase):
                      dict(observations=((obs,key.sign(obs.message()).hex()),)*2)):
             with self.subTest(args=args), self.assertRaises(PermissionError):
                 self.measured(fixture, **args)
+
+
+
+class StorageLedgerTests(unittest.TestCase):
+    setUp = WeightArtifactTests.setUp
+
+    def test_default_zero_dynamic_limit_persists_and_counts_peak(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from blackchpok_ide.gpu_storage_ledger import StorageLedger
+        with TemporaryDirectory() as root:
+            path=Path(root)/"storage.sqlite"
+            ledger=StorageLedger(path)
+            def reserve(target,index,peak=6):
+                target.reserve(self.artifact,index,approved_digest=self.artifact.digest,
+                               peak_bytes=peak,free_bytes=100)
+            with self.assertRaises(PermissionError):
+                reserve(ledger,0)
+            ledger.set_limit(10)
+            reserve(ledger,0)
+            reopened=StorageLedger(path)
+            self.assertEqual(reopened.snapshot()["reserved_bytes"],6)
+            with self.assertRaises(PermissionError):
+                reserve(reopened,1)
+            reopened.mark_stored(self.artifact.digest,0,verified_and_staging_removed=True)
+            reserve(reopened,1)
+            self.assertEqual(ledger.snapshot()["used_bytes"],3)
+            self.assertEqual(ledger.snapshot()["reserved_bytes"],6)
+            self.assertTrue(ledger.set_limit(0)["draining"])
+            with self.assertRaises(PermissionError):
+                ledger.release(self.artifact.digest,0,all_bytes_removed=False)
+            ledger.release(self.artifact.digest,0,all_bytes_removed=True)
+            self.assertEqual(ledger.snapshot()["reserved_bytes"],6)
+
+    def test_duplicate_complete_artifact_and_unapproved_reservation_refused(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from blackchpok_ide.gpu_storage_ledger import StorageLedger
+        with TemporaryDirectory() as root:
+            ledger=StorageLedger(Path(root)/"storage.sqlite")
+            ledger.set_limit(2_000_000_000)
+            def reserve(index,**kwargs):
+                args=dict(approved_digest=self.artifact.digest,peak_bytes=3,free_bytes=100)
+                ledger.reserve(self.artifact,index,**dict(args,**kwargs))
+            with self.assertRaises(PermissionError):
+                reserve(0,approved_digest="f"*64)
+            with self.assertRaises(PermissionError):
+                reserve(0,free_bytes=2)
+            reserve(0)
+            with self.assertRaises(PermissionError):
+                reserve(0)
+            reserve(1)
+            with self.assertRaises(PermissionError):
+                reserve(2)
+            with self.assertRaises(PermissionError):
+                ledger.mark_stored(self.artifact.digest,0,verified_and_staging_removed=False)
+
+    def test_atomic_competing_reservations(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from blackchpok_ide.gpu_storage_ledger import StorageLedger
+        with TemporaryDirectory() as root:
+            path=Path(root)/"storage.sqlite"
+            ledger=StorageLedger(path)
+            ledger.set_limit(5)
+            barrier=Barrier(2)
+            def reserve(index):
+                other=StorageLedger(path)
+                barrier.wait(timeout=10)
+                try:
+                    other.reserve(self.artifact,index,approved_digest=self.artifact.digest,
+                                  peak_bytes=3,free_bytes=100)
+                    return True
+                except PermissionError:
+                    return False
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                self.assertEqual(sorted(pool.map(reserve,(0,1))),[False,True])
+            self.assertEqual(ledger.snapshot()["reserved_bytes"],3)
+
+    def test_exact_range_rejects_full_body_wrong_offset_and_encoding(self):
+        from blackchpok_ide.gpu_weight_artifact import verify_range_response
+        args=dict(status=206,content_range="bytes 3-5/7",content_encoding=None,
+                  **self.approvals)
+        self.assertTrue(verify_range_response(self.model,self.artifact,1,b"def",**args))
+        for changes in (dict(status=200),dict(content_range="bytes 0-2/7"),
+                        dict(content_range="bytes 3-5/8"),dict(content_encoding="gzip")):
+            with self.assertRaises(ValueError):
+                verify_range_response(self.model,self.artifact,1,b"def",**dict(args,**changes))
+        with self.assertRaises(ValueError):
+            verify_range_response(self.model,self.artifact,1,b"xyz",**args)
 
 
 if __name__=="__main__":

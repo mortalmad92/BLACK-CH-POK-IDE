@@ -97,3 +97,24 @@ def verify_stream(model, artifact, stream, *, approved_digest, approved_license_
             "weights_digest": whole.hexdigest(), "total_bytes": artifact.total_bytes,
             "execution_authorized": False, "redistribution_authorized": False,
             "spend_authorized": False}
+
+
+def verify_range_response(model, artifact, index, data, *, status, content_range,
+                          content_encoding, approved_digest, approved_license_digest):
+    """Review one exact range response; never accept a full-body fallback.
+
+    Transport must check headers before reading, cap streaming at size_at,
+    enforce deadlines and reject redirects outside its approved origin policy.
+    This helper neither fetches nor stores bytes.
+    """
+    _admit(model, artifact, approved_digest, approved_license_digest)
+    length = artifact.size_at(index)
+    start = index * artifact.chunk_bytes
+    expected = f"bytes {start}-{start + length - 1}/{artifact.total_bytes}"
+    if (type(status) is not int or status != 206
+            or type(content_range) is not str or content_range != expected
+            or content_encoding not in (None, "identity")
+            or length == artifact.total_bytes):
+        raise ValueError("Exact partial identity-encoded response required")
+    _piece(artifact, index, data)
+    return True

@@ -1,4 +1,4 @@
-"""Pure per-chat A/B assistance resource and budget preview.
+"""Pure per-chat exclusive A or B assistance resource and budget preview.
 
 The host supplies an independently provisioned device roster, local owner
 identity, task bounds and model manifests. No dispatch, signed quote
@@ -32,6 +32,8 @@ class ChatPolicy:
         if any(type(v) is not bool for v in
                (self.independent,self.distributed,self.local_gpu_opt_in)):
             raise ValueError("Explicit assistant switches required")
+        if self.independent and self.distributed:
+            raise ValueError("Select exactly one network assistance mode")
         if self.local_gpu_opt_in and not self.distributed:
             raise ValueError("Local GPU opt-in requires distributed assistance")
         if type(self.effort) is not str or self.effort not in EFFORT_LIMITS:
@@ -70,7 +72,7 @@ class IndependentTask:
 
 def preview(policy,*,devices=(),tasks=(),fabric_model=None,fabric_device_ids=(),
             fabric_context=0,available_micro=0,approved_fees_micro=0):
-    """Preview one wave of independent agents and at most one distributed model.
+    """Preview one wave of independent agents OR one distributed model.
 
     All planned roles and fees share one explicit user budget and balance
     snapshot. No partial paid dispatch on a failed fit or budget check.
