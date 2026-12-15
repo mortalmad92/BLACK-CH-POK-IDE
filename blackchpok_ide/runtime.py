@@ -10,6 +10,7 @@ Vulkan або CPU), розпаковує у власну теку й підні�
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -17,7 +18,9 @@ import platform
 import re
 import shutil
 import socket
+import stat
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -419,6 +422,7 @@ def _match_asset(release: dict[str, Any], regex: re.Pattern[str], *, prefix: str
                 "name": name,
                 "size": int(asset.get("size") or 0),
                 "url": str(asset.get("url") or ""),
+                "digest": str(asset.get("digest") or ""),
             }
     return None
 
@@ -476,6 +480,45 @@ def plan_engine_install(profile: HardwareProfile | None, *, releases: list[dict[
 # ─────────────────────────────────────────────────────────────────────────────
 # Встановлення
 # ─────────────────────────────────────────────────────────────────────────────
+
+# Bounds are deliberately independent of the advertised compressed archive size.
+_MAX_RUNTIME_ARCHIVE = 4 * 1024 ** 3
+_MAX_RUNTIME_EXPANDED = 8 * 1024 ** 3
+_MAX_RUNTIME_ENTRIES = 10000
+
+
+def _validated_runtime_asset(asset: dict[str, Any]) -> tuple[str, int, str]:
+    """Require an exact official release URL, size and SHA-256 before download."""
+    name, tag = str(asset.get("name") or ""), str(asset.get("tag") or "")
+    digest = str(asset.get("digest") or "")
+    size = asset.get("size")
+    if (not re.fullmatch(r"(?:llama|cudart-llama)-[A-Za-z0-9_.-]+[.]zip", name)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", tag)
+            or not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest)
+            or type(size) is not int or not 0 < size <= _MAX_RUNTIME_ARCHIVE):
+        raise EngineError("Runtime release has invalid or missing verification metadata")
+    url = str(asset.get("url") or "")
+    if url != f"https://github.com/ggml-org/llama.cpp/releases/download/{tag}/{name}":
+        raise EngineError("Runtime release URL is not the official asset URL")
+    return url, size, digest[7:].lower()
+
+
+def _verify_runtime_archive(path: Path, size: int, digest: str,
+                            cancelled: Callable[[], bool]) -> None:
+    if path.stat().st_size != size:
+        raise EngineError("Runtime archive size mismatch")
+    hasher = hashlib.sha256()
+    with path.open("rb") as stream:
+        while True:
+            if cancelled():
+                raise EngineError("Installation cancelled")
+            chunk = stream.read(1024 * 1024)
+            if not chunk:
+                break
+            hasher.update(chunk)
+    if hasher.hexdigest() != digest:
+        raise EngineError("Runtime archive SHA-256 mismatch")
+
 
 class EngineInstall:
     """Завантаження і розпакування llama.cpp у фоновому потоці."""
@@ -585,39 +628,74 @@ class EngineInstall:
             LOG.exception("Встановлення рушія впало")
 
     def _fetch_and_extract(self, asset: dict[str, Any]) -> bool:
-        size_mb = int(asset.get("size") or 0) / 1048576
-        self._status(f"Завантажую {asset['name']} ({size_mb:.0f} МБ)…")
-        zip_path = runtime_dir() / str(asset["name"])
-        self.download = Download(
-            str(asset["url"]),
-            zip_path,
-            on_progress=self.on_progress,
-            expected_size=int(asset.get("size") or 0),
-        )
-        if self._cancel_requested.is_set():
-            self.error = "Installation cancelled"
-            return False
-        self.download.run_blocking()
-        if self._cancel_requested.is_set():
-            self.error = "Installation cancelled"
-            return False
-        if self.download.error:
-            self.error = self.download.error
-            return False
-        self._status(f"Розпаковую {asset['name']}…")
-        self._extract(zip_path)
-        zip_path.unlink(missing_ok=True)
+        url, size, digest = _validated_runtime_asset(asset)
+        self._status(f"Завантажую {asset['name']} ({size / 1048576:.0f} МБ)…")
+        # Never resume or overwrite an unrelated archive in the live runtime.
+        with tempfile.TemporaryDirectory(prefix="chpok-runtime-") as folder:
+            zip_path = Path(folder) / "runtime.zip"
+            self.download = Download(url, zip_path, on_progress=self.on_progress,
+                                     expected_size=size)
+            if self._cancel_requested.is_set():
+                self.error = "Installation cancelled"
+                return False
+            if not self.download.run_blocking() or self.download.error:
+                self.error = self.download.error or "Runtime download incomplete"
+                return False
+            _verify_runtime_archive(zip_path, size, digest, self._cancel_requested.is_set)
+            if self._cancel_requested.is_set():
+                self.error = "Installation cancelled"
+                return False
+            self._status(f"Розпаковую {asset['name']}…")
+            self._extract(zip_path)
         return True
 
     def _extract(self, zip_path: Path) -> None:
-        target = runtime_dir()
+        target = runtime_dir().resolve()
         with zipfile.ZipFile(zip_path) as archive:
-            for member in archive.infolist():
-                name = member.filename
-                # Захист від path traversal у zip-архіві.
-                if name.startswith("/") or ".." in Path(name).parts:
-                    LOG.warning("Пропускаю підозрілий шлях у архіві: %s", name)
-                    continue
+            members = archive.infolist()
+            if len(members) > _MAX_RUNTIME_ENTRIES:
+                raise EngineError("Runtime archive contains too many entries")
+            seen: dict[str, bool] = {}
+            total = 0
+            # Preflight every member before writing anything to the live runtime.
+            for member in members:
+                name = member.filename.rstrip("/")
+                parts = name.split("/")
+                if (not name or any(not part or part in {".", ".."}
+                                    or part.endswith((" ", "."))
+                                    or re.search(r'[<>:"\\\\|?*\x00-\x1f]', part)
+                                    or part.split(".")[0].upper() in
+                                    {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
+                                     *(f"LPT{i}" for i in range(1, 10))}
+                                    for part in parts)):
+                    raise EngineError("Unsafe runtime archive path")
+                mode = stat.S_IFMT(member.external_attr >> 16)
+                if mode not in {0, stat.S_IFREG, stat.S_IFDIR}:
+                    raise EngineError("Unsupported runtime archive entry type")
+                key = name.casefold()
+                if key in seen:
+                    raise EngineError("Duplicate runtime archive path")
+                seen[key] = member.is_dir()
+                total += member.file_size
+                if total > _MAX_RUNTIME_EXPANDED:
+                    raise EngineError("Runtime archive expansion exceeds limit")
+                for index in range(1, len(parts) + 1):
+                    dest = target.joinpath(*parts[:index])
+                    if dest.is_symlink() or getattr(dest, "is_junction", lambda: False)():
+                        raise EngineError("Runtime archive destination contains a link")
+                    if dest.exists() and (index < len(parts) or member.is_dir()) and not dest.is_dir():
+                        raise EngineError("Runtime archive destination is not a directory")
+                    if index == len(parts) and not member.is_dir() and dest.exists() and not dest.is_file():
+                        raise EngineError("Runtime archive destination is not a file")
+            for key in seen:
+                parts = key.split("/")
+                if any(seen.get("/".join(parts[:i])) is False for i in range(1, len(parts))):
+                    raise EngineError("Runtime archive has conflicting file and directory paths")
+            if total > shutil.disk_usage(target).free:
+                raise EngineError("Insufficient disk space for runtime archive")
+            for member in members:
+                if self._cancel_requested.is_set():
+                    raise EngineError("Installation cancelled")
                 archive.extract(member, target)
 
 
