@@ -662,6 +662,83 @@ class DeliveryControllerTests(unittest.TestCase):
         self.assertEqual(self.writer.call_count,1)
 
 
+class ClosedFileHostTests(unittest.TestCase):
+    def setUp(self):
+        from blackchpok_ide.codemesh_delivery_host import ClosedFileHost
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name).resolve()
+        self.path=self.root/"fixture.py"
+        self.path.write_bytes(b"before")
+        self.host=ClosedFileHost(self.root)
+
+    def test_reader_checks_scope_and_sensitive_paths(self):
+        self.assertEqual(self.host.read_current("fixture.py"),b"before")
+        for path in ("../fixture.py",".env","id_ed25519"):
+            with self.subTest(path=path),self.assertRaises((ValueError,PermissionError)):
+                self.host.read_current(path)
+
+    def test_cooperative_fence_rejects_nested_or_unfenced_writer(self):
+        with self.assertRaises(PermissionError):
+            self.host.replace_verified("fixture.py",b"before",b"after")
+        with self.host.mutation_fence():
+            with self.assertRaises(PermissionError):
+                with self.host.mutation_fence():
+                    self.fail("nested fence")
+        self.assertEqual(self.path.read_bytes(),b"before")
+
+    def test_unsupported_native_writer_fails_closed(self):
+        from unittest.mock import patch
+        with self.host.mutation_fence(),patch("blackchpok_ide.codemesh_delivery_host.sys.platform","win32"):
+            with self.assertRaises(PermissionError):
+                self.host.replace_verified("fixture.py",b"before",b"after")
+        self.assertEqual(self.path.read_bytes(),b"before")
+
+    def test_linux_exact_replacement_and_mode_preserved(self):
+        import sys
+        import stat
+        from unittest.mock import patch
+        if sys.platform!="linux":
+            self.skipTest("Linux-specific guarded writer")
+        self.path.chmod(0o640)
+        with self.host.mutation_fence(),patch("blackchpok_ide.codemesh_delivery_host.endpoint_security.scan_findings",return_value=()):
+            self.assertTrue(self.host.replace_verified("fixture.py",b"before",b"after"))
+        self.assertEqual(self.host.read_current("fixture.py"),b"after")
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode),0o640)
+        self.assertEqual(list(self.root.glob(".chpok-delivery-*")),[])
+
+    def test_linux_stale_preimage_and_scanner_refusal_preserve_file(self):
+        import sys
+        from unittest.mock import patch
+        if sys.platform!="linux":
+            self.skipTest("Linux-specific guarded writer")
+        with self.host.mutation_fence(),patch("blackchpok_ide.codemesh_delivery_host.endpoint_security.scan_findings",return_value=()):
+            with self.assertRaises(PermissionError):
+                self.host.replace_verified("fixture.py",b"stale",b"after")
+        with self.host.mutation_fence(),patch("blackchpok_ide.codemesh_delivery_host.endpoint_security.scan_findings",return_value=("fixture-block",)):
+            with self.assertRaises(PermissionError):
+                self.host.replace_verified("fixture.py",b"before",b"after")
+        self.assertEqual(self.path.read_bytes(),b"before")
+        self.assertEqual(list(self.root.glob(".chpok-delivery-*")),[])
+
+    def test_linux_hardlink_and_extended_metadata_refused(self):
+        import sys
+        import os
+        from unittest.mock import patch
+        if sys.platform!="linux":
+            self.skipTest("Linux-specific guarded writer")
+        alias=self.root/"alias.py"
+        os.link(self.path,alias)
+        with self.host.mutation_fence(),patch("blackchpok_ide.codemesh_delivery_host.endpoint_security.scan_findings",return_value=()):
+            with self.assertRaises(PermissionError):
+                self.host.replace_verified("fixture.py",b"before",b"after")
+        alias.unlink()
+        with self.host.mutation_fence(),patch("blackchpok_ide.codemesh_delivery_host.os.listxattr",return_value=["user.fixture"]),patch("blackchpok_ide.codemesh_delivery_host.endpoint_security.scan_findings",return_value=()):
+            with self.assertRaises(PermissionError):
+                self.host.replace_verified("fixture.py",b"before",b"after")
+        self.assertEqual(self.path.read_bytes(),b"before")
+
+
 class DeliveryAssemblyAtomicTests(unittest.TestCase):
     def fixture(self):
         from blackchpok_ide.codemesh_protocol import canonical
