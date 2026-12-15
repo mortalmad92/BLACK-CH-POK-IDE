@@ -201,6 +201,42 @@ class RuntimeArchiveTests(unittest.TestCase):
                         self.runtime.EngineInstall()._extract(self.archive)
                 self.assertEqual(list(self.destination.iterdir()), [])
 
+    def test_windows_stages_bundle_and_preserves_populated_runtime(self):
+        asset = dict(self.asset(), backend="cpu")
+        runtime = self.runtime
+        def extract(_asset, *, target):
+            (target / "llama-server.exe").write_bytes(b"candidate")
+            return True
+        job = runtime.EngineInstall()
+        with patch.object(runtime.platform, "system", return_value="Windows"), \
+                patch.object(runtime.platform, "machine", return_value="x86_64"), \
+                patch.object(runtime, "runtime_dir", return_value=self.destination), \
+                patch.object(job, "_fetch_and_extract", side_effect=extract) as download, \
+                patch.object(job, "_probe_posix", return_value=True):
+            job._install_windows([asset])
+            self.assertEqual((self.destination / "llama-server.exe").read_bytes(), b"candidate")
+            self.assertEqual((self.destination / "backend.txt").read_text(), "cpu")
+            with self.assertRaisesRegex(runtime.EngineError, "Existing runtime preserved"):
+                job._install_windows([asset])
+            download.assert_called_once()
+            self.assertEqual((self.destination / "llama-server.exe").read_bytes(), b"candidate")
+
+    def test_windows_failed_probe_leaves_no_live_files(self):
+        asset = dict(self.asset(), backend="cpu")
+        runtime = self.runtime
+        def extract(_asset, *, target):
+            (target / "llama-server.exe").write_bytes(b"candidate")
+            return True
+        job = runtime.EngineInstall()
+        with patch.object(runtime.platform, "system", return_value="Windows"), \
+                patch.object(runtime.platform, "machine", return_value="x86_64"), \
+                patch.object(runtime, "runtime_dir", return_value=self.destination), \
+                patch.object(job, "_fetch_and_extract", side_effect=extract), \
+                patch.object(job, "_probe_posix", return_value=False):
+            with self.assertRaisesRegex(runtime.EngineError, "compatibility probe"):
+                job._install_windows([asset])
+        self.assertEqual(list(self.destination.iterdir()), [])
+
     def test_valid_archive_extracts_and_expansion_limit_blocks(self):
         with zipfile.ZipFile(self.archive, "w") as archive:
             archive.writestr("bin/llama-server.exe", b"fixture")

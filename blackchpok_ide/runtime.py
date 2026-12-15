@@ -396,8 +396,8 @@ def managed_engine_download_supported() -> bool:
 
 
 def managed_engine_upgrade_supported() -> bool:
-    """POSIX publication deliberately supports fresh installations only."""
-    return platform.system() == "Windows" and managed_engine_download_supported()
+    """Preserve populated runtimes until a recoverable upgrade is implemented."""
+    return False
 
 
 def managed_hardware_profile(profile: HardwareProfile) -> HardwareProfile:
@@ -644,30 +644,7 @@ class EngineInstall:
                 return
             if any(not str(asset["name"]).endswith(".zip") for asset in assets):
                 raise EngineError("Windows runtime requires ZIP archives")
-            for asset in assets:
-                if self._cancel_requested.is_set():
-                    self.error = "Installation cancelled"
-                    return
-                if not self._fetch_and_extract(asset):
-                    return
-
-            if self._cancel_requested.is_set():
-                self.error = "Installation cancelled"
-                return
-            exe = server_path()
-            if not exe.exists():
-                found = next(runtime_dir().rglob(SERVER_EXE), None)
-                if found is None:
-                    self.error = "У архіві немає llama-server — можливо, збірка неповна."
-                    return
-                # Розпакували вкладену теку — піднімаємо вміст нагору.
-                _flatten(found.parent)
-            main = assets[0]
-            (runtime_dir() / "version.txt").write_text(str(main.get("tag") or ""), encoding="utf-8")
-            (runtime_dir() / "backend.txt").write_text(str(main.get("backend") or ""), encoding="utf-8")
-            self.installed_path = str(server_path())
-            self._status("Рушій готовий.")
-            LOG.info("llama.cpp встановлено: %s (%s)", self.installed_path, main.get("tag"))
+            self._install_windows(assets)
         except (HubError, OSError, zipfile.BadZipFile) as exc:
             self.error = f"{type(exc).__name__}: {exc}"
             LOG.exception("Встановлення рушія впало")
@@ -695,10 +672,76 @@ class EngineInstall:
             self._status(f"Розпаковую {asset['name']}…")
             yield archive_path
 
-    def _fetch_and_extract(self, asset: dict[str, Any]) -> bool:
+    def _fetch_and_extract(self, asset: dict[str, Any], *, target: Path | None = None) -> bool:
         with self._download_verified_archive(asset) as archive_path:
-            self._extract(archive_path)
+            self._extract(archive_path, target=target)
         return True
+
+    @staticmethod
+    def _require_empty_install_target(target: Path) -> None:
+        if (target.is_symlink() or getattr(target, "is_junction", lambda: False)()
+                or (target.exists() and (not target.is_dir() or any(target.iterdir())))):
+            raise EngineError("Existing runtime preserved; automatic upgrade is not supported")
+
+    def _install_windows(self, assets: list[dict[str, Any]]) -> None:
+        """Stage the entire verified bundle before touching the live runtime.
+
+        Fresh install only. Never delete an existing binary or its libraries.
+        A real loader probe is required; GPU/model compatibility is separate.
+        """
+        if not 1 <= len(assets) <= 2:
+            raise EngineError("Invalid Windows runtime bundle")
+        main = assets[0]
+        tag, backend = str(main["tag"]), str(main.get("backend") or "")
+        patterns = _asset_patterns(backend)
+        name = str(main["name"])
+        if not any(re.fullmatch("llama-" + re.escape(tag) + "-" +
+                               re.escape(pattern).replace(r"\*", "[A-Za-z0-9_.-]+"), name)
+                   for pattern in patterns):
+            raise EngineError("Windows runtime asset does not match architecture/backend")
+        if len(assets) == 2:
+            version = re.search(r"cuda-([\d.]+)-", name)
+            extra = assets[1]
+            if (backend != "cuda" or version is None or extra.get("tag") != tag
+                    or extra.get("name") != _cudart_pattern(version.group(1))):
+                raise EngineError("Mismatched Windows CUDA companion archive")
+        target = runtime_dir()
+        self._require_empty_install_target(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".chpok-runtime-", dir=target.parent) as temporary:
+            stage = Path(temporary) / "payload"
+            stage.mkdir()
+            for asset in assets:
+                if self._cancel_requested.is_set():
+                    raise EngineError("Installation cancelled")
+                if not self._fetch_and_extract(asset, target=stage):
+                    raise EngineError("Runtime extraction failed")
+            servers = [path for path in stage.rglob("llama-server.exe") if path.is_file()]
+            if len(servers) != 1:
+                raise EngineError("Expected exactly one Windows runtime executable")
+            folder = servers[0].parent
+            if folder != stage:
+                for item in folder.iterdir():
+                    destination = stage / item.name
+                    if destination.exists() or destination.is_symlink():
+                        raise EngineError("Conflicting Windows runtime archive layout")
+                    item.rename(destination)
+            executable = stage / "llama-server.exe"
+            if self._cancel_requested.is_set() or not self._probe_posix(executable):
+                raise EngineError("Windows runtime compatibility probe failed or cancelled")
+            for marker, value in (("version.txt", tag), ("backend.txt", backend)):
+                with (stage / marker).open("x", encoding="utf-8") as stream:
+                    stream.write(value)
+            if self._cancel_requested.is_set():
+                raise EngineError("Installation cancelled")
+            self._require_empty_install_target(target)
+            # Windows rename does not replace even an empty directory. rmdir
+            # refuses any concurrent content; no recursive deletion is used.
+            if target.exists():
+                target.rmdir()
+            os.rename(stage, target)
+        self.installed_path = str(target / "llama-server.exe")
+        self._status("Рушій готовий.")
 
     def _install_posix(self, asset: dict[str, Any]) -> None:
         from .runtime_posix_install import install_archive
@@ -738,8 +781,11 @@ class EngineInstall:
         except (OSError, subprocess.SubprocessError):
             return False
 
-    def _extract(self, zip_path: Path) -> None:
-        target = runtime_dir().resolve()
+    def _extract(self, zip_path: Path, *, target: Path | None = None) -> None:
+        target = Path(target) if target is not None else runtime_dir()
+        if target.is_symlink() or getattr(target, "is_junction", lambda: False)():
+            raise EngineError("Runtime archive destination contains a link")
+        target = target.resolve()
         with zipfile.ZipFile(zip_path) as archive:
             members = archive.infolist()
             if len(members) > _MAX_RUNTIME_ENTRIES:
@@ -774,8 +820,8 @@ class EngineInstall:
                         raise EngineError("Runtime archive destination contains a link")
                     if dest.exists() and (index < len(parts) or member.is_dir()) and not dest.is_dir():
                         raise EngineError("Runtime archive destination is not a directory")
-                    if index == len(parts) and not member.is_dir() and dest.exists() and not dest.is_file():
-                        raise EngineError("Runtime archive destination is not a file")
+                    if index == len(parts) and not member.is_dir() and dest.exists():
+                        raise EngineError("Runtime archive would overwrite an existing file")
             for key in seen:
                 parts = key.split("/")
                 if any(seen.get("/".join(parts[:i])) is False for i in range(1, len(parts))):
@@ -787,28 +833,6 @@ class EngineInstall:
                     raise EngineError("Installation cancelled")
                 archive.extract(member, target)
 
-
-
-def _flatten(folder: Path) -> None:
-    """Перенести вміст вкладеної теки у runtime_dir()."""
-    root = runtime_dir()
-    if folder.resolve() == root.resolve():
-        return
-    for item in folder.iterdir():
-        destination = root / item.name
-        try:
-            if destination.exists():
-                if destination.is_dir():
-                    shutil.rmtree(destination, ignore_errors=True)
-                else:
-                    destination.unlink()
-            shutil.move(str(item), str(destination))
-        except OSError as exc:
-            LOG.warning("Не вдалось перемістити %s: %s", item, exc)
-    try:
-        folder.rmdir()
-    except OSError:
-        pass
 
 
 def install_engine(profile: HardwareProfile | None = None, *,
