@@ -19,6 +19,7 @@ GROUPS = {
         "test_tps_telemetry.py",
         "test_light_node.py",
         "test_owner_authorization.py",
+        "test_pq_migration.py",
         "test_portable_key_vault.py",
         "test_vault_crypto.py",
     ),
