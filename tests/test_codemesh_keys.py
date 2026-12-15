@@ -6,7 +6,7 @@ from pathlib import Path
 from hashlib import sha256
 
 from blackchpok_ide.codemesh_keys import JobKeys, KeyUnavailable
-from blackchpok_ide.codemesh_provisioning import EncryptedJobStores
+from blackchpok_ide.codemesh_provisioning import EncryptedJobStores, EncryptedDeliveryStores
 from blackchpok_ide.codemesh_protocol import Manifest, PieceSpec, commitment
 from blackchpok_ide.codemesh_screening import approved_text_disclosure, path_allowed, screen_text
 
@@ -90,6 +90,51 @@ class KeyLifecycleTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             reopened.transfer()
         self.assertFalse((reopened.path/"transfer.sqlite").exists())
+
+    def delivery_fixture(self):
+        from blackchpok_ide.codemesh_delivery import ChangedFile, DeliveryManifest
+        before=sha256(b"original").hexdigest()
+        after=sha256(b"updated").hexdigest()
+        return DeliveryManifest(self.manifest.digest,D,P,
+                                (ChangedFile("src/main.py",before,after,7),))
+
+    def test_delivery_provisioning_is_separate_and_reopens_same_pair(self):
+        delivery=self.delivery_fixture()
+        factory=EncryptedDeliveryStores(self.root,workspace=P,delivery=delivery,
+                                        keys=self.keys,create=True)
+        self.assertEqual(len(self.backend.values),1)
+        reopened=EncryptedDeliveryStores(self.root,workspace=P,delivery=delivery,
+                                         keys=self.keys)
+        self.assertEqual(reopened.path,factory.path)
+        self.assertEqual(reopened.operations.scope,factory.operations.scope)
+        job=EncryptedJobStores(self.root,self.manifest,P,self.keys,create=True)
+        self.assertNotEqual(job.path,factory.path)
+        self.assertEqual(len(self.backend.values),2)
+        job.close()
+        with self.assertRaises(FileExistsError):
+            EncryptedDeliveryStores(self.root,workspace=P,delivery=delivery,
+                                    keys=self.keys,create=True)
+        self.assertEqual(len(self.backend.values),2)
+
+    def test_delivery_missing_key_never_regenerates(self):
+        delivery=self.delivery_fixture()
+        EncryptedDeliveryStores(self.root,workspace=P,delivery=delivery,
+                                keys=self.keys,create=True)
+        self.backend.values.clear()
+        with self.assertRaises(KeyUnavailable):
+            EncryptedDeliveryStores(self.root,workspace=P,delivery=delivery,keys=self.keys)
+        self.assertEqual(self.backend.values,{})
+
+    def test_delivery_missing_journal_never_recreates(self):
+        delivery=self.delivery_fixture()
+        factory=EncryptedDeliveryStores(self.root,workspace=P,delivery=delivery,
+                                        keys=self.keys,create=True)
+        journal=factory.path/"operations.sqlite"
+        journal.unlink()
+        with self.assertRaises(FileNotFoundError):
+            EncryptedDeliveryStores(self.root,workspace=P,delivery=delivery,keys=self.keys)
+        self.assertFalse(journal.exists())
+        self.assertEqual(len(self.backend.values),1)
 
     def test_screening_blocks_paths_and_credential_patterns(self):
         for path in (".env.production","config/id_ed25519","src/secret.pem",

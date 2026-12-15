@@ -14,7 +14,7 @@ import stat
 from pathlib import Path
 
 from .codemesh_keys import JobKeys
-from .codemesh_protocol import Manifest, digest_value
+from .codemesh_protocol import Manifest, digest_value, commitment
 from .codemesh_journal import PieceJournal
 from .codemesh_transfer import TransferStore
 from .codemesh_coordinator import MeshCoordinator
@@ -122,3 +122,54 @@ class EncryptedJobStores:
         """
         self._key = None
         self._opened.update(("pieces.sqlite","transfer.sqlite","coordinator.sqlite","revocations.sqlite"))
+
+
+class EncryptedDeliveryStores:
+    """Stable local-only provisioning for one workspace/delivery pair.
+
+    The caller supplies an application-owned private profile root outside
+    every workspace and an independently verified workspace identity.
+    Atomic directory creation fences accidental duplicate provisioning.
+    Missing keys or files never trigger regeneration on reopen. A partially
+    provisioned directory requires manual reconciliation. The OS keyring and
+    host ACLs remain trust prerequisites; no remote key release is supported.
+    """
+
+    def __init__(self, root, *, workspace, delivery, keys, create=False):
+        from .codemesh_delivery import DeliveryManifest
+        from .codemesh_delivery_recovery import DeliveryRecoveryStore
+        from .codemesh_delivery_controller import recovery_journal_scope
+        from .operation_journal import OperationJournal
+        if (type(delivery) is not DeliveryManifest or type(keys) is not JobKeys
+                or type(create) is not bool):
+            raise ValueError("Expected exact local delivery and key manager")
+        workspace=digest_value(workspace)
+        root=_directory(Path(root).absolute()).resolve(strict=True)
+        _directory(root)
+        # Separate credential namespace from distributed job payload keys.
+        scope=commitment("delivery-recovery-credential-v1",[workspace,delivery.digest])
+        recipient=commitment("delivery-recovery-local-recipient-v1",workspace)
+        self.path=root/("delivery-"+scope)
+        if create:
+            self.path.mkdir(mode=0o700,exist_ok=False)
+        _directory(self.path)
+        recovery=self.path/"recovery.sqlite"
+        operations=self.path/"operations.sqlite"
+        # Validate the entire existing pair before accessing the keyring.
+        for path in (recovery,operations):
+            if create:
+                if path.exists() or path.is_symlink():
+                    raise FileExistsError("Unexpected recovery database")
+            else:
+                _regular(path)
+            for suffix in ("-journal","-wal","-shm"):
+                sidecar=path.with_name(path.name+suffix)
+                if sidecar.exists() or sidecar.is_symlink():
+                    if create:
+                        raise FileExistsError("Unexpected recovery sidecar")
+                    _regular(sidecar)
+        key=keys.create(scope,recipient) if create else keys.open(scope,recipient)
+        self.recovery=DeliveryRecoveryStore(recovery,workspace=workspace,delivery=delivery,
+                                             storage_key=key,create=create)
+        self.operations=OperationJournal(operations,recovery_journal_scope(workspace),
+                                         create=create)
