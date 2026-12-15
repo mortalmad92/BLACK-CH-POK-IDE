@@ -297,3 +297,12 @@ Only exact approved key/IP/port triples are dialed; signed advertisements of
 other endpoints remain hints. Up to 16 queries and a shared 15-second budget,
 sequential XOR-priority lookup, cancellation between requests and no background
 threads. Private numeric endpoints only. This is not full global DHT admission.
+
+### Proof of public-data delivery (review only)
+
+The shared service_review API uses a unique independently retained challenge
+(scope, minute, provider, recipient, approved hash and size), a signed
+checkpoint response and a separate recipient acknowledgement. Its bounded
+batch review rejects duplicate deliveries and reports verified bytes. It does
+not prove finalized state, independent operators or actual payout eligibility.
+Only public fixtures are permitted; no transaction/ledger writes.

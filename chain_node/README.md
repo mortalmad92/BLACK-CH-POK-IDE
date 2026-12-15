@@ -103,3 +103,8 @@ Light Node via the shared `checkpoint-fetch` command. The independently
 expected digest is mandatory; the result proves matching bytes and peer
 signature only. Actual finalized checkpoint validation, chain catch-up and
 transaction propagation remain release gates.
+
+Both extracted clients include the same service_review verifier. A valid
+review receipt requires the retained challenge and public content, provider
+signature and separately approved recipient signature. Batch duplicate checks
+are in memory only; durable settlement and consensus remain separate gates.

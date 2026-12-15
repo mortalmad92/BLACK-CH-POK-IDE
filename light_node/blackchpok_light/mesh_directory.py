@@ -241,12 +241,12 @@ def publish(host,port,public,*,scope,contact,now=None):
     return result
 
 
-def fetch_checkpoint(host,port,public,*,scope,expected_sha256):
-    """Read immutable public data from a pinned peer, verify both commitments."""
-    if not all(rb._hex(v,64) for v in (public,scope,expected_sha256)):
-        raise ValueError("Pinned peer, mesh scope and trusted digest required")
+def checkpoint_transcript(host,port,public,*,scope,expected_sha256,nonce):
+    """Return exact response bytes and signature for a scoped challenge."""
+    if (not all(rb._hex(v,64) for v in (public,scope,expected_sha256))
+            or type(nonce) is not bytes or len(nonce)!=32):
+        raise ValueError("Pinned peer, scope, digest and nonce required")
     host,port=_endpoint(host,port)
-    nonce=secrets.token_bytes(32)
     context=bytes.fromhex(scope+expected_sha256)
     deadline=time.monotonic()+transport.TIMEOUT
     with transport._connect_deadline(host,port,deadline) as sock:
@@ -259,6 +259,13 @@ def fetch_checkpoint(host,port,public,*,scope,expected_sha256):
         transport._remaining(deadline)
     if hashlib.sha256(body).hexdigest()!=expected_sha256:
         raise PermissionError("Checkpoint bytes differ from trusted digest")
+    return body,signature
+
+
+def fetch_checkpoint(host,port,public,*,scope,expected_sha256):
+    """Read immutable public data from a pinned peer, verify both commitments."""
+    body,_=checkpoint_transcript(host,port,public,scope=scope,
+                        expected_sha256=expected_sha256,nonce=secrets.token_bytes(32))
     return body
 
 

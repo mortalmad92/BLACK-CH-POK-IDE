@@ -375,6 +375,60 @@ class StandaloneTests(unittest.TestCase):
             self.assertEqual(find.call_count,1)
             self.assertIn("deadline",find.call_args.kwargs)
 
+    def test_public_delivery_receipt_real_tcp_and_independent_recipient_ack(self):
+        import hashlib
+        from blackchpok_light import mesh_directory as md,reward_binding as rb,service_review as sr
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        provider,recipient=[Ed25519PrivateKey.generate() for _ in range(2)]
+        body=b"approved public fixture"
+        digest=hashlib.sha256(body).hexdigest()
+        scope="a"*64
+        expected=sr.challenge(scope=scope,minute=10,provider=rb.public_hex(provider),
+            recipient=rb.public_hex(recipient),expected_sha256=digest,size=len(body))
+        directory=md.Directory(scope)
+        directory.load_public_checkpoint(body,expected_sha256=digest)
+        with transport.make_server("127.0.0.1",0,provider,directory=directory) as server:
+            worker=threading.Thread(target=server.serve_forever,daemon=True)
+            worker.start()
+            try:
+                received,proof=sr.receive("127.0.0.1",server.server_address[1],expected,recipient)
+                self.assertEqual(received,body)
+            finally:
+                server.shutdown()
+                worker.join(4)
+            self.assertFalse(worker.is_alive())
+        args=dict(expected_challenge=expected,public_bytes=body,review_minute=10,
+                  approved_recipients=frozenset((rb.public_hex(recipient),)))
+        self.assertTrue(sr.verify(proof,**args))
+        for field in ("provider_signature","recipient_signature"):
+            self.assertFalse(sr.verify(dict(proof,**{field:"0"*128}),**args))
+        self.assertFalse(sr.verify(proof,**dict(args,review_minute=11)))
+        self.assertFalse(sr.verify(proof,**dict(args,public_bytes=b"changed")))
+        report=sr.review_batch([(expected,body,proof)],scope=scope,review_minute=10,
+                               approved_recipients=args["approved_recipients"])
+        self.assertEqual(report["bytes_by_provider"],{rb.public_hex(provider):len(body)})
+        self.assertFalse(report["reward_eligible"])
+        self.assertFalse(report["finality_verified"])
+        with self.assertRaises(PermissionError):
+            sr.review_batch([(expected,body,proof)]*2,scope=scope,review_minute=10,
+                             approved_recipients=args["approved_recipients"])
+
+    def test_delivery_review_rejects_self_receipt_and_unapproved_recipient(self):
+        from blackchpok_light import service_review as sr,reward_binding as rb
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        key=Ed25519PrivateKey.generate()
+        public=rb.public_hex(key)
+        args=dict(scope="a"*64,minute=1,provider=public,recipient=public,
+                  expected_sha256="b"*64,size=1)
+        with self.assertRaises(ValueError):
+            sr.challenge(**args)
+        args["recipient"]=rb.public_hex(Ed25519PrivateKey.generate())
+        expected=sr.challenge(**args)
+        with patch.object(sr.md,"checkpoint_transcript") as fetch:
+            with self.assertRaises(PermissionError):
+                sr.receive("127.0.0.1",39931,expected,key)
+            fetch.assert_not_called()
+
     def test_missing_profile_key_is_not_replaced_on_start(self):
         with tempfile.TemporaryDirectory() as folder:
             profile=Path(folder)/"profile"
