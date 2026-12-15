@@ -1695,7 +1695,7 @@ class WalletCabinetDialog(tk.Toplevel):
             return None
         code = ""
         phrase = None
-        options = {}
+        options = {"owner_treasury": True} if operation == "transfer" else {}
         try:
             if (chain.is_2fa_confirmed()
                     or chain.get_onchain_2fa_commitment(chain.address)
@@ -2509,20 +2509,18 @@ class WalletCabinetDialog(tk.Toplevel):
 
         def _send():
             try:
-                if getattr(self, "_encrypted_owner_session", None) is not None or self.node.chain.is_owner():
-                    blk = self._execute_owner_action("transfer",
-                        recipient=rcp_v.get(), amount=float(amt_v.get()))
-                    if blk is None:
+                chain = self.node.chain
+                if not self._wallet_authorized or chain.address != self._login_identity:
+                    raise PermissionError("Wallet session is not verified")
+                t_code = ""
+                if chain.is_2fa_confirmed() or chain.get_onchain_2fa_commitment():
+                    t_code = ask_2fa_numpad_dialog(self, chain,
+                        "BlackChpok On-Chain 2FA", "Підтвердьте переказ $CHPOK:")
+                    if not isinstance(t_code, str) or not re.fullmatch(r"[0-9]{6}", t_code):
                         return
-                else:
-                    t_code = ""
-                    if self.node.chain.is_2fa_confirmed():
-                        t_code = ask_2fa_numpad_dialog(self, self.node.chain,
-                            "BlackChpok On-Chain 2FA", "Підтвердьте переказ $CHPOK:")
-                        if not isinstance(t_code, str) or not re.fullmatch(r"[0-9]{6}", t_code):
-                            return
-                    blk = self.node.chain.transfer(recipient=rcp_v.get(),
-                                                   amount=float(amt_v.get()), totp_code=t_code)
+                if not self._alive or not self._wallet_authorized or chain.address != self._login_identity:
+                    return
+                blk = chain.transfer(recipient=rcp_v.get(), amount=float(amt_v.get()), totp_code=t_code)
                 p2p = getattr(self.master, "swarm_p2p", None)
                 sent_n = p2p.broadcast_block(blk) if p2p is not None else 0
                 self._refresh_live_views()
@@ -2997,6 +2995,35 @@ class WalletCabinetDialog(tk.Toplevel):
                   command=self._show_migration_readiness, bg=theme.BG_INPUT,
                   fg=theme.FG, relief="flat", font=theme.font(9),
                   padx=10, pady=6, cursor="hand2").pack(anchor="w", padx=14, pady=(5, 0))
+
+        treasury_box = tk.LabelFrame(tab_owner, text="Treasury transfer / Переказ зі скарбниці",
+                                    bg=theme.BG, fg=theme.FG, padx=10, pady=8)
+        treasury_box.pack(fill="x", padx=14, pady=6)
+        treasury_recipient = tk.StringVar(master=window)
+        treasury_amount = tk.StringVar(master=window)
+        tk.Entry(treasury_box, textvariable=treasury_recipient, width=48).pack(anchor="w", pady=2)
+        tk.Entry(treasury_box, textvariable=treasury_amount, width=16).pack(anchor="w", pady=2)
+
+        def send_treasury():
+            if not self._require_owner_access():
+                return
+            try:
+                recipient = treasury_recipient.get().strip()
+                amount = float(treasury_amount.get())
+                if not messagebox.askyesno("OWNER", f"Transfer {amount} CHPOK from treasury to {recipient}?",
+                                           parent=window):
+                    return
+                block = self._execute_owner_action("transfer", recipient=recipient, amount=amount)
+                if block is not None:
+                    p2p = getattr(self.master, "swarm_p2p", None)
+                    if p2p is not None:
+                        threading.Thread(target=p2p.broadcast_block, args=(block,), daemon=True).start()
+                    self._refresh_live_views(force=True)
+            except Exception:
+                messagebox.showwarning("OWNER", "Treasury transfer not confirmed.", parent=window)
+
+        tk.Button(treasury_box, text="Transfer from treasury / Переказ зі скарбниці",
+                  command=send_treasury, bg=theme.BG_INPUT, fg=theme.FG).pack(anchor="w", pady=4)
 
         pq_box = tk.LabelFrame(tab_owner, text="Post-quantum migration / Постквантовий захист",
                                bg=theme.BG, fg=theme.FG, padx=10, pady=8)
@@ -3499,13 +3526,14 @@ class GlobalOnChainChatDialog(tk.Toplevel):
                 if (not self._chat_authorized or not self._chat_sync_verified
                         or chain.address != self._login_identity):
                     raise PermissionError("Chat session is not verified")
+                code = ""
                 if (chain.is_2fa_confirmed() or chain.get_onchain_2fa_commitment()) and chain.get_2fa_settings().get("chat_require_2fa", False):
                     code = ask_2fa_numpad_dialog(self, chain, "Chat 2FA", "Підтвердьте повідомлення через 2FA:")
                     if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
                         return
                 if not self._alive or not self._chat_authorized or chain.address != self._login_identity:
                     return
-                blk = self.node.chain.post_chat_message(txt)
+                blk = self.node.chain.post_chat_message(txt, totp_code=code)
                 self.in_v.set("")
                 p2p_eng = getattr(swarm_p2p, "ACTIVE_SWARM_ENGINE", None)
                 if p2p_eng is not None:

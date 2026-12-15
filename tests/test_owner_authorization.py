@@ -28,6 +28,7 @@ class OwnerAuthorizationTests(unittest.TestCase):
         # No live wallet, network, cloud sync or production private key.
         self.chain = mesh.BlackChpokChain.__new__(mesh.BlackChpokChain)
         self.chain.owner_key_path = self.path
+        self.chain.address = "chpok1fixture-member"
         self.chain.google_email = ""
         self.chain._isolated = False
         self.chain._force_non_owner = False

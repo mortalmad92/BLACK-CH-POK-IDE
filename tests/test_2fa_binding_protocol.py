@@ -341,6 +341,21 @@ class BindingProtocolTests(unittest.TestCase):
         self.chain.transfer(recipient=recipient, amount=0.001)
         self.assertEqual(self.chain.validate_ledger_security(self.chain.blocks), (True, "OK"))
 
+    def test_member_transfer_never_selects_owner_treasury(self):
+        self.chain.mint_inference_block("synthetic-gpu", 1000)
+        with patch.object(self.chain, "is_owner", return_value=True), patch.object(
+                self.chain, "_sign_owner_block", side_effect=AssertionError("implicit owner signing")):
+            block = self.chain.transfer(recipient="chpok1"+"c"*38, amount=0.001)
+            self.assertEqual(block.sender, self.chain.address)
+            chat = self.chain.post_chat_message("Synthetic member message")
+            self.assertEqual(chat.sender, self.chain.address)
+
+    def test_explicit_treasury_route_denies_member(self):
+        before = list(self.chain.blocks)
+        with self.assertRaises(PermissionError):
+            self.chain.transfer(recipient="chpok1"+"c"*38, amount=0.001, owner_treasury=True)
+        self.assertEqual(self.chain.blocks, before)
+
     def test_member_transfer_write_failure_preserves_previous_state(self):
         self.chain.mint_inference_block("synthetic-gpu", 1000)
         before = list(self.chain.blocks)

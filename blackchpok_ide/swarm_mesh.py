@@ -3012,29 +3012,49 @@ class BlackChpokChain:
             self.blocks = candidate
             return blk
 
+    def _member_signing_address(self) -> str:
+        """Never implicitly spend the treasury from a member route."""
+        address = address_from_pubkey(getattr(self, "public_key_hex", ""))
+        if address == OWNER_TREASURY_ADDRESS or self.address != address:
+            raise PermissionError("Independent member wallet required; treasury access is explicit.")
+        return address
+
     def transfer(self, *, recipient: str, amount: float, totp_code: str = "",
-                 encrypted_owner: tuple[str, str, str] | None = None) -> ChpokBlock:
+                 encrypted_owner: tuple[str, str, str] | None = None,
+                 owner_treasury: bool = False) -> ChpokBlock:
+        if type(owner_treasury) is not bool:
+            raise ValueError("Explicit treasury selection must be boolean.")
+        # An existing explicit encrypted-owner credential is itself a treasury
+        # selection. No ordinary caller is promoted based on file presence.
+        treasury = owner_treasury or encrypted_owner is not None
+        if treasury and encrypted_owner is None:
+            self._require_owner_key()
+        elif not treasury:
+            self._member_signing_address()
         rcp = str(recipient or "").strip()
         if not rcp.startswith("chpok1"):
             raise ValueError("Recipient address must start with 'chpok1'.")
         amt = round(float(amount), 6)
         if not math.isfinite(amt) or amt <= 0:
             raise ValueError("Amount must be finite and positive.")
-        if self.is_2fa_confirmed():
-            if not totp_code or not verify_totp_code(self.totp_secret, totp_code):
-                raise PermissionError("2FA Google Authenticator required: invalid or missing 6-digit code!")
+        if self.is_2fa_confirmed() or self.get_onchain_2fa_commitment():
+            self.verify_authenticator_login(totp_code)
         elif totp_code and not verify_totp_code(self.totp_secret, totp_code):
             raise ValueError("Invalid Google Authenticator 6-digit code.")
         fee = round(amt * (float(self.params.get("treasury_fee_pct", 7.0)) / 100.0), 6)
         burn = round(amt * (float(self.params.get("burn_pct", 3.0)) / 100.0), 6)
         total_need = round(amt + fee + burn, 6)
-        if encrypted_owner is None and self.balance() < total_need:
-            raise ValueError(f"Insufficient balance ({self.balance()} CHPOK < {total_need} CHPOK).")
         with self._lock:
             prev = self.blocks[-1]
             idx, ts = prev.index + 1, time.time()
-            snd_addr = OWNER_TREASURY_ADDRESS if (encrypted_owner is not None or
-                (self.is_owner() and self.balance(OWNER_TREASURY_ADDRESS) >= total_need)) else self.address
+            snd_addr = OWNER_TREASURY_ADDRESS if treasury else self._member_signing_address()
+            if treasury and encrypted_owner is None:
+                commitment = self.get_onchain_2fa_commitment(snd_addr)
+                if commitment:
+                    self.verify_authenticator_login(totp_code)
+                    actual = hashlib.sha256(f"CHPOK_2FA_COMMIT:{self.totp_secret}".encode()).hexdigest()
+                    if not hmac.compare_digest(commitment, actual):
+                        raise PermissionError("Treasury authenticator commitment mismatch.")
             if rcp == snd_addr:
                 raise ValueError("Cannot transfer $CHPOK to your own active address.")
             if self.balance(snd_addr) + 1e-9 < total_need:
@@ -3042,7 +3062,7 @@ class BlackChpokChain:
             _tx_msg = f"TX:{idx}:{prev.block_hash}:{snd_addr}:{rcp}:{amt}:{fee}:{burn}"
             if encrypted_owner is not None:
                 sig = self._sign_authorized_owner_operation(_tx_msg, totp_code, encrypted_owner)
-            elif snd_addr == OWNER_TREASURY_ADDRESS and self.owner_key_path.is_file():
+            elif treasury:
                 sig = self._sign_owner_block(_tx_msg)
             else:
                 _tx_ed = sign_ed25519_message(self.private_key_hex, _tx_msg)
@@ -3065,7 +3085,7 @@ class BlackChpokChain:
     def get_chat_fee_quote(self, sender_addr: str | None = None) -> tuple[float, int, int]:
         """Returns (effective_fee_chpok, multiplier, burst_count_last_60s) with x2/x4/x8 anti-spam escalation."""
         base = max(0.0000001, float(self.params.get("chat_base_fee_chpok", 0.0000034)))
-        addr = sender_addr or (OWNER_TREASURY_ADDRESS if (self.is_owner() and self.balance(OWNER_TREASURY_ADDRESS) >= base) else self.address)
+        addr = sender_addr or self.address
         now = time.time()
         recent = [
             b for b in self.blocks[-64:]
@@ -3075,7 +3095,9 @@ class BlackChpokChain:
         mult = 1 if burst < 3 else (2 ** min(burst - 2, 10))
         return round(base * mult, 8), mult, burst
 
-    def post_chat_message(self, text: str) -> ChpokBlock:
+    def post_chat_message(self, text: str, *, totp_code: str = "") -> ChpokBlock:
+        # Ordinary global chat is a member operation, never a treasury debit.
+        self._member_signing_address()
         clean = " ".join(str(text or "").strip().split())
         if not clean:
             raise ValueError("Повідомлення не може бути порожнім.")
@@ -3084,8 +3106,9 @@ class BlackChpokChain:
         with self._lock:
             prev = self.blocks[-1]
             idx, ts = prev.index + 1, time.time()
-            base_min = max(0.0000001, float(self.params.get("chat_base_fee_chpok", 0.0000034)))
-            snd_addr = OWNER_TREASURY_ADDRESS if (self.is_owner() and self.owner_key_path.is_file() and self.balance(OWNER_TREASURY_ADDRESS) >= base_min) else (address_from_pubkey(self.public_key_hex) if self.address == OWNER_TREASURY_ADDRESS and not self.owner_key_path.is_file() else self.address)
+            snd_addr = self._member_signing_address()
+            if (self.is_2fa_confirmed() or self.get_onchain_2fa_commitment(snd_addr)) and self.get_2fa_settings().get("chat_require_2fa", False):
+                self.verify_authenticator_login(totp_code)
             fee_total, _mult, _burst = self.get_chat_fee_quote(snd_addr)
             if self.balance(snd_addr) + 1e-10 < fee_total:
                 raise ValueError(f"Недостатньо $CHPOK (потрібно {fee_total:.8f} $CHPOK — заробіть на GPU або поповніть гаманець).")
@@ -3093,11 +3116,8 @@ class BlackChpokChain:
             treasury_cut = round(fee_total, 8)
             fp = f"CHAT:{clean}"
             tx_msg = f"TX:{idx}:{prev.block_hash}:{snd_addr}:CHPOK_GLOBAL_CHAT:0.0:{treasury_cut}:{burn}"
-            if snd_addr == OWNER_TREASURY_ADDRESS and self.owner_key_path.is_file():
-                sig = self._sign_owner_block(tx_msg)
-            else:
-                _tx_ed = sign_ed25519_message(self.private_key_hex, tx_msg)
-                sig = f"ed25519:{self.public_key_hex}:{_tx_ed}"
+            _tx_ed = sign_ed25519_message(self.private_key_hex, tx_msg)
+            sig = f"ed25519:{self.public_key_hex}:{_tx_ed}"
             bh = self._compute_hash(idx, ts, prev.block_hash, snd_addr, "CHPOK_GLOBAL_CHAT", 0.0, treasury_cut, burn, fp, 0, sig)
             blk = ChpokBlock(idx, ts, prev.block_hash, snd_addr, "CHPOK_GLOBAL_CHAT", 0.0, treasury_cut, burn, fp, 0, sig, bh)
             candidate = self.blocks + [blk]
