@@ -18,11 +18,12 @@ dependencies = [
     "argon2-cffi>=23.1.0",
     "keyring>=25,<26",
     "pypdf>=5.0.0,<7.0.0",
-    "python-docx>=1.1.0,<3.0.0",
+    "python-docx>=1.1.0,<2.0.0",
     "openai>=1.40.0",
     "ollama>=0.3.0",
     "pymupdf>=1.24.0",
     "pikepdf>=9.0.0",
+    "pywinauto>=0.6.9,<0.7; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
@@ -30,7 +31,7 @@ dependencies = [
 full = [
     "numpy>=1.26.0",     # векторний пошук RAG
     "pillow>=10.0.0",    # скріншоти застосунку
-    "pygments>=3.0.0",  # підсвітка синтаксису (є власна, простіша)
+    "pygments>=2.17.0",  # підсвітка синтаксису (є власна, простіша)
 ]
 dev = [
     "ruff>=0.6.0",

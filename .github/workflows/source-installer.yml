@@ -1,0 +1,51 @@
+name: Source installer acceptance
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source-install:
+    name: Clean source installation (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+        python: ['3.11', '3.12']
+    env:
+      BLACKCHPOK_PAUSE_ON_ERROR: '0'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Windows install
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: call install.bat
+      - name: Linux/macOS install
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash install.sh
+      - name: Verify repeat installation and launcher (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call install.bat --check-only || exit /b 1
+          call run_ide.bat --version || exit /b 1
+          .venv\Scripts\python.exe -m unittest discover -s tests -p test_install_ide.py -v
+      - name: Verify repeat installation and launcher (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          bash install.sh --check-only
+          bash run_ide.sh --version
+          .venv/bin/python -m unittest discover -s tests -p test_install_ide.py -v
+      - name: Report installer scope
+        run: echo "Source setup only - not native model, GUI, Guardian/AMSI or production acceptance."

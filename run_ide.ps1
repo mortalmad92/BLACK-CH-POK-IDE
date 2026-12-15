@@ -30,6 +30,11 @@ if (-not (Test-Path -LiteralPath $pyExe -PathType Leaf)) {
     $pyExe = $command.Source
 }
 
+& $pyExe -c 'import sys; sys.exit(sys.version_info < (3,11) or sys.maxsize <= 2**32)'
+if ($LASTEXITCODE -ne 0) {
+    [Console]::Error.WriteLine('[!] Python 3.11+ (64-bit) required. Run the installer.')
+    exit 1
+}
 & $pyExe -X utf8 (Join-Path $PSScriptRoot 'main.py') @args
 $exitCode = $LASTEXITCODE
 if ($exitCode -ne 0) {

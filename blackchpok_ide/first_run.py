@@ -473,7 +473,9 @@ class FirstRunWizard(tk.Toplevel):
                      f"{self.choice.approx_gb:.1f} ГБ")
             engine = ("Рушій llama.cpp: встановлено"
                       if rt.engine_installed()
-                      else "Рушій llama.cpp: буде встановлено зараз")
+                      else ("Рушій llama.cpp: буде встановлено зараз"
+                            if rt.managed_engine_download_supported() else
+                            "Автовстановлення рушія недоступне; можна пропустити цей крок"))
             self.engine_label.configure(text=engine)
         except (tk.TclError, AttributeError):
             pass
@@ -656,7 +658,11 @@ class FirstRunWizard(tk.Toplevel):
     def _work(self) -> None:
         try:
             if not rt.engine_installed():
-                self._stage_text("Встановлюю рушій llama.cpp (один раз)…")
+                if not rt.managed_engine_download_supported():
+                    self._ui(self._fail, "Автовстановлення llama.cpp для цієї системи ще недоступне. "
+                             "Пропустіть крок та налаштуйте сумісний локальний сервер у Settings.")
+                    return
+                self._ui(self._stage_text, "Встановлюю рушій llama.cpp (один раз)…")
                 job = rt.EngineInstall(profile=self.profile,
                                        on_status=lambda text: self._ui(self._stage_text, text))
                 self.install_job = job

@@ -18,6 +18,11 @@ else
     exit 1
 fi
 
+if ! "$PY_EXE" -c 'import sys; sys.exit(sys.version_info < (3, 11) or sys.maxsize <= 2**32)'; then
+    printf '%s\n' '[!] Python 3.11+ (64-bit) required. Run bash install.sh.' >&2
+    exit 1
+fi
+
 EXIT_CODE=0
 "$PY_EXE" -X utf8 main.py "$@" || EXIT_CODE=$?
 if [ "$EXIT_CODE" -ne 0 ]; then

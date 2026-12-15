@@ -23,6 +23,11 @@ if errorlevel 1 (
 set "PY=python.exe"
 
 :launch
+"%PY%" -c "import sys; sys.exit(sys.version_info < (3,11) or sys.maxsize <= 2**32)"
+if errorlevel 1 (
+    echo [!] Python 3.11+ ^(64-bit^) required. Run install.bat. 1>&2
+    exit /b 1
+)
 "%PY%" -X utf8 "%~dp0main.py" %*
 set "IDE_EXIT=%ERRORLEVEL%"
 if not "%IDE_EXIT%"=="0" (

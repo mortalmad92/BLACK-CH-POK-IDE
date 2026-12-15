@@ -134,8 +134,18 @@ def run_selftest() -> int:
             {"name": "llama-b1-bin-win-vulkan-x64.zip", "size": 1, "url": "u"},
         ]},
     ]
-    assets, _tried = rt.plan_engine_install(profile, releases=releases)
-    check("вибір збірки рушія", bool(assets), assets[0]["name"] if assets else "—")
+    # The Windows asset matcher is tested with an explicit synthetic platform;
+    # other systems must never attempt to download a Windows executable.
+    from unittest.mock import patch
+    with patch.object(rt, "managed_engine_download_supported", return_value=True), \
+            patch.object(rt, "_is_arm64", return_value=False):
+        assets, _tried = rt.plan_engine_install(profile, releases=releases)
+    check("вибір збірки рушія (синтетичний Windows-каталог)", bool(assets),
+          assets[0]["name"] if assets else "—")
+    if not rt.managed_engine_download_supported():
+        check("несумісний автоінсталятор заблоковано",
+              rt.plan_engine_install(profile, releases=releases) == ([], []),
+              "use an installed compatible runtime or external endpoint")
     # Рушій — необов'язковий: він завантажується з хабу на вимогу користувача,
     # тому його відсутність не є помилкою самоперевірки.
     engine_state = (f"є: {rt.engine_version() or 'без версії'}"

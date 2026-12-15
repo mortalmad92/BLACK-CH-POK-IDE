@@ -373,7 +373,15 @@ def backend_preference(profile: HardwareProfile | None) -> list[str]:
     return list(dict.fromkeys(order))
 
 
+def managed_engine_download_supported() -> bool:
+    """The existing managed ZIP installer is reviewed for Windows only."""
+    return platform.system() == "Windows" and platform.machine().lower() in {
+        "amd64", "x86_64", "arm64", "aarch64"}
+
+
 def _asset_patterns(backend: str) -> list[str]:
+    if not managed_engine_download_supported():
+        return []
     arch = "arm64" if _is_arm64() else "x64"
     if backend == "cpu":
         return [f"bin-win-cpu-{arch}.zip"]
@@ -452,6 +460,8 @@ def plan_engine_install(profile: HardwareProfile | None, *, releases: list[dict[
     Повертає перший набір архівів, який реально існує в релізах, і перелік
     бекендів, які пробували — це корисно показати в журналі.
     """
+    if not managed_engine_download_supported():
+        return [], []
     data = releases if releases is not None else latest_runtime_releases(limit=3)
     tried: list[str] = []
     for backend in backend_preference(profile):
@@ -522,6 +532,10 @@ class EngineInstall:
 
     def _run(self) -> None:
         try:
+            if not managed_engine_download_supported():
+                self.error = ("Automatic llama.cpp installation is not available for this OS/architecture. "
+                              "Use a compatible installed runtime or configured local endpoint.")
+                return
             assets = self.assets
             if not assets:
                 self._status("Шукаю збірку llama.cpp на GitHub…")
