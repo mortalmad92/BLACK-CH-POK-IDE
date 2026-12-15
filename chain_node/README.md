@@ -62,3 +62,16 @@ Use the local environment Python. Transfer only the public challenge/proof;
 retain the original challenge independently. The minute is a review fixture,
 not a trusted finalized clock. Verification of the dual-key proof is not
 node admission, reward eligibility, a balance proof or payment.
+
+## Persistent local review registry
+
+In an explicitly selected existing private directory, initialize a separate
+`light-review.sqlite` with `launch_chain.py registry-init --directory DIR --scope HEX64`.
+Use `registry-issue` with the same directory/scope, service public key, wallet
+address, review minute and output path. Sign via Light Node, then use
+`registry-register --proof FILE --minute N` (same directory/scope).
+`registry-status --service-public HEX` checks the retained public proof.
+A consumed challenge cannot be replayed, nor can a service change destination
+without a future separately authorized rotation protocol. Use only a trusted
+local directory and independent review scope. This is a bounded single-store
+rehearsal, not global registration or money issuance; no live ledger access.

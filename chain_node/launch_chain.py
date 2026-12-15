@@ -18,6 +18,9 @@ def main():
         print(json.dumps({"status":"CHAIN_DEPENDENCIES_READY",
                           "activation_authorized":False,"wallet_operations_authorized":False}))
         return 0
+    if sys.argv[1:2] and sys.argv[1] in ("registry-init","registry-issue","registry-register","registry-status"):
+        from reward_registry import main as registry_cli
+        return registry_cli(sys.argv[1:])
     if sys.argv[1:2] in (["reward-challenge"],["verify-reward-binding"]):
         from blackchpok_light.reward_binding import review_cli
         return review_cli(sys.argv[1:])
