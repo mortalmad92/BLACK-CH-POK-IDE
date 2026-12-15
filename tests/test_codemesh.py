@@ -1,4 +1,5 @@
 """Regression cases for CodeMesh review primitives; not a live-network test."""
+from contextlib import closing
 import tempfile
 import unittest
 from dataclasses import replace
@@ -533,7 +534,7 @@ class DeliveryRecoveryStoreTests(unittest.TestCase):
         self.current[entry.path]=b"changed"
         with self.assertRaises(PermissionError):
             self.prepare(store)
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM recovery_record").fetchone()[0],0)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM recovery_blobs").fetchone()[0],0)
 
@@ -553,7 +554,7 @@ class DeliveryRecoveryStoreTests(unittest.TestCase):
         with patch.object(store._codec,"encode",side_effect=encode):
             with self.assertRaises(OSError):
                 self.prepare(store)
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM recovery_record").fetchone()[0],0)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM recovery_blobs").fetchone()[0],0)
         record=self.prepare(self.store())
@@ -562,7 +563,7 @@ class DeliveryRecoveryStoreTests(unittest.TestCase):
     def test_tampered_blob_cannot_be_assessed_as_clean(self):
         import sqlite3
         record=self.prepare(self.store(create=True))
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("UPDATE recovery_blobs SET body=? WHERE digest=?",
                        (b"x"*32,self.delivery.files[0].before))
         with self.assertRaises(ValueError):

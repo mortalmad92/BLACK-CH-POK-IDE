@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import Mapping
 
-from .codemesh_delivery import EditorFileState, MAX_FILE_BYTES
+from .codemesh_delivery import EditorFileState, MAX_FILE_BYTES, MAX_FILES
 from .codemesh_delivery_recovery import DeliveryRecoveryStore
 from .codemesh_protocol import commitment, digest_value
 from .operation_journal import OperationJournal
@@ -77,7 +77,7 @@ def apply_prepared_delivery(store,journal,*,expected_recovery_digest,
     operation=commitment("delivery-operation-id-v1",[record.workspace,record.delivery])[:32]
     binding=commitment("delivery-operation-binding-v1",record.digest)[:32]
     paths=tuple(entry.path for entry,_,_ in snapshot)
-    if type(allowed_paths) not in (tuple,list,set,frozenset):
+    if type(allowed_paths) not in (tuple,list,set,frozenset) or len(allowed_paths)>MAX_FILES:
         raise ValueError("Expected approved path scope")
     allowed_paths=tuple(allowed_paths)
     def check_scope():
