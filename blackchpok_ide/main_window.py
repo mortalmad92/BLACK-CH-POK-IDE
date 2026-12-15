@@ -1971,6 +1971,12 @@ class BlackChpokIDE(tk.Tk):
                 messagebox.showwarning("BlackChpok Chain",
                     "Локальний вузол недоступний. Якщо запущено окремий сервер, зупиніть його й перезапустіть IDE.", parent=self)
             return
+        existing = getattr(self, "_wallet_cabinet_win", None)
+        if existing is not None and existing.winfo_exists():
+            if getattr(existing, "_wallet_authorized", False):
+                existing.deiconify()
+                existing.lift()
+            return
         wallet_dialog.WalletCabinetDialog(self, getattr(self, "swarm_node", None))
 
     def _build_status(self) -> None:

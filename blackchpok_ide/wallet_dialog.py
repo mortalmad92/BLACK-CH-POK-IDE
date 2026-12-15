@@ -43,6 +43,7 @@ def _center_toplevel_on_screen(win, w: int, h: int) -> None:
         pass
 
 import threading
+from queue import Queue, Empty
 from pathlib import Path
 import os
 import tkinter as tk
@@ -432,7 +433,8 @@ def confirm_recovery_word_order(parent: tk.Misc, phrase: str, role: str) -> bool
     return ConfirmDialog(parent, title=f"BlackChpok · Перевірка {role}").result is True
 
 
-def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str) -> str:
+def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str,
+                          *, modal: bool = True) -> str:
     """Modal for vault PIN and Authenticator code with explicit keypad field selection."""
     try:
         state = chain.authenticator_dialog_state()
@@ -465,7 +467,8 @@ def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str
     dlg.geometry(f"{_dw}x{_dh}+{_dx}+{_dy}")
     dlg.resizable(False, False)
     dlg.transient(parent)
-    dlg.grab_set()
+    if modal:
+        dlg.grab_set()
 
     res_code = {"val": ""}
     pin_v = tk.StringVar(master=dlg)
@@ -633,7 +636,7 @@ def authorize_wallet_window(parent, chain, title: str) -> bool:
                 and getattr(parent, "_chpok_2fa_verified_address", None) == chain.address
                 and time.time() < float(getattr(parent, "_chpok_2fa_verified_until", 0.0))):
             return True
-        code = ask_2fa_numpad_dialog(parent, chain, title, "Підтвердьте вхід через Google Authenticator.")
+        code = ask_2fa_numpad_dialog(parent, chain, title, "Підтвердьте вхід через Google Authenticator.", modal=False)
         if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
             return False
         parent._chpok_2fa_verified_address = chain.address
@@ -685,6 +688,36 @@ def offer_configured_wallet_repair(parent) -> bool:
         return True
 
 
+def _start_vault_job(window, operation, callback):
+    """One job per window; worker never touches Tk. Ignore results after close."""
+    if getattr(window, "_vault_job", None) is not None:
+        return False
+    results = Queue(maxsize=1)
+    window._vault_job = results
+
+    def worker():
+        try:
+            value = operation()
+            results.put((True, value))
+        except Exception:
+            results.put((False, None))
+
+    def poll():
+        if not getattr(window, "_alive", False):
+            return
+        try:
+            ok, value = results.get_nowait()
+        except Empty:
+            window.after(100, poll)
+            return
+        window._vault_job = None
+        callback(ok, value)
+
+    threading.Thread(target=worker, daemon=True, name="WalletVaultIO").start()
+    window.after(100, poll)
+    return True
+
+
 class WalletCabinetDialog(tk.Toplevel):
     def __init__(self, master: tk.Misc, node: swarm_mesh.GlobalNeuroMeshNode | None = None) -> None:
         super().__init__(master)
@@ -716,7 +749,18 @@ class WalletCabinetDialog(tk.Toplevel):
             theme.apply_modern_ttk_2026(self)
         except Exception:
             pass
-        sync = self.node.chain.prepare_wallet_cabinet()
+        self._vault_owner_status = "UNVERIFIED"
+        self._wallet_authorized = False
+        self._owner_window = None
+        self.master._wallet_cabinet_win = self
+        self._login_identity = self.node.chain.address
+        _start_vault_job(self, self.node.chain.prepare_wallet_cabinet, self._finish_login)
+
+    def _finish_login(self, ok, sync):
+        master = self.master
+        if not ok or not isinstance(sync, dict) or self.node.chain.address != self._login_identity:
+            self._on_close()
+            return
         self._vault_owner_status = sync.get("owner", "ABSENT")
         if not sync.get("connected") or sync.get("wallet") != "SYNCED":
             code = sync.get("wallet", "DRIVE_OFFLINE")
@@ -727,11 +771,16 @@ class WalletCabinetDialog(tk.Toplevel):
             return
         if sync.get("wallet_local_changed"):
             master._chpok_2fa_verified_until = 0.0
-        self.node.chain.ensure_user_identity_key()
-        if not authorize_wallet_window(master, self.node.chain, "BlackChpok On-Chain 2FA"):
-            self._alive = False
-            self.destroy()
+        try:
+            self.node.chain.ensure_user_identity_key()
+            authorized = authorize_wallet_window(master, self.node.chain, "BlackChpok On-Chain 2FA")
+        except Exception:
+            authorized = False
+        if not self._alive or not authorized or self.node.chain.address != self._login_identity:
+            if self._alive:
+                self._on_close()
             return
+        self._wallet_authorized = True
         try:
             self.master._wallet_logged_in = True
         except Exception:
@@ -795,7 +844,13 @@ class WalletCabinetDialog(tk.Toplevel):
     def _on_close(self) -> None:
         self._save_window_geometry()
         self._encrypted_owner_session = None
+        self._wallet_authorized = False
         self._alive = False
+        self.master._wallet_logged_in = False
+        owner = getattr(self, "_owner_window", None)
+        if owner is not None:
+            owner.destroy()
+            self._owner_window = None
         try:
             if getattr(self.master, "_wallet_cabinet_win", None) is self:
                 self.master._wallet_cabinet_win = None
@@ -835,11 +890,16 @@ class WalletCabinetDialog(tk.Toplevel):
 
     def _owner_access_allowed(self) -> bool:
         try:
+            if getattr(self, "_wallet_authorized", False) is not True:
+                return False
+            if getattr(self, "_vault_owner_status", "UNVERIFIED") != "SYNCED":
+                return False
+            if self.node.chain.address != getattr(self, "_login_identity", None):
+                return False
             session = getattr(self, "_encrypted_owner_session", None)
             if session is not None:
                 return self.node.chain.encrypted_owner_session_valid(session) is True
-            return (getattr(self, "_vault_owner_status", "SYNCED") == "SYNCED"
-                    and self.node.chain.is_owner() is True)
+            return self.node.chain.is_owner() is True
         except Exception:
             return False
 
@@ -881,11 +941,24 @@ class WalletCabinetDialog(tk.Toplevel):
         if not allowed and page is not None:
             # Destroy the entire page, not just the tab label. A stale widget
             # reference or notebook selection cannot recover its controls.
-            self.nb.forget(page)
-            page.destroy()
+            window = getattr(self, "_owner_window", None)
+            if window is not None:
+                window.destroy()
+                self._owner_window = None
+            else:
+                self.nb.forget(page)
+                page.destroy()
             self._owner_page = None
+            self._encrypted_owner_session = None
         elif allowed and page is None:
             self._build_owner_page()
+        button = getattr(self, "_owner_open_button", None)
+        if button is not None:
+            if allowed:
+                if not button.winfo_manager():
+                    button.pack(anchor="e", pady=(4, 0))
+            else:
+                button.pack_forget()
         badge = getattr(self, "_role_badge", None)
         if badge is not None:
             badge.configure(text="OWNER" if allowed else "MEMBER",
@@ -1643,6 +1716,14 @@ class WalletCabinetDialog(tk.Toplevel):
             phrase = code = None
 
     def _require_owner_access(self) -> bool:
+        # Recheck live storage immediately before privileged actions, not only
+        # the last background poll. A disconnected vault is never a grant.
+        try:
+            sync = self.node.chain.sync_wallet_storage()
+            self._vault_owner_status = sync.get("owner", "UNVERIFIED") if (
+                sync.get("connected") is True and sync.get("wallet") == "SYNCED") else "UNVERIFIED"
+        except Exception:
+            self._vault_owner_status = "UNVERIFIED"
         if self._sync_owner_access():
             return True
         messagebox.showwarning("BlackChpok Owner",
@@ -1816,9 +1897,8 @@ class WalletCabinetDialog(tk.Toplevel):
 
     def open_chat_tab(self) -> None:
         try:
-            if hasattr(self, "nb") and hasattr(self, "tab_chat"):
-                self.nb.select(self.tab_chat)
-            self._refresh_live_views(force=True)
+            if self._wallet_authorized:
+                GlobalOnChainChatDialog(self.master, self.node)
         except Exception:
             pass
 
@@ -2031,53 +2111,25 @@ class WalletCabinetDialog(tk.Toplevel):
         self.after(180, _step2)
 
     def _poll_gdrive_live(self) -> None:
-        if not getattr(self, "_alive", False):
+        if not self._alive:
             return
         if getattr(self, "_gd_anim_active", False):
             self.after(1000, self._poll_gdrive_live)
             return
-        try:
-            import datetime as _dt
-            now_s = _dt.datetime.now().strftime("%H:%M:%S")
-            res = self.node.chain.sync_wallet_storage()
-            self._vault_owner_status = res.get("owner", "DRIVE_OFFLINE")
-            if not res.get("connected"):
-                self.gd_badge.configure(
-                    text="\u25cb Google Drive Offline (\u043b\u043e\u043a\u0430\u043b\u044c\u043d\u0438\u0439 \u0434\u0438\u0441\u043a \u043d\u0435 \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u043e)",
-                    fg=theme.WARN,
-                )
-            elif res.get("wallet") != "SYNCED" or res.get("owner") not in ("ABSENT", "SYNCED"):
-                self.gd_badge.configure(
-                    text="Google Drive: потрібна перевірка синхронізації ключів",
-                    fg=theme.WARN)
-            else:
-                chk = int(res.get("checked", 0))
-                upd = int(res.get("updated", 0))
-                gdir = str(res.get("dir", ""))
-                if chk == 0:
-                    self.gd_badge.configure(
-                        text=f"\u25cf Google Drive Connected ({gdir}) \u00b7 \u0444\u0430\u0439\u043b\u0456\u0432 \u043d\u0435\u043c\u0430\u0454 (\u043d\u043e\u0432\u0456 \u043d\u0435 \u0441\u0442\u0432\u043e\u0440\u044e\u044e\u0442\u044c\u0441\u044f) \u00b7 {now_s}",
-                        fg=theme.ACCENT,
-                    )
-                elif upd > 0:
-                    self.gd_badge.configure(
-                        text=f"\u21bb Google Drive Synced \u00b7 \u043e\u043d\u043e\u0432\u043b\u0435\u043d\u043e {upd}/{chk} (SHA-256) \u00b7 {now_s}",
-                        fg=theme.SUCCESS,
-                    )
-                else:
-                    self.gd_badge.configure(
-                        text=f"\u25cf Google Drive Synced \u00b7 \u0430\u043a\u0442\u0443\u0430\u043b\u044c\u043d\u043e ({chk}/{chk} \u0444\u0430\u0439\u043b\u0456\u0432, \u0431\u0435\u0437 \u0437\u043c\u0456\u043d) \u00b7 {now_s}",
-                        fg=theme.SUCCESS,
-                    )
-        except Exception as _gd_err:
-            try:
-                self.gd_badge.configure(text=f"\u26a0 Google Drive Error: {_gd_err}", fg=theme.ERROR)
-            except Exception:
-                pass
-        try:
-            self._refresh_live_views()
-        except Exception:
-            pass
+        if not _start_vault_job(self, self.node.chain.sync_wallet_storage, self._finish_vault_poll):
+            self.after(1000, self._poll_gdrive_live)
+
+    def _finish_vault_poll(self, ok, result):
+        if not self._alive:
+            return
+        synced = (ok and isinstance(result, dict) and result.get("connected") is True
+                  and result.get("wallet") == "SYNCED" and self.node.chain.address == self._login_identity)
+        self._vault_owner_status = result.get("owner", "UNVERIFIED") if synced else "UNVERIFIED"
+        self.gd_badge.configure(text="Google Drive · Synced" if synced else "Google Drive · Not verified",
+                                fg=theme.SUCCESS if synced else theme.WARN)
+        if not synced:
+            self._encrypted_owner_session = None
+        self._refresh_live_views()
         if self._alive:
             self.after(3000, self._poll_gdrive_live)
 
@@ -2158,6 +2210,12 @@ class WalletCabinetDialog(tk.Toplevel):
                                     kind="success" if st["is_owner"] else "neutral")
         self._role_badge = role
         role.pack(side="top", anchor="e", pady=(0, 4))
+        self._owner_open_button = tk.Button(hero, text="OWNER · Керування", command=self._open_owner_window,
+                                            bg=theme.BTN_BG, fg=theme.BTN_FG, relief="flat")
+        tk.Button(hero, text="Чат мережі / Network chat", command=self.open_chat_tab,
+                  bg=theme.BG_INPUT, fg=theme.FG, relief="flat").pack(anchor="e", pady=(4, 0))
+        tk.Button(hero, text="AI Chat", command=lambda: (self.master.show_chat(True), self.master.lift()),
+                  bg=theme.BG_INPUT, fg=theme.FG, relief="flat").pack(anchor="e", pady=(4, 0))
         self.gd_badge = tk.Label(left_h, text="● Checking Google Drive...", bg=theme.BG_ALT,
                                  fg=theme.FG_DIM, font=theme.font(9))
         self.gd_badge.pack(anchor="w", pady=(4, 0))
@@ -2412,7 +2470,8 @@ class WalletCabinetDialog(tk.Toplevel):
                               anchor="w", padx=10, pady=(0, 6))
 
         # Do not expose privileged controls merely because backup files exist.
-        if (self.node.chain.wallet_path.parent / "encrypted_owner_revisions").is_dir():
+        if (getattr(self.node.chain, "_configured_owner_pin", None) is not None
+                or self._owner_access_allowed()):
             tk.Button(backup_card, text="Відкрити зашифрований доступ",
                       command=self._unlock_encrypted_owner, bg=theme.BG_INPUT,
                       fg=theme.FG, relief="flat", font=theme.font(9),
@@ -2925,11 +2984,27 @@ class WalletCabinetDialog(tk.Toplevel):
         self._sync_owner_access()
 
 
+    def _open_owner_window(self):
+        if not self._require_owner_access():
+            return
+        window = getattr(self, "_owner_window", None)
+        if window is not None:
+            window.deiconify()
+            window.lift()
+
     def _build_owner_page(self) -> None:
-        """Create owner controls only after fresh cryptographic authorization."""
+        """Separate modeless owner cabinet, never a member notebook tab."""
         if not self._owner_access_allowed() or self._owner_page is not None:
             return
-        nb = self.nb
+        window = tk.Toplevel(self)
+        self._owner_window = window
+        window.withdraw()
+        window.title("BlackChpok · OWNER")
+        window.geometry("1050x740")
+        window.minsize(800, 540)
+        window.protocol("WM_DELETE_WINDOW", window.withdraw)
+        nb = ttk.Notebook(window)
+        nb.pack(fill="both", expand=True)
         owner_page = crypto_ui.ScrollablePage(nb)
         self._owner_page = owner_page
         tab_owner = owner_page.inner

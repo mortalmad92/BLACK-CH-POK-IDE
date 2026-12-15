@@ -187,7 +187,8 @@ class OwnerAuthorizationTests(unittest.TestCase):
 
     def test_owner_page_is_created_when_verified_key_becomes_available(self):
         ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain),
-                             _owner_page=None, _role_badge=None)
+                             _wallet_authorized=True, _login_identity=self.chain.address,
+                             _vault_owner_status="SYNCED", _owner_page=None, _role_badge=None)
         ui._owner_access_allowed = lambda: WalletCabinetDialog._owner_access_allowed(ui)
         def build_page():
             ui._owner_page = object()
@@ -281,10 +282,23 @@ class OwnerAuthorizationTests(unittest.TestCase):
 
     def test_owner_tab_requires_synced_owner_copies(self):
         self.write()
-        ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain), _vault_owner_status="CONFLICT")
+        ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain), _vault_owner_status="CONFLICT",
+                             _wallet_authorized=True, _login_identity=self.chain.address)
         self.assertFalse(WalletCabinetDialog._owner_access_allowed(ui))
         ui._vault_owner_status = "SYNCED"
         self.assertTrue(WalletCabinetDialog._owner_access_allowed(ui))
+
+    def test_owner_cabinet_denies_missing_login_sync_and_wrong_identity(self):
+        self.write()
+        ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain))
+        self.assertFalse(WalletCabinetDialog._owner_access_allowed(ui))
+        ui._wallet_authorized = True
+        ui._login_identity = self.chain.address
+        self.assertFalse(WalletCabinetDialog._owner_access_allowed(ui))
+        ui._vault_owner_status = "SYNCED"
+        self.assertTrue(WalletCabinetDialog._owner_access_allowed(ui))
+        ui._login_identity = "different"
+        self.assertFalse(WalletCabinetDialog._owner_access_allowed(ui))
 
     def test_revoked_key_removes_open_owner_page_and_badge(self):
         import tkinter as tk
@@ -302,7 +316,8 @@ class OwnerAuthorizationTests(unittest.TestCase):
         nb.select(owner)
         badge = tk.Label(root, text="OWNER")
         ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain), nb=nb,
-                             _owner_page=owner, _role_badge=badge)
+                             _wallet_authorized=True, _login_identity=self.chain.address,
+                             _vault_owner_status="SYNCED", _owner_page=owner, _role_badge=badge)
         ui._owner_access_allowed = lambda: WalletCabinetDialog._owner_access_allowed(ui)
         ui._sync_owner_access = lambda: WalletCabinetDialog._sync_owner_access(ui)
         self.write()
