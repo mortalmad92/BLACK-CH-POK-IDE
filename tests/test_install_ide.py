@@ -1,6 +1,7 @@
 """Offline installer regressions: no pip downloads or native model installs."""
 import hashlib
 import importlib.util
+import io
 import os
 from pathlib import Path
 import subprocess
@@ -82,16 +83,59 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("--require-virtualenv", run.call_args.args)
         self.assertIn("--only-binary=:all:", run.call_args.args)
 
-    def test_non_windows_managed_download_is_blocked_before_network(self):
+    def test_unsupported_os_or_libc_blocked_before_network(self):
         from blackchpok_ide import runtime
-        for system in ("Linux", "Darwin"):
-            with patch.object(runtime.platform, "system", return_value=system), \
+        for system, machine, libc in (("FreeBSD", "x86_64", ("", "")),
+                                      ("Linux", "x86_64", ("musl", "1.2")),
+                                      ("Darwin", "ppc", ("", ""))):
+            with self.subTest(system=system, machine=machine, libc=libc), \
+                    patch.object(runtime.platform, "system", return_value=system), \
+                    patch.object(runtime.platform, "machine", return_value=machine), \
+                    patch.object(runtime.platform, "libc_ver", return_value=libc), \
                     patch.object(runtime, "latest_runtime_releases") as releases, \
                     patch.object(runtime.EngineInstall, "_fetch_and_extract") as fetch:
                 self.assertEqual(runtime.plan_engine_install(None), ([], []))
                 self.assertFalse(runtime.EngineInstall({"name": "wrong.zip"}).run_blocking())
                 releases.assert_not_called()
                 fetch.assert_not_called()
+
+    def test_supported_posix_assets_are_os_arch_and_backend_specific(self):
+        from blackchpok_ide import runtime
+        names = ["llama-b1234-bin-ubuntu-x64.tar.gz", "llama-b1234-bin-ubuntu-arm64.tar.gz",
+                 "llama-b1234-bin-macos-x64.tar.gz", "llama-b1234-bin-macos-arm64.tar.gz",
+                 "llama-b1234-bin-win-cpu-x64.zip"]
+        releases = [{"tag": "b1234", "assets": [
+            {"name": name, "size": 10,
+             "url": "https://github.com/ggml-org/llama.cpp/releases/download/b1234/" + name,
+             "digest": "sha256:" + "a" * 64} for name in names]}]
+        for system, machine, name, backend in (
+                ("Linux", "x86_64", names[0], "cpu"),
+                ("Linux", "aarch64", names[1], "cpu"),
+                ("Darwin", "x86_64", names[2], "cpu"),
+                ("Darwin", "arm64", names[3], "metal")):
+            with self.subTest(system=system, machine=machine), \
+                    patch.object(runtime.platform, "system", return_value=system), \
+                    patch.object(runtime.platform, "machine", return_value=machine), \
+                    patch.object(runtime.platform, "libc_ver", return_value=("glibc", "2.39")):
+                assets, tried = runtime.plan_engine_install(None, releases=releases)
+                self.assertEqual(tried, [backend])
+                self.assertEqual(len(assets), 1)
+                self.assertEqual(assets[0]["name"], name)
+                self.assertEqual(assets[0]["digest"], "sha256:" + "a" * 64)
+
+    def test_posix_mismatched_asset_rejected_before_download(self):
+        from blackchpok_ide import runtime
+        name = "llama-b1234-bin-macos-arm64.tar.gz"
+        asset = {"name": name, "tag": "b1234", "size": 10, "backend": "metal",
+                 "url": "https://github.com/ggml-org/llama.cpp/releases/download/b1234/" + name,
+                 "digest": "sha256:" + "a" * 64}
+        with patch.object(runtime.platform, "system", return_value="Linux"), \
+                patch.object(runtime.platform, "machine", return_value="x86_64"), \
+                patch.object(runtime, "Download") as download:
+            with self.assertRaisesRegex(runtime.EngineError, "does not match"):
+                runtime.EngineInstall()._install_posix(asset)
+            download.assert_not_called()
+
 
 
 class RuntimeArchiveTests(unittest.TestCase):
@@ -167,6 +211,38 @@ class RuntimeArchiveTests(unittest.TestCase):
             self.assertEqual(list(self.destination.iterdir()), [])
             self.runtime.EngineInstall()._extract(self.archive)
         self.assertEqual((self.destination / "bin/llama-server.exe").read_bytes(), b"fixture")
+
+
+class VerifiedDownloadTests(unittest.TestCase):
+    def test_strict_download_rejects_overrun_bad_origin_and_bad_length(self):
+        from blackchpok_ide import model_hub
+        class Response(io.BytesIO):
+            status = 200
+            def __init__(self, payload, headers, url):
+                super().__init__(payload)
+                self.headers, self.url = headers, url
+            def geturl(self):
+                return self.url
+
+        allowed = "https://release-assets.githubusercontent.com/fixture"
+        with tempfile.TemporaryDirectory() as folder:
+            for index, (payload, headers, url, expected) in enumerate((
+                    (b"abcdef", {}, allowed, False),
+                    (b"abc", {"Content-Length": "3"}, "https://example.org/file", False),
+                    (b"abc", {"Content-Length": "5"}, allowed, False),
+                    (b"ab", {}, allowed, False),
+                    (b"abc", {"Content-Length": "3"}, allowed, True))):
+                with self.subTest(index=index):
+                    destination = Path(folder) / str(index)
+                    response = Response(payload, headers, url)
+                    with patch.object(model_hub.urllib.request, "urlopen", return_value=response):
+                        task = model_hub.Download("https://github.com/fixture", destination,
+                                                  expected_size=3, strict_size=True)
+                        self.assertEqual(task.run_blocking(), expected)
+                    self.assertEqual(destination.exists(), expected)
+                    part = destination.with_suffix(".part")
+                    if part.exists():
+                        self.assertLessEqual(part.stat().st_size, 3)
 
 
 if __name__ == "__main__":
