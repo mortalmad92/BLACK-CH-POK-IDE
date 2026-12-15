@@ -14,9 +14,9 @@ Production authorization: **not_granted**. No production activation, migration, 
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-13T12:56:32+00:00`.
+- Оновлено: `2026-12-15T21:48:14Z`.
 - Гілка роботи: `fix/live-case-workspace-binding-20261213`; канонічна інтеграція: `integration/design-and-blockchain`.
-- Остання база коду продукту: `8608f01364676cc9ef62ebd0e591c3579d0ae9af`; інтегрована база: `521a8067c88a212073ae8f8768983357e03fcd48`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
+- Остання база коду продукту: `aee179489d2dd00917f239e9f7d65bc219d9dff0`; інтегрована база: `521a8067c88a212073ae8f8768983357e03fcd48`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `5cba1fae0874d29715132a1f80d0e4d5a34b5fc4`.
 - Digest критеріїв §1–8.1: `b8ecfdd6eb62190c627e7e7943696d4d781e936c249d233a1b68d881ba4c0ff7`.
 - [PR #45](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/45): `open`.
@@ -51,11 +51,13 @@ CI snapshot `521a8067c88a`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | NEXT-MODEL-CONTEXT-EVIDENCE | review | S1, IDE-05, QA-01 | Verify long-chat PR CI, then measure paraphrase retrieval, conflicting decisions, large transcripts and sustained 16k/32k usage on target systems. | — |
 | NEXT-MEDIA-DELIVERY-PREFLIGHT | todo | S2, S3, GPU-19, QA-01 | Unassigned ready candidate for worker self-selection after checking current code, dependencies and peers' receipts. Record the chosen task/scope in the worker receipt and proceed on its own branch without waiting for a new coordinator generation. The team remains within the confirmed ten-task limit. Перевір validate_delivery/decode_png_worker і реалізуй окрему worker-side all-asset preflight для exact approved artifacts, digest, geometry та bounded decode. Збережи lightweight structural validation клієнта. Валідний decode не є visual quality, acceptance або payment. Лише синтетичні public PNG, без model download або private image transfer. | — |
 | S1-LIVE-WORKSPACE-BINDING | review | S1, IDE-02, IDE-06, IDE-08, QA-01 | Verify exact PR #45 head CI, then retest live case events and workspace switching on physical Windows. Merge only after applicable gates pass. | Fresh CI and physical GUI retest pending. |
-| GUARDIAN-SKILL-EXECUTION **active** | review | S0, S1, SEC-01, IDE-02, QA-01 | Verify exact candidate CI; address generated command shims and build reviewed installation and managed-launch gates. Continue Guardian center and physical acceptance. | New exact-head CI pending. Tree and package comparisons are point-in-time; .bin contents, hidden metadata, arbitrary shell and OS isolation are not certified. Physical acceptance pending. |
+| GUARDIAN-SKILL-EXECUTION | review | S0, S1, SEC-01, IDE-02, QA-01 | Verify exact candidate CI; address generated command shims and build reviewed installation and managed-launch gates. Continue Guardian center and physical acceptance. | New exact-head CI pending. Tree and package comparisons are point-in-time; .bin contents, hidden metadata, arbitrary shell and OS isolation are not certified. Physical acceptance pending. |
+| NEURALMESH-RESOURCE-ENVELOPE **active** | review | GPU-01, GPU-12, ECON-04, QA-01 | Verify exact latest CI; connect trusted disk/cache staging and host-wide owner-first runtime admission to settings and composer; enforce license/consent before I/O. Continue useful-service receipts and authenticated DHT. Preserve Guardian fail-closed and physical Windows gate. | Source-only review; no local GitHub DNS, actual downloads, filesystem reconciliation, cross-process GPU hooks, physical Windows/AMSI acceptance or settled payments. |
 
 ### Часткова / ще не опублікована робота
 
 - `DOCS-PUBLISH-FULL` — `unpublished`: `docs/MASTER_ROADMAP.md`, `docs/S1_RUNTIME_AND_RESULTS.md`. Prepared full-document changes remain only in the local checkpoint/patch; they are not part of this public commit and may be unavailable to a remote-only successor. The public MASTER_ROADMAP remains its prior unchanged version. Ask for the specifically required publication approval; do not reconstruct a claim that the updates were published.
+- `NEURALMESH-RESOURCE-ENVELOPE` — `published_partial`: `blackchpok_ide/hybrid_assistance.py`, `blackchpok_ide/gpu_weight_artifact.py`, `blackchpok_ide/gpu_storage_ledger.py`, `tests/test_gpu_fabric.py`. Reservation ledger accounts for declared peak bytes and refuses full retained artifact; no file writes, license enforcement integration, actual inference or UI activation. Next integrate verified staging and runtime; review tests not yet confirmed.
 
 ## 47 вимог — стан і приблизна оцінка
 
@@ -277,13 +279,15 @@ CI snapshot `521a8067c88a`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | [guardian-npm-installed-comparison](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/09f674aba1460dac4dfed22a930cd76ba5b72ec7) | `09f674aba1460dac4dfed22a930cd76ba5b72ec7` | S0, S1, SEC-01, IDE-02, QA-01; Windows, Linux, macOS | recorded; skips=unknown | Owner-initiated comparison of locked installed package-owned files to SHA-256 inventories derived from reviewed registry tarballs. Reject mismatches, missing or extra files, links and exhausted budgets; nested locked packages checked separately. No installation, execution, persistent trust or automatic launch gate. Shims and unlocked packages are outside comparison; physical acceptance remains open. |
 | [guardian-npm-installed-ci](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/7b85626802db3e94bed847a8da050c79621133cd/checks) | `7b85626802db3e94bed847a8da050c79621133cd` | S0, SEC-01, QA-01; Windows, Linux, macOS | passed; skips=unknown | All 40 reported checks succeeded. Physical registry, endpoint and UI acceptance remain open. |
 | [guardian-npm-tree-inventory](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/8608f01364676cc9ef62ebd0e591c3579d0ae9af) | `8608f01364676cc9ef62ebd0e591c3579d0ae9af` | S0, S1, SEC-01, IDE-02, QA-01; Windows, Linux, macOS | recorded; skips=unknown | Bounded read-only traversal of top-level, scoped and nested node_modules rejects unlocked packages, unexpected entries and missing lock paths before and after archive comparison. Generated .bin contents and hidden lock metadata are excluded, not certified. Point-in-time audit only; no installer or automatic launch authorization. |
+| [nm180-policy-storage-review](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/aee179489d2dd00917f239e9f7d65bc219d9dff0) | `aee179489d2dd00917f239e9f7d65bc219d9dff0` | GPU-01, GPU-12, ECON-04, QA-01, NEURALMESH-RESOURCE-ENVELOPE; source | recorded; skips=unknown | Exclusive helper policy, exact range response checks, persistent aggregate reservation ledger with unique fencing IDs, dynamic disk-headroom offer; 7 new regression methods in existing suite; runtime integration and tests pending. |
+| [nm180-handoff-digest-ci](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49655160595) | `36ce001be4e50d3e3339fb47ac5b7abd497bd710` | QA-01; Linux CI | passed; skips=unknown | One handoff consistency workflow passed after refreshing roadmap scope digest; not evidence for later code. |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `8608f01364676cc9ef62ebd0e591c3579d0ae9af`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `aee179489d2dd00917f239e9f7d65bc219d9dff0`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume

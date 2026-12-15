@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "scope_version": 1,
-  "updated_at": "2026-12-13T12:56:32+00:00",
-  "last_code_sha": "8608f01364676cc9ef62ebd0e591c3579d0ae9af",
+  "scope_version": 2,
+  "updated_at": "2026-12-15T21:48:14Z",
+  "last_code_sha": "aee179489d2dd00917f239e9f7d65bc219d9dff0",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -2438,6 +2438,44 @@
       "observed_at": "2026-12-13T12:56:32+00:00",
       "environment": "GitHub implementation; four synthetic regression methods pending",
       "summary": "Bounded read-only traversal of top-level, scoped and nested node_modules rejects unlocked packages, unexpected entries and missing lock paths before and after archive comparison. Generated .bin contents and hidden lock metadata are excluded, not certified. Point-in-time audit only; no installer or automatic launch authorization."
+    },
+    {
+      "id": "nm180-policy-storage-review",
+      "kind": "implementation",
+      "subject_sha": "aee179489d2dd00917f239e9f7d65bc219d9dff0",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/aee179489d2dd00917f239e9f7d65bc219d9dff0",
+      "scope": [
+        "GPU-01",
+        "GPU-12",
+        "ECON-04",
+        "QA-01",
+        "NEURALMESH-RESOURCE-ENVELOPE"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub source publication; no executed test or physical GPU evidence",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-15T21:48:14Z",
+      "summary": "Exclusive helper policy, exact range response checks, persistent aggregate reservation ledger with unique fencing IDs, dynamic disk-headroom offer; 7 new regression methods in existing suite; runtime integration and tests pending."
+    },
+    {
+      "id": "nm180-handoff-digest-ci",
+      "kind": "ci",
+      "subject_sha": "36ce001be4e50d3e3339fb47ac5b7abd497bd710",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49655160595",
+      "scope": [
+        "QA-01"
+      ],
+      "platforms": [
+        "Linux CI"
+      ],
+      "environment": "Project handoff consistency workflow; not product tests",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-15T21:48:14Z",
+      "summary": "One handoff consistency workflow passed after refreshing roadmap scope digest; not evidence for later code."
     }
   ],
   "requirements": [
@@ -3665,9 +3703,32 @@
         "blackchpok_ide/guardian_npm_artifacts.py",
         "blackchpok_ide/guardian_npm_installed.py"
       ]
+    },
+    {
+      "id": "NEURALMESH-RESOURCE-ENVELOPE",
+      "title": "NeuralMesh dynamic contribution and owner-first integration",
+      "status": "review",
+      "scope": [
+        "GPU-01",
+        "GPU-12",
+        "ECON-04",
+        "QA-01"
+      ],
+      "next_action": "Verify exact latest CI; connect trusted disk/cache staging and host-wide owner-first runtime admission to settings and composer; enforce license/consent before I/O. Continue useful-service receipts and authenticated DHT. Preserve Guardian fail-closed and physical Windows gate.",
+      "blocker": "Source-only review; no local GitHub DNS, actual downloads, filesystem reconciliation, cross-process GPU hooks, physical Windows/AMSI acceptance or settled payments.",
+      "evidence_ids": [
+        "nm180-policy-storage-review",
+        "nm180-handoff-digest-ci"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/hybrid_assistance.py",
+        "blackchpok_ide/gpu_weight_artifact.py",
+        "blackchpok_ide/gpu_storage_ledger.py",
+        "tests/test_gpu_fabric.py"
+      ]
     }
   ],
-  "active_work_item": "GUARDIAN-SKILL-EXECUTION",
+  "active_work_item": "NEURALMESH-RESOURCE-ENVELOPE",
   "partial_work": [
     {
       "work_item": "DOCS-PUBLISH-FULL",
@@ -3677,10 +3738,21 @@
         "docs/S1_RUNTIME_AND_RESULTS.md"
       ],
       "note": "Prepared full-document changes remain only in the local checkpoint/patch; they are not part of this public commit and may be unavailable to a remote-only successor. The public MASTER_ROADMAP remains its prior unchanged version. Ask for the specifically required publication approval; do not reconstruct a claim that the updates were published."
+    },
+    {
+      "work_item": "NEURALMESH-RESOURCE-ENVELOPE",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/hybrid_assistance.py",
+        "blackchpok_ide/gpu_weight_artifact.py",
+        "blackchpok_ide/gpu_storage_ledger.py",
+        "tests/test_gpu_fabric.py"
+      ],
+      "note": "Reservation ledger accounts for declared peak bytes and refuses full retained artifact; no file writes, license enforcement integration, actual inference or UI activation. Next integrate verified staging and runtime; review tests not yet confirmed."
     }
   ],
   "coordination": {
-    "expected_ref": "8608f01364676cc9ef62ebd0e591c3579d0ae9af",
+    "expected_ref": "aee179489d2dd00917f239e9f7d65bc219d9dff0",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
