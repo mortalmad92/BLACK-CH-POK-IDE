@@ -52,16 +52,24 @@ def default_wallet_key():
     return directory/"wallet.pem"
 
 
-def run_service(*,host,port,key_path=None,data_dir=None,mesh_scope=None,emit):
+def run_service(*,host,port,key_path=None,data_dir=None,mesh_scope=None,
+                public_checkpoint=None,checkpoint_sha256=None,emit):
     # Validate before creating any new profile. Acquire the host lease before
     # identity initialization so concurrent starts cannot create extra keys.
     if port==LOCK_PORT:
         raise ValueError("Service port reserved for host lease")
     transport._validate_endpoint(host,port,bind=True)
     directory=None
+    if ((public_checkpoint is None)!=(checkpoint_sha256 is None)
+            or public_checkpoint is not None and mesh_scope is None):
+        raise ValueError("Explicit mesh scope, public checkpoint and digest required together")
     if mesh_scope is not None:
-        from .mesh_directory import Directory
+        from .mesh_directory import Directory,MAX_CHECKPOINT_BYTES
         directory=Directory(mesh_scope)
+        if public_checkpoint is not None:
+            from .file_io import read_bytes
+            body=read_bytes(public_checkpoint,limit=MAX_CHECKPOINT_BYTES)
+            directory.load_public_checkpoint(body,expected_sha256=checkpoint_sha256)
     with host_lease():
         key=transport.load_key(key_path if key_path is not None else profile_key(data_dir))
         options={"directory":directory} if directory is not None else {}
@@ -69,7 +77,9 @@ def run_service(*,host,port,key_path=None,data_dir=None,mesh_scope=None,emit):
             emit({"status":"REACHABILITY_SERVICE_RUNNING","version":__version__,
                   "service_public":transport.public_hex(key),"host":host,
                   "port":server.server_address[1],"mesh_scope":mesh_scope,
-                  "directory_enabled":directory is not None,"process":metrics.sample_process(),
+                  "directory_enabled":directory is not None,
+                  "public_checkpoint_sha256":checkpoint_sha256,
+                  "finality_verified":False,"process":metrics.sample_process(),
                   "host_load":metrics.sample_host_load(),"reward_eligible":False,
                   "activation_authorized":False})
             server.serve_forever(poll_interval=0.5)

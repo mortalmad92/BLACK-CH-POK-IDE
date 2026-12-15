@@ -231,7 +231,7 @@ def make_server(host: str, port: int, key, *, directory=None):
                     self.request.sendall(BENCH_RESPONSE + public + signature + payload)
                 elif directory is not None:
                     from . import mesh_directory
-                    if request[:4] in (mesh_directory.FIND,mesh_directory.PUBLISH):
+                    if request[:4] in (mesh_directory.FIND,mesh_directory.PUBLISH,mesh_directory.GET):
                         mesh_directory.handle(self.request,request,key,directory,deadline)
             except (OSError,ValueError,TypeError,RecursionError):
                 return

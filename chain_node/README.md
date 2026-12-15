@@ -97,3 +97,9 @@ The Chain retains consensus and finality; high throughput is a goal, not a
 measured Solana-equivalent performance claim. The current private contact
 service is a first routing primitive, not a full DHT or block relay. Rewards
 require independently verifiable useful work and anti-abuse admission.
+
+Chain can retrieve explicitly approved public checkpoint bytes from a pinned
+Light Node via the shared `checkpoint-fetch` command. The independently
+expected digest is mandatory; the result proves matching bytes and peer
+signature only. Actual finalized checkpoint validation, chain catch-up and
+transaction propagation remain release gates.

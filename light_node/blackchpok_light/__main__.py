@@ -15,6 +15,12 @@ def emit(result):
 
 
 def main(argv=None):
+    if argv is None:
+        import sys
+        argv=sys.argv[1:]
+    if argv[:1]==["checkpoint-fetch"]:
+        from .mesh_directory import checkpoint_cli
+        return checkpoint_cli(argv[1:])
     parser = argparse.ArgumentParser(
         prog="blackchpok-light",
         description="BlackChpok Light Node — independent CPU-only reachability prototype",
@@ -36,6 +42,12 @@ def main(argv=None):
     serve.add_argument("--host", default="127.0.0.1", help="Explicit bind address; loopback by default")
     serve.add_argument("--port", type=int, default=39931)
     serve.add_argument("--mesh-scope")
+    for service_parser in (start,serve):
+        service_parser.add_argument("--public-checkpoint",type=Path,
+                                    help="Explicit public bytes approved for sharing")
+        service_parser.add_argument("--checkpoint-sha256",
+                                    help="Independently verified expected public data digest")
+    commands.add_parser("checkpoint-fetch",help="Fetch pinned public data; no finality claim")
 
     contact=commands.add_parser("mesh-contact",help="Create signed private endpoint advertisement")
     contact.add_argument("--key",type=Path,required=True)
@@ -289,7 +301,8 @@ def main(argv=None):
             return run_service(host=args.host,port=args.port,
                 key_path=args.key if args.command=="serve" else None,
                 data_dir=args.data_dir if args.command=="start" else None,
-                mesh_scope=args.mesh_scope,emit=emit)
+                mesh_scope=args.mesh_scope,public_checkpoint=args.public_checkpoint,
+                checkpoint_sha256=args.checkpoint_sha256,emit=emit)
 
         # Reject a malformed pinned identity before entering watch mode.
         import re

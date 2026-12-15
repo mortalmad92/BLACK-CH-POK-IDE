@@ -253,6 +253,56 @@ class StandaloneTests(unittest.TestCase):
             md.sign_contact(keys[0],scope=directory.scope,host="8.8.8.8",
                 port=39931,roles=["directory"],now=100)
 
+    def test_public_checkpoint_cache_real_transfer_and_pinned_digest(self):
+        import hashlib
+        from blackchpok_light import mesh_directory as md,reward_binding as rb
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.exceptions import InvalidSignature
+        key=Ed25519PrivateKey.generate()
+        scope="a"*64
+        body=b"synthetic public checkpoint"
+        digest=hashlib.sha256(body).hexdigest()
+        directory=md.Directory(scope)
+        directory.load_public_checkpoint(body,expected_sha256=digest)
+        with transport.make_server("127.0.0.1",0,key,directory=directory) as server:
+            worker=threading.Thread(target=server.serve_forever,daemon=True)
+            worker.start()
+            try:
+                args=("127.0.0.1",server.server_address[1],rb.public_hex(key))
+                self.assertEqual(md.fetch_checkpoint(*args,scope=scope,expected_sha256=digest),body)
+                with self.assertRaises(OSError):
+                    md.fetch_checkpoint(*args,scope="b"*64,expected_sha256=digest)
+                with self.assertRaises(OSError):
+                    md.fetch_checkpoint(*args,scope=scope,expected_sha256="0"*64)
+                with self.assertRaises(InvalidSignature):
+                    md.fetch_checkpoint(args[0],args[1],rb.public_hex(Ed25519PrivateKey.generate()),
+                                        scope=scope,expected_sha256=digest)
+            finally:
+                server.shutdown()
+                worker.join(4)
+            self.assertFalse(worker.is_alive())
+
+    def test_public_checkpoint_rejects_wrong_digest_or_oversize(self):
+        import hashlib
+        from blackchpok_light import mesh_directory as md
+        directory=md.Directory("a"*64)
+        for body,digest in ((b"fixture","0"*64),
+                            (b"x"*(md.MAX_CHECKPOINT_BYTES+1),"0"*64)):
+            with self.assertRaises(ValueError):
+                directory.load_public_checkpoint(body,expected_sha256=digest)
+        body=b"fixture"
+        digest=hashlib.sha256(body).hexdigest()
+        directory.load_public_checkpoint(body,expected_sha256=digest)
+        self.assertEqual(directory.checkpoint(digest),body)
+
+    def test_checkpoint_configuration_refuses_without_creating_profile(self):
+        with tempfile.TemporaryDirectory() as folder:
+            profile=Path(folder)/"node"
+            with self.assertRaises(ValueError):
+                service.run_service(host="127.0.0.1",port=39931,data_dir=profile,
+                    public_checkpoint=Path(folder)/"fixture",emit=lambda _:None)
+            self.assertFalse(profile.exists())
+
     def test_missing_profile_key_is_not_replaced_on_start(self):
         with tempfile.TemporaryDirectory() as folder:
             profile=Path(folder)/"profile"

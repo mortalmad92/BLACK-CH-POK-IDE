@@ -274,3 +274,16 @@ iterative multi-hop lookup, open relay, or verified chain state exchange yet.
 The reward design must measure independently verified useful routing and
 verified blockchain-data delivery, not mere uptime or signed reachability.
 Existing observation allocation is a simulation only and never pays coins.
+
+## Public checkpoint distribution primitive
+
+Optionally start the private mesh directory with `--public-checkpoint FILE
+--checkpoint-sha256 EXPECTED_HEX`. Select only explicitly public Chain data
+and obtain the expected digest independently from a trusted verifier. The
+node caches at most 64 KiB in memory; no remote upload or arbitrary file read.
+Both independent clients can use `checkpoint-fetch --host IP --port 39931
+--public NODE_PUBLIC --scope HEX64 --sha256 EXPECTED_HEX --output FILE`.
+The response is signed against the fresh request nonce, scope and digest;
+receivers verify exact content and publish without overwriting existing files.
+This supports testing data distribution, not finality, ledger synchronization,
+transaction broadcast or reward eligibility. Keep wallet/private files out.

@@ -23,6 +23,8 @@ DOMAIN="BLACKCHPOK:PRIVATE-MESH:CONTACT:REVIEW:v1"
 QUERY_DOMAIN=b"BLACKCHPOK:PRIVATE-MESH:REPLY:REVIEW:v1\0"
 FIND=b"BCF1"
 PUBLISH=b"BCP1"
+GET=b"BCG1"
+MAX_CHECKPOINT_BYTES=64*1024
 MAX_TTL=600
 MAX_RECORDS=256
 MAX_RESULTS=8
@@ -94,6 +96,24 @@ class Directory:
         self.scope=scope
         self.clock=clock
         self._records={}
+        self._checkpoint=None
+
+    def load_public_checkpoint(self,body,*,expected_sha256):
+        """Only explicit local public data. Never accept remote cache writes.
+
+        The expected digest must originate from a trusted Chain verification
+        layer. Hash equality alone is NOT consensus or finality validation.
+        """
+        if (type(body) is not bytes or not 1<=len(body)<=MAX_CHECKPOINT_BYTES
+                or not rb._hex(expected_sha256,64)
+                or hashlib.sha256(body).hexdigest()!=expected_sha256):
+            raise ValueError("Invalid public checkpoint commitment")
+        self._checkpoint=(expected_sha256,body)
+
+    def checkpoint(self,digest):
+        if not rb._hex(digest,64) or self._checkpoint is None or self._checkpoint[0]!=digest:
+            raise PermissionError("Checkpoint unavailable")
+        return self._checkpoint[1]
 
     def _prune(self,now):
         self._records={key:value for key,value in self._records.items()
@@ -137,6 +157,16 @@ def _reply_message(op,nonce,body):
 
 def handle(sock,header,key,directory,deadline):
     op,nonce=header[:4],header[4:]
+    if op==GET:
+        context=transport._read_exact(sock,64,deadline=deadline)
+        scope,digest=context[:32].hex(),context[32:].hex()
+        if scope!=directory.scope:
+            raise PermissionError("Checkpoint scope mismatch")
+        body=directory.checkpoint(digest)
+        sock.settimeout(transport._remaining(deadline))
+        sock.sendall(struct.pack("!I",len(body))+body+
+                     key.sign(_reply_message(op,nonce,context+body)))
+        return
     if op==FIND:
         target=transport._read_exact(sock,32,deadline=deadline).hex()
         report={"scope":directory.scope,"records":directory.nearest(target),
@@ -206,3 +236,52 @@ def publish(host,port,public,*,scope,contact,now=None):
             or result["contact_sha256"]!=hashlib.sha256(body).hexdigest()):
         raise PermissionError("Publication not acknowledged")
     return result
+
+
+def fetch_checkpoint(host,port,public,*,scope,expected_sha256):
+    """Read immutable public data from a pinned peer, verify both commitments."""
+    if not all(rb._hex(v,64) for v in (public,scope,expected_sha256)):
+        raise ValueError("Pinned peer, mesh scope and trusted digest required")
+    host,_=transport._validate_endpoint(host,port)
+    nonce=secrets.token_bytes(32)
+    context=bytes.fromhex(scope+expected_sha256)
+    deadline=time.monotonic()+transport.TIMEOUT
+    with transport._connect_deadline(host,port,deadline) as sock:
+        sock.settimeout(transport._remaining(deadline))
+        sock.sendall(GET+nonce+context)
+        body=_read_frame(sock,MAX_CHECKPOINT_BYTES,deadline)
+        signature=transport._read_exact(sock,64,deadline=deadline)
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(public)).verify(
+            signature,_reply_message(GET,nonce,context+body))
+        transport._remaining(deadline)
+    if hashlib.sha256(body).hexdigest()!=expected_sha256:
+        raise PermissionError("Checkpoint bytes differ from trusted digest")
+    return body
+
+
+def checkpoint_cli(argv):
+    """Shared offline-approved public checkpoint download for Chain/Light Node."""
+    import argparse
+    import json
+    from pathlib import Path
+    from .file_io import publish_new
+    parser=argparse.ArgumentParser(prog="checkpoint-fetch")
+    parser.add_argument("--host",required=True)
+    parser.add_argument("--port",type=int,required=True)
+    parser.add_argument("--public",required=True)
+    parser.add_argument("--scope",required=True)
+    parser.add_argument("--sha256",required=True)
+    parser.add_argument("--output",type=Path,required=True)
+    args=parser.parse_args(argv)
+    try:
+        body=fetch_checkpoint(args.host,args.port,args.public,scope=args.scope,
+                              expected_sha256=args.sha256)
+        publish_new(args.output,body)
+        status="PUBLIC_CHECKPOINT_HASH_VERIFIED"
+        code=0
+    except (OSError,ValueError,TypeError,InvalidSignature):
+        status="CHECKPOINT_FETCH_REFUSED"
+        code=2
+    print(json.dumps({"status":status,"finality_verified":False,
+                      "reward_eligible":False,"activation_authorized":False}))
+    return code
