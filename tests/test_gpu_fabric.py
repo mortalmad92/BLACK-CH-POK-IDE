@@ -237,5 +237,63 @@ class HybridPaymentTests(unittest.TestCase):
             self.reviewed(fixture,replace(rejected,fees_micro=1))
 
 
+
+class WeightArtifactTests(unittest.TestCase):
+    def setUp(self):
+        from hashlib import sha256
+        from blackchpok_ide.gpu_weight_artifact import WeightArtifact
+        self.data = b"abcdefg"
+        self.model = replace(ModelManifest("fixture/model", "a"*40, "b"*64,
+            "c"*64, "fixture", "backend-v1", (Layer(10, 0),), 128),
+            weights_digest=sha256(self.data).hexdigest())
+        self.artifact = WeightArtifact(self.model.digest, self.model.weights_digest,
+            "d"*64, len(self.data), 3,
+            tuple(sha256(self.data[i:i+3]).hexdigest() for i in range(0,7,3)))
+        self.approvals = dict(approved_digest=self.artifact.digest,
+                              approved_license_digest="d"*64)
+
+    def test_verified_stream_and_last_chunk(self):
+        from io import BytesIO
+        from blackchpok_ide.gpu_weight_artifact import verify_stream, verify_chunk
+        self.assertTrue(verify_chunk(self.model, self.artifact, 2, b"g", **self.approvals))
+        result = verify_stream(self.model, self.artifact, BytesIO(self.data), **self.approvals)
+        self.assertEqual(result["total_bytes"], 7)
+        self.assertFalse(result["execution_authorized"])
+        self.assertFalse(result["redistribution_authorized"])
+
+    def test_tampered_truncated_reordered_and_extra_bytes(self):
+        from io import BytesIO
+        from blackchpok_ide.gpu_weight_artifact import verify_stream, verify_chunk
+        for data in (b"xbcdefg", b"abcdef", b"defabcg", b"abcdefgx"):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                verify_stream(self.model, self.artifact, BytesIO(data), **self.approvals)
+        for index, data in ((True,b"abc"),(-1,b"g"),(2,b"gg"),(0,b"def")):
+            with self.assertRaises(ValueError):
+                verify_chunk(self.model, self.artifact, index, data, **self.approvals)
+
+    def test_pinned_model_and_license_required(self):
+        from io import BytesIO
+        from blackchpok_ide.gpu_weight_artifact import verify_stream
+        for model, approvals in (
+            (replace(self.model, revision="e"*40), self.approvals),
+            (self.model, dict(self.approvals, approved_digest="f"*64)),
+            (self.model, dict(self.approvals, approved_license_digest="f"*64)),
+        ):
+            with self.assertRaises(PermissionError):
+                verify_stream(model, self.artifact, BytesIO(self.data), **approvals)
+
+    def test_chunk_table_cannot_replace_whole_digest(self):
+        from io import BytesIO
+        from hashlib import sha256
+        from blackchpok_ide.gpu_weight_artifact import verify_stream
+        with self.assertRaises(ValueError):
+            replace(self.artifact, chunks=self.artifact.chunks[:-1])
+        bad = replace(self.artifact, chunks=(sha256(b"xxx").hexdigest(),)
+                      + self.artifact.chunks[1:])
+        with self.assertRaises(ValueError):
+            verify_stream(self.model, bad, BytesIO(b"xxxdefg"),
+                          **dict(self.approvals, approved_digest=bad.digest))
+
+
 if __name__=="__main__":
     unittest.main()
