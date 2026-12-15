@@ -592,6 +592,49 @@ class TestWorkspaceMcpGrant(unittest.TestCase):
         with patch("blackchpok_ide.endpoint_security.scan_findings", side_effect=scan):
             self.assertFalse(guardian_launch.mcp_executable_current(review, scan=True))
 
+    def test_approval_rejects_changed_launch_values(self):
+        config = self.config()
+        reviewed = self.manager.review_workspace_executables(self.root, [config])
+        config.args.append("different-argument")
+        with self.assertRaisesRegex(McpError, "does not match"):
+            self.manager.approve_workspace(self.root, [config], executables=reviewed)
+        config.args.pop()
+        config.env["FIXTURE_SETTING"] = "different-value"
+        with self.assertRaisesRegex(McpError, "does not match"):
+            self.manager.approve_workspace(self.root, [config], executables=reviewed)
+
+    def test_replaced_working_directory_denies_launch(self):
+        from blackchpok_ide import guardian_launch
+        cwd = self.root / "work"
+        cwd.mkdir()
+        config = self.config()
+        config.cwd = str(cwd)
+        review = self.manager.review_workspace_executables(self.root, [config])["fs"]
+        self.assertTrue(guardian_launch.mcp_executable_current(review))
+        grant = self.manager.approve_workspace(self.root, [config], executables={"fs": review})
+        cwd.rename(self.root / "old-work")
+        cwd.mkdir()
+        self.assertFalse(guardian_launch.mcp_executable_current(review))
+        with patch("blackchpok_ide.guardian_launch.text_findings", return_value=()), \
+             patch("blackchpok_ide.mcp_client.subprocess.Popen") as spawn:
+            with self.assertRaisesRegex(McpError, "Guardian denied"):
+                self.manager.add(config, grant=grant)
+            spawn.assert_not_called()
+
+    def test_working_directory_replaced_during_scan_denies_spawn(self):
+        from blackchpok_ide import guardian_launch
+        cwd = self.root / "work"
+        cwd.mkdir()
+        config = self.config()
+        config.cwd = str(cwd)
+        review = self.manager.review_workspace_executables(self.root, [config])["fs"]
+        def scan(_data):
+            cwd.rename(self.root / "old-work")
+            cwd.mkdir()
+            return ()
+        with patch("blackchpok_ide.endpoint_security.scan_findings", side_effect=scan):
+            self.assertFalse(guardian_launch.mcp_executable_current(review, scan=True))
+
     def test_direct_python_script_review_requires_exact_local_file(self):
         import os
         from blackchpok_ide import guardian_launch

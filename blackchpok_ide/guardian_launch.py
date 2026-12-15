@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: SEC-01 bound supplied npm snapshots, reject invalid JSON constants and recheck shrinkwrap before launch.
+# Scope: SEC-01 bound npm snapshots and shrinkwrap; MCP review binds launch values and directory identity.
 """Preflight for shell commands and detected development servers.
 
 Inspect the actual command and selected local launch inputs without executing
@@ -174,7 +174,40 @@ class McpLaunchInput:
 class McpExecutable:
     path: Path
     sha256: str
+    root: Path
+    cwd: Path
+    root_identity: tuple[int, int]
+    cwd_identity: tuple[int, int]
+    launch_digest: str
     inputs: tuple[McpLaunchInput, ...] = ()
+
+
+def _mcp_directory_identity(path: Path, root: Path) -> tuple[int, int]:
+    import stat
+    if (not path.is_absolute() or root.resolve(strict=True) != root
+            or skill_security.checked_skill_path(path, root) != path
+            or path.resolve(strict=True) != path):
+        raise PermissionError("mcp-launch-directory-changed")
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & 0x400
+            or not info.st_ino):
+        raise PermissionError("mcp-launch-directory-unavailable")
+    return (info.st_dev, info.st_ino)
+
+
+def _mcp_launch_digest(command: str, args: tuple[str, ...], env: dict,
+                       cwd: str, source: str) -> str:
+    # Internal binding only: never display or log the digest of env values.
+    payload = json.dumps([command, list(args), env, cwd, source],
+                         sort_keys=True, ensure_ascii=True, allow_nan=False)
+    return hashlib.sha256(payload.encode("ascii")).hexdigest()
+
+
+def mcp_review_matches(review: McpExecutable, root: Path, command: str,
+                       args: tuple[str, ...], env: dict, cwd: str, source: str) -> bool:
+    return (review.root == root and review.launch_digest ==
+            _mcp_launch_digest(command, args, env, cwd, source))
 
 
 def _mcp_executable_bytes(path: Path) -> bytes:
@@ -204,6 +237,9 @@ def review_mcp_executable(command: str, root: Path, env: dict, *,
            or key.upper().startswith(("LD_", "DYLD_")) for key in env):
         raise PermissionError("mcp-launch-environment-override")
     root = root.resolve(strict=True)
+    directory = skill_security.checked_skill_path(Path(cwd or root), root)
+    root_identity = _mcp_directory_identity(root, root)
+    cwd_identity = _mcp_directory_identity(directory, root)
     requested = Path(command)
     if requested.is_absolute():
         selected = requested.resolve(strict=True)
@@ -215,10 +251,10 @@ def review_mcp_executable(command: str, root: Path, env: dict, *,
             filename += ".exe"
         selected = None
         for entry in os.get_exec_path():
-            directory = Path(entry)
-            if not directory.is_absolute():
+            search_dir = Path(entry)
+            if not search_dir.is_absolute():
                 continue
-            candidate = directory / filename
+            candidate = search_dir / filename
             if candidate.is_file():
                 resolved = candidate.resolve(strict=True)
                 if resolved.is_relative_to(root):
@@ -261,14 +297,19 @@ def review_mcp_executable(command: str, root: Path, env: dict, *,
         if script.suffix.lower() not in suffixes:
             raise PermissionError("mcp-explicit-script-required")
         if not script.is_absolute():
-            script = Path(cwd or root) / script
+            script = directory / script
         capture(script, scan=True)
-    return McpExecutable(selected, hashlib.sha256(_mcp_executable_bytes(selected)).hexdigest(),
-                         tuple(inputs))
+    return McpExecutable(
+        selected, hashlib.sha256(_mcp_executable_bytes(selected)).hexdigest(),
+        root, directory, root_identity, cwd_identity,
+        _mcp_launch_digest(command, args, env, cwd, source), tuple(inputs))
 
 
 def mcp_executable_current(review: McpExecutable, *, scan: bool = False) -> bool:
     try:
+        if (_mcp_directory_identity(review.root, review.root) != review.root_identity
+                or _mcp_directory_identity(review.cwd, review.root) != review.cwd_identity):
+            return False
         data = _mcp_executable_bytes(review.path)
         if hashlib.sha256(data).hexdigest() != review.sha256:
             return False

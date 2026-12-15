@@ -428,12 +428,13 @@ class McpClient:
             self.stop()
             if not self.transport_retired:
                 raise McpError("Previous MCP transport has not retired")
-        command = (self.config.command or "").strip()
+        config = copy.deepcopy(self.config)
+        command = (config.command or "").strip()
         if not command:
             raise McpError(f"MCP-сервер «{self.config.display}»: не вказано команду запуску")
 
         env = os.environ.copy()
-        env.update({str(key): str(value) for key, value in (self.config.env or {}).items()})
+        env.update({str(key): str(value) for key, value in (config.env or {}).items()})
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
 
@@ -445,21 +446,25 @@ class McpClient:
             "encoding": "utf-8",
             "errors": "replace",
             "bufsize": 1,
-            "cwd": self.config.cwd or None,
+            "cwd": str(self._reviewed_executable.cwd) if self._reviewed_executable is not None
+                   else config.cwd or None,
             "env": env,
         }
         if os.name == "nt":  # Windows: без вікна консолі
             popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
         argv = [str(self._reviewed_executable.path) if self._reviewed_executable is not None else command,
-                *[str(item) for item in self.config.args]]
+                *[str(item) for item in config.args]]
         # Recheck immediately before the OS admission point. A Popen already
         # admitted cannot be forcibly recalled; manager retires that child.
         if self._launch_guard is not None and not self._launch_guard():
             raise McpError("MCP workspace launch authorization revoked")
         if self._reviewed_executable is not None:
-            from .guardian_launch import mcp_executable_current
-            if not mcp_executable_current(self._reviewed_executable, scan=True):
+            from .guardian_launch import mcp_executable_current, mcp_review_matches
+            reviewed = self._reviewed_executable
+            if (not mcp_review_matches(reviewed, reviewed.root, config.command,
+                                       tuple(config.args), config.env, config.cwd, config.source)
+                    or not mcp_executable_current(reviewed, scan=True)):
                 raise McpError("MCP executable changed or Guardian refused binary")
             if self._launch_guard is not None and not self._launch_guard():
                 raise McpError("MCP workspace launch authorization revoked")
@@ -1286,17 +1291,22 @@ class McpManager:
         root = Path(root).resolve(strict=True)
         if not root.is_dir():
             raise McpError("MCP workspace unavailable")
+        configs = copy.deepcopy(configs)
         snapshots = {}
         for config in configs:
             if config.name in snapshots or not config.name:
                 raise McpError("Ambiguous MCP configuration")
             snapshots[config.name] = copy.deepcopy(config.to_dict())
-        from .guardian_launch import McpExecutable
+        from .guardian_launch import McpExecutable, mcp_review_matches
         reviewed = (self.review_workspace_executables(root, configs)
                     if executables is None else dict(executables))
         if (set(reviewed) != {config.name for config in configs if config.enabled}
                 or not all(isinstance(value, McpExecutable) for value in reviewed.values())):
             raise McpError("Incomplete MCP executable review")
+        if any(not mcp_review_matches(reviewed[config.name], root, config.command,
+                                      tuple(config.args), config.env, config.cwd, config.source)
+               for config in configs if config.enabled):
+            raise McpError("MCP executable review does not match launch configuration")
         with self._lock:
             if expected_epoch is not None and self._workspace_epoch != expected_epoch:
                 raise McpError("MCP workspace review is stale")
