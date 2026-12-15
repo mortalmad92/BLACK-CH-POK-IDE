@@ -1,5 +1,6 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | scoped-static-reviewed; runtime-tests=pending
 # Scope: IDE-02/06 operation-bound completion and native Polyglot run approval bound to active chat/workspace and permission; bounded preview candidate search and shutdown.
+# Pass 146: MCP review preparation off Tk; scope and consent fenced by manager epoch and review token.
 # Remaining: Main window full lifecycle, runner event identities, editor and remaining UI sections; physical acceptance pending.
 """Головне вікно BlackChpok IDE у стилі сучасного агентного редактора.
 
@@ -3690,89 +3691,141 @@ class BlackChpokIDE(tk.Tk):
         self._review_workspace_mcp()
 
     def _review_workspace_mcp(self) -> None:
-        """All startup and panel launch paths use one explicit host review."""
+        """Prepare a bounded host review off Tk, then approve only its current scope."""
         import json
         from . import secrets
+        if self._mcp_busy or getattr(self, "_closing", False):
+            return
         root = self._project_root()
         if not self.settings.mcp.enabled or root is None:
             self.set_status("MCP вимкнено або проєкт не вибрано.")
             return
-        root = root.resolve()
+        manager = self.mcp_manager
+        disabled = frozenset(self.settings.mcp.servers)
+        token = object()
+        self._mcp_review_token = token
         self._mcp_busy = True
-        try:
-            review_epoch = self.mcp_manager.workspace_review_epoch()
-            configs = mcp_client.McpManager.load_workspace_configs(
-                root, mcp_panel.workspace_config_paths(root))
-            disabled = set(self.settings.mcp.servers)
-            configs = [c for c in configs if c.enabled and c.name not in disabled]
-            if not configs:
-                self.mcp_manager.revoke_workspace()
-                threading.Thread(target=self.mcp_manager.stop_revoked, daemon=True).start()
-                self.set_status("Немає дозволених MCP-серверів.")
-                self._mcp_busy = False
-                return
-            executables = self.mcp_manager.review_workspace_executables(root, configs)
-            details = []
-            for config in configs:
-                # Escape control characters; omit environment values from UI.
-                record = config.to_dict()
-                record["env"] = sorted(record["env"])
-                record["resolved_executable"] = str(executables[config.name].path)
-                record["executable_sha256"] = executables[config.name].sha256
-                record["reviewed_inputs"] = [
-                    {"path": str(item.path), "sha256": item.sha256}
-                    for item in executables[config.name].inputs]
-                details.append(secrets.redact(json.dumps(record, ensure_ascii=True)))
-            review = "\n\n".join(details)
-            if len(review) > 12000:
-                raise mcp_client.McpError("MCP review exceeds display budget")
-            approved = messagebox.askyesno(
-                "Guardian — MCP",
-                "Дозволити запуск зовнішніх процесів для цього проєкту? / "
-                "Allow external processes for this workspace?\n"
-                "Процеси матимуть права користувача; це не пісочниця. "
-                "Environment values are hidden; trust the source before approving.\n\n" + review,
-                default=messagebox.NO, icon=messagebox.WARNING, parent=self)
-            current = self._project_root()
-            if (approved is not True or current is None or current.resolve() != root
-                    or not self.settings.mcp.enabled or set(self.settings.mcp.servers) != disabled
-                    or getattr(self, "_closing", False)):
-                self._mcp_busy = False
-                self.set_status("Запуск MCP не дозволено.")
-                return
-            grant = self.mcp_manager.approve_workspace(
-                root, configs, expected_epoch=review_epoch, executables=executables)
-        except Exception:
-            self._mcp_busy = False
-            self.set_status("Конфігурація MCP недоступна або відхилена.")
-            return
+        self._mcp_loaded = True
 
-        def finished(statuses: dict[str, str], failed: bool = False) -> None:
-            self._mcp_busy = False
-            if not self.mcp_manager.workspace_grant_current(grant):
-                if not getattr(self, "_closing", False):
-                    self.after(0, self._load_mcp_async)
+        def owns_review():
+            return self._mcp_review_token is token
+
+        def scope_current():
+            return (owns_review() and not getattr(self, "_closing", False)
+                    and self.mcp_manager is manager and self._project_root() == root
+                    and self.settings.mcp.enabled
+                    and frozenset(self.settings.mcp.servers) == disabled)
+
+        def release(*, retry=False):
+            if not owns_review():
                 return
-            self._after_mcp(statuses)
-            if failed:
+            self._mcp_review_token = None
+            self._mcp_busy = False
+            if retry and not getattr(self, "_closing", False):
+                # A workspace switch resets _mcp_loaded. Do not keep asking
+                # for consent after a rejection in the same workspace.
+                self.after(0, self._load_mcp_async)
+
+        def prepared(canonical=None, configs=None, executables=None, review=None):
+            if not scope_current() or manager.workspace_review_epoch() != review_epoch:
+                release(retry=True)
+                return
+            if canonical is None:
+                release()
+                self.set_status("Конфігурація MCP недоступна або відхилена.")
+                return
+            if not configs:
+                release()
+                self.set_status("Немає дозволених MCP-серверів.")
+                return
+            try:
+                approved = messagebox.askyesno(
+                    "Guardian — MCP",
+                    "Дозволити запуск зовнішніх процесів для цього проєкту? / "
+                    "Allow external processes for this workspace?\n"
+                    "Процеси матимуть права користувача; це не пісочниця. "
+                    "Environment values are hidden; trust the source before approving.\n\n" + review,
+                    default=messagebox.NO, icon=messagebox.WARNING, parent=self)
+                # A modal Tk dialog may run other event handlers before returning.
+                if not scope_current() or manager.workspace_review_epoch() != review_epoch:
+                    release(retry=True)
+                    return
+                if approved is not True:
+                    release()
+                    self.set_status("Запуск MCP не дозволено.")
+                    return
+                grant = manager.approve_workspace(
+                    canonical, configs, expected_epoch=review_epoch, executables=executables)
+            except Exception:
+                release()
+                self.set_status("Конфігурація MCP недоступна або відхилена.")
+                return
+
+            def finished(statuses, failed=False):
+                if not scope_current() or not manager.workspace_grant_current(grant):
+                    release(retry=True)
+                    return
+                release()
+                self._after_mcp(statuses)
+                if failed:
+                    self.set_status("Помилка запуску MCP.")
+
+            def launch():
+                try:
+                    manager.stop_revoked()
+                    statuses = manager.start_all(configs, grant=grant)
+                except Exception:
+                    self._ui_call(finished, {}, True)
+                else:
+                    self._ui_call(finished, statuses)
+
+            self.set_status("Підключаю дозволені MCP-сервери…")
+            try:
+                threading.Thread(target=launch, daemon=True).start()
+            except Exception:
+                manager.revoke_workspace()
+                release()
                 self.set_status("Помилка запуску MCP.")
 
-        def work() -> None:
+        def prepare():
             try:
-                self.mcp_manager.stop_revoked()
-                statuses = self.mcp_manager.start_all(configs, grant=grant)
+                manager.stop_revoked()
+                canonical = root.resolve(strict=True)
+                configs = mcp_client.McpManager.load_workspace_configs(
+                    canonical, mcp_panel.workspace_config_paths(canonical))
+                configs = [c for c in configs if c.enabled and c.name not in disabled]
+                if not configs:
+                    self._ui_call(prepared, canonical, [])
+                    return
+                executables = manager.review_workspace_executables(canonical, configs)
+                details = []
+                for config in configs:
+                    record = config.to_dict()
+                    record["env"] = sorted(record["env"])
+                    record["resolved_executable"] = str(executables[config.name].path)
+                    record["executable_sha256"] = executables[config.name].sha256
+                    record["reviewed_inputs"] = [
+                        {"path": str(item.path), "sha256": item.sha256}
+                        for item in executables[config.name].inputs]
+                    details.append(secrets.redact(json.dumps(record, ensure_ascii=True)))
+                review = "\n\n".join(details)
+                if len(review) > 12000:
+                    raise mcp_client.McpError("MCP review exceeds display budget")
             except Exception:
-                self._ui_call(finished, {}, True)
+                self._ui_call(prepared)
             else:
-                self._ui_call(finished, statuses)
+                self._ui_call(prepared, canonical, configs, executables, review)
 
-        self.set_status("Підключаю дозволені MCP-сервери…")
         try:
-            threading.Thread(target=work, daemon=True).start()
+            # Explicit reload invalidates the previous grant, even if the
+            # replacement is rejected or malformed. Retire children off Tk.
+            manager.revoke_workspace()
+            review_epoch = manager.workspace_review_epoch()
+            self.set_status("Перевіряю конфігурацію MCP… / Reviewing MCP configuration…")
+            threading.Thread(target=prepare, daemon=True).start()
         except Exception:
-            self.mcp_manager.revoke_workspace()
-            self._mcp_busy = False
-            self.set_status("Помилка запуску MCP.")
+            release()
+            self.set_status("Конфігурація MCP недоступна або відхилена.")
 
     def _after_mcp(self, statuses: dict[str, str]) -> None:
         self._mcp_busy = False

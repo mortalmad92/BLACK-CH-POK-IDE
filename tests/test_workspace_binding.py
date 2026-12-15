@@ -395,3 +395,103 @@ class ProjectResultHostTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class McpReviewUiTests(unittest.TestCase):
+    def setUp(self):
+        from blackchpok_ide.main_window import BlackChpokIDE
+        from blackchpok_ide.mcp_client import McpManager, McpServerConfig
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.root.mkdir(exist_ok=True)
+        self.config = McpServerConfig(name="fixture", command="fixture")
+        self.manager = Mock(spec=McpManager)
+        self.manager.workspace_review_epoch.return_value = 7
+        self.manager.review_workspace_executables.return_value = {
+            "fixture": SimpleNamespace(path=self.root / "fixture", sha256="a"*64, inputs=())}
+        self.manager.approve_workspace.return_value = 8
+        self.manager.workspace_grant_current.return_value = True
+        self.manager.start_all.return_value = {"fixture": "працює"}
+        self.workers = []
+        self.callbacks = []
+        self.window = SimpleNamespace(
+            _mcp_busy=False, _mcp_loaded=False, _closing=False, mcp_manager=self.manager,
+            _project_root=lambda: self.root,
+            settings=SimpleNamespace(mcp=SimpleNamespace(enabled=True, servers=[])),
+            set_status=Mock(), _ui_call=lambda fn, *a: self.callbacks.append((fn, a)),
+            _after_mcp=Mock(), after=Mock(), _load_mcp_async=Mock())
+        self.review = lambda: BlackChpokIDE._review_workspace_mcp(self.window)
+        self.thread = patch("blackchpok_ide.main_window.threading.Thread",
+                            side_effect=lambda *, target, daemon:
+                            SimpleNamespace(start=lambda: self.workers.append(target)))
+        self.loader = patch("blackchpok_ide.mcp_client.McpManager.load_workspace_configs",
+                            return_value=[self.config])
+        self.prompt = patch("blackchpok_ide.main_window.messagebox.askyesno", return_value=True)
+        for patcher in (self.thread, self.loader, self.prompt):
+            self.addCleanup(patcher.stop)
+        self.thread.start()
+        self.load = self.loader.start()
+        self.ask = self.prompt.start()
+
+    def drain_one(self):
+        fn, args = self.callbacks.pop(0)
+        fn(*args)
+
+    def test_hashing_is_deferred_and_prompt_runs_only_in_ui_callback(self):
+        self.review()
+        self.load.assert_not_called()
+        self.ask.assert_not_called()
+        self.assertTrue(self.window._mcp_busy)
+        self.workers.pop(0)()
+        self.manager.review_workspace_executables.assert_called_once()
+        self.ask.assert_not_called()
+        self.drain_one()
+        self.ask.assert_called_once()
+        self.manager.approve_workspace.assert_called_once()
+        self.manager.start_all.assert_not_called()
+        self.workers.pop(0)()
+        self.drain_one()
+        self.assertFalse(self.window._mcp_busy)
+        self.window._after_mcp.assert_called_once()
+
+    def test_stale_review_is_discarded_before_prompt(self):
+        self.review()
+        self.workers.pop(0)()
+        self.manager.workspace_review_epoch.return_value = 8
+        self.drain_one()
+        self.ask.assert_not_called()
+        self.manager.approve_workspace.assert_not_called()
+        self.assertFalse(self.window._mcp_busy)
+
+    def test_workspace_change_during_modal_discards_approval(self):
+        self.review()
+        self.workers.pop(0)()
+        def changed(*args, **kwargs):
+            self.window._project_root = lambda: self.root / "other"
+            self.window._mcp_loaded = False
+            return True
+        self.ask.side_effect = changed
+        self.drain_one()
+        self.manager.approve_workspace.assert_not_called()
+        self.assertFalse(self.window._mcp_busy)
+        self.window.after.assert_called_once()
+
+    def test_close_during_preparation_never_prompts_or_launches(self):
+        self.review()
+        self.window._closing = True
+        self.workers.pop(0)()
+        self.drain_one()
+        self.ask.assert_not_called()
+        self.manager.approve_workspace.assert_not_called()
+        self.window.after.assert_not_called()
+
+    def test_declined_reload_revokes_old_grant_and_does_not_retry(self):
+        self.review()
+        self.manager.revoke_workspace.assert_called_once()
+        self.workers.pop(0)()
+        self.ask.return_value = False
+        self.drain_one()
+        self.manager.approve_workspace.assert_not_called()
+        self.manager.start_all.assert_not_called()
+        self.window.after.assert_not_called()
+        self.assertFalse(self.window._mcp_busy)
