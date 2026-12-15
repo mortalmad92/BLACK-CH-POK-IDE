@@ -155,6 +155,80 @@ class LightNodeExtendedTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     wallet.draft(key, "chpok1"+"e"*38, amount)
 
+    def test_cabinet_confirmation_pins_sender_recipient_and_integer_amount(self):
+        from light_node.blackchpok_light import cabinet,wallet
+        with TemporaryDirectory() as folder:
+            path=Path(folder)/"wallet.pem"
+            password="synthetic review wallet password"
+            sender=wallet.create(path,password)
+            recipient="chpok1"+"e"*38
+            seen=[]
+            result=cabinet.sign_reviewed_draft(path,
+                snapshot=lambda:(sender,recipient,"0,000123"),
+                confirm=lambda reviewed:seen.append(reviewed) or True,
+                prompt_password=lambda:password)
+            self.assertEqual(seen[0].amount_text,"0.000123")
+            self.assertEqual((seen[0].sender,seen[0].recipient,seen[0].units),
+                             (sender,recipient,123))
+            self.assertTrue(wallet.verify_draft(result))
+            self.assertEqual((result["sender"],result["recipient"],result["amount_micro_chpok"]),
+                             (sender,recipient,123))
+            self.assertFalse(result["broadcast_allowed"])
+
+    def test_cabinet_rejects_changes_during_modal_callbacks_before_unlock(self):
+        from light_node.blackchpok_light import cabinet
+        from unittest.mock import Mock
+        initial=("chpok1"+"a"*38,"chpok1"+"b"*38,"1")
+        for index,replacement in ((0,"chpok1"+"c"*38),(1,"chpok1"+"d"*38),(2,"2")):
+            for phase in ("confirmation","password"):
+                with self.subTest(index=index,phase=phase):
+                    fields=list(initial)
+                    def confirm(_):
+                        if phase=="confirmation":
+                            fields[index]=replacement
+                        return True
+                    def prompt():
+                        if phase=="password":
+                            fields[index]=replacement
+                        return "synthetic password"
+                    with patch("light_node.blackchpok_light.wallet.unlock") as unlock:
+                        with self.assertRaises(PermissionError):
+                            cabinet.sign_reviewed_draft(Path("fixture.pem"),
+                                snapshot=lambda:tuple(fields),confirm=confirm,prompt_password=prompt)
+                        unlock.assert_not_called()
+
+    def test_cabinet_cancel_or_invalid_recipient_never_unlocks(self):
+        from light_node.blackchpok_light import cabinet
+        from unittest.mock import Mock
+        sender="chpok1"+"a"*38
+        recipient="chpok1"+"b"*38
+        confirm=Mock(return_value=False)
+        prompt=Mock()
+        with patch("light_node.blackchpok_light.wallet.unlock") as unlock:
+            self.assertIsNone(cabinet.sign_reviewed_draft(Path("fixture.pem"),
+                snapshot=lambda:(sender,recipient,"1"),confirm=confirm,prompt_password=prompt))
+            prompt.assert_not_called()
+            confirm.reset_mock()
+            with self.assertRaises(ValueError):
+                cabinet.sign_reviewed_draft(Path("fixture.pem"),
+                    snapshot=lambda:(sender,sender,"1"),confirm=confirm,prompt_password=prompt)
+            confirm.assert_not_called()
+            unlock.assert_not_called()
+
+    def test_cabinet_rejects_different_wallet_at_signing_boundary(self):
+        from light_node.blackchpok_light import cabinet,wallet
+        with TemporaryDirectory() as folder:
+            path=Path(folder)/"different.pem"
+            password="synthetic review wallet password"
+            wallet.create(path,password)
+            expected=wallet.address(Ed25519PrivateKey.generate())
+            with patch("light_node.blackchpok_light.wallet.draft") as draft:
+                with self.assertRaises(PermissionError):
+                    cabinet.sign_reviewed_draft(path,
+                        snapshot=lambda:(expected,"chpok1"+"e"*38,"1"),
+                        confirm=lambda _:True,prompt_password=lambda:password)
+                draft.assert_not_called()
+
     def test_bounded_link_benchmark(self):
         key = Ed25519PrivateKey.generate()
         with transport.make_server("127.0.0.1", 0, key) as server:

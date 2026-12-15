@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: LIGHT-03 require opened wallet identity before signing, export verified review-only JSON without overwriting.
+# Scope: LIGHT-03 bind review-only signing to exact sender, recipient and amount across modal callbacks; verified non-overwriting export.
 """Small optional Tk wallet cabinet; all secrets stay local.
 
 Live balance and broadcast remain unavailable until a verified chain API
@@ -8,7 +8,59 @@ exists. The cabinet can create/unlock a spending key and sign review drafts.
 Bilingual labels (Ukrainian primary, English secondary) per product direction.
 """
 from pathlib import Path
+from dataclasses import dataclass
 import json
+import re
+
+
+@dataclass(frozen=True)
+class DraftReview:
+    sender: str
+    recipient: str
+    units: int
+
+    @classmethod
+    def capture(cls, snapshot):
+        from . import wallet
+        sender,recipient,amount=snapshot()
+        if (type(sender) is not str or not re.fullmatch(r"chpok1[0-9a-f]{38}",sender)
+                or type(recipient) is not str):
+            raise ValueError("Open a wallet and enter a valid recipient.")
+        recipient=recipient.strip()
+        if not re.fullmatch(r"chpok1[0-9a-f]{38}",recipient) or recipient==sender:
+            raise ValueError("Invalid or identical recipient.")
+        return cls(sender,recipient,wallet.parse_amount(amount))
+
+    @property
+    def amount_text(self):
+        return f"{self.units//1_000_000}.{self.units%1_000_000:06d}"
+
+
+def sign_reviewed_draft(path,*,snapshot,confirm,prompt_password):
+    """Local UI boundary: pin the exact intent before opening modal dialogs."""
+    from . import wallet
+    reviewed=DraftReview.capture(snapshot)
+    if confirm(reviewed) is not True:
+        return None
+    if DraftReview.capture(snapshot)!=reviewed:
+        raise PermissionError("Draft changed during confirmation; review again.")
+    password=prompt_password()
+    if password is None:
+        return None
+    try:
+        if DraftReview.capture(snapshot)!=reviewed:
+            raise PermissionError("Draft changed during password prompt; review again.")
+        key=wallet.unlock(path,password)
+        if wallet.address(key)!=reviewed.sender:
+            raise PermissionError("Wallet identity changed; reopen the wallet.")
+        result=wallet.draft(key,reviewed.recipient,reviewed.units)
+        if (not wallet.verify_draft(result) or result["sender"]!=reviewed.sender
+                or result["recipient"]!=reviewed.recipient
+                or result["amount_micro_chpok"]!=reviewed.units):
+            raise ValueError("Local draft verification failed.")
+        return result
+    finally:
+        password=None
 
 
 def run(path: Path) -> int:
@@ -156,37 +208,25 @@ def run(path: Path) -> int:
     ttk.Entry(frame, textvariable=amount).pack(fill="x")
 
     def review() -> None:
-        if not addr.get().startswith("chpok1"):
-            messagebox.showerror("Wallet","Спочатку відкрийте гаманець / Open wallet first.",parent=root)
-            return
-        try:
-            units = wallet.parse_amount(amount.get())
-        except ValueError:
-            messagebox.showerror(
+        def confirm(reviewed):
+            return messagebox.askyesno(
                 "Wallet",
-                "Неприпустима сума.\nInvalid amount.",
-                parent=root,
+                "Підписати лише чернетку? Монети не переказуються.\n"
+                "Sign review-only draft? Coins will NOT be transferred.\n\n"
+                f"Відправник / Sender:\n{reviewed.sender}\n\n"
+                f"Одержувач / Recipient:\n{reviewed.recipient}\n\n"
+                f"Сума / Amount: {reviewed.amount_text} CHPOK",
+                parent=root,default=messagebox.NO,
             )
-            return
-        if not messagebox.askyesno(
-            "Wallet",
-            "Підписати лише чернетку? Монети не переказуються.\n\n"
-            "Sign review-only draft? Coins will NOT be transferred.",
-            parent=root,
-        ):
-            return
-        password = simpledialog.askstring(
-            "Wallet", "Пароль гаманця / Wallet password:", show="*", parent=root
-        )
-        if password is None:
-            return
+
         try:
-            key = wallet.unlock(path, password)
-            if addr.get().startswith("chpok1") and wallet.address(key) != addr.get():
-                raise PermissionError("Wallet identity changed; reopen the wallet.")
-            result = wallet.draft(key, recipient.get().strip(), units)
-            if not wallet.verify_draft(result):
-                raise ValueError("Local draft signature verification failed.")
+            result=sign_reviewed_draft(path,
+                snapshot=lambda:(addr.get(),recipient.get(),amount.get()),
+                confirm=confirm,
+                prompt_password=lambda:simpledialog.askstring(
+                    "Wallet","Пароль гаманця / Wallet password:",show="*",parent=root))
+            if result is None:
+                return
             dialog = tk.Toplevel(root)
             dialog.title("Підписана чернетка · НЕ транзакція / Signed draft · NOT a transaction")
             output = tk.Text(dialog, width=68, height=18)
@@ -219,9 +259,6 @@ def run(path: Path) -> int:
                 f"Чернетку не підписано.\nDraft not signed.\n\n{exc}",
                 parent=root,
             )
-        finally:
-            password = None
-
     ttk.Button(
         frame, text="Підписати чернетку переказу / Sign transfer draft", command=review
     ).pack(anchor="w", pady=10)
