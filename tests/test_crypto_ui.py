@@ -444,6 +444,12 @@ class WalletWindowAuthorizationTests(unittest.TestCase):
         self.assertTrue(self.authorize())
         self.assertEqual(self.ask.call_count, 2)
 
+    def test_cached_login_is_invalidated_by_binding_change(self):
+        self.assertTrue(self.authorize())
+        self.chain.get_onchain_2fa_commitment.return_value = "new-binding"
+        self.assertTrue(self.authorize())
+        self.assertEqual(self.ask.call_count, 2)
+
     def test_encrypted_mode_does_not_reuse_cached_login(self):
         self.chain._encrypted_wallet_mode = True
         self.assertTrue(self.authorize())
