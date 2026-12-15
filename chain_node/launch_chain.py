@@ -1,0 +1,26 @@
+"""Launch only the extracted, independent chain distribution."""
+from pathlib import Path
+import sys
+
+
+def main():
+    root=Path(__file__).resolve().parent
+    if not (root/"blackchpok_ide"/"chain_server.py").is_file():
+        print("Build and extract BlackChpok-Chain.zip first.",file=sys.stderr)
+        return 2
+    sys.path.insert(0,str(root))
+    if sys.argv[1:]==["--check"]:
+        import cryptography
+        import argon2
+        import keyring
+        from blackchpok_ide import chain_server, ledger_audit, swarm_p2p
+        import json
+        print(json.dumps({"status":"CHAIN_DEPENDENCIES_READY",
+                          "activation_authorized":False,"wallet_operations_authorized":False}))
+        return 0
+    from blackchpok_ide.chain_server import main as cli
+    return cli(sys.argv[1:] or ["review"])
+
+
+if __name__=="__main__":
+    raise SystemExit(main())

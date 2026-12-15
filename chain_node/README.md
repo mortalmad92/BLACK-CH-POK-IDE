@@ -1,0 +1,54 @@
+# BlackChpok Chain — незалежний клієнт / standalone client
+
+Окремий процес блокчейну, без BlackChpokIDE, Tk, моделей, CUDA та GPU.
+Спільне ядро реєстру, криптографії та RPC береться з одного канонічного
+джерела, а не з незалежного форка.
+
+## Переносна папка
+
+У репозиторії виконайте:
+
+    python chain_node/package_standalone.py --output BlackChpok-Chain.zip
+
+Розпакуйте ZIP. Саме отримана папка `chain_node` містить всі потрібні
+модулі; шаблон у репозиторії сам по собі не є готовим дистрибутивом.
+Її можна перенести на інший ПК без решти репозиторію. CI формує та тестує ZIP.
+
+- Windows: двічі натисніть `start_chain.bat`.
+- Linux/macOS: `sh start_chain.sh`.
+- Потрібен підтримуваний Python 3.10+, venv, сумісні бінарні залежності
+  cryptography, argon2-cffi, keyring. Перший setup потребує Інтернету.
+- Не переносіть .venv між системами; не копіюйте приватні ключі в дистрибутив.
+
+Default start: loopback-only historical review at 127.0.0.1:39930.
+No ledger initialization, mining, GPU work, or production authorization.
+Ctrl+C stops the process. Separate launchers support --setup, --check, --status.
+Explicit local CLI via the environment Python (Windows example):
+
+    .venv\Scripts\python.exe -I launch_chain.py audit
+    .venv\Scripts\python.exe -I launch_chain.py review --authenticated
+    .venv\Scripts\python.exe -I launch_chain.py secure-status
+    .venv\Scripts\python.exe -I launch_chain.py serve --authenticated
+
+On Linux/macOS substitute .venv/bin/python. The explicit serve command
+retains the original strict ledger audit, native credential and process
+ownership gates; it is not production activation. Native keyring availability
+depends on the OS and session. An unavailable keyring is not bypassed.
+
+## Data and compatibility
+
+The executable is independent; the existing canonical chain profile on the
+same OS account intentionally remains unchanged:
+Windows ~/AppData/Roaming/BlackChpokIDE/chain, other platforms
+~/.local/share/BlackChpokIDE/chain (legacy location).
+The profile name is historical, not a requirement to install the IDE.
+No automatic migration, key regeneration, ledger copy, or network join.
+On a clean PC historical review reports missing ledger instead of creating
+a new monetary history. Cooperating live entry points share the existing
+exclusive directory lock; do not run two live writers.
+
+IDE and Light Node will use a common chain RPC and independently verified
+finalized state once that protocol is implemented. Existing local health
+and authenticated read-only status are supported; reward issuance, wallet
+balance proofs, transfer submission, network finality and production
+authorization remain blocked. Do not expose the prototype publicly.
