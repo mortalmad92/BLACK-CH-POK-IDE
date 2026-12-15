@@ -243,6 +243,8 @@ There is no single RAM or VRAM requirement that fits every model. Check the size
 
 ## Installation & Quick Start
 
+**Important:** main contains the previous Windows installer and manual Linux/macOS source setup. A unified installer and three-platform CI are being developed in [PR #45](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/45); not yet accepted or merged. The managed llama.cpp downloader on main is Windows-oriented; do not use automatic runtime installation on Linux/macOS. Configure a compatible local server manually. Full three-platform operation is not verified.
+
 ### Windows
 
 1. Install Python 3.11 or newer from [python.org](https://www.python.org/downloads/). During setup, enable **Add Python to PATH** and the **tcl/tk** component.
@@ -271,7 +273,7 @@ There is no single RAM or VRAM requirement that fits every model. Check the size
 
 The repository deliberately excludes `userdata/`, model weights, browser profiles and private keys. Do not copy another user's data directory. On Windows the default writable data location is `%APPDATA%\BlackChpokIDE`; an existing portable `userdata/` beside the source can also supply models and the runtime. Set `BLACKCHPOK_HOME` before launching to select another writable data location.
 
-On first launch, the setup wizard detects hardware and offers to install missing components, download a compatible llama.cpp runtime and a local GGUF model, and verify that the model server responds. Internet access and sufficient disk space are required for downloads. You can skip the model setup and use the model hub later. Vision models may additionally require a matching mmproj file from the model hub. Settings, memory, chats and browser data are created locally; no personal data from the developer is required.
+The first-run wizard detects hardware. On supported Windows configurations it offers llama.cpp and local GGUF model setup; Linux/macOS require a separately configured compatible runtime. Internet access and sufficient disk space are required for downloads. You can skip the model setup and use the model hub later. Vision models may additionally require a matching mmproj file from the model hub. Settings, memory, chats and browser data are created locally; no personal data from the developer is required.
 
 ### Linux / Unix-like systems
 
