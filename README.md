@@ -243,7 +243,7 @@ There is no single RAM or VRAM requirement that fits every model. Check the size
 
 ## Installation & Quick Start
 
-**Installer status:** the source installer is a development candidate. Windows, Linux and macOS are target platforms; clean-install CI for Python 3.11/3.12 is pending. A successful source setup is not a native model, GUI, hardware or Guardian acceptance. Managed automatic llama.cpp download currently supports Windows only; on Linux/macOS skip this step and configure a compatible installed local server. No native macOS/Linux application package is released.
+**Installer status:** the source installer is a development candidate. Windows, Linux and macOS are target platforms; clean-install CI for Python 3.11/3.12 is pending. A successful source setup is not a native model, GUI, hardware or Guardian acceptance. The PR candidate includes verified managed llama.cpp first-install paths for Windows ZIP, Linux glibc x64/ARM64 (CPU), and macOS Intel/Apple Silicon TAR.GZ. Assets require official URLs, exact size and SHA-256; fresh POSIX publication requires a loader probe and does not overwrite existing runtimes. Physical compatibility and actual model execution remain unverified; a separately configured compatible local server is still supported. No native macOS/Linux application package is released.
 
 ### Windows
 
@@ -273,7 +273,7 @@ There is no single RAM or VRAM requirement that fits every model. Check the size
 
 The repository deliberately excludes `userdata/`, model weights, browser profiles and private keys. Do not copy another user's data directory. On Windows the default writable data location is `%APPDATA%\BlackChpokIDE`; an existing portable `userdata/` beside the source can also supply models and the runtime. Set `BLACKCHPOK_HOME` before launching to select another writable data location.
 
-The first-run wizard detects hardware. On supported Windows configurations it offers llama.cpp and local GGUF model setup; Linux/macOS require a separately configured compatible runtime. Internet access and sufficient disk space are required for downloads. You can skip the model setup and use the model hub later. Vision models may additionally require a matching mmproj file from the model hub. Settings, memory, chats and browser data are created locally; no personal data from the developer is required.
+The first-run wizard detects hardware. On supported Windows, Linux and macOS configurations it offers verified llama.cpp and local GGUF model setup, subject to compatibility checks; unsupported configurations can use a separately configured runtime. Internet access and sufficient disk space are required for downloads. You can skip the model setup and use the model hub later. Vision models may additionally require a matching mmproj file from the model hub. Settings, memory, chats and browser data are created locally; no personal data from the developer is required.
 
 ### Linux and macOS
 

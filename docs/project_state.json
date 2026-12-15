@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 2,
-  "updated_at": "2026-12-15T22:21:11Z",
-  "last_code_sha": "4f611a17201b68d1a6a335fcb4d09610c00c5d13",
+  "updated_at": "2026-12-15T22:39:41Z",
+  "last_code_sha": "48d7cbf9359bc515da76b95ed593d835c2a612e5",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -2593,6 +2593,102 @@
       "skips": null,
       "observed_at": "2026-12-15T22:21:11Z",
       "summary": "Four implementation commits: first-run recommended path, explicit install/model confirmation, serialized cancellable operations, fresh memory/disk checks, single wizard, project gate and server handoff; bilingual settings section search, deferred theme, validated draft/save/apply callback, preserved command policy and step limits. Seven new regression methods and extended displayed navigation test; CI pending. Network contribution controls not activated."
+    },
+    {
+      "id": "setup184-handoff-repair",
+      "kind": "ci",
+      "subject_sha": "182ce825da4924591bf1e2573e368cbf099311b3",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49664165364",
+      "scope": [
+        "PROJECT",
+        "QA-01"
+      ],
+      "platforms": [
+        "GitHub Actions"
+      ],
+      "environment": "Project handoff consistency exact repair revision",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-15T22:39:41Z",
+      "summary": "Invalid installer182-local-offline evidence kind test corrected to manual without changing acceptance; exact repair workflow passed."
+    },
+    {
+      "id": "setup184-prior-all-suite",
+      "kind": "ci",
+      "subject_sha": "656a95e95de317552d23e2c54c77b83a2c5c5e64",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49662232270/job/152963974624",
+      "scope": [
+        "QA-01",
+        "IDE-07",
+        "GPU-12"
+      ],
+      "platforms": [
+        "Windows CI"
+      ],
+      "environment": "Agent runtime verification exact pass 183 head, all job; separate runtime/desktop gate not included",
+      "outcome": "passed",
+      "skips": 6,
+      "observed_at": "2026-12-15T22:39:41Z",
+      "summary": "All suite ran 1580 tests in 179.751 s, OK with 6 skips; prior SQL binding regression no longer observed. UI, blockchain and CodeMesh jobs also succeeded. This is not complete workflow or physical acceptance."
+    },
+    {
+      "id": "setup184-prior-desktop-blocker",
+      "kind": "ci",
+      "subject_sha": "656a95e95de317552d23e2c54c77b83a2c5c5e64",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49662232270/job/152963974526",
+      "scope": [
+        "SEC-01",
+        "IDE-02",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows CI"
+      ],
+      "environment": "Agent runtime verification runtime job followed by explicit WindowsDesktopSmoke",
+      "outcome": "failed",
+      "skips": 3,
+      "observed_at": "2026-12-15T22:39:41Z",
+      "summary": "Runtime suite ran 782 tests in 35.503 s, OK with 3 skips; separate WindowsDesktopSmoke ran and failed with Guardian AMSI HRESULT 0x80070015. Fail-closed policy retained. Physical Windows desktop gate remains open."
+    },
+    {
+      "id": "setup184-posix-archive-offline",
+      "kind": "manual",
+      "subject_sha": "028b10d97a9fdb8a31e0081c00bc084092cfd4e2",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/028b10d97a9fdb8a31e0081c00bc084092cfd4e2",
+      "scope": [
+        "IDE-05",
+        "IDE-07",
+        "QA-01"
+      ],
+      "platforms": [
+        "Linux x86_64"
+      ],
+      "environment": "Local isolated stdlib-only fixture execution, exact Git blobs b655bad64e2eb3b832e3cbe7bce2e6fc6ccc968f and b03394e97e30fb7a60de8d6d1b14b4c003693543",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-15T22:39:41Z",
+      "summary": "Five synthetic POSIX archive tests passed locally in 0.052 s: private staging, internal file aliases, malicious entries, expansion, cancellation, probe failure and existing/concurrent runtime preservation. Probe callback mocked; no official binary, model, GPU or full IDE execution."
+    },
+    {
+      "id": "setup184-runtime-install-implementation",
+      "kind": "implementation",
+      "subject_sha": "48d7cbf9359bc515da76b95ed593d835c2a612e5",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/48d7cbf9359bc515da76b95ed593d835c2a612e5",
+      "scope": [
+        "IDE-05",
+        "IDE-07",
+        "SEC-01",
+        "QA-01",
+        "IDE-CROSS-PLATFORM-INSTALLER"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "PR 45 source publication; full checkout unavailable due GitHub DNS; exact-head CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-15T22:39:41Z",
+      "summary": "Require official release URL, exact size and SHA-256; strict bounded transfer, ZIP preflight, staged POSIX TAR.GZ first install for Linux glibc CPU and macOS x64/arm64, loader version probe before fresh publication; no POSIX overwrite or recovered PID termination. Wizard/Model Hub CPU placement, progress and reinstall guards, new fixtures and source CI. Real binaries, GUI, native ABI and GPU unverified; Windows ZIP multi-file update remains non-atomic."
     }
   ],
   "requirements": [
@@ -3860,13 +3956,18 @@
         "IDE-07",
         "QA-01"
       ],
-      "next_action": "Verify exact-head Source installer and runtime/UI/i18n CI; fix observed failures, test actual first-run wizard cancellation/retry and settings save/reopen on Windows/Linux/macOS; implement reviewed compatible native runtime installation. Continue NeuralMesh cache/transport and host-wide owner arbitration as separate work; no fake network controls.",
-      "blocker": "Local Git DNS unresolved; seven new tests and displayed UI regression not executed locally. Clean installation matrix, first-run GUI, safe native runtime installation on Linux/macOS, hardware acceptance, Windows AMSI remain open. No live network contribution or payments.",
+      "next_action": "Verify exact-head installer, UI, i18n and runtime CI; test official Linux/macOS runtime downloads, real first-run GUI and model/ABI readiness; finish Windows transactional runtime upgrade and POSIX process ownership. Continue NeuralMesh consent/cache/transport and owner-first GPU arbitration from the pending work item.",
+      "blocker": "Five isolated POSIX archive fixtures passed locally; full checkout DNS unresolved and new integrated regressions/clean-install matrix pending. Official binary compatibility, GPU, embedded native ABI, first-run GUI, Windows AMSI and production acceptance remain open. No real network contribution or payments.",
       "evidence_ids": [
         "installer182-source",
         "installer182-local-offline",
         "installer182-prior-ci-failure",
-        "setup183-wizard-settings-review"
+        "setup183-wizard-settings-review",
+        "setup184-handoff-repair",
+        "setup184-prior-all-suite",
+        "setup184-prior-desktop-blocker",
+        "setup184-posix-archive-offline",
+        "setup184-runtime-install-implementation"
       ],
       "affected_paths": [
         "tools/install_ide.py",
@@ -3890,7 +3991,10 @@
         "blackchpok_ide/main_window.py",
         "blackchpok_ide/i18n.py",
         "tests/test_config_admission.py",
-        "tests/test_workspace_dock.py"
+        "tests/test_workspace_dock.py",
+        "blackchpok_ide/model_hub.py",
+        "blackchpok_ide/runtime_posix_install.py",
+        "tests/test_runtime_posix_install.py"
       ]
     }
   ],
@@ -3945,13 +4049,16 @@
         "blackchpok_ide/main_window.py",
         "blackchpok_ide/i18n.py",
         "tests/test_config_admission.py",
-        "tests/test_workspace_dock.py"
+        "tests/test_workspace_dock.py",
+        "blackchpok_ide/model_hub.py",
+        "blackchpok_ide/runtime_posix_install.py",
+        "tests/test_runtime_posix_install.py"
       ],
-      "note": "Common source bootstrap, first-run single-operation lifecycle and settings search/draft-save path published; previous pass 182 limited Linux offline evidence retained. Fresh clean-install and UI/runtime/i18n regressions pending; native POSIX runtime, GUI/physical acceptance and real network settings remain incomplete."
+      "note": "Common source bootstrap, wizard and settings, official release digest/size admission and staged POSIX first-install candidate published. Five exact-blob offline POSIX fixtures passed; prior 1580-test Windows suite passed with six skips; WindowsDesktopSmoke still failed AMSI. Full source installer, real binary/model, GUI, embedded ABI, GPU and Windows transactional update remain partial; network settings not activated."
     }
   ],
   "coordination": {
-    "expected_ref": "4f611a17201b68d1a6a335fcb4d09610c00c5d13",
+    "expected_ref": "48d7cbf9359bc515da76b95ed593d835c2a612e5",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
