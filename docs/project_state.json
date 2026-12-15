@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 2,
-  "updated_at": "2026-12-15T21:48:14Z",
-  "last_code_sha": "aee179489d2dd00917f239e9f7d65bc219d9dff0",
+  "updated_at": "2026-12-15T22:01:55Z",
+  "last_code_sha": "68f9d9138295ff04d9b959dfc4f4f055e24dd0a7",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -2476,6 +2476,44 @@
       "skips": null,
       "observed_at": "2026-12-15T21:48:14Z",
       "summary": "One handoff consistency workflow passed after refreshing roadmap scope digest; not evidence for later code."
+    },
+    {
+      "id": "nm181-cache-owner-fence",
+      "kind": "implementation",
+      "subject_sha": "68f9d9138295ff04d9b959dfc4f4f055e24dd0a7",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/68f9d9138295ff04d9b959dfc4f4f055e24dd0a7",
+      "scope": [
+        "GPU-01",
+        "GPU-05",
+        "GPU-12",
+        "QA-01",
+        "NEURALMESH-RESOURCE-ENVELOPE"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub source publication; no executed product or physical GPU tests",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-15T22:01:55Z",
+      "summary": "Bounded header-first reader, local chunk cache with reservation-bound exclusive write/fsync/reread/recovery and orphan refusal; owner demand invalidates pre/during-task capacity, monitor checks all local tickets. Seven new regression methods. Runtime/transport and test acceptance pending."
+    },
+    {
+      "id": "nm181-readme-head-handoff",
+      "kind": "ci",
+      "subject_sha": "80c25c0ff4684a99486b4d9044dd87322b704c54",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49657103477",
+      "scope": [
+        "QA-01"
+      ],
+      "platforms": [
+        "Linux CI"
+      ],
+      "environment": "Project handoff workflow on previous exact README head; not product tests",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-15T22:01:55Z",
+      "summary": "Two Project handoff consistency workflows passed on 80c25c0 (runs 49657103477 and 49657103077). No later code acceptance."
     }
   ],
   "requirements": [
@@ -3714,17 +3752,23 @@
         "ECON-04",
         "QA-01"
       ],
-      "next_action": "Verify exact latest CI; connect trusted disk/cache staging and host-wide owner-first runtime admission to settings and composer; enforce license/consent before I/O. Continue useful-service receipts and authenticated DHT. Preserve Guardian fail-closed and physical Windows gate.",
-      "blocker": "Source-only review; no local GitHub DNS, actual downloads, filesystem reconciliation, cross-process GPU hooks, physical Windows/AMSI acceptance or settled payments.",
+      "next_action": "Reconcile exact-head CI and real regressions; bind trusted consent/cache root and bounded transport to chunk cache, recover or quarantine orphan files offline, integrate host-wide owner tickets with actual chat/native backend and GPU measurement; then live composer/settings and durable useful-service receipts. Preserve Guardian and Windows gate.",
+      "blocker": "Source-only review; local Git DNS unresolved; actual HTTPS/P2P transfer, hardware VRAM release, process-wide runtime wiring, physical Windows/AMSI and paid settlement unverified. Trusted private cache root required.",
       "evidence_ids": [
         "nm180-policy-storage-review",
-        "nm180-handoff-digest-ci"
+        "nm180-handoff-digest-ci",
+        "nm181-cache-owner-fence",
+        "nm181-readme-head-handoff"
       ],
       "affected_paths": [
         "blackchpok_ide/hybrid_assistance.py",
         "blackchpok_ide/gpu_weight_artifact.py",
         "blackchpok_ide/gpu_storage_ledger.py",
-        "tests/test_gpu_fabric.py"
+        "tests/test_gpu_fabric.py",
+        "blackchpok_ide/gpu_chunk_cache.py",
+        "blackchpok_ide/provider_admission.py",
+        "blackchpok_ide/codemesh_capacity.py",
+        "tests/test_provider_admission.py"
       ]
     }
   ],
@@ -3746,13 +3790,17 @@
         "blackchpok_ide/hybrid_assistance.py",
         "blackchpok_ide/gpu_weight_artifact.py",
         "blackchpok_ide/gpu_storage_ledger.py",
-        "tests/test_gpu_fabric.py"
+        "tests/test_gpu_fabric.py",
+        "blackchpok_ide/gpu_chunk_cache.py",
+        "blackchpok_ide/provider_admission.py",
+        "blackchpok_ide/codemesh_capacity.py",
+        "tests/test_provider_admission.py"
       ],
-      "note": "Reservation ledger accounts for declared peak bytes and refuses full retained artifact; no file writes, license enforcement integration, actual inference or UI activation. Next integrate verified staging and runtime; review tests not yet confirmed."
+      "note": "Local review cache stages bounded verified chunks, rechecks contents and fences recovery; owner-ticket epoch prevents stale admission. No actual network downloader or GPU integration, no general filesystem sandbox or power-loss certification. Product tests pending."
     }
   ],
   "coordination": {
-    "expected_ref": "aee179489d2dd00917f239e9f7d65bc219d9dff0",
+    "expected_ref": "68f9d9138295ff04d9b959dfc4f4f055e24dd0a7",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
