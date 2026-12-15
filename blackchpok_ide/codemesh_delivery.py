@@ -1,5 +1,5 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: GPU-11/14 reject aliased edit scopes before staging and validate patch input types.
+# Scope: GPU-11/14 reject aliased scopes, validate entire assembly before staging and recheck preflight snapshots.
 """Contract-scoped multi-file assembly for remote staging (review/testnet).
 
 This module processes text snapshots, not a live user workspace. It creates
@@ -131,7 +131,7 @@ class DeliveryManifest:
 
 
 def prepare_delivery(manifest, contract, *, piece_root, pieces, read_base, emit):
-    """Assemble remotely one file at a time; emit to a private staging CAS.
+    """Assemble a bounded complete delivery before emitting to private staging CAS.
 
     pieces must be the trusted journal's accepted piece bytes. The supplied
     piece_root is the journal's verified root, not a remote self-claim.
@@ -168,6 +168,7 @@ def prepare_delivery(manifest, contract, *, piece_root, pieces, read_base, emit)
             if len(by_path[edit.path])>MAX_EDITS:
                 raise ValueError("Per-file edit budget exceeded")
     files = []
+    prepared = []
     total = 0
     for path,edits in sorted(by_path.items()):
         base = read_base(path)
@@ -178,9 +179,14 @@ def prepare_delivery(manifest, contract, *, piece_root, pieces, read_base, emit)
         total += changed.size
         if total>MAX_DELIVERY:
             raise ValueError("Delivery byte budget exceeded")
-        emit(after,result)
+        prepared.append((after,result))
         files.append(changed)
-    return DeliveryManifest(manifest.digest,manifest.base_digest,piece_root,tuple(files))
+    delivery = DeliveryManifest(manifest.digest,manifest.base_digest,piece_root,tuple(files))
+    # No staging callback until every edit, base snapshot and manifest is valid.
+    # The caller still owns cleanup if the storage callback itself fails.
+    for after,result in prepared:
+        emit(after,result)
+    return delivery
 
 
 def group_delivery_digest(delivery, final_tree_digest):
@@ -366,3 +372,45 @@ def preflight_delivery(delivery, *, expected_delivery_digest, allowed_paths,
 
     return DeliveryPreflight(delivery.digest, () if conflicts else tuple(ready),
                              tuple(conflicts))
+
+
+
+def revalidate_preflight(delivery, preflight, *, expected_delivery_digest,
+                         allowed_paths, read_current, editor_states):
+    """Recheck an earlier complete preflight without re-reading mutable CAS.
+
+    The trusted apply controller must invoke this under its own workspace and
+    editor mutation fence immediately before journal preparation. It must not
+    write on a conflict. This helper does not acquire that fence, create a
+    journal, apply files, grant settlement, or authorize the delivery.
+    """
+    if type(delivery) is not DeliveryManifest or type(preflight) is not DeliveryPreflight:
+        raise ValueError("Expected immutable delivery and preflight")
+    digest_value(expected_delivery_digest)
+    if (delivery.digest!=expected_delivery_digest
+            or preflight.delivery_digest!=expected_delivery_digest or not preflight.ok
+            or type(preflight.files) is not tuple
+            or any(type(item) is not PreflightFile for item in preflight.files)
+            or tuple(item.entry for item in preflight.files)!=delivery.files):
+        return DeliveryPreflight(delivery.digest,(),
+                                 (DeliveryConflict(None,"preflight_mismatch"),))
+    pinned={}
+    previous={}
+    for item in preflight.files:
+        if (type(item.editor) is not EditorFileState or type(item.staged_body) is not bytes
+                or len(item.staged_body)!=item.entry.size
+                or sha256(item.staged_body).hexdigest()!=item.entry.after):
+            return DeliveryPreflight(delivery.digest,(),
+                                     (DeliveryConflict(item.entry.path,"preflight_invalid"),))
+        pinned[item.entry.after]=item.staged_body
+        previous[item.entry.path]=item.editor
+    checked=preflight_delivery(delivery,expected_delivery_digest=expected_delivery_digest,
+        allowed_paths=allowed_paths,read_current=read_current,editor_states=editor_states,
+        read_staged=pinned.get)
+    if not checked.ok:
+        return checked
+    conflicts=tuple(DeliveryConflict(item.entry.path,"editor_revision_changed")
+                    for item in checked.files if previous[item.entry.path]!=item.editor)
+    if conflicts:
+        return DeliveryPreflight(delivery.digest,(),conflicts)
+    return checked

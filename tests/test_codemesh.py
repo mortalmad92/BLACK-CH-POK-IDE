@@ -14,6 +14,7 @@ from blackchpok_ide.codemesh_execution import ExecutionPeer, select_peer, plan_r
 from blackchpok_ide.codemesh_assembly import ByteEdit, assemble_file
 from blackchpok_ide.codemesh_delivery import (
     ChangedFile, DeliveryManifest, EditorFileState, preflight_delivery,
+    revalidate_preflight, EditScope, ScopeContract, prepare_delivery,
 )
 
 D = "a" * 64
@@ -335,6 +336,45 @@ class DeliveryPreflightTests(unittest.TestCase):
         self.assertEqual({c.reason for c in result.conflicts},
                          {"current_unreadable", "staged_unreadable"})
 
+    def test_recheck_refuses_changed_editor_revision_even_if_bytes_match(self):
+        delivery,current,staged,editor=self.fixture()
+        a=delivery.files[0]
+        editor[a.path]=EditorFileState(True,False,a.before,"rev-1")
+        prepared=self.check(delivery,current,staged,editor)
+        self.assertTrue(prepared.ok)
+        editor[a.path]=EditorFileState(True,False,a.before,"rev-2")
+        result=revalidate_preflight(delivery,prepared,expected_delivery_digest=delivery.digest,
+                  allowed_paths=tuple(editor),read_current=current.get,editor_states=editor)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.files,())
+        self.assertEqual([(c.path,c.reason) for c in result.conflicts],
+                         [(a.path,"editor_revision_changed")])
+
+    def test_recheck_uses_pinned_bytes_and_rejects_changed_disk(self):
+        delivery,current,staged,editor=self.fixture()
+        prepared=self.check(delivery,current,staged,editor)
+        staged.clear()
+        def recheck():
+            return revalidate_preflight(delivery,prepared,expected_delivery_digest=delivery.digest,
+                 allowed_paths=tuple(editor),read_current=current.get,editor_states=editor)
+        self.assertTrue(recheck().ok)
+        a=delivery.files[0]
+        current[a.path]=b"new content"
+        result=recheck()
+        self.assertEqual(result.files,())
+        self.assertEqual([(c.path,c.reason) for c in result.conflicts],[(a.path,"current_stale")])
+
+    def test_recheck_rejects_wrong_preflight_before_io(self):
+        delivery,current,staged,editor=self.fixture()
+        prepared=self.check(delivery,current,staged,editor)
+        def forbidden(_):
+            self.fail("invalid preflight reached read adapter")
+        result=revalidate_preflight(delivery,replace(prepared,delivery_digest=D),
+            expected_delivery_digest=delivery.digest,allowed_paths=tuple(editor),
+            read_current=forbidden,editor_states=editor)
+        self.assertEqual(result.files,())
+        self.assertEqual(result.conflicts[0].reason,"preflight_mismatch")
+
     def test_mutable_inputs_are_not_accepted(self):
         delivery, current, staged, editor = self.fixture()
         a, b = delivery.files
@@ -344,6 +384,48 @@ class DeliveryPreflightTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertEqual({(c.path, c.reason) for c in result.conflicts},
                          {(a.path, "current_invalid"), (b.path, "staged_invalid")})
+
+
+class DeliveryAssemblyAtomicTests(unittest.TestCase):
+    def fixture(self):
+        from blackchpok_ide.codemesh_protocol import canonical
+        import base64
+        base=b"before"
+        digest=sha256(base).hexdigest()
+        contract=ScopeContract(D,WORKER,(
+            EditScope("first","a.py",digest,0,len(base)),
+            EditScope("second","b.py",digest,0,len(base)),
+        ))
+        manifest=Manifest("testnet","assembly",D,contract.digest,ASSEMBLER,(
+            PieceSpec("first",D,(),GATES),PieceSpec("second",D,(),GATES),
+        ),GROUP,100,1000)
+        def raw(path):
+            return canonical([{"path":path,"base_digest":digest,"start":0,"end":len(base),
+                  "preimage_digest":digest,"replacement":base64.b64encode(b"after").decode("ascii")}])
+        return manifest,contract,{"first":raw("a.py"),"second":raw("b.py")},base
+
+    def test_late_invalid_base_never_publishes_partial_staging(self):
+        from unittest.mock import Mock
+        manifest,contract,pieces,base=self.fixture()
+        emit=Mock()
+        with self.assertRaises(ValueError):
+            prepare_delivery(manifest,contract,piece_root=D,pieces=pieces,
+                read_base=lambda path:base if path=="a.py" else b"wrong",emit=emit)
+        emit.assert_not_called()
+
+    def test_complete_valid_assembly_publishes_only_after_all_base_reads(self):
+        manifest,contract,pieces,base=self.fixture()
+        events=[]
+        def read(path):
+            events.append(("read",path))
+            return base
+        def emit(digest,body):
+            events.append(("emit",digest,body))
+        delivery=prepare_delivery(manifest,contract,piece_root=D,pieces=pieces,
+                                 read_base=read,emit=emit)
+        self.assertEqual(events[:2],[("read","a.py"),("read","b.py")])
+        self.assertEqual([event[0] for event in events[2:]],["emit","emit"])
+        self.assertEqual(tuple(f.path for f in delivery.files),("a.py","b.py"))
 
 
 if __name__ == "__main__":
