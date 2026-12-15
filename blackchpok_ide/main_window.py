@@ -10422,6 +10422,10 @@ class BlackChpokIDE(tk.Tk):
 
     def open_first_run(self) -> None:
         self._close_popovers()
+        wizard = getattr(self, "_first_run_wizard", None)
+        if wizard is not None and wizard.winfo_exists():
+            wizard.lift()
+            return
         existing = widgets.active_modal()
         if existing is not None:
             widgets.lift_modal(existing)

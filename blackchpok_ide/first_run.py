@@ -595,7 +595,7 @@ class FirstRunWizard(tk.Toplevel):
             button.state(["!disabled"] if not busy and self._environment_ready
                          and any(not item.ok and item.actionable for item in rows) else ["disabled"])
         allowed = (not busy and not getattr(self, "model_setup_blocked", False)
-                   and self._hardware_ready and
+                   and self._hardware_ready and self._environment_ready and
                    (rt.engine_installed() or rt.managed_engine_download_supported()))
         self.install_model_btn.state(["!disabled"] if allowed else ["disabled"])
 
@@ -690,6 +690,13 @@ class FirstRunWizard(tk.Toplevel):
     # ── крок 4: модель ────────────────────────────────────────────────────
     def _start(self) -> None:
         if self._operation or not self._hardware_ready or self._stage == "done":
+            return
+        if not self._environment_ready:
+            self._set_stage(i18n.tr("setup.checking_environment"))
+            return
+        if any(item.required and not item.ok for item in self.lib_rows):
+            self.show_step("libs")
+            self._set_stage(i18n.tr("setup.repair_first"), error=True)
             return
         if getattr(self, "model_setup_blocked", False):
             self._set_stage(i18n.tr("setup.existing_runtime"), error=True)
@@ -844,9 +851,9 @@ class FirstRunWizard(tk.Toplevel):
         self.settings.first_run_done = True
         try:
             self.settings.save()
-        except (OSError, ValueError) as exc:
+        except Exception as exc:
             self.settings.first_run_done = old
-            self._set_stage(i18n.tr("setup.save_failed", detail=str(exc)), error=True)
+            self._set_stage(i18n.tr("setup.save_failed", detail=type(exc).__name__), error=True)
             return
         self._close(False)
 

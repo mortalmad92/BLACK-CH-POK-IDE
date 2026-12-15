@@ -124,7 +124,7 @@ def _parse_number(raw, kind):
         value = Decimal(text)
     except InvalidOperation as exc:
         raise ValueError("Invalid number") from exc
-    if not value.is_finite() or abs(value) > Decimal(10**15):
+    if not value.is_finite() or value.copy_abs() > Decimal(10**15):
         raise ValueError("Number is not finite or too large")
     if kind == "int":
         if value != value.to_integral_value():

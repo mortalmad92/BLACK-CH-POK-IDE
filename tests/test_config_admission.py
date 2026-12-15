@@ -63,7 +63,7 @@ class SetupSettingsTests(unittest.TestCase):
         from blackchpok_ide.settings_dialog import _parse_number
         self.assertEqual(_parse_number("0,85", "float"), 0.85)
         self.assertEqual(_parse_number("4096", "int"), 4096)
-        for bad in ("NaN", "Infinity", "1e99999", "1.5"):
+        for bad in ("NaN", "Infinity", "1e99999", "1e999999999", "1.5"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 _parse_number(bad, "int")
 

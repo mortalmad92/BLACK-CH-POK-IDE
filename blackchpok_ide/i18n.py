@@ -845,3 +845,5 @@ _STRINGS.update({
 })
 
 _STRINGS.update({"setup.existing_runtime": {"uk": "Модель уже підключено. Для зміни використовуйте Хаб моделей; майстер не запускатиме другий рушій.", "en": "A model is already connected. Use Models Hub to change it; setup will not start a second engine."}})
+
+_STRINGS.update({"setup.checking_environment": {"uk": "Ще перевіряю бібліотеки та програми. Можна продовжити до IDE без моделі.", "en": "Still checking libraries and programs. You can continue to the IDE without a model."}})
