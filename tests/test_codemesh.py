@@ -590,6 +590,10 @@ class DeliveryControllerTests(unittest.TestCase):
         self.writer=Mock(side_effect=self.write)
         self.fence=Mock(side_effect=nullcontext)
         self.workspace=WORKER
+        from blackchpok_ide.codemesh_payment_contract import GroupBinding
+        self.group=GroupBinding(fixture.delivery.job_digest,fixture.delivery.piece_root,
+            fixture.delivery.digest,D,ASSEMBLER,1000,(("verifier",WORKER),))
+        self.review_group=Mock(return_value=self.group)
 
     def write(self,path,before,after):
         self.assertEqual(self.fixture.current[path],before)
@@ -599,7 +603,8 @@ class DeliveryControllerTests(unittest.TestCase):
     def run_apply(self,**kwargs):
         f=self.fixture
         args=dict(expected_recovery_digest=self.record.digest,
-            expected_delivery_digest=f.delivery.digest,allowed_paths=tuple(f.editor),
+            expected_delivery_digest=f.delivery.digest,expected_group_digest=self.group.digest,
+            review_group=self.review_group,allowed_paths=tuple(f.editor),
             current_workspace=lambda:self.workspace,editor_states=lambda _:dict(f.editor),
             read_current=f.current.get,replace_verified=self.writer,mutation_fence=self.fence,
             confirm=self.confirm)
@@ -652,6 +657,42 @@ class DeliveryControllerTests(unittest.TestCase):
         self.assertEqual(self.run_apply().state,"already_uncertain")
         self.assertEqual(self.writer.call_count,2)
         self.assertEqual(self.fixture.assess(self.store,self.record).state,"mixed")
+
+    def test_missing_group_evidence_refuses_before_confirmation(self):
+        self.review_group.return_value=None
+        with self.assertRaises(PermissionError):
+            self.run_apply()
+        self.confirm.assert_not_called()
+        self.writer.assert_not_called()
+
+    def test_group_revocation_during_confirmation_refuses_before_claim(self):
+        def revoke(_):
+            self.review_group.return_value=None
+            return True
+        self.confirm.side_effect=revoke
+        with self.assertRaises(PermissionError):
+            self.run_apply()
+        self.writer.assert_not_called()
+        self.assertEqual(self.journal.summary().pending,0)
+
+    def test_group_revocation_after_first_write_blocks_remaining_files(self):
+        def revoke(path,before,after):
+            result=self.write(path,before,after)
+            self.review_group.return_value=None
+            return result
+        self.writer.side_effect=revoke
+        with self.assertRaises(PermissionError):
+            self.run_apply()
+        self.assertEqual(self.writer.call_count,1)
+        self.assertEqual(self.journal.summary().uncertain,1)
+
+    def test_group_binding_is_displayed_and_changed_binding_refuses(self):
+        self.confirm.side_effect=lambda consent: self.assertEqual(consent.group,self.group.digest) or False
+        self.assertEqual(self.run_apply().state,"declined")
+        self.review_group.return_value=replace(self.group,tree=WORKER)
+        with self.assertRaises(PermissionError):
+            self.run_apply()
+        self.writer.assert_not_called()
 
     def test_writer_claim_without_actual_write_is_not_confirmed(self):
         self.writer.side_effect=None
