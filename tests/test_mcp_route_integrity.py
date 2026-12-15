@@ -592,6 +592,30 @@ class TestWorkspaceMcpGrant(unittest.TestCase):
         with patch("blackchpok_ide.endpoint_security.scan_findings", side_effect=scan):
             self.assertFalse(guardian_launch.mcp_executable_current(review, scan=True))
 
+    def test_source_changed_between_parse_and_executable_review_is_denied(self):
+        config = self.config()
+        self.path.write_text('{"different":true}', encoding="utf-8")
+        with self.assertRaises(McpError):
+            self.manager.review_workspace_executables(self.root, [config])
+
+    def test_persisted_config_cannot_reconstruct_parser_evidence(self):
+        config = self.config()
+        persisted = config.to_dict()
+        persisted["source_sha256"] = config.source_sha256
+        restored = McpServerConfig.from_dict(persisted)
+        self.assertFalse(restored.source_sha256)
+        with self.assertRaises(McpError):
+            self.manager.approve_workspace(self.root, [restored])
+
+    def test_parser_rejects_case_colliding_env_and_nonfinite_metadata(self):
+        for source in (
+            '{"fs":{"command":"fixture","env":{"Option":"one","OPTION":"two"}}}',
+            '{"mcpServers":{"fs":{"command":"fixture"}},"metadata":1e999}',
+        ):
+            self.path.write_text(source, encoding="utf-8")
+            with self.assertRaises(McpError):
+                self.manager.load_workspace_configs(self.root, [self.path])
+
     def test_approval_rejects_changed_launch_values(self):
         config = self.config()
         reviewed = self.manager.review_workspace_executables(self.root, [config])

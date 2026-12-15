@@ -9,6 +9,7 @@
 # Pass 136: atomic grant epoch, final process admission check and stale health fencing.
 # Pass 139: exact model-turn route snapshot with manager/child/catalog admission fences.
 # Pass 140: retain transport ownership until all old readers and writers retire.
+# Pass 147: preserve exact workspace parser source evidence through review and grant.
 # Remaining: OS-level descendant process containment, executable/dependency integrity and physical MCP acceptance.
 """Клієнт MCP (Model Context Protocol) для BlackChpok IDE — лише stdlib.
 
@@ -39,6 +40,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import logging
 import math
@@ -245,6 +247,8 @@ class McpServerConfig:
     env: dict[str, str] = field(default_factory=dict)
     enabled: bool = True
     source: str = ""
+    # Host parser evidence, intentionally excluded from persisted settings.
+    source_sha256: str = field(default="", repr=False)
 
     @classmethod
     def from_dict(cls, data: Any, name: str = "") -> "McpServerConfig":
@@ -463,7 +467,8 @@ class McpClient:
             from .guardian_launch import mcp_executable_current, mcp_review_matches
             reviewed = self._reviewed_executable
             if (not mcp_review_matches(reviewed, reviewed.root, config.command,
-                                       tuple(config.args), config.env, config.cwd, config.source)
+                                       tuple(config.args), config.env, config.cwd, config.source,
+                                       source_sha256=config.source_sha256)
                     or not mcp_executable_current(reviewed, scan=True)):
                 raise McpError("MCP executable changed or Guardian refused binary")
             if self._launch_guard is not None and not self._launch_guard():
@@ -1248,7 +1253,7 @@ class McpManager:
         self._require_workspace_grant = require_workspace_grant
         self._workspace_epoch = 0
         self._workspace_root: Path | None = None
-        self._workspace_configs: dict[str, dict[str, Any]] = {}
+        self._workspace_configs: dict[str, tuple[dict[str, Any], str]] = {}
         self._workspace_executables: dict[str, Any] = {}
 
     def _invalidate_workspace_locked(self) -> list[McpClient]:
@@ -1278,10 +1283,16 @@ class McpManager:
     def review_workspace_executables(root: Path, configs: list[McpServerConfig]) -> dict:
         from .guardian_launch import review_mcp_executable
         try:
-            return {config.name: review_mcp_executable(
-                        config.command, root, config.env, args=tuple(config.args),
-                        cwd=config.cwd, source=config.source)
-                    for config in configs if config.enabled}
+            reviewed = {}
+            for config in configs:
+                if not config.enabled:
+                    continue
+                if not config.source or not config.source_sha256:
+                    raise ValueError("MCP workspace parse evidence required")
+                reviewed[config.name] = review_mcp_executable(
+                    config.command, root, config.env, args=tuple(config.args),
+                    cwd=config.cwd, source=config.source, source_sha256=config.source_sha256)
+            return reviewed
         except (OSError, ValueError, RuntimeError, UnicodeError) as exc:
             raise McpError("MCP executable review unavailable or denied") from exc
 
@@ -1296,7 +1307,7 @@ class McpManager:
         for config in configs:
             if config.name in snapshots or not config.name:
                 raise McpError("Ambiguous MCP configuration")
-            snapshots[config.name] = copy.deepcopy(config.to_dict())
+            snapshots[config.name] = (copy.deepcopy(config.to_dict()), config.source_sha256)
         from .guardian_launch import McpExecutable, mcp_review_matches
         reviewed = (self.review_workspace_executables(root, configs)
                     if executables is None else dict(executables))
@@ -1304,7 +1315,9 @@ class McpManager:
                 or not all(isinstance(value, McpExecutable) for value in reviewed.values())):
             raise McpError("Incomplete MCP executable review")
         if any(not mcp_review_matches(reviewed[config.name], root, config.command,
-                                      tuple(config.args), config.env, config.cwd, config.source)
+                                      tuple(config.args), config.env, config.cwd, config.source,
+                                      source_sha256=config.source_sha256)
+               or not config.source or not config.source_sha256
                for config in configs if config.enabled):
             raise McpError("MCP executable review does not match launch configuration")
         with self._lock:
@@ -1328,7 +1341,7 @@ class McpManager:
         # from model tool arguments or a configuration file.
         return (not self._require_workspace_grant or
                 (self._workspace_root is not None and grant == self._workspace_epoch
-                 and self._workspace_configs.get(config.name) == config.to_dict()))
+                 and self._workspace_configs.get(config.name) == (config.to_dict(), config.source_sha256)))
 
     def stop_revoked(self) -> dict[str, bool]:
         """Retire only blocked handles; never stop a newer admitted server."""
@@ -1355,9 +1368,11 @@ class McpManager:
                     raise ValueError("too many configuration files")
                 path = Path(path)
                 raw = read_bounded_bytes(path, root, limit=MAX_WORKSPACE_CONFIG_BYTES)
+                source_sha256 = hashlib.sha256(raw).hexdigest()
                 data = json.loads(raw.decode("utf-8-sig"),
                                   object_pairs_hook=McpClient._unique_fields,
-                                  parse_constant=McpClient._reject_constant)
+                                  parse_constant=McpClient._reject_constant,
+                                  parse_float=McpClient._finite_float)
                 if not isinstance(data, dict):
                     raise ValueError("invalid config object")
                 entries = data.get("mcpServers", data)
@@ -1383,6 +1398,8 @@ class McpManager:
                             or not all(isinstance(k, str) and k and "=" not in k
                                        and isinstance(v, str) for k, v in env.items())):
                         raise ValueError("invalid launch field")
+                    if len({key.upper() for key in env}) != len(env):
+                        raise ValueError("ambiguous environment key")
                     values = [name, command, cwd, *args, *env.keys(), *env.values()]
                     if any("\x00" in value or len(value) > 4096 for value in values):
                         raise ValueError("invalid launch text")
@@ -1391,7 +1408,8 @@ class McpManager:
                         raise ValueError("invalid launch directory")
                     found[name] = McpServerConfig(
                         name=name, command=command, args=list(args), env=dict(env),
-                        cwd=str(directory), enabled=enabled, source=str(path))
+                        cwd=str(directory), enabled=enabled, source=str(path),
+                        source_sha256=source_sha256)
             return list(found.values())
         except (OSError, ValueError, TypeError, RuntimeError, UnicodeError) as exc:
             raise McpError("Invalid, oversized, linked or ambiguous workspace MCP configuration") from exc

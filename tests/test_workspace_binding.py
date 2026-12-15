@@ -495,3 +495,34 @@ class McpReviewUiTests(unittest.TestCase):
         self.manager.start_all.assert_not_called()
         self.window.after.assert_not_called()
         self.assertFalse(self.window._mcp_busy)
+
+
+class McpPolicyUiTests(unittest.TestCase):
+    def test_disabling_running_mcp_revokes_and_schedules_retirement(self):
+        from blackchpok_ide.main_window import BlackChpokIDE
+        manager = Mock()
+        window = SimpleNamespace(
+            _mcp_policy=(True, frozenset()), _mcp_busy=False, _mcp_loaded=True,
+            _closing=False, settings=SimpleNamespace(mcp=SimpleNamespace(enabled=False, servers=[])),
+            mcp_manager=manager, after=Mock(), _load_mcp_async=Mock())
+        with patch("blackchpok_ide.main_window.threading.Thread") as thread:
+            BlackChpokIDE._sync_mcp_policy(window)
+        manager.revoke_workspace.assert_called_once()
+        thread.assert_called_once_with(target=manager.stop_revoked, daemon=True)
+        thread.return_value.start.assert_called_once()
+        window.after.assert_not_called()
+        self.assertFalse(window._mcp_loaded)
+
+    def test_policy_filter_change_revokes_pending_review_before_it_can_publish(self):
+        from blackchpok_ide.main_window import BlackChpokIDE
+        manager = Mock()
+        window = SimpleNamespace(
+            _mcp_policy=(True, frozenset()), _mcp_busy=True, _mcp_loaded=True,
+            _closing=False, settings=SimpleNamespace(mcp=SimpleNamespace(enabled=True, servers=["fs"])),
+            mcp_manager=manager, after=Mock(), _load_mcp_async=Mock())
+        with patch("blackchpok_ide.main_window.threading.Thread"):
+            BlackChpokIDE._sync_mcp_policy(window)
+            BlackChpokIDE._sync_mcp_policy(window)
+        manager.revoke_workspace.assert_called_once()
+        self.assertFalse(window._mcp_loaded)
+        window.after.assert_not_called()

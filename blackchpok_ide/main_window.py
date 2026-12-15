@@ -398,6 +398,8 @@ class BlackChpokIDE(tk.Tk):
         self._last_plan: list[task_planner.PlanStep] = []
         self._planning = False
         self.mcp_manager = mcp_client.McpManager(require_workspace_grant=True)
+        self._mcp_policy = (bool(self.settings.mcp.enabled),
+                            frozenset(self.settings.mcp.servers))
         # Наглядач MCP: періодично перевіряє, що сервери ЖИВІ, а не лише
         # «колись ініціалізувались». Без нього померлий або завислий сервер
         # лишався зі статусом «працює», і агент отримував помилки на кожному
@@ -10701,6 +10703,23 @@ class BlackChpokIDE(tk.Tk):
         self.show_side(key)
         self.set_status(f"Відкрито панель: {PANEL_TITLES.get(key, key)}")
 
+    def _sync_mcp_policy(self) -> None:
+        """A saved disable/filter change revokes running and pending MCP grants."""
+        policy = (bool(self.settings.mcp.enabled), frozenset(self.settings.mcp.servers))
+        previous = self._mcp_policy
+        if previous == policy:
+            return
+        self._mcp_policy = policy
+        manager = self.mcp_manager
+        manager.revoke_workspace()
+        self._mcp_loaded = False
+        try:
+            threading.Thread(target=manager.stop_revoked, daemon=True).start()
+        except Exception:
+            LOG.warning("MCP cleanup could not be scheduled")
+        if policy[0] and not self._mcp_busy and not getattr(self, "_closing", False):
+            self.after(0, self._load_mcp_async)
+
     def _after_settings(self) -> None:
         """Застосувати змінені налаштування до живого вікна.
 
@@ -10710,6 +10729,7 @@ class BlackChpokIDE(tk.Tk):
         скасовує решти й не закриває вікно.
         """
         try:
+            self._sync_mcp_policy()
             self._apply_settings_steps()
         except Exception:  # noqa: BLE001 - налаштування не мають валити вікно
             LOG.warning("Застосування налаштувань упало", exc_info=True)

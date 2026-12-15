@@ -197,17 +197,20 @@ def _mcp_directory_identity(path: Path, root: Path) -> tuple[int, int]:
 
 
 def _mcp_launch_digest(command: str, args: tuple[str, ...], env: dict,
-                       cwd: str, source: str) -> str:
+                       cwd: str, source: str, source_sha256: str = "") -> str:
     # Internal binding only: never display or log the digest of env values.
-    payload = json.dumps([command, list(args), env, cwd, source],
+    payload = json.dumps([command, list(args), env, cwd, source, source_sha256],
                          sort_keys=True, ensure_ascii=True, allow_nan=False)
     return hashlib.sha256(payload.encode("ascii")).hexdigest()
 
 
 def mcp_review_matches(review: McpExecutable, root: Path, command: str,
-                       args: tuple[str, ...], env: dict, cwd: str, source: str) -> bool:
+                       args: tuple[str, ...], env: dict, cwd: str, source: str, *,
+                       source_sha256: str = "") -> bool:
     return (review.root == root and review.launch_digest ==
-            _mcp_launch_digest(command, args, env, cwd, source))
+            _mcp_launch_digest(command, args, env, cwd, source, source_sha256)
+            and (not source_sha256 or (review.inputs and not review.inputs[0].scan
+                                      and review.inputs[0].sha256 == source_sha256)))
 
 
 def _mcp_executable_bytes(path: Path) -> bytes:
@@ -230,7 +233,7 @@ def _mcp_executable_bytes(path: Path) -> bytes:
 
 def review_mcp_executable(command: str, root: Path, env: dict, *,
                           args: tuple[str, ...] = (), cwd: str = "",
-                          source: str = "") -> McpExecutable:
+                          source: str = "", source_sha256: str = "") -> McpExecutable:
     """Resolve using host PATH only; never project PATH, shell or implicit cwd."""
     if any(key.upper() in {"PATH", "PATHEXT", "COMSPEC", "PYTHONPATH",
                            "PYTHONHOME", "PYTHONSTARTUP", "NODE_OPTIONS", "NODE_PATH"}
@@ -278,6 +281,10 @@ def review_mcp_executable(command: str, root: Path, env: dict, *,
     # admitted by this limited policy.
     if source:
         capture(Path(source), scan=False)
+        if source_sha256 and inputs[0].sha256 != source_sha256:
+            raise PermissionError("mcp-configuration-changed-since-parse")
+    elif source_sha256:
+        raise PermissionError("mcp-configuration-source-required")
     names = {requested.name.lower().removesuffix(".exe"),
              selected.name.lower().removesuffix(".exe")}
     if names & {"cmd", "powershell", "pwsh", "sh", "bash", "zsh", "fish",
@@ -302,7 +309,7 @@ def review_mcp_executable(command: str, root: Path, env: dict, *,
     return McpExecutable(
         selected, hashlib.sha256(_mcp_executable_bytes(selected)).hexdigest(),
         root, directory, root_identity, cwd_identity,
-        _mcp_launch_digest(command, args, env, cwd, source), tuple(inputs))
+        _mcp_launch_digest(command, args, env, cwd, source, source_sha256), tuple(inputs))
 
 
 def mcp_executable_current(review: McpExecutable, *, scan: bool = False) -> bool:
