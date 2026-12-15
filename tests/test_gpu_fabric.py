@@ -295,5 +295,55 @@ class WeightArtifactTests(unittest.TestCase):
                           **dict(self.approvals, approved_digest=bad.digest))
 
 
+
+class MeasuredPreviewTests(unittest.TestCase):
+    setUp = FabricPlanTests.setUp
+    device = FabricPlanTests.device
+
+    def fixture(self, **kwargs):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        from blackchpok_ide.gpu_measurement import Observation
+        from blackchpok_ide.hybrid_assistance import ChatPolicy
+        key = Ed25519PrivateKey.generate()
+        pub = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+        device = self.device("own", 700, local=True, provider_id="owner",
+                             rate_micro_per_second=0)
+        obs = Observation(device, "a"*64, 100, False)
+        obs = replace(obs, **kwargs)
+        policy = ChatPolicy("chat", "e"*64, "owner", distributed=True, local_gpu_opt_in=True)
+        inputs = dict(approved_keys={"own":pub}, expected_challenge="a"*64, now=105,
+                      fabric_model=self.model, fabric_device_ids=("own",), fabric_context=1024)
+        return policy, obs, key, inputs
+
+    def measured(self, fixture, **kwargs):
+        from blackchpok_ide.gpu_measurement import measured_preview
+        policy, obs, key, inputs = fixture
+        args = dict(inputs, observations=((obs,key.sign(obs.message()).hex()),))
+        return measured_preview(policy, **dict(args, **kwargs))
+
+    def test_fresh_measurement_preview_only(self):
+        result = self.measured(self.fixture())
+        self.assertEqual(result["preview"]["status"],"ASSISTANCE_PREVIEW")
+        self.assertFalse(result["reservation_authorized"])
+        self.assertFalse(result["execution_authorized"])
+
+    def test_owner_busy_never_offered_to_fabric(self):
+        result = self.measured(self.fixture(owner_busy=True))
+        self.assertEqual(result["preview"]["status"],"BLOCKED")
+        self.assertIsNone(result["preview"]["distributed_plan"])
+
+    def test_stale_future_wrong_challenge_unapproved_and_tampered(self):
+        fixture = self.fixture()
+        policy, obs, key, inputs = fixture
+        for args in (dict(now=116),dict(now=99),dict(expected_challenge="b"*64),
+                     dict(approved_keys={}),dict(observations=((obs,"0"*128),)),
+                     dict(observations=((replace(obs, owner_busy=True),
+                                          key.sign(obs.message()).hex()),)),
+                     dict(observations=((obs,key.sign(obs.message()).hex()),)*2)):
+            with self.subTest(args=args), self.assertRaises(PermissionError):
+                self.measured(fixture, **args)
+
+
 if __name__=="__main__":
     unittest.main()
