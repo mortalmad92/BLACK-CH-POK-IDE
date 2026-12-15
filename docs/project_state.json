@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "scope_version": 2,
-  "updated_at": "2026-12-15T22:39:41Z",
-  "last_code_sha": "48d7cbf9359bc515da76b95ed593d835c2a612e5",
+  "scope_version": 3,
+  "updated_at": "2026-12-15T22:51:53Z",
+  "last_code_sha": "82d1c402be5d2246960003a3fad4d44d11c44087",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -2689,6 +2689,52 @@
       "skips": null,
       "observed_at": "2026-12-15T22:39:41Z",
       "summary": "Require official release URL, exact size and SHA-256; strict bounded transfer, ZIP preflight, staged POSIX TAR.GZ first install for Linux glibc CPU and macOS x64/arm64, loader version probe before fresh publication; no POSIX overwrite or recovered PID termination. Wizard/Model Hub CPU placement, progress and reinstall guards, new fixtures and source CI. Real binaries, GUI, native ABI and GPU unverified; Windows ZIP multi-file update remains non-atomic."
+    },
+    {
+      "id": "point185-offline-byte-regression",
+      "kind": "manual",
+      "subject_sha": "e4400a4577301f0ea7c241c5d63463bd44ed46a5",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/e4400a4577301f0ea7c241c5d63463bd44ed46a5",
+      "scope": [
+        "IDE-02",
+        "IDE-06",
+        "QA-01"
+      ],
+      "platforms": [
+        "Linux x86_64"
+      ],
+      "environment": "Local isolated Python unittest, exact Git blobs 42327a994237916d6944f52df1d366749a7f4c45 and 28191fd9d1fb786ae1459ba60595e6b4a953fc78",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-15T22:51:53Z",
+      "summary": "Seven byte-edit core tests passed in 0.004 s, including 1999 unchanged lines, mixed CRLF/LF, BOM, Unicode, exact match ambiguity, CRLF boundary and append preservation. No full IDE, worker, native GPU or network execution."
+    },
+    {
+      "id": "point185-shared-scoped-implementation",
+      "kind": "implementation",
+      "subject_sha": "82d1c402be5d2246960003a3fad4d44d11c44087",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/82d1c402be5d2246960003a3fad4d44d11c44087",
+      "scope": [
+        "GLOBAL-POINT-EDIT",
+        "S1",
+        "S2",
+        "IDE-02",
+        "IDE-03",
+        "IDE-05",
+        "IDE-06",
+        "GPU-04",
+        "GPU-11",
+        "GPU-14",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "PR 45 source publication; local Git DNS unavailable; integrated CI and real models pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-15T22:51:53Z",
+      "summary": "Shared byte-preserving UTF-8 edit core, bounded read and revision-fenced local edit/append/rewrite opt-in, explicit compact fragment grant protocol, worker/coordinator validation, NativeScopedCoder and one-tool native output reserve/KV cleanup. 18 new test methods total, seven core methods executed locally. Strict CodeMesh policy requires explicit host configuration; real composer/NeuralMesh and production routes not activated; no new accepted gates."
     }
   ],
   "requirements": [
@@ -3996,9 +4042,47 @@
         "blackchpok_ide/runtime_posix_install.py",
         "tests/test_runtime_posix_install.py"
       ]
+    },
+    {
+      "id": "GLOBAL-POINT-EDIT",
+      "title": "Global point editing and compact native/subagent code context",
+      "status": "review",
+      "scope": [
+        "S1",
+        "S2",
+        "IDE-02",
+        "IDE-03",
+        "IDE-05",
+        "IDE-06",
+        "GPU-04",
+        "GPU-11",
+        "GPU-14",
+        "QA-01"
+      ],
+      "next_action": "Verify exact-head runtime and CodeMesh CI; test live local agent on 2000-line and multi-file code, measure rendered input/output tokens against full-file baseline; wire approved scope planning, chat delegation and delivery transaction to CodeMesh/NeuralMesh and Network Only. Finish installer and owner-first resource work in parallel.",
+      "blocker": "Seven pure core tests passed; new integrated local/remote/native fixtures pending. Actual model/GPU, multi-host fabric, explicit consent/host scope provisioning, editor transaction and non-UTF-8 support remain incomplete. Native KV clear is logical only; no production or settlement activation.",
+      "evidence_ids": [
+        "point185-offline-byte-regression",
+        "point185-shared-scoped-implementation"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/point_edit.py",
+        "blackchpok_ide/workspace.py",
+        "blackchpok_ide/agent_tools.py",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/scoped_code_edit.py",
+        "blackchpok_ide/codemesh_worker.py",
+        "blackchpok_ide/codemesh_coordinator.py",
+        "blackchpok_ide/native/sampling.py",
+        "blackchpok_ide/native/engine.py",
+        "blackchpok_ide/native/api.py",
+        "tests/test_point_edit.py",
+        "tests/test_scoped_code_edit.py",
+        "run_tests.py"
+      ]
     }
   ],
-  "active_work_item": "IDE-CROSS-PLATFORM-INSTALLER",
+  "active_work_item": "GLOBAL-POINT-EDIT",
   "partial_work": [
     {
       "work_item": "DOCS-PUBLISH-FULL",
@@ -4055,10 +4139,30 @@
         "tests/test_runtime_posix_install.py"
       ],
       "note": "Common source bootstrap, wizard and settings, official release digest/size admission and staged POSIX first-install candidate published. Five exact-blob offline POSIX fixtures passed; prior 1580-test Windows suite passed with six skips; WindowsDesktopSmoke still failed AMSI. Full source installer, real binary/model, GUI, embedded ABI, GPU and Windows transactional update remain partial; network settings not activated."
+    },
+    {
+      "work_item": "GLOBAL-POINT-EDIT",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/point_edit.py",
+        "blackchpok_ide/workspace.py",
+        "blackchpok_ide/agent_tools.py",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/scoped_code_edit.py",
+        "blackchpok_ide/codemesh_worker.py",
+        "blackchpok_ide/codemesh_coordinator.py",
+        "blackchpok_ide/native/sampling.py",
+        "blackchpok_ide/native/engine.py",
+        "blackchpok_ide/native/api.py",
+        "tests/test_point_edit.py",
+        "tests/test_scoped_code_edit.py",
+        "run_tests.py"
+      ],
+      "note": "Point edit and scoped coding core published with strict optional CodeMesh host policy, local tool fence, native single-schema request and logical cache cleanup. Seven exact-blob core tests passed; 11 integrated fixture methods pending. No live distributed coding, physical GPU, end-to-end user consent/dirty-buffer integration, real token savings measurement or acceptance claimed."
     }
   ],
   "coordination": {
-    "expected_ref": "48d7cbf9359bc515da76b95ed593d835c2a612e5",
+    "expected_ref": "82d1c402be5d2246960003a3fad4d44d11c44087",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
