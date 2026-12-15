@@ -1660,6 +1660,16 @@ class WorkspaceDockTests(unittest.TestCase):
         self.root.update()
         self.assertEqual(entries["model"].get(), "draft value")
         self.assertTrue(ui._section_buttons[ui.notebook.select()]._active)
+        ui._section_search.set("GPU")
+        self.root.update()
+        self.assertEqual(ui.notebook.select(), str(ui._section_pages["AI Runtime"]))
+        ui._section_search.set("шрифт")
+        self.root.update()
+        self.assertEqual(ui.notebook.select(), str(ui._section_pages["Редактор"]))
+        ui._section_search.set("")
+        self.root.update()
+        ui.notebook.select(0)
+        self.assertEqual(entries["model"].get(), "draft value")
 
     def test_settings_page_keeps_overflow_reachable(self):
         from blackchpok_ide.settings_dialog import _SettingsPage

@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import queue
+from copy import deepcopy
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -585,7 +586,8 @@ class FirstRunWizard(tk.Toplevel):
         for button, rows in ((self.libs_btn, self.lib_rows), (self.tools_btn, self.tool_rows)):
             button.state(["!disabled"] if not busy and self._environment_ready
                          and any(not item.ok and item.actionable for item in rows) else ["disabled"])
-        allowed = (not busy and self._hardware_ready and
+        allowed = (not busy and not getattr(self, "model_setup_blocked", False)
+                   and self._hardware_ready and
                    (rt.engine_installed() or rt.managed_engine_download_supported()))
         self.install_model_btn.state(["!disabled"] if allowed else ["disabled"])
 
@@ -615,6 +617,9 @@ class FirstRunWizard(tk.Toplevel):
         self.download = None
         self.install_job = None
         if self._cancelled:
+            if self.server is not None:
+                self.server.stop()
+                self.server = None
             self._stage = "error"
             self._set_stage(i18n.tr("setup.stopped"))
         self._sync_controls()
@@ -677,6 +682,9 @@ class FirstRunWizard(tk.Toplevel):
     # ── крок 4: модель ────────────────────────────────────────────────────
     def _start(self) -> None:
         if self._operation or not self._hardware_ready or self._stage == "done":
+            return
+        if getattr(self, "model_setup_blocked", False):
+            self._set_stage(i18n.tr("setup.existing_runtime"), error=True)
             return
         if not (rt.engine_installed() or rt.managed_engine_download_supported()):
             self._set_stage(i18n.tr("setup.runtime_unavailable"), error=True)
@@ -787,6 +795,7 @@ class FirstRunWizard(tk.Toplevel):
         if self._cancelled or self._closed:
             return
         # Model setup must not silently change the selected workspace.
+        previous = deepcopy(self.settings)
         self._stage = "done"
         self.progress.configure(value=100)
         self.cancel_btn.state(["disabled"])
@@ -803,8 +812,9 @@ class FirstRunWizard(tk.Toplevel):
             self.settings.engine.port = self.server.config.port if self.server else 0
         try:
             self.settings.save()
-        except (OSError, ValueError) as exc:
-            self._fail(i18n.tr("setup.save_failed", detail=str(exc)))
+        except Exception as exc:
+            self.settings.__dict__.update(previous.__dict__)
+            self._fail(i18n.tr("setup.save_failed", detail=type(exc).__name__))
             return
         self._set_stage(f"✓ Готово! Модель {choice.label} працює. Можна закривати вікно.")
         self.go_btn.configure(text="Продовжити", command=self._close_ok)
@@ -833,7 +843,7 @@ class FirstRunWizard(tk.Toplevel):
         self._close(False)
 
     def _cancel(self) -> None:
-        if not self._operation or self._cancelled:
+        if not self._operation or self._cancelled or self._stage == "done":
             return
         self._cancelled = True
         if self.download is not None:

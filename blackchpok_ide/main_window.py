@@ -10431,6 +10431,11 @@ class BlackChpokIDE(tk.Tk):
             return
         wizard = FirstRunWizard(self, self.theme, self.settings, on_done=self._after_first_run)
         self._first_run_wizard = wizard
+        wizard.model_setup_blocked = bool(getattr(self, "_managed_server", None)
+                                          or getattr(getattr(self, "native_runtime", None), "loaded", False))
+        wizard._sync_controls()
+        if wizard.model_setup_blocked:
+            wizard._set_stage(i18n.tr("setup.existing_runtime"))
         wizard.focus_set()
 
     def _after_first_run(self, connected: bool) -> None:

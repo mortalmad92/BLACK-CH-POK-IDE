@@ -820,3 +820,28 @@ _STRINGS.update({
         "en": "Finish or stop the active request first."
     }
 })
+
+_STRINGS.update({
+    "settings.search_sections": {
+        "uk": "Пошук розділів",
+        "en": "Find a section"
+    },
+    "settings.no_sections": {
+        "uk": "Нічого не знайдено",
+        "en": "No matching sections"
+    },
+    "settings.save_failed": {
+        "uk": "Не вдалося зберегти зміни. Попередні налаштування залишено.",
+        "en": "Could not save changes. Previous settings retained."
+    },
+    "settings.setup_wizard": {
+        "uk": "Майстер першого запуску",
+        "en": "First-run setup"
+    },
+    "settings.network_not_ready": {
+        "uk": "CodeMesh і NeuralMesh: публічна роздача ресурсів та оплата CHPOK ще недоступні. Налаштування участі з’являться після перевірки реального диспетчера.",
+        "en": "CodeMesh and NeuralMesh: public sharing and CHPOK payments are not available yet. Participation controls require verified runtime admission."
+    }
+})
+
+_STRINGS.update({"setup.existing_runtime": {"uk": "Модель уже підключено. Для зміни використовуйте Хаб моделей; майстер не запускатиме другий рушій.", "en": "A model is already connected. Use Models Hub to change it; setup will not start a second engine."}})
