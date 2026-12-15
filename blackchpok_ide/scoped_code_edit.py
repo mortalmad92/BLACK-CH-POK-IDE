@@ -152,6 +152,8 @@ def validate_patch(raw, grants, *, contract_digest, piece):
         for offset in (a, b):
             if offset < len(fragment) and fragment[offset] & 0xc0 == 0x80:
                 raise ValueError("Patch splits UTF-8 character")
+            if 0 < offset < len(fragment) and fragment[offset-1:offset+1] == b"\r\n":
+                raise ValueError("Patch splits CRLF terminator")
         if pe.digest(fragment[a:b]) != edit.preimage_digest:
             raise ValueError("Patch preimage mismatch")
         pe.text_bytes(edit.replacement, limit=pe.MAX_REPLACEMENT)
@@ -182,9 +184,9 @@ def model_request(grants, *, contract_digest, piece):
             count += 1
             if count > 800:
                 raise ValueError("Too many lines; request a smaller fragment")
-            lines.append({"n": n, "code": data[a:b].decode("utf-8")})
+            lines.append(f"{n} | {data[a:b].decode('utf-8')}")
         fragments.append({"fragment": i, "path": grant.path,
-                          "objective": grant.objective, "lines": lines})
+                          "objective": grant.objective, "code": "\n".join(lines)})
     messages = [
         {"role": "system", "content":
          "Propose exact code edits only through replace_fragment. "
@@ -248,3 +250,34 @@ def patch_from_model_result(result, grants, *, contract_digest, piece):
     raw = canonical(items)
     validate_patch(raw, grants, contract_digest=contract_digest, piece=piece)
     return raw
+
+
+class NativeScopedCoder:
+    """Trusted CodeMesh worker callback. Explicitly configured, not public inference."""
+
+    def __init__(self, runtime, *, contract_digest, expected_model, max_output_tokens=2048):
+        self.runtime = runtime
+        self.contract_digest = digest_value(contract_digest)
+        if (not callable(getattr(runtime, "propose_scoped_edits", None))
+                or type(expected_model) is not str or not expected_model):
+            raise ValueError("Expected selected native scoped runtime")
+        self.expected_model = expected_model
+        self.max_output_tokens = integer(max_output_tokens, 64, 8192)
+
+    def __call__(self, request, blobs, stop):
+        if stop():
+            return b""
+        grants = grants_from_blobs(blobs.values(),
+            contract_digest=self.contract_digest, piece=request.piece_id)
+        if not grants or len(grants) != len(blobs):
+            raise PermissionError("Native scoped coder accepts only approved fragment envelopes")
+        result = self.runtime.propose_scoped_edits(grants, contract_digest=self.contract_digest,
+            piece=request.piece_id, expected_model=self.expected_model,
+            max_output_tokens=self.max_output_tokens, should_stop=stop)
+        if stop():
+            return b""
+        if type(result) is not dict or result.get("applied") is not False:
+            raise ValueError("Expected unapplied patch proposal")
+        raw = result["patch"]
+        validate_patch(raw, grants, contract_digest=self.contract_digest, piece=request.piece_id)
+        return raw

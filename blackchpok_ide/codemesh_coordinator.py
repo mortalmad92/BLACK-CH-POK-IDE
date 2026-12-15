@@ -99,7 +99,8 @@ class MeshCoordinator:
     not a wallet reservation. Failed attempts never authorize payment.
     """
     def __init__(self, path, journal, *, inputs, peers, client_for,
-                 allowed_keys, environment, clock=time, storage_key=None, reputation=None):
+                 allowed_keys, environment, clock=time, storage_key=None, reputation=None,
+                 require_scoped_edits=False):
         if not isinstance(journal,PieceJournal) or journal.manifest.network!="testnet":
             raise ValueError("Only approved testnet journal supported")
         if not all(callable(x) for x in (inputs,peers,client_for,clock)):
@@ -115,6 +116,9 @@ class MeshCoordinator:
         if reputation is not None and type(reputation) is not ReputationRouter:
             raise ValueError("Expected explicit local reputation router")
         self.reputation = reputation
+        if type(require_scoped_edits) is not bool:
+            raise ValueError("Explicit scoped editing policy required")
+        self.require_scoped_edits = require_scoped_edits
         if type(allowed_keys) not in (tuple, list, set, frozenset):
             raise ValueError("Invalid coordinator trust scope")
         self.allowed = validate_trusted_keys(allowed_keys) if allowed_keys else frozenset()
@@ -134,6 +138,8 @@ class MeshCoordinator:
             scope = commitment("coordinator-scope",[self.manifest.digest,self.environment,sorted(self.allowed)])
             if self.reputation is not None:
                 scope = commitment("coordinator-ranked-scope",[scope,self.reputation.digest])
+            if self.require_scoped_edits:
+                scope = commitment("coordinator-scoped-edits-v1", scope)
             if row is None:
                 db.execute("INSERT INTO scope VALUES (1,?)",(scope,))
             elif row[0]!=scope:
@@ -196,8 +202,11 @@ class MeshCoordinator:
         return observations if self.reputation is None else self.reputation.ranked(observations,role)
 
     def _scoped_grants(self, piece, blobs):
-        return grants_from_blobs(blobs.values(),
+        grants = grants_from_blobs(blobs.values(),
             contract_digest=self.manifest.contract_digest, piece=piece)
+        if self.require_scoped_edits and (not grants or len(grants) != len(blobs)):
+            raise PermissionError("Scoped coding requires only approved fragment envelopes")
+        return grants
 
     def _validate_scoped_candidate(self, piece, candidate, blobs):
         grants = self._scoped_grants(piece, blobs)

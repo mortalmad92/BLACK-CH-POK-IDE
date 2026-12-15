@@ -20,12 +20,13 @@ from .codemesh_protocol import Manifest, canonical, digest_value, blob_digest, i
 from .codemesh_transfer import TransferStore, MAX_CHUNK
 from .codemesh_verification import VerificationPlan, verify_piece
 from .codemesh_wire import _strict_json, public_key_hex
-from .scoped_code_edit import grants_from_blobs, validate_patch
+from .scoped_code_edit import NativeScopedCoder, grants_from_blobs, validate_patch
 
 
 class WorkerRoleAdapter:
     def __init__(self, *, manifest, store, identity, granted_requests,
-                 plans, registry, coder=None, clock=None):
+                 plans, registry, coder=None, clock=None,
+                 native_runtime=None, native_model="", scoped_output_tokens=2048):
         if type(manifest) is not Manifest or manifest.network!="testnet":
             raise ValueError("Testnet manifest required")
         if not isinstance(store,TransferStore) or store.manifest!=manifest.digest:
@@ -42,6 +43,13 @@ class WorkerRoleAdapter:
         self.grants = frozenset(digest_value(x) for x in granted_requests)
         self.plans = MappingProxyType(dict(plans))
         self.registry = MappingProxyType(dict(registry))
+        if native_runtime is not None:
+            if coder is not None:
+                raise ValueError("Select one trusted coder backend")
+            coder = NativeScopedCoder(native_runtime, contract_digest=manifest.contract_digest,
+                                      expected_model=native_model, max_output_tokens=scoped_output_tokens)
+        elif native_model:
+            raise ValueError("Native model selection requires a native runtime")
         self.coder = coder
         if clock is None:
             from time import time

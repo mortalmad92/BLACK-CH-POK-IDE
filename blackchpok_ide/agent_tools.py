@@ -800,45 +800,29 @@ class ToolRegistry:
         return message
 
     def append_file(self, path: str, content: str) -> str:
-        """Дописати текст у КІНЕЦЬ файлу (не перезаписуючи наявне).
-
-        Навіщо окремий інструмент: на прохання «додай у notes.txt рядок»
-        локальна модель викликала ``write_file`` і затирала весь попередній
-        вміст — файл із трьох рядків ставав одним (перевірено наживо).
-        ``edit_file`` тут теж не годиться: він вимагає точний фрагмент, а
-        для дописування його немає.
-        """
+        """Append without altering the pre-existing bytes or overwriting a concurrent creator."""
+        from . import point_edit
         target = self._guardian_write_target(path)
-        body = content or ""
-        if not body.strip():
-            # Пробіли й порожній рядок теж нічого не дописують — краще
-            # сказати прямо, ніж створити порожній файл.
-            raise ToolError("Порожній content: нічого дописувати.")
-        previous = ""
-        if target.exists() and target.is_file():
-            try:
-                previous = target.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                previous = ""
-        # Додаємо перевід рядка, якщо попередній вміст не закінчувався ним:
-        # інакше новий текст приклеювався б до останнього рядка.
-        joiner = ""
-        if previous and not previous.endswith("\n"):
-            joiner = "\n"
-        updated = previous + joiner + body
-        if not updated.endswith("\n"):
-            updated += "\n"
-        issue = _syntax_issue(target, updated) or _json_issue(target, updated)
-        ws.write_text_file(target, updated)
+        try:
+            existed = target.exists()
+            previous = ws._read_file(target) if existed else b""
+            raw = point_edit.append_text(previous, content)
+            updated = raw.decode("utf-8-sig")
+            issue = _syntax_issue(target, updated) or _json_issue(target, updated)
+            if existed:
+                after = ws.write_bytes_revision(target, raw, expected_sha256=point_edit.digest(previous))
+            else:
+                ws.write_new_bytes(target, raw)
+                after = point_edit.digest(ws._read_file(target))
+                if after != point_edit.digest(raw):
+                    raise ValueError("New file changed during readback")
+        except (ValueError, ws.WorkspaceError, OSError) as exc:
+            raise ToolError(str(exc), code=Code.INVALID_ARGUMENTS.value) from exc
         rel = ws.relative_to_root(self.root, target)
-        message = (f"Дописано в {rel} ({len(body)} символів). "
-                   f"Тепер файл має {len(updated)} символів, "
-                   f"{len(updated.splitlines())} рядків.")
+        message = f"Дописано в {rel}: sha256={after}; reread=verified."
         if issue:
             message += f"\nУВАГА: синтаксична помилка — {issue}"
-            message += "\nВиправ цей файл зараз же."
-        message += _ast_note(target, updated)
-        self._show_in_editor(target, updated, "write")
+        self._show_in_editor(target, updated.replace("\r\n", "\n").replace("\r", "\n"), "write")
         return message
 
     def _show_in_editor(self, path: Path, content: str, kind: str) -> None:
@@ -861,10 +845,15 @@ class ToolRegistry:
             eng = getattr(swarm_p2p, "ACTIVE_SWARM_ENGINE", None)
             if eng is None or not eng._running or not eng.peers:
                 raise ToolError("У Swarm немає активних вузлів. Виконай підзадачі локально.")
+            if not eng.legacy_fixture_inference_available():
+                raise ToolError("Legacy Swarm inference is blocked; code delegation requires approved scoped CodeMesh grants.",
+                                code=Code.PERMISSION_DENIED.value)
             results = eng.execute_plan_parallel(tasks[:6])
-            if not results:
-                raise ToolError("Вузли Swarm не повернули результатів.")
-            return f"Swarm P2P completed {len(results)} subtasks across {len(eng.peers)} peers: {results}"
+            successful = [item for item in results if isinstance(item, dict) and item.get("text")
+                          and item.get("node") not in ("none", "local-gpu") and item.get("state") != "blocked"]
+            if not successful:
+                raise ToolError("Вузли Swarm не повернули підтверджених результатів.")
+            return f"Legacy isolated fixture returned {len(successful)}/{len(tasks[:6])} advisory results (not verified patches): {successful}"
         except ToolError:
             raise
         except Exception as exc:

@@ -447,6 +447,9 @@ class NativeRuntime:
         patch = patch_from_model_result(result, grants,
                                         contract_digest=contract_digest, piece=piece)
         return {"patch": patch, "stats": dict(result.get("stats") or {}),
+                "fragment_count": len(grants),
+                "fragment_bytes": sum(len(grant.fragment) for grant in grants),
+                "patch_bytes": len(patch),
                 "model": result.get("model", ""), "applied": False}
 
     def cancel_generation(self) -> dict[str, Any]:

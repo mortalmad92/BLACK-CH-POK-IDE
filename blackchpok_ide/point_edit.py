@@ -83,7 +83,7 @@ def exact_changes(base: bytes, old_string: str, new_string: str, *, replace_all=
     new = _replacement(new_string)
     if not old or type(replace_all) is not bool:
         raise ValueError("A nonempty exact preimage is required")
-    pattern = rb"(?:\r\n|\r|\n)".join(re.escape(part) for part in _EOL.split(old))
+    pattern = rb"(?:\r\n|\r(?!\n)|(?<!\r)\n)".join(re.escape(part) for part in _EOL.split(old))
     offset = len(BOM) if base.startswith(BOM) else 0
     matches = []
     for match in re.compile(pattern).finditer(base, offset):
@@ -93,12 +93,30 @@ def exact_changes(base: bytes, old_string: str, new_string: str, *, replace_all=
     if not matches:
         raise ValueError("Exact preimage not found; read the current fragment")
     changes = []
+    projected_size = len(base)
     for match in matches:
         newline = _EOL.search(match.group())
         style = newline.group() if newline else (b"\r\n" if b"\r\n" in base else b"\n")
         replacement = _EOL.sub(lambda _: style, new)
+        projected_size += len(replacement) - (match.end() - match.start())
+        if projected_size > MAX_FILE:
+            raise ValueError("Edited file exceeds size limit")
         changes.append((match.start(), match.end(), replacement))
     return tuple(changes)
+
+
+def append_text(base: bytes, value: str) -> bytes:
+    """Append without changing any original byte, including mixed line endings."""
+    text_bytes(base)
+    raw = _replacement(value)
+    if not raw.strip():
+        raise ValueError("Empty append")
+    style = b"\n"
+    for match in _EOL.finditer(base):
+        style = match.group()
+    raw = _EOL.sub(lambda _: style, raw)
+    separator = style if base not in (b"", BOM) and not base.endswith((b"\r", b"\n")) else b""
+    return text_bytes(base + separator + raw + (b"" if raw.endswith(style) else style))
 
 
 def apply_changes(base: bytes, changes) -> bytes:
@@ -116,6 +134,8 @@ def apply_changes(base: bytes, changes) -> bytes:
         for offset in (start, end):
             if offset < len(base) and base[offset] & 0xc0 == 0x80:
                 raise ValueError("Edit splits UTF-8 character")
+            if 0 < offset < len(base) and base[offset-1:offset+1] == b"\r\n":
+                raise ValueError("Edit splits CRLF terminator")
         text_bytes(replacement, limit=MAX_REPLACEMENT)
         chunks.extend((base[cursor:start], replacement))
         cursor = end
