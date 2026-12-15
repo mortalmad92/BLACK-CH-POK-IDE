@@ -472,6 +472,103 @@ class DeliveryPreflightTests(unittest.TestCase):
                          {(a.path, "current_invalid"), (b.path, "staged_invalid")})
 
 
+class DeliveryRecoveryStoreTests(unittest.TestCase):
+    def setUp(self):
+        from blackchpok_ide.codemesh_delivery_recovery import DeliveryRecoveryStore
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path=Path(tmp.name)/"recovery.sqlite"
+        self.key=b"k"*32
+        fixture=DeliveryPreflightTests()
+        self.delivery,self.current,self.staged,self.editor=fixture.fixture()
+        self.preflight=fixture.check(self.delivery,self.current,self.staged,self.editor)
+        self.store_type=DeliveryRecoveryStore
+
+    def store(self,create=False,**kwargs):
+        args=dict(workspace=WORKER,delivery=self.delivery,storage_key=self.key,create=create)
+        args.update(kwargs)
+        return self.store_type(self.path,**args)
+
+    def prepare(self,store):
+        return store.prepare(self.preflight,expected_delivery_digest=self.delivery.digest,
+            allowed_paths=tuple(self.editor),read_current=self.current.get,editor_states=self.editor)
+
+    def assess(self,store,record):
+        return store.assess(expected_recovery_digest=record.digest,
+            expected_delivery_digest=self.delivery.digest,allowed_paths=tuple(self.editor),
+            read_current=self.current.get,editor_states=self.editor)
+
+    def test_encrypted_recovery_reopens_and_observes_mixed_state(self):
+        record=self.prepare(self.store(create=True))
+        self.assertEqual(self.assess(self.store(),record).state,"all_before")
+        entry=self.delivery.files[0]
+        self.current[entry.path]=self.staged[entry.after]
+        self.assertEqual(self.assess(self.store(),record).state,"mixed")
+        raw=self.path.read_bytes()
+        self.assertNotIn(b"before src/a.py",raw)
+        self.assertNotIn(b"after src/a.py",raw)
+        self.assertNotIn(b"src/a.py",raw)
+
+    def test_recovery_store_requires_key_scope_and_exclusive_creation(self):
+        record=self.prepare(self.store(create=True))
+        with self.assertRaises(ValueError):
+            self.store(storage_key=b"x"*32)
+        with self.assertRaises(ValueError):
+            self.store(workspace=D)
+        with self.assertRaises(FileExistsError):
+            self.store(create=True)
+        with self.assertRaises(PermissionError):
+            self.prepare(self.store())
+        self.assertEqual(self.assess(self.store(),record).state,"all_before")
+
+    def test_missing_store_not_silently_created(self):
+        with self.assertRaises(FileNotFoundError):
+            self.store()
+        self.assertFalse(self.path.exists())
+
+    def test_stale_preflight_leaves_no_committed_recovery(self):
+        import sqlite3
+        store=self.store(create=True)
+        entry=self.delivery.files[0]
+        self.current[entry.path]=b"changed"
+        with self.assertRaises(PermissionError):
+            self.prepare(store)
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM recovery_record").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM recovery_blobs").fetchone()[0],0)
+
+    def test_failed_blob_insert_rolls_back_the_whole_prepare(self):
+        import sqlite3
+        from unittest.mock import patch
+        store=self.store(create=True)
+        original=store._codec.encode
+        count=0
+        def encode(label,row,body):
+            nonlocal count
+            if label=="recovery-blob":
+                count+=1
+                if count==2:
+                    raise OSError("synthetic storage failure")
+            return original(label,row,body)
+        with patch.object(store._codec,"encode",side_effect=encode):
+            with self.assertRaises(OSError):
+                self.prepare(store)
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM recovery_record").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM recovery_blobs").fetchone()[0],0)
+        record=self.prepare(self.store())
+        self.assertEqual(self.assess(self.store(),record).state,"all_before")
+
+    def test_tampered_blob_cannot_be_assessed_as_clean(self):
+        import sqlite3
+        record=self.prepare(self.store(create=True))
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE recovery_blobs SET body=? WHERE digest=?",
+                       (b"x"*32,self.delivery.files[0].before))
+        with self.assertRaises(ValueError):
+            self.assess(self.store(),record)
+
+
 class DeliveryAssemblyAtomicTests(unittest.TestCase):
     def fixture(self):
         from blackchpok_ide.codemesh_protocol import canonical
