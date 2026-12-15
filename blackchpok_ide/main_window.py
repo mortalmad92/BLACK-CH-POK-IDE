@@ -10422,10 +10422,25 @@ class BlackChpokIDE(tk.Tk):
 
     def open_first_run(self) -> None:
         self._close_popovers()
+        existing = widgets.active_modal()
+        if existing is not None:
+            widgets.lift_modal(existing)
+            return
+        if self._agent_working():
+            self.set_status(i18n.tr("setup.owner_busy"))
+            return
         wizard = FirstRunWizard(self, self.theme, self.settings, on_done=self._after_first_run)
+        self._first_run_wizard = wizard
         wizard.focus_set()
 
     def _after_first_run(self, connected: bool) -> None:
+        wizard = getattr(self, "_first_run_wizard", None)
+        self._first_run_wizard = None
+        if connected and wizard is not None and wizard.server is not None:
+            self._managed_server = wizard.server
+            wizard.server = None
+        if not self.has_project():
+            self.after_idle(self._show_project_gate)
         if not connected:
             self.set_status("Майстер закрито. Модель можна налаштувати пізніше через «Хаб моделей».")
             # Бібліотеки й програми могли змінитись — перечитуємо стан, щоб
@@ -11413,6 +11428,12 @@ class BlackChpokIDE(tk.Tk):
         повторний вхід тихо виходить.
         """
         if getattr(self, "_closing", False):
+            return
+        wizard = getattr(self, "_first_run_wizard", None)
+        if wizard is not None and wizard._operation:
+            wizard._cancel()
+            wizard.lift()
+            self.set_status(i18n.tr("setup.stopping"))
             return
         self._closing = True
         self._remember_layout()

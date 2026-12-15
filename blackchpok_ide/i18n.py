@@ -729,3 +729,94 @@ _STRINGS.update({
     "computer.run": {"uk": "Виконати в дозволеній цілі", "en": "Run on approved target"},
     "computer.use_panel": {"uk": "Активне керування ПК. Введіть завдання у панелі Computer Control або зупиніть сеанс.", "en": "Desktop control reserved. Enter the task in Computer Control or stop the session."},
 })
+
+_STRINGS.update({
+    "setup.intro": {
+        "uk": "Перевіримо комп’ютер, виберемо модель або продовжимо без неї. Додаткові програми встановлюються лише за вашим рішенням.",
+        "en": "Check your computer, select a model or continue without one. Optional software is installed only with your approval."
+    },
+    "setup.continue_without": {
+        "uk": "До IDE без моделі",
+        "en": "Continue to IDE"
+    },
+    "setup.recommended": {
+        "uk": "Рекомендований шлях",
+        "en": "Recommended setup"
+    },
+    "setup.cancel_tip": {
+        "uk": "Зупинити наступні кроки. Поточне встановлення пакета може завершитися; встановлені файли не відкочуються.",
+        "en": "Stop further steps. A package installation already running may finish; installed files are not rolled back."
+    },
+    "setup.recommended_tip": {
+        "uk": "Перевірити обов’язкові бібліотеки й перейти до вибору моделі. Без автоматичного встановлення сторонніх програм.",
+        "en": "Review required libraries and proceed to model selection. No automatic optional system software installation."
+    },
+    "setup.hardware_ready": {
+        "uk": "Обладнання перевірено. Оберіть модель або продовжте без неї.",
+        "en": "Hardware checked. Select a model or continue without one."
+    },
+    "setup.winget_missing": {
+        "uk": "winget недоступний; доступні ручні способи встановлення.",
+        "en": "winget unavailable; manual installation options remain."
+    },
+    "setup.tools": {
+        "uk": "Додаткові програми",
+        "en": "Optional programs"
+    },
+    "setup.nothing_to_install": {
+        "uk": "Немає доступних відсутніх компонентів для встановлення.",
+        "en": "No missing installable components."
+    },
+    "setup.confirm_title": {
+        "uk": "Підтвердження налаштування",
+        "en": "Confirm setup"
+    },
+    "setup.confirm_tools": {
+        "uk": "Встановити або відкрити сторінки цих компонентів: {items}? Це може потребувати мережі та системних дозволів.",
+        "en": "Install or open download pages for: {items}? This may require network access and system permissions."
+    },
+    "setup.checked_results": {
+        "uk": "Успішні операції: {done} з {total}. Стан перевірено повторно.",
+        "en": "Successful operations: {done} of {total}. Status rechecked."
+    },
+    "setup.runtime_unavailable": {
+        "uk": "Автовстановлення рушія недоступне. Продовжте до IDE та налаштуйте сумісний локальний сервер.",
+        "en": "Automatic runtime installation unavailable. Continue to the IDE and configure a compatible local server."
+    },
+    "setup.memory_unavailable": {
+        "uk": "Недостатньо доступної пам’яті для моделі. Виберіть меншу або пропустіть крок.",
+        "en": "Not enough available memory for the model. Choose a smaller one or skip."
+    },
+    "setup.disk_unavailable": {
+        "uk": "Недостатньо підтвердженого вільного місця для завантаження моделі та запасу.",
+        "en": "Not enough confirmed free disk space for the model and headroom."
+    },
+    "setup.confirm_model": {
+        "uk": "Налаштувати {model} (приблизно {size} ГБ ваг плюс рушій за потреби)? Потрібен інтернет; мережеву роздачу та платежі не вмикаємо.",
+        "en": "Set up {model} (about {size} GB of weights plus runtime if needed)? Internet required; resource sharing and payments stay off."
+    },
+    "setup.repair_first": {
+        "uk": "Спочатку перевірте відсутні обов’язкові бібліотеки. Інші програми необов’язкові.",
+        "en": "Review missing required libraries first. Other programs are optional."
+    },
+    "setup.review_model": {
+        "uk": "Перевірте модель та підтвердьте завантаження або продовжте до IDE.",
+        "en": "Review the model and approve the download, or continue to the IDE."
+    },
+    "setup.stopped": {
+        "uk": "Зупинено. Завершені встановлення збережено. Можна повторити або продовжити.",
+        "en": "Stopped. Completed installations retained. Retry or continue."
+    },
+    "setup.stopping": {
+        "uk": "Зупиняю наступні кроки; очікую завершення поточної операції.",
+        "en": "Stopping further steps; waiting for the current operation to finish."
+    },
+    "setup.save_failed": {
+        "uk": "Не вдалося зберегти налаштування: {detail}",
+        "en": "Could not save settings: {detail}"
+    },
+    "setup.owner_busy": {
+        "uk": "Спочатку завершіть або зупиніть активний запит.",
+        "en": "Finish or stop the active request first."
+    }
+})
