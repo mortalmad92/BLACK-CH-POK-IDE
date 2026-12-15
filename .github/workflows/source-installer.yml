@@ -49,5 +49,6 @@ jobs:
           bash install.sh --check-only
           bash run_ide.sh --version
           .venv/bin/python -m unittest discover -s tests -p test_install_ide.py -v
+          .venv/bin/python -m unittest discover -s tests -p test_runtime_posix_install.py -v
       - name: Report installer scope
         run: echo "Source setup only - not native model, GUI, Guardian/AMSI or production acceptance."
