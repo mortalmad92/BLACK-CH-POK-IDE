@@ -29,11 +29,31 @@ def main(argv=None):
     start.add_argument("--data-dir", type=Path, help="Private profile (defaults to OS user data)")
     start.add_argument("--host", default="127.0.0.1")
     start.add_argument("--port", type=int, default=39931)
+    start.add_argument("--mesh-scope",help="Enable private signed directory with this 64-hex scope")
 
     serve = commands.add_parser("serve", help="Serve signed reachability challenges only")
     serve.add_argument("--key", type=Path, required=True)
     serve.add_argument("--host", default="127.0.0.1", help="Explicit bind address; loopback by default")
     serve.add_argument("--port", type=int, default=39931)
+    serve.add_argument("--mesh-scope")
+
+    contact=commands.add_parser("mesh-contact",help="Create signed private endpoint advertisement")
+    contact.add_argument("--key",type=Path,required=True)
+    contact.add_argument("--scope",required=True)
+    contact.add_argument("--host",required=True)
+    contact.add_argument("--port",type=int,required=True)
+    contact.add_argument("--role",action="append",required=True)
+    contact.add_argument("--output",type=Path,required=True)
+    for name in ("mesh-publish","mesh-find"):
+        cmd=commands.add_parser(name,help="Explicit query of a pinned private mesh directory")
+        cmd.add_argument("--host",required=True)
+        cmd.add_argument("--port",type=int,required=True)
+        cmd.add_argument("--public",required=True)
+        cmd.add_argument("--scope",required=True)
+        if name=="mesh-publish":
+            cmd.add_argument("--contact",type=Path,required=True)
+        else:
+            cmd.add_argument("--target",required=True)
 
     check = commands.add_parser("probe", help="Verify a pinned peer's fresh signed response")
     check.add_argument("--host", default="127.0.0.1")
@@ -95,6 +115,30 @@ def main(argv=None):
         parser.error("Port must be between 1 and 65535.")
 
     try:
+        if args.command in ("mesh-contact","mesh-publish","mesh-find"):
+            import time
+            from cryptography.exceptions import InvalidSignature
+            from . import mesh_directory as md,reward_binding as rb,transport
+            from .file_io import read_bytes,publish_new
+            try:
+                if args.command=="mesh-contact":
+                    value=md.sign_contact(transport.load_key(args.key),scope=args.scope,
+                        host=args.host,port=args.port,roles=args.role,now=int(time.time()))
+                    publish_new(args.output,rb.canonical(value))
+                    result={"status":"SIGNED_CONTACT_CREATED","service_public":value["public"]}
+                elif args.command=="mesh-publish":
+                    result=md.publish(args.host,args.port,args.public,scope=args.scope,
+                                      contact=rb.decode(read_bytes(args.contact,limit=2048)))
+                    result=dict(result,status="CONTACT_ADVERTISEMENT_ACCEPTED")
+                else:
+                    result={"status":"DIRECTORY_HINTS","records":md.find(args.host,args.port,
+                        args.public,scope=args.scope,target=args.target)}
+                emit(dict(result,reward_eligible=False,activation_authorized=False))
+                return 0
+            except (OSError,ValueError,TypeError,InvalidSignature,RecursionError):
+                emit({"status":"DIRECTORY_OPERATION_REFUSED","activation_authorized":False})
+                return 2
+
         if args.command == "forecast":
             from .economics import forecast
             emit(forecast(args.minted_micro, args.nodes))
@@ -244,7 +288,8 @@ def main(argv=None):
             from .service import run_service
             return run_service(host=args.host,port=args.port,
                 key_path=args.key if args.command=="serve" else None,
-                data_dir=args.data_dir if args.command=="start" else None,emit=emit)
+                data_dir=args.data_dir if args.command=="start" else None,
+                mesh_scope=args.mesh_scope,emit=emit)
 
         # Reject a malformed pinned identity before entering watch mode.
         import re

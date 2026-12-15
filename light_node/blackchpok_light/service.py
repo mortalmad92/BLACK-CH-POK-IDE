@@ -52,18 +52,24 @@ def default_wallet_key():
     return directory/"wallet.pem"
 
 
-def run_service(*,host,port,key_path=None,data_dir=None,emit):
+def run_service(*,host,port,key_path=None,data_dir=None,mesh_scope=None,emit):
     # Validate before creating any new profile. Acquire the host lease before
     # identity initialization so concurrent starts cannot create extra keys.
     if port==LOCK_PORT:
         raise ValueError("Service port reserved for host lease")
     transport._validate_endpoint(host,port,bind=True)
+    directory=None
+    if mesh_scope is not None:
+        from .mesh_directory import Directory
+        directory=Directory(mesh_scope)
     with host_lease():
         key=transport.load_key(key_path if key_path is not None else profile_key(data_dir))
-        with transport.make_server(host,port,key) as server:
+        options={"directory":directory} if directory is not None else {}
+        with transport.make_server(host,port,key,**options) as server:
             emit({"status":"REACHABILITY_SERVICE_RUNNING","version":__version__,
                   "service_public":transport.public_hex(key),"host":host,
-                  "port":server.server_address[1],"process":metrics.sample_process(),
+                  "port":server.server_address[1],"mesh_scope":mesh_scope,
+                  "directory_enabled":directory is not None,"process":metrics.sample_process(),
                   "host_load":metrics.sample_host_load(),"reward_eligible":False,
                   "activation_authorized":False})
             server.serve_forever(poll_interval=0.5)

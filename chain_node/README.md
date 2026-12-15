@@ -87,3 +87,13 @@ registrations, wrong scope/minute and insufficient quorum. It uses the integer
 This is a developer/test API, not a live RPC. Point-in-time reachability is
 not proof of a full minute of service; witness independence, global eligibility,
 finality, durable settlement and payment are not implemented.
+
+## Light Node service direction
+
+Light Nodes are intended to help discover/connect peers through bounded DHT
+routing and distribute independently verified block/checkpoint data, not act
+as idle miners. They must not be treated as validators merely for responding.
+The Chain retains consensus and finality; high throughput is a goal, not a
+measured Solana-equivalent performance claim. The current private contact
+service is a first routing primitive, not a full DHT or block relay. Rewards
+require independently verifiable useful work and anti-abuse admission.

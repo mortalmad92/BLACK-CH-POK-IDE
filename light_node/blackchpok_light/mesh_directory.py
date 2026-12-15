@@ -1,0 +1,208 @@
+"""Bounded signed private-mesh directory, a Kademlia-style routing primitive.
+
+Records are authenticated advertisements, NOT verified endpoint ownership,
+independent operator identity, consensus membership or rewarded service.
+No automatic dialing, public DHT writes, arbitrary forwarding or blockchain
+mutation. Operator-supplied scope isolates each rehearsal network.
+"""
+from __future__ import annotations
+
+import hashlib
+import ipaddress
+import re
+import secrets
+import struct
+import time
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from . import reward_binding as rb, transport
+
+DOMAIN="BLACKCHPOK:PRIVATE-MESH:CONTACT:REVIEW:v1"
+QUERY_DOMAIN=b"BLACKCHPOK:PRIVATE-MESH:REPLY:REVIEW:v1\0"
+FIND=b"BCF1"
+PUBLISH=b"BCP1"
+MAX_TTL=600
+MAX_RECORDS=256
+MAX_RESULTS=8
+MAX_RECORD_BYTES=2048
+MAX_REPLY_BYTES=16384
+ROLES=frozenset(("directory","chain-review","compute-review"))
+FIELDS={"domain","scope","public","host","port","roles","issued","expires","signature"}
+
+
+def _clock(value):
+    if type(value) is not int or not 0<=value<2**63-MAX_TTL:
+        raise ValueError("Invalid directory clock")
+    return value
+
+
+def _endpoint(host,port):
+    if type(host) is not str or "%" in host:
+        raise ValueError("Expected canonical private IP")
+    ip=ipaddress.ip_address(host)
+    # Do not accept public or multicast endpoints in this rehearsal.
+    if str(ip)!=host or ip.is_unspecified or ip.is_multicast:
+        raise ValueError("Invalid directory address")
+    transport._validate_endpoint(host,port,bind=True)
+    if type(port) is not int or not 1<=port<=65535:
+        raise ValueError("Invalid advertised port")
+    return host,port
+
+
+def _body(value,*,scope,now):
+    if type(value) is not dict or set(value)!=FIELDS:
+        raise ValueError("Invalid contact fields")
+    if (value["domain"]!=DOMAIN or not rb._hex(scope,64) or value["scope"]!=scope
+            or not rb._hex(value["public"],64) or not rb._hex(value["signature"],128)):
+        raise ValueError("Invalid contact scope or identity")
+    _endpoint(value["host"],value["port"])
+    roles=value["roles"]
+    if (type(roles) is not list or not 1<=len(roles)<=len(ROLES)
+            or any(type(role) is not str or role not in ROLES for role in roles)
+            or roles!=sorted(set(roles))):
+        raise ValueError("Invalid roles")
+    issued,expires=_clock(value["issued"]),_clock(value["expires"])
+    if not issued<=_clock(now)<expires or not 1<=expires-issued<=MAX_TTL:
+        raise ValueError("Expired or future contact")
+    return {k:v for k,v in value.items() if k!="signature"}
+
+
+def sign_contact(key,*,scope,host,port,roles,now,ttl=300):
+    if type(ttl) is not int or not 1<=ttl<=MAX_TTL:
+        raise ValueError("Invalid contact lifetime")
+    body={"domain":DOMAIN,"scope":scope,"public":rb.public_hex(key),"host":host,
+          "port":port,"roles":sorted(set(roles)),"issued":_clock(now),"expires":now+ttl}
+    value=dict(body,signature=key.sign(rb.canonical(body)).hex())
+    _body(value,scope=scope,now=now)
+    return value
+
+
+def verify_contact(value,*,scope,now):
+    body=_body(value,scope=scope,now=now)
+    Ed25519PublicKey.from_public_bytes(bytes.fromhex(body["public"])).verify(
+        bytes.fromhex(value["signature"]),rb.canonical(body))
+    return dict(body,roles=list(body["roles"]),signature=value["signature"])
+
+
+class Directory:
+    """Fixed-capacity in-memory XOR-distance routing table, single service loop."""
+    def __init__(self,scope,*,clock=lambda:int(time.time())):
+        if not rb._hex(scope,64) or not callable(clock):
+            raise ValueError("Explicit private mesh scope required")
+        self.scope=scope
+        self.clock=clock
+        self._records={}
+
+    def _prune(self,now):
+        self._records={key:value for key,value in self._records.items()
+                       if value["issued"]<=now<value["expires"]}
+
+    def publish(self,value):
+        now=_clock(self.clock())
+        record=verify_contact(value,scope=self.scope,now=now)
+        self._prune(now)
+        public=record["public"]
+        old=self._records.get(public)
+        if old is not None and record["issued"]<=old["issued"]:
+            if record==old:
+                return False
+            raise PermissionError("Stale or conflicting contact")
+        if old is None and len(self._records)>=MAX_RECORDS:
+            raise PermissionError("Directory full")
+        self._records[public]=record
+        return True
+
+    def nearest(self,target):
+        if not rb._hex(target,64):
+            raise ValueError("Invalid target")
+        self._prune(_clock(self.clock()))
+        target=int(target,16)
+        ordered=sorted(self._records.values(),
+                       key=lambda record:(int(record["public"],16)^target,record["public"]))
+        return [dict(value,roles=list(value["roles"])) for value in ordered[:MAX_RESULTS]]
+
+
+def _read_frame(sock,limit,deadline):
+    size=struct.unpack("!I",transport._read_exact(sock,4,deadline=deadline))[0]
+    if not 1<=size<=limit:
+        raise ValueError("Invalid directory frame length")
+    return transport._read_exact(sock,size,deadline=deadline)
+
+
+def _reply_message(op,nonce,body):
+    return QUERY_DOMAIN+op+nonce+hashlib.sha256(body).digest()
+
+
+def handle(sock,header,key,directory,deadline):
+    op,nonce=header[:4],header[4:]
+    if op==FIND:
+        target=transport._read_exact(sock,32,deadline=deadline).hex()
+        report={"scope":directory.scope,"records":directory.nearest(target),
+                "activation_authorized":False}
+    elif op==PUBLISH:
+        raw=_read_frame(sock,MAX_RECORD_BYTES,deadline)
+        value=rb.decode(raw)
+        inserted=directory.publish(value)
+        report={"scope":directory.scope,"accepted":True,"inserted":inserted,
+                "contact_sha256":hashlib.sha256(rb.canonical(value)).hexdigest(),
+                "activation_authorized":False}
+    else:
+        raise ValueError("Unsupported directory operation")
+    body=rb.canonical(report)
+    if len(body)>MAX_REPLY_BYTES:
+        raise ValueError("Directory response too large")
+    sock.settimeout(transport._remaining(deadline))
+    sock.sendall(struct.pack("!I",len(body))+body+key.sign(_reply_message(op,nonce,body)))
+
+
+def _exchange(host,port,public,*,scope,op,payload):
+    if not rb._hex(public,64) or not rb._hex(scope,64):
+        raise ValueError("Pinned directory identity and scope required")
+    host,_=transport._validate_endpoint(host,port)
+    nonce=secrets.token_bytes(32)
+    deadline=time.monotonic()+transport.TIMEOUT
+    with transport._connect_deadline(host,port,deadline) as sock:
+        sock.settimeout(transport._remaining(deadline))
+        sock.sendall(op+nonce+payload)
+        body=_read_frame(sock,MAX_REPLY_BYTES,deadline)
+        signature=transport._read_exact(sock,64,deadline=deadline)
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(public)).verify(
+            signature,_reply_message(op,nonce,body))
+        transport._remaining(deadline)
+    # rb.decode limits documents to 8 KiB; eight bounded contacts fit below it.
+    value=rb.decode(body)
+    if value.get("scope")!=scope or value.get("activation_authorized") is not False:
+        raise PermissionError("Directory scope mismatch")
+    return value
+
+
+def find(host,port,public,*,scope,target,now=None):
+    if not rb._hex(target,64):
+        raise ValueError("Invalid target")
+    result=_exchange(host,port,public,scope=scope,op=FIND,payload=bytes.fromhex(target))
+    records=result.get("records")
+    if (set(result)!={"scope","records","activation_authorized"} or type(records) is not list
+            or len(records)>MAX_RESULTS):
+        raise ValueError("Invalid directory response")
+    now=int(time.time()) if now is None else now
+    verified=[verify_contact(value,scope=scope,now=now) for value in records]
+    if len({value["public"] for value in verified})!=len(verified):
+        raise ValueError("Duplicate directory record")
+    return verified
+
+
+def publish(host,port,public,*,scope,contact,now=None):
+    now=int(time.time()) if now is None else now
+    value=verify_contact(contact,scope=scope,now=now)
+    body=rb.canonical(value)
+    if len(body)>MAX_RECORD_BYTES:
+        raise ValueError("Contact too large")
+    result=_exchange(host,port,public,scope=scope,op=PUBLISH,
+                     payload=struct.pack("!I",len(body))+body)
+    if (set(result)!={"scope","accepted","inserted","contact_sha256","activation_authorized"}
+            or result["accepted"] is not True or type(result["inserted"]) is not bool
+            or result["contact_sha256"]!=hashlib.sha256(body).hexdigest()):
+        raise PermissionError("Publication not acknowledged")
+    return result

@@ -189,6 +189,70 @@ class StandaloneTests(unittest.TestCase):
                 worker.join(4)
             self.assertFalse(worker.is_alive())
 
+    def test_private_directory_real_publish_and_find(self):
+        from blackchpok_light import mesh_directory as md,reward_binding as rb
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        directory_key=Ed25519PrivateKey.generate()
+        node=Ed25519PrivateKey.generate()
+        scope="a"*64
+        directory=md.Directory(scope,clock=lambda:100)
+        contact=md.sign_contact(node,scope=scope,host="127.0.0.1",
+            port=39931,roles=["directory"],now=100)
+        with transport.make_server("127.0.0.1",0,directory_key,directory=directory) as server:
+            worker=threading.Thread(target=server.serve_forever,daemon=True)
+            worker.start()
+            try:
+                args=("127.0.0.1",server.server_address[1],rb.public_hex(directory_key))
+                result=md.publish(*args,scope=scope,contact=contact,now=100)
+                self.assertTrue(result["inserted"])
+                self.assertFalse(md.publish(*args,scope=scope,contact=contact,now=100)["inserted"])
+                self.assertEqual(md.find(*args,scope=scope,target=rb.public_hex(node),now=100),[contact])
+            finally:
+                server.shutdown()
+                worker.join(4)
+            self.assertFalse(worker.is_alive())
+
+    def test_private_directory_scope_expiry_and_replacement(self):
+        from blackchpok_light import mesh_directory as md,reward_binding as rb
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.exceptions import InvalidSignature
+        key=Ed25519PrivateKey.generate()
+        scope="a"*64
+        now=[100]
+        directory=md.Directory(scope,clock=lambda:now[0])
+        def sign(**kwargs):
+            args=dict(scope=scope,host="127.0.0.1",port=39931,roles=["directory"],now=now[0])
+            return md.sign_contact(key,**dict(args,**kwargs))
+        record=sign(ttl=10)
+        directory.publish(record)
+        with self.assertRaises(InvalidSignature):
+            directory.publish(dict(record,port=39932))
+        with self.assertRaises(PermissionError):
+            directory.publish(sign(port=39932))
+        with self.assertRaises(ValueError):
+            directory.publish(sign(scope="b"*64))
+        now[0]=110
+        self.assertEqual(directory.nearest(rb.public_hex(key)),[])
+        with self.assertRaises(ValueError):
+            directory.publish(record)
+
+    def test_private_directory_xor_order_and_capacity(self):
+        from blackchpok_light import mesh_directory as md,reward_binding as rb
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        directory=md.Directory("a"*64,clock=lambda:100)
+        keys=[Ed25519PrivateKey.generate() for _ in range(3)]
+        records=[md.sign_contact(key,scope=directory.scope,host="127.0.0.1",
+                  port=39931,roles=["directory"],now=100) for key in keys]
+        with patch.object(md,"MAX_RECORDS",2):
+            directory.publish(records[0])
+            directory.publish(records[1])
+            with self.assertRaises(PermissionError):
+                directory.publish(records[2])
+        self.assertEqual(directory.nearest(records[1]["public"])[0],records[1])
+        with self.assertRaises(ValueError):
+            md.sign_contact(keys[0],scope=directory.scope,host="8.8.8.8",
+                port=39931,roles=["directory"],now=100)
+
     def test_missing_profile_key_is_not_replaced_on_start(self):
         with tempfile.TemporaryDirectory() as folder:
             profile=Path(folder)/"profile"

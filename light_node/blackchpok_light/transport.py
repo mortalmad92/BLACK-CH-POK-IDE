@@ -212,7 +212,7 @@ def verify_response(nonce: bytes, response: bytes, expected_public: str) -> None
     Ed25519PublicKey.from_public_bytes(expected).verify(response[36:], DOMAIN + nonce)
 
 
-def make_server(host: str, port: int, key):
+def make_server(host: str, port: int, key, *, directory=None):
     host, family = _validate_endpoint(host, port, bind=True)
     public = bytes.fromhex(public_hex(key))
 
@@ -229,8 +229,16 @@ def make_server(host: str, port: int, key):
                     signature = key.sign(BENCH_DOMAIN + request[4:] + hashlib.sha256(payload).digest())
                     self.request.settimeout(_remaining(deadline))
                     self.request.sendall(BENCH_RESPONSE + public + signature + payload)
-            except OSError:
+                elif directory is not None:
+                    from . import mesh_directory
+                    if request[:4] in (mesh_directory.FIND,mesh_directory.PUBLISH):
+                        mesh_directory.handle(self.request,request,key,directory,deadline)
+            except (OSError,ValueError,TypeError,RecursionError):
                 return
+            except Exception as exc:
+                from cryptography.exceptions import InvalidSignature
+                if not isinstance(exc,InvalidSignature):
+                    raise
 
     # A bounded, sequential prototype; no unbounded thread per remote request.
     # It deliberately offers no proxy, arbitrary forwarding or external URL API.

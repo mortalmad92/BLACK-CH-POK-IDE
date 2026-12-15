@@ -130,7 +130,8 @@ def rehearse_minute(receipts,*,scope,minute,witnesses,quorum,historical_minted,l
     total=share*len(entries)
     if total>budget:
         raise PermissionError("Minute budget exceeded")
-    result={"status":"MINUTE_REHEARSAL_ONLY","scope":scope,"minute":minute,
+    result={"status":"MINUTE_REHEARSAL_ONLY","evidence_kind":"POINT_REACHABILITY_ONLY",
+            "useful_work_verified":False,"scope":scope,"minute":minute,
             "historical_minted_micro":historical_minted,"quorum":quorum,
             "trusted_witnesses":sorted(witnesses),
             "observation_sha256":hashlib.sha256(rb.canonical(sorted(accepted,

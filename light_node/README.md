@@ -255,3 +255,22 @@ The default wallet lives in a separate private BlackChpokLightWallet user
 profile. It is never generated automatically. The cabinet can copy the
 service ID and import an offline reward-address challenge, ask for explicit
 confirmation and export a signed proof. No live balance or reward is claimed.
+
+## Private mesh directory (DHT routing foundation)
+
+Light Node can now serve a bounded signed contact directory with XOR-distance
+lookup (Kademlia-style). Start explicitly with `launch_light_node.py start
+--mesh-scope HEX64 --host PRIVATE_LAN_IP`. Create a signed advertisement
+using `mesh-contact --key SERVICE.key --scope HEX64 --host PRIVATE_LAN_IP
+--port 39931 --role directory --output CONTACT.json`. Publish to a pinned
+peer with `mesh-publish --host DIRECTORY_IP --port 39931 --public DIRECTORY_PUBLIC
+--scope HEX64 --contact CONTACT.json`. Query nearest contacts via `mesh-find
+--host DIRECTORY_IP --port 39931 --public DIRECTORY_PUBLIC --scope HEX64
+--target TARGET_PUBLIC`. Use the local environment Python.
+
+Only private/loopback endpoints, signed expiring hints, 256 records and at most
+eight results per request. No automatic dialing, routing-table persistence,
+iterative multi-hop lookup, open relay, or verified chain state exchange yet.
+The reward design must measure independently verified useful routing and
+verified blockchain-data delivery, not mere uptime or signed reachability.
+Existing observation allocation is a simulation only and never pays coins.
