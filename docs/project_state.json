@@ -2538,7 +2538,7 @@
     },
     {
       "id": "installer182-local-offline",
-      "kind": "test",
+      "kind": "manual",
       "subject_sha": "6a9b770c941b04d5b77ef9ada170e8ca22d6debd",
       "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/6a9b770c941b04d5b77ef9ada170e8ca22d6debd",
       "scope": [
