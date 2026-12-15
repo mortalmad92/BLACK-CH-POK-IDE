@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "scope_version": 3,
-  "updated_at": "2026-12-15T22:51:53Z",
-  "last_code_sha": "82d1c402be5d2246960003a3fad4d44d11c44087",
+  "scope_version": 4,
+  "updated_at": "2026-12-15T22:59:58Z",
+  "last_code_sha": "e46ac5c0e040e9dea9df23ca4bccb3991f4a2734",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -2735,6 +2735,62 @@
       "skips": null,
       "observed_at": "2026-12-15T22:51:53Z",
       "summary": "Shared byte-preserving UTF-8 edit core, bounded read and revision-fenced local edit/append/rewrite opt-in, explicit compact fragment grant protocol, worker/coordinator validation, NativeScopedCoder and one-tool native output reserve/KV cleanup. 18 new test methods total, seven core methods executed locally. Strict CodeMesh policy requires explicit host configuration; real composer/NeuralMesh and production routes not activated; no new accepted gates."
+    },
+    {
+      "id": "security186-owner-member-implementation",
+      "kind": "implementation",
+      "subject_sha": "e46ac5c0e040e9dea9df23ca4bccb3991f4a2734",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/e46ac5c0e040e9dea9df23ca4bccb3991f4a2734",
+      "scope": [
+        "OWNER-MEMBER-CABINETS",
+        "S0",
+        "S1",
+        "SEC-01",
+        "SEC-02",
+        "CHAIN-04",
+        "IDE-02",
+        "IDE-08",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "PR 45 source candidate; local checkout blocked by DNS; UI and integrated CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-15T22:59:58Z",
+      "summary": "Separate guarded owner window; member cabinet chat controls; routine initial and periodic vault sync moved off Tk, modeless normal entry, bound login cache, protected session revocation. New regression methods authored, not run. Physical QR/Drive/GUI and full backend/OS isolation remain open."
+    },
+    {
+      "id": "security186-pq-review-implementation",
+      "kind": "implementation",
+      "subject_sha": "e46ac5c0e040e9dea9df23ca4bccb3991f4a2734",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/e46ac5c0e040e9dea9df23ca4bccb3991f4a2734",
+      "scope": [
+        "GLOBAL-PQ-MIGRATION",
+        "S0",
+        "S2",
+        "SEC-01",
+        "SEC-02",
+        "CHAIN-02",
+        "CHAIN-03",
+        "CHAIN-04",
+        "NET-01",
+        "NET-02",
+        "GPU-04",
+        "GPU-12",
+        "GPU-14",
+        "LIGHT-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "PR 45 review-only source; local cryptography 46.0.4 lacks ML-DSA API; real backend and CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-15T22:59:58Z",
+      "summary": "Inventory of 15 surfaces; optional ML-KEM-768 and dual Ed25519+ML-DSA-65 ephemeral probe and fail-closed review signatures; verified owner UI displays pending inventory. No actual PQ TLS, peer provisioning, chain migration or production activation. Four new PQ tests authored, not run."
     }
   ],
   "requirements": [
@@ -4080,9 +4136,67 @@
         "tests/test_scoped_code_edit.py",
         "run_tests.py"
       ]
+    },
+    {
+      "id": "OWNER-MEMBER-CABINETS",
+      "title": "Separate OWNER/MEMBER and nonblocking authenticated chat",
+      "status": "review",
+      "scope": [
+        "S0",
+        "S1",
+        "SEC-01",
+        "SEC-02",
+        "CHAIN-04",
+        "IDE-02",
+        "IDE-08",
+        "QA-01"
+      ],
+      "next_action": "Verify exact-head CI and physical QR/TOTP/Google Drive login and reconnect; check stale results, separate role controls, wallet mutation races and explicit personal/treasury signing routes; complete background I/O and member/owner session fences. Resume other independent packages in rotation.",
+      "blocker": "Source published; physical GUI/Drive, bound Authenticator, lifecycle and full security regression tests pending; no absolute OS-level isolation claim.",
+      "evidence_ids": [
+        "security186-owner-member-implementation"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/wallet_dialog.py",
+        "blackchpok_ide/main_window.py",
+        "tests/test_owner_authorization.py",
+        "tests/test_crypto_ui.py"
+      ]
+    },
+    {
+      "id": "GLOBAL-PQ-MIGRATION",
+      "title": "Global hybrid post-quantum network migration",
+      "status": "review",
+      "scope": [
+        "S0",
+        "S2",
+        "SEC-01",
+        "SEC-02",
+        "CHAIN-02",
+        "CHAIN-03",
+        "CHAIN-04",
+        "NET-01",
+        "NET-02",
+        "GPU-04",
+        "GPU-12",
+        "GPU-14",
+        "LIGHT-01",
+        "QA-01"
+      ],
+      "next_action": "Validate supported crypto backend and test vectors; build independently pinned hybrid identities and versioned testnet transport with verified hybrid TLS and downgrade refusal; migrate one surface at a time with ledger/history/key recovery and cross-platform gates.",
+      "blocker": "Local backend lacks ML-DSA API; no real PQ TLS negotiation or peer enrollment, no consensus migration/production activation. New fixtures and exact-head CI pending.",
+      "evidence_ids": [
+        "security186-pq-review-implementation"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/pq_migration.py",
+        "blackchpok_ide/wallet_dialog.py",
+        "tests/test_pq_migration.py",
+        "run_tests.py"
+      ]
     }
   ],
-  "active_work_item": "GLOBAL-POINT-EDIT",
+  "active_work_item": "OWNER-MEMBER-CABINETS",
   "partial_work": [
     {
       "work_item": "DOCS-PUBLISH-FULL",
@@ -4159,10 +4273,32 @@
         "run_tests.py"
       ],
       "note": "Point edit and scoped coding core published with strict optional CodeMesh host policy, local tool fence, native single-schema request and logical cache cleanup. Seven exact-blob core tests passed; 11 integrated fixture methods pending. No live distributed coding, physical GPU, end-to-end user consent/dirty-buffer integration, real token savings measurement or acceptance claimed."
+    },
+    {
+      "work_item": "OWNER-MEMBER-CABINETS",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/wallet_dialog.py",
+        "blackchpok_ide/main_window.py",
+        "tests/test_owner_authorization.py",
+        "tests/test_crypto_ui.py"
+      ],
+      "note": "Separate modeless owner window, fail-closed UI grant, member and chain-chat access, async routine Drive I/O and bound login cache published. Full GUI, QR/PIN/phrase paths, concurrency, session and OS-level key access verification pending."
+    },
+    {
+      "work_item": "GLOBAL-PQ-MIGRATION",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/pq_migration.py",
+        "blackchpok_ide/wallet_dialog.py",
+        "tests/test_pq_migration.py",
+        "run_tests.py"
+      ],
+      "note": "Review-only PQ inventory, dual-signature validation/probe and owner UI published; no live protocol changed. Actual primitive and negotiated TLS, versioned hybrid testnet, keys and historical ledger migration remain open."
     }
   ],
   "coordination": {
-    "expected_ref": "82d1c402be5d2246960003a3fad4d44d11c44087",
+    "expected_ref": "e46ac5c0e040e9dea9df23ca4bccb3991f4a2734",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
