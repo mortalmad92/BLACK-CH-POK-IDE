@@ -197,6 +197,6 @@ class StorageLedger:
             raise PermissionError("Reconcile and remove all owned bytes first")
         with self._write() as db:
             changed = db.execute("DELETE FROM pieces WHERE artifact=? AND idx=? AND reservation=?",
-                                 (artifact_digest,index)).rowcount
+                                 (artifact_digest,index,reservation)).rowcount
             if changed != 1:
                 raise PermissionError("Unknown reservation")
