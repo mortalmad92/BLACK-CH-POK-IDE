@@ -303,6 +303,78 @@ class StandaloneTests(unittest.TestCase):
                     public_checkpoint=Path(folder)/"fixture",emit=lambda _:None)
             self.assertFalse(profile.exists())
 
+    def test_iterative_directory_follows_admitted_second_hop_only(self):
+        import time
+        from contextlib import ExitStack
+        from blackchpok_light import mesh_directory as md,reward_binding as rb
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        keys=[Ed25519PrivateKey.generate() for _ in range(3)]
+        scope="a"*64
+        with ExitStack() as stack:
+            directories=[md.Directory(scope) for _ in range(2)]
+            servers=[stack.enter_context(transport.make_server("127.0.0.1",0,key,directory=directory))
+                     for key,directory in zip(keys,directories)]
+            roster=[dict(public=rb.public_hex(key),host="127.0.0.1",port=server.server_address[1])
+                    for key,server in zip(keys,servers)]
+            contact=md.sign_contact(keys[1],scope=scope,host="127.0.0.1",
+                port=roster[1]["port"],roles=["directory"],now=int(time.time()))
+            target=md.sign_contact(keys[2],scope=scope,host="127.0.0.1",
+                port=39931,roles=["directory"],now=int(time.time()))
+            directories[0].publish(contact)
+            directories[1].publish(target)
+            workers=[threading.Thread(target=server.serve_forever,daemon=True) for server in servers]
+            for worker in workers:
+                worker.start()
+            try:
+                result=md.iterative_find(scope=scope,target=target["public"],
+                    seeds=[roster[0]["public"]],admitted=roster)
+                self.assertEqual(result["attempted"],2)
+                self.assertEqual(result["failed"],0)
+                self.assertEqual(result["records"][0],target)
+                self.assertFalse(result["reward_eligible"])
+                restricted=md.iterative_find(scope=scope,target=target["public"],
+                    seeds=[roster[0]["public"]],admitted=roster[:1])
+                self.assertEqual(restricted["attempted"],1)
+                self.assertEqual(restricted["records"],[contact])
+            finally:
+                for server in servers:
+                    server.shutdown()
+                for worker in workers:
+                    worker.join(4)
+                    self.assertFalse(worker.is_alive())
+
+    def test_iterative_lookup_rejects_public_and_duplicate_endpoint_roster(self):
+        from blackchpok_light import mesh_directory as md
+        first=dict(public="a"*64,host="127.0.0.1",port=39931)
+        args=dict(scope="b"*64,target="c"*64,seeds=[first["public"]])
+        with patch.object(md,"find") as find:
+            for roster in ([dict(first,host="8.8.8.8")],
+                           [first,dict(first,public="d"*64)]):
+                with self.assertRaises(ValueError):
+                    md.iterative_find(**args,admitted=roster)
+            find.assert_not_called()
+            result=md.iterative_find(**args,admitted=[first],stop=lambda:True)
+            self.assertEqual(result["attempted"],0)
+            self.assertTrue(result["canceled"])
+            find.assert_not_called()
+
+    def test_iterative_lookup_passes_one_deadline_and_enforces_query_budget(self):
+        import time
+        from blackchpok_light import mesh_directory as md,reward_binding as rb
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        keys=[Ed25519PrivateKey.generate() for _ in range(2)]
+        roster=[dict(public=rb.public_hex(key),host="127.0.0.1",port=39931+i)
+                for i,key in enumerate(keys)]
+        record=md.sign_contact(keys[1],scope="a"*64,host="127.0.0.1",
+            port=39932,roles=["directory"],now=int(time.time()))
+        with patch.object(md,"find",return_value=[record]) as find:
+            result=md.iterative_find(scope="a"*64,target=record["public"],
+                    seeds=[roster[0]["public"]],admitted=roster,query_limit=1)
+            self.assertEqual(result["attempted"],1)
+            self.assertTrue(result["budget_exhausted"])
+            self.assertEqual(find.call_count,1)
+            self.assertIn("deadline",find.call_args.kwargs)
+
     def test_missing_profile_key_is_not_replaced_on_start(self):
         with tempfile.TemporaryDirectory() as folder:
             profile=Path(folder)/"profile"

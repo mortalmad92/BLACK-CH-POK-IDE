@@ -29,7 +29,9 @@ MAX_TTL=600
 MAX_RECORDS=256
 MAX_RESULTS=8
 MAX_RECORD_BYTES=2048
-MAX_REPLY_BYTES=16384
+MAX_REPLY_BYTES=8192
+MAX_LOOKUP_QUERIES=16
+MAX_LOOKUP_SECONDS=15
 ROLES=frozenset(("directory","chain-review","compute-review"))
 FIELDS={"domain","scope","public","host","port","roles","issued","expires","signature"}
 
@@ -187,12 +189,13 @@ def handle(sock,header,key,directory,deadline):
     sock.sendall(struct.pack("!I",len(body))+body+key.sign(_reply_message(op,nonce,body)))
 
 
-def _exchange(host,port,public,*,scope,op,payload):
+def _exchange(host,port,public,*,scope,op,payload,deadline=None):
     if not rb._hex(public,64) or not rb._hex(scope,64):
         raise ValueError("Pinned directory identity and scope required")
-    host,_=transport._validate_endpoint(host,port)
+    host,port=_endpoint(host,port)
     nonce=secrets.token_bytes(32)
-    deadline=time.monotonic()+transport.TIMEOUT
+    local_deadline=time.monotonic()+transport.TIMEOUT
+    deadline=local_deadline if deadline is None else min(local_deadline,deadline)
     with transport._connect_deadline(host,port,deadline) as sock:
         sock.settimeout(transport._remaining(deadline))
         sock.sendall(op+nonce+payload)
@@ -208,10 +211,10 @@ def _exchange(host,port,public,*,scope,op,payload):
     return value
 
 
-def find(host,port,public,*,scope,target,now=None):
+def find(host,port,public,*,scope,target,now=None,deadline=None):
     if not rb._hex(target,64):
         raise ValueError("Invalid target")
-    result=_exchange(host,port,public,scope=scope,op=FIND,payload=bytes.fromhex(target))
+    result=_exchange(host,port,public,scope=scope,op=FIND,payload=bytes.fromhex(target),deadline=deadline)
     records=result.get("records")
     if (set(result)!={"scope","records","activation_authorized"} or type(records) is not list
             or len(records)>MAX_RESULTS):
@@ -242,7 +245,7 @@ def fetch_checkpoint(host,port,public,*,scope,expected_sha256):
     """Read immutable public data from a pinned peer, verify both commitments."""
     if not all(rb._hex(v,64) for v in (public,scope,expected_sha256)):
         raise ValueError("Pinned peer, mesh scope and trusted digest required")
-    host,_=transport._validate_endpoint(host,port)
+    host,port=_endpoint(host,port)
     nonce=secrets.token_bytes(32)
     context=bytes.fromhex(scope+expected_sha256)
     deadline=time.monotonic()+transport.TIMEOUT
@@ -285,3 +288,91 @@ def checkpoint_cli(argv):
     print(json.dumps({"status":status,"finality_verified":False,
                       "reward_eligible":False,"activation_authorized":False}))
     return code
+
+
+def iterative_find(*,scope,target,seeds,admitted,query_limit=8,stop=lambda:False):
+    """Bounded multi-hop lookup using an operator-approved exact endpoint roster.
+
+    Signed advertisements alone never authorize dialing a private endpoint.
+    Only explicit admitted (public key, IP, port) tuples may be contacted.
+    Returns verified hints, not proof of node admission, routing completeness,
+    useful service, or finality. No background requests survive this call.
+    """
+    if (not rb._hex(scope,64) or not rb._hex(target,64)
+            or type(query_limit) is not int or not 1<=query_limit<=MAX_LOOKUP_QUERIES
+            or type(seeds) not in (list,tuple) or not 1<=len(seeds)<=MAX_LOOKUP_QUERIES
+            or type(admitted) not in (list,tuple) or not 1<=len(admitted)<=MAX_LOOKUP_QUERIES
+            or not callable(stop)):
+        raise ValueError("Invalid bounded lookup configuration")
+    roster={}
+    for entry in admitted:
+        if type(entry) is not dict or set(entry)!={"public","host","port"}:
+            raise ValueError("Expected exact endpoint roster")
+        public=entry["public"]
+        if not rb._hex(public,64) or public in roster:
+            raise ValueError("Invalid or duplicate roster identity")
+        roster[public]=_endpoint(entry["host"],entry["port"])
+    if len(set(roster.values()))!=len(roster):
+        raise ValueError("Duplicate roster endpoint")
+    pending=set()
+    for public in seeds:
+        if not rb._hex(public,64) or public not in roster or public in pending:
+            raise ValueError("Seed not uniquely admitted")
+        pending.add(public)
+    target_int=int(target,16)
+    distance=lambda public:(int(public,16)^target_int,public)
+    visited=set()
+    hints={}
+    failed=0
+    deadline=time.monotonic()+MAX_LOOKUP_SECONDS
+    while pending and len(visited)<query_limit and not stop() and time.monotonic()<deadline:
+        public=min(pending,key=distance)
+        pending.remove(public)
+        visited.add(public)
+        host,port=roster[public]
+        try:
+            records=find(host,port,public,scope=scope,target=target,deadline=deadline)
+        except (OSError,ValueError,TypeError,InvalidSignature,RecursionError):
+            failed+=1
+            continue
+        for record in records:
+            key=record["public"]
+            previous=hints.get(key)
+            if previous is None or record["issued"]>previous["issued"]:
+                hints[key]=record
+            # A signed but unadmitted endpoint is a hint only.
+            if ("directory" in record["roles"] and key not in visited
+                    and roster.get(key)==(record["host"],record["port"])):
+                pending.add(key)
+    now=int(time.time())
+    records=[record for record in hints.values() if record["issued"]<=now<record["expires"]]
+    records.sort(key=lambda record:distance(record["public"]))
+    return {"status":"ITERATIVE_DIRECTORY_HINTS","scope":scope,"target":target,
+            "records":records[:MAX_RESULTS],"attempted":len(visited),"failed":failed,
+            "budget_exhausted":bool(pending and (len(visited)>=query_limit or time.monotonic()>=deadline)),
+            "canceled":bool(stop()),"activation_authorized":False,"reward_eligible":False}
+
+
+def lookup_cli(argv):
+    import argparse
+    import json
+    from pathlib import Path
+    from .file_io import read_bytes
+    parser=argparse.ArgumentParser(prog="mesh-lookup")
+    parser.add_argument("--scope",required=True)
+    parser.add_argument("--target",required=True)
+    parser.add_argument("--roster",type=Path,required=True)
+    parser.add_argument("--seed",action="append",required=True)
+    parser.add_argument("--queries",type=int,default=8)
+    args=parser.parse_args(argv)
+    try:
+        roster=rb.decode(read_bytes(args.roster,limit=8192))
+        if set(roster)!={"admitted"}:
+            raise ValueError("Invalid roster document")
+        report=iterative_find(scope=args.scope,target=args.target,seeds=args.seed,
+                              admitted=roster["admitted"],query_limit=args.queries)
+    except (OSError,ValueError,TypeError,InvalidSignature,RecursionError):
+        print(json.dumps({"status":"LOOKUP_REFUSED","activation_authorized":False}))
+        return 2
+    print(json.dumps(report,sort_keys=True))
+    return 0

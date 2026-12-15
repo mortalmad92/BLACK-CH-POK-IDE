@@ -21,6 +21,9 @@ def main():
     if sys.argv[1:2] and sys.argv[1] in ("registry-init","registry-issue","registry-register","registry-status"):
         from reward_registry import main as registry_cli
         return registry_cli(sys.argv[1:])
+    if sys.argv[1:2]==["mesh-lookup"]:
+        from blackchpok_light.mesh_directory import lookup_cli
+        return lookup_cli(sys.argv[2:])
     if sys.argv[1:2]==["checkpoint-fetch"]:
         from blackchpok_light.mesh_directory import checkpoint_cli
         return checkpoint_cli(sys.argv[2:])

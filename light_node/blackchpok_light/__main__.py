@@ -18,6 +18,9 @@ def main(argv=None):
     if argv is None:
         import sys
         argv=sys.argv[1:]
+    if argv[:1]==["mesh-lookup"]:
+        from .mesh_directory import lookup_cli
+        return lookup_cli(argv[1:])
     if argv[:1]==["checkpoint-fetch"]:
         from .mesh_directory import checkpoint_cli
         return checkpoint_cli(argv[1:])
@@ -48,6 +51,7 @@ def main(argv=None):
         service_parser.add_argument("--checkpoint-sha256",
                                     help="Independently verified expected public data digest")
     commands.add_parser("checkpoint-fetch",help="Fetch pinned public data; no finality claim")
+    commands.add_parser("mesh-lookup",help="Bounded multi-hop lookup with approved endpoint roster")
 
     contact=commands.add_parser("mesh-contact",help="Create signed private endpoint advertisement")
     contact.add_argument("--key",type=Path,required=True)

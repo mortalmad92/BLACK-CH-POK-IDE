@@ -287,3 +287,13 @@ The response is signed against the fresh request nonce, scope and digest;
 receivers verify exact content and publish without overwriting existing files.
 This supports testing data distribution, not finality, ledger synchronization,
 transaction broadcast or reward eligibility. Keep wallet/private files out.
+
+### Multi-hop private mesh lookup
+
+Both Chain and Light Node support `mesh-lookup --scope HEX64 --target HEX64
+--roster FILE --seed PUBLIC_KEY`. The operator's local JSON roster contains
+`{"admitted":[{"public":"HEX64","host":"127.0.0.1","port":39931}]}`.
+Only exact approved key/IP/port triples are dialed; signed advertisements of
+other endpoints remain hints. Up to 16 queries and a shared 15-second budget,
+sequential XOR-priority lookup, cancellation between requests and no background
+threads. Private numeric endpoints only. This is not full global DHT admission.
