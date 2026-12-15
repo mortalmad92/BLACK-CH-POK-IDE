@@ -1,10 +1,12 @@
 """Offline installer regressions: no pip downloads or native model installs."""
+import hashlib
 import importlib.util
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location(
@@ -90,6 +92,81 @@ class InstallerTests(unittest.TestCase):
                 self.assertFalse(runtime.EngineInstall({"name": "wrong.zip"}).run_blocking())
                 releases.assert_not_called()
                 fetch.assert_not_called()
+
+
+class RuntimeArchiveTests(unittest.TestCase):
+    def setUp(self):
+        from blackchpok_ide import runtime
+        self.runtime = runtime
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.destination = self.root / "runtime"
+        self.destination.mkdir()
+        self.archive = self.root / "fixture.zip"
+
+    def asset(self, payload=b"fixture"):
+        name = "llama-b1234-bin-win-cpu-x64.zip"
+        return {"name": name, "tag": "b1234", "size": len(payload),
+                "url": "https://github.com/ggml-org/llama.cpp/releases/download/b1234/" + name,
+                "digest": "sha256:" + hashlib.sha256(payload).hexdigest()}
+
+    def test_unverified_or_nonofficial_asset_never_downloads(self):
+        for change in ({"digest": ""}, {"size": 0}, {"url": "https://example.org/runtime.zip"},
+                       {"name": "../runtime.zip"}):
+            with self.subTest(change=change), patch.object(self.runtime, "Download") as download:
+                with self.assertRaises(self.runtime.EngineError):
+                    self.runtime.EngineInstall()._fetch_and_extract(dict(self.asset(), **change))
+                download.assert_not_called()
+
+    def test_hash_size_and_cancellation_gate(self):
+        self.archive.write_bytes(b"fixture")
+        _, size, digest = self.runtime._validated_runtime_asset(self.asset())
+        verify = self.runtime._verify_runtime_archive
+        verify(self.archive, size, digest, lambda: False)
+        for length, sha, cancelled in ((size + 1, digest, False), (size, "0" * 64, False),
+                                       (size, digest, True)):
+            with self.subTest(length=length, sha=sha, cancelled=cancelled):
+                with self.assertRaises(self.runtime.EngineError):
+                    verify(self.archive, length, sha, lambda: cancelled)
+
+    def test_hash_mismatch_blocks_extraction(self):
+        job = self.runtime.EngineInstall()
+        def fake_download(url, destination, **kwargs):
+            class Fake:
+                error = ""
+                def run_blocking(self):
+                    destination.write_bytes(b"corrupt")
+                    return True
+            return Fake()
+        with patch.object(self.runtime, "Download", side_effect=fake_download), \\
+                patch.object(job, "_extract") as extract:
+            with self.assertRaisesRegex(self.runtime.EngineError, "SHA-256"):
+                job._fetch_and_extract(self.asset())
+            extract.assert_not_called()
+
+    def test_unsafe_archive_members_reject_entire_archive(self):
+        for bad in ("../escape.dll", "C:/bad.dll", "folder\\\\bad.dll",
+                    "AUX.dll", "valid.DLL", "valid.dll/child"):
+            with self.subTest(bad=bad):
+                with zipfile.ZipFile(self.archive, "w") as archive:
+                    archive.writestr("valid.dll", b"valid")
+                    archive.writestr(bad, b"bad")
+                with patch.object(self.runtime, "runtime_dir", return_value=self.destination):
+                    with self.assertRaises(self.runtime.EngineError):
+                        self.runtime.EngineInstall()._extract(self.archive)
+                self.assertEqual(list(self.destination.iterdir()), [])
+
+    def test_valid_archive_extracts_and_expansion_limit_blocks(self):
+        with zipfile.ZipFile(self.archive, "w") as archive:
+            archive.writestr("bin/llama-server.exe", b"fixture")
+        with patch.object(self.runtime, "runtime_dir", return_value=self.destination):
+            with patch.object(self.runtime, "_MAX_RUNTIME_EXPANDED", 1):
+                with self.assertRaises(self.runtime.EngineError):
+                    self.runtime.EngineInstall()._extract(self.archive)
+            self.assertEqual(list(self.destination.iterdir()), [])
+            self.runtime.EngineInstall()._extract(self.archive)
+        self.assertEqual((self.destination / "bin/llama-server.exe").read_bytes(), b"fixture")
 
 
 if __name__ == "__main__":
