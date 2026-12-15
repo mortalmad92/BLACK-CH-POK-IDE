@@ -99,22 +99,46 @@ def verify_stream(model, artifact, stream, *, approved_digest, approved_license_
             "spend_authorized": False}
 
 
-def verify_range_response(model, artifact, index, data, *, status, content_range,
-                          content_encoding, approved_digest, approved_license_digest):
-    """Review one exact range response; never accept a full-body fallback.
-
-    Transport must check headers before reading, cap streaming at size_at,
-    enforce deadlines and reject redirects outside its approved origin policy.
-    This helper neither fetches nor stores bytes.
-    """
+def validate_range_headers(model, artifact, index, *, status, content_range,
+                           content_encoding, approved_digest, approved_license_digest):
+    """Reject a full-body or wrong range before any response body is read."""
     _admit(model, artifact, approved_digest, approved_license_digest)
     length = artifact.size_at(index)
     start = index * artifact.chunk_bytes
     expected = f"bytes {start}-{start + length - 1}/{artifact.total_bytes}"
     if (type(status) is not int or status != 206
             or type(content_range) is not str or content_range != expected
-            or content_encoding not in (None, "identity")
+            or (content_encoding is not None and
+                (type(content_encoding) is not str or content_encoding != "identity"))
             or length == artifact.total_bytes):
         raise ValueError("Exact partial identity-encoded response required")
+    return length
+
+
+def verify_range_response(model, artifact, index, data, **headers):
+    """Validate exact partial response headers and immutable bytes."""
+    validate_range_headers(model, artifact, index, **headers)
     _piece(artifact, index, data)
     return True
+
+
+def read_verified_range(model, artifact, index, stream, **headers):
+    """Read at most one approved chunk plus one trailing-byte probe.
+
+    The trusted transport owns connection identity, redirect policy, deadline
+    and response framing. Never pass an unbounded or non-deadlined network
+    stream. This is a bounded reader, not a network transport.
+    """
+    remaining = validate_range_headers(model, artifact, index, **headers)
+    piece = bytearray()
+    while remaining:
+        data = stream.read(remaining)
+        if type(data) is not bytes or not 1 <= len(data) <= remaining:
+            raise ValueError("Invalid or truncated range body")
+        piece.extend(data)
+        remaining -= len(data)
+    if stream.read(1) != b"":
+        raise ValueError("Trailing range body bytes")
+    data = bytes(piece)
+    _piece(artifact, index, data)
+    return data

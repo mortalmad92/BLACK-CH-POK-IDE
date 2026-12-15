@@ -513,5 +513,108 @@ class StorageLedgerTests(unittest.TestCase):
             verify_range_response(self.model,self.artifact,1,b"xyz",**args)
 
 
+
+class ChunkCacheTests(unittest.TestCase):
+    setUp = WeightArtifactTests.setUp
+
+    def headers(self, **changes):
+        return dict(dict(status=206,content_range="bytes 0-2/7",
+                         content_encoding=None,**self.approvals),**changes)
+
+    def test_headers_precede_body_and_reader_is_bounded(self):
+        from io import BytesIO
+        from blackchpok_ide.gpu_weight_artifact import read_verified_range
+        class NoRead:
+            def read(self, n):
+                raise AssertionError("Rejected headers must not read a body")
+        with self.assertRaises(ValueError):
+            read_verified_range(self.model,self.artifact,0,NoRead(),**self.headers(status=200))
+        self.assertEqual(read_verified_range(self.model,self.artifact,0,BytesIO(b"abc"),
+                                             **self.headers()),b"abc")
+        for data in (b"ab",b"abcd",b"xyz"):
+            with self.assertRaises(ValueError):
+                read_verified_range(self.model,self.artifact,0,BytesIO(data),**self.headers())
+
+    def test_cache_persists_verified_partial_piece_and_detects_corruption(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from blackchpok_ide.gpu_chunk_cache import ChunkCache
+        with TemporaryDirectory() as root:
+            cache=ChunkCache(root)
+            with self.assertRaises(PermissionError):
+                cache.reserve(self.model,self.artifact,0,**self.approvals)
+            cache.set_limit(20)
+            with self.assertRaises(PermissionError):
+                cache.reserve(self.model,self.artifact,0,
+                    **dict(self.approvals,approved_license_digest="f"*64))
+            receipt=cache.reserve(self.model,self.artifact,0,**self.approvals)
+            with self.assertRaises(PermissionError):
+                cache.read_verified(self.model,self.artifact,0,receipt,**self.approvals)
+            with self.assertRaises(ValueError):
+                cache.store_range(self.model,self.artifact,0,receipt,b"xyz",**self.headers())
+            self.assertFalse((Path(root)/(receipt+".piece")).exists())
+            cache.store_range(self.model,self.artifact,0,receipt,b"abc",**self.headers())
+            cache=ChunkCache(root)
+            self.assertEqual(cache.ledger.snapshot()["used_bytes"],3)
+            self.assertEqual(cache.read_verified(self.model,self.artifact,0,receipt,
+                                                 **self.approvals),b"abc")
+            (Path(root)/(receipt+".piece")).write_bytes(b"xyz")
+            with self.assertRaises(ValueError):
+                cache.read_verified(self.model,self.artifact,0,receipt,**self.approvals)
+            cache.discard(self.model,self.artifact,0,receipt,**self.approvals)
+            self.assertEqual(cache.ledger.snapshot()["used_bytes"],0)
+
+    def test_interrupted_publish_stays_counted_until_reverified(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from blackchpok_ide.gpu_chunk_cache import ChunkCache
+        with TemporaryDirectory() as root:
+            cache=ChunkCache(root)
+            cache.set_limit(20)
+            receipt=cache.reserve(self.model,self.artifact,0,**self.approvals)
+            with patch.object(cache,"_sync_root",side_effect=OSError("synthetic sync failure")):
+                with self.assertRaises(OSError):
+                    cache.store_range(self.model,self.artifact,0,receipt,b"abc",**self.headers())
+            cache=ChunkCache(root)
+            self.assertEqual(cache.records(),((self.artifact.digest,0,receipt,"reserved"),))
+            self.assertEqual(cache.ledger.snapshot()["reserved_bytes"],3)
+            cache.set_limit(0)
+            with self.assertRaises(PermissionError):
+                cache.recover(self.model,self.artifact,0,receipt,**self.approvals)
+            cache.set_limit(20)
+            cache.recover(self.model,self.artifact,0,receipt,**self.approvals)
+            self.assertEqual(cache.read_verified(self.model,self.artifact,0,receipt,
+                                                 **self.approvals),b"abc")
+
+    def test_stale_receipt_and_link_cannot_delete_other_files(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        import os
+        from blackchpok_ide.gpu_chunk_cache import ChunkCache
+        with TemporaryDirectory() as root:
+            cache=ChunkCache(root)
+            cache.set_limit(20)
+            old=cache.reserve(self.model,self.artifact,0,**self.approvals)
+            cache.discard(self.model,self.artifact,0,old,**self.approvals)
+            new=cache.reserve(self.model,self.artifact,0,**self.approvals)
+            with self.assertRaises(PermissionError):
+                cache.discard(self.model,self.artifact,0,old,**self.approvals)
+            target=Path(root)/"unrelated"
+            target.write_bytes(b"abc")
+            link=Path(root)/(new+".piece")
+            try:
+                os.link(target,link)
+            except OSError:
+                self.skipTest("Hard links unavailable")
+            with self.assertRaises(PermissionError):
+                cache.recover(self.model,self.artifact,0,new,**self.approvals)
+            with self.assertRaises(PermissionError):
+                cache.discard(self.model,self.artifact,0,new,**self.approvals)
+            self.assertEqual(target.read_bytes(),b"abc")
+            self.assertEqual(cache.ledger.snapshot()["reserved_bytes"],3)
+            link.unlink()
+            cache.discard(self.model,self.artifact,0,new,**self.approvals)
+
+
 if __name__=="__main__":
     unittest.main()
