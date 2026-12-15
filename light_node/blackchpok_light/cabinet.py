@@ -63,14 +63,46 @@ def sign_reviewed_draft(path,*,snapshot,confirm,prompt_password):
         password=None
 
 
-def run(path: Path) -> int:
+def sign_reviewed_reward(path,service_path,challenge,*,snapshot,confirm,prompt_password):
+    """Sign only a pinned offline challenge with the opened wallet and service."""
+    from . import reward_binding as rb, wallet, transport
+    expected=rb.validate_challenge(challenge)
+    if snapshot()!=expected["wallet_address"]:
+        raise PermissionError("Open the exact reward wallet first.")
+    service_key=transport.load_key(service_path)
+    if transport.public_hex(service_key)!=expected["service_public"]:
+        raise PermissionError("Service identity mismatch.")
+    if confirm(dict(expected)) is not True:
+        return None
+    if snapshot()!=expected["wallet_address"]:
+        raise PermissionError("Wallet changed during confirmation.")
+    password=prompt_password()
+    if password is None:
+        return None
+    try:
+        if snapshot()!=expected["wallet_address"]:
+            raise PermissionError("Wallet changed during password prompt.")
+        spending=wallet.unlock(path,password)
+        if wallet.address(spending)!=expected["wallet_address"]:
+            raise PermissionError("Wallet identity changed.")
+        service_key=transport.load_key(service_path)
+        proof=rb.sign_binding(expected,service_key,spending)
+        if not rb.verify_binding(proof,expected_challenge=expected,
+                                 finalized_minute=expected["valid_from_minute"]):
+            raise PermissionError("Reward review signature invalid.")
+        return proof
+    finally:
+        password=None
+
+
+def run(path: Path,*,service_path=None) -> int:
     import tkinter as tk
     from tkinter import ttk, messagebox, simpledialog, filedialog
     from . import wallet
 
     root = tk.Tk()
     root.title("BlackChpok Light · Wallet / Гаманець")
-    root.minsize(500, 460)
+    root.minsize(540, 520)
 
     frame = ttk.Frame(root, padding=18)
     frame.pack(fill="both", expand=True)
@@ -198,6 +230,62 @@ def run(path: Path) -> int:
                command=backup_or_restore).pack(side="left")
     ttk.Button(backups, text="Відновити / Restore",
                command=lambda: backup_or_restore(True)).pack(side="left", padx=5)
+
+    def show_service():
+        from . import transport
+        try:
+            public=transport.public_hex(transport.load_key(service_path))
+            root.clipboard_clear()
+            root.clipboard_append(public)
+            messagebox.showinfo("Light Node",
+                "Службовий публічний ключ скопійовано / Service public key copied.\n"+public,
+                parent=root)
+        except (OSError,ValueError,TypeError):
+            messagebox.showerror("Light Node",
+                "Спочатку запустіть ноду / Start the node first.",parent=root)
+
+    def review_reward():
+        from . import reward_binding as rb
+        from .file_io import read_bytes,publish_new
+        selected=filedialog.askopenfilename(parent=root,title="Запит винагороди / Reward challenge",
+                                            filetypes=[("JSON","*.json")])
+        if not selected:
+            return
+        try:
+            expected=rb.validate_challenge(rb.decode(read_bytes(Path(selected),limit=8192)))
+            def confirm(value):
+                return messagebox.askyesno("Reward review",
+                    "Лише офлайн-перевірка. Нарахування вимкнено.\n"
+                    "Offline review only. Rewards are disabled.\n\n"
+                    f"Гаманець / Wallet: {value['wallet_address']}\n\n"
+                    f"Нода / Service: {value['service_public']}\n\n"
+                    f"Мережа / Network: {value['network']}\n"
+                    f"Хвилини / Minutes: {value['valid_from_minute']}–{value['valid_until_minute']} (exclusive)\n"
+                    f"Запит / Nonce: {value['nonce']}",
+                    default=messagebox.NO,parent=root)
+            result=sign_reviewed_reward(path,service_path,expected,snapshot=addr.get,
+                confirm=confirm,prompt_password=lambda:simpledialog.askstring(
+                    "Wallet","Пароль гаманця / Wallet password:",show="*",parent=root))
+            if result is None:
+                return
+            target=filedialog.asksaveasfilename(parent=root,defaultextension=".json",
+                filetypes=[("JSON","*.json")],title="Доказ / Reward review proof")
+            if not target:
+                return
+            if addr.get()!=expected["wallet_address"]:
+                raise PermissionError("Wallet changed before export.")
+            publish_new(Path(target),rb.canonical(result))
+            messagebox.showinfo("Reward review",
+                "Доказ збережено. Монети не нараховано.\nProof saved. No rewards issued.",parent=root)
+        except (OSError,ValueError,TypeError,RecursionError):
+            messagebox.showerror("Reward review",
+                "Перевірку відхилено / Reward review refused.",parent=root)
+
+    rewards=ttk.Frame(frame)
+    rewards.pack(fill="x",pady=4)
+    ttk.Button(rewards,text="ID ноди / Service ID",command=show_service).pack(side="left")
+    ttk.Button(rewards,text="Адреса винагороди / Reward address",
+               command=review_reward).pack(side="left",padx=5)
 
     ttk.Label(frame, text="Адреса одержувача / Recipient address").pack(anchor="w", pady=(10, 0))
     ttk.Entry(frame, textvariable=recipient).pack(fill="x")

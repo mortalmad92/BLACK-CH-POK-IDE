@@ -245,3 +245,13 @@ Use the local environment Python. The spending password is requested
 interactively, never sent to Chain. The Chain verifies both signatures and
 the independently retained challenge against a supplied review minute.
 No persistent enrollment, anti-Sybil proof, reward eligibility or minting.
+
+## Open the independent wallet cabinet
+
+Windows: double-click `start_wallet.bat` (or run `start_light_node.bat --wallet`).
+Linux/macOS: `sh start_wallet.sh`. The optional Tk GUI requires a Python
+installation with Tk and a graphical desktop; the headless node does not.
+The default wallet lives in a separate private BlackChpokLightWallet user
+profile. It is never generated automatically. The cabinet can copy the
+service ID and import an offline reward-address challenge, ask for explicit
+confirmation and export a signed proof. No live balance or reward is claimed.

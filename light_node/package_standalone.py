@@ -11,7 +11,7 @@ import zipfile
 
 FILES=(
     "README.md","pyproject.toml","requirements.txt","launch_light_node.py",
-    "start_light_node.bat","start_light_node.sh","package_standalone.py",".gitignore",
+    "start_light_node.bat","start_light_node.sh","start_wallet.bat","start_wallet.sh","package_standalone.py",".gitignore",
     "blackchpok_light/__init__.py","blackchpok_light/__main__.py",
     "blackchpok_light/cabinet.py","blackchpok_light/dht.py",
     "blackchpok_light/economics.py","blackchpok_light/file_io.py",

@@ -119,6 +119,54 @@ class StandaloneTests(unittest.TestCase):
             rb.validate_challenge(dict(expected,activation_authorized=True))
         self.assertFalse(rb.verify_binding(proof,expected_challenge=expected,finalized_minute=True))
 
+    def test_default_wallet_profile_separate_from_node_identity(self):
+        with tempfile.TemporaryDirectory() as folder:
+            profile=Path(folder)/"node"
+            with patch.object(service,"default_profile",return_value=profile):
+                path=service.default_wallet_key()
+                self.assertNotEqual(path.parent,profile)
+                self.assertFalse(path.exists())
+                self.assertFalse(profile.exists())
+                self.assertEqual(service.default_wallet_key(),path)
+
+    def test_reward_review_modal_wallet_change_blocks_before_unlock(self):
+        from blackchpok_light import cabinet,reward_binding as rb,wallet
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        with tempfile.TemporaryDirectory() as folder:
+            profile=Path(folder)/"node"
+            service_path=service.profile_key(profile)
+            identity=transport.load_key(service_path)
+            wallet_key=Ed25519PrivateKey.generate()
+            address=wallet.address(wallet_key)
+            challenge=rb.challenge(rb.public_hex(identity),address,minute=1)
+            selected=[address]
+            def confirm(_):
+                selected[0]="chpok1"+"0"*38
+                return True
+            with patch.object(wallet,"unlock") as unlock:
+                with self.assertRaises(PermissionError):
+                    cabinet.sign_reviewed_reward(Path(folder)/"wallet.pem",service_path,
+                        challenge,snapshot=lambda:selected[0],confirm=confirm,
+                        prompt_password=lambda:"synthetic password")
+                unlock.assert_not_called()
+
+    def test_reward_review_signs_with_actual_separate_local_keys(self):
+        from blackchpok_light import cabinet,reward_binding as rb,wallet
+        with tempfile.TemporaryDirectory() as folder:
+            profile=Path(folder)/"node"
+            service_path=service.profile_key(profile)
+            identity=transport.load_key(service_path)
+            wallet_path=Path(folder)/"wallet.pem"
+            password="synthetic wallet password"
+            address=wallet.create(wallet_path,password)
+            challenge=rb.challenge(rb.public_hex(identity),address,minute=1)
+            args=dict(snapshot=lambda:address,confirm=lambda _:True,
+                      prompt_password=lambda:password)
+            proof=cabinet.sign_reviewed_reward(wallet_path,service_path,challenge,**args)
+            self.assertTrue(rb.verify_binding(proof,expected_challenge=challenge,finalized_minute=1))
+            args["confirm"]=lambda _:False
+            self.assertIsNone(cabinet.sign_reviewed_reward(wallet_path,service_path,challenge,**args))
+
     def test_missing_profile_key_is_not_replaced_on_start(self):
         with tempfile.TemporaryDirectory() as folder:
             profile=Path(folder)/"profile"

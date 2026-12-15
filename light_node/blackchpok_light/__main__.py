@@ -59,7 +59,8 @@ def main(argv=None):
     discover.add_argument("--announce", action="store_true", help="Explicitly publish public endpoint hints")
 
     cabinet = commands.add_parser("wallet", help="Open independent review-only wallet cabinet")
-    cabinet.add_argument("--key", type=Path, required=True)
+    cabinet.add_argument("--key", type=Path, help="Default: separate OS wallet profile")
+    cabinet.add_argument("--service-key", type=Path, help="Existing service identity for reward review")
 
     for name in ("wallet-backup", "wallet-restore"):
         command = commands.add_parser(name, help="Copy a verified encrypted wallet without overwrite")
@@ -171,7 +172,11 @@ def main(argv=None):
                 raise PermissionError("Service identity mismatch.")
             print("Review-only reward destination; no payments or enrollment.")
             print(json.dumps(expected,indent=2,sort_keys=True))
-            if input("Type BIND to confirm the exact wallet and service identity: ")!="BIND":
+            try:
+                confirmed=input("Type BIND to confirm the exact wallet and service identity: ")
+            except EOFError:
+                return 2
+            if confirmed!="BIND":
                 return 2
             with warnings.catch_warnings():
                 warnings.simplefilter("error",getpass.GetPassWarning)
@@ -191,7 +196,10 @@ def main(argv=None):
 
         if args.command == "wallet":
             from .cabinet import run
-            return run(args.key)
+            from .service import default_wallet_key,default_profile
+            return run(args.key if args.key is not None else default_wallet_key(),
+                       service_path=args.service_key if args.service_key is not None
+                       else default_profile()/"service.key")
 
         if args.command in {"wallet-backup", "wallet-restore"}:
             import getpass

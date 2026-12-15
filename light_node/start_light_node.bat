@@ -6,7 +6,7 @@ set "PYTHONPATH="
 set "PYTHONHOME="
 set "VENV_PY=%~dp0.venv\Scripts\python.exe"
 set "MODE=%~1"
-if not "%MODE%"=="" if /i not "%MODE%"=="--setup" if /i not "%MODE%"=="--check" if /i not "%MODE%"=="--status" goto :usage
+if not "%MODE%"=="" if /i not "%MODE%"=="--setup" if /i not "%MODE%"=="--check" if /i not "%MODE%"=="--status" if /i not "%MODE%"=="--wallet" goto :usage
 if not "%~2"=="" goto :usage
 if exist "%VENV_PY%" goto :ready
 if exist "%~dp0.venv" goto :broken
@@ -59,6 +59,7 @@ if /i "%MODE%"=="--setup" exit /b 0
 :run
 if /i "%MODE%"=="--check" goto :check
 if /i "%MODE%"=="--status" goto :status
+if /i "%MODE%"=="--wallet" goto :wallet
 echo BLACK CHPOK Light Node - local reachability prototype
 echo CPU-only. Local loopback by default. Rewards and transfers are disabled.
 echo Press Ctrl+C to stop.
@@ -67,6 +68,10 @@ set "NODE_EXIT=%ERRORLEVEL%"
 if not "%NODE_EXIT%"=="0" echo [!] Node refused to start. Check the private profile and port availability.
 if not "%NODE_EXIT%"=="0" pause
 exit /b %NODE_EXIT%
+
+:wallet
+"%VENV_PY%" -I "%~dp0launch_light_node.py" wallet
+exit /b %ERRORLEVEL%
 
 :check
 "%VENV_PY%" -I "%~dp0launch_light_node.py" --check
@@ -100,5 +105,5 @@ if "%MODE%"=="" pause
 exit /b 2
 
 :usage
-echo Usage: start_light_node.bat [--setup ^| --check ^| --status]
+echo Usage: start_light_node.bat [--setup ^| --check ^| --status ^| --wallet]
 exit /b 2

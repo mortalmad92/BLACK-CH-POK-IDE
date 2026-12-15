@@ -23,9 +23,8 @@ def default_profile():
             else Path.home()/".local"/"share")/"blackchpok-light-node"
 
 
-def profile_key(data_dir=None):
-    """Create a new profile once. Never replace a missing/corrupt identity."""
-    path=Path(data_dir if data_dir is not None else default_profile()).absolute()
+def _private_profile(path):
+    path=Path(path).absolute()
     try:
         path.mkdir(mode=0o700,parents=True,exist_ok=False)
         created=True
@@ -35,10 +34,22 @@ def profile_key(data_dir=None):
     if (not stat.S_ISDIR(info.st_mode) or getattr(info,"st_file_attributes",0)&0x400
             or (os.name=="posix" and (info.st_uid!=os.getuid() or info.st_mode&0o077))):
         raise PermissionError("Expected private local node profile")
+    return path,created
+
+
+def profile_key(data_dir=None):
+    """Create a new profile once. Never replace a missing/corrupt identity."""
+    path,created=_private_profile(data_dir if data_dir is not None else default_profile())
     key=path/"service.key"
     if created:
         transport.init_key(key)
     return key
+
+
+def default_wallet_key():
+    """Separate wallet directory; never generate a spending key implicitly."""
+    directory,_=_private_profile(default_profile().with_name("BlackChpokLightWallet"))
+    return directory/"wallet.pem"
 
 
 def run_service(*,host,port,key_path=None,data_dir=None,emit):

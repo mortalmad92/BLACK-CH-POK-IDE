@@ -6,7 +6,7 @@ ROOT=$(pwd -P)
 unset PYTHONPATH PYTHONHOME
 PY="$ROOT/.venv/bin/python"
 MODE=${1:-}
-case "$MODE" in ""|--setup|--check|--status) ;; *) echo "Usage: sh start_light_node.sh [--setup | --check | --status]" >&2; exit 2;; esac
+case "$MODE" in ""|--setup|--check|--status|--wallet) ;; *) echo "Usage: sh start_light_node.sh [--setup | --check | --status | --wallet]" >&2; exit 2;; esac
 [ "$#" -le 1 ] || exit 2
 
 consent() {
@@ -48,6 +48,7 @@ case "$MODE" in
     --setup) exit 0;;
     --check) exec "$PY" -I "$ROOT/launch_light_node.py" --check;;
     --status) exec "$PY" -I "$ROOT/launch_light_node.py" status --check-lease;;
+    --wallet) exec "$PY" -I "$ROOT/launch_light_node.py" wallet;;
     *) echo "BlackChpok Light Node - CPU-only local prototype. Ctrl+C to stop."
        exec "$PY" -I "$ROOT/launch_light_node.py" start;;
 esac
