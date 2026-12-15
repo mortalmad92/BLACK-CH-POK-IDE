@@ -313,7 +313,8 @@ class NativeRuntime:
             with self._dispatch_guard(expected_model):
                 result = self.engine.generate(messages, params=settings, tools=tools,
                                              on_text=on_text, should_stop=_stop)
-            self._generation = result
+            if not settings.isolated_context:
+                self._generation = result
             payload = {
                 "text": result.text,
                 "tool_calls": result.tool_calls,
@@ -332,7 +333,7 @@ class NativeRuntime:
             self._record("generate",started,error="" if payload["finish_reason"] in ("stop","tool_calls","function_call") else str(payload["finish_reason"]))
             return payload
         except Exception as exc:
-            self._record("generate", started, error=str(exc))
+            self._record("generate", started, error=type(exc).__name__ if settings.isolated_context else str(exc))
             raise
         finally:
             self._leave()
@@ -388,12 +389,14 @@ class NativeRuntime:
                             reason = "cancelled"
                         if reason not in ("stop", "tool_calls", "function_call"):
                             calls = []
-                        self._generation = GenerationResult(
+                        generation = GenerationResult(
                             text="", tokens=chunk.tokens, stats=chunk.stats,
                             finish_reason=reason, tool_calls=calls, model=self.engine.model_path)
+                        if not settings.isolated_context:
+                            self._generation = generation
                         payload = {"done": True, "finish_reason": reason,
                                    "stats": chunk.stats.to_dict(), "tool_calls": calls,
-                                   "tokens": chunk.tokens, "model": self._generation.model}
+                                   "tokens": chunk.tokens, "model": generation.model}
                         if timed_out:
                             payload.update(timed_out=True, timeout_s=float(timeout))
                         break
@@ -414,7 +417,7 @@ class NativeRuntime:
             self._record("generate_stream", started, error="перервано")
             raise
         except Exception as exc:
-            self._record("generate_stream", started, error=str(exc))
+            self._record("generate_stream", started, error=type(exc).__name__ if settings.isolated_context else str(exc))
             raise
         finally:
             self._leave()
@@ -439,7 +442,7 @@ class NativeRuntime:
         messages, tools = model_request(grants, contract_digest=contract_digest, piece=piece)
         result = self.generate(messages,
             params=SamplingParams(temperature=0.1, max_tokens=max_output_tokens,
-                                  strict_output_reserve=True),
+                                  strict_output_reserve=True, isolated_context=True),
             tools=tools, timeout=timeout, should_stop=should_stop,
             expected_model=expected_model)
         if should_stop is not None and should_stop():

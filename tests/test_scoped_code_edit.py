@@ -84,10 +84,24 @@ class ScopedCodeEditTests(unittest.TestCase):
         self.assertEqual(args["expected_model"], "fixture.gguf")
         self.assertEqual(args["params"].max_tokens, 256)
         self.assertTrue(args["params"].strict_output_reserve)
+        self.assertTrue(args["params"].isolated_context)
         self.assertEqual(len(args["tools"]), 1)
         self.assertEqual(result["stats"]["prompt_tokens"], 123)
         self.assertEqual(result["patch"], self.patch())
         self.assertFalse(result["applied"])
+
+    def test_native_scoped_kv_clears_before_after_even_on_exception(self):
+        from blackchpok_ide.native.engine import NativeEngine, NativeInputError
+        context = SimpleNamespace(cache=object(), clear_cache=Mock())
+        with self.assertRaises(RuntimeError):
+            with NativeEngine._vision_cache_scope(context, False, isolated=True):
+                context.clear_cache.assert_called_once()
+                raise RuntimeError("fixture")
+        self.assertEqual(context.clear_cache.call_count, 2)
+        context.cache = None
+        with self.assertRaises(NativeInputError):
+            with NativeEngine._vision_cache_scope(context, False, isolated=True):
+                self.fail("Unverifiable cache isolation admitted")
 
     def test_native_worker_only_gets_approved_fragments_and_rejects_invalid_result(self):
         runtime = Mock()

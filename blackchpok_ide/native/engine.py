@@ -1180,11 +1180,17 @@ class NativeEngine:
 
     @staticmethod
     @contextmanager
-    def _vision_cache_scope(context,active):
+    def _vision_cache_scope(context,active,*,isolated=False):
+        # Scoped coding must not borrow the owner's cached prompt. This is
+        # logical KV cleanup, not physical VRAM zeroization or tenant isolation.
+        if isolated and context.cache is None:
+            raise NativeInputError("Scoped request cannot verify KV isolation")
         try:
+            if isolated:
+                context.clear_cache()
             yield
         finally:
-            if active:
+            if active or isolated:
                 context.clear_cache()
 
     def _generate_stream_locked(self, messages: list[dict] | str, *,
@@ -1241,7 +1247,8 @@ class NativeEngine:
             raise NativeInputError("Native prompt plus reserved output exceeds physical context")
         stats = GenerationStats(prompt_tokens=len(prompt_tokens))
         started = time.perf_counter()
-        with context._lock, self._vision_cache_scope(context,bool(image_blobs)):
+        with context._lock, self._vision_cache_scope(
+                context,bool(image_blobs),isolated=settings.isolated_context):
             context.reset_cancel()
             if should_stop is not None and should_stop():
                 stats.cancelled=True
