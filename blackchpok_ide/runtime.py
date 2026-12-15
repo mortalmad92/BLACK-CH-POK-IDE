@@ -28,7 +28,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -393,6 +393,25 @@ def managed_engine_download_supported() -> bool:
         # The upstream Ubuntu assets require glibc, not a musl runtime.
         return platform.libc_ver()[0].lower() == "glibc"
     return system in {"Windows", "Darwin"}
+
+
+def managed_engine_upgrade_supported() -> bool:
+    """POSIX publication deliberately supports fresh installations only."""
+    return platform.system() == "Windows" and managed_engine_download_supported()
+
+
+def managed_hardware_profile(profile: HardwareProfile) -> HardwareProfile:
+    """Do not budget GPU memory for a managed CPU-only server build."""
+    backend = ""
+    installed = engine_installed()
+    if installed:
+        try:
+            backend = (runtime_dir() / "backend.txt").read_text(encoding="utf-8").strip().lower()
+        except OSError:
+            pass
+    elif platform.system() == "Linux":
+        backend = "cpu"
+    return replace(profile, gpus=[]) if backend == "cpu" else profile
 
 
 def _asset_patterns(backend: str) -> list[str]:
@@ -1665,6 +1684,7 @@ def recovery_steps(profile: HardwareProfile | None,
     if profile is None:
         return plans
     # 1–2. Штатний план і зменшений контекст.
+    profile = managed_hardware_profile(profile)
     base = fit(profile, choice)
     plans.append(base.plan)
     for target in (8192, 4096):
@@ -1896,7 +1916,7 @@ class AutoLauncher:
                 self.error = f"Немає файлу моделі: {self.model_path}"
                 return False
 
-            plan = fit(self.profile, self.choice).plan
+            plan = fit(managed_hardware_profile(self.profile), self.choice).plan
             port = free_port(DEFAULT_PORT)
             config = ServerConfig(model_path=str(self.model_path), port=port, plan=plan)
             self.server = LocalServer(config)
