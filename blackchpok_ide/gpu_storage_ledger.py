@@ -11,8 +11,9 @@ from __future__ import annotations
 from contextlib import closing, contextmanager
 from pathlib import Path
 import sqlite3
+from uuid import uuid4
 
-from .codemesh_protocol import digest_value, integer
+from .codemesh_protocol import digest_value, integer, identifier
 from .gpu_weight_artifact import WeightArtifact
 
 # SQLite signed INTEGER; deliberately leave space for arithmetic.
@@ -35,7 +36,7 @@ class StorageLedger:
             db.execute("INSERT OR IGNORE INTO budget VALUES (1,0)")
             db.execute("""CREATE TABLE IF NOT EXISTS pieces (
                 artifact TEXT NOT NULL, model TEXT NOT NULL, idx INTEGER NOT NULL,
-                size INTEGER NOT NULL, peak INTEGER NOT NULL, state TEXT NOT NULL,
+                size INTEGER NOT NULL, peak INTEGER NOT NULL, state TEXT NOT NULL, reservation TEXT NOT NULL UNIQUE,
                 PRIMARY KEY(artifact,idx))""")
 
     @contextmanager
@@ -52,6 +53,7 @@ class StorageLedger:
 
     def _totals(self, db):
         ceiling = db.execute("SELECT ceiling FROM budget WHERE id=1").fetchone()[0]
+        integer(ceiling, 0, MAX_STORAGE)
         used = reserved = count = 0
         for size, peak, state in db.execute("SELECT size,peak,state FROM pieces"):
             integer(size, 1, MAX_STORAGE)
@@ -93,7 +95,7 @@ class StorageLedger:
         integer(free_bytes, 0, MAX_STORAGE)
         with self._write() as db:
             ceiling, used, reserved, count = self._totals(db)
-            if (not ceiling or count >= MAX_ROWS or peak_bytes > free_bytes
+            if (not ceiling or count >= MAX_ROWS or peak_bytes + reserved > free_bytes
                     or used+reserved+peak_bytes > ceiling):
                 raise PermissionError("Insufficient approved storage")
             existing = db.execute("SELECT DISTINCT artifact FROM pieces WHERE model=?",
@@ -106,28 +108,32 @@ class StorageLedger:
                 raise PermissionError("Chunk already reserved or stored")
             if len(rows)+1 >= len(artifact.chunks):
                 raise PermissionError("Ordinary node cannot retain complete artifact")
-            db.execute("INSERT INTO pieces VALUES (?,?,?,?,?,?)",
-                       (artifact.digest, artifact.model_digest, index, size, peak_bytes, "reserved"))
+            reservation = uuid4().hex
+            db.execute("INSERT INTO pieces VALUES (?,?,?,?,?,?,?)",
+                       (artifact.digest, artifact.model_digest, index, size, peak_bytes, "reserved", reservation))
+            return reservation
 
-    def mark_stored(self, artifact_digest, index, *, verified_and_staging_removed):
+    def mark_stored(self, artifact_digest, index, *, reservation, verified_and_staging_removed):
         """Trusted local assertion only, not a proof of file integrity."""
         digest_value(artifact_digest)
         integer(index, 0, MAX_ROWS-1)
+        identifier(reservation)
         if verified_and_staging_removed is not True:
             raise PermissionError("Verify durable bytes and remove staging first")
         with self._write() as db:
-            changed = db.execute("UPDATE pieces SET state='stored',peak=size WHERE artifact=? AND idx=? AND state='reserved'",
-                                 (artifact_digest,index)).rowcount
+            changed = db.execute("UPDATE pieces SET state='stored',peak=size WHERE artifact=? AND idx=? AND reservation=? AND state='reserved'",
+                                 (artifact_digest,index,reservation)).rowcount
             if changed != 1:
                 raise PermissionError("No pending reservation")
 
-    def release(self, artifact_digest, index, *, all_bytes_removed):
+    def release(self, artifact_digest, index, *, reservation, all_bytes_removed):
         digest_value(artifact_digest)
         integer(index, 0, MAX_ROWS-1)
+        identifier(reservation)
         if all_bytes_removed is not True:
             raise PermissionError("Reconcile and remove all owned bytes first")
         with self._write() as db:
-            changed = db.execute("DELETE FROM pieces WHERE artifact=? AND idx=?",
+            changed = db.execute("DELETE FROM pieces WHERE artifact=? AND idx=? AND reservation=?",
                                  (artifact_digest,index)).rowcount
             if changed != 1:
                 raise PermissionError("Unknown reservation")

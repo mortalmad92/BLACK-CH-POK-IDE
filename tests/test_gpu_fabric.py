@@ -363,24 +363,24 @@ class StorageLedgerTests(unittest.TestCase):
             path=Path(root)/"storage.sqlite"
             ledger=StorageLedger(path)
             def reserve(target,index,peak=6):
-                target.reserve(self.artifact,index,approved_digest=self.artifact.digest,
+                return target.reserve(self.artifact,index,approved_digest=self.artifact.digest,
                                peak_bytes=peak,free_bytes=100)
             with self.assertRaises(PermissionError):
                 reserve(ledger,0)
             ledger.set_limit(10)
-            reserve(ledger,0)
+            receipt=reserve(ledger,0)
             reopened=StorageLedger(path)
             self.assertEqual(reopened.snapshot()["reserved_bytes"],6)
             with self.assertRaises(PermissionError):
                 reserve(reopened,1)
-            reopened.mark_stored(self.artifact.digest,0,verified_and_staging_removed=True)
+            reopened.mark_stored(self.artifact.digest,0,reservation=receipt,verified_and_staging_removed=True)
             reserve(reopened,1)
             self.assertEqual(ledger.snapshot()["used_bytes"],3)
             self.assertEqual(ledger.snapshot()["reserved_bytes"],6)
             self.assertTrue(ledger.set_limit(0)["draining"])
             with self.assertRaises(PermissionError):
-                ledger.release(self.artifact.digest,0,all_bytes_removed=False)
-            ledger.release(self.artifact.digest,0,all_bytes_removed=True)
+                ledger.release(self.artifact.digest,0,reservation=receipt,all_bytes_removed=False)
+            ledger.release(self.artifact.digest,0,reservation=receipt,all_bytes_removed=True)
             self.assertEqual(ledger.snapshot()["reserved_bytes"],6)
 
     def test_duplicate_complete_artifact_and_unapproved_reservation_refused(self):
@@ -392,19 +392,19 @@ class StorageLedgerTests(unittest.TestCase):
             ledger.set_limit(2_000_000_000)
             def reserve(index,**kwargs):
                 args=dict(approved_digest=self.artifact.digest,peak_bytes=3,free_bytes=100)
-                ledger.reserve(self.artifact,index,**dict(args,**kwargs))
+                return ledger.reserve(self.artifact,index,**dict(args,**kwargs))
             with self.assertRaises(PermissionError):
                 reserve(0,approved_digest="f"*64)
             with self.assertRaises(PermissionError):
                 reserve(0,free_bytes=2)
-            reserve(0)
+            receipt=reserve(0)
             with self.assertRaises(PermissionError):
                 reserve(0)
             reserve(1)
             with self.assertRaises(PermissionError):
                 reserve(2)
             with self.assertRaises(PermissionError):
-                ledger.mark_stored(self.artifact.digest,0,verified_and_staging_removed=False)
+                ledger.mark_stored(self.artifact.digest,0,reservation=receipt,verified_and_staging_removed=False)
 
     def test_atomic_competing_reservations(self):
         from tempfile import TemporaryDirectory
@@ -429,6 +429,28 @@ class StorageLedgerTests(unittest.TestCase):
             with ThreadPoolExecutor(max_workers=2) as pool:
                 self.assertEqual(sorted(pool.map(reserve,(0,1))),[False,True])
             self.assertEqual(ledger.snapshot()["reserved_bytes"],3)
+
+    def test_stale_reservation_cannot_release_reassigned_chunk(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from blackchpok_ide.gpu_storage_ledger import StorageLedger
+        with TemporaryDirectory() as root:
+            ledger=StorageLedger(Path(root)/"storage.sqlite")
+            ledger.set_limit(20)
+            args=dict(approved_digest=self.artifact.digest,peak_bytes=3,free_bytes=100)
+            old=ledger.reserve(self.artifact,0,**args)
+            ledger.release(self.artifact.digest,0,reservation=old,all_bytes_removed=True)
+            new=ledger.reserve(self.artifact,0,**args)
+            self.assertNotEqual(old,new)
+            with self.assertRaises(PermissionError):
+                ledger.release(self.artifact.digest,0,reservation=old,all_bytes_removed=True)
+            with self.assertRaises(PermissionError):
+                ledger.mark_stored(self.artifact.digest,0,reservation=old,
+                                   verified_and_staging_removed=True)
+            self.assertEqual(ledger.snapshot()["reserved_bytes"],3)
+            ledger.mark_stored(self.artifact.digest,0,reservation=new,
+                               verified_and_staging_removed=True)
+            self.assertEqual(ledger.snapshot()["used_bytes"],3)
 
     def test_exact_range_rejects_full_body_wrong_offset_and_encoding(self):
         from blackchpok_ide.gpu_weight_artifact import verify_range_response
