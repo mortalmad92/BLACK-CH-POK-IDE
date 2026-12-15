@@ -15,6 +15,7 @@ from blackchpok_ide.codemesh_assembly import ByteEdit, assemble_file
 from blackchpok_ide.codemesh_delivery import (
     ChangedFile, DeliveryManifest, EditorFileState, preflight_delivery,
     revalidate_preflight, EditScope, ScopeContract, prepare_delivery,
+    prepare_recovery, assess_recovery,
 )
 
 D = "a" * 64
@@ -374,6 +375,91 @@ class DeliveryPreflightTests(unittest.TestCase):
             read_current=forbidden,editor_states=editor)
         self.assertEqual(result.files,())
         self.assertEqual(result.conflicts[0].reason,"preflight_mismatch")
+
+    def recovery_fixture(self):
+        delivery,current,staged,editor=self.fixture()
+        prepared=self.check(delivery,current,staged,editor)
+        blobs={}
+        record=prepare_recovery(delivery,prepared,workspace=WORKER,
+            expected_delivery_digest=delivery.digest,allowed_paths=tuple(editor),
+            read_current=current.get,editor_states=editor,save_blob=blobs.__setitem__,
+            read_blob=blobs.get)
+        def assess(**kwargs):
+            args=dict(workspace=WORKER,expected_recovery_digest=record.digest,
+                expected_delivery_digest=delivery.digest,allowed_paths=tuple(editor),
+                read_current=current.get,editor_states=editor,read_blob=blobs.get)
+            args.update(kwargs)
+            return assess_recovery(delivery,record,**args)
+        return delivery,current,staged,editor,blobs,assess
+
+    def test_recovery_distinguishes_before_mixed_and_after_without_writes(self):
+        delivery,current,staged,editor,blobs,assess=self.recovery_fixture()
+        self.assertEqual(assess().state,"all_before")
+        a,b=delivery.files
+        current[a.path]=staged[a.after]
+        self.assertEqual(assess().state,"mixed")
+        current[b.path]=staged[b.after]
+        self.assertEqual(assess().state,"all_after")
+
+    def test_recovery_refuses_conflicting_disk_and_dirty_editor(self):
+        delivery,current,staged,editor,blobs,assess=self.recovery_fixture()
+        a,b=delivery.files
+        current[a.path]=b"unrelated user edit"
+        editor[b.path]=EditorFileState(True,True,b.before,"revision")
+        result=assess()
+        self.assertEqual(result.state,"manual_review")
+        self.assertEqual(result.files[0].disk,"conflict")
+        self.assertEqual(result.files[1].editor,"dirty")
+
+    def test_recovery_identity_and_paths_checked_before_io(self):
+        delivery,current,staged,editor,blobs,assess=self.recovery_fixture()
+        def forbidden(_):
+            self.fail("unapproved recovery reached read adapter")
+        for args in (dict(workspace=D),dict(expected_recovery_digest=D),
+                     dict(allowed_paths=())):
+            with self.assertRaises(PermissionError):
+                assess(read_blob=forbidden,read_current=forbidden,**args)
+
+    def test_recovery_rejects_missing_or_tampered_backup(self):
+        delivery,current,staged,editor,blobs,assess=self.recovery_fixture()
+        a=delivery.files[0]
+        blobs[a.before]=b"tampered"
+        result=assess()
+        self.assertEqual(result.state,"recovery_storage_invalid")
+        self.assertEqual(result.files,())
+
+    def test_recovery_preparation_refuses_stale_preflight_before_storage(self):
+        from unittest.mock import Mock
+        delivery,current,staged,editor=self.fixture()
+        prepared=self.check(delivery,current,staged,editor)
+        current[delivery.files[0].path]=b"new local content"
+        save=Mock()
+        with self.assertRaises(PermissionError):
+            prepare_recovery(delivery,prepared,workspace=WORKER,
+                expected_delivery_digest=delivery.digest,allowed_paths=tuple(editor),
+                read_current=current.get,editor_states=editor,save_blob=save,read_blob=staged.get)
+        save.assert_not_called()
+
+    def test_recovery_preimage_budget_refuses_storage(self):
+        from unittest.mock import Mock,patch
+        delivery,current,staged,editor=self.fixture()
+        prepared=self.check(delivery,current,staged,editor)
+        save=Mock()
+        with patch("blackchpok_ide.codemesh_delivery.MAX_DELIVERY",20):
+            with self.assertRaises(PermissionError):
+                prepare_recovery(delivery,prepared,workspace=WORKER,
+                    expected_delivery_digest=delivery.digest,allowed_paths=tuple(editor),
+                    read_current=current.get,editor_states=editor,save_blob=save,read_blob=staged.get)
+        save.assert_not_called()
+
+    def test_recovery_preparation_requires_verified_storage_readback(self):
+        delivery,current,staged,editor=self.fixture()
+        prepared=self.check(delivery,current,staged,editor)
+        with self.assertRaises(OSError):
+            prepare_recovery(delivery,prepared,workspace=WORKER,
+                expected_delivery_digest=delivery.digest,allowed_paths=tuple(editor),
+                read_current=current.get,editor_states=editor,save_blob=lambda *_:None,
+                read_blob=lambda _:None)
 
     def test_mutable_inputs_are_not_accepted(self):
         delivery, current, staged, editor = self.fixture()
