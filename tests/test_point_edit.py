@@ -42,5 +42,17 @@ class PointEditTests(unittest.TestCase):
         self.assertEqual(pe.apply_changes(base, changes), b"y\r\ny\nz")
 
 
+    def test_exact_match_cannot_split_one_crlf_into_two_lines(self):
+        with self.assertRaises(ValueError):
+            pe.exact_changes(b"a\r\nb", "\n\n", "x")
+        with self.assertRaises(ValueError):
+            pe.apply_changes(b"a\r\nb", [(2, 3, b"")])
+
+    def test_append_keeps_original_bytes_and_uses_last_line_style(self):
+        base = pe.BOM + b"a\nb\r\nc"
+        self.assertEqual(pe.append_text(base, "d\ne"), base + b"\r\nd\r\ne\r\n")
+        self.assertEqual(pe.append_text(pe.BOM, "x"), pe.BOM + b"x\n")
+
+
 if __name__ == "__main__":
     unittest.main()

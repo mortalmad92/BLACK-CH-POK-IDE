@@ -32,6 +32,7 @@ GROUPS = {
         "test_codemesh_media_runtime.py",
         "test_codemesh_mixed.py",
         "test_codemesh_network.py",
+        "test_scoped_code_edit.py",
         "test_codemesh_privacy.py",
         "test_codemesh_reputation.py",
         "test_codemesh_sandbox.py",
