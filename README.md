@@ -10,13 +10,23 @@
 
 [English](README.md) · [Українська](README_UA.md)
 
-[Master roadmap and release gates (UA)](https://github.com/mortalmad92/BlackChpokIDE/blob/integration/design-and-blockchain/docs/MASTER_ROADMAP.md) · [Light Node prototype](light_node/README.md) · [Security architecture](docs/SECURITY_ARCHITECTURE.md)
+[Master roadmap and release gates (UA)](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/fix/live-case-workspace-binding-20261213/docs/MASTER_ROADMAP.md) · [Light Node prototype](light_node/README.md) · [Security architecture](docs/SECURITY_ARCHITECTURE.md)
 
-**Resume development:** read [AGENTS.md](AGENTS.md), the [current project status](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/integration/design-and-blockchain/docs/PROJECT_STATUS.md), then the relevant roadmap sections. Verify the recorded branch, commit and CI before continuing. [Coordination issue #17](https://github.com/mortalmad92/BLACK-CH-POK-IDE/issues/17) is the fallback pointer if this checkout is stale; no previous chat memory is required.
+**Resume development:** read [AGENTS.md](AGENTS.md), the [current project status](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/fix/live-case-workspace-binding-20261213/docs/PROJECT_STATUS.md), then the relevant roadmap sections. Verify the recorded branch, commit and CI before continuing. [Coordination issue #17](https://github.com/mortalmad92/BLACK-CH-POK-IDE/issues/17) is the fallback pointer if this checkout is stale; no previous chat memory is required.
 
-BLACKCHPOK IDE is an autonomous, local-first AI development environment designed to evolve into a unified platform for building software with collaborating AI agents and distributed computing. Its goal is to take a developer from an idea to a working, tested and reviewed product inside a single workspace — with control over code, context, permissions, computing resources and cost.
+**BLACK CH·POK IDE** is a local-first AI development environment with an ambitious goal: unite autonomous coding agents, personal AI models and a voluntary peer-to-peer computing network in one intuitive workspace. Build, test, review and evolve software using your own hardware — or request help from a network when you need more intelligence.
 
-**Development status:** this README describes the target product vision as well as existing capabilities. The local IDE and several experimental components exist; full remote agent workflows, confidential distributed computing, public network deployment, finalized settlement and production CHPOK functionality are not yet released. Features below labeled *Target* are requirements, not promises of current availability. The linked integration-branch roadmap is the authoritative development register; the default branch can lag behind it.
+The architecture combines three complementary AI capabilities:
+
+| Capability | Purpose |
+| --- | --- |
+| **Local AI** | Run your own model and work with local files and tools. |
+| **CodeMesh** | Delegate bounded tasks to independent agents running compatible models on other computers. |
+| **NeuralMesh** | Distribute the computation of one large model across many compatible computers. |
+
+A unified chat, owner-first resource scheduling and a proposed CHPOK service economy connect these capabilities. The long-term goal is to make advanced AI accessible to both powerful workstations and modest CPU-only computers, without requiring users to share resources.
+
+**Development status — active, not production-ready.** The local IDE and experimental components exist. NeuralMesh distributed inference, autonomous public model sharing, complete remote agent workflows, confidential execution, finalized CHPOK payments and exchange integration remain targets, not released services. The latest consolidated [development roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/fix/live-case-workspace-binding-20261213/docs/MASTER_ROADMAP.md) is tracked in [PR #45](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/45); the default branch may lag behind the candidate. No public network or financial activation is authorized.
 
 ## Contents
 
@@ -26,6 +36,7 @@ BLACKCHPOK IDE is an autonomous, local-first AI development environment designed
 - [The development experience](#the-development-experience)
 - [Target architecture](#target-architecture)
 - [Distributed intelligence and quality](#distributed-intelligence-and-quality)
+- [NeuralMesh: collective AI models](#neuralmesh-collective-ai-models)
 - [Security and privacy](#security--privacy)
 - [BlackChpok Chain and CHPOK](#blackchpok-chain-and-chpok)
 - [Light Node](#light-node)
@@ -66,17 +77,27 @@ The architecture targets Windows, Linux and macOS. Common protocol, wallet and c
 
 ## Execution modes
 
-*Target — the user selects the execution mode independently of whether they provide compute to others.*
+*Target — one workspace and chat history, three ways to work.*
 
-| Mode | How AI work is performed |
-| --- | --- |
-| Local Only | AI inference runs on the user's configured local models; no network compute purchases |
-| Hybrid | Local inference with explicitly authorized network assistance for suitable tasks |
-| Network Only | Main agent and specialized subagents run through the BlackChpok network; no mandatory local model, GPU, CUDA or local inference runtime |
+| Mode | Main agent | Optional network assistance |
+| --- | --- | --- |
+| Local Only | Your local model | Off; no network inference charges |
+| Hybrid | Your local model | CodeMesh **or** NeuralMesh, one at a time |
+| Network Only | A chosen network model | Direct network inference with a lightweight local tool controller; no local model or GPU required |
 
-Network Only is intended to make AI-assisted software development accessible on supported CPU-only computers. Users may obtain CHPOK through a future supported transfer or external deposit, agree to a bounded quote and request AI work without having to share hardware or earn tokens themselves. Exchange integration, deposits and real payments require separate release approval and are not currently offered.
+Choose a local model, open a project folder, create a chat and describe a task. In Hybrid, a compact selector beside the message field enables one type of network helper and its model list. The primary agent can delegate a scoped task through a tool, report which helper it uses and why, independently review the result and integrate accepted changes. No extra chat or mandatory configuration wizard.
 
-A separate opt-in **Compute Provider** mode will let owners offer spare compatible resources. Local work always has priority: sharing stops or yields when the owner needs the hardware, and a slot is not treated as released until the backend actually stops. Network Only never silently falls back to local inference; unavailable peers or insufficient budget must produce an honest waiting or blocked state while the editor remains available.
+Network Only is designed for users who want to purchase computing services without providing their own hardware. They may obtain CHPOK through a future supported transfer or exchange deposit and spend within a preapproved budget. A trusted local controller mediates tools and approvals; a remote model never receives unrestricted local file, terminal or desktop access. No silent fallback to a different model, privacy scope or local inference.
+
+### Owner-first resource sharing
+
+*Target — sharing is optional and independent of the chosen chat mode.*
+
+- Offer an already installed compatible model as a CodeMesh worker, reusing immutable weights when safe and isolating other users' inference sessions from personal files, prompts and memory.
+- Contribute only approved model parts or a separately authorized seed role to NeuralMesh. A persistent storage limit, starting at zero, controls the aggregate contribution; no fixed 1 GB allocation.
+- Automatically use spare GPU capacity **between the owner's requests** when sufficient memory, thermal and workload headroom exists. One provider compute mode at a time by default. No external GPU admission while the owner has an active task.
+- On a new owner request, stop accepting remote work, safely drain or hand it over, and release the required resources before local inference. Resume sharing when safe; never force the user to wait for an entire remote task or repeatedly reload models without benefit.
+- Compact settings and truthful status indicators show real use, available resources and verified rewards. Sharing is off by default; local work always comes first.
 
 ## The development experience
 
@@ -115,8 +136,12 @@ flowchart TD
     A --> M{Execution mode}
     M --> L[Local models]
     M --> N[Authorized network execution]
-    N --> D[CodeMesh: scoped task and artifact transfer]
+    N --> X{Select one network mode}
+    X --> D[CodeMesh: independent agents]
+    X --> F[NeuralMesh: one distributed model]
     D --> P[Compatible compute providers]
+    F --> Q[Verified partial weights and elastic GPU groups]
+    Q --> P
     P --> V[Independent code and visual verification]
     L --> V
     T --> V
@@ -143,6 +168,20 @@ The proposed Compute Marketplace uses discovery hints from DHT, signed capabilit
 
 Candidate generation, verification, accepted delivery and settlement are distinct states. Failed or rejected work must not be charged as accepted work; unused reservations are released under the agreed rules. A bounded repair loop can retry without exceeding the approved aggregate budget. Independent verification and explicit acceptance are required before production settlement.
 
+## NeuralMesh: collective AI models
+
+*Target — distributed inference, not a claim of physically unified VRAM.*
+
+NeuralMesh is intended to let compatible computers cooperate on one model too large for an individual participant. It is different from CodeMesh independent agents and from NEUROMESH persistent memory.
+
+- **Integrated model catalog:** choose approved model revisions directly in chat, view verified online contributors, executable coverage, active groups, reserves, availability, measured speed and request load. Green readiness requires an actually usable complete route; downloaded bytes alone are not enough.
+- **Partial-only provisioning:** ordinary workers and coordinators fetch only needed verified ranges or approved prepartitioned artifacts from Hugging Face or authorized peers. No automatic full-model download or reassembly. Full Seed is a separate voluntary, license-compliant role; Partial Seed distributes permitted cached pieces.
+- **Adaptive MicroShard:** automatic allocation inside the user's host-wide storage grant, accounting for cached, reserved and staged bytes. Transport chunks are distinct from executable layers, tensors or expert partitions; supported runtime partitioning is required.
+- **Measured scheduling:** prioritize real GPU/RAM capacity, disk performance, peer throughput, RTT, reliability and compatibility rather than geographic proximity alone. Prefer suitable SSD/NVMe storage for hot work and independent failure domains for reserves.
+- **Elastic groups:** form additional complete serving groups when demand and capacity justify them, isolate concurrent user sessions, apply fair queues, and consolidate or recover groups when participants leave. Recovery may use compatible hot, warm or cold reserves and locally journaled accepted output; if no safe route remains, pause rather than silently downgrade.
+
+The current development candidate has review-only placement, measurement, weight verification and resource-accounting foundations. Real distributed model execution, partial-download integration, private cross-host inference, live catalog and physical acceptance remain open.
+
 ## Security & Privacy
 
 *Existing foundations and mandatory target safeguards.*
@@ -157,13 +196,23 @@ The chain and wallet design requires standard cryptography, protected keys, auth
 
 ## BlackChpok Chain and CHPOK
 
-*Target — utility-based economic coordination; no live market or production settlement is claimed.*
+*Target — a utility economy for verified AI services; no live market or production settlement is claimed.*
 
-The independent BlackChpok Chain is intended to support shared wallet identity, finalized state, authenticated RPC and verifiable service settlement across the ecosystem. **CHPOK** is designed as a utility unit for obtaining authorized computing services, not a promise of investment returns.
+BlackChpok Chain is intended to coordinate shared wallet identity, finalized ledger state, authenticated RPC and accepted-service settlement. CHPOK is designed as a unit of payment for authorized computing services, not a promise of investment returns.
 
-The user will see available and reserved balance, signed cost estimates, aggregate spending limits, accepted usage, released reservations and transaction receipts. Compute providers may receive payment for independently verified, accepted work. User-funded payments transfer existing units rather than creating new issuance. Separately proposed protocol incentives require independent service evidence and a bounded issuance policy.
+**Circulation:** a consumer spends existing CHPOK → funds are reserved under an agreed quote → verified work is accepted → eligible providers receive payment → providers spend or transfer those same units. A future exchange integration may allow external acquisition and withdrawal, subject to legal, security and liquidity checks.
 
-The roadmap proposes a lifetime cap of 21 million CHPOK, inclusive of historical issuance, and a 20-protocol-year allocation framework for compute and light-network incentives. The proposed economics, fee structure, consensus rules and activation remain subject to simulation, audit and explicit governance approval. No guaranteed rewards, price, exchange listing or deposit availability.
+| Provider role | Proposed payable service |
+| --- | --- |
+| CodeMesh | Accepted independent inference or task results |
+| NeuralMesh | Verified useful computation in an accepted complete result |
+| Full / Partial Seed | Unique verified useful delivery of permitted weights |
+| Storage / reserve | Necessary verified retention or availability under a separately funded contract |
+| Light Node / verifier | Independently verified network or review service |
+
+Configured disk capacity, idle hardware, online time alone and failed or duplicate computation do not generate automatic rewards. Pricing must account for verified accepted work, with signed quotes, aggregate caps, atomic reservations, bounded fees, refund of unused funds, replay protection and conservation. A reserve or recovery service must have its own explicit funding, rather than creating tokens or secretly charging a buyer.
+
+The roadmap retains a proposed lifetime cap of 21 million CHPOK, including historical issuance, and a historical 20-protocol-year allocation proposal; neither establishes live monetary policy. The unified service economy requires supply and ledger audit, economic simulation and separate governance approval of any tariffs, fees, issuance or incentives. No guaranteed income, price, exchange listing or liquidity.
 
 ## Light Node
 
@@ -200,8 +249,8 @@ There is no single RAM or VRAM requirement that fits every model. Check the size
 2. Clone the repository and enter the project directory:
 
    ~~~bash
-   git clone https://github.com/mortalmad92/BlackChpokIDE.git
-   cd BlackChpokIDE
+   git clone https://github.com/mortalmad92/BLACK-CH-POK-IDE.git
+   cd BLACK-CH-POK-IDE
    ~~~
 
 3. Run the installer:
@@ -230,8 +279,8 @@ On first launch, the setup wizard detects hardware and offers to install missing
 2. Clone the repository:
 
    ~~~bash
-   git clone https://github.com/mortalmad92/BlackChpokIDE.git
-   cd BlackChpokIDE
+   git clone https://github.com/mortalmad92/BLACK-CH-POK-IDE.git
+   cd BLACK-CH-POK-IDE
    ~~~
 
 3. Create and activate a virtual environment, then install dependencies:
@@ -293,7 +342,7 @@ Actual capabilities depend on the selected model and backend. Tool calling, cont
 
 ## Roadmap and release status
 
-The [Master Roadmap](https://github.com/mortalmad92/BlackChpokIDE/blob/integration/design-and-blockchain/docs/MASTER_ROADMAP.md) defines implementation evidence and release gates. The engineering sequence is S0 baseline and containment; S1 local agent and integrated UX; S2 complete remote code workflow; S3 multimodal execution; S4 distributed scale; S5 confidential execution; S6 chain, wallets and Light Node; S7 final integrated acceptance. Release requires real-model, platform, network, resource, recovery and security evidence — not simply more tests or a larger codebase.
+The [Master Roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/fix/live-case-workspace-binding-20261213/docs/MASTER_ROADMAP.md) defines implementation evidence and release gates. The engineering sequence is S0 baseline and containment; S1 local agent and integrated UX; S2 complete remote code workflow; S3 multimodal execution; S4 distributed scale; S5 confidential execution; S6 chain, wallets and Light Node; S7 final integrated acceptance. Release requires real-model, platform, network, resource, recovery and security evidence — not simply more tests or a larger codebase.
 
 **Mainnet, real rewards, public relay, live transfers and migration are not authorized.** The final product vision does not establish current production readiness or a release date.
 
