@@ -1,7 +1,8 @@
 # CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
 # Scope: LIGHT-01/05 exclusive service identity publication, verified private reads, endpoint admission, absolute I/O deadlines and reachability monitor.
 # Pass 91: explicit IPv4/IPv6 bind family, bounded reads, shared connect/benchmark budget.
-# Remaining: OS DNS/connect deadline, public listener admission and real network acceptance.
+# Pass 148: shared resolver/connect deadline, bounded DNS worker and local-only listener admission.
+# Remaining: OS resolver cancellation, NAT/relay, firewall and physical network acceptance.
 """Standalone challenge/response transport prototype for BlackChpok Light Node.
 
 Proof of possession and point-in-time reachability only. This is not DHT,
@@ -14,12 +15,14 @@ import hashlib
 import ipaddress
 import os
 from pathlib import Path
+import queue
 import re
 import secrets
 import socket
 import socketserver
 import stat
 import statistics
+import threading
 import time
 
 from cryptography.hazmat.primitives import serialization
@@ -33,6 +36,11 @@ BENCH_RESPONSE = b"BCB2"
 BENCH_BYTES = 64 * 1024
 BENCH_DOMAIN = b"BLACKCHPOK:LIGHT:LINK-BENCH:TEST:v1\x00"
 TIMEOUT = 3.0
+MAX_CONNECT_CANDIDATES = 16
+_DNS_SLOT = threading.BoundedSemaphore(1)
+_PRIVATE_V4 = tuple(ipaddress.ip_network(cidr) for cidr in
+                    ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"))
+_PRIVATE_V6 = ipaddress.ip_network("fc00::/7")
 
 
 def _remaining(deadline):
@@ -56,9 +64,100 @@ def _validate_endpoint(host, port, *, bind=False):
             address = ipaddress.ip_address(host)
         except ValueError as exc:
             raise ValueError("Listener requires an explicit IP address.") from exc
+        # This unauthenticated-listener prototype is intentionally restricted
+        # to explicit local interfaces. Private bind is not a firewall guarantee.
+        local = (address.is_loopback or
+                 (address.version == 4 and any(address in net for net in _PRIVATE_V4)) or
+                 (address.version == 6 and (address in _PRIVATE_V6 or address.is_link_local)))
+        if not local:
+            raise ValueError("Prototype listener requires loopback or an explicit private LAN address.")
         return str(address), socket.AF_INET6 if address.version == 6 else socket.AF_INET
     # DNS names may be explicitly configured, but are never imported from DHT.
     return host, None
+
+
+def _resolve_candidates(host, port, deadline):
+    """Use one bounded resolver slot; a hung OS DNS call cannot multiply threads."""
+    _remaining(deadline)
+    # Plain numeric addresses need no OS DNS resolver. In particular, local
+    # probes remain possible while an unrelated DNS lookup is stuck.
+    try:
+        numeric = ipaddress.ip_address(host) if "%" not in host else None
+    except ValueError:
+        numeric = None
+    if numeric is not None:
+        family = socket.AF_INET if numeric.version == 4 else socket.AF_INET6
+        address = (str(numeric), port) if numeric.version == 4 else (str(numeric), port, 0, 0)
+        return [(family, socket.SOCK_STREAM, socket.IPPROTO_TCP, address)]
+    slot = _DNS_SLOT
+    if not slot.acquire(blocking=False):
+        raise TimeoutError("Previous endpoint resolution has not retired.")
+    result = queue.Queue(maxsize=1)
+
+    def resolve():
+        try:
+            entries = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM,
+                                         proto=socket.IPPROTO_TCP)
+            candidates = []
+            seen = set()
+            for family, kind, proto, _name, address in entries[:MAX_CONNECT_CANDIDATES * 4]:
+                if family not in (socket.AF_INET, socket.AF_INET6) or kind != socket.SOCK_STREAM:
+                    continue
+                entry = (family, kind, proto, address)
+                if entry not in seen:
+                    seen.add(entry)
+                    candidates.append(entry)
+                if len(candidates) >= MAX_CONNECT_CANDIDATES:
+                    break
+            if not candidates:
+                raise OSError("No TCP endpoint resolved.")
+            outcome = (True, candidates)
+        except Exception as exc:
+            outcome = (False, exc)
+        finally:
+            slot.release()
+        # Publish only after releasing the slot, so an immediate second probe
+        # does not spuriously see the completed resolver as still busy.
+        result.put_nowait(outcome)
+
+    try:
+        threading.Thread(target=resolve, daemon=True, name="light-peer-resolver").start()
+    except BaseException:
+        slot.release()
+        raise
+    try:
+        ok, value = result.get(timeout=_remaining(deadline))
+    except queue.Empty as exc:
+        raise TimeoutError("Endpoint resolution deadline expired.") from exc
+    _remaining(deadline)
+    if not ok:
+        raise OSError("Endpoint resolution failed.") from value
+    return value
+
+
+def _connect_deadline(host, port, deadline):
+    """All address attempts share one absolute deadline, including resolution."""
+    candidates = _resolve_candidates(host, port, deadline)
+    last_error = None
+    for family, kind, proto, address in candidates:
+        _remaining(deadline)
+        sock = None
+        try:
+            sock = socket.socket(family, kind, proto)
+            sock.settimeout(_remaining(deadline))
+            sock.connect(address)
+            _remaining(deadline)
+            return sock
+        except OSError as exc:
+            last_error = exc
+            if sock is not None:
+                sock.close()
+        except BaseException:
+            if sock is not None:
+                sock.close()
+            raise
+    _remaining(deadline)
+    raise OSError("No resolved endpoint connected.") from last_error
 
 
 def _read_exact(sock, count, *, deadline=None):
@@ -149,7 +248,7 @@ def probe(host: str, port: int, expected_public: str) -> dict:
     nonce = secrets.token_bytes(32)
     start = time.monotonic()
     deadline=start+TIMEOUT
-    with socket.create_connection((host, port), timeout=_remaining(deadline)) as sock:
+    with _connect_deadline(host, port, deadline) as sock:
         sock.settimeout(_remaining(deadline))
         sock.sendall(REQUEST + nonce)
         response = _read_exact(sock, 100, deadline=deadline)
@@ -213,7 +312,7 @@ def benchmark(host: str, port: int, expected_public: str, attempts: int = 3) -> 
             observed = probe(host, port, expected_public)
             nonce = secrets.token_bytes(32)
             deadline = time.monotonic() + TIMEOUT
-            with socket.create_connection((host, port), timeout=_remaining(deadline)) as sock:
+            with _connect_deadline(host, port, deadline) as sock:
                 start = time.monotonic()
                 sock.settimeout(_remaining(deadline))
                 sock.sendall(BENCH_REQUEST + nonce)

@@ -32,8 +32,13 @@ In another terminal use the public identity printed by init or serve:
 
 The service also holds a fixed exclusive loopback port 39932 for its lifetime, blocking cooperating duplicate instances across installation paths and OS users within one network namespace. This is not hardware attestation and cannot prevent modified clients or VMs.
 
-The server binds to loopback unless an explicit LAN interface is selected
-with --host. For a two-PC test use the actual LAN address on serve and probe.
+The server binds to loopback unless an explicit private LAN interface is selected
+with --host. Wildcard, multicast and public listener addresses are refused.
+For a two-PC test use the actual private LAN address on serve and probe.
+Private binding does not guarantee firewall, VPN or router isolation.
+Each peer observation shares a deadline across DNS, address attempts and I/O.
+If an OS DNS request hangs, the caller times out and no replacement resolver
+thread is started until the first one retires. This is not OS DNS cancellation.
 Do not publish the prototype on the Internet. It is sequential and bounded,
 not a production denial-of-service-resistant service. The signed response
 authenticates the pinned service key, not a secure encrypted channel or a

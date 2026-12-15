@@ -492,7 +492,7 @@ class DhtDatagramAdmissionTests(unittest.TestCase):
 class LightEndpointAdmissionTests(unittest.TestCase):
     def test_invalid_hosts_are_rejected_without_connecting(self):
         public = transport.public_hex(Ed25519PrivateKey.generate())
-        with patch.object(transport.socket, "create_connection") as connect:
+        with patch.object(transport, "_connect_deadline") as connect:
             for host in ("", "127.0.0.1\n", "http://localhost", "user@localhost", "[::1]"):
                 with self.subTest(host=repr(host)):
                     with self.assertRaises(ValueError):
@@ -528,6 +528,77 @@ class LightEndpointAdmissionTests(unittest.TestCase):
                 server.shutdown()
                 thread.join(3)
             self.assertFalse(thread.is_alive())
+
+    def test_bind_rejects_public_wildcard_and_multicast_before_socket_creation(self):
+        key = Ed25519PrivateKey.generate()
+        with patch.object(transport.socketserver.TCPServer, "__init__") as bind:
+            for host in ("0.0.0.0", "::", "203.0.113.1", "2001:db8::1",
+                         "224.0.0.1", "ff02::1"):
+                with self.subTest(host=host), self.assertRaises(ValueError):
+                    transport.make_server(host, 0, key)
+            bind.assert_not_called()
+
+    def test_expired_resolution_does_not_start_a_worker(self):
+        import time
+        with patch.object(transport.threading, "Thread") as worker:
+            with self.assertRaises(TimeoutError):
+                transport._resolve_candidates("fixture.invalid", 39931, time.monotonic() - 1)
+            worker.assert_not_called()
+
+    def test_stalled_resolver_is_bounded_and_cannot_spawn_replacements(self):
+        import time
+        entered = threading.Event()
+        release = threading.Event()
+        slot = threading.BoundedSemaphore(1)
+
+        def resolve(*args, **kwargs):
+            entered.set()
+            release.wait(3)
+            return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP,
+                     "", ("127.0.0.1", 39931))]
+
+        with patch.object(transport, "_DNS_SLOT", slot), \
+             patch.object(transport.socket, "getaddrinfo", side_effect=resolve) as lookup:
+            try:
+                with self.assertRaises(TimeoutError):
+                    transport._resolve_candidates("fixture.invalid", 39931,
+                                                  time.monotonic() + 0.1)
+                self.assertTrue(entered.wait(1))
+                with self.assertRaises(TimeoutError):
+                    transport._resolve_candidates("fixture.invalid", 39931,
+                                                  time.monotonic() + 1)
+                lookup.assert_called_once()
+            finally:
+                release.set()
+                self.assertTrue(slot.acquire(timeout=2))
+                slot.release()
+
+    def test_numeric_loopback_needs_no_resolver_slot(self):
+        import time
+        slot = threading.BoundedSemaphore(1)
+        slot.acquire()
+        with patch.object(transport, "_DNS_SLOT", slot), \
+             patch.object(transport.socket, "getaddrinfo") as lookup:
+            self.assertEqual(transport._resolve_candidates("127.0.0.1", 39931,
+                             time.monotonic() + 1)[0][-1], ("127.0.0.1", 39931))
+            lookup.assert_not_called()
+        slot.release()
+
+    def test_failed_address_is_closed_before_next_attempt(self):
+        import time
+        from unittest.mock import Mock
+        first, second = Mock(), Mock()
+        first.connect.side_effect = OSError("fixture")
+        addresses = [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, ("127.0.0.1", 1)),
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, ("127.0.0.1", 2)),
+        ]
+        with patch.object(transport, "_resolve_candidates", return_value=addresses), \
+             patch.object(transport.socket, "socket", side_effect=[first, second]):
+            self.assertIs(transport._connect_deadline("fixture.invalid", 39931,
+                                                     time.monotonic() + 1), second)
+        first.close.assert_called_once()
+        second.close.assert_not_called()
 
     def test_bind_rejects_dns_name_and_invalid_port(self):
         key = Ed25519PrivateKey.generate()
