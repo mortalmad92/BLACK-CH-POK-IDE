@@ -389,8 +389,9 @@ class FirstRunWizard(tk.Toplevel):
     def _detect(self) -> None:
         try:
             profile = hw.detect()
-            choice = hw.recommend(profile)
-            fitted = hw.fit(profile, choice)
+            planning_profile = rt.managed_hardware_profile(profile)
+            choice = hw.recommend(planning_profile)
+            fitted = hw.fit(planning_profile, choice)
         except Exception as exc:  # noqa: BLE001 - показуємо проблему, не падаємо
             self._ui(self._fail, f"Не вдалось визначити залізо: {exc}")
             return
@@ -411,8 +412,9 @@ class FirstRunWizard(tk.Toplevel):
             text=f"{gpu.name} · {gpu.vram_gb:.0f} ГБ VRAM" if gpu and gpu.vram_gb
             else "інтегрована або відсутня (працюватиме CPU)")
         self.hw_rows["disk"].configure(text=f"{profile.disk_free_gb:.0f} ГБ")
+        planning_profile = rt.managed_hardware_profile(profile)
         self.hw_rows["budget"].configure(
-            text=f"{profile.usable_gb:.0f} ГБ (режим: {profile.backend.upper()})")
+            text=f"{planning_profile.usable_gb:.0f} ГБ (режим: {planning_profile.backend.upper()})")
 
         size_gb = choice.approx_gb
         speed = {"gpu": "повністю на GPU", "hybrid": "частково на GPU",
@@ -426,7 +428,7 @@ class FirstRunWizard(tk.Toplevel):
         options = []
         self._option_map: dict[str, hw.ModelChoice] = {}
         for candidate in hw.MODEL_CATALOG:
-            fit = hw.fit(profile, candidate)
+            fit = hw.fit(planning_profile, candidate)
             label = f"{candidate.label} — {candidate.approx_gb:.1f} ГБ ({fit.speed})"
             options.append(label)
             self._option_map[label] = candidate
@@ -466,7 +468,7 @@ class FirstRunWizard(tk.Toplevel):
         if chosen is None:
             return
         self.choice = chosen
-        fitted = hw.fit(self.profile, chosen)
+        fitted = hw.fit(rt.managed_hardware_profile(self.profile), chosen)
         speed = {"gpu": "повністю на GPU", "hybrid": "частково на GPU",
                  "cpu": "на CPU (повільно)"}[fitted.speed]
         self.model_label.configure(text=f"{chosen.label} · {chosen.approx_gb:.1f} ГБ")
@@ -704,7 +706,7 @@ class FirstRunWizard(tk.Toplevel):
         if not (rt.engine_installed() or rt.managed_engine_download_supported()):
             self._set_stage(i18n.tr("setup.runtime_unavailable"), error=True)
             return
-        if not hw.fit(self.profile, self.choice).fits_memory:
+        if not hw.fit(rt.managed_hardware_profile(self.profile), self.choice).fits_memory:
             self._set_stage(i18n.tr("setup.memory_unavailable"), error=True)
             return
         self.show_step("model")
@@ -735,7 +737,7 @@ class FirstRunWizard(tk.Toplevel):
             choice = self.choice
             target = hub.models_dir() / hub.safe_filename(choice.filename)
             fresh = hw.detect(path=target.parent, force=True)
-            if not hw.fit(fresh, choice).fits_memory:
+            if not hw.fit(rt.managed_hardware_profile(fresh), choice).fits_memory:
                 raise RuntimeError(i18n.tr("setup.memory_unavailable"))
             if not target.exists() and fresh.disk_free_gb < choice.approx_gb * 1.5:
                 raise RuntimeError(i18n.tr("setup.disk_unavailable"))
@@ -757,8 +759,14 @@ class FirstRunWizard(tk.Toplevel):
             if self._cancelled:
                 return
 
+            # The selected release may have fallen back to CPU. Recheck before
+            # downloading a model sized for a GPU the installed build cannot use.
+            fresh = hw.detect(path=target.parent, force=True)
+            if not hw.fit(rt.managed_hardware_profile(fresh), choice).fits_memory:
+                raise RuntimeError(i18n.tr("setup.memory_unavailable"))
+            if not target.exists() and fresh.disk_free_gb < choice.approx_gb * 1.5:
+                raise RuntimeError(i18n.tr("setup.disk_unavailable"))
             self._stage = "download"
-            target = hub.models_dir() / hub.safe_filename(self.choice.filename)
             self._ui(self._stage_text,
                      f"Завантажую {self.choice.label} ({self.choice.approx_gb:.1f} ГБ)…")
             if not target.exists():
@@ -779,8 +787,8 @@ class FirstRunWizard(tk.Toplevel):
                 return
             self._stage = "start"
             self._ui(self._stage_text, "Запускаю модель…")
-            fresh = hw.detect()
-            fitted = hw.fit(fresh, self.choice)
+            fresh = hw.detect(path=target.parent, force=True)
+            fitted = hw.fit(rt.managed_hardware_profile(fresh), self.choice)
             if not fitted.fits_memory:
                 raise RuntimeError("Недостатньо доступної пам'яті для запуску моделі.")
             plan = fitted.plan
