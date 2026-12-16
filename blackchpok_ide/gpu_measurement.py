@@ -154,9 +154,12 @@ def measured_preview(policy, *, observations, approved_keys, expected_challenge,
         devices.append(replace(device, admitted=False) if obs.owner_busy else device)
         evidence.append({"observation": asdict(obs), "key": key, "signature": signature})
     premium_reviews = []
+    premium_evidence = []
     if type(premium_offers) is not tuple or len(premium_offers) > MAX_DEVICES:
         raise ValueError("Expected bounded premium offer roster")
     if premium_offers:
+        if not policy.distributed:
+            raise PermissionError("Per-second premium offers require distributed assistance")
         if type(approved_assessors) is not dict or type(approved_premium_caps) is not dict:
             raise ValueError("Trusted assessor and buyer price cap required")
         digest_value(expected_benchmark)
@@ -177,11 +180,21 @@ def measured_preview(policy, *, observations, approved_keys, expected_challenge,
                 signature=signature, expected_challenge=expected_challenge,
                 expected_benchmark=expected_benchmark, workload=workload,
                 now=now, approved_rate_cap=approved_premium_caps[q.device_id]))
+            premium_evidence.append({"qualification": asdict(q), "assessor": key,
+                                     "signature": signature, "approved_cap": approved_premium_caps[q.device_id]})
             reviewed.add(q.device_id)
     result = preview(policy, devices=tuple(devices), **preview_inputs)
-    # Wrap rather than alter the exact preview consumed by the payment reviewer.
-    report = {"preview": result, "measurement_digest": commitment(
-        "gpu-measurement-roster-v1", evidence), "challenge": expected_challenge,
+    measurement_digest = commitment("gpu-measurement-roster-v1", evidence)
+    # Bind the payable preview to the exact measured quote, including assessor
+    # evidence and the buyer-approved cap. A raw roster preview cannot stand in.
+    binding = commitment("gpu-measured-quote-v1", {
+        "measurement_digest": measurement_digest, "challenge": expected_challenge,
+        "reviewed_at": now, "premium_evidence": premium_evidence})
+    result = dict(result, measurement_binding=binding)
+    del result["preview_digest"]
+    result["preview_digest"] = commitment("hybrid-assistance-preview-v1", result)
+    report = {"preview": result, "measurement_digest": measurement_digest,
+        "challenge": expected_challenge,
         "reviewed_at": now, "execution_authorized": False,
         "reservation_authorized": False, "spend_authorized": False}
     if premium_reviews:
