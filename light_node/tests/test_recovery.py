@@ -66,3 +66,59 @@ class RecoveryTests(unittest.TestCase):
                 self.assertEqual(service.run_service(host="127.0.0.1",port=0,
                                  data_dir=profile,emit=emit,stop_event=event),0)
             self.assertEqual(identities[0], identities[1])
+
+    def test_real_process_kill_and_restart_preserves_key(self):
+        import json
+        import queue
+        import subprocess
+        import sys
+        launcher = Path(__file__).resolve().parents[1]/"launch_light_node.py"
+        with tempfile.TemporaryDirectory() as path:
+            profile = Path(path)/"profile"
+            identities = []
+            for _ in range(2):
+                proc = subprocess.Popen([sys.executable,"-I",str(launcher),"start",
+                                         "--data-dir",str(profile),"--host","127.0.0.1"],
+                                        stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                                        text=True)
+                output = queue.Queue()
+                reader = threading.Thread(target=lambda:output.put(proc.stdout.readline()),daemon=True)
+                reader.start()
+                try:
+                    report = json.loads(output.get(timeout=15))
+                    self.assertEqual(report["status"],"REACHABILITY_SERVICE_RUNNING")
+                    identities.append(report["service_public"])
+                    self.assertEqual(transport.probe("127.0.0.1",report["port"],identities[-1])
+                                     ["status"],"REACHABILITY_VERIFIED")
+                finally:
+                    proc.kill()
+                    proc.wait(timeout=10)
+                    reader.join(5)
+                    proc.stdout.close()
+            self.assertEqual(identities[0],identities[1])
+
+    def test_shared_config_does_not_accept_public_bind_or_extra_fields(self):
+        import importlib.util
+        import json
+        launcher = Path(__file__).resolve().parents[1]/"launch_light_node.py"
+        spec = importlib.util.spec_from_file_location("light_launcher",launcher)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as path:
+            root=Path(path)
+            config=root/"node_config.json"
+            config.write_text(json.dumps(dict(host="127.0.0.1",port=39931,mesh_scope="a"*64)))
+            for mode in ("start","gui"):
+                args=module.configured_args(root,[mode])
+                self.assertEqual(args,[mode,"--host","127.0.0.1","--port","39931","--mesh-scope","a"*64])
+            config.write_text(json.dumps(dict(host="0.0.0.0",port=39931,mesh_scope=None)))
+            with self.assertRaises(ValueError):
+                module.configured_args(root,["start"])
+
+    def test_batch_routes_have_unique_labels(self):
+        root=Path(__file__).resolve().parents[1]
+        script=(root/"start_light_node.bat").read_text()
+        labels=[line for line in script.splitlines() if line.startswith(":")]
+        self.assertEqual(len(labels),len(set(labels)))
+        self.assertIn('if /i "%MODE%"=="--gui" goto :gui',script)
+        self.assertIn('if /i "%MODE%"=="--wallet" goto :wallet',script)

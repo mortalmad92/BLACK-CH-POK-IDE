@@ -88,6 +88,17 @@ class ContactRecovery:
         return body["generation"], records
 
     def restore(self):
+        # The host lease is held; remove only abandoned private staging files.
+        # Bound work at startup, never touch service keys or wallet material.
+        import re
+        import itertools
+        for candidate in itertools.islice(self.profile.glob(".contact-stage-*"), 32):
+            if re.fullmatch(r"\.contact-stage-[a-z0-9_]{8}", candidate.name):
+                try:
+                    _regular(candidate.lstat(), True)
+                    candidate.unlink()
+                except OSError:
+                    pass
         candidates = []
         for slot in (0, 1):
             try:

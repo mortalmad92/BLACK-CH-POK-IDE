@@ -2,6 +2,8 @@
 from __future__ import annotations
 import queue
 import threading
+import time
+from . import metrics
 from .service import run_service
 
 def run(*, data_dir=None, host="127.0.0.1", port=39931, mesh_scope=None):
@@ -12,14 +14,17 @@ def run(*, data_dir=None, host="127.0.0.1", port=39931, mesh_scope=None):
     except tk.TclError as exc:
         raise RuntimeError("Desktop unavailable; use headless mode") from exc
     root.title("BLACK CHPOK · Light Node")
-    root.geometry("580x340")
-    root.minsize(440, 300)
+    root.geometry("600x400")
+    root.minsize(460, 350)
     frame = ttk.Frame(root, padding=16)
     frame.pack(fill="both", expand=True)
     status = tk.StringVar(value="Stopped / Зупинено")
     endpoint = tk.StringVar(value=f"{host}:{port}")
     identity = tk.StringVar(value="—")
     details = tk.StringVar(value="—")
+    resources = tk.StringVar(value="—")
+    last_sample = 0.0
+    last_cpu = None
     ttk.Label(frame, text="BLACK CHPOK · Light Node", font=("TkDefaultFont", 15, "bold")).pack(anchor="w")
     ttk.Label(frame, textvariable=status).pack(anchor="w", pady=8)
     ttk.Label(frame, textvariable=endpoint).pack(anchor="w")
@@ -27,6 +32,7 @@ def run(*, data_dir=None, host="127.0.0.1", port=39931, mesh_scope=None):
     entry = ttk.Entry(frame, textvariable=identity, state="readonly")
     entry.pack(fill="x")
     ttk.Label(frame, textvariable=details, wraplength=500).pack(anchor="w", pady=8)
+    ttk.Label(frame, textvariable=resources).pack(anchor="w", pady=4)
     ttk.Label(frame, text="Private test network · No rewards or transfers / Без виплат").pack(anchor="w")
     buttons = ttk.Frame(frame)
     buttons.pack(anchor="w", pady=12)
@@ -80,6 +86,16 @@ def run(*, data_dir=None, host="127.0.0.1", port=39931, mesh_scope=None):
     stop_button.pack(side="left", padx=8)
 
     def poll():
+        nonlocal last_sample, last_cpu
+        now = time.monotonic()
+        if now - last_sample >= 2:
+            sample = metrics.sample_process()
+            rss = sample.get("rss_bytes")
+            cpu = sample["process_cpu_time_s"]
+            load = None if last_cpu is None else 100 * (cpu - last_cpu) / (now - last_sample)
+            resources.set("RAM: " + (f"{rss / 1048576:.1f} MiB" if rss is not None else "N/A")
+                          + " | CPU: " + (f"{max(0, load):.1f}%" if load is not None else "N/A"))
+            last_cpu, last_sample = cpu, now
         while True:
             try:
                 report = events.get_nowait()
@@ -90,7 +106,8 @@ def run(*, data_dir=None, host="127.0.0.1", port=39931, mesh_scope=None):
                 identity.set(report["service_public"])
                 endpoint.set(f"{report['host']}:{report['port']}")
                 status.set("Running / Працює" if not stop.is_set() else "Stopping / Зупинка")
-                details.set(f"Recovered contacts / Відновлено контактів: {report['restored_contacts']}")
+                details.set(f"Recovered contacts / Відновлено контактів: {report['restored_contacts']}"
+                            + f" | Invalid cache slots: {report['rejected_cache_slots']}")
             elif state == "CONTACT_CACHE_WRITE_FAILED":
                 details.set("Contact cache write failed / Помилка кешу контактів")
             elif state == "OPERATION_REFUSED":

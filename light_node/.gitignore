@@ -11,3 +11,5 @@ dist/
 *.log
 userdata/
 *.zip
+
+node_config.json

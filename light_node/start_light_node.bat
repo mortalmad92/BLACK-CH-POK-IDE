@@ -59,11 +59,7 @@ if /i "%MODE%"=="--setup" exit /b 0
 :run
 if /i "%MODE%"=="--check" goto :check
 if /i "%MODE%"=="--status" goto :status
-if /i "%MODE%"=="--wallet" goto :gui
-"%VENV_PY%" -I "%~dp0launch_light_node.py" gui
-exit /b %ERRORLEVEL%
-
-:wallet
+if /i "%MODE%"=="--wallet" goto :wallet
 if /i "%MODE%"=="--gui" goto :gui
 echo BLACK CHPOK Light Node - local reachability prototype
 echo CPU-only. Local loopback by default. Rewards and transfers are disabled.
@@ -73,6 +69,10 @@ set "NODE_EXIT=%ERRORLEVEL%"
 if not "%NODE_EXIT%"=="0" echo [!] Node refused to start. Check the private profile and port availability.
 if not "%NODE_EXIT%"=="0" pause
 exit /b %NODE_EXIT%
+
+:gui
+"%VENV_PY%" -I "%~dp0launch_light_node.py" gui
+exit /b %ERRORLEVEL%
 
 :wallet
 "%VENV_PY%" -I "%~dp0launch_light_node.py" wallet

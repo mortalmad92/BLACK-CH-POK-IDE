@@ -149,7 +149,20 @@ def publish_new(path,data):
             os.fsync(stream.fileno())
         if _selected(path)!=selected:
             raise PermissionError("Destination changed")
-        os.link(temporary,selected)
+        if os.name == "nt":
+            # Atomic no-replace rename with write-through on supported storage.
+            import ctypes
+            from ctypes import wintypes
+            move = ctypes.WinDLL("kernel32.dll", use_last_error=True).MoveFileExW
+            move.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
+            move.restype = wintypes.BOOL
+            if not move(str(temporary), str(selected), 0x8):
+                error = ctypes.get_last_error()
+                if error in (80, 183):
+                    raise FileExistsError(str(selected))
+                raise ctypes.WinError(error)
+        else:
+            os.link(temporary,selected)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)

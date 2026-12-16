@@ -73,6 +73,8 @@ def run_service(*,host,port,key_path=None,data_dir=None,mesh_scope=None,
             body=read_bytes(public_checkpoint,limit=MAX_CHECKPOINT_BYTES)
             directory.load_public_checkpoint(body,expected_sha256=checkpoint_sha256)
     with host_lease():
+        if stop_event is not None and stop_event.is_set():
+            return 0
         selected_key=key_path if key_path is not None else profile_key(data_dir)
         key=transport.load_key(selected_key)
         recovery=None
