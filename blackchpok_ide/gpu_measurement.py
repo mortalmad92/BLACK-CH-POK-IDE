@@ -174,8 +174,8 @@ def measured_preview(policy, *, observations, approved_keys, expected_challenge,
                     or q.device_id not in approved_assessors or q.device_id not in approved_premium_caps):
                 raise PermissionError("Premium device not independently enrolled")
             key = approved_assessors[q.device_id]
-            if key == policy.owner_id:
-                raise PermissionError("Premium assessor must be independent of buyer")
+            if key == policy.owner_id or any(key == peer.provider_id for peer in devices):
+                raise PermissionError("Premium assessor must be independent of buyer and roster providers")
             premium_reviews.append(review_premium_offer(q, device=device, assessor_key=key,
                 signature=signature, expected_challenge=expected_challenge,
                 expected_benchmark=expected_benchmark, workload=workload,
