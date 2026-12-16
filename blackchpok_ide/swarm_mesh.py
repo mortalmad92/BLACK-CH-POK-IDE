@@ -1228,6 +1228,37 @@ def _2fa_binding_signature_message(index: int, previous: str, sender: str,
     return f"{base}:{payload}" if version == 2 else base
 
 
+class _RewardWindow:
+    """Per-recipient ordered history for the existing floating-point audit.
+
+    Monotone timestamps use binary search; historical out-of-order times
+    fall back to exact insertion-order summation for that recipient.
+    Preserve the old subtraction predicate and summation order (including
+    boundary rounding); do not change consensus amounts or rounding.
+    """
+    def __init__(self):
+        self.rows=[]
+        self.ordered=True
+
+    def previous_sum(self,now):
+        if not self.ordered or self.rows and now<self.rows[-1][0]:
+            return sum(amount for stamp,amount in self.rows
+                       if 0.0<=now-stamp<=86400.0)
+        lo,hi=0,len(self.rows)
+        while lo<hi:
+            mid=(lo+hi)//2
+            if now-self.rows[mid][0]>86400.0:
+                lo=mid+1
+            else:
+                hi=mid
+        return sum(self.rows[i][1] for i in range(lo,len(self.rows)))
+
+    def append(self,stamp,amount):
+        if self.rows and stamp<self.rows[-1][0]:
+            self.ordered=False
+        self.rows.append((stamp,amount))
+
+
 class BlackChpokChain:
     def __init__(self, data_dir: Path | None = None, *, isolated: bool = False,
                  encrypted_wallet_address: str | None = None) -> None:
@@ -2764,6 +2795,7 @@ class BlackChpokChain:
         binding_versions: dict[str, int] = {}
         seen_sigs: set[str] = set()
         balances: dict[str, float] = {}
+        reward_windows: dict[str, _RewardWindow] = {}
         total_minted = 0.0
         now_ts = time.time()
         reward_rate = DEFAULT_NETWORK_PARAMS["reward_per_1k_tokens"]
@@ -2810,10 +2842,11 @@ class BlackChpokChain:
                     return False, f"COINBASE_POI reward inflation exploit ({amt + fee + burn:.6f} > {max_gross_b:.6f}) at #{b.index}"
                 # ????????? ???????? ?????? 8.0 $CHPOK ?? ?????? ?? 24 ?????? ? ????????
                 b_ts = float(b.timestamp)
-                day_sum = amt + sum(
-                    float(prev_b.amount_chpok) for prev_b in chain_blocks[:b.index]
-                    if prev_b.sender == "COINBASE_POI" and prev_b.recipient == b.recipient and 0.0 <= (b_ts - float(prev_b.timestamp)) <= 86400.0
-                )
+                window=reward_windows.get(b.recipient)
+                if window is None:
+                    window=reward_windows[b.recipient]=_RewardWindow()
+                day_sum=amt+window.previous_sum(b_ts)
+                window.append(b_ts,amt)
                 if day_sum > 8.0001:
                     return False, f"Daily 8.0 $CHPOK node cap exceeded ({day_sum:.4f}) at #{b.index}"
             raw_sig_main, _, raw_sig_2fa = b.signature.partition("|2FA:") if isinstance(b.signature, str) else ("", "", "")

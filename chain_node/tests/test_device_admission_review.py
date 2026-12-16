@@ -69,9 +69,10 @@ class AdmissionTests(unittest.TestCase):
 
     def test_persisted_verifier_proof_rechecked_on_every_use(self):
         import sqlite3
+        from contextlib import closing
         proof=self.proof()
         digest=self.db.admit(*proof,minute=10)
-        with sqlite3.connect(self.db.path) as conn:
+        with closing(sqlite3.connect(self.db.path)) as conn, conn:
             conn.execute("UPDATE leases SET response=? WHERE digest=?",("0"*128,digest))
         with self.assertRaises(PermissionError):
             self.db.require(proof[1],minute=10)

@@ -80,6 +80,36 @@ class LedgerAuditTests(unittest.TestCase):
             chain.enqueue_mempool_tx(self.address,1.0)
         self.assertEqual(pending.read_bytes(),original)
 
+    def test_reward_window_matches_original_order_and_boundary(self):
+        import math
+        import random
+        rng=random.Random(194)
+        for times in (sorted(rng.uniform(0,1e6) for _ in range(500)),
+                      [rng.uniform(0,1e6) for _ in range(500)],
+                      [0.0,math.nextafter(86400.0,0.0),86400.0,
+                       math.nextafter(86400.0,math.inf),172800.0,10.0]):
+            rows=[]
+            window=mesh._RewardWindow()
+            for stamp in times:
+                amount=rng.random()
+                self.assertEqual(window.previous_sum(stamp),
+                    sum(v for t,v in rows if 0.0<=stamp-t<=86400.0))
+                rows.append((stamp,amount))
+                window.append(stamp,amount)
+
+    def test_reward_window_does_not_scan_unrelated_or_expired_history(self):
+        window=mesh._RewardWindow()
+        for i in range(20000):
+            window.append(float(i)*86401.0,1.0)
+        class Counted(list):
+            reads=0
+            def __getitem__(self,index):
+                self.reads+=1
+                return super().__getitem__(index)
+        window.rows=Counted(window.rows)
+        self.assertEqual(window.previous_sum(20000*86401.0),0)
+        self.assertLess(window.rows.reads,32)
+
     def test_valid_history_uses_no_wallet_constructor_or_native_store(self):
         self.write([self.genesis, self.binding(2)])
         raw = self.path.read_bytes()
