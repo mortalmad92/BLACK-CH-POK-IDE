@@ -205,8 +205,10 @@ def _chain_terms(policy,*,measured_inputs,expected_preview_digest,scope,escrow,
         raise ValueError("Expected independently retained measured quote")
     for value in (scope,escrow,approved_auditor,policy.owner_id,expected_preview_digest):
         digest_value(value)
-    integer(issued,0,2**63-2)
-    integer(expires,issued+1,issued+15)
+    # Standalone Chain fixture epoch (20 * 365 days), not wall-clock time.
+    fixture_minutes=20*365*24*60
+    integer(issued,0,fixture_minutes-1)
+    integer(expires,issued+1,min(issued+15,fixture_minutes))
     plan=measured_preview(policy,**measured_inputs)["preview"]
     if (plan["status"]!="ASSISTANCE_PREVIEW" or plan["preview_digest"]!=expected_preview_digest
             or plan["fees_cap_micro"] or approved_auditor==policy.owner_id):
