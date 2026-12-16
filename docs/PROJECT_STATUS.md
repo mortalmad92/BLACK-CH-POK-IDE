@@ -14,9 +14,9 @@ Production authorization: **not_granted**. No production activation, migration, 
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-16T18:38:31Z`.
+- Оновлено: `2026-12-16T19:01:08Z`.
 - Гілка роботи: `integration/design-and-blockchain`; канонічна інтеграція: `integration/design-and-blockchain`.
-- Остання база коду продукту: `d3bcd6bc7107b653926e8e94d0017e1463ef20b4`; інтегрована база: `3674f431badbf67828e6059fc5ea75a5bbd9f9d1`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
+- Остання база коду продукту: `08b83dc4dba257eeca646892fd3f5ca5d18c11ef`; інтегрована база: `3674f431badbf67828e6059fc5ea75a5bbd9f9d1`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `5b25bfbb8e3a5a1a3bddcfc345eaee55ae0222e0`.
 - Digest критеріїв §1–8.1: `b89a57cbf3e47e99aefa2182eb655217cb95f10241f0994d2ceac9d58c198a67`.
 - [PR #46](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/46): `open`.
@@ -50,7 +50,7 @@ CI snapshot `3674f431badb`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | AUTO-W09-DELIVERY-PREFLIGHT | done | S2, GPU-11, IDE-06, QA-01 | Integrated in PR #30. Track broader acceptance in the roadmap. | — |
 | NEXT-MODEL-CONTEXT-EVIDENCE | review | S1, IDE-05, QA-01 | Verify long-chat PR CI, then measure paraphrase retrieval, conflicting decisions, large transcripts and sustained 16k/32k usage on target systems. | — |
 | NEXT-MEDIA-DELIVERY-PREFLIGHT | todo | S2, S3, GPU-19, QA-01 | Unassigned ready candidate for worker self-selection after checking current code, dependencies and peers' receipts. Record the chosen task/scope in the worker receipt and proceed on its own branch without waiting for a new coordinator generation. The team remains within the confirmed ten-task limit. Перевір validate_delivery/decode_png_worker і реалізуй окрему worker-side all-asset preflight для exact approved artifacts, digest, geometry та bounded decode. Збережи lightweight structural validation клієнта. Валідний decode не є visual quality, acceptance або payment. Лише синтетичні public PNG, без model download або private image transfer. | — |
-| MAIN-WORKSPACE-BACKPORT **active** | review | IDE-06, IDE-08, QA-01, S1 | Check fresh PR #46 workflows. On Windows with a local model, queue a follow-up while streaming, switch projects, cancel and restart. Verify original chat history, FIFO order, editor and preview. S1 remains in review. | Local Windows Tk tests used synthetic agent events. Real model, full UI and new cross-platform CI remain unverified. |
+| MAIN-WORKSPACE-BACKPORT **active** | review | IDE-06, IDE-08, QA-01, S1 | Check current PR #46 CI including macOS. Test with a real local model on Windows. Queue a follow-up, cancel and restart, reopen the original chat and resume via Queue. Check draft, editor and preview. Keep S1 in review. | Local Windows Tk tests used synthetic agent events. Real model, full UI and new cross-platform CI remain unverified. |
 
 ### Часткова / ще не опублікована робота
 
@@ -261,13 +261,14 @@ CI snapshot `3674f431badb`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | [pr46-ui-2b93f9b](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/2b93f9b9fc2891557e00cd960819fa9cb8d11f34) | `2b93f9b9fc2891557e00cd960819fa9cb8d11f34` | IDE-06, IDE-08, QA-01, S1; Windows | passed; skips=unknown | Registered the Tk regression module in ui. python run_tests.py --list passed and all seven test_suite_runner tests passed. Fresh CI required. |
 | [s1-restart-b44560e](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b44560ebe78e8bda335f5e3d1b44f94a039f296f) | `b44560ebe78e8bda335f5e3d1b44f94a039f296f` | IDE-06, IDE-08, QA-01, S1; Windows | passed; skips=1 | Reproduced five stale callbacks after cancellation and simulated turn restart. Scoped queued text and errors to the originating turn. python run_tests.py --list passed, ui 230 passed, runtime 313 passed and 1 POSIX-only test skipped on Windows. Tk ThemeChanged teardown warnings. Live inference and full cross-platform acceptance still pending. |
 | [s1-followups-d3bcd6b](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/d3bcd6bc7107b653926e8e94d0017e1463ef20b4) | `d3bcd6bc7107b653926e8e94d0017e1463ef20b4` | IDE-06, IDE-08, QA-01, S1; Windows | passed; skips=1 | Reproduced cross-chat follow-ups, duplicate history and active request removal. Verified scoped FIFO, refusal retention, worker-exit retry and stream reset only on accepted restart. python run_tests.py --list passed, ui 236 passed, runtime 313 passed and one POSIX permissions skip. Tk teardown warnings. No live inference or full S1 acceptance. |
+| [s1-resume-08b83dc](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/08b83dc4dba257eeca646892fd3f5ca5d18c11ef) | `08b83dc4dba257eeca646892fd3f5ca5d18c11ef` | IDE-06, IDE-08, QA-01, S1; Windows | passed; skips=1 | Verified draft preservation and refusal after a chat, workspace or turn change. Real Tk menu clicks in Ukrainian and English dispatched exactly once to a mock. UI 240 passed, runtime 313 passed with one POSIX skip, CodeMesh 143 passed. Full discovery restarted with missing argon2 installed in an isolated dependency directory, result pending. Previous PR revision had a CodeMesh timeout in job 153693200213. Unchanged CI rerun and four local repetitions passed, cause unknown. No real model acceptance. |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `d3bcd6bc7107b653926e8e94d0017e1463ef20b4`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `08b83dc4dba257eeca646892fd3f5ca5d18c11ef`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume
