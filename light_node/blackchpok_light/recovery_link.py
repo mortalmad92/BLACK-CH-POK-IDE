@@ -8,6 +8,7 @@ receipt by a channel peer, not durable storage or physical independence.
 import time
 from . import recovery_capsule as cap
 from .review_channel import _Channel
+from .review_wire import _deadline
 
 KIND="RECOVERY_ENVELOPE"
 PUT=b"P"
@@ -46,10 +47,14 @@ def _channels(channels,scope,owner):
         raise PermissionError("Duplicate recovery peer")
     return tuple(channels)
 
-def _exchange(ch,request,deadline):
+def _exchange(ch,request,deadline,*,remaining_paths):
     # Partition the overall deadline so one failed path cannot consume the
     # whole recovery window. Never silently retry external effects.
-    end=min(deadline,time.monotonic()+4)
+    now=time.monotonic()
+    if now>=deadline:
+        raise TimeoutError("Recovery deadline exhausted")
+    # Reserve a fair share for each remaining path, even for short budgets.
+    end=now+min(4,(deadline-now)/remaining_paths)
     ch.send(KIND,request,deadline=end)
     return ch.receive(KIND,deadline=end)
 
@@ -59,9 +64,10 @@ def replicate(channels,record,*,scope,owner,expected_digest,now,deadline):
         raise PermissionError("Persisted owner commitment required")
     selected=_channels(channels,scope,owner)
     ack=[]
-    for ch in selected:
+    deadline=_deadline(deadline)
+    for index,ch in enumerate(selected):
         try:
-            if _exchange(ch,PUT+record,deadline)==ACK+bytes.fromhex(expected_digest):
+            if _exchange(ch,PUT+record,deadline,remaining_paths=len(selected)-index)==ACK+bytes.fromhex(expected_digest):
                 ack.append(ch.peer)
         except (OSError,ValueError,PermissionError):
             ch.close()
@@ -71,9 +77,10 @@ def replicate(channels,record,*,scope,owner,expected_digest,now,deadline):
 def recover(channels,*,scope,owner,handle,generation,expected_digest,key,now,deadline):
     selected=_channels(channels,scope,owner)
     request=GET+cap._hex(handle)+cap._hex(expected_digest)
-    for ch in selected:
+    deadline=_deadline(deadline)
+    for index,ch in enumerate(selected):
         try:
-            reply=_exchange(ch,request,deadline)
+            reply=_exchange(ch,request,deadline,remaining_paths=len(selected)-index)
             if reply[:1]!=DATA:
                 continue
             record=reply[1:]
@@ -88,9 +95,10 @@ def remove(channels,*,scope,owner,handle,expected_digest,deadline):
     selected=_channels(channels,scope,owner)
     request=REMOVE+cap._hex(handle)+cap._hex(expected_digest)
     removed=[]
-    for ch in selected:
+    deadline=_deadline(deadline)
+    for index,ch in enumerate(selected):
         try:
-            if _exchange(ch,request,deadline)==ACK+bytes.fromhex(expected_digest):
+            if _exchange(ch,request,deadline,remaining_paths=len(selected)-index)==ACK+bytes.fromhex(expected_digest):
                 removed.append(ch.peer)
         except (OSError,ValueError,PermissionError):
             ch.close()
