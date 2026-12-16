@@ -342,8 +342,12 @@ def _nvidia_gpus() -> list[GpuInfo]:
                 vendor="nvidia",
                 backend="cuda",
                 driver=parts[2] if len(parts) > 2 else "",
-                vram_available_gb=(_finite_gb(parts[3]) / 1024 if len(parts) > 3
-                                   and re.fullmatch(r"\d+(?:\.\d+)?", parts[3]) else None),
+                vram_available_gb=(
+                    None if len(parts) > 3 and re.search(r"\bGB10\b", parts[0], re.I)
+                    and sys.platform.startswith("linux") and platform.machine().lower() in ("aarch64", "arm64")
+                    and not re.fullmatch(r"\d+(?:\.\d+)?", parts[3])
+                    else _finite_gb(parts[3]) / 1024 if len(parts) > 3 else None
+                ),
                 device_id=parts[4] if len(parts) > 4 else "",
             )
         )
