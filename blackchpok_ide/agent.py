@@ -670,6 +670,13 @@ def _user_facing_reason(output: str) -> str:
     return ""
 
 
+# Text and error callbacks queued before a restart belong to their original turn.
+TURN_DISPLAY_EVENTS = frozenset({
+    "status", "token", "reasoning_token", "assistant", "reasoning", "error", "narration",
+})
+_SCOPED_EVENTS = TURN_DISPLAY_EVENTS | {"tool_call", "tool_result", "edit_delta", "done"}
+
+
 @dataclass
 class AgentEvent:
     """Подія агента для інтерфейсу."""
@@ -5760,7 +5767,7 @@ class AgentRunner:
         інлайн-код, шляхи, імена файлів, URL і рядки, схожі на код. Інакше
         ``get_state()`` перетворилось би на ``get_стан()``.
         """
-        if kind in {"tool_call", "tool_result", "edit_delta", "done"} and getattr(self, "_project_turn_id", ""):
+        if kind in _SCOPED_EVENTS and getattr(self, "_project_turn_id", ""):
             context = getattr(self, "_operation_context", None)
             data.update(turn_id=self._project_turn_id,
                         workspace=str(self._project_workspace),

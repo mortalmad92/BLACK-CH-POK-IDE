@@ -26,7 +26,7 @@ from . import (autonomy, command_menu, deep_mode, deep_view, effort, markdown_vi
                message_parts, model_menu, permissions, planner, safe,
                slash_commands, stage_strip, stats_bar, task_plan, theme, thumbs,
                voice, voice_panel, widgets, work_log)
-from .agent import AgentEvent, AgentRunner
+from .agent import AgentEvent, AgentRunner, TURN_DISPLAY_EVENTS
 from .agent_tools import ToolRegistry
 from .config import Settings
 from . import i18n, icons, file_evidence
@@ -83,6 +83,11 @@ SETTLE_SCROLL_TRIES = 3
 #: Без межі випадкові натискання Enter накопичували б десятки задач, і
 #: агент працював би годинами, витрачаючи токени на те, що вже неактуальне.
 HOT_QUEUE_LIMIT = 8
+
+
+class _FollowUps(list[str]):
+    """Each chat and workspace owns its own pause state."""
+    paused = False
 
 
 class Transcript:
@@ -1286,7 +1291,7 @@ class ChatPanel(tk.Frame):
         self.model_button.grid(row=0, column=3, sticky="e", padx=(0, 8))
         widgets.Tip(self.model_button, "\u041c\u043e\u0434\u0435\u043b\u044c \u0456 \u0437\u0443\u0441\u0438\u043b\u043b\u044f")
         self.mode_label = widgets.HoverLabel(
-            tools_row, "Черга: 0", self._show_hot_queue_popup,
+            tools_row, i18n.tr("followup.badge", count=0), self._show_hot_queue_popup,
             bg=theme.BG_INPUT, fg=theme.FG_FAINT, font=theme.font(8), padx=5)
         self.mode_label.grid(row=0, column=4, sticky="e", padx=(0, 8))
         self._queue_badge_job = self.after(500, self._tick_queue_badge)
@@ -2024,11 +2029,18 @@ class ChatPanel(tk.Frame):
                         where="меню режимів")
 
     def stop(self) -> None:
-        if self.runner and self.runner.busy:
-            self.runner.cancel()
-            self._note("Агента зупинено користувачем.")
-            self.set_busy(False)
-
+        runner = self.runner
+        if runner is None:
+            return
+        # done may already be in Tk's queue, or a worker-exit retry may be due.
+        pending = self._hot_queue
+        if pending:
+            pending.paused = True
+        if runner.busy:
+            runner.cancel()
+            self._note(i18n.tr("followup.stopping"))
+        elif pending:
+            self._note(i18n.tr("followup.paused"))
 
     def _chat_neon_tick(self) -> None:
         """BlackChpok IDE 3.0.0."""
@@ -3204,6 +3216,17 @@ class ChatPanel(tk.Frame):
                    kind="error")
         return False
 
+    def _hot_scope(self):
+        provider = self.chat_id_provider
+        chat = str(provider() or "") if callable(provider) else ""
+        workspace = self.settings.workspace
+        return chat, Path(workspace) if workspace else None
+
+    @property
+    def _hot_queue(self) -> _FollowUps:
+        # Reading the badge must not create empty queues for every visited chat.
+        return getattr(self, "_hot_queues", {}).get(self._hot_scope(), _FollowUps())
+
     def _queue_hot(self, text: str) -> None:
         """Поставити запит у чергу «на льоту» — він стартує після ходу.
 
@@ -3220,28 +3243,25 @@ class ChatPanel(tk.Frame):
             return
         # Обмеження на довжину черги: інакше випадкові натискання Enter
         # накопичували б десятки задач, і агент працював би годинами.
-        pending = getattr(self, "_hot_queue", None)
-        if pending is None:
-            pending = []
-            self._hot_queue = pending
+        if not hasattr(self, "_hot_queues"):
+            self._hot_queues = {}
+        pending = self._hot_queues.setdefault(self._hot_scope(), _FollowUps())
         if len(pending) >= HOT_QUEUE_LIMIT:
             self._note(
                 f"Черга вже має {len(pending)} запитів — дочекайся, поки "
                 f"агент їх виконає.", kind="error")
             return
+        if not pending:
+            pending.paused = False
         pending.append(clean)
-        card = self._new_card(ROLE_USER, accent=theme.CHAT_USER, bg=theme.BG_CARD)
-        self._body_text(card, clean, tag_colour=theme.FG_BRIGHT)
-        self._show_card_thumbs(card, self._pending_image_paths())
+        self._record_user_request(clean)
         self._last_user_text = clean
-        self.transcript.add(f"\n{ROLE_USER}\n{clean}\n")
-        self._remember("user", clean)
         self._scroll_to_end()
-        self._note(
-            f"Запит додано в чергу на льоту ({len(pending)}). "
-            f"Він піде одразу після поточного кроку.", kind="info")
+        message = (i18n.tr("followup.paused") if pending.paused else
+                   i18n.tr("followup.enqueued", count=len(pending)))
+        self._note(message, kind="info")
         if self.on_status:
-            self.on_status("Запит у черзі — стартує після поточного кроку.")
+            self.on_status(message)
 
     def _cancel_queue_badge(self, event=None) -> None:
         if event is not None and event.widget is not self:
@@ -3273,37 +3293,55 @@ class ChatPanel(tk.Frame):
             total = hot_cnt + q_cnt
             if getattr(self, "mode_label", None) is not None and self.mode_label.winfo_exists():
                 self.mode_label.configure(
-                    text=f"\u0427\u0435\u0440\u0433\u0430: {total}",
+                    text=i18n.tr("followup.badge", count=total),
                     fg=(theme.ACCENT if total > 0 else theme.FG_FAINT),
                 )
         except Exception:
             pass
 
     def _show_hot_queue_popup(self) -> None:
-        hot_list = list(getattr(self, "_hot_queue", []) or [])
+        source = self._hot_queue
+        hot_list = list(source)
         items = []
         if hot_list:
-            items.append((f"Гаряча черга ({len(hot_list)})", None))
+            items.append((i18n.tr("followup.title", count=len(hot_list)), None))
+            runner = self.runner
+            turn = getattr(runner, "_project_turn_id", None)
+
+            def ready():
+                return (runner is not None and self.runner is runner
+                        and getattr(runner, "_project_turn_id", None) == turn
+                        and not self._busy and not runner.busy
+                        and not getattr(self, "_dispatching_followup", False))
+
+            def resume():
+                # The menu may outlive a chat switch or an automatic dispatch.
+                if ready() and self._hot_queue is source and source == hot_list:
+                    self._run_hot_next(manual=True)
+                    self._refresh_queue_badge()
+
+            if ready():
+                items.append((i18n.tr("followup.run_next"), resume))
             for idx, item in enumerate(hot_list):
                 short = str(item).replace("\n", " ").strip()
                 if len(short) > 54:
                     short = short[:51] + "…"
                 def remove(i=idx, expected=item):
                     reqs = getattr(self, "_hot_queue", None)
-                    if isinstance(reqs, list) and 0 <= i < len(reqs) and reqs[i] == expected:
+                    if reqs is source and reqs == hot_list and reqs[i] == expected:
                         reqs.pop(i)
                     self._refresh_queue_badge()
                 items.append((f"{idx + 1}. {short}  [✕]", remove))
             def clear():
                 reqs = getattr(self, "_hot_queue", None)
-                if isinstance(reqs, list):
+                if reqs is source and reqs == hot_list:
                     reqs.clear()
                 self._refresh_queue_badge()
-            items.extend([("", None), ("Очистити гарячу чергу", clear)])
+            items.extend([("", None), (i18n.tr("followup.clear"), clear)])
         else:
-            items.append(("Гаряча черга порожня (0)", None))
+            items.append((i18n.tr("followup.empty"), None))
         if self.on_open_queue:
-            items.extend([("", None), ("Відкрити панель завдань →", self.on_open_queue)])
+            items.extend([("", None), (i18n.tr("followup.tasks"), self.on_open_queue)])
         point = SimpleNamespace(x_root=self.mode_label.winfo_rootx(),
                                 y_root=self.mode_label.winfo_rooty() + self.mode_label.winfo_height())
         self._chat_menu(point, items)
@@ -3313,24 +3351,66 @@ class ChatPanel(tk.Frame):
         pending = getattr(self, "_hot_queue", None)
         if not pending:
             return ""
-        return pending.pop(0)
+        text = pending.pop(0)
+        if not pending:
+            self._hot_queues.pop(self._hot_scope(), None)
+        return text
 
     @property
     def hot_pending(self) -> int:
         """Скільки запитів чекає в «гарячій» черзі."""
         return len(getattr(self, "_hot_queue", None) or ())
 
-    def _run_hot_next(self) -> bool:
+    def _run_hot_next(self, *, manual: bool = False) -> bool:
         """Запустити наступний гарячий запит (кличе обробник ``done``).
 
         Повертає ``True``, якщо робота справді почалась — тоді стрічка не
         показує «готово» передчасно.
         """
-        text = self.take_hot_request()
-        if not text:
+        pending = self._hot_queue
+        if not pending or self.runner is None or getattr(self, "_dispatching_followup", False):
             return False
-        self._note(f"Беруся за запит із черги: {text[:80]}")
-        return bool(self._send(text, hot=True))
+        # A text-only follow-up must never consume a newer image draft.
+        if self._pending_image_paths() or (pending.paused and not manual):
+            return False
+        if self.runner.busy:
+            # done precedes the operation callback and worker thread exit.
+            # Keep the head in place until start can accept it.
+            runner = self.runner
+            turn = getattr(runner, "_project_turn_id", None)
+
+            def retry():
+                if (self.runner is runner and self._hot_queue is pending
+                        and getattr(runner, "_project_turn_id", None) == turn):
+                    self._run_hot_next()
+
+            self.after(50, retry)
+            return False
+        scope = self._hot_scope()
+        text = pending[0]
+        self._dispatching_followup = True
+        try:
+            if not self._send(text, hot=True):
+                return False
+        finally:
+            self._dispatching_followup = False
+        # A manual launch runs one item only. Keep any paused tail paused.
+        if pending and pending[0] == text:
+            pending.pop(0)
+        if not pending and self._hot_queues.get(scope) is pending:
+            self._hot_queues.pop(scope)
+        return True
+
+    def _record_user_request(self, text: str) -> None:
+        """Queued requests are already displayed and saved when enqueued."""
+        card = self._new_card(ROLE_USER, accent=theme.CHAT_USER, bg=theme.BG_CARD)
+        self._body_text(card, text, tag_colour=theme.FG_BRIGHT)
+        card.add_action("\u21ba", lambda t=text: self.rerun(t), "\u041f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
+        card.add_action("\u270e", lambda t=text: self.set_text(t), "\u0420\u0435\u0434\u0430\u0433\u0443\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
+        card.add_action("\U0001f4cb", lambda t=text: self._copy(t), "\u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
+        self._show_card_thumbs(card, self._pending_image_paths())
+        self.transcript.add(f"\n{ROLE_USER}\n{text}\n")
+        self._remember("user", text)
 
     def _send(self, text: str, *, deep: Optional[bool] = None,
               plan_step: bool = False, hot: bool = False, operation_context=None) -> bool:
@@ -3360,23 +3440,8 @@ class ChatPanel(tk.Frame):
             return False
         if (plan_step or operation_context is not None) and runner is not None and runner.busy:
             return False
-        # BlackChpok IDE 3.0.0
+        # Queuing a follow-up must never edit the active runner's history.
         self._post_answer_quiet = False
-        try:
-            while self._cards:
-                _last = self._cards[-1]
-                _is_u = bool(getattr(_last, "is_user", False)) or getattr(_last, "role", "") == ROLE_USER or getattr(_last, "title", "") == ROLE_USER
-                if not _is_u:
-                    break
-                _old_c = self._cards.pop()
-                if _old_c.winfo_exists():
-                    _old_c.destroy()
-            _sess = getattr(getattr(self, "runner", None), "session", None)
-            _msgs = getattr(_sess, "messages", None)
-            while isinstance(_msgs, list) and _msgs and isinstance(_msgs[-1], dict) and _msgs[-1].get("role") == "user":
-                _msgs.pop()
-        except Exception:
-            pass
         text = (text or "").strip()
         if not text:
             return False
@@ -3395,10 +3460,16 @@ class ChatPanel(tk.Frame):
             # чергу й стартує САМ, щойно поточний хід завершиться. Модель
             # бачить його наступним кроком — тобто можна додавати
             # уточнення, не зупиняючи роботу.
-            if not plan_step and operation_context is None:
+            if not hot and not plan_step and operation_context is None:
                 self._queue_hot(text)
             return False
-        if not self._project_ok(text):
+        if hot and self._pending_image_paths():
+            return False
+        # A queued message is already retained. Never replace a newer draft
+        # with its text if the project picker must be shown.
+        source = self._hot_queue if hot else None
+        turn = getattr(runner, "_project_turn_id", None) if hot else None
+        if not self._project_ok("" if hot else text):
             return False
         # ── Модель могла бути вивантажена простоєм ─────────────────────────
         # Перевіряємо ПЕРЕД стартом роботи: якщо модель пішла з пам'яті,
@@ -3415,6 +3486,12 @@ class ChatPanel(tk.Frame):
                 self._note("Запит лишається в теці цього чату. Інша папка не відкрита.",
                            kind="error")
                 return False
+        # Folder selection can enter a nested Tk event loop.
+        if hot and (self.runner is not runner or self._hot_queue is not source
+                    or getattr(runner, "_project_turn_id", None) != turn
+                    or not source or source[0] != text or runner.busy
+                    or self._pending_image_paths()):
+            return False
         # Етапи показуємо ОДРАЗУ, до будь-якого розгалуження: людина має
         # бачити поділ задачі навіть тоді, коли далі йде глибокий аналіз
         # або черга. Розбиття локальне (без моделі), тож затримки не додає.
@@ -3428,42 +3505,21 @@ class ChatPanel(tk.Frame):
         # повторне планування перетворювалось би на нескінченну рекурсію.
         if (not plan_step and operation_context is None) and not self._pending_image_paths() and self.auto_split and planner.is_big_task(text):
             if self.on_split_task:
-                card = self._new_card(ROLE_USER, accent=theme.CHAT_USER, bg=theme.BG_CARD)
-                self._body_text(card, text, tag_colour=theme.FG_BRIGHT)
-                card.add_action("\u21ba", lambda t=text: self.rerun(t), "\u041f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
-                card.add_action("\u270e", lambda t=text: self.set_text(t), "\u0420\u0435\u0434\u0430\u0433\u0443\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
-                card.add_action("\U0001f4cb", lambda t=text: self._copy(t), "\u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
-                # Іконки прикріплень лишаються й тут: велике завдання теж
-                # може йти зі скриншотом, і саме цей шлях показує картку
-                # замість звичайного ``_send``.
-                self._show_card_thumbs(card, self._pending_image_paths())
-                self.transcript.add(f"\n{ROLE_USER}\n{text}\n")
-                self._remember("user", text)
+                if not hot:
+                    self._record_user_request(text)
                 self._last_user_text = text
                 self._scroll_to_end()
                 self.on_split_task(text)
                 # Планування почалося — це теж «робота запущена».
                 return True
-        card = self._new_card(ROLE_USER, accent=theme.CHAT_USER, bg=theme.BG_CARD)
-        self._body_text(card, text, tag_colour=theme.FG_BRIGHT)
-        card.add_action("\u21ba", lambda t=text: self.rerun(t), "\u041f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
-        card.add_action("\u270e", lambda t=text: self.set_text(t), "\u0420\u0435\u0434\u0430\u0433\u0443\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
-        card.add_action("\U0001f4cb", lambda t=text: self._copy(t), "\u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
-        # ── Що саме пішло моделі разом із цим запитом ─────────────────────
-        # Знімки прикріплені й одразу зникають зі смуги композера: чергу
-        # очищає ``session.build()`` на першому ж кроці. Без цієї копії
-        # користувач не міг згадати, чи він справді прикріпив картинку —
-        # а модель тим часом могла її й не отримати (див. дефект зору).
-        self._show_card_thumbs(card, self._pending_image_paths())
+        if not hot:
+            self._record_user_request(text)
         try:
             if hasattr(self, 'attachments_row'):
                 for _w in self.attachments_row.winfo_children(): _w.destroy()
                 self.attachments_row.grid_remove()
         except Exception: pass
         self._last_user_text = text
-        # Дії над власним запитом: скопіювати, повторити, відредагувати.
-        self.transcript.add(f"\n{ROLE_USER}\n{text}\n")
-        self._remember("user", text)
         safe.call_quiet(self.on_case_start, text, where="відкриття справи")
         # ── Режим обираємо З ТЕКСТУ, а не з перемикача ────────────────────
         # Користувач пише завдання, а не «режим роботи». Раніше він мусив
@@ -3683,6 +3739,9 @@ class ChatPanel(tk.Frame):
             kwargs["chat_id"] = str(provider() or "")
         accepted = bool(self.runner.start(prompt, **kwargs))
         if accepted:
+            # An interrupted answer need not have emitted a final assistant event.
+            if getattr(self, "_stream_parts", None) or getattr(self, "_stream_reasoning", None):
+                self._end_stream()
             self.clear_project_results()
         return accepted
 
@@ -3904,6 +3963,13 @@ class ChatPanel(tk.Frame):
             provider = getattr(self, "chat_id_provider", None)
             if callable(provider) and str(provider() or "") != event.data.get("chat_id", ""):
                 return
+            # A project switch may keep the same chat and turn. Compare the
+            # captured absolute path without filesystem I/O on the Tk thread.
+            if event.kind == "done" or event.kind in TURN_DISPLAY_EVENTS:
+                current = getattr(getattr(self, "settings", None), "workspace", None)
+                source = event.data.get("workspace")
+                if not current or not source or Path(source) != Path(current):
+                    return
         safe.call_quiet(self.on_event, event, where="панель справ")
         if event.kind == "assistant":
             self._add_assistant(event.text, offline=bool(event.data.get("offline")),
@@ -4007,11 +4073,14 @@ class ChatPanel(tk.Frame):
             # створена, і звичайний _scroll_to_end прокручував до ще старої
             # висоти — користувач лишався всередині останньої відповіді.
             self._settle_scroll()
-            # ── Гаряча черга: запит, доданий під час роботи ───────────────
-            # Користувач дописав уточнення, поки агент працював — воно
-            # стартує ЗАРАЗ, щоб не довелось натискати Enter удруге.
-            # ``_send`` уже виставить зайнятість, тому ``set_busy(False)``
-            # вище не лишає стрічку в стані «готово».
+            # A cancelled turn must not silently start more work. Only the
+            # explicit menu action can start the next paused request.
+            pending = self._hot_queue
+            outcome = event.data.get("outcome") or {}
+            if pending and (pending.paused or outcome.get("status") == "cancelled"):
+                pending.paused = True
+                self._note(i18n.tr("followup.paused"))
+                return
             try:
                 if not self._pending_image_paths():
                     self._run_hot_next()
