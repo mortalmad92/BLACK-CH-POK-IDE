@@ -8262,11 +8262,14 @@ class BlackChpokIDE(tk.Tk):
         if chat is None:
             self.set_status("Немає активної розмови для експорту.")
             return
-        from tkinter import filedialog
+        from tkinter import filedialog, messagebox
+        if not messagebox.askyesno(i18n.tr("privacy.export_title"),
+                                   i18n.tr("privacy.export_warning"), parent=self):
+            return
 
         target = filedialog.asksaveasfilename(
             parent=self, title="Експорт журналу сесії", defaultextension=".md",
-            initialfile=f"{(chat.title or 'chat')[:40]}.md",
+            initialfile="chat.md",
             filetypes=[("Markdown", "*.md"), ("Усі файли", "*.*")],
         )
         if not target:
