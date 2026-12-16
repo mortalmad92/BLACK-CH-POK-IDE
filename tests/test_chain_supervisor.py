@@ -128,3 +128,24 @@ class SupervisorTests(unittest.TestCase):
             child.poll.return_value=None
             supervisor._stop.set()
             self.assertNotIn("financial",supervisor.snapshot())
+
+
+    def test_relay_finance_is_personal_and_absent_from_public_health(self):
+        from blackchpok_ide.swarm_p2p import SwarmP2PEngine
+        from types import SimpleNamespace
+        import threading
+        wallet="chpok1"+"a"*38
+        block=SimpleNamespace(block_hash="b"*64)
+        chain=SimpleNamespace(_lock=threading.Lock(),blocks=[block],address=wallet,
+                              balance=Mock(return_value=1.25))
+        engine=SimpleNamespace(node=SimpleNamespace(chain=chain))
+        audit=dict(status="PASS",code="OK",block_count=1,first_block=None)
+        with patch("blackchpok_ide.ledger_audit.audit_blocks",return_value=audit):
+            public=SwarmP2PEngine._relay_health(engine)
+            self.assertNotIn("financial",public)
+            chain.balance.assert_not_called()
+            private=SwarmP2PEngine._relay_health(engine,include_financial=True)
+            chain.balance.assert_called_once_with(wallet)
+            self.assertEqual(private["financial"]["local_balance_atomic"],125000000)
+            chain._ledger_recovery_required=True
+            self.assertNotIn("financial",SwarmP2PEngine._relay_health(engine,include_financial=True))
