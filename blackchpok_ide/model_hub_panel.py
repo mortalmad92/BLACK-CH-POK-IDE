@@ -506,6 +506,11 @@ class ModelHubPanel(ttk.Frame):
         return model_caps.split_icons(caps), caps.tooltip()
 
     def _add_hit(self, hit: hub.ModelHit) -> None:
+        # Recheck current preference on UI delivery; async results may arrive late.
+        ui = getattr(self.settings, "ui", None)
+        if (model_caps.from_hit(hit).has(model_caps.MATURE_CATALOG)
+                and getattr(ui, "show_mature_catalog", False) is not True):
+            return
         if len(self.hits) >= 200:
             return
         self.hits.append(hit)
@@ -536,7 +541,9 @@ class ModelHubPanel(ttk.Frame):
             name = hit.name
             if hit.filename and hit.filename != name:
                 name += " · " + hit.filename
-            self.selection_label.configure(text=f"{name}  |  {hit.size_text}")
+            caps = model_caps.from_hit(hit)
+            notes = caps.tooltip() if caps.any else ""
+            self.selection_label.configure(text=f"{name}  |  {hit.size_text}" + (f"  |  {notes}" if notes else ""))
 
     def _clear(self) -> None:
         self.query.set("")
