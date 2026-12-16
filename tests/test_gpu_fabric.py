@@ -257,6 +257,46 @@ class HybridPaymentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.reviewed(fixture,accepted,measured_inputs=measured,**args)
 
+    def test_chain_receipt_recomputes_exact_measured_quote_and_partial_payout(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
+        from blackchpok_ide.gpu_measurement import Observation,measured_preview
+        from blackchpok_ide.hybrid_payment_review import chain_grant_body,chain_receipt_body,chain_signing_message
+        policy,inputs,_,accepted,buyer,auditor=self.fixture()
+        measured=dict(inputs)
+        devices=measured.pop("devices")
+        keys={}
+        observations=[]
+        for device in devices:
+            key=Ed25519PrivateKey.generate()
+            keys[device.device_id]=key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+            obs=Observation(device,"a"*64,10,False)
+            observations.append((obs,key.sign(obs.message()).hex()))
+        measured.update(observations=tuple(observations),approved_keys=keys,
+                        expected_challenge="a"*64,now=10,approved_fees_micro=0)
+        plan=measured_preview(policy,**measured)["preview"]
+        terms=chain_grant_body(policy,measured_inputs=measured,expected_preview_digest=plan["preview_digest"],
+            scope="b"*64,escrow="c"*64,approved_auditor=accepted.auditor,issued=1,expires=3)
+        self.assertEqual(sum(terms["caps"].values()),304)
+        self.assertTrue(chain_signing_message(terms,"GRANT").startswith(b"BLACKCHPOK:AI:"))
+        accepted=replace(accepted,preview_digest=plan["preview_digest"],fees_micro=0)
+        def make(item,**changes):
+            args=dict(terms=terms,measured_inputs=measured,acceptance=item,
+                buyer_signature=buyer.sign(item.message("buyer")).hex(),
+                auditor_signature=auditor.sign(item.message("auditor")).hex(),
+                approved_auditor=item.auditor,now=20,minute=2)
+            return chain_receipt_body(policy,**dict(args,**changes))
+        result=make(accepted)
+        self.assertEqual(sum(result["payouts"].values()),152)
+        self.assertEqual(result["quote"],terms["quote"])
+        self.assertEqual(make(replace(accepted,fabric_result_digest=None,stages=()))["payouts"],{})
+        with self.assertRaises(PermissionError):
+            make(accepted,terms=dict(terms,caps={devices[0].provider_id:999}))
+        with self.assertRaises(PermissionError):
+            make(accepted,buyer_signature="0"*128)
+        with self.assertRaises(ValueError):
+            make(accepted,minute=3)
+
     def test_failed_fabric_has_zero_stage_cost_and_no_partial_acceptance(self):
         fixture=self.fixture()
         accepted=fixture[3]
