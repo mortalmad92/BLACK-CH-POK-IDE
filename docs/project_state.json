@@ -1,19 +1,19 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-16T13:10:41Z",
-  "last_code_sha": "d7d7196faad52e68ccdd4fb49a2fd3e5a18f06a8",
+  "updated_at": "2026-12-16T20:04:21Z",
+  "last_code_sha": "cf0c2a4f17496977b196d847eff07825888cc668",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
-  "work_branch": "fix/live-case-workspace-binding-20261213",
-  "canonical_branch": "integration/design-and-blockchain",
+  "work_branch": "STABLE",
+  "canonical_branch": "STABLE",
   "pull_request": {
-    "number": 45,
-    "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/45",
+    "number": 51,
+    "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/51",
     "state": "open",
-    "head": "fix/live-case-workspace-binding-20261213",
-    "base": "integration/design-and-blockchain"
+    "head": "STABLE",
+    "base": "main"
   },
   "evidence": [
     {
@@ -2991,6 +2991,203 @@
       "skips": null,
       "observed_at": "2026-12-16T13:10:41Z",
       "summary": "Post-Stable §10.7 defines independent bootstrap, relay, storage, compute and chain roles; direct-first encrypted P2P, signed off-chain social events, offline delivery, decentralized calls and scoped mobile AI coding. No mandatory central service, no private payload on ledger, measured mobile limits and failure/recovery acceptance. First Stable scope and acceptance unchanged; no implementation or production activation."
+    },
+    {
+      "id": "main-workspace-02f3b65-source",
+      "kind": "implementation",
+      "subject_sha": "02f3b65771822571e99e8c041333c700c3879331",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/02f3b65771822571e99e8c041333c700c3879331",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub source review",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T12:32:40Z",
+      "summary": "Nine authoritative workspace references fixed with updated test fixtures; no product test pass claimed."
+    },
+    {
+      "id": "ci-handoff-pr46-failure",
+      "kind": "ci",
+      "subject_sha": "02f3b65771822571e99e8c041333c700c3879331",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49796495124",
+      "scope": [
+        "QA-01"
+      ],
+      "platforms": [
+        "Linux"
+      ],
+      "environment": "GitHub Actions checkpoint job 153417217803",
+      "outcome": "failed",
+      "skips": null,
+      "observed_at": "2026-12-16T12:32:40Z",
+      "summary": "Roadmap check and 12 validator tests passed; implementation checkpoint presence check failed. This documentation update addresses that failure; fresh CI required."
+    },
+    {
+      "id": "s1-case-3dd1009",
+      "kind": "implementation",
+      "subject_sha": "3dd1009845ef7c12c9f49a95ad57f098159e2f42",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3dd1009845ef7c12c9f49a95ad57f098159e2f42",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows, Python unittest, Tk 8.6, synthetic AgentRunner events",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-16T18:27:39Z",
+      "summary": "191 tests passed across test_tk_case_workspace.py, test_agent_runtime.py, test_workspace*.py, test_project_results.py and test_chat*.py. Reproduced the Tk workspace error on main and delayed status on the previous backport. Both case and chat reject stale status. Tk ThemeChanged teardown warnings observed. No real inference or release acceptance."
+    },
+    {
+      "id": "pr46-manifest-da8d08e",
+      "kind": "ci",
+      "outcome": "failed",
+      "subject_sha": "da8d08e398471b7dd12ffe9f8b24bd1fc0c49f0b",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49872114679/job/153684827389",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Linux"
+      ],
+      "environment": "GitHub Actions full-regression",
+      "observed_at": "2026-12-16T18:30:25Z",
+      "skips": null,
+      "summary": "Manifest rejected unclassified test_tk_case_workspace.py before full discovery."
+    },
+    {
+      "id": "pr46-ui-2b93f9b",
+      "kind": "implementation",
+      "outcome": "passed",
+      "subject_sha": "2b93f9b9fc2891557e00cd960819fa9cb8d11f34",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/2b93f9b9fc2891557e00cd960819fa9cb8d11f34",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Local Python unittest",
+      "observed_at": "2026-12-16T18:30:25Z",
+      "skips": null,
+      "summary": "Registered the Tk regression module in ui. python run_tests.py --list passed and all seven test_suite_runner tests passed. Fresh CI required."
+    },
+    {
+      "id": "s1-restart-b44560e",
+      "kind": "implementation",
+      "outcome": "passed",
+      "subject_sha": "b44560ebe78e8bda335f5e3d1b44f94a039f296f",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b44560ebe78e8bda335f5e3d1b44f94a039f296f",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Python unittest, Tk 8.6, synthetic events",
+      "observed_at": "2026-12-16T18:33:13Z",
+      "skips": 1,
+      "summary": "Reproduced five stale callbacks after cancellation and simulated turn restart. Scoped queued text and errors to the originating turn. python run_tests.py --list passed, ui 230 passed, runtime 313 passed and 1 POSIX-only test skipped on Windows. Tk ThemeChanged teardown warnings. Live inference and full cross-platform acceptance still pending."
+    },
+    {
+      "id": "s1-followups-d3bcd6b",
+      "kind": "implementation",
+      "outcome": "passed",
+      "subject_sha": "d3bcd6bc7107b653926e8e94d0017e1463ef20b4",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/d3bcd6bc7107b653926e8e94d0017e1463ef20b4",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Python unittest, Tk 8.6, synthetic agent and queue fixtures",
+      "observed_at": "2026-12-16T18:38:31Z",
+      "skips": 1,
+      "summary": "Reproduced cross-chat follow-ups, duplicate history and active request removal. Verified scoped FIFO, refusal retention, worker-exit retry and stream reset only on accepted restart. python run_tests.py --list passed, ui 236 passed, runtime 313 passed and one POSIX permissions skip. Tk teardown warnings. No live inference or full S1 acceptance."
+    },
+    {
+      "id": "s1-resume-08b83dc",
+      "kind": "implementation",
+      "outcome": "passed",
+      "subject_sha": "08b83dc4dba257eeca646892fd3f5ca5d18c11ef",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/08b83dc4dba257eeca646892fd3f5ca5d18c11ef",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Python unittest, Tk 8.6, temporary profiles, synthetic agent requests",
+      "observed_at": "2026-12-16T19:01:08Z",
+      "skips": 1,
+      "summary": "Verified draft preservation and refusal after a chat, workspace or turn change. Real Tk menu clicks in Ukrainian and English dispatched exactly once to a mock. UI 240 passed, runtime 313 passed with one POSIX skip, CodeMesh 143 passed. Full discovery restarted with missing argon2 installed in an isolated dependency directory, result pending. Previous PR revision had a CodeMesh timeout in job 153693200213. Unchanged CI rerun and four local repetitions passed, cause unknown. No real model acceptance."
+    },
+    {
+      "id": "s1-stop-2fd335b",
+      "kind": "implementation",
+      "outcome": "passed",
+      "subject_sha": "2fd335bfd9d3880ec8dd57081a6c991c67703fb4",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/2fd335bfd9d3880ec8dd57081a6c991c67703fb4",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Python unittest, Tk 8.6, temporary profiles, synthetic agent requests",
+      "observed_at": "2026-12-16T19:12:03Z",
+      "skips": 1,
+      "summary": "Stop waits for the worker outcome. Cancelled follow-ups remain paused, manual dispatch runs one item, and a stale done cannot trigger another workspace. Tk click checks in Ukrainian and English with synthetic dispatch, real AgentRunner thread with synthetic worker. Windows full discovery ran 1027 tests, 1026 passed, one POSIX-only skip. Real model acceptance pending."
+    },
+    {
+      "id": "stable-consolidation-cf0c2a4",
+      "kind": "implementation",
+      "subject_sha": "cf0c2a4f17496977b196d847eff07825888cc668",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/cf0c2a4f17496977b196d847eff07825888cc668",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub exact-revision source integration",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T20:04:21Z",
+      "summary": "Preserved worker receipts and integrated scoped agent callbacks, cancellation, chat/workspace follow-ups, bilingual catalog and Tk regressions into STABLE. Retained desktop and image draft guards; additional synthetic regression authored. No full checkout or exact-head runtime tests executed."
     }
   ],
   "requirements": [
@@ -4565,9 +4762,73 @@
         "tools/ide_startup_smoke.py",
         "bench.py"
       ]
+    },
+    {
+      "id": "MAIN-WORKSPACE-BACKPORT",
+      "title": "Isolated workspace binding release",
+      "status": "review",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "next_action": "Verify the combined STABLE candidate CI and real-model Windows cancellation/restart, draft, editor and preview behavior. Prior Windows checks are historical, not acceptance of the merged tree.",
+      "blocker": "Local Windows Tk tests used synthetic agent events. Real model, full UI and new cross-platform CI remain unverified.",
+      "evidence_ids": [
+        "main-workspace-02f3b65",
+        "ci-handoff-pr46-failure",
+        "s1-case-3dd1009",
+        "pr46-manifest-da8d08e",
+        "pr46-ui-2b93f9b",
+        "s1-restart-b44560e",
+        "s1-followups-d3bcd6b",
+        "s1-resume-08b83dc",
+        "s1-stop-2fd335b",
+        "main-workspace-02f3b65-source",
+        "stable-consolidation-cf0c2a4"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/main_window.py",
+        "tests/test_workspace_binding.py",
+        "tests/test_project_results.py",
+        "tests/test_workspace_dock.py",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/chat_panel.py",
+        "tests/test_tk_case_workspace.py",
+        "run_tests.py",
+        "blackchpok_ide/i18n.py"
+      ]
+    },
+    {
+      "id": "STABLE-CONSOLIDATION",
+      "title": "Single STABLE development branch",
+      "status": "review",
+      "scope": [
+        "S0",
+        "S1",
+        "QA-01"
+      ],
+      "next_action": "Verify PR #51 exact-head CI and reconcile any new commits on historical branches. Retire old branch refs only after ancestry, content and applicable acceptance checks; continue all roadmap work on STABLE. Main remains the published baseline.",
+      "blocker": "Full checkout DNS unavailable in this session; merged tree runtime and physical Windows AMSI acceptance pending. Remote connector has no branch deletion action.",
+      "evidence_ids": [
+        "stable-consolidation-cf0c2a4"
+      ],
+      "affected_paths": [
+        "AGENTS.md",
+        "README.md",
+        "README_UA.md",
+        "docs/project_state.json",
+        "docs/PROJECT_STATUS.md",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/chat_panel.py",
+        "blackchpok_ide/i18n.py",
+        "run_tests.py",
+        "tests/test_tk_case_workspace.py"
+      ]
     }
   ],
-  "active_work_item": "LIGHT-NODE-GLOBAL",
+  "active_work_item": "STABLE-CONSOLIDATION",
   "partial_work": [
     {
       "work_item": "DOCS-PUBLISH-FULL",
@@ -4749,16 +5010,16 @@
     }
   ],
   "coordination": {
-    "expected_ref": "0e12e41ef795935a884b77e6a97688f014e96463",
+    "expected_ref": "cf0c2a4f17496977b196d847eff07825888cc668",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
       "schema_version": 2,
       "team_id": "blackchpok-maxdev-v1",
-      "state": "enabled",
+      "state": "disabled",
       "owner_request_date": "2026-12-12",
       "verified_active_task_limit": 10,
-      "configured_active_tasks": 10,
+      "configured_active_tasks": 0,
       "coordinator": {
         "owner": "blackchpok-maxdev-v1/coordinator",
         "schedule_title": "BlackChpok — інтеграція",
@@ -4766,7 +5027,7 @@
         "branch": "automation/agent-runtime",
         "target_branch": "integration/design-and-blockchain"
       },
-      "cadence": "hourly; scheduling does not establish execution or prevent overlap",
+      "cadence": "Historical team registry retained; parallel scheduled branch work disabled by owner direction. Scheduler state not verified by this record.",
       "timezone": "Europe/Kiev",
       "requested_implementation_model": "gpt-6.3-astra preferred; available scheduled model may implement directly",
       "model_binding": "Scheduler does not expose a confirmed model pin. Prefer confirmed GPT-6.3 Astra when model selection/delegation exists; otherwise perform the authorized implementation directly using the available background model. Missing selector/delegation or an unreported model name alone must not pause development. Report actual or unconfirmed identity honestly.",
@@ -5181,6 +5442,6 @@
     "evidence_ids": [
       "ci-pr31-merge"
     ],
-    "note": "Verified integration baseline only. PR #45 candidate requires fresh CI and physical GUI retest."
+    "note": "Verified historical integration baseline only. Consolidated STABLE PR #51 requires exact-head CI and physical acceptance."
   }
 }

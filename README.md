@@ -10,9 +10,9 @@
 
 [English](README.md) · [Українська](README_UA.md)
 
-[Master roadmap and release gates (UA)](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/fix/live-case-workspace-binding-20261213/docs/MASTER_ROADMAP.md) · [Light Node prototype](light_node/README.md) · [Security architecture](docs/SECURITY_ARCHITECTURE.md)
+[Master roadmap and release gates (UA)](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/MASTER_ROADMAP.md) · [Light Node prototype](light_node/README.md) · [Security architecture](docs/SECURITY_ARCHITECTURE.md)
 
-**Resume development:** read [AGENTS.md](AGENTS.md), the [current project status](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/fix/live-case-workspace-binding-20261213/docs/PROJECT_STATUS.md), then the relevant roadmap sections. Verify the recorded branch, commit and CI before continuing. [Coordination issue #17](https://github.com/mortalmad92/BLACK-CH-POK-IDE/issues/17) is the fallback pointer if this checkout is stale; no previous chat memory is required.
+**Resume development:** read [AGENTS.md](AGENTS.md), the [current project status](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/PROJECT_STATUS.md), then the relevant roadmap sections. Verify the recorded branch, commit and CI before continuing. [Coordination issue #17](https://github.com/mortalmad92/BLACK-CH-POK-IDE/issues/17) is the fallback pointer if this checkout is stale; no previous chat memory is required.
 
 **BLACK CH·POK IDE** is a local-first AI development environment with an ambitious goal: unite autonomous coding agents, personal AI models and a voluntary peer-to-peer computing network in one intuitive workspace. Build, test, review and evolve software using your own hardware — or request help from a network when you need more intelligence.
 
@@ -26,7 +26,7 @@ The architecture combines three complementary AI capabilities:
 
 A unified chat, owner-first resource scheduling and a proposed CHPOK service economy connect these capabilities. The long-term goal is to make advanced AI accessible to both powerful workstations and modest CPU-only computers, without requiring users to share resources.
 
-**Development status — active, not production-ready.** The local IDE and experimental components exist. NeuralMesh distributed inference, autonomous public model sharing, complete remote agent workflows, confidential execution, finalized CHPOK payments and exchange integration remain targets, not released services. The latest consolidated [development roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/fix/live-case-workspace-binding-20261213/docs/MASTER_ROADMAP.md) is tracked in [PR #45](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/45); the default branch may lag behind the candidate. No public network or financial activation is authorized.
+**Development status — active, not production-ready.** The local IDE and experimental components exist. NeuralMesh distributed inference, autonomous public model sharing, complete remote agent workflows, confidential execution, finalized CHPOK payments and exchange integration remain targets, not released services. The latest consolidated [development roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/MASTER_ROADMAP.md) is tracked in [PR #51](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/51); the default branch may lag behind the candidate. No public network or financial activation is authorized.
 
 ## Contents
 
@@ -290,6 +290,17 @@ Both platform wrappers use one Python installer, validate Python and Tcl/Tk, pre
 
 Check without installing dependencies: `install.bat --check-only` or `bash install.sh --check-only`. Updating dependencies is explicit with `--upgrade`. From PowerShell use `.\install.bat` and `.\run_ide.bat`.
 
+For the consolidated development candidate, use `git switch STABLE` after cloning (or `git clone --branch STABLE`); `main` retains the earlier manual installation path. If the wrapper is unavailable, install dependencies in an isolated venv and run the self-test before launching. No automatic runtime installation on an unsupported configuration.
+
+~~~bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python main.py --selftest
+bash run_ide.sh
+~~~
+
 ### Self-test
 
 The application includes a startup/self-diagnostic command:
@@ -333,7 +344,7 @@ Actual capabilities depend on the selected model and backend. Tool calling, cont
 
 ## Roadmap and release status
 
-The [Master Roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/fix/live-case-workspace-binding-20261213/docs/MASTER_ROADMAP.md) defines implementation evidence and release gates. The engineering sequence is S0 baseline and containment; S1 local agent and integrated UX; S2 complete remote code workflow; S3 multimodal execution; S4 distributed scale; S5 confidential execution; S6 chain, wallets and Light Node; S7 final integrated acceptance. Release requires real-model, platform, network, resource, recovery and security evidence — not simply more tests or a larger codebase.
+The [Master Roadmap](https://github.com/mortalmad92/BLACK-CH-POK-IDE/blob/STABLE/docs/MASTER_ROADMAP.md) defines implementation evidence and release gates. The engineering sequence is S0 baseline and containment; S1 local agent and integrated UX; S2 complete remote code workflow; S3 multimodal execution; S4 distributed scale; S5 confidential execution; S6 chain, wallets and Light Node; S7 final integrated acceptance. Release requires real-model, platform, network, resource, recovery and security evidence — not simply more tests or a larger codebase.
 
 **Mainnet, real rewards, public relay, live transfers and migration are not authorized.** The final product vision does not establish current production readiness or a release date.
 
