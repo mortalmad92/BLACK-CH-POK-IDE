@@ -5,7 +5,9 @@
 A fresh 256-bit key is stored in the native per-user credential store for each
 server lifetime. It is not a wallet credential and cannot authorize signing.
 HMAC authenticates both directions, not confidentiality or hostile same-user
-isolation. Status and member transfer estimates are read-only operations.
+isolation. Status, transfer estimates and reconciliation are read-only.
+An explicitly injected isolated fixture signer additionally rehearses AES-GCM
+confirmation; no production server or ordinary client enables that route.
 """
 from __future__ import annotations
 
@@ -346,6 +348,8 @@ class ControlSession:
                         raise PermissionError("Fixture challenge capacity reached")
                     challenge={"challenge":secrets.token_hex(32),"quote_digest":_quote_digest(quote),
                                "ttl_seconds":REVIEW_TTL,"fixture_only":True}
+                    if challenge["challenge"] in self._review_challenges:
+                        raise PermissionError("Fixture challenge collision")
                     self._review_challenges[challenge["challenge"]]=(now+REVIEW_TTL,quote)
                 result={"protocol":PROTOCOL,"nonce":nonce,"challenge":challenge,"wallet_operations_authorized":False}
             else:
