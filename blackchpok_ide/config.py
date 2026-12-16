@@ -1334,7 +1334,11 @@ class Settings:
         try:
             # Атомарний запис: збій живлення посеред запису не має
             # знищити налаштування користувача (див. write_json_atomic).
-            write_json_atomic(target, self.to_dict())
+            payload = self.to_dict()
+            if (raise_on_error and normalise_residence_country(self.ui.residence_country)
+                    and secrets.available() and not payload["ui"]["residence_country_enc"]):
+                raise OSError("Residence metadata encryption failed")
+            write_json_atomic(target, payload)
         except OSError as exc:
             LOG.warning("Не вдалось зберегти налаштування: %s", exc)
             if raise_on_error:
