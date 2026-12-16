@@ -14,9 +14,9 @@ Production authorization: **not_granted**. No production activation, migration, 
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-16T18:30:25Z`.
+- Оновлено: `2026-12-16T18:33:13Z`.
 - Гілка роботи: `integration/design-and-blockchain`; канонічна інтеграція: `integration/design-and-blockchain`.
-- Остання база коду продукту: `2b93f9b9fc2891557e00cd960819fa9cb8d11f34`; інтегрована база: `3674f431badbf67828e6059fc5ea75a5bbd9f9d1`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
+- Остання база коду продукту: `b44560ebe78e8bda335f5e3d1b44f94a039f296f`; інтегрована база: `3674f431badbf67828e6059fc5ea75a5bbd9f9d1`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `5b25bfbb8e3a5a1a3bddcfc345eaee55ae0222e0`.
 - Digest критеріїв §1–8.1: `b89a57cbf3e47e99aefa2182eb655217cb95f10241f0994d2ceac9d58c198a67`.
 - [PR #46](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/46): `open`.
@@ -259,13 +259,14 @@ CI snapshot `3674f431badb`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | [s1-case-3dd1009](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3dd1009845ef7c12c9f49a95ad57f098159e2f42) | `3dd1009845ef7c12c9f49a95ad57f098159e2f42` | IDE-06, IDE-08, QA-01, S1; Windows | passed; skips=0 | 191 tests passed across test_tk_case_workspace.py, test_agent_runtime.py, test_workspace*.py, test_project_results.py and test_chat*.py. Reproduced the Tk workspace error on main and delayed status on the previous backport. Both case and chat reject stale status. Tk ThemeChanged teardown warnings observed. No real inference or release acceptance. |
 | [pr46-manifest-da8d08e](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49872114679/job/153684827389) | `da8d08e398471b7dd12ffe9f8b24bd1fc0c49f0b` | IDE-06, IDE-08, QA-01, S1; Linux | failed; skips=unknown | Manifest rejected unclassified test_tk_case_workspace.py before full discovery. |
 | [pr46-ui-2b93f9b](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/2b93f9b9fc2891557e00cd960819fa9cb8d11f34) | `2b93f9b9fc2891557e00cd960819fa9cb8d11f34` | IDE-06, IDE-08, QA-01, S1; Windows | passed; skips=unknown | Registered the Tk regression module in ui. python run_tests.py --list passed and all seven test_suite_runner tests passed. Fresh CI required. |
+| [s1-restart-b44560e](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b44560ebe78e8bda335f5e3d1b44f94a039f296f) | `b44560ebe78e8bda335f5e3d1b44f94a039f296f` | IDE-06, IDE-08, QA-01, S1; Windows | passed; skips=1 | Reproduced five stale callbacks after cancellation and simulated turn restart. Scoped queued text and errors to the originating turn. python run_tests.py --list passed, ui 230 passed, runtime 313 passed and 1 POSIX-only test skipped on Windows. Tk ThemeChanged teardown warnings. Live inference and full cross-platform acceptance still pending. |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `2b93f9b9fc2891557e00cd960819fa9cb8d11f34`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `b44560ebe78e8bda335f5e3d1b44f94a039f296f`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume

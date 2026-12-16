@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-16T18:30:25Z",
-  "last_code_sha": "2b93f9b9fc2891557e00cd960819fa9cb8d11f34",
+  "updated_at": "2026-12-16T18:33:13Z",
+  "last_code_sha": "b44560ebe78e8bda335f5e3d1b44f94a039f296f",
   "source_code_sha": "5b25bfbb8e3a5a1a3bddcfc345eaee55ae0222e0",
   "integrated_code_sha": "3674f431badbf67828e6059fc5ea75a5bbd9f9d1",
   "code_provenance": {
@@ -2034,6 +2034,26 @@
       "observed_at": "2026-12-16T18:30:25Z",
       "skips": null,
       "summary": "Registered the Tk regression module in ui. python run_tests.py --list passed and all seven test_suite_runner tests passed. Fresh CI required."
+    },
+    {
+      "id": "s1-restart-b44560e",
+      "kind": "implementation",
+      "outcome": "passed",
+      "subject_sha": "b44560ebe78e8bda335f5e3d1b44f94a039f296f",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b44560ebe78e8bda335f5e3d1b44f94a039f296f",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Python unittest, Tk 8.6, synthetic events",
+      "observed_at": "2026-12-16T18:33:13Z",
+      "skips": 1,
+      "summary": "Reproduced five stale callbacks after cancellation and simulated turn restart. Scoped queued text and errors to the originating turn. python run_tests.py --list passed, ui 230 passed, runtime 313 passed and 1 POSIX-only test skipped on Windows. Tk ThemeChanged teardown warnings. Live inference and full cross-platform acceptance still pending."
     }
   ],
   "requirements": [
@@ -3192,7 +3212,8 @@
         "ci-handoff-pr46-failure",
         "s1-case-3dd1009",
         "pr46-manifest-da8d08e",
-        "pr46-ui-2b93f9b"
+        "pr46-ui-2b93f9b",
+        "s1-restart-b44560e"
       ],
       "affected_paths": [
         "blackchpok_ide/main_window.py",
@@ -3219,7 +3240,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "2b93f9b9fc2891557e00cd960819fa9cb8d11f34",
+    "expected_ref": "b44560ebe78e8bda335f5e3d1b44f94a039f296f",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
