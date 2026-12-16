@@ -34,8 +34,8 @@ from . import env_setup as env
 from . import hardware as hw
 from . import model_hub as hub
 from . import runtime as rt
-from . import theme, widgets, i18n
-from .config import APP_VERSION
+from . import theme, widgets, i18n, secrets
+from .config import APP_VERSION, RESIDENCE_COUNTRIES, normalise_residence_country
 
 #: Кроки майстра (ключ, підпис на смузі кроків).
 STEPS: tuple[tuple[str, str], ...] = (
@@ -244,6 +244,28 @@ class FirstRunWizard(tk.Toplevel):
         # підписи (додає режим GPU/CPU).
         self._option_map = {}
         self.alternative.configure(values=self._catalog_labels())
+
+        region = ttk.LabelFrame(page, text=i18n.tr("settings.residence_country"), padding=8)
+        region.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        region.columnconfigure(1, weight=1)
+        self.residence_var = tk.StringVar(value=normalise_residence_country(
+            getattr(self.settings.ui, "residence_country", "")))
+        ttk.Combobox(region, textvariable=self.residence_var, state="readonly",
+                     values=("", *RESIDENCE_COUNTRIES), width=10).grid(
+            row=0, column=0, sticky="nw", padx=(0, 8))
+        note = i18n.tr("settings.residence_country_note")
+        if not secrets.available():
+            note += "\n" + i18n.tr("settings.residence_session_only")
+        ttk.Label(region, text=note, wraplength=430, justify="left").grid(
+            row=0, column=1, sticky="w")
+        self.mature_catalog_var = tk.BooleanVar(
+            value=getattr(self.settings.ui, "show_mature_catalog", False) is True)
+        ttk.Checkbutton(region, text=i18n.tr("settings.mature_catalog"),
+                        variable=self.mature_catalog_var).grid(
+            row=1, column=0, columnspan=2, sticky="w")
+        ttk.Label(region, text=i18n.tr("settings.mature_catalog_note"),
+                  wraplength=500, justify="left").grid(
+            row=2, column=0, columnspan=2, sticky="w")
 
     # ── сторінка: бібліотеки ───────────────────────────────────────────────
     def _build_libs_page(self) -> None:
@@ -814,6 +836,12 @@ class FirstRunWizard(tk.Toplevel):
         except Exception as exc:  # noqa: BLE001 - показуємо користувачу
             self._ui(self._fail, f"{type(exc).__name__}: {exc}")
 
+    def _apply_region_preferences(self, draft) -> None:
+        if hasattr(self, "residence_var"):
+            draft.ui.residence_country = normalise_residence_country(self.residence_var.get())
+        if hasattr(self, "mature_catalog_var"):
+            draft.ui.show_mature_catalog = self.mature_catalog_var.get() is True
+
     def _finish(self, base_url: str, choice: hw.ModelChoice) -> None:
         if self._cancelled or self._closed:
             return
@@ -824,6 +852,7 @@ class FirstRunWizard(tk.Toplevel):
         draft.llm.api_key = rt.MANAGED_API_KEY
         draft.llm.auto_detect = False
         draft.first_run_done = True
+        self._apply_region_preferences(draft)
         if hasattr(draft, "engine"):
             draft.engine.managed = True
             draft.engine.native = False
@@ -831,7 +860,7 @@ class FirstRunWizard(tk.Toplevel):
                 hub.models_dir() / hub.safe_filename(choice.filename))
             draft.engine.port = self.server.config.port if self.server else 0
         try:
-            draft.save()
+            draft.save(raise_on_error=True)
         except Exception as exc:
             self._fail(i18n.tr("setup.save_failed", detail=type(exc).__name__))
             return
@@ -855,14 +884,15 @@ class FirstRunWizard(tk.Toplevel):
         if self._stage == "done":
             self._close_ok()
             return
-        old = self.settings.first_run_done
-        self.settings.first_run_done = True
+        draft = deepcopy(self.settings)
+        draft.first_run_done = True
+        self._apply_region_preferences(draft)
         try:
-            self.settings.save()
+            draft.save(raise_on_error=True)
         except Exception as exc:
-            self.settings.first_run_done = old
             self._set_stage(i18n.tr("setup.save_failed", detail=type(exc).__name__), error=True)
             return
+        self.settings.__dict__.update(draft.__dict__)
         self._close(False)
 
     def _cancel(self) -> None:
