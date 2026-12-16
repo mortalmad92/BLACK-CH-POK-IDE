@@ -21,6 +21,29 @@ class TransferReviewTests(unittest.TestCase):
         self.ledger=TransferLedgerReview(self.folder,scope=self.scope,genesis={self.a:1000})
         self.params=dict(scope=self.scope,recipient=self.b,amount=400,fee=10,nonce=0,issued=1,expires=10)
 
+    def test_extracted_chain_cli_creates_submits_and_reads_synthetic_balance(self):
+        import subprocess
+        import json
+        directory=Path(self.folder)/"cli"
+        directory.mkdir(mode=0o700)
+        genesis=Path(self.folder)/"genesis.json"
+        genesis.write_bytes(rb.canonical({self.a:1000}))
+        signed=Path(self.folder)/"signed.json"
+        signed.write_bytes(rb.canonical(tr.sign(self.sender,**self.params)))
+        def run(command,*args):
+            result=subprocess.run([sys.executable,"-I",str(ROOT/"launch_chain.py"),command,
+                                   "--directory",str(directory),"--scope",self.scope,*args],
+                                  cwd=ROOT,capture_output=True,text=True,timeout=30)
+            return result.returncode,json.loads(result.stdout)
+        code,result=run("transfer-review-init","--genesis",str(genesis),"--confirm-synthetic")
+        self.assertEqual(code,0)
+        self.assertFalse(result["activation_authorized"])
+        code,result=run("transfer-review-submit","--file",str(signed),"--minute","1")
+        self.assertEqual(code,0)
+        self.assertFalse(result["finality_verified"])
+        self.assertEqual(run("transfer-review-balance","--address",self.b)[1]["balance_micro"],400)
+        self.assertTrue(run("transfer-review-submit","--file",str(signed),"--minute","2")[1]["already_recorded"])
+
     def test_signed_transfer_and_exact_retry_after_restart(self):
         tx=tr.sign(self.sender,**self.params)
         result=self.ledger.submit(tx,minute=1)

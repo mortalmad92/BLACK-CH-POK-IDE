@@ -11,6 +11,32 @@ from blackchpok_light.__main__ import main
 
 
 class StandaloneTests(unittest.TestCase):
+    def test_synthetic_transfer_cli_requires_confirmation_and_never_overwrites(self):
+        from blackchpok_light import wallet, reward_binding as rb, transfer_review as tr
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        with tempfile.TemporaryDirectory() as folder:
+            key=Path(folder)/"wallet.pem"
+            output=Path(folder)/"synthetic.json"
+            password="synthetic wallet password"
+            sender=wallet.create(key,password)
+            recipient=rb.address(rb.public_hex(Ed25519PrivateKey.generate()))
+            args=["transfer-review-sign","--scope","a"*64,"--sender",sender,"--recipient",recipient,
+                  "--amount","0.1","--fee","0.001","--nonce","0","--issued","1","--expires","9",
+                  "--wallet-key",str(key),"--output",str(output)]
+            with patch("sys.stdin.isatty",return_value=False),patch("getpass.getpass") as ask:
+                self.assertEqual(main(args),2)
+                ask.assert_not_called()
+            with patch("sys.stdin.isatty",return_value=True),patch("builtins.input",return_value="NO"),patch("getpass.getpass") as ask:
+                self.assertEqual(main(args),2)
+                ask.assert_not_called()
+            self.assertFalse(output.exists())
+            with patch("sys.stdin.isatty",return_value=True),patch("builtins.input",return_value="REVIEW TRANSFER"),patch("getpass.getpass",return_value=password):
+                self.assertEqual(main(args),0)
+                before=output.read_bytes()
+                self.assertEqual(tr.verify(rb.decode(before),scope="a"*64)[0]["amount"],100000)
+                self.assertEqual(main(args),2)
+                self.assertEqual(output.read_bytes(),before)
+
     def test_version_and_no_ide_import(self):
         self.assertTrue(__version__)
         self.assertFalse(any(name=="blackchpok_ide" or name.startswith("blackchpok_ide.")

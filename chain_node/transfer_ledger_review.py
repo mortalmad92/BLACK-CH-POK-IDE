@@ -104,3 +104,42 @@ class TransferLedgerReview(RewardRegistry):
         return dict(status="SYNTHETIC_TRANSFER_RECORDED",transaction_id=txid,
                     applied_minute=applied_minute,already_recorded=replay,
                     activation_authorized=False,broadcast_allowed=False,finality_verified=False)
+
+
+def main(argv):
+    """Explicit private fixture file interface; no legacy ledger is opened."""
+    import argparse
+    import json
+    import sqlite3
+    from blackchpok_light.file_io import read_bytes
+    parser=argparse.ArgumentParser(description=__doc__)
+    modes=parser.add_subparsers(dest="mode",required=True)
+    for name in ("transfer-review-init","transfer-review-balance","transfer-review-submit"):
+        cmd=modes.add_parser(name)
+        cmd.add_argument("--directory",type=Path,required=True)
+        cmd.add_argument("--scope",required=True)
+        if name=="transfer-review-init":
+            cmd.add_argument("--genesis",type=Path,required=True)
+            cmd.add_argument("--confirm-synthetic",action="store_true",required=True)
+        elif name=="transfer-review-balance":
+            cmd.add_argument("--address",required=True)
+        else:
+            cmd.add_argument("--file",type=Path,required=True)
+            cmd.add_argument("--minute",type=int,required=True)
+    args=parser.parse_args(argv)
+    try:
+        genesis=rb.decode(read_bytes(args.genesis,limit=8192)) if args.mode=="transfer-review-init" else None
+        ledger=TransferLedgerReview(args.directory,scope=args.scope,genesis=genesis)
+        if args.mode=="transfer-review-init":
+            result={"status":"SYNTHETIC_LEDGER_CREATED"}
+        elif args.mode=="transfer-review-balance":
+            result=ledger.balance(args.address)
+        else:
+            result=ledger.submit(rb.decode(read_bytes(args.file,limit=8192)),minute=args.minute)
+        result.update(activation_authorized=False,broadcast_allowed=False,finality_verified=False)
+        print(json.dumps(result,sort_keys=True))
+        return 0
+    except (OSError,ValueError,TypeError,sqlite3.Error,RecursionError):
+        print(json.dumps(dict(status="SYNTHETIC_OPERATION_REFUSED",activation_authorized=False,
+                              broadcast_allowed=False,finality_verified=False)))
+        return 2

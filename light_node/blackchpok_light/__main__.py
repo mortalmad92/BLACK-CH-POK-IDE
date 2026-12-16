@@ -116,6 +116,14 @@ def main(argv=None):
     bind.add_argument("--wallet-key", type=Path, required=True)
     bind.add_argument("--output", type=Path, required=True)
 
+    transfer = commands.add_parser("transfer-review-sign", help="Sign a synthetic transfer; never live CHPOK")
+    for field in ("scope","sender","recipient","amount","fee"):
+        transfer.add_argument("--"+field,required=True)
+    for field in ("nonce","issued","expires"):
+        transfer.add_argument("--"+field,type=int,required=True)
+    transfer.add_argument("--wallet-key",type=Path,required=True)
+    transfer.add_argument("--output",type=Path,required=True)
+
     verify = commands.add_parser("verify-draft", help="Verify a review-only draft offline")
     verify.add_argument("--file", type=Path, required=True)
 
@@ -229,6 +237,48 @@ def main(argv=None):
             emit({"status":"DRAFT_SIGNATURE_VERIFIED" if valid else "DRAFT_INVALID",
                   "activation_authorized":False,"broadcast_allowed":False})
             return 0 if valid else 2
+
+        if args.command == "transfer-review-sign":
+            import getpass
+            import sys
+            import warnings
+            from . import wallet, transfer_review as tr, reward_binding as rb
+            from .file_io import publish_new
+            if not sys.stdin.isatty():
+                raise PermissionError("Interactive confirmation required")
+            sender=tr.address(args.sender)
+            recipient=tr.address(args.recipient)
+            amount,fee=wallet.parse_amount(args.amount),wallet.parse_amount(args.fee)
+            if not rb._hex(args.scope,64) or sender==recipient:
+                raise ValueError("Invalid review scope or recipient")
+            print("SYNTHETIC TRANSFER ONLY. No actual CHPOK or broadcast.")
+            print(json.dumps(dict(scope=args.scope,sender=sender,recipient=recipient,
+                                  amount_micro=amount,fee_micro=fee,nonce=args.nonce,
+                                  issued=args.issued,expires=args.expires),sort_keys=True))
+            try:
+                if input("Type REVIEW TRANSFER to confirm: ")!="REVIEW TRANSFER":
+                    return 2
+            except EOFError:
+                return 2
+            with warnings.catch_warnings():
+                warnings.simplefilter("error",getpass.GetPassWarning)
+                try:
+                    password=getpass.getpass("Wallet password: ")
+                except getpass.GetPassWarning as exc:
+                    raise PermissionError("Hidden password input unavailable") from exc
+            try:
+                key=wallet.unlock(args.wallet_key,password)
+                if wallet.address(key)!=sender:
+                    raise PermissionError("Wallet identity changed or incorrect")
+                envelope=tr.sign(key,scope=args.scope,recipient=recipient,amount=amount,fee=fee,
+                                 nonce=args.nonce,issued=args.issued,expires=args.expires)
+                _,txid,raw=tr.verify(envelope,scope=args.scope)
+                publish_new(args.output,raw)
+            finally:
+                password=None
+            emit(dict(status="SYNTHETIC_TRANSFER_SIGNED",transaction_id=txid,
+                      activation_authorized=False,broadcast_allowed=False))
+            return 0
 
         if args.command == "reward-bind":
             import getpass
