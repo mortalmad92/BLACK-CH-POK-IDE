@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-16T13:04:19Z",
+  "updated_at": "2026-12-16T13:10:41Z",
   "last_code_sha": "d7d7196faad52e68ccdd4fb49a2fd3e5a18f06a8",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
@@ -2968,6 +2968,29 @@
       "skips": null,
       "observed_at": "2026-12-16T13:04:19Z",
       "summary": "Deferred Android/iOS and other mobile clients, secure messenger/calls, social media, P2P file exchange, remote PC coding and token-paid mobile agents, optional low-resource DHT. Full desktop installers remain first-Stable requirements; no new first-release gate, code, runtime evidence or acceptance credit."
+    },
+    {
+      "id": "post-stable-decentralized-0e12e41",
+      "kind": "documentation",
+      "subject_sha": "0e12e41ef795935a884b77e6a97688f014e96463",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/0e12e41ef795935a884b77e6a97688f014e96463",
+      "scope": [
+        "NET-01",
+        "NET-02",
+        "NET-03",
+        "LIGHT-01",
+        "IDE-07",
+        "QA-01",
+        "S7"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Owner future-scope clarification; architecture requirements only",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T13:10:41Z",
+      "summary": "Post-Stable §10.7 defines independent bootstrap, relay, storage, compute and chain roles; direct-first encrypted P2P, signed off-chain social events, offline delivery, decentralized calls and scoped mobile AI coding. No mandatory central service, no private payload on ledger, measured mobile limits and failure/recovery acceptance. First Stable scope and acceptance unchanged; no implementation or production activation."
     }
   ],
   "requirements": [
@@ -4726,7 +4749,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "b360bfcd5de91c8575e450e0a5514f44d284541a",
+    "expected_ref": "0e12e41ef795935a884b77e6a97688f014e96463",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {

@@ -14,7 +14,7 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-16T13:04:19Z`.
+- Оновлено: `2026-12-16T13:10:41Z`.
 - Гілка роботи: `fix/live-case-workspace-binding-20261213`; канонічна інтеграція: `integration/design-and-blockchain`.
 - Остання база коду продукту: `d7d7196faad52e68ccdd4fb49a2fd3e5a18f06a8`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `5cba1fae0874d29715132a1f80d0e4d5a34b5fc4`.
@@ -317,13 +317,14 @@ CI snapshot `521a8067c88a`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | [incremental-main-d7d7196](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/d7d7196faad52e68ccdd4fb49a2fd3e5a18f06a8) | `d7d7196faad52e68ccdd4fb49a2fd3e5a18f06a8` | QA-01, IDE-07, S7, P4; source | recorded; skips=unknown | Owner clarified verified incremental main merges are allowed. Removed ordinary pull_request trigger from full-release workflow; exact-main tag/manual release gate remains. No component merged or release published; new CI pending. |
 | [ui-modernization-3b8dc63](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3b8dc63589686631eefbbd4715b66c9baa478a6e) | `3b8dc63589686631eefbbd4715b66c9baa478a6e` | IDE-01, IDE-03, IDE-04, IDE-05, IDE-06, IDE-07, IDE-08, QA-01, S1, S7; source | recorded; skips=unknown | Recorded continuing 2026-2027 UX modernization, accessibility, message-embedded Live Studio, incremental integration and measured performance targets. No UI implementation or acceptance credit. |
 | [post-stable-mobile-b360bfc](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b360bfcd5de91c8575e450e0a5514f44d284541a) | `b360bfcd5de91c8575e450e0a5514f44d284541a` | IDE-07, LIGHT-01, NET-01, QA-01, S7; source | recorded; skips=unknown | Deferred Android/iOS and other mobile clients, secure messenger/calls, social media, P2P file exchange, remote PC coding and token-paid mobile agents, optional low-resource DHT. Full desktop installers remain first-Stable requirements; no new first-release gate, code, runtime evidence or acceptance credit. |
+| [post-stable-decentralized-0e12e41](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/0e12e41ef795935a884b77e6a97688f014e96463) | `0e12e41ef795935a884b77e6a97688f014e96463` | NET-01, NET-02, NET-03, LIGHT-01, IDE-07, QA-01, S7; source | recorded; skips=unknown | Post-Stable §10.7 defines independent bootstrap, relay, storage, compute and chain roles; direct-first encrypted P2P, signed off-chain social events, offline delivery, decentralized calls and scoped mobile AI coding. No mandatory central service, no private payload on ledger, measured mobile limits and failure/recovery acceptance. First Stable scope and acceptance unchanged; no implementation or production activation. |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `b360bfcd5de91c8575e450e0a5514f44d284541a`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `0e12e41ef795935a884b77e6a97688f014e96463`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume
