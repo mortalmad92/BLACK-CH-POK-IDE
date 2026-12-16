@@ -246,7 +246,8 @@ class HybridPaymentTests(unittest.TestCase):
             self.reviewed(fixture,accepted,**args)
         for changes in (dict(premium_offers=()),
                         dict(approved_premium_caps={device.device_id:102}),
-                        dict(workload="vision")):
+                        dict(workload="vision"),
+                        dict(approved_assessors={device.device_id:devices[1].provider_id})):
             with self.subTest(changes=changes), self.assertRaises(PermissionError):
                 self.reviewed(fixture,accepted,preview_inputs=None,
                     measured_inputs=dict(measured,**changes),**args)
