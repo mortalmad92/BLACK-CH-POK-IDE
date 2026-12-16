@@ -181,6 +181,7 @@ _STRINGS.update({
     "chat.flow.failed": {"uk": "Помилок: {count}", "en": "Failed: {count}"},
     "model.catalog.alignment": {"uk": "Без цензури / змінене вирівнювання (заявлено в каталозі)", "en": "Uncensored / modified alignment (catalog claim)"},
     "model.catalog.mature": {"uk": "18+ (позначка каталогу)", "en": "18+ (catalog label)"},
+    "editor.delta_applied": {"uk": "Зміну на диску підтверджено", "en": "Disk change observed"},
     "setup.region_step": {"uk": "Регіон", "en": "Region"},
     "settings.residence_country": {"uk": "Країна проживання (код ISO)", "en": "Country of residence (ISO code)"},
     "settings.residence_country_note": {"uk": "Необов’язково. Вибір країни не є юридичним дозволом.", "en": "Optional. Country selection is not legal authorization."},
