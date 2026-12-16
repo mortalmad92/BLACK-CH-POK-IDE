@@ -324,3 +324,44 @@ class SupervisorTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 session.respond(request,Mock())
         self.assertEqual(chain.execute_member_transfer_review.call_count,1)
+
+
+    def test_interrupted_fixture_journal_never_reclaims_after_restart(self):
+        from blackchpok_ide import chain_control as cc
+        from blackchpok_ide.operation_journal import OperationJournal
+        from blackchpok_ide.swarm_mesh import BlackChpokChain
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from types import SimpleNamespace
+        quote=dict(wallet="chpok1"+"a"*38,recipient="chpok1"+"b"*38,
+            amount_micro=1000000,tip="c"*64,fee_micro=0,burn_micro=0,
+            total_micro=1000000,local_balance_atomic=100000000,
+            sufficient_local_balance=True,finality_verified=False,spend_authorized=False)
+        chain=BlackChpokChain.__new__(BlackChpokChain)
+        chain._isolated=True
+        chain.address=quote["wallet"]
+        genesis="f"*64
+        chain.blocks=[SimpleNamespace(block_hash=genesis)]
+        chain.member_transfer_quote=Mock(return_value=quote)
+        chain.member_transfer_receipt=Mock(return_value=dict(status="NOT_RECORDED_AT_TIP",
+            transaction_hash=None,tip=quote["tip"],finality_verified=False,spend_authorized=False))
+        chain.execute_member_transfer_review=Mock()
+        with TemporaryDirectory() as folder:
+            path=Path(folder)/"operations.sqlite"
+            scope=cc.review_journal_scope(genesis,chain.address)
+            journal=OperationJournal(path,scope,create=True)
+            op=cc.review_operation_id(genesis,quote)
+            self.assertNotEqual(op,cc.review_operation_id("e"*64,quote))
+            self.assertNotEqual(op,cc.review_operation_id(genesis,dict(quote,recipient="chpok1"+"d"*38)))
+            claim=journal.begin(op[:32],op[32:])
+            self.assertTrue(claim.acquired)
+            reopened=OperationJournal(path,scope)
+            result=cc.review_operation_state(chain,reopened,quote)
+            self.assertEqual(result["journal_state"],"pending")
+            self.assertFalse(result["retry_authorized"])
+            session=cc.ControlSession(b"j"*32,isolated_review_chain=chain,review_journal=reopened)
+            with self.assertRaises(PermissionError):
+                session.respond(cc.make_review_prepare(b"j"*32,quote),Mock())
+            chain.execute_member_transfer_review.assert_not_called()
+            self.assertTrue(journal.finish(op[:32],claim.token))
+            self.assertEqual(cc.review_operation_state(chain,reopened,quote)["journal_state"],"uncertain")
