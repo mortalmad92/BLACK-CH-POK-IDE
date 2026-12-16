@@ -33,6 +33,24 @@ class RelayPolicyTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.policy.accept_frame(**dict(self.frame,sequence=1,payload=b"x"))
 
+    def test_concurrent_replay_and_global_budget_cannot_double_consume(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.policy.admit(rp.issue(self.issuer,**self.args),authenticated_peer=self.peer_id)
+        def attempt(_):
+            try:
+                self.policy.accept_frame(**self.frame)
+                return True
+            except PermissionError:
+                return False
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            self.assertEqual(sum(pool.map(attempt,range(32))),1)
+        self.assertEqual(self.policy.used,3)
+        second=dict(self.args,circuit="c"*64)
+        self.policy.admit(rp.issue(self.issuer,**second),authenticated_peer=self.peer_id)
+        with self.assertRaises(PermissionError):
+            self.policy.accept_frame(**dict(self.frame,circuit="c"*64))
+        self.assertEqual(self.policy.used,3)
+
     def test_restarts_and_tampering_reject_old_tickets(self):
         ticket=rp.issue(self.issuer,**self.args)
         with self.assertRaises(PermissionError):

@@ -12,7 +12,7 @@ class DedicatedBridge:
     """One approved inbound ticket, one explicitly pinned next peer.
 
     A dedicated channel is not multiplexed. The caller must not reuse it
-    for another circuit. Policy calls must use a serialized owner.
+    for another circuit. The policy serializes shared quota and replay state.
     """
     def __init__(self,policy,inbound,outbound,ticket,*,expected_next,kind):
         if (not isinstance(policy,rp.RelayPolicy) or not isinstance(inbound,_Channel)

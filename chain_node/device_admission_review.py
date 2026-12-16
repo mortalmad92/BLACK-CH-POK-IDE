@@ -4,6 +4,7 @@ The pinned external verifier must independently establish a stable opaque
 device identity. No client hardware serial, IP or self-asserted fingerprint
 is accepted as proof. Local operator and database trust are required.
 """
+from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
@@ -71,7 +72,7 @@ class DeviceAdmissionReview(RewardRegistry):
                 db.execute("CREATE TABLE metadata(scope TEXT,issuer TEXT,minute INTEGER)")
                 db.execute("INSERT INTO metadata VALUES (?,?,0)",(scope,issuer))
                 db.execute("CREATE TABLE challenges(nonce TEXT PRIMARY KEY,body BLOB NOT NULL,consumed INTEGER NOT NULL CHECK(consumed IN (0,1)))")
-                db.execute("CREATE TABLE leases(digest TEXT PRIMARY KEY,device TEXT NOT NULL,service TEXT NOT NULL,first INTEGER NOT NULL,last INTEGER NOT NULL,certificate BLOB NOT NULL,revoked INTEGER NOT NULL CHECK(revoked IN (0,1)))")
+                db.execute("CREATE TABLE leases(digest TEXT PRIMARY KEY,device TEXT NOT NULL,service TEXT NOT NULL,first INTEGER NOT NULL,last INTEGER NOT NULL,certificate BLOB NOT NULL,nonce TEXT NOT NULL UNIQUE,response TEXT NOT NULL,revoked INTEGER NOT NULL CHECK(revoked IN (0,1)))")
             self._check(db)
 
     def _check(self,db):
@@ -79,6 +80,9 @@ class DeviceAdmissionReview(RewardRegistry):
         rows=db.execute("SELECT scope,issuer,minute FROM metadata LIMIT 2").fetchall()
         if tables!={"metadata","challenges","leases"} or len(rows)!=1 or rows[0][:2]!=(self.scope,self.issuer):
             raise PermissionError("Admission database scope or schema mismatch")
+        columns=[row[1] for row in db.execute("PRAGMA table_info(leases)")]
+        if columns!=["digest","device","service","first","last","certificate","nonce","response","revoked"]:
+            raise PermissionError("Incompatible admission review schema")
         return economics._integer(rows[0][2],0,economics.TERM_MINUTES-1)
 
     def _clock(self,db,minute):
@@ -124,21 +128,53 @@ class DeviceAdmissionReview(RewardRegistry):
                                (row["device"],row["service"],row["last"],row["first"])).fetchone()
             if overlap is not None or db.execute("SELECT COUNT(*) FROM leases").fetchone()[0]>=MAX_RECORDS:
                 raise PermissionError("Overlapping device/service lease or registry full")
-            db.execute("INSERT INTO leases VALUES (?,?,?,?,?,?,0)",
-                       (digest,row["device"],row["service"],row["first"],row["last"],rb.canonical(frozen)))
+            db.execute("INSERT INTO leases VALUES (?,?,?,?,?,?,?,?,0)",
+                       (digest,row["device"],row["service"],row["first"],row["last"],rb.canonical(frozen),
+                        expected["nonce"],signature))
             db.execute("UPDATE challenges SET consumed=1 WHERE nonce=?",(expected["nonce"],))
         return digest
 
-    def require(self,certificate,*,minute):
+    def _require(self,db,certificate,minute):
         row=dr.verify(certificate,scope=self.scope,minute=minute,issuer=self.issuer)
         frozen=dict(body=row,signature=certificate["signature"])
+        digest=_hash(frozen)
+        stored=db.execute("SELECT device,service,first,last,certificate,revoked,nonce,response FROM leases WHERE digest=?",
+                          (digest,)).fetchone()
+        if stored is None or stored[:6]!=(row["device"],row["service"],row["first"],row["last"],rb.canonical(frozen),0):
+            raise PermissionError("Device lease not admitted or revoked")
+        nonce,response=stored[6:]
+        pending=db.execute("SELECT body,consumed FROM challenges WHERE nonce=?",(nonce,)).fetchone()
+        if pending is None or pending[1]!=1 or not rb._hex(response,128):
+            raise PermissionError("Stored admission proof incomplete")
+        expected=_challenge(rb.decode(pending[0]))
+        if (expected["nonce"]!=nonce or expected["scope"]!=self.scope or expected["issuer"]!=self.issuer
+                or expected["service"]!=row["service"] or expected["wallet"]!=row["wallet"]
+                or expected["issued"]!=row["first"]):
+            raise PermissionError("Stored challenge does not bind lease")
+        try:
+            message=dict(domain=DOMAIN,challenge=_hash(expected),certificate=digest)
+            Ed25519PublicKey.from_public_bytes(bytes.fromhex(self.issuer)).verify(bytes.fromhex(response),rb.canonical(message))
+        except InvalidSignature as exc:
+            raise PermissionError("Stored verifier signature invalid") from exc
+        return row
+
+    @contextmanager
+    def hold(self,certificates,*,minute):
+        """Keep the local revocation/admission lock through a settlement.
+
+        Lock order: admission first, then reward registry and settlement.
+        Separate databases are not a distributed atomic commit or finality.
+        """
+        if type(certificates) not in (tuple,list) or len(certificates)>256:
+            raise ValueError("Invalid bounded lease batch")
         with self._transaction() as db:
             self._clock(db,minute)
-            stored=db.execute("SELECT device,service,first,last,certificate,revoked FROM leases WHERE digest=?",
-                              (_hash(frozen),)).fetchone()
-            if stored!=(row["device"],row["service"],row["first"],row["last"],rb.canonical(frozen),0):
-                raise PermissionError("Device lease not admitted or revoked")
-        return row
+            rows=[self._require(db,cert,minute) for cert in certificates]
+            yield rows
+
+    def require(self,certificate,*,minute):
+        with self.hold([certificate],minute=minute) as rows:
+            return rows[0]
 
     def revoke(self,digest,*,minute):
         """Explicit trusted local operator action; spending keys unaffected."""

@@ -54,16 +54,21 @@ class SettlementReview(RewardRegistry):
     def settle(self,*,minute,items,certificates,registry,admission,approved_recipients):
         if (registry.scope!=self.scope or not isinstance(admission,DeviceAdmissionReview)
                 or admission.scope!=self.scope or admission.issuer!=self.issuer
+                or admission.directory!=self.directory or registry.directory!=self.directory
                 or type(certificates) not in (list,tuple) or len(certificates)>256):
             raise ValueError("Invalid review batch")
         economics._integer(minute,0,economics.TERM_MINUTES-1)
+        with admission.hold(certificates,minute=minute) as rows:
+            return self._settle_admitted(minute=minute,items=items,rows=rows,registry=registry,
+                                         approved_recipients=approved_recipients)
+
+    def _settle_admitted(self,*,minute,items,rows,registry,approved_recipients):
         delivery=service_review.review_batch(items,scope=self.scope,review_minute=minute,
                                               approved_recipients=approved_recipients)
         providers=set(delivery["bytes_by_provider"])
         leases={}
         devices=set()
-        for cert in certificates:
-            row=admission.require(cert,minute=minute)
+        for row in rows:
             service=row["service"]
             if service in leases or row["device"] in devices or service not in providers:
                 raise PermissionError("Duplicate device/service or missing delivery")

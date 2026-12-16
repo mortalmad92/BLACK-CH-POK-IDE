@@ -67,6 +67,15 @@ class AdmissionTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             self.assertCountEqual(list(pool.map(attempt,proofs)),[True,False])
 
+    def test_persisted_verifier_proof_rechecked_on_every_use(self):
+        import sqlite3
+        proof=self.proof()
+        digest=self.db.admit(*proof,minute=10)
+        with sqlite3.connect(self.db.path) as conn:
+            conn.execute("UPDATE leases SET response=? WHERE digest=?",("0"*128,digest))
+        with self.assertRaises(PermissionError):
+            self.db.require(proof[1],minute=10)
+
     def test_expired_and_unissued_challenges_refused(self):
         challenge,cert,signature=self.proof()
         with self.assertRaises(PermissionError):

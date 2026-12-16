@@ -5,6 +5,8 @@ Authenticated peer identity must be supplied by a verified transport adapter;
 this module is not that adapter. No endpoint, URL or payload is retained.
 """
 from dataclasses import dataclass
+from functools import wraps
+import threading
 import secrets
 import time
 from cryptography.exceptions import InvalidSignature
@@ -51,8 +53,15 @@ class _Route:
     used: int=0
     revoked: bool=False
 
+def _serialized(method):
+    @wraps(method)
+    def guarded(self,*args,**kwargs):
+        with self._lock:
+            return method(self,*args,**kwargs)
+    return guarded
+
 class RelayPolicy:
-    """Single-loop, RAM-only admission; adapters must serialize calls.
+    """Thread-safe, RAM-only admission; quota and replay updates are atomic.
     Fresh instance ID invalidates old tickets after restart.
     """
     def __init__(self,*,scope,relay,issuer,allowed,clock=lambda:int(time.time()),global_quota=16*1024*1024):
@@ -68,6 +77,7 @@ class RelayPolicy:
         self._routes={}
         self._last=-1
         self._stopped=False
+        self._lock=threading.RLock()
 
     def _now(self):
         now=_number(self.clock(),0,2**63-1-MAX_LIFETIME)
@@ -80,6 +90,7 @@ class RelayPolicy:
         self._routes={k:r for k,r in self._routes.items() if r.body["expires"]>now}
         return now
 
+    @_serialized
     def admit(self,ticket,*,authenticated_peer):
         now=self._now()
         if type(ticket) is not dict or set(ticket)!={"body","signature"}:
@@ -102,6 +113,7 @@ class RelayPolicy:
         self._routes[circuit]=_Route(body)
         return circuit
 
+    @_serialized
     def accept_frame(self,*,authenticated_peer,circuit,kind,sequence,payload):
         self._now()
         if not rb._hex(circuit,64) or type(payload) is not bytes or not 1<=len(payload)<=MAX_FRAME:
@@ -118,12 +130,14 @@ class RelayPolicy:
         return {"status":"FRAME_ADMITTED_REVIEW_ONLY","bytes":len(payload),
                 "activation_authorized":False,"reward_eligible":False}
 
+    @_serialized
     def revoke(self,circuit):
         self._now()
         if not rb._hex(circuit,64) or circuit not in self._routes:
             raise ValueError("Unknown circuit")
         self._routes[circuit].revoked=True
 
+    @_serialized
     def stop(self):
         self._stopped=True
         self._routes.clear()
