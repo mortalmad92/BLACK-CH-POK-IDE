@@ -10452,6 +10452,9 @@ class BlackChpokIDE(tk.Tk):
     def _after_first_run(self, connected: bool) -> None:
         wizard = getattr(self, "_first_run_wizard", None)
         self._first_run_wizard = None
+        hub_panel = getattr(self, "model_hub", None)
+        if hub_panel is not None and hasattr(hub_panel, "refresh_catalog_visibility"):
+            hub_panel.refresh_catalog_visibility()
         if connected and wizard is not None and wizard.server is not None:
             self._managed_server = wizard.server
             wizard.server = None
