@@ -3128,6 +3128,40 @@ class BlackChpokChain:
             raise PermissionError("Independent member wallet required; treasury access is explicit.")
         return address
 
+    def _transfer_cost(self, amt):
+        fee = round(amt * (float(self.params.get("treasury_fee_pct", 7.0)) / 100.0), 6)
+        burn = round(amt * (float(self.params.get("burn_pct", 3.0)) / 100.0), 6)
+        if not all(math.isfinite(v) and v >= 0 for v in (fee, burn)):
+            raise ValueError("Invalid transfer fees.")
+        return fee, burn, round(amt + fee + burn, 6)
+
+    def member_transfer_quote(self, request):
+        """Read-only estimate for the exact member and audited local tip."""
+        from .chain_control import validate_transfer_request, validate_transfer_quote
+        from decimal import Decimal
+        request=validate_transfer_request(request)
+        with self._lock:
+            if (getattr(self,"_ledger_recovery_required",False) or not self.blocks
+                    or request["wallet"]!=self._member_signing_address()
+                    or request["tip"]!=self.blocks[-1].block_hash):
+                raise PermissionError("Member wallet or local ledger tip changed.")
+            valid,_reason=self.validate_ledger_security(self.blocks)
+            if not valid:
+                raise PermissionError("Local ledger audit failed.")
+            fee,burn,total=self._transfer_cost(request["amount_micro"]/1_000_000)
+            def exact(value,scale):
+                number=Decimal(str(value))*scale
+                if not number.is_finite() or number!=number.to_integral_value():
+                    raise ValueError("Invalid local ledger amount.")
+                return int(number)
+            balance=exact(self.balance(request["wallet"]),100_000_000)
+            total_micro=exact(total,1_000_000)
+            quote=dict(request,fee_micro=exact(fee,1_000_000),
+                       burn_micro=exact(burn,1_000_000),total_micro=total_micro,
+                       local_balance_atomic=balance,sufficient_local_balance=balance>=100*total_micro,
+                       finality_verified=False,spend_authorized=False)
+            return validate_transfer_quote(quote,request)
+
     def transfer(self, *, recipient: str, amount: float, totp_code: str = "",
                  encrypted_owner: tuple[str, str, str] | None = None,
                  owner_treasury: bool = False) -> ChpokBlock:
@@ -3163,9 +3197,7 @@ class BlackChpokChain:
                 actual = hashlib.sha256(f"CHPOK_2FA_COMMIT:{self.totp_secret}".encode()).hexdigest()
                 if not hmac.compare_digest(sender_binding, actual):
                     raise PermissionError("Sender authenticator commitment mismatch.")
-            fee = round(amt * (float(self.params.get("treasury_fee_pct", 7.0)) / 100.0), 6)
-            burn = round(amt * (float(self.params.get("burn_pct", 3.0)) / 100.0), 6)
-            total_need = round(amt + fee + burn, 6)
+            fee, burn, total_need = self._transfer_cost(amt)
             prev = self.blocks[-1]
             idx, ts = prev.index + 1, time.time()
             if rcp == snd_addr:
