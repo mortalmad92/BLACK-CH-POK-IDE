@@ -26,6 +26,7 @@ FILES=(
     "node_config.example.json","build_windows_portable.py",
     "blackchpok_light/relay_policy.py","tests/test_relay_policy.py",
     "blackchpok_light/transfer_review.py",
+    "blackchpok_light/relay_envelope.py","tests/test_relay_envelope.py",
 )
 
 
