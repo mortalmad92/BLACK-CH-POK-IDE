@@ -74,6 +74,7 @@ class GpuInfo:
     driver: str = ""
     vram_available_gb: float | None = None
     device_id: str = ""
+    shared_system_memory: bool = False
 
 
 @dataclass
@@ -146,7 +147,22 @@ class HardwareProfile:
         gpu = self.best_gpu
         if gpu is None:
             return 0.0
-        return math.floor(max(0.0, _gpu_available(gpu) - VRAM_RESERVE_GB) * 10) / 10
+        observed = _gpu_available(gpu)
+        if gpu.shared_system_memory:
+            if self.ram_available_known is not True:
+                return 0.0
+            observed = min(observed, self.ram_budget_gb)
+        return math.floor(max(0.0, observed - VRAM_RESERVE_GB) * 10) / 10
+
+    @property
+    def shared_memory_budget_gb(self) -> float | None:
+        """One physical memory pool; never add its CPU and GPU views."""
+        gpu = self.best_gpu
+        if gpu is None or not gpu.shared_system_memory:
+            return None
+        if self.ram_available_known is not True:
+            return 0.0
+        return self.ram_budget_gb
 
     @property
     def usable_gb(self) -> float:
@@ -155,6 +171,9 @@ class HardwareProfile:
         Гібридний режим (частина шарів у VRAM, решта в RAM) дає суму обох
         бюджетів — але повільніше, ніж повністю у VRAM.
         """
+        shared = self.shared_memory_budget_gb
+        if shared is not None:
+            return shared
         if self.vram_gb > 0:
             return round(self.vram_budget_gb + self.ram_budget_gb * 0.6, 1)
         return self.ram_budget_gb
@@ -168,6 +187,8 @@ class HardwareProfile:
         """Один рядок для панелі стану."""
         gpu = self.best_gpu
         gpu_text = f"{gpu.name} {gpu.vram_gb:.0f} ГБ" if gpu and gpu.vram_gb else "без GPU"
+        if gpu and gpu.shared_system_memory:
+            gpu_text += " UMA (RAM/GPU shared)"
         ram = self.ram_observed_gb
         return (
             f"{self.cpu_name or 'CPU'} · {ram:.0f} ГБ RAM · {gpu_text} · "
@@ -321,7 +342,8 @@ def _nvidia_gpus() -> list[GpuInfo]:
                 vendor="nvidia",
                 backend="cuda",
                 driver=parts[2] if len(parts) > 2 else "",
-                vram_available_gb=_finite_gb(parts[3]) / 1024 if len(parts) > 3 else None,
+                vram_available_gb=(_finite_gb(parts[3]) / 1024 if len(parts) > 3
+                                   and re.fullmatch(r"\d+(?:\.\d+)?", parts[3]) else None),
                 device_id=parts[4] if len(parts) > 4 else "",
             )
         )
@@ -442,6 +464,20 @@ def detect(path: Path | str | None = None, *, force: bool = False) -> HardwarePr
     total_ram, available_ram = _memory_gb()
     total_ram = _finite_gb(total_ram)
     available_ram = min(total_ram, _finite_gb(available_ram))
+    # GB10 systems (DGX Spark and compatible OEM systems) expose coherent
+    # unified memory. nvidia-smi may not report dedicated VRAM on this SoC.
+    # This observation is a local estimate, not proof of accelerator admission.
+    if sys.platform.startswith("linux") and snapshot["arch"].lower() in ("aarch64", "arm64"):
+        for gpu in gpus:
+            if gpu.vendor == "nvidia" and gpu.backend == "cuda" and re.search(r"\bGB10\b", gpu.name, re.I):
+                gpu.shared_system_memory = True
+                if not gpu.vram_gb:
+                    gpu.vram_gb = total_ram
+                if not gpu.vram_available_gb:
+                    # Zero is not proof of usable capacity; use only the
+                    # observed system headroom as an estimate when VRAM is N/A.
+                    if gpu.vram_available_gb is None:
+                        gpu.vram_available_gb = available_ram
     profile = HardwareProfile(
         os_name=snapshot["os_name"], arch=snapshot["arch"],
         cpu_name=snapshot["cpu_name"], cpu_cores=snapshot["cpu_cores"],
@@ -617,6 +653,9 @@ def fit(profile: HardwareProfile, choice: ModelChoice, *,
     def candidate(ctx, layers, cache, kv_in_ram):
         gpu_need, ram_need = estimate(ctx, layers, cache, kv_in_ram)
         if gpu_need > vram or ram_need > ram:
+            return None
+        shared = profile.shared_memory_budget_gb
+        if shared is not None and gpu_need + ram_need > shared:
             return None
         speed = "gpu" if layers == FULL_OFFLOAD else "hybrid" if layers else "cpu"
         plan = LaunchPlan(gpu_layers=layers, ctx_size=ctx, threads=threads,
