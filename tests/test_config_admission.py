@@ -118,8 +118,8 @@ class TestConfigAdmission(unittest.TestCase):
                 with self.assertRaises(OSError):
                     settings.save(target, raise_on_error=True)
             settings.ui.residence_country = "UA"
-            with patch.object(config.secrets, "available", return_value=True), \\
-                    patch.object(config.secrets, "encrypt", return_value=""):
+            with (patch.object(config.secrets, "available", return_value=True),
+                  patch.object(config.secrets, "encrypt", return_value="")):
                 with self.assertRaises(OSError):
                     settings.save(target, raise_on_error=True)
             self.assertEqual(target.read_text(encoding="utf-8"), "original")
