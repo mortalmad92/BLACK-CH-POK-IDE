@@ -65,6 +65,80 @@ class LedgerAuditTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(),old)
         self.assertEqual(list(self.path.parent.iterdir()),[self.path])
 
+    def test_bound_member_transfer_signs_once_and_reconciles_after_restart(self):
+        from blackchpok_ide import ledger_disk
+        import hashlib
+        chain=self.verifier
+        chain._isolated=True
+        chain._lock=threading.Lock()
+        chain.chain_path=self.path
+        chain.address=self.address
+        chain.public_key_hex=self.public
+        chain.private_key_hex=self.private
+        chain._secret="fixture secret"
+        chain.totp_secret=mesh.generate_totp_secret()
+        chain._read_wallet_data=Mock(return_value=dict(address=self.address,
+            secret=chain._secret,totp_secret=chain.totp_secret))
+        chain._check_lockout=Mock()
+        chain._record_failed_attempt=Mock()
+        chain._reset_failed_attempts=Mock()
+        chain.is_2fa_confirmed=Mock(return_value=True)
+        chain.params={}
+        chain.replay_guard=Mock()
+        chain.fork_consensus=Mock()
+        chain.sync_params_from_chain=Mock()
+        recipient="chpok1"+"e"*38
+        msg=f"TX:1:{self.genesis.block_hash}:OWNER_MINT:{self.address}:2.0:0.0:0.0"
+        signature=f"owner_ed25519:{self.public}:{mesh.sign_ed25519_message(self.private,msg)}"
+        mint=self.block(1,self.genesis.block_hash,"OWNER_MINT",self.address,"fixture",signature,amount=2.0)
+        payload="2FA_COMMIT_V2:"+hashlib.sha256(f"CHPOK_2FA_COMMIT:{chain.totp_secret}".encode()).hexdigest()
+        msg=mesh._2fa_binding_signature_message(2,mint.block_hash,self.address,payload)
+        signature=f"ed25519:{self.public}:{mesh.sign_ed25519_message(self.private,msg)}"
+        binding=self.block(2,mint.block_hash,self.address,"CHPOK_2FA_BIND",payload,signature)
+        chain.blocks=[self.genesis,mint,binding]
+        self.write(chain.blocks)
+        chain._ledger_disk_digest=ledger_disk.digest(self.path.read_bytes())
+        request=dict(wallet=self.address,recipient=recipient,amount_micro=1000000,tip=binding.block_hash)
+        with patch.object(mesh,"OWNER_PUBLIC_KEY_HEX",self.public):
+            quote=chain.member_transfer_quote(request)
+            self.assertEqual(chain.member_transfer_receipt(quote)["status"],"NOT_RECORDED_AT_TIP")
+            before=self.path.read_bytes()
+            code=mesh.compute_totp_code(chain.totp_secret)
+            with self.assertRaises(PermissionError):
+                chain.execute_member_transfer_review(quote,totp_code=code)
+            chain._isolated=False
+            with self.assertRaises(PermissionError):
+                chain.execute_member_transfer_review(quote,totp_code=code,consent=True)
+            chain._isolated=True
+            with self.assertRaises(PermissionError):
+                chain.transfer(recipient=recipient,amount=0.5,totp_code=code,expected_quote=quote)
+            with self.assertRaises((PermissionError,ValueError)):
+                chain.execute_member_transfer_review(quote,totp_code="",consent=True)
+            self.assertEqual(self.path.read_bytes(),before)
+            block=chain.execute_member_transfer_review(quote,totp_code=code,consent=True)
+            self.assertEqual(chain.balance(self.address),0.9)
+            self.assertEqual(chain.balance(recipient),1.0)
+            committed=self.path.read_bytes()
+            with self.assertRaises(PermissionError):
+                chain.execute_member_transfer_review(quote,totp_code=code,consent=True)
+            self.assertEqual(self.path.read_bytes(),committed)
+            reopened=mesh.BlackChpokChain.__new__(mesh.BlackChpokChain)
+            reopened._lock=threading.Lock()
+            reopened.chain_path=self.path
+            reopened.address=self.address
+            reopened.public_key_hex=self.public
+            reopened.blocks=reopened._load_or_init_chain()
+            receipt=reopened.member_transfer_receipt(quote)
+            self.assertEqual(receipt["status"],"MATCHING_LOCAL_TRANSFER")
+            self.assertEqual(receipt["transaction_hash"],block.block_hash)
+            self.assertFalse(receipt["finality_verified"])
+            other=dict(quote,recipient="chpok1"+"d"*38)
+            self.assertEqual(reopened.member_transfer_receipt(other)["status"],"TIP_CONSUMED_BY_OTHER_APPEND")
+            self.assertEqual(reopened.member_transfer_receipt(dict(quote,tip="0"*64))["status"],"PREDECESSOR_UNKNOWN")
+            self.path.write_bytes(committed+b" ")
+            with self.assertRaises(PermissionError):
+                reopened.member_transfer_receipt(quote)
+
     def test_pending_transaction_corruption_and_capacity_refuse_overwrite(self):
         chain=self.verifier
         chain.chain_path=self.path
