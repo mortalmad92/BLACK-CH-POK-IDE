@@ -170,6 +170,9 @@ def verified_diff(root: Path, relative: str, before_sha256: str,
         if (old is None or new is None or old==new
                 or _root_identity(root)!=identity or _evidence_target(root,relative)!=target):
             return None
+        # The target may have changed while its backup was being read.
+        if read_exact(target, after_sha256) != new:
+            return None
         return old, new
     except (OSError, ValueError, RuntimeError, TypeError):
         return None
