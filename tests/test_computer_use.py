@@ -123,7 +123,7 @@ class DesktopTests(unittest.TestCase):
         snap = self.observe()
         with patch.object(endpoint_security.sys, "platform", "win32"), \
              patch.object(endpoint_security, "_amsi_result", side_effect=OSError("synthetic scanner unavailable")):
-            with self.assertRaises(DesktopError):
+            with self.assertRaisesRegex(DesktopError, "AMSI unavailable"):
                 self.session.execute("computer_action", {"revision": snap["revision"],
                     "element": snap["nodes"][0]["id"], "action": "type", "text": "synthetic"})
         self.assertEqual(self.backend.calls, 0)
