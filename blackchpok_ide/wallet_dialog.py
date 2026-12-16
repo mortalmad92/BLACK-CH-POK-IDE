@@ -1960,6 +1960,24 @@ class WalletCabinetDialog(tk.Toplevel):
         except Exception:
             pass
 
+    def _show_local_transfer_receipt(self, block, *, parent) -> None:
+        """A locally committed payment is not a network-finalized payment."""
+        p2p = getattr(self.master, "swarm_p2p", None)
+        if p2p is not None:
+            try:
+                threading.Thread(target=p2p.broadcast_block, args=(block,), daemon=True).start()
+            except (RuntimeError, OSError):
+                # The local commit already exists. Failure to schedule a relay
+                # must not be reported as failure of the payment itself.
+                pass
+        self._refresh_live_views(force=True)
+        messagebox.showinfo("BlackChpok Chain",
+            f"Local ledger record / Локальний запис #{block.index}\n"
+            f"SHA-256: {block.block_hash}\n"
+            "Network finality not verified. Do not resend the payment.\n"
+            "Мережева фінальність не підтверджена. Не повторюйте переказ.",
+            parent=parent)
+
     def _refresh_live_views(self, force: bool = False) -> None:
         try:
             allowed = self._sync_owner_access()
@@ -2600,12 +2618,15 @@ class WalletCabinetDialog(tk.Toplevel):
                 if not self._alive or not self._wallet_authorized or chain.address != self._login_identity:
                     return
                 blk = chain.transfer(recipient=rcp_v.get(), amount=float(amt_v.get()), totp_code=t_code)
-                p2p = getattr(self.master, "swarm_p2p", None)
-                sent_n = p2p.broadcast_block(blk) if p2p is not None else 0
-                self._refresh_live_views()
-                messagebox.showinfo("BlackChpok Chain", f"\u0411\u043b\u043e\u043a #{blk.index} \u043f\u0456\u0434\u043f\u0438\u0441\u0430\u043d\u043e \u0442\u0430 \u0440\u043e\u0437\u0456\u0441\u043b\u0430\u043d\u043e {sent_n} \u0432\u0443\u0437\u043b\u0430\u043c!\nSHA-256: {blk.block_hash}", parent=self)
             except Exception as exc:
                 messagebox.showerror("BlackChpok Chain", str(exc), parent=self)
+                return
+            # A local commit must not be presented as distributed finality.
+            # Never block Tk on sequential peer timeouts or invite a second
+            # payment when publication of the first is still unresolved.
+            rcp_v.set("")
+            amt_v.set("")
+            self._show_local_transfer_receipt(blk, parent=self)
 
         tk.Button(c_tx, text="\u27a4 \u041d\u0430\u0434\u0456\u0441\u043b\u0430\u0442\u0438 $CHPOK", command=_send, bg=theme.BTN_BG, fg=theme.BTN_FG, activebackground=theme.BTN_HOVER, font=("Segoe UI", 9, "bold"), relief="flat", padx=14, pady=8, cursor="hand2").pack(fill="x", padx=14, pady=(6, 14))
 
@@ -3097,13 +3118,13 @@ class WalletCabinetDialog(tk.Toplevel):
                                            parent=window):
                     return
                 block = self._execute_owner_action("transfer", recipient=recipient, amount=amount)
-                if block is not None:
-                    p2p = getattr(self.master, "swarm_p2p", None)
-                    if p2p is not None:
-                        threading.Thread(target=p2p.broadcast_block, args=(block,), daemon=True).start()
-                    self._refresh_live_views(force=True)
             except Exception:
                 messagebox.showwarning("OWNER", "Treasury transfer not confirmed.", parent=window)
+                return
+            if block is not None:
+                treasury_recipient.set("")
+                treasury_amount.set("")
+                self._show_local_transfer_receipt(block, parent=window)
 
         tk.Button(treasury_box, text="Transfer from treasury / Переказ зі скарбниці",
                   command=send_treasury, bg=theme.BG_INPUT, fg=theme.FG).pack(anchor="w", pady=4)
