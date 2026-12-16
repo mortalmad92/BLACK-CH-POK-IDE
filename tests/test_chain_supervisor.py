@@ -149,3 +149,57 @@ class SupervisorTests(unittest.TestCase):
             self.assertEqual(private["financial"]["local_balance_atomic"],125000000)
             chain._ledger_recovery_required=True
             self.assertNotIn("financial",SwarmP2PEngine._relay_health(engine,include_financial=True))
+
+
+    def test_member_quote_control_rejects_replay_and_unbound_amount(self):
+        from blackchpok_ide import chain_control as cc
+        key=b"k"*32
+        req=dict(wallet="chpok1"+"a"*38,recipient="chpok1"+"b"*38,
+                 amount_micro=1000000,tip="c"*64)
+        quote=dict(req,fee_micro=70000,burn_micro=30000,total_micro=1100000,
+                   local_balance_atomic=200000000,sufficient_local_balance=True,
+                   finality_verified=False,spend_authorized=False)
+        session=cc.ControlSession(key)
+        request=cc.make_request(key,transfer=req)
+        provider=Mock(return_value=quote)
+        health=Mock()
+        response=session.respond(request,health,transfer_provider=provider)
+        health.assert_not_called()
+        provider.assert_called_once_with(req)
+        result=cc.verify_response(key,request,response)
+        self.assertEqual(result["quote"],quote)
+        self.assertFalse(result["wallet_operations_authorized"])
+        with self.assertRaises(PermissionError):
+            session.respond(request,health,transfer_provider=provider)
+        with self.assertRaises(PermissionError):
+            session.respond(cc.make_request(key,transfer=req),health)
+        for changes in (dict(amount_micro=2),dict(spend_authorized=True),
+                        dict(total_micro=1),dict(sufficient_local_balance=False)):
+            with self.assertRaises(ValueError):
+                cc.validate_transfer_quote(dict(quote,**changes),req)
+        response["body"]["quote"]["amount_micro"]=2
+        with self.assertRaises(PermissionError):
+            cc.verify_response(key,request,response)
+
+    def test_member_quote_uses_signer_fee_and_refuses_wrong_tip(self):
+        import threading
+        from types import SimpleNamespace
+        from blackchpok_ide.swarm_mesh import BlackChpokChain
+        req=dict(wallet="chpok1"+"a"*38,recipient="chpok1"+"b"*38,
+                 amount_micro=1000000,tip="c"*64)
+        chain=SimpleNamespace(_lock=threading.Lock(),blocks=[SimpleNamespace(block_hash=req["tip"])],
+            _member_signing_address=Mock(return_value=req["wallet"]),params={},
+            validate_ledger_security=Mock(return_value=(True,"OK")),
+            balance=Mock(return_value=2.0),_save_chain=Mock(),transfer=Mock())
+        chain._transfer_cost=lambda amount:BlackChpokChain._transfer_cost(chain,amount)
+        result=BlackChpokChain.member_transfer_quote(chain,req)
+        self.assertEqual(result["total_micro"],1100000)
+        self.assertTrue(result["sufficient_local_balance"])
+        chain._save_chain.assert_not_called()
+        chain.transfer.assert_not_called()
+        for changes in (dict(tip="d"*64),dict(wallet="chpok1"+"d"*38)):
+            with self.assertRaises(PermissionError):
+                BlackChpokChain.member_transfer_quote(chain,dict(req,**changes))
+        chain.validate_ledger_security.return_value=(False,"invalid")
+        with self.assertRaises(PermissionError):
+            BlackChpokChain.member_transfer_quote(chain,req)
