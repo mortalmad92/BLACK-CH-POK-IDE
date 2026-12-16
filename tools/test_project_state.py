@@ -221,6 +221,61 @@ class ProjectStateTests(unittest.TestCase):
         with self.assertRaisesRegex(state_tool.StateError, "concrete next task"):
             state_tool.validate(state, self.roadmap)
 
+    def test_public_release_requires_full_acceptance_and_separate_owner_decision(self):
+        with self.assertRaisesRegex(state_tool.StateError, "100%"):
+            state_tool.require_public_release(self.fixture(), self.roadmap)
+        with self.assertRaisesRegex(state_tool.StateError, "owner production authorization"):
+            state_tool.require_public_release(self.complete(), self.roadmap)
+
+    def public_release_fixture(self):
+        state = self.complete()
+        candidate = state["last_code_sha"]
+        state["production_authorization"] = {
+            "status": "granted", "note": "Synthetic owner decision",
+            "authorized_by": "synthetic owner",
+            "decision_url": "https://github.com/example/fixture/issues/2",
+            "authorized_at": state["updated_at"],
+        }
+        evidence = {**deepcopy(state["evidence"][1]), "id": "release-ci",
+                    "kind": "ci", "subject_sha": candidate, "scope": ["QA-01"]}
+        state["evidence"].append(evidence)
+        state["ci_snapshot"].update(subject_sha=candidate, evidence_ids=["release-ci"])
+        return state
+
+    def test_public_release_requires_exact_successful_ci_and_no_partial_work(self):
+        state = self.public_release_fixture()
+        self.assertEqual(state_tool.require_public_release(state, self.roadmap), state["last_code_sha"])
+        mutations = (
+            lambda s: s["ci_snapshot"].update(subject_sha=s["source_code_sha"]),
+            lambda s: s["ci_snapshot"].update(successful_jobs=0),
+            lambda s: s["ci_snapshot"].update(evidence_ids=["acceptance"]),
+            lambda s: s["ci_snapshot"].update(pending_jobs=1),
+            lambda s: s["partial_work"].append({
+                "work_item": "FIXTURE", "state": "published_partial",
+                "paths": ["fixture.py"], "note": "unfinished"}),
+            lambda s: s["work_items"][0].update(status="review"),
+        )
+        for mutate in mutations:
+            with self.subTest(mutate=mutate):
+                invalid = deepcopy(state)
+                mutate(invalid)
+                with self.assertRaises(state_tool.StateError):
+                    state_tool.require_public_release(invalid, self.roadmap)
+
+    def test_public_release_cli_is_fail_closed_and_read_only(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(state_tool, "ROOT", Path(directory)):
+            root = Path(directory)
+            self.write_checkpoint(root)
+            before = {p.name: p.read_bytes() for p in (root / "docs").iterdir()}
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(state_tool.main(["--check-public-release"]), 1)
+            self.assertEqual(before, {p.name: p.read_bytes() for p in (root / "docs").iterdir()})
+            state = self.public_release_fixture()
+            self.write_checkpoint(root, state)
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(state_tool.main(["--check-public-release"]), 0)
+            self.assertEqual(output.getvalue().strip(), state["last_code_sha"])
+
     def test_claim_is_expiring_advisory_and_force_push_stays_forbidden(self):
         state = self.fixture()
         state["coordination"]["claim"] = {"owner": "fixture-agent", "work_item": "FIXTURE",

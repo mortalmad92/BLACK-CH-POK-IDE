@@ -366,6 +366,36 @@ def validate(state, roadmap):
     return state
 
 
+def require_public_release(state, roadmap):
+    """Fail closed for public main/Stable publication, not internal testing.
+
+    Records are validated offline; the caller must still verify live GitHub
+    checks, the actual candidate tree, signed artifacts and owner approval.
+    """
+    validate(state, roadmap)
+    require(state["release_acceptance"]["status"] == "accepted",
+            "public release: 100% full-project acceptance required")
+    require(state["production_authorization"]["status"] == "granted",
+            "public release: explicit owner production authorization required")
+    require(state["active_work_item"] is None
+            and all(row["status"] == "done" for row in state["work_items"])
+            and all(row["state"] == "included_in_checkpoint" for row in state["partial_work"]),
+            "public release: unfinished work or partial changes remain")
+    catalog = state["ci_snapshot"]
+    candidate = state["last_code_sha"]
+    require(catalog["subject_sha"] == candidate and catalog["successful_jobs"] > 0
+            and not any(catalog[key] for key in
+                        ("failed_jobs", "cancelled_jobs", "pending_jobs")),
+            "public release: successful CI for the exact integrated candidate required")
+    evidence = {row["id"]: row for row in state["evidence"]}
+    require(any(evidence[key]["kind"] == "ci" and evidence[key]["outcome"] == "passed"
+                and evidence[key]["subject_sha"] == candidate
+                and "QA-01" in evidence[key]["scope"]
+                for key in catalog["evidence_ids"]),
+            "public release: current successful CI evidence required")
+    return candidate
+
+
 def cell(value):
     return str(value).replace("|", "\\|").replace("\n", " ")
 
@@ -492,9 +522,13 @@ def main(argv=None):
     actions.add_argument("--check", action="store_true")
     actions.add_argument("--render", action="store_true")
     actions.add_argument("--resume", action="store_true")
+    actions.add_argument("--check-public-release", action="store_true")
     args = parser.parse_args(argv)
     try:
-        if args.check or args.resume:
+        if args.check_public_release:
+            state, roadmap = check()
+            print(require_public_release(state, roadmap))
+        elif args.check or args.resume:
             state, _roadmap = check()
             if args.resume and hasattr(sys.stdout, "reconfigure"):
                 sys.stdout.reconfigure(encoding="utf-8")

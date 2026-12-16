@@ -5,9 +5,49 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
 
 jobs:
+  public-release-gate:
+    name: Public Stable readiness (100%)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify full acceptance and exact release candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate="$(python tools/project_state.py --check-public-release)"
+          [[ "$candidate" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$candidate" HEAD
+          # Only checkpoint records may follow the accepted product tree.
+          git diff --exit-code "$candidate" HEAD -- . ':(exclude)docs/project_state.json' ':(exclude)docs/PROJECT_STATUS.md'
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            [[ "$GITHUB_BASE_REF" == "main" ]]
+          else
+            # Tags and manual release builds must point to the current main.
+            git fetch --no-tags origin main:refs/remotes/origin/main
+            [[ "$(git rev-parse HEAD)" == "$(git rev-parse refs/remotes/origin/main)" ]]
+            if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+              [[ "$GITHUB_REF" == "refs/heads/main" ]]
+            else
+              [[ "$GITHUB_REF" == refs/tags/v* ]]
+            fi
+          fi
+
   build-windows:
+    needs: public-release-gate
+    if: github.event_name != 'pull_request'
     name: Build Windows x64
     runs-on: windows-latest
     steps:
@@ -31,6 +71,8 @@ jobs:
           path: BlackChpokIDE-Windows-x64.zip
 
   build-linux:
+    needs: public-release-gate
+    if: github.event_name != 'pull_request'
     name: Build Linux x64
     runs-on: ubuntu-latest
     steps:
