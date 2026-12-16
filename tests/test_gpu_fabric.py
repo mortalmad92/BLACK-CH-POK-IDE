@@ -234,6 +234,11 @@ class HybridPaymentTests(unittest.TestCase):
             replace(accepted,stages=(accepted.stages[0],replace(
                 accepted.stages[1],evidence_digest=accepted.stages[0].evidence_digest)))
 
+    def test_empty_output_does_not_qualify_as_paid_generation(self):
+        fixture = self.fixture(False)
+        with self.assertRaises(ValueError):
+            replace(fixture[3].tasks[0], output_tokens=0)
+
     def test_no_accepted_remote_work_cannot_charge_fees(self):
         fixture=self.fixture(False)
         rejected=replace(fixture[3],tasks=(),fees_micro=0)
@@ -327,6 +332,30 @@ class MeasuredPreviewTests(unittest.TestCase):
         policy, obs, key, inputs = fixture
         args = dict(inputs, observations=((obs,key.sign(obs.message()).hex()),))
         return measured_preview(policy, **dict(args, **kwargs))
+
+    def test_premium_offer_requires_independent_exact_workload_qualification(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        from blackchpok_ide.gpu_measurement import PremiumQualification, review_premium_offer
+        provider, assessor = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+        def pub(key):
+            return key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+        device = self.device("spark-fixture", 700, provider_id=pub(provider),
+                             rate_micro_per_second=150)
+        q = PremiumQualification(device.device_id, device.provider_id, device.model_digest,
+            device.backend, "b"*64, "a"*64, "vision", 100, 15000, 9000, 9500, 120)
+        args = dict(device=device, assessor_key=pub(assessor), signature=assessor.sign(q.message()).hex(),
+                    expected_challenge="a"*64, expected_benchmark="b"*64, workload="vision",
+                    now=105, approved_rate_cap=150)
+        result = review_premium_offer(q, **args)
+        self.assertEqual(result["rate_micro_per_second"], 150)
+        self.assertFalse(result["settlement_authorized"])
+        for change in (dict(workload="text"), dict(now=120), dict(approved_rate_cap=149),
+                       dict(expected_challenge="c"*64), dict(signature="0"*128),
+                       dict(assessor_key=pub(provider), signature=provider.sign(q.message()).hex()),
+                       dict(device=replace(device, admitted=False))):
+            with self.subTest(change=change), self.assertRaises(PermissionError):
+                review_premium_offer(q, **dict(args, **change))
 
     def test_fresh_measurement_preview_only(self):
         result = self.measured(self.fixture())
