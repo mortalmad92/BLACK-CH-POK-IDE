@@ -82,7 +82,8 @@ jobs:
           python-version: '3.12'
           architecture: 'x64'
       - name: Install build dependencies
-        run: python -I -m pip --isolated --disable-pip-version-check install --only-binary=:all: --index-url https://pypi.org/simple -r light_node/requirements.txt "PyInstaller>=6.12,<7"
+        run: |
+          python -I -m pip --isolated --disable-pip-version-check install --only-binary=:all: --index-url https://pypi.org/simple -r light_node/requirements.txt "PyInstaller>=6.12,<7"
       - name: Build and test offline Windows distribution
         shell: pwsh
         run: |
