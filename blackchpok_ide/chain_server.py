@@ -132,7 +132,18 @@ def _serve_account_windows(engine, node, stop, requests):
             if getattr(node.chain, "_ledger_recovery_required", False):
                 return "RECOVERY_REQUIRED"
             if root is not None:
-                root.update()
+                try:
+                    root.update()
+                except Exception:
+                    if stop.is_set():
+                        break
+                    # A failed optional desktop window must not stop the ledger.
+                    try:
+                        root.destroy()
+                    except Exception:
+                        pass
+                    root = None
+                    print(json.dumps({"status": "ACCOUNT_UI_UNAVAILABLE", "code": "LOCAL_WINDOW_FAILED"}), flush=True)
             try:
                 view = requests.get_nowait()
             except queue.Empty:

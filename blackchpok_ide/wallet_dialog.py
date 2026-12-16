@@ -784,7 +784,11 @@ class WalletCabinetDialog(tk.Toplevel):
     def _finish_login(self, ok, sync):
         master = self.master
         if not ok or not isinstance(sync, dict) or self.node.chain.address != self._login_identity:
-            self._on_close()
+            if getattr(self, "_alive", False):
+                messagebox.showwarning("BlackChpok Wallet",
+                    "Не вдалося перевірити гаманець / Wallet verification failed. Keep your keys.",
+                    parent=master)
+                self._on_close()
             return
         self._vault_owner_status = sync.get("owner", "ABSENT")
         if not sync.get("connected") or sync.get("wallet") != "SYNCED":
@@ -842,21 +846,27 @@ class WalletCabinetDialog(tk.Toplevel):
         title = "Гаманець · лише перегляд / Wallet · read only"
         tk.Label(frame, text=title, bg=theme.BG, fg=theme.ACCENT,
                  font=theme.font(16, "bold")).pack(anchor="w")
-        # Never infer owner authority from a synchronized wallet alone.
-        owner = self._owner_access_allowed()
-        role = ("Owner key verified / Ключ власника підтверджено" if owner else
-                "Owner management not authorized / Керування власника не авторизовано")
         self._service_summary = tk.Label(frame, bg=theme.BG, fg=theme.FG,
                                          justify="left", anchor="w", font=theme.font(11))
         self._service_summary.pack(fill="x", pady=18)
+        self._refresh_service_summary()
+        tk.Button(frame, text="Копіювати адресу / Copy address",
+                  command=lambda: (self.clipboard_clear(), self.clipboard_append(chain.address))).pack(anchor="w")
+        if self._vault_owner_status == "SYNCED" and not self._owner_access_allowed():
+            tk.Button(frame, text="Підтвердити ключ власника / Verify owner key",
+                      command=self._unlock_encrypted_owner).pack(anchor="w", pady=8)
+        tk.Button(frame, text="Закрити / Close", command=self._on_close).pack(anchor="e", pady=14)
+
+    def _refresh_service_summary(self):
+        # Separate owner proof, not the wallet address or sync status alone.
+        chain = self.node.chain
+        role = ("Owner key verified / Ключ власника підтверджено" if self._owner_access_allowed() else
+                "Owner management not authorized / Керування власника не авторизовано")
         self._service_summary.configure(text=(
             f"{chain.address}\nGoogle Drive: SYNCED\n{role}\n"
             f"Local balance / Локальний баланс: {chain.balance(chain.address):.8f} CHPOK\n\n"
             "Мережеві перекази, емісія та налаштування власника ще не активовані.\n"
             "Transfers, minting and owner controls are not enabled."))
-        tk.Button(frame, text="Копіювати адресу / Copy address",
-                  command=lambda: (self.clipboard_clear(), self.clipboard_append(chain.address))).pack(anchor="w")
-        tk.Button(frame, text="Закрити / Close", command=self._on_close).pack(anchor="e", pady=14)
 
     def _poll_service_identity(self):
         if not self._alive:
@@ -870,6 +880,7 @@ class WalletCabinetDialog(tk.Toplevel):
                     or sync.get("owner", "ABSENT") != self._vault_owner_status):
                 self._on_close()
                 return
+            self._refresh_service_summary()
             self.after(5000, self._poll_service_identity)
         if not _start_vault_job(self, chain.sync_wallet_storage, done):
             self.after(500, self._poll_service_identity)
@@ -1016,7 +1027,10 @@ class WalletCabinetDialog(tk.Toplevel):
             session = chain.authorize_encrypted_owner_session(
                 revision, checkpoint, phrase, consent=True, totp_code=code)
             self._encrypted_owner_session = session
-            self._sync_owner_access()
+            if getattr(self, "_service_read_only", False):
+                self._refresh_service_summary()
+            else:
+                self._sync_owner_access()
         except Exception:
             messagebox.showwarning(title, "Зашифрований доступ не підтверджено.", parent=self)
         finally:
@@ -3643,7 +3657,10 @@ class GlobalOnChainChatDialog(tk.Toplevel):
     def _finish_chat_login(self, ok, sync):
         if (not ok or not isinstance(sync, dict) or sync.get("connected") is not True
                 or sync.get("wallet") != "SYNCED" or self.node.chain.address != self._login_identity):
-            self._on_close()
+            if getattr(self, "_alive", False):
+                code = sync.get("wallet", "WALLET_SYNC_UNAVAILABLE") if isinstance(sync, dict) else "WALLET_SYNC_UNAVAILABLE"
+                messagebox.showwarning("BlackChpok Chat", f"Wallet sync / Синхронізація: {code}. Keep your keys.", parent=self.master)
+                self._on_close()
             return
         read_only = getattr(self, "_service_read_only", False)
         if read_only:
@@ -3795,7 +3812,8 @@ class GlobalOnChainChatDialog(tk.Toplevel):
                 self.auth_lbl.configure(text=f"\u25cf Google Drive Keys Synced  \u00b7  {short_w}", fg=theme.SUCCESS)
             else:
                 self.auth_lbl.configure(text=f"\u25cb Local Identity Key  \u00b7  {short_w}", fg=theme.WARN)
-            self.bal_lbl.configure(text=f"\U0001f48e {ch.balance():,.6f} $CHPOK")
+            amount = ch.balance(ch.address) if getattr(self, "_service_read_only", False) else ch.balance()
+            self.bal_lbl.configure(text=f"\U0001f48e {amount:,.6f} $CHPOK")
             fee_now, mult_now, _burst = ch.get_chat_fee_quote()
             if mult_now > 1:
                 self.fee_banner.configure(

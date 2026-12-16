@@ -132,7 +132,11 @@ def _strip_json_protocol(text: str) -> str:
             out.append(text[start])
             position = start + 1
             continue
-        if not _is_protocol_value(value):
+        try:
+            internal = _is_protocol_value(value)
+        except RecursionError:
+            internal = True
+        if not internal:
             out.append(text[start:end])
         position = end
     return "".join(out)

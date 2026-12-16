@@ -83,6 +83,7 @@ class ChainSupervisor:
         self._updated_at=time.monotonic()
         self._startup_code = ""
         self._child_started = 0.0
+        self._diag_thread = None
 
     def snapshot(self):
         with self._lock:
@@ -154,8 +155,9 @@ class ChainSupervisor:
         with self._lock:
             self._child=child
             self._child_started=time.monotonic()
-        threading.Thread(target=self._read_startup_codes,args=(child,),
-                         daemon=True,name="chain-startup-diagnostics").start()
+        self._diag_thread = threading.Thread(target=self._read_startup_codes,args=(child,),
+                                             daemon=True,name="chain-startup-diagnostics")
+        self._diag_thread.start()
         return child
 
     def _run(self):
@@ -186,6 +188,8 @@ class ChainSupervisor:
                     self._stop.wait(2)
                     continue
                 if child is not None:
+                    if self._diag_thread is not None:
+                        self._diag_thread.join(timeout=0.2)
                     if child.stdin is not None:
                         child.stdin.close()
                     with self._lock:

@@ -99,6 +99,50 @@ class SupervisorTests(unittest.TestCase):
 
 
 
+    def test_chain_owner_dispatches_read_only_windows_without_second_ledger(self):
+        import queue
+        from types import SimpleNamespace
+        from blackchpok_ide import chain_server
+        requests = queue.Queue()
+        requests.put_nowait("wallet")
+        requests.put_nowait("chat")
+        root = Mock()
+        root._wallet_cabinet_win = None
+        root._global_chain_chat_win = None
+        node = SimpleNamespace(chain=SimpleNamespace(_ledger_recovery_required=False))
+        engine = Mock()
+        engine.is_running.return_value = True
+        stop = Mock()
+        stop.wait.side_effect = [False, False, True]
+        with patch("tkinter.Tk", return_value=root), \
+             patch("blackchpok_ide.wallet_dialog.WalletCabinetDialog") as wallet, \
+             patch("blackchpok_ide.wallet_dialog.GlobalOnChainChatDialog") as chat:
+            self.assertIsNone(chain_server._serve_account_windows(engine, node, stop, requests))
+        wallet.assert_called_once_with(root, node, read_only=True)
+        chat.assert_called_once_with(root, node, read_only=True)
+        root.destroy.assert_called_once()
+
+    def test_service_cabinet_login_never_bypasses_2fa_or_builds_mutation_controls(self):
+        from types import SimpleNamespace
+        from blackchpok_ide import wallet_dialog as wd
+        chain = Mock()
+        chain.address = "wallet"
+        ui = Mock()
+        ui.master = SimpleNamespace()
+        ui.node = SimpleNamespace(chain=chain)
+        ui._login_identity = chain.address
+        ui._alive = True
+        ui._service_read_only = True
+        ui._cabinet_lock_disabled = True
+        with patch.object(wd, "authorize_wallet_window", return_value=True) as authorize:
+            wd.WalletCabinetDialog._finish_login(ui, True,
+                {"connected": True, "wallet": "SYNCED", "owner": "ABSENT"})
+        authorize.assert_called_once_with(ui, chain, "BlackChpok On-Chain 2FA",
+                                         skip_cabinet_lock=False)
+        ui._build_service_read_only.assert_called_once()
+        ui._build.assert_not_called()
+        self.assertTrue(ui._wallet_authorized)
+
     def test_account_window_request_is_authenticated_and_never_authorizes_wallet(self):
         from blackchpok_ide import chain_control as cc
         key = b"q" * 32

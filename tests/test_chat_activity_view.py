@@ -159,9 +159,6 @@ class ChatActivityViewTests(unittest.TestCase):
         host.on_open_file.assert_not_called()
 
 
-if __name__=="__main__":
-    unittest.main()
-
 class ChatProtocolPresentationTests(unittest.TestCase):
     def test_partial_protocol_never_visible_during_stream(self):
         from blackchpok_ide.response_engine import stream_preview
@@ -191,3 +188,7 @@ class ChatProtocolPresentationTests(unittest.TestCase):
         self.assertEqual(ChatPanel._end_stream(panel, ""), "")
         self.assertEqual(panel._stream_parts, [])
 
+
+
+if __name__=="__main__":
+    unittest.main()
