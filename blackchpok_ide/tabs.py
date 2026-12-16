@@ -434,6 +434,17 @@ class EditorTabs(tk.Frame):
             self.on_status(f"Відкрито {path.name} · {len(content.splitlines())} рядків · {encoding}")
         return True
 
+    def present_verified_delta(self, path: Path, delta) -> bool:
+        """Update an already open clean editor, without selecting it."""
+        editor = self.by_path(path)
+        if editor is None or not editor.apply_agent_delta(delta):
+            return False
+        tab = self._tabs.get(str(editor.master))
+        if tab is not None:
+            tab.set_title(f"{path.name}  +{delta.added} −{delta.removed}", False)
+        self._notify_changed()
+        return True
+
     def show_model_text(self, path: Path, content: str, *, typewrite: bool = False) -> bool:
         """Відкрити файл і показати текст моделі у вкладці.
 
@@ -918,6 +929,9 @@ class EditorTabs(tk.Frame):
                 continue
             editor.set_text(content)
             editor.encoding = encoding  # type: ignore[attr-defined]
+            tab = self._tabs.get(frame_id)
+            if tab is not None:
+                tab.set_title(path.name, bool(editor.modified))
             self._notify_changed()
             updated += 1
         return updated
