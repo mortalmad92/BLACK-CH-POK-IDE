@@ -60,16 +60,17 @@ def default_wallet_key():
 
 
 def run_service(*,host,port,key_path=None,data_dir=None,mesh_scope=None,
-                public_checkpoint=None,checkpoint_sha256=None,emit,stop_event=None):
+                public_checkpoint=None,checkpoint_sha256=None,public_cache_key=None,emit,stop_event=None):
     # Validate before creating any new profile. Acquire the host lease before
     # identity initialization so concurrent starts cannot create extra keys.
     if port==LOCK_PORT:
         raise ValueError("Service port reserved for host lease")
     transport._validate_endpoint(host,port,bind=True)
     directory=None
-    if ((public_checkpoint is None)!=(checkpoint_sha256 is None)
-            or public_checkpoint is not None and mesh_scope is None):
-        raise ValueError("Explicit mesh scope, public checkpoint and digest required together")
+    if (public_cache_key is None and ((public_checkpoint is None)!=(checkpoint_sha256 is None))
+            or checkpoint_sha256 is not None and mesh_scope is None
+            or public_cache_key is not None and (key_path is not None or checkpoint_sha256 is None)):
+        raise ValueError("Explicit mesh scope, public checkpoint digest and managed cache required")
     if mesh_scope is not None:
         from .mesh_directory import Directory,MAX_CHECKPOINT_BYTES
         directory=Directory(mesh_scope)
@@ -88,13 +89,28 @@ def run_service(*,host,port,key_path=None,data_dir=None,mesh_scope=None,
         if key_path is None:
             from .recovery import purge_legacy_contact_cache
             removed = purge_legacy_contact_cache(selected_key.parent)
+        cache=None
+        if public_cache_key is not None:
+            from .public_cache import PublicCache
+            from .file_io import read_bytes
+            cache=PublicCache(selected_key.parent,scope=mesh_scope,
+                              key=read_bytes(public_cache_key,limit=32,private=True))
+            if public_checkpoint is None:
+                directory.load_public_checkpoint(cache.recover(checkpoint_sha256),expected_sha256=checkpoint_sha256)
+            else:
+                cache.offer(body,expected_sha256=checkpoint_sha256)
+                cache.flush_due()
         options={"directory":directory} if directory is not None else {}
         with transport.make_server(host,port,key,**options) as server:
+            if cache is not None:
+                server.service_actions=cache.flush_due
             emit({"status":"REACHABILITY_SERVICE_RUNNING","version":__version__,
                   "service_public":transport.public_hex(key),"host":host,
                   "port":server.server_address[1],"mesh_scope":mesh_scope,
                   "directory_enabled":directory is not None,
-                  "peer_endpoint_storage":"RAM_ONLY",
+                  "peer_endpoint_storage":"RAM_ONLY","user_payload_storage":"RAM_ONLY",
+                  "public_cache":"ENCRYPTED_TWO_SLOTS" if cache is not None else "RAM_ONLY",
+                  "public_cache_min_write_interval_seconds":60,
                   "legacy_cache_files_removed":removed,
                   "public_checkpoint_sha256":checkpoint_sha256,
                   "finality_verified":False,"process":metrics.sample_process(),
@@ -106,4 +122,6 @@ def run_service(*,host,port,key_path=None,data_dir=None,mesh_scope=None,
                 server.timeout = 0.5
                 while not stop_event.is_set():
                     server.handle_request()
+                    if cache is not None:
+                        cache.flush_due()
     return 0

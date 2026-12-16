@@ -50,6 +50,8 @@ def main(argv=None):
     serve.add_argument("--host", default="127.0.0.1", help="Explicit bind address; loopback by default")
     serve.add_argument("--port", type=int, default=39931)
     serve.add_argument("--mesh-scope")
+    start.add_argument("--public-cache-key",type=Path,
+                       help="Opt-in independent private 32-byte key for two encrypted public checkpoint slots")
     for service_parser in (start,serve):
         service_parser.add_argument("--public-checkpoint",type=Path,
                                     help="Explicit public bytes approved for sharing")
@@ -401,6 +403,7 @@ def main(argv=None):
                 key_path=args.key if args.command=="serve" else None,
                 data_dir=args.data_dir if args.command=="start" else None,
                 mesh_scope=args.mesh_scope,public_checkpoint=args.public_checkpoint,
+                public_cache_key=getattr(args,"public_cache_key",None),
                 checkpoint_sha256=args.checkpoint_sha256,emit=emit)
 
         # Reject a malformed pinned identity before entering watch mode.

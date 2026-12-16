@@ -31,6 +31,7 @@ FILES=(
     "blackchpok_light/rendezvous_review.py","tests/test_rendezvous_review.py",
     "blackchpok_light/review_wire.py","tests/test_review_wire.py",
     "blackchpok_light/review_channel.py","blackchpok_light/relay_bridge_review.py","tests/test_review_channel.py",
+    "blackchpok_light/public_cache.py","tests/test_public_cache.py",
 )
 
 
