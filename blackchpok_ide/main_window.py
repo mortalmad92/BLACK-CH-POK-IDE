@@ -1967,6 +1967,59 @@ class BlackChpokIDE(tk.Tk):
         _title,detail=self._chain_financial_view()
         messagebox.showinfo("CHPOK · Chain",detail,parent=self)
 
+    def _request_member_transfer_quote(self):
+        from tkinter import simpledialog
+        from .chain_control import secure_status,validate_transfer_request
+        supervisor=getattr(self,"_chain_supervisor",None)
+        finance=supervisor.snapshot().get("financial") if supervisor else None
+        if not finance or getattr(self,"_chain_quote_busy",False):
+            return
+        recipient=simpledialog.askstring("CHPOK","Recipient / Отримувач (chpok1…)",parent=self)
+        if recipient is None:
+            return
+        amount=simpledialog.askstring("CHPOK","Amount / Сума CHPOK (up to 6 decimals / до 6 знаків)",parent=self)
+        if amount is None:
+            return
+        try:
+            from decimal import Decimal
+            if not re.fullmatch(r"[0-9]{1,8}(?:[.,][0-9]{1,6})?",amount.strip()):
+                raise ValueError("Invalid amount")
+            request=validate_transfer_request(dict(wallet=finance["wallet"],tip=finance["tip"],
+                recipient=recipient.strip(),amount_micro=int(Decimal(amount.strip().replace(",","."))*1_000_000)))
+        except (ValueError,TypeError):
+            messagebox.showwarning("CHPOK","Invalid recipient or amount / Некоректна адреса або сума",parent=self)
+            return
+        self._chain_quote_busy=True
+        def finish(result):
+            self._chain_quote_busy=False
+            if not self._timer_alive():
+                return
+            latest=supervisor.snapshot().get("financial")
+            if (not latest or latest["wallet"]!=request["wallet"] or latest["tip"]!=request["tip"]
+                    or result.get("status")!="TRANSFER_QUOTE_ONLY"):
+                messagebox.showwarning("CHPOK","Quote unavailable or stale / Розрахунок недоступний або застарілий",parent=self)
+                return
+            q=result["quote"]
+            def fmt(n):
+                whole,fraction=divmod(n,1_000_000)
+                return f"{whole}.{fraction:06d}"
+            text=(f"Recipient / Отримувач: {q['recipient']}\n"
+                  f"Amount / Сума: {fmt(q['amount_micro'])} CHPOK\n"
+                  f"Treasury fee / Комісія: {fmt(q['fee_micro'])}\n"
+                  f"Burn / Спалення: {fmt(q['burn_micro'])}\n"
+                  f"Total / Разом: {fmt(q['total_micro'])}\n"
+                  f"Local balance sufficient / Локального балансу достатньо: "
+                  f"{'Yes / Так' if q['sufficient_local_balance'] else 'No / Ні'}\n\n"
+                  "Estimate only; no transfer signed or sent. / Лише розрахунок; переказ не підписано й не надіслано.")
+            messagebox.showinfo("CHPOK · Transfer estimate",text,parent=self)
+        def work():
+            try:
+                result=secure_status(supervisor.port,transfer=request)
+            except Exception:
+                result={}
+            self._ui_call(finish,result)
+        threading.Thread(target=work,name="ChainTransferQuote",daemon=True).start()
+
     def open_wallet_cabinet(self) -> None:
         from . import wallet_dialog
         if getattr(self, "swarm_node", None) is None and getattr(self, "_chain_session_unavailable", False) is True:
@@ -1976,13 +2029,17 @@ class BlackChpokIDE(tk.Tk):
                 audit=health["audit"]
                 authenticated=health.get("authenticated") is True
                 _title,finance=self._chain_financial_view()
-                messagebox.showinfo("BlackChpok Chain",
+                show_quote=messagebox.askyesno if health.get("financial") else messagebox.showinfo
+                choice=show_quote("BlackChpok Chain",
                     f"Chain: {health['mode']}\\n"
                     f"Audit: {audit['status']} ({audit['code']})\\n"
                     f"Blocks: {audit['block_count']}\\n"
                     f"Authenticated status: {authenticated}\\n\\n"
                     "Wallet control RPC is not available yet. / "
-                    "Керування гаманцем через окремий процес ще недоступне.\n\n"+finance,parent=self)
+                    "Підпис переказу через окремий процес ще недоступний.\n\n"+finance
+                    + ("\n\nCalculate a transfer? / Розрахувати переказ?" if health.get("financial") else ""),parent=self)
+                if health.get("financial") and choice is True:
+                    self._request_member_transfer_quote()
             else:
                 messagebox.showwarning("BlackChpok Chain",
                     f"Chain: {health.get('status','UNAVAILABLE')}\\n"
