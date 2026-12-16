@@ -822,9 +822,16 @@ class SettingsDialog(tk.Toplevel):
                              + "\n" + i18n.tr("settings.region_law_date", date=REGIONAL_RESEARCH_DATE))
         self.residence_var.trace_add("write", refresh_notice)
         refresh_notice()
+        store = getattr(self.master, "chat_store", None)
+        status = getattr(store, "protection_status", "unknown")
+        if status not in ("legacy", "encrypted", "pending", "read_fault", "write_blocked"):
+            status = "unknown"
+        ttk.Label(frame, text=i18n.tr("privacy.history." + status), wraplength=420,
+                  justify="left").grid(row=row+3, column=0, columnspan=2,
+                                       sticky="w", pady=(6, 0))
         ttk.Label(frame, text=i18n.tr("privacy.audit_status"), wraplength=420,
                   justify="left", style="Dim.TLabel").grid(
-            row=row+3, column=0, columnspan=2, sticky="w", pady=(6, 4))
+            row=row+4, column=0, columnspan=2, sticky="w", pady=(6, 4))
         return frame
 
     # ── розділи програми ───────────────────────────────────────────────────
