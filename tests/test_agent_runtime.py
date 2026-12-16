@@ -81,7 +81,9 @@ class AgentRuntimeTests(unittest.TestCase):
         import sys
         self.write("main.js", "throw new Error('must not execute');")
         with patch("blackchpok_ide.agent_runtime.shutil.which", return_value=sys.executable), \
-             patch.dict(os.environ, {"NODE_OPTIONS": "--require=unsafe.js", "NODE_PATH": "unsafe"}), \
+             patch.dict(os.environ, {"NODE_OPTIONS": "--require=unsafe.js", "NODE_PATH": "unsafe",
+                                    "NODE_V8_COVERAGE": "coverage", "NODE_COMPILE_CACHE": "cache",
+                                    "node_redirect_warnings": "warnings.log"}), \
              patch("blackchpok_ide.agent_runtime.subprocess.run",
                    return_value=SimpleNamespace(returncode=0, stderr=b"")) as run:
             self.assertEqual(workspace_diagnostics(self.root, ["main.js"]), [])
@@ -91,6 +93,7 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertIn(b"must not execute", kwargs["input"])
         self.assertNotIn("NODE_OPTIONS", kwargs["env"])
         self.assertNotIn("NODE_PATH", kwargs["env"])
+        self.assertFalse(any(k.upper().startswith("NODE_") for k in kwargs["env"]))
         self.assertFalse(kwargs["shell"])
         self.assertGreater(kwargs["timeout"], 0)
 
@@ -139,7 +142,32 @@ class AgentRuntimeTests(unittest.TestCase):
             errors = workspace_diagnostics(self.root, ["module.js"])
         run.assert_called_once()
         self.assertEqual([d.code for d in errors], ["VALIDATION_UNAVAILABLE"], errors)
-        self.assertIn("file validation time budget exhausted before module", errors[0].message)
+        self.assertIn("file validation time budget exhausted during commonjs", errors[0].message)
+
+    def test_javascript_late_success_does_not_establish_validation(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import sys
+        self.write("main.cjs", "const value = 1;")
+        for expected, file_limit, batch_limit in (("file", 5.0, 10.0), ("batch", 10.0, 5.0)):
+            for elapsed in (5.0, 6.0):
+                with self.subTest(budget=expected, elapsed=elapsed):
+                    clock = [0.0]
+
+                    def late_success(*args, **kwargs):
+                        clock[0] = elapsed
+                        return SimpleNamespace(returncode=0, stderr=b"")
+
+                    with patch("blackchpok_ide.agent_runtime.shutil.which", return_value=sys.executable), \
+                         patch("blackchpok_ide.agent_runtime.time.monotonic", side_effect=lambda: clock[0]), \
+                         patch("blackchpok_ide.agent_runtime.JS_CHECK_TIMEOUT", file_limit), \
+                         patch("blackchpok_ide.agent_runtime.JS_BATCH_TIMEOUT", batch_limit), \
+                         patch("blackchpok_ide.agent_runtime.subprocess.run", side_effect=late_success) as run:
+                        errors = workspace_diagnostics(self.root, ["main.cjs"])
+                    run.assert_called_once()
+                    self.assertEqual([d.code for d in errors], ["VALIDATION_UNAVAILABLE"])
+                    self.assertIn(f"{expected} validation time budget exhausted during commonjs",
+                                  errors[0].message)
 
     def test_javascript_batch_budget_exhaustion_does_not_pass_unchecked_files(self):
         from types import SimpleNamespace

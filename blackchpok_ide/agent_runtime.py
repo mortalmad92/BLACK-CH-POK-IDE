@@ -1,5 +1,5 @@
-# CHPOK-STABLE-REVIEW: 2026-12-14 | scoped-static-reviewed; runtime-tests=pending
-# Scope: IDE-02 QA-01 preserve outside-path diagnostics, refuse linked source, and recheck exact bytes for both successful and failed parser results.
+# CHPOK-STABLE-REVIEW: 2026-12-16 | scoped-static-reviewed; runtime-tests=pending
+# Scope: IDE-02 QA-01 preserve path/revision checks; bound late Node results and exclude Node environment side effects.
 """Deterministic runtime checks; no natural-language intent classification."""
 from __future__ import annotations
 
@@ -63,8 +63,10 @@ def _javascript_diagnostic(root: Path, relative: str, raw: bytes,
         return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
                           f"Node.js executable lookup failed ({type(exc).__name__})")
 
+    # Node-specific inherited settings can enable coverage/cache writes,
+    # preload modules or redirect warnings. Syntax checks need none of them.
     env = {k: val for k, val in os.environ.items()
-           if k.upper() not in {"NODE_OPTIONS", "NODE_PATH"}}
+           if not k.upper().startswith("NODE_")}
     # .js may be a browser script or ES module. Accept either syntax;
     # actual script/module loading and browser behavior require separate tests.
     modes = ("module",) if suffix == ".mjs" else (
@@ -89,6 +91,12 @@ def _javascript_diagnostic(root: Path, relative: str, raw: bytes,
             return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
                               f"Node.js syntax checker could not start in {mode} mode "
                               f"({type(exc).__name__})")
+        # subprocess timeout does not include all OS creation/cleanup time.
+        # Even a successful parser result arriving after the shared deadline
+        # cannot establish an in-budget validation or permit a second mode.
+        if time.monotonic() >= deadline:
+            return Diagnostic(relative, "VALIDATION_UNAVAILABLE",
+                              f"JavaScript {budget} validation time budget exhausted during {mode}")
         if result.returncode == 0:
             return None
         # Only the ordinary parser failure with an actual diagnostic is syntax
