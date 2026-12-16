@@ -95,12 +95,12 @@ def sign_reviewed_reward(path,service_path,challenge,*,snapshot,confirm,prompt_p
         password=None
 
 
-def run(path: Path,*,service_path=None) -> int:
+def run(path: Path,*,service_path=None,parent=None,auto_create=False):
     import tkinter as tk
     from tkinter import ttk, messagebox, simpledialog, filedialog
     from . import wallet
 
-    root = tk.Tk()
+    root = tk.Tk() if parent is None else tk.Toplevel(parent)
     root.title("BlackChpok Light · Wallet / Гаманець")
     root.minsize(540, 520)
 
@@ -362,5 +362,17 @@ def run(path: Path,*,service_path=None) -> int:
         justify="left",
     ).pack(anchor="w")
 
+    if auto_create:
+        def first_setup():
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                if messagebox.askyesno("Wallet",
+                    "Створити захищений гаманець CHPOK? / Create an encrypted CHPOK wallet?",
+                    parent=root,default=messagebox.NO):
+                    open_wallet(True)
+        root.after(0,first_setup)
+    if parent is not None:
+        return root
     root.mainloop()
     return 0

@@ -99,6 +99,7 @@ def main(argv=None):
     discover.add_argument("--port", type=int, default=39931)
     discover.add_argument("--announce", action="store_true", help="Explicitly publish public endpoint hints")
 
+    commands.add_parser("wallet-setup", help="Create an encrypted wallet with a confirmed password")
     cabinet = commands.add_parser("wallet", help="Open independent review-only wallet cabinet")
     cabinet.add_argument("--key", type=Path, help="Default: separate OS wallet profile")
     cabinet.add_argument("--service-key", type=Path, help="Existing service identity for reward review")
@@ -156,8 +157,8 @@ def main(argv=None):
                                       contact=rb.decode(read_bytes(args.contact,limit=2048)))
                     result=dict(result,status="CONTACT_ADVERTISEMENT_ACCEPTED")
                 else:
-                    result={"status":"DIRECTORY_HINTS","records":md.find(args.host,args.port,
-                        args.public,scope=args.scope,target=args.target)}
+                    contacts=md.find(args.host,args.port,args.public,scope=args.scope,target=args.target)
+                    result={"status":"DIRECTORY_HINTS","record_count":len(contacts)}
                 emit(dict(result,reward_eligible=False,activation_authorized=False))
                 return 0
             except (OSError,ValueError,TypeError,InvalidSignature,RecursionError):
@@ -197,6 +198,9 @@ def main(argv=None):
             result = MainlineDhtClient(service_port=args.port).discover_and_announce(
                 max_hops=4, announce=args.announce
             )
+            # Endpoints are internal hints, not user-facing telemetry.
+            for field in ("peers","peers_ipv4","peers_ipv6"):
+                result[field+"_count"]=len(result.pop(field,[]))
             emit(
                 dict(
                     result,
@@ -263,12 +267,44 @@ def main(argv=None):
                   "activation_authorized":False})
             return 0
 
+        if args.command == "wallet-setup":
+            import getpass
+            import sys
+            import warnings
+            from .service import default_wallet_path, default_wallet_key
+            from .wallet import create
+            if not sys.stdin.isatty():
+                raise PermissionError("Interactive hidden input required")
+            path=default_wallet_path()
+            # Never silently replace a missing key in an existing wallet profile.
+            if path.parent.exists() or path.parent.is_symlink():
+                emit({"status":"WALLET_PROFILE_EXISTS_USE_CABINET_OR_RESTORE",
+                      "activation_authorized":False})
+                return 2
+            with warnings.catch_warnings():
+                warnings.simplefilter("error",getpass.GetPassWarning)
+                try:
+                    password=getpass.getpass("New wallet password (min 16 chars): ")
+                    confirmation=getpass.getpass("Confirm wallet password: ")
+                except getpass.GetPassWarning as exc:
+                    raise PermissionError("Hidden password input unavailable") from exc
+            try:
+                if password!=confirmation or not 16<=len(password)<=256:
+                    raise ValueError("Invalid password confirmation")
+                address=create(default_wallet_key(),password)
+            finally:
+                password=confirmation=None
+            emit({"status":"ENCRYPTED_WALLET_CREATED","address":address,
+                  "backup_required":True,"activation_authorized":False})
+            return 0
+
         if args.command == "wallet":
             from .cabinet import run
-            from .service import default_wallet_key,default_profile
+            from .service import default_wallet_key,default_wallet_path,default_profile
+            fresh=args.key is None and not default_wallet_path().parent.exists()
             return run(args.key if args.key is not None else default_wallet_key(),
                        service_path=args.service_key if args.service_key is not None
-                       else default_profile()/"service.key")
+                       else default_profile()/"service.key",auto_create=fresh)
 
         if args.command in {"wallet-backup", "wallet-restore"}:
             import getpass

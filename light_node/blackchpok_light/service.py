@@ -48,10 +48,15 @@ def profile_key(data_dir=None):
     return key
 
 
+def default_wallet_path():
+    return default_profile().with_name("BlackChpokLightWallet")/"wallet.pem"
+
+
 def default_wallet_key():
-    """Separate wallet directory; never generate a spending key implicitly."""
-    directory,_=_private_profile(default_profile().with_name("BlackChpokLightWallet"))
-    return directory/"wallet.pem"
+    """Separate wallet directory; only confirmed setup generates a key."""
+    path = default_wallet_path()
+    _private_profile(path.parent)
+    return path
 
 
 def run_service(*,host,port,key_path=None,data_dir=None,mesh_scope=None,
@@ -77,41 +82,28 @@ def run_service(*,host,port,key_path=None,data_dir=None,mesh_scope=None,
             return 0
         selected_key=key_path if key_path is not None else profile_key(data_dir)
         key=transport.load_key(selected_key)
-        recovery=None
-        # Only the managed private profile owns recoverable contact data.
-        if directory is not None and key_path is None:
-            from .recovery import ContactRecovery
-            recovery=ContactRecovery(directory, selected_key.parent)
-            recovery.restore()
+        removed = 0
+        # No endpoint snapshots, even on graceful shutdown. Routing contacts
+        # expire and can be rediscovered; the service key is durable.
+        if key_path is None:
+            from .recovery import purge_legacy_contact_cache
+            removed = purge_legacy_contact_cache(selected_key.parent)
         options={"directory":directory} if directory is not None else {}
         with transport.make_server(host,port,key,**options) as server:
-            def checkpoint(final=False):
-                if recovery is not None:
-                    try:
-                        recovery.save(final=final)
-                    except (OSError, ValueError, RuntimeError):
-                        emit({"status":"CONTACT_CACHE_WRITE_FAILED",
-                              "activation_authorized":False,"reward_eligible":False})
             emit({"status":"REACHABILITY_SERVICE_RUNNING","version":__version__,
                   "service_public":transport.public_hex(key),"host":host,
                   "port":server.server_address[1],"mesh_scope":mesh_scope,
                   "directory_enabled":directory is not None,
-                  "restored_contacts":recovery.restored if recovery else 0,
-                  "rejected_cache_slots":recovery.rejected if recovery else 0,
+                  "peer_endpoint_storage":"RAM_ONLY",
+                  "legacy_cache_files_removed":removed,
                   "public_checkpoint_sha256":checkpoint_sha256,
                   "finality_verified":False,"process":metrics.sample_process(),
                   "host_load":metrics.sample_host_load(),"reward_eligible":False,
                   "activation_authorized":False})
-            try:
-                if stop_event is None:
-                    if recovery is not None:
-                        server.service_actions = checkpoint
-                    server.serve_forever(poll_interval=0.5)
-                else:
-                    server.timeout = 0.5
-                    while not stop_event.is_set():
-                        server.handle_request()
-                        checkpoint()
-            finally:
-                checkpoint(final=True)
+            if stop_event is None:
+                server.serve_forever(poll_interval=0.5)
+            else:
+                server.timeout = 0.5
+                while not stop_event.is_set():
+                    server.handle_request()
     return 0

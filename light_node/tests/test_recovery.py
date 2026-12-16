@@ -5,54 +5,59 @@ from pathlib import Path
 from unittest.mock import patch
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from blackchpok_light import mesh_directory as md, service, transport
-from blackchpok_light.recovery import ContactRecovery
+from blackchpok_light.recovery import purge_legacy_contact_cache
 
 class RecoveryTests(unittest.TestCase):
-    def test_idle_and_unchanged_do_not_write_and_corrupt_newest_recovers(self):
+    def test_purge_old_ip_snapshots_preserves_identity(self):
         with tempfile.TemporaryDirectory() as path:
-            scope = "a"*64
-            clock = [0]
-            directory = md.Directory(scope, clock=lambda:100)
-            cache = ContactRecovery(directory, path, clock=lambda:clock[0])
-            self.assertFalse(cache.save(final=True))
-            for tick in range(10):
-                self.assertFalse(cache.save())
-            first = md.sign_contact(Ed25519PrivateKey.generate(), scope=scope,
-                                    host="127.0.0.1", port=39931, roles=["directory"], now=100)
-            directory.publish(first)
-            self.assertFalse(cache.save())
-            clock[0] = 120
-            self.assertTrue(cache.save())
-            clock[0] = 240
-            self.assertFalse(cache.save())
-            second = md.sign_contact(Ed25519PrivateKey.generate(), scope=scope,
-                                     host="127.0.0.1", port=39932, roles=["directory"], now=100)
-            directory.publish(second)
-            self.assertTrue(cache.save(final=True))
-            self.assertEqual(cache.writes, 2)
-            cache._path(0).write_bytes(b"interrupted")
-            reopened = ContactRecovery(md.Directory(scope, clock=lambda:101), path)
-            self.assertEqual(reopened.restore(), 1)
-            self.assertEqual(reopened.rejected, 1)
-            self.assertEqual(reopened.directory.nearest(first["public"]), [first])
-            expired = ContactRecovery(md.Directory(scope, clock=lambda:500), path)
-            self.assertEqual(expired.restore(), 0)
+            profile=Path(path)/"profile"
+            key=service.profile_key(profile)
+            original=key.read_bytes()
+            legacy=profile/("contacts-"+"a"*64+"-1.json")
+            legacy.write_bytes(b'{"host":"192.168.1.100"}')
+            legacy.chmod(0o600)
+            self.assertEqual(purge_legacy_contact_cache(profile),1)
+            self.assertFalse(legacy.exists())
+            self.assertEqual(key.read_bytes(),original)
+            self.assertEqual(purge_legacy_contact_cache(profile),0)
 
-    def test_failed_replace_preserves_previous_slot(self):
+    def test_service_does_not_persist_signed_contact(self):
         with tempfile.TemporaryDirectory() as path:
-            scope = "b"*64
-            directory = md.Directory(scope, clock=lambda:100)
-            cache = ContactRecovery(directory, path)
-            for port in (39931,39932):
-                directory.publish(md.sign_contact(Ed25519PrivateKey.generate(), scope=scope,
-                                  host="127.0.0.1",port=port,roles=["directory"],now=100))
-                if port == 39931:
-                    self.assertTrue(cache.save(final=True))
-                else:
-                    with patch("blackchpok_light.recovery._replace",side_effect=OSError("disk")):
-                        with self.assertRaises(OSError):
-                            cache.save(final=True)
-            self.assertEqual(ContactRecovery(md.Directory(scope,clock=lambda:101),path).restore(),1)
+            profile=Path(path)/"profile"
+            original=transport.make_server
+            stop=threading.Event()
+            def make(host,port,key,*,directory):
+                directory.publish(md.sign_contact(Ed25519PrivateKey.generate(),
+                    scope="a"*64,host="127.0.0.1",port=39931,roles=["directory"],
+                    now=int(directory.clock())))
+                return original(host,port,key,directory=directory)
+            def emit(report):
+                self.assertEqual(report["peer_endpoint_storage"],"RAM_ONLY")
+                stop.set()
+            with patch.object(transport,"make_server",side_effect=make):
+                self.assertEqual(service.run_service(host="127.0.0.1",port=0,data_dir=profile,
+                    mesh_scope="a"*64,emit=emit,stop_event=stop),0)
+            self.assertEqual({p.name for p in profile.iterdir()},{"service.key"})
+
+    def test_wallet_setup_no_replacement_or_noninteractive_password(self):
+        from blackchpok_light.__main__ import main
+        from blackchpok_light import wallet
+        with tempfile.TemporaryDirectory() as path:
+            profile=Path(path)/"node"
+            with patch.object(service,"default_profile",return_value=profile):
+                with patch("sys.stdin.isatty",return_value=False):
+                    self.assertEqual(main(["wallet-setup"]),2)
+                self.assertFalse(service.default_wallet_path().parent.exists())
+                with patch("sys.stdin.isatty",return_value=True), patch("getpass.getpass",
+                         side_effect=["test-password-12345","test-password-12345"]):
+                    self.assertEqual(main(["wallet-setup"]),0)
+                key=service.default_wallet_path()
+                original=key.read_bytes()
+                wallet.unlock(key,"test-password-12345")
+                with patch("sys.stdin.isatty",return_value=True), patch("getpass.getpass") as prompt:
+                    self.assertEqual(main(["wallet-setup"]),2)
+                    prompt.assert_not_called()
+                self.assertEqual(key.read_bytes(),original)
 
     def test_stoppable_service_preserves_identity(self):
         with tempfile.TemporaryDirectory() as path:

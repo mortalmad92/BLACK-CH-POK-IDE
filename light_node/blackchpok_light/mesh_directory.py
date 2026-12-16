@@ -381,5 +381,8 @@ def lookup_cli(argv):
     except (OSError,ValueError,TypeError,InvalidSignature,RecursionError):
         print(json.dumps({"status":"LOOKUP_REFUSED","activation_authorized":False}))
         return 2
+    # Diagnostics do not print peer endpoints. Internal lookup still needs
+    # explicit private test addresses, and is not an anonymity protocol.
+    report["record_count"]=len(report.pop("records"))
     print(json.dumps(report,sort_keys=True))
     return 0

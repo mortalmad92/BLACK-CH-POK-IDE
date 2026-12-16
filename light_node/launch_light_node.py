@@ -62,6 +62,12 @@ def main():
     except (OSError, ValueError, TypeError, RecursionError):
         print("Invalid node_config.json; no node started.", file=sys.stderr)
         return 2
+    if (sys.argv[1:] in ([],["start"]) and argv[0]=="start" and sys.stdin.isatty()):
+        from blackchpok_light.service import default_wallet_path
+        if not default_wallet_path().parent.exists():
+            print("First run: set up your encrypted CHPOK wallet. Ctrl+C cancels.")
+            if cli(["wallet-setup"]) != 0:
+                print("Wallet setup incomplete; no reward eligibility.")
     if argv[0] in ("start", "serve"):
         # Normal termination is handled like Ctrl+C, ensuring finally blocks run.
         import signal

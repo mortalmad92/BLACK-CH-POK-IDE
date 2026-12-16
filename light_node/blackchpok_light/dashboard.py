@@ -41,6 +41,7 @@ def run(*, data_dir=None, host="127.0.0.1", port=39931, mesh_scope=None, smoke=F
     worker = None
     closing = False
     smoke_verified = False
+    wallet_window = None
 
     def emit(report):
         # Noncritical diagnostics must not block the service.
@@ -75,6 +76,23 @@ def run(*, data_dir=None, host="127.0.0.1", port=39931, mesh_scope=None, smoke=F
         status.set("Stopping / Зупинка")
         stop_button.configure(state="disabled")
 
+    def open_wallet():
+        nonlocal wallet_window
+        from .service import default_wallet_path, default_wallet_key, default_profile
+        from .cabinet import run as wallet_cabinet
+        from tkinter import messagebox
+        if wallet_window is not None and wallet_window.winfo_exists():
+            wallet_window.lift()
+            return
+        try:
+            candidate = default_wallet_path()
+            fresh = not candidate.parent.exists()
+            wallet_window = wallet_cabinet(default_wallet_key(),
+                service_path=(data_dir if data_dir is not None else default_profile())/"service.key",
+                parent=root, auto_create=fresh)
+        except (OSError, ValueError, RuntimeError):
+            messagebox.showerror("Wallet","Wallet profile unavailable / Гаманець недоступний",parent=root)
+
     def close():
         nonlocal closing
         closing = True
@@ -85,6 +103,11 @@ def run(*, data_dir=None, host="127.0.0.1", port=39931, mesh_scope=None, smoke=F
     start_button.pack(side="left")
     stop_button = ttk.Button(buttons, text="Stop / Зупинити", command=halt, state="disabled")
     stop_button.pack(side="left", padx=8)
+    if not smoke:
+        ttk.Button(buttons,text="Wallet / Гаманець",command=open_wallet).pack(side="left")
+        from .service import default_wallet_path
+        if not default_wallet_path().parent.exists():
+            root.after(300,open_wallet)
 
     def poll():
         nonlocal last_sample, last_cpu, smoke_verified
@@ -107,13 +130,11 @@ def run(*, data_dir=None, host="127.0.0.1", port=39931, mesh_scope=None, smoke=F
                 identity.set(report["service_public"])
                 endpoint.set(f"{report['host']}:{report['port']}")
                 status.set("Running / Працює" if not stop.is_set() else "Stopping / Зупинка")
-                details.set(f"Recovered contacts / Відновлено контактів: {report['restored_contacts']}"
-                            + f" | Invalid cache slots: {report['rejected_cache_slots']}")
+                details.set("Peer endpoints: RAM only / IP контактів лише в RAM"
+                            + f" | Legacy cache removed: {report['legacy_cache_files_removed']}")
                 if smoke:
                     smoke_verified = True
                     close()
-            elif state == "CONTACT_CACHE_WRITE_FAILED":
-                details.set("Contact cache write failed / Помилка кешу контактів")
             elif state == "OPERATION_REFUSED":
                 status.set("Start refused / Запуск відхилено")
             elif state == "STOPPED":
