@@ -704,8 +704,11 @@ def find_desktop_gdrive_vault() -> Path | None:
             return None
         # Only initialize an empty folder when there is one candidate root.
         # For ambiguous mounts the user must configure BLACKCHPOK_VAULT_DIR.
-        if len(roots) == 1:
-            vault = next(iter(roots.values())) / "BlackChpokIDE_Vault"
+        # Parent Google Drive and its My Drive child are one candidate account.
+        leaf_roots = [root for key, root in roots.items()
+                      if not any(Path(key) in Path(other).parents for other in roots if other != key)]
+        if len(leaf_roots) == 1:
+            vault = leaf_roots[0] / "BlackChpokIDE_Vault"
             vault.mkdir(parents=False, exist_ok=True)
             if vault.is_dir() and not vault.is_symlink():
                 return vault
