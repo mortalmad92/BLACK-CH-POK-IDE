@@ -483,6 +483,27 @@ def normalise_residence_country(value: Any) -> str:
     return code if code in RESIDENCE_COUNTRIES else ""
 
 
+# Informational legal research snapshot, not an admission or permission policy.
+# EU-level research does not establish the national rules of every member state.
+REGIONAL_RESEARCH_DATE = "2026-12-16"
+_EU_RESEARCH_COUNTRIES = frozenset("""
+AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE
+""".split())
+
+
+def regional_research_key(country: Any) -> str:
+    """Select a localized legal notice without network or location disclosure.
+
+    No return value authorizes content generation, sharing, or a model.
+    """
+    code = normalise_residence_country(country)
+    if code in _EU_RESEARCH_COUNTRIES:
+        return "settings.region_law_eu"
+    return {"UA": "settings.region_law_ua",
+            "GB": "settings.region_law_gb",
+            "US": "settings.region_law_us"}.get(code, "settings.region_law_unknown")
+
+
 _RESIDENCE_SECRET_CONTEXT = "residence-country-v1:"
 
 
