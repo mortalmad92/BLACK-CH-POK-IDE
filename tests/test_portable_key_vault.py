@@ -206,6 +206,18 @@ class PortableKeyVaultTests(unittest.TestCase):
                 with patch.dict(mesh.os.environ, {"BLACKCHPOK_VAULT_DIR": str(first)}):
                     self.assertEqual(mesh.find_desktop_gdrive_vault(), first)
 
+    def test_desktop_wallet_creation_requires_connected_vault(self):
+        from types import SimpleNamespace
+        host = SimpleNamespace(wallet_path=self.local / "chpok_wallet.key",
+                               chain_path=self.local / "chpok_ledger.json",
+                               _uses_desktop_vault=True)
+        with patch.object(mesh, "find_desktop_gdrive_vault", return_value=None), patch.object(
+                mesh.secrets, "token_hex") as generate:
+            with self.assertRaises(PermissionError):
+                mesh.BlackChpokChain._load_wallet(host)
+            generate.assert_not_called()
+        self.assertFalse(host.wallet_path.exists())
+
     def test_configured_cloud_vault_cannot_overlap_local_chain(self):
         nested = self.local / "cloud"
         nested.mkdir()
