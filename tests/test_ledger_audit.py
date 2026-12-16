@@ -118,7 +118,13 @@ class LedgerAuditTests(unittest.TestCase):
             from blackchpok_ide import chain_control as cc
             from concurrent.futures import ThreadPoolExecutor
             key=b"f"*32
-            session=cc.ControlSession(key,isolated_review_chain=chain)
+            from blackchpok_ide.operation_journal import OperationJournal
+            journal_path=self.path.with_name("fixture-operations.sqlite")
+            scope=cc.review_journal_scope(self.genesis.block_hash,self.address)
+            journal=OperationJournal(journal_path,scope,create=True)
+            operation=cc.review_operation_id(self.genesis.block_hash,quote)
+            self.assertEqual(cc.review_operation_state(chain,journal,quote)["journal_state"],"absent")
+            session=cc.ControlSession(key,isolated_review_chain=chain,review_journal=journal)
             prepare=cc.make_review_prepare(key,quote)
             challenge=cc.verify_response(key,prepare,session.respond(prepare,Mock()))["challenge"]
             requests=[cc.make_review_confirmation(key,challenge,quote,totp_code=code,consent=True)
@@ -143,6 +149,7 @@ class LedgerAuditTests(unittest.TestCase):
             self.assertEqual(self.path.read_bytes(),committed)
             reopened=mesh.BlackChpokChain.__new__(mesh.BlackChpokChain)
             reopened._lock=threading.Lock()
+            reopened._isolated=True
             reopened.chain_path=self.path
             reopened.address=self.address
             reopened.public_key_hex=self.public
@@ -151,6 +158,12 @@ class LedgerAuditTests(unittest.TestCase):
             self.assertEqual(receipt["status"],"MATCHING_LOCAL_TRANSFER")
             self.assertEqual(receipt["transaction_hash"],block.block_hash)
             self.assertFalse(receipt["finality_verified"])
+            reopened_journal=OperationJournal(journal_path,scope)
+            recovered=cc.review_operation_state(reopened,reopened_journal,quote)
+            self.assertEqual(recovered["operation_id"],operation)
+            self.assertEqual(recovered["journal_state"],"confirmed")
+            self.assertFalse(recovered["retry_authorized"])
+            self.assertEqual(reopened_journal.summary().confirmed,1)
             other=dict(quote,recipient="chpok1"+"d"*38)
             self.assertEqual(reopened.member_transfer_receipt(other)["status"],"TIP_CONSUMED_BY_OTHER_APPEND")
             self.assertEqual(reopened.member_transfer_receipt(dict(quote,tip="0"*64))["status"],"PREDECESSOR_UNKNOWN")
