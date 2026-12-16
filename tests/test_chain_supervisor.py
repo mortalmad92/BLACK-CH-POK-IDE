@@ -208,3 +208,35 @@ class SupervisorTests(unittest.TestCase):
             audit.return_value={"status":"BLOCKED"}
             with self.assertRaises(PermissionError):
                 BlackChpokChain.member_transfer_quote(chain,req)
+
+
+    def test_member_receipt_control_is_read_only_and_nonce_bound(self):
+        from blackchpok_ide import chain_control as cc
+        key=b"k"*32
+        quote=dict(wallet="chpok1"+"a"*38,recipient="chpok1"+"b"*38,
+            amount_micro=1000000,tip="c"*64,fee_micro=70000,burn_micro=30000,
+            total_micro=1100000,local_balance_atomic=200000000,
+            sufficient_local_balance=True,finality_verified=False,spend_authorized=False)
+        receipt=dict(status="MATCHING_LOCAL_TRANSFER",transaction_hash="d"*64,
+            tip=quote["tip"],finality_verified=False,spend_authorized=False)
+        request=cc.make_request(key,receipt_quote=quote)
+        provider=Mock(return_value=receipt)
+        health=Mock()
+        session=cc.ControlSession(key)
+        response=session.respond(request,health,receipt_provider=provider)
+        provider.assert_called_once_with(quote)
+        health.assert_not_called()
+        result=cc.verify_response(key,request,response)
+        self.assertEqual(result["receipt"],receipt)
+        self.assertFalse(result["wallet_operations_authorized"])
+        with self.assertRaises(PermissionError):
+            session.respond(request,health,receipt_provider=provider)
+        with self.assertRaises(PermissionError):
+            session.respond(cc.make_request(key,receipt_quote=quote),health)
+        for changes in (dict(transaction_hash=None),dict(tip="e"*64),
+                        dict(finality_verified=True),dict(status="NOT_RECORDED_AT_TIP")):
+            with self.assertRaises(ValueError):
+                cc.validate_transfer_receipt(dict(receipt,**changes),quote)
+        response["body"]["receipt"]["transaction_hash"]="f"*64
+        with self.assertRaises(PermissionError):
+            cc.verify_response(key,request,response)
