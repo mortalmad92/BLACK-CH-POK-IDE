@@ -3,6 +3,10 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+import sys
+
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from blackchpok_light import reward_binding as rb, mesh_directory as md, transport, service_review as sr, device_review as dr
 from reward_registry import RewardRegistry

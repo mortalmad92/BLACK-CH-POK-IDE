@@ -64,7 +64,7 @@ class RewardRegistry:
             raise PermissionError("Review database replaced")
         for suffix in ("-journal","-wal","-shm"):
             try:
-                self._identity(self.path.with_name(NAME+suffix))
+                self._identity(self.path.with_name(self.path.name+suffix))
             except FileNotFoundError:
                 pass
 

@@ -32,6 +32,13 @@ class InstallerTests(unittest.TestCase):
         (venv / "pyvenv.cfg").touch()
         return python
 
+    def test_subprocess_forces_utf8_even_in_isolated_mode(self):
+        python=self.fake_venv()
+        with patch.object(installer.subprocess, "run") as run:
+            installer._run(python, "-m", "pip", "check", cwd=self.root)
+        run.assert_called_once_with([str(python), "-I", "-X", "utf8", "-m", "pip", "check"],
+                                    cwd=self.root, env=None, check=True)
+
     def test_existing_environment_and_check_only_do_not_install(self):
         python = self.fake_venv()
         with patch.object(installer, "_run") as run:

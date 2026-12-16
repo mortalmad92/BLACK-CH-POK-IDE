@@ -32,7 +32,7 @@ if len(sys.argv) == 2:
 
 
 def _run(python, *args, cwd, env=None):
-    subprocess.run([str(python), "-I", *map(str, args)], cwd=cwd,
+    subprocess.run([str(python), "-I", "-X", "utf8", *map(str, args)], cwd=cwd,
                    env=env, check=True)
 
 
@@ -88,7 +88,7 @@ def install(root=ROOT, *, check_only=False, upgrade=False):
     # restores its own checkout before importing the application.
     with tempfile.TemporaryDirectory(prefix="blackchpok-install-check-") as temporary:
         env = dict(os.environ, BLACKCHPOK_HOME=temporary, PYTHONUTF8="1")
-        _run(python, "-X", "utf8", entry, "--selftest", cwd=root, env=env)
+        _run(python, entry, "--selftest", cwd=root, env=env)
     print("Application setup checks passed. No model or native runtime was installed.", flush=True)
     print("Launch: run_ide.bat (Windows) or bash run_ide.sh (Linux/macOS)", flush=True)
 

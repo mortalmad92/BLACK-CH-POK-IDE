@@ -39,6 +39,9 @@ class SettlementReview(RewardRegistry):
             self._check(db)
 
     def _check(self,db):
+        tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+        if tables!={"metadata","batches","claims","receipts"}:
+            raise ValueError("Invalid settlement review database")
         rows=db.execute("SELECT scope,issuer,historical,last,total FROM metadata LIMIT 2").fetchall()
         if len(rows)!=1 or rows[0][:3]!=(self.scope,self.issuer,self.historical):
             raise PermissionError("Review authority mismatch")
