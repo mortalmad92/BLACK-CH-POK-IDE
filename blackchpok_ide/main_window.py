@@ -2087,8 +2087,45 @@ class BlackChpokIDE(tk.Tk):
             self._ui_call(finish,result)
         threading.Thread(target=work,name="ChainTransferReconciliation",daemon=True).start()
 
+    def _open_chain_account(self, view: str) -> None:
+        """Request a local window asynchronously; no key access in the IDE."""
+        from .chain_control import secure_status
+        supervisor = getattr(self, "_chain_supervisor", None)
+        health = supervisor.snapshot() if supervisor is not None else {}
+        if (health.get("status") != "RUNNING" or health.get("mode") != "LOCAL_RELAY"
+                or health.get("authenticated") is not True or health.get("owned") is not True
+                or health.get("audit", {}).get("status") != "PASS"):
+            audit = health.get("audit", {})
+            messagebox.showwarning("BlackChpok Chain",
+                f"Chain: {health.get('status', 'UNAVAILABLE')} / {health.get('mode', '—')}\n"
+                f"Audit: {audit.get('code', health.get('code', '—'))}\n"
+                "Захищений локальний вхід недоступний. Ключі не видаляйте.\n"
+                "Authenticated local account unavailable. Keep your keys.", parent=self)
+            return
+        if getattr(self, "_chain_account_pending", False):
+            return
+        self._chain_account_pending = True
+        def finish(result):
+            self._chain_account_pending = False
+            if not self._timer_alive():
+                return
+            if result.get("status") != "ACCOUNT_UI_QUEUED" or result.get("authenticated") is not True:
+                messagebox.showwarning("BlackChpok Chain",
+                    "Запит локального вікна не підтверджено / Local window request refused.",
+                    parent=self)
+        def work():
+            try:
+                result = secure_status(supervisor.port, account_view=view)
+            except Exception:
+                result = {}
+            self._ui_call(finish, result)
+        threading.Thread(target=work, name="ChainAccountWindow", daemon=True).start()
+
     def open_wallet_cabinet(self) -> None:
         from . import wallet_dialog
+        if getattr(self, "_chain_supervisor", None) is not None:
+            self._open_chain_account("wallet")
+            return
         if getattr(self, "swarm_node", None) is None and getattr(self, "_chain_session_unavailable", False) is True:
             supervisor=getattr(self,"_chain_supervisor",None)
             health=supervisor.snapshot() if supervisor is not None else {"status":"UNAVAILABLE"}

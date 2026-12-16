@@ -450,7 +450,7 @@ class SwarmP2PEngine:
             lease = ExitStack()
             try:
                 key = lease.enter_context(native_session(self.port))
-                self._control_session = ControlSession(key)
+                self._control_session = ControlSession(key, account_ui=getattr(self, "_local_account_ui", None))
             except (OSError, ValueError, RuntimeError):
                 try:
                     lease.close()

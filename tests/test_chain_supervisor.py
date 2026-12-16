@@ -78,6 +78,33 @@ class SupervisorTests(unittest.TestCase):
         self.assertFalse(supervisor.snapshot()["owned"])
 
 
+
+    def test_account_window_request_is_authenticated_and_never_authorizes_wallet(self):
+        from blackchpok_ide import chain_control as cc
+        key = b"q" * 32
+        callback = Mock(return_value=True)
+        session = cc.ControlSession(key, account_ui=callback)
+        for view in ("wallet", "chat"):
+            request = cc.make_request(key, account_view=view)
+            response = session.respond(request, Mock())
+            verified = cc.verify_response(key, request, response)
+            self.assertEqual(verified["status"], "ACCOUNT_UI_QUEUED")
+            self.assertEqual(verified["view"], view)
+            self.assertFalse(verified["wallet_operations_authorized"])
+            callback.assert_called_with(view)
+            with self.assertRaises(PermissionError):
+                session.respond(request, Mock())
+            with self.assertRaises(PermissionError):
+                cc.ControlSession(key).respond(request, Mock())
+            response["body"]["wallet_operations_authorized"] = True
+            with self.assertRaises(PermissionError):
+                cc.verify_response(key, request, response)
+        with self.assertRaises(ValueError):
+            cc.make_request(key, account_view="owner")
+        callback.return_value = False
+        with self.assertRaises(PermissionError):
+            session.respond(cc.make_request(key, account_view="wallet"), Mock())
+
     def test_authenticated_finance_is_read_only_and_rejects_forged_values(self):
         from blackchpok_ide import chain_control as cc
         from blackchpok_ide.chain_client import HEALTH_PROTOCOL,validate_health

@@ -657,6 +657,9 @@ class HeaderBar(tk.Frame):
             from tkinter import messagebox
             from . import wallet_dialog, swarm_mesh
             top = self.winfo_toplevel()
+            if getattr(top, "_chain_supervisor", None) is not None:
+                top._open_chain_account("chat")
+                return
             node = getattr(top, "swarm_node", None)
             ch = getattr(node, "chain", None)
             gdrive_ok = False

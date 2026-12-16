@@ -740,8 +740,10 @@ def _start_vault_job(window, operation, callback):
 
 
 class WalletCabinetDialog(tk.Toplevel):
-    def __init__(self, master: tk.Misc, node: swarm_mesh.GlobalNeuroMeshNode | None = None) -> None:
+    def __init__(self, master: tk.Misc, node: swarm_mesh.GlobalNeuroMeshNode | None = None,
+                 *, read_only: bool = False) -> None:
         super().__init__(master)
+        self._service_read_only = read_only is True
         self.withdraw()
         if node is None and getattr(master, "_chain_session_unavailable", False) is True:
             messagebox.showwarning("BlackChpok Chain", "Локальний вузол недоступний; інший процес може володіти реєстром.", parent=master)
@@ -796,10 +798,13 @@ class WalletCabinetDialog(tk.Toplevel):
         try:
             self.node.chain.ensure_user_identity_key()
             # A personal display preference must not skip owner entry checks.
-            skip_entry = (self._cabinet_lock_disabled is True
+            read_only = getattr(self, "_service_read_only", False)
+            skip_entry = (not read_only and self._cabinet_lock_disabled is True
                           and self._vault_owner_status == "ABSENT")
-            authorized = authorize_wallet_window(master, self.node.chain, "BlackChpok On-Chain 2FA",
-                                                 skip_cabinet_lock=skip_entry)
+            if read_only:
+                self.deiconify()  # authentication dialog must have a visible parent
+            authorized = authorize_wallet_window(self if read_only else master, self.node.chain,
+                                                 "BlackChpok On-Chain 2FA", skip_cabinet_lock=skip_entry)
             self._cabinet_entry_bypassed = skip_entry
         except Exception:
             authorized = False
@@ -812,16 +817,62 @@ class WalletCabinetDialog(tk.Toplevel):
             self.master._wallet_logged_in = True
         except Exception:
             pass
-        self._build()
-        self.after(150, self._poll_gdrive_live)
+        if getattr(self, "_service_read_only", False):
+            self._build_service_read_only()
+            self.after(1500, self._poll_service_identity)
+        else:
+            self._build()
+            self.after(150, self._poll_gdrive_live)
         try:
-            self.transient(master)
+            if not getattr(self, "_service_read_only", False):
+                self.transient(master)
             self.deiconify()
             self.lift()
             self.focus_force()
             self.after(40, lambda: (self.deiconify(), self.lift(), self.focus_force()) if getattr(self, "_alive", False) else None)
         except Exception:
             pass
+
+    def _build_service_read_only(self):
+        """Authenticated account view in the chain owner; no signing controls."""
+        chain = self.node.chain
+        self.title("BlackChpok · Wallet / Гаманець")
+        frame = tk.Frame(self, bg=theme.BG, padx=24, pady=24)
+        frame.pack(fill="both", expand=True)
+        title = "Гаманець · лише перегляд / Wallet · read only"
+        tk.Label(frame, text=title, bg=theme.BG, fg=theme.ACCENT,
+                 font=theme.font(16, "bold")).pack(anchor="w")
+        # Never infer owner authority from a synchronized wallet alone.
+        owner = self._owner_access_allowed()
+        role = ("Owner key verified / Ключ власника підтверджено" if owner else
+                "Owner management not authorized / Керування власника не авторизовано")
+        self._service_summary = tk.Label(frame, bg=theme.BG, fg=theme.FG,
+                                         justify="left", anchor="w", font=theme.font(11))
+        self._service_summary.pack(fill="x", pady=18)
+        self._service_summary.configure(text=(
+            f"{chain.address}\nGoogle Drive: SYNCED\n{role}\n"
+            f"Local balance / Локальний баланс: {chain.balance(chain.address):.8f} CHPOK\n\n"
+            "Мережеві перекази, емісія та налаштування власника ще не активовані.\n"
+            "Transfers, minting and owner controls are not enabled."))
+        tk.Button(frame, text="Копіювати адресу / Copy address",
+                  command=lambda: (self.clipboard_clear(), self.clipboard_append(chain.address))).pack(anchor="w")
+        tk.Button(frame, text="Закрити / Close", command=self._on_close).pack(anchor="e", pady=14)
+
+    def _poll_service_identity(self):
+        if not self._alive:
+            return
+        chain = self.node.chain
+        def done(ok, sync):
+            if not self._alive:
+                return
+            if (not ok or not isinstance(sync, dict) or sync.get("connected") is not True
+                    or sync.get("wallet") != "SYNCED" or chain.address != self._login_identity
+                    or sync.get("owner", "ABSENT") != self._vault_owner_status):
+                self._on_close()
+                return
+            self.after(5000, self._poll_service_identity)
+        if not _start_vault_job(self, chain.sync_wallet_storage, done):
+            self.after(500, self._poll_service_identity)
 
     def _restore_window_geometry(self) -> None:
         default_geom = "1180x760"
@@ -3562,8 +3613,10 @@ class WalletCabinetDialog(tk.Toplevel):
 class GlobalOnChainChatDialog(tk.Toplevel):
     """Standalone Global Decentralized On-Chain Chat ($CHPOK) with search, auto-scroll & 1-click wallet copy."""
 
-    def __init__(self, master: tk.Misc, node: swarm_mesh.GlobalNeuroMeshNode | None = None) -> None:
+    def __init__(self, master: tk.Misc, node: swarm_mesh.GlobalNeuroMeshNode | None = None,
+                 *, read_only: bool = False) -> None:
         super().__init__(master)
+        self._service_read_only = read_only is True
         if node is None and getattr(master, "_chain_session_unavailable", False) is True:
             messagebox.showwarning("BlackChpok Chain", "Локальний вузол недоступний; інший процес може володіти реєстром.", parent=master)
             self.destroy()
@@ -3573,7 +3626,8 @@ class GlobalOnChainChatDialog(tk.Toplevel):
         self.configure(bg=theme.BG)
         self.geometry("860x660")
         self.minsize(680, 500)
-        self.transient(master)
+        if not self._service_read_only:
+            self.transient(master)
         self._alive = True
         self._last_sig = None
         self._selected_sender = ""
@@ -3591,7 +3645,10 @@ class GlobalOnChainChatDialog(tk.Toplevel):
                 or sync.get("wallet") != "SYNCED" or self.node.chain.address != self._login_identity):
             self._on_close()
             return
-        if not authorize_wallet_window(self.master, self.node.chain, "BlackChpok Chat 2FA"):
+        read_only = getattr(self, "_service_read_only", False)
+        if read_only:
+            self.deiconify()
+        if not authorize_wallet_window(self if read_only else self.master, self.node.chain, "BlackChpok Chat 2FA"):
             self._on_close()
             return
         if not self._alive or self.node.chain.address != self._login_identity:
@@ -3668,6 +3725,8 @@ class GlobalOnChainChatDialog(tk.Toplevel):
         widgets.attach_edit_actions(ent)
 
         def _send(_ev=None) -> None:
+            if getattr(self, "_service_read_only", False):
+                return
             txt = self.in_v.get().strip()
             if not txt:
                 return
@@ -3692,12 +3751,17 @@ class GlobalOnChainChatDialog(tk.Toplevel):
             except Exception as exc:
                 messagebox.showwarning("BlackChpok Chat ($CHPOK)", str(exc), parent=self)
 
-        ent.bind("<Return>", _send)
-        tk.Button(
-            foot, text="↑ Надіслати", command=_send,
-            bg=theme.BTN_BG, fg=theme.BTN_FG, activebackground=theme.BTN_HOVER, activeforeground=theme.BTN_FG,
-            font=("Segoe UI", 9, "bold"), relief="flat", padx=16, pady=7, cursor="hand2",
-        ).pack(side="right")
+        if getattr(self, "_service_read_only", False):
+            ent.configure(state="disabled")
+            tk.Label(foot, text="Лише локальна історія / Local history only",
+                     bg=theme.BG_ALT, fg=theme.WARN).pack(side="right")
+        else:
+            ent.bind("<Return>", _send)
+            tk.Button(
+                foot, text="↑ Надіслати", command=_send,
+                bg=theme.BTN_BG, fg=theme.BTN_FG, activebackground=theme.BTN_HOVER, activeforeground=theme.BTN_FG,
+                font=("Segoe UI", 9, "bold"), relief="flat", padx=16, pady=7, cursor="hand2",
+            ).pack(side="right")
 
         box = tk.Frame(self, bg=theme.BG_CARD, highlightbackground=theme.BG_INPUT, highlightthickness=1)
         box.pack(side="top", fill="both", expand=True, padx=14, pady=(0, 8))

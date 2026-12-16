@@ -157,11 +157,15 @@ def validate_transfer_receipt(value, quote):
     return dict(value)
 
 
-def make_request(key: bytes, *, transfer=None, receipt_quote=None) -> dict:
+def make_request(key: bytes, *, transfer=None, receipt_quote=None, account_view=None) -> dict:
     body = {"protocol": PROTOCOL, "action": "status", "nonce": secrets.token_hex(32),
             "timestamp": int(time.time())}
-    if transfer is not None and receipt_quote is not None:
+    if sum(value is not None for value in (transfer, receipt_quote, account_view)) > 1:
         raise ValueError("Choose one control operation")
+    if account_view is not None:
+        if type(account_view) is not str or account_view not in ("wallet", "chat"):
+            raise ValueError("Unknown local account view")
+        body.update(action="open_account_ui", view=account_view)
     if transfer is not None:
         body.update(action="transfer_quote",transfer=validate_transfer_request(transfer))
     if receipt_quote is not None:
@@ -314,7 +318,8 @@ def financial_view_text(health):
 
 
 class ControlSession:
-    def __init__(self, key: bytes, *, isolated_review_chain=None, review_journal=None):
+    def __init__(self, key: bytes, *, isolated_review_chain=None, review_journal=None, account_ui=None):
+        self._account_ui = account_ui
         if isolated_review_chain is not None:
             from .swarm_mesh import BlackChpokChain
             if (type(isolated_review_chain) is not BlackChpokChain
@@ -346,7 +351,8 @@ class ControlSession:
         body, mac = request["body"], request["mac"]
         fields={"protocol", "action", "nonce", "timestamp"}
         actions={"status":fields,"transfer_quote":fields|{"transfer"},
-                 "transfer_receipt":fields|{"quote"},"transfer_review_prepare":fields|{"review"},
+                 "transfer_receipt":fields|{"quote"},"open_account_ui":fields|{"view"},
+                 "transfer_review_prepare":fields|{"review"},
                  "transfer_review_confirm":fields|{"review","sealed"}}
         if (type(body) is not dict or type(body.get("action")) is not str
                 or set(body)!=actions.get(body["action"])
@@ -373,6 +379,15 @@ class ControlSession:
             if nonce in self._seen or len(self._seen) >= MAX_NONCES:
                 raise PermissionError("Replay or control request capacity exceeded.")
             self._seen[nonce] = monotonic + 2 * WINDOW + 10
+        if body["action"] == "open_account_ui":
+            view = body["view"]
+            if (type(view) is not str or view not in ("wallet", "chat")
+                    or self._account_ui is None or self._account_ui(view) is not True):
+                raise PermissionError("Local account window unavailable")
+            # Queueing a local window is not wallet or owner authentication.
+            result = {"protocol": PROTOCOL, "nonce": nonce, "view": view,
+                      "queued": True, "wallet_operations_authorized": False}
+            return {"body": result, "mac": _mac(self._key, "RESPONSE", result)}
         if body["action"] in ("transfer_review_prepare","transfer_review_confirm"):
             # Production and historical servers never construct a fixture session.
             chain=self._review_chain
@@ -497,6 +512,17 @@ def verify_response(key: bytes, request: dict, response: dict) -> dict:
                 raise ValueError("Invalid fixture transfer receipt")
         return {"status":"ISOLATED_TRANSFER_REVIEW_ONLY","authenticated":True,
                 field:dict(value),"wallet_operations_authorized":False}
+    if action == "open_account_ui":
+        if (type(body) is not dict or set(body) != {"protocol", "nonce", "view",
+                "queued", "wallet_operations_authorized"}
+                or body["protocol"] != PROTOCOL or body["nonce"] != request["body"]["nonce"]
+                or body["view"] != request["body"].get("view") or body["queued"] is not True
+                or body["wallet_operations_authorized"] is not False
+                or type(mac) is not str or not HEX64.fullmatch(mac)
+                or not hmac.compare_digest(mac, _mac(key, "RESPONSE", body))):
+            raise PermissionError("Invalid local account window acknowledgement")
+        return {"status": "ACCOUNT_UI_QUEUED", "authenticated": True,
+                "view": body["view"], "wallet_operations_authorized": False}
     if action=="transfer_quote":
         if (type(body) is not dict or set(body)!={"protocol","nonce","quote","wallet_operations_authorized"}
                 or body["protocol"]!=PROTOCOL or body["nonce"]!=request["body"]["nonce"]
@@ -535,12 +561,12 @@ def verify_response(key: bytes, request: dict, response: dict) -> dict:
     return result
 
 
-def secure_status(port: int = 39930, *, transfer=None, receipt_quote=None) -> dict:
+def secure_status(port: int = 39930, *, transfer=None, receipt_quote=None, account_view=None) -> dict:
     """No redirect, proxy, unauthenticated fallback, or transmission of the key."""
     connection = None
     try:
         key = load_session(port)
-        request = make_request(key,transfer=transfer,receipt_quote=receipt_quote)
+        request = make_request(key,transfer=transfer,receipt_quote=receipt_quote, account_view=account_view)
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
         connection.request("POST", PATH, body=_canonical(request),
                            headers={"Content-Type": "application/json", "Connection": "close"})

@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
 import threading
+import queue
 from .chain_client import HEALTH_PROTOCOL, read_chain_health
 import signal
 from contextlib import contextmanager
@@ -116,6 +117,58 @@ def _review_server(directory: Path, port: int, *, authenticated: bool = False,pa
     return 0
 
 
+def _serve_account_windows(engine, node, stop, requests):
+    """Tk stays in the single chain-owning process, never in an HTTP worker.
+
+    Only an IDE-owned authenticated service receives these display requests.
+    Acknowledgements mean queued, not signed in. No ledger writer or key copy
+    is constructed in the IDE process, and no credentials cross HTTP.
+    """
+    root = None
+    try:
+        while not stop.wait(0.05 if root is not None else 0.5):
+            if not engine.is_running():
+                return "LISTENER_UNAVAILABLE"
+            if getattr(node.chain, "_ledger_recovery_required", False):
+                return "RECOVERY_REQUIRED"
+            if root is not None:
+                root.update()
+            try:
+                view = requests.get_nowait()
+            except queue.Empty:
+                continue
+            try:
+                import tkinter as tk
+                from . import wallet_dialog
+                if root is None:
+                    root = tk.Tk()
+                    root.withdraw()
+                    def stop_ui():
+                        if stop.is_set():
+                            root.destroy()
+                        else:
+                            root.after(100, stop_ui)
+                    root.after(100, stop_ui)
+                attr = "_wallet_cabinet_win" if view == "wallet" else "_global_chain_chat_win"
+                existing = getattr(root, attr, None)
+                if existing is not None and existing.winfo_exists():
+                    if existing.state() != "withdrawn":
+                        existing.lift()
+                    continue
+                cls = wallet_dialog.WalletCabinetDialog if view == "wallet" else wallet_dialog.GlobalOnChainChatDialog
+                cls(root, node, read_only=True)
+            except Exception:
+                # Never leak a wallet path, credentials or exception payload.
+                print(json.dumps({"status": "ACCOUNT_UI_UNAVAILABLE", "code": "LOCAL_WINDOW_FAILED"}), flush=True)
+    finally:
+        if root is not None:
+            try:
+                root.destroy()
+            except Exception:
+                pass
+    return None
+
+
 def main(argv=None,*,parent_stop=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("audit", "review", "serve", "status", "secure-status"), nargs="?", default="audit")
@@ -163,6 +216,17 @@ def main(argv=None,*,parent_stop=None) -> int:
         if args.authenticated:
             options["authenticated_control"] = True
         engine = SwarmP2PEngine(node, **options)
+        requests = queue.Queue(maxsize=2)
+        if parent_stop is not None and args.authenticated:
+            def open_account(view):
+                if parent_stop.is_set() or not engine.is_running():
+                    return False
+                try:
+                    requests.put_nowait(view)
+                    return True
+                except queue.Full:
+                    return False
+            engine._local_account_ui = open_account
         if not engine.start():
             print(json.dumps({"status": "START_BLOCKED", "code": "BIND_FAILED"}))
             return 2
@@ -172,13 +236,10 @@ def main(argv=None,*,parent_stop=None) -> int:
                               "url": f"http://127.0.0.1:{engine.port}",
                               "gpu_worker": False, "authenticated_control": args.authenticated,
                               "activation_authorized": False}), flush=True)
-            while not stop.wait(0.5):
-                if not engine.is_running():
-                    print(json.dumps({"status": "STOPPED", "code": "LISTENER_UNAVAILABLE"}))
-                    return 2
-                if getattr(chain, "_ledger_recovery_required", False):
-                    print(json.dumps({"status": "STOPPED", "code": "RECOVERY_REQUIRED"}))
-                    return 2
+            reason = _serve_account_windows(engine, node, stop, requests)
+            if reason is not None:
+                print(json.dumps({"status": "STOPPED", "code": reason}), flush=True)
+                return 2
         return 0
     except KeyboardInterrupt:
         return 0
