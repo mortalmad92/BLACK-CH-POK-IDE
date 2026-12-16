@@ -1,5 +1,5 @@
-# CHPOK-STABLE-REVIEW: 2026-12-15 | static-reviewed; runtime-tests=pending
-# Scope: challenge-bound fresh signed resource observations for hybrid preview.
+# CHPOK-STABLE-REVIEW: 2026-12-16 | static-reviewed; runtime-tests=pending
+# Scope: challenge-bound signed resource observations and independent premium assessors.
 """Review-only measured device admission.
 
 Approved measurement keys and fresh challenges must come from a trusted host,
@@ -164,6 +164,10 @@ def measured_preview(policy, *, observations, approved_keys, expected_challenge,
             raise ValueError("Trusted assessor and buyer price cap required")
         digest_value(expected_benchmark)
         roster = {device.device_id: device for device in devices}
+        # Measurement credentials can be controlled by participating providers.
+        # A distinct wallet address alone does not make an assessor independent.
+        conflicting_keys = {policy.owner_id, *keys.values(),
+                            *(peer.provider_id for peer in devices)}
         reviewed = set()
         for row in premium_offers:
             if type(row) is not tuple or len(row) != 2 or type(row[0]) is not PremiumQualification:
@@ -174,8 +178,9 @@ def measured_preview(policy, *, observations, approved_keys, expected_challenge,
                     or q.device_id not in approved_assessors or q.device_id not in approved_premium_caps):
                 raise PermissionError("Premium device not independently enrolled")
             key = approved_assessors[q.device_id]
-            if key == policy.owner_id or any(key == peer.provider_id for peer in devices):
-                raise PermissionError("Premium assessor must be independent of buyer and roster providers")
+            digest_value(key)
+            if key in conflicting_keys:
+                raise PermissionError("Premium assessor must be independent of buyer, providers and measurement signers")
             premium_reviews.append(review_premium_offer(q, device=device, assessor_key=key,
                 signature=signature, expected_challenge=expected_challenge,
                 expected_benchmark=expected_benchmark, workload=workload,

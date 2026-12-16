@@ -257,6 +257,43 @@ class HybridPaymentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.reviewed(fixture,accepted,measured_inputs=measured,**args)
 
+    def test_premium_assessor_cannot_reuse_any_enrolled_measurement_key(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        from blackchpok_ide.gpu_measurement import Observation, PremiumQualification, measured_preview
+        policy, inputs, _, _, _, _ = self.fixture()
+        def pub(key):
+            return key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+        measured = dict(inputs)
+        devices = measured.pop("devices")
+        signers = [Ed25519PrivateKey.generate() for _ in devices]
+        keys = {device.device_id: pub(key) for device, key in zip(devices, signers)}
+        observations = []
+        for device, key in zip(devices, signers):
+            obs = Observation(device, "a"*64, 10, False)
+            observations.append((obs, key.sign(obs.message()).hex()))
+        device = devices[0]
+        q = PremiumQualification(device.device_id, device.provider_id, device.model_digest,
+            device.backend, "b"*64, "a"*64, "text", 100, 10100, 9000, 9500, 15)
+        measured.update(observations=tuple(observations), approved_keys=keys,
+            expected_challenge="a"*64, now=10, approved_premium_caps={device.device_id:101},
+            expected_benchmark="b"*64, workload="text")
+        def offer(key):
+            return measured_preview(policy, **measured,
+                premium_offers=((q,key.sign(q.message()).hex()),),
+                approved_assessors={device.device_id:pub(key)})
+        independent = offer(Ed25519PrivateKey.generate())
+        self.assertEqual(independent["premium_rate_reviews"][0]["rate_micro_per_second"], 101)
+        for key in signers:
+            with self.subTest(key=pub(key)), self.assertRaisesRegex(
+                    PermissionError, "measurement signers"):
+                offer(key)
+        # An enrolled but currently absent peer's measurement key is also excluded.
+        absent = Ed25519PrivateKey.generate()
+        keys["absent"] = pub(absent)
+        with self.assertRaisesRegex(PermissionError, "measurement signers"):
+            offer(absent)
+
     def test_chain_receipt_recomputes_exact_measured_quote_and_partial_payout(self):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
