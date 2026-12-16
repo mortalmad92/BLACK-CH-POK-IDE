@@ -37,6 +37,19 @@ class CatalogLabelTests(unittest.TestCase):
             "capabilities": {"mature_catalog": False}}).has(caps.MATURE_CATALOG))
         self.assertFalse(caps.from_hit({"capabilities": {"uncensored": True}}).has(caps.UNCENSORED))
 
+    def test_obsolete_search_callbacks_cannot_modify_current_results(self):
+        from blackchpok_ide.model_hub_panel import ModelHubPanel
+        current, old = object(), object()
+        host = SimpleNamespace(search_job=current)
+        callback = Mock()
+        ModelHubPanel._search_callback(host, old, callback, "stale")
+        callback.assert_not_called()
+        ModelHubPanel._search_callback(host, current, callback, "current")
+        callback.assert_called_once_with("current")
+        host.search_job = None
+        ModelHubPanel._search_callback(host, current, callback, "cleared")
+        callback.assert_called_once_with("current")
+
     def test_mature_catalog_visibility_is_metadata_only(self):
         from blackchpok_ide.model_hub_panel import ModelHubPanel
         from blackchpok_ide.model_hub import ModelHit
