@@ -81,6 +81,13 @@ def _verify(message,peer,fields):
     body=message["body"]
     if type(body) is not dict or set(body)!=fields:
         raise ValueError("Invalid hybrid transcript fields")
+    # Reject nested, oversized or unexpected types before canonicalization.
+    for field,value in body.items():
+        if field=="issued":
+            if type(value) is not int or not 0<=value<2**63:
+                raise ValueError("Invalid timestamp")
+        elif type(value) is not str or len(value)>2368:
+            raise ValueError("Invalid bounded transcript field")
     ed,pq=_fixed(message["ed"],64),_fixed(message["pq"],3309)
     _,_,_,pq_type=_pq()
     try:
