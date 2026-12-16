@@ -1,10 +1,34 @@
 """Deferred regression tests for the read-only chat activity projection."""
 import unittest
 from dataclasses import asdict
-from blackchpok_ide.chat_activity_view import project_activity, result_group, MAX_RECORDS, MAX_MARKS
+from blackchpok_ide.chat_activity_view import (activity_from_meta, activity_to_meta,
+    project_activity, result_group, MAX_RECORDS, MAX_MARKS)
 
 
 class ChatActivityViewTests(unittest.TestCase):
+    def test_inline_activity_history_roundtrip_is_redacted(self):
+        import json
+        view = project_activity([{"name":"write_file","ok":True,"path":"secret.py",
+                                  "arguments":"SECRET"}, {"name":"read_file","ok":None}])
+        encoded = json.dumps(activity_to_meta(view))
+        self.assertNotIn("secret.py", encoded)
+        self.assertNotIn("SECRET", encoded)
+        self.assertEqual(activity_from_meta(json.loads(encoded)), view)
+
+    def test_inline_activity_rejects_invalid_saved_counts_and_marks(self):
+        view = project_activity([{"name":"read_file","ok":True}])
+        for key, value in (("version", True), ("retained", MAX_RECORDS+1),
+                           ("succeeded", False), ("marks", [])):
+            data = activity_to_meta(view)
+            data[key] = value
+            self.assertIsNone(activity_from_meta(data))
+        data = activity_to_meta(view)
+        data["marks"][0]["category"] = "<script>"
+        self.assertIsNone(activity_from_meta(data))
+        data = activity_to_meta(view)
+        data["outcomes"]["checks_succeeded"] = 2
+        self.assertIsNone(activity_from_meta(data))
+
     def test_empty(self):
         view=project_activity([])
         self.assertEqual(view.retained,0)
