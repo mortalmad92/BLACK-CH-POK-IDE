@@ -96,5 +96,59 @@ class ToolProtocolTests(unittest.TestCase):
             self.assertFalse(protocol.valid_call_batch(batch))
 
 
+class NativeToolFrameTests(unittest.TestCase):
+    def test_qwen_literal_closing_tag_is_not_end_of_call(self):
+        import json
+        from blackchpok_ide import tool_dialect
+        from blackchpok_ide.native.chatfmt import ToolCallParser
+        content = '</tool_call> [TOOL_CALLS]read_file[ARGS]{"path":"x"} <read_file path="x"/>'
+        call = "<tool_call>" + json.dumps({"name": "write_file", "arguments": {
+            "path": "fixture.txt", "content": content}}) + "</tool_call>"
+        for size in (1, 7, len(call)):
+            parser = ToolCallParser(known={"write_file", "read_file"},
+                                    dialect=tool_dialect.Dialect(kind=tool_dialect.QWEN,
+                                                                call_marker="<tool_call>"))
+            shown = "".join(parser.feed(call[i:i + size])
+                            for i in range(0, len(call), size)) + parser.finish()
+            self.assertEqual(shown, "")
+            parsed = parser.native_calls()
+            self.assertEqual([item["function"]["name"] for item in parsed], ["write_file"])
+            self.assertEqual(json.loads(parsed[0]["function"]["arguments"])["content"], content)
+        self.assertEqual(tool_dialect.strip_native_calls("Before " + call + " after"),
+                         "Before  after")
+
+    def test_mistral_whitespace_and_nested_qwen_literal(self):
+        import json
+        from blackchpok_ide import tool_dialect
+        from blackchpok_ide.native.chatfmt import ToolCallParser
+        value = '<tool_call>{"name":"read_file","arguments":{"path":"x"}}</tool_call>'
+        call = "[TOOL_CALLS]write_file[ARGS]\n " + json.dumps({
+            "path": "fixture.txt", "content": value})
+        parser = ToolCallParser(known={"write_file", "read_file"},
+                                dialect=tool_dialect.Dialect(kind=tool_dialect.MISTRAL,
+                                                            call_marker="[TOOL_CALLS]"))
+        self.assertEqual(parser.feed(call) + parser.finish(), "")
+        result = parser.native_calls()
+        self.assertEqual([item["function"]["name"] for item in result], ["write_file"])
+        self.assertEqual(json.loads(result[0]["function"]["arguments"])["content"], value)
+
+    def test_truncated_native_wrapper_is_not_recovered_as_executable_json(self):
+        from blackchpok_ide import llm_client, tool_dialect
+        from blackchpok_ide.native.engine import NativeEngine
+        text = '<tool_call>{"name":"read_file","arguments":{"path":"x"}}'
+        known = {"read_file"}
+        self.assertTrue(tool_dialect.has_explicit_tool_call(text))
+        self.assertEqual(tool_dialect.extract_native_calls(text, known), [])
+        self.assertEqual(llm_client.extract_tool_calls(text, [], known), [])
+        self.assertEqual(NativeEngine()._extract_calls(text, [], "", known_names=known), [])
+
+    def test_invalid_text_arguments_do_not_become_empty_object(self):
+        from blackchpok_ide.llm_client import _as_tool_calls
+        known = {"list_dir"}
+        for args in ('{bad', '[]', None, [], {"x": float("nan")}):
+            self.assertEqual(_as_tool_calls({"name": "list_dir", "arguments": args}, known), [])
+        self.assertEqual(len(_as_tool_calls({"name": "list_dir", "arguments": {}}, known)), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

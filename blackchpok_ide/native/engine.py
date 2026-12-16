@@ -1538,7 +1538,7 @@ class NativeEngine:
         if not known:
             return []
         native = tool_dialect.extract_native_calls(text, known)
-        if native:
+        if native or tool_dialect.has_explicit_tool_call(text):
             return native
         calls = extract_tool_calls(text, known=known)
         return [call.to_openai() for call in calls]

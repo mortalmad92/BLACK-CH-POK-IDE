@@ -467,19 +467,24 @@ class ToolCallParser:
             # Те саме стосується ``<|DSML|``: модель віддає його по токенах,
             # і поки тег неповний, він виглядає як звичайний текст ``<``.
             cut = _wrapper_start(self._buffer)
-            if cut is not None:
+            brace = self._buffer.find("{")
+            if cut is not None and (brace < 0 or cut[0] < brace):
                 index, opener, closer = cut
                 if index > 0:
                     # Перед тегом є звичайний текст — віддаємо саме його.
                     visible.append(self._buffer[:index])
                     self._buffer = self._buffer[index:]
                     continue
-                end = self._buffer.lower().find(closer, len(opener))
-                if end < 0:
-                    # Обгортка ще не закрита — далі чекаємо токенів.
+                if opener == "<tool_call>":
+                    from ..tool_dialect import qwen_call_end
+                    end = qwen_call_end(self._buffer)
+                else:
+                    close_at = self._buffer.lower().find(closer, len(opener))
+                    end = close_at + len(closer) if close_at >= 0 else None
+                if end is None:
                     break
-                self.text += self._buffer[:end + len(closer)]
-                self._buffer = self._buffer[end + len(closer):]
+                self.text += self._buffer[:end]
+                self._buffer = self._buffer[end:]
                 continue
             position = self._buffer.find("{")
             if position < 0:
@@ -532,7 +537,13 @@ class ToolCallParser:
         from .. import tool_dialect
 
         dsml_at = tool_dialect.dsml_start(self._buffer)
-        if dsml_at is not None:
+        brace = self._buffer.find("{")
+        wrapper = _wrapper_start(self._buffer)
+        mistral_at = self._buffer.find("[TOOL_CALLS]")
+        earlier = [index for index in (brace, wrapper[0] if wrapper else -1)
+                   if index >= 0]
+        if dsml_at is not None and (not earlier or dsml_at < min(earlier)) and (
+                mistral_at < 0 or dsml_at < mistral_at):
             if dsml_at > 0:
                 # Перед протоколом є текст — віддаємо саме його й
                 # СУВАЄМО буфер, інакше наступний прохід побачить той
@@ -563,6 +574,8 @@ class ToolCallParser:
         if marker != "[TOOL_CALLS]":
             return "none", ""
         index = self._buffer.find(marker)
+        if earlier and (index < 0 or min(earlier) < index):
+            return "none", ""
         if index < 0:
             # Хвіст може бути ПОЧАТКОМ маркера (модель віддає його по
             # токенах: «[», «TOOL», «_CALLS]»). Притримуємо рівно стільки
@@ -582,9 +595,11 @@ class ToolCallParser:
             self._buffer = self._buffer[index:]
             return "hold", visible
         body_start = args_at + len("[ARGS]")
+        while body_start < len(rest) and rest[body_start].isspace():
+            body_start += 1
         try:
             _data, end = json.JSONDecoder().raw_decode(rest, body_start)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             # JSON ще не завершено (або він зламаний). Тримаємо далі — на
             # ``finish()`` все одно забере :func:`strip_native_calls`.
             self._buffer = self._buffer[index:]
@@ -641,6 +656,10 @@ class ToolCallParser:
         # аргументів, і в чаті лишалося ``let[ARGS]`` з уривком JSON.
         # Маркер виклику в залишку означає, що це службовий текст, а не
         # відповідь: віддаємо те, що стоїть ДО маркера.
+        from ..tool_dialect import has_explicit_tool_call
+        if has_explicit_tool_call(tail):
+            self.text += tail
+            return ""
         marker = getattr(self.dialect, "call_marker", "") if self.dialect else ""
         if marker and marker in tail:
             head = tail[:tail.find(marker)]

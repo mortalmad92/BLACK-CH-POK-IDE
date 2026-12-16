@@ -409,6 +409,106 @@ def _arguments(value: Any) -> dict[str, Any] | None:
         return None
 
 
+_EXPLICIT_START = re.compile(r"\[TOOL_CALLS\]|<tool_call>|[\{\[]")
+_QWEN_OPEN = "<tool_call>"
+_QWEN_CLOSE = "</tool_call>"
+
+
+def _qwen_call_span(body: str, start: int) -> tuple[str, int] | None:
+    """Locate the outer closing tag, not a tag inside a JSON string."""
+    begin = start + len(_QWEN_OPEN)
+    pos = begin
+    while pos < len(body) and body[pos].isspace():
+        pos += 1
+    if body.startswith("<function=", pos):
+        # Legacy XML dialect. Its parameter syntax is checked by admission.
+        end = body.find(_QWEN_CLOSE, pos)
+        return (body[begin:end].strip(), end + len(_QWEN_CLOSE)) if end >= 0 else None
+    fence = re.match(r"(\x60{1,3})(?:json)?\s*", body[pos:])
+    if fence:
+        pos += fence.end()
+    try:
+        _payload, end = json.JSONDecoder().raw_decode(body, pos)
+    except (ValueError, RecursionError):
+        return None
+    inner = body[pos:end]
+    while end < len(body) and body[end].isspace():
+        end += 1
+    if fence:
+        closing = fence.group(1)
+        if not body.startswith(closing, end):
+            return None
+        end += len(closing)
+        while end < len(body) and body[end].isspace():
+            end += 1
+    if not body.startswith(_QWEN_CLOSE, end):
+        return None
+    return inner, end + len(_QWEN_CLOSE)
+
+
+def qwen_call_end(body: str) -> int | None:
+    """Shared boundary for the streaming parser and final admission."""
+    span = _qwen_call_span(body, 0)
+    return span[1] if body.startswith(_QWEN_OPEN) and span is not None else None
+
+
+def _explicit_blocks(body: str):
+    """Scan framed calls once, treating nested markers as argument data.
+
+    Bare complete JSON is skipped while finding outer protocol markers. A
+    broken explicit frame poisons the batch rather than authorizing a second
+    parser to recover commands from its arguments.
+    """
+    blocks = []
+    protected = []
+    position = 0
+    decoder = json.JSONDecoder()
+    while True:
+        match = _EXPLICIT_START.search(body, position)
+        if match is None:
+            return blocks, protected, None
+        start = match.start()
+        marker = match.group()
+        if marker in ("{", "["):
+            try:
+                value, end = decoder.raw_decode(body, start)
+            except (ValueError, RecursionError):
+                position = match.end()
+                continue
+            if isinstance(value, (dict, list)):
+                protected.append((start, end))
+            position = end
+            continue
+        if marker == _QWEN_OPEN:
+            span = _qwen_call_span(body, start)
+            if span is None:
+                return blocks, protected, start
+            inner, end = span
+            blocks.append((start, end, "", inner))
+        else:
+            call = _MISTRAL_CALL.match(body, start)
+            if call is None:
+                return blocks, protected, start
+            arg_start = call.end()
+            while arg_start < len(body) and body[arg_start].isspace():
+                arg_start += 1
+            try:
+                _value, end = decoder.raw_decode(body, arg_start)
+            except (ValueError, RecursionError):
+                return blocks, protected, start
+            blocks.append((start, end, call.group(1), body[arg_start:end]))
+        protected.append((start, end))
+        position = end
+
+
+def has_explicit_tool_call(text: str) -> bool:
+    """True for a complete or malformed outer Mistral/Qwen frame."""
+    if not isinstance(text, str) or not text or len(text) > 8 * 1024 * 1024:
+        return False
+    blocks, _protected, broken = _explicit_blocks(text)
+    return bool(blocks) or broken is not None
+
+
 def extract_native_calls(
     text: str,
     known: Iterable[str] | None = None,
@@ -461,22 +561,21 @@ def extract_native_calls(
             },
         })
 
-    # ── 1. Формат Mistral: маркер, ім'я, маркер, JSON ────────────────────
-    position = 0
-    while len(found) < _MAX_CALLS:
-        match = _MISTRAL_CALL.search(body, position)
-        if match is None:
-            break
-        try:
-            data, end = decoder.raw_decode(body, match.end())
-        except (ValueError, RecursionError):
-            # Do not reinterpret marker text inside a malformed argument.
-            return []
-        accept(match.group(1), data)
-        position = end
+    blocks, protected, broken = _explicit_blocks(body)
+    if broken is not None:
+        return []
 
-    # ── 2. Формат Qwen: <tool_call>{json}</tool_call> ────────────────────
-    for inner in re.findall(r"<tool_call>\s*(.*?)\s*</tool_call>", body, re.DOTALL):
+    def protected_at(index: int) -> bool:
+        return any(start <= index < end for start, end in protected)
+
+    for _start, _end, mistral_name, inner in blocks:
+        if mistral_name:
+            try:
+                data = decoder.decode(inner)
+            except (ValueError, RecursionError):
+                return []
+            accept(mistral_name, data)
+            continue
         function = re.fullmatch(r"<function=([\w.-]+)>(.*?)</function>", inner, re.S)
         if function:
             params = function[2].strip()
@@ -484,33 +583,25 @@ def extract_native_calls(
             while params:
                 param = re.match(r"<parameter=([\w.-]+)>\n?(.*?)\n?</parameter>", params, re.S)
                 if not param or param[1] in arguments:
-                    break
+                    return []
                 arguments[param[1]] = param[2]
                 params = params[param.end():].strip()
-            if not params:
-                accept(function[1], arguments)
+            accept(function[1], arguments)
             continue
-        for candidate in (inner, inner.strip("`"),
-                          re.sub(r"^```(?:json)?|```$", "", inner).strip()):
-            try:
-                payload = decoder.decode(candidate)
-            except (ValueError, RecursionError):
-                continue
-            items = payload if isinstance(payload, list) else [payload]
-            for item in items:
-                if not isinstance(item, dict):
-                    continue
-                name = item.get("name") or item.get("tool") or item.get("tool_name")
-                arguments = item.get("arguments")
-                if arguments is None:
-                    arguments = item.get("parameters")
-                if arguments is None:
-                    function = item.get("function")
-                    if isinstance(function, dict):
-                        name = name or function.get("name")
-                        arguments = function.get("arguments")
-                accept(str(name or ""), arguments)
-            break
+        try:
+            payload = decoder.decode(inner)
+        except (ValueError, RecursionError):
+            return []
+        items = payload if isinstance(payload, list) else [payload]
+        for item in items:
+            if not isinstance(item, dict):
+                return []
+            function = item.get("function")
+            function = function if isinstance(function, dict) else {}
+            name = item.get("name") or item.get("tool") or item.get("tool_name") or function.get("name")
+            arguments = next((item[key] for key in ("arguments", "parameters", "args")
+                              if key in item), function.get("arguments"))
+            accept(str(name or ""), arguments)
 
     # ── 3. Власний протокол DeepSeek: <|DSML| invoke …> ──────────────────
     # Заміряно на хмарній deepseek-v4.1-flash: модель віддала три виклики
@@ -519,11 +610,14 @@ def extract_native_calls(
     for call_match in _DSML_INVOKE_OPEN.finditer(body):
         if len(found) >= _MAX_CALLS:
             break
+        if protected_at(call_match.start()):
+            continue
         close = _DSML_INVOKE_CLOSE.search(body, call_match.end())
         if close is None or not re.search(r"\binvoke\s*>$", close.group(), re.IGNORECASE):
             continue
         inner = body[call_match.end():close.start()]
         accept(call_match.group(1), _dsml_arguments(inner))
+        protected.append((call_match.start(), close.end()))
 
     # ── 4. «Псевдо-виклик» тегом: <run_command>echo ok</run_command> ─────
     # Заміряно живим прогоном (зауваження власника проєкту): модель двічі
@@ -532,6 +626,8 @@ def extract_native_calls(
     for match in _PSEUDO_TAG_OPEN.finditer(body):
         if len(found) >= _MAX_CALLS:
             break
+        if protected_at(match.start()):
+            continue
         name = match.group(1)
         if not name.lower() in {key.lower() for key in _SOLO_ARGUMENT}:
             continue
@@ -749,29 +845,14 @@ def strip_native_calls(text: str) -> str:
     body = text if isinstance(text, str) else ""
     if not body:
         return ""
-    decoder = json.JSONDecoder()
+    blocks, _protected, broken = _explicit_blocks(body)
     out: list[str] = []
     position = 0
-    while True:
-        match = _MISTRAL_CALL.search(body, position)
-        if match is None:
-            out.append(body[position:])
-            break
-        out.append(body[position:match.start()])
-        try:
-            _data, end = decoder.raw_decode(body, match.end())
-        except json.JSONDecodeError:
-            # Обірваний JSON: далі в тексті може бути лише його хвіст.
-            # Дописуємо залишок ПІСЛЯ останнього переводу рядка — так
-            # звичайна відповідь після незавершеного виклику не губиться.
-            tail = body[match.end():]
-            cut = tail.rfind("\n\n")
-            out.append(tail[cut + 2:] if cut >= 0 else "")
-            position = len(body)
-            break
+    for start, end, _name, _inner in blocks:
+        out.append(body[position:start])
         position = end
+    out.append(body[position:broken] if broken is not None else body[position:])
     body = "".join(out)
-    body = re.sub(r"<tool_call>.*?</tool_call>", "", body, flags=re.DOTALL)
     body = re.sub(r"<tools>.*?</tools>", "", body, flags=re.DOTALL)
     body = re.sub(r"\[AVAILABLE_TOOLS\].*?\[/AVAILABLE_TOOLS\]", "", body,
                   flags=re.DOTALL)

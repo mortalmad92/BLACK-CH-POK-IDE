@@ -389,7 +389,7 @@ def extract_tool_calls(content: str, tools: list[dict[str, Any]],
     # викидався як службовий — і користувач бачив «Модель повернула порожню
     # відповідь» замість створених файлів.
     native = tool_dialect.extract_native_calls(content, names)
-    if native:
+    if native or tool_dialect.has_explicit_tool_call(content):
         return native
 
     # Нумерований список (Qwen2.5-Coder-14B у llama.cpp)
@@ -527,15 +527,11 @@ def _as_tool_calls(candidate: Any, names: set[str]) -> list[dict[str, Any]]:
             or function.get("name") or "")
     if not isinstance(name, str) or name not in names:
         return []
-    arguments = (candidate.get("arguments") or candidate.get("parameters")
-                 or candidate.get("args") or function.get("arguments") or {})
-    if isinstance(arguments, str):
-        try:
-            arguments = json.loads(arguments)
-        except json.JSONDecodeError:
-            arguments = {}
-    if not isinstance(arguments, dict):
-        arguments = {}
+    raw = next((candidate[key] for key in ("arguments", "parameters", "args")
+                if key in candidate), function.get("arguments"))
+    arguments = tool_dialect._arguments(raw)
+    if arguments is None:
+        return []
     return [{
         "type": "function",
         "function": {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)},
