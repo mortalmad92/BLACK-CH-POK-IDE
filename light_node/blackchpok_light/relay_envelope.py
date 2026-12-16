@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from . import reward_binding as rb
 
 DOMAIN=b"BLACKCHPOK:LIGHT:E2E-REVIEW:v1"
-KINDS={"CHAT_ENVELOPE":1,"SESSION_SIGNAL":2}
+KINDS={"CHAT_ENVELOPE":1,"SESSION_SIGNAL":2,"RECOVERY_ENVELOPE":3}
 MAX_FRAME=64*1024
 # 1 kind byte + 8 sequence bytes + 12 random nonce bytes + 16 tag bytes
 OVERHEAD=37

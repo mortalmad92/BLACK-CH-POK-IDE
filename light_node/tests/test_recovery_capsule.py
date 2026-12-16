@@ -1,0 +1,109 @@
+import os
+import socket
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from cryptography.exceptions import UnsupportedAlgorithm
+from blackchpok_light import recovery_capsule as cap,recovery_link as link
+from blackchpok_light import hybrid_session as hs,review_channel as rc
+
+class CapsuleTests(unittest.TestCase):
+    def setUp(self):
+        self.now=100
+        self.key=os.urandom(32)
+        self.scope="a"*64
+        self.owner="b"*64
+        self.handle="c"*64
+        self.data=b"synthetic task checkpoint"
+        self.opts=dict(key=self.key,scope=self.scope,owner=self.owner,handle=self.handle,now=self.now)
+    def capsule(self,generation=1):
+        return cap.seal(self.data,**self.opts,generation=generation,expires=160)
+    def vault(self):
+        return cap.VolatileVault(scope=self.scope,approved_owners=frozenset({self.owner}),clock=lambda:self.now)
+
+    def test_exact_revision_recovery_and_expiry(self):
+        vault=self.vault()
+        first=self.capsule()
+        self.assertNotIn(self.data,first)
+        digest=vault.put(self.owner,first)
+        self.assertEqual(cap.restore(vault.get(self.owner,self.handle,digest),**self.opts,
+                           generation=1,expected_digest=digest),self.data)
+        self.assertEqual(vault.put(self.owner,first),digest)
+        second=self.capsule(2)
+        vault.put(self.owner,second)
+        with self.assertRaises(PermissionError):
+            vault.put(self.owner,first)
+        with self.assertRaises(PermissionError):
+            vault.remove(self.owner,self.handle,digest)
+        with self.assertRaises(PermissionError):
+            vault.get("d"*64,self.handle,cap.digest(second))
+        self.now=160
+        self.assertEqual(vault.sweep(),0)
+        with self.assertRaises(PermissionError):
+            vault.get(self.owner,self.handle,cap.digest(second))
+
+    def test_wrong_key_scope_commitment_and_tamper(self):
+        record=self.capsule()
+        for change in (dict(key=os.urandom(32)),dict(scope="d"*64),dict(owner="e"*64),
+                       dict(generation=2),dict(expected_digest="f"*64)):
+            options=dict(self.opts,generation=1,expected_digest=cap.digest(record))
+            with self.assertRaises(PermissionError):
+                cap.restore(record,**dict(options,**change))
+        modified=record[:-1]+bytes([record[-1]^1])
+        with self.assertRaises(PermissionError):
+            cap.restore(modified,**self.opts,generation=1,expected_digest=cap.digest(modified))
+
+    def test_quota_and_rollback(self):
+        vault=self.vault()
+        for i in range(cap.MAX_PER_OWNER):
+            record=cap.seal(self.data,**dict(self.opts,handle=f"{i:064x}"),generation=1,expires=160)
+            vault.put(self.owner,record)
+        with self.assertRaises(PermissionError):
+            vault.put(self.owner,self.capsule())
+        self.now=99
+        with self.assertRaises(PermissionError):
+            vault.sweep()
+        self.now=101
+        with self.assertRaises(PermissionError):
+            vault.put(self.owner,self.capsule())
+
+    def test_two_hybrid_replicas_and_recover_after_one_node_lost(self):
+        try:
+            owner,node1,node2=[hs.Identity.generate() for _ in range(3)]
+        except (PermissionError,ImportError,UnsupportedAlgorithm,NotImplementedError):
+            self.skipTest("Actual hybrid backend unavailable")
+        self.owner=owner.peer.identity
+        self.opts["owner"]=self.owner
+        record=self.capsule()
+        digest=cap.digest(record)
+        left=[]
+        right=[]
+        vaults=[self.vault(),self.vault()]
+        for node in (node1,node2):
+            a,b=socket.socketpair()
+            self.addCleanup(a.close)
+            self.addCleanup(b.close)
+            deadline=time.monotonic()+10
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pending=pool.submit(rc.accept_review,b,node,owner.peer,scope=self.scope,deadline=deadline)
+                left.append(rc.connect_review(a,owner,node.peer,scope=self.scope,deadline=deadline))
+                right.append(pending.result(timeout=12))
+        for ch in left+right:
+            self.addCleanup(ch.close)
+        end=time.monotonic()+12
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures=[pool.submit(link.serve_once,ch,v,deadline=end) for ch,v in zip(right,vaults)]
+            result=link.replicate(left,record,scope=self.scope,owner=self.owner,expected_digest=digest,now=100,deadline=end)
+            for future in futures:
+                future.result(timeout=12)
+        self.assertEqual(result["status"],"TWO_REPLICAS_ACKNOWLEDGED")
+        self.assertFalse(result["durable"])
+        right[0].close()
+        vaults[0].close()
+        end=time.monotonic()+12
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending=pool.submit(link.serve_once,right[1],vaults[1],deadline=end)
+            plain,recovered,peer=link.recover(left,**self.opts,generation=1,
+                                           expected_digest=digest,deadline=end)
+            pending.result(timeout=12)
+        self.assertEqual((plain,recovered,peer),(self.data,record,node2.peer.identity))
