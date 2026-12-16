@@ -75,6 +75,18 @@ class TestConfigAdmission(unittest.TestCase):
         self.assertEqual(Settings.from_dict({"ui": {"residence_country": "UA"}})
                          .ui.residence_country, "")
 
+    def test_regional_research_is_notice_only_and_unknown_is_explicit(self):
+        from blackchpok_ide.config import regional_research_key, REGIONAL_RESEARCH_DATE
+        from blackchpok_ide import i18n
+        self.assertEqual(REGIONAL_RESEARCH_DATE, "2026-12-16")
+        for code, suffix in (("UA", "ua"), (" pl ", "eu"), ("DE", "eu"),
+                             ("GB", "gb"), ("US", "us"), ("CA", "unknown"),
+                             ("ZZ", "unknown"), ("", "unknown"), (None, "unknown")):
+            key = regional_research_key(code)
+            self.assertEqual(key, "settings.region_law_" + suffix)
+            for language in ("uk", "en"):
+                self.assertNotEqual(i18n.tr(key, target_lang=language), key)
+
     def test_residence_country_has_no_plaintext_persistence_fallback(self):
         from unittest.mock import patch
         from blackchpok_ide import config
