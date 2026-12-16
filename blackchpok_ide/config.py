@@ -461,9 +461,53 @@ class LLMSettings:
         return self
 
 
+# ISO 3166-1 alpha-2 identifiers; this is NOT a legal allowlist.
+RESIDENCE_COUNTRIES = tuple("""
+AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM
+BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX
+CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG
+GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR
+IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV
+LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE
+NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO
+RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF
+TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF
+WS YE YT ZA ZM ZW
+""".split())
+
+
+def normalise_residence_country(value: Any) -> str:
+    if type(value) is not str or not value.isascii() or len(value) > 16:
+        return ""
+    code = value.strip().upper()
+    return code if code in RESIDENCE_COUNTRIES else ""
+
+
+_RESIDENCE_SECRET_CONTEXT = "residence-country-v1:"
+
+
+def _read_residence_country(value: Any) -> str:
+    # Unlike legacy API keys, plaintext is never accepted for this field.
+    if type(value) is not str or not value.startswith(secrets.PREFIX):
+        return ""
+    restored = secrets.decrypt(value)
+    if not restored.startswith(_RESIDENCE_SECRET_CONTEXT):
+        return ""
+    return normalise_residence_country(restored[len(_RESIDENCE_SECRET_CONTEXT):])
+
+
+def _write_residence_country(value: Any) -> str:
+    country = normalise_residence_country(value)
+    if not country:
+        return ""
+    encrypted = secrets.encrypt(_RESIDENCE_SECRET_CONTEXT + country)
+    return encrypted if encrypted.startswith(secrets.PREFIX) else ""
+
+
 @dataclass
 class UISettings:
     show_mature_catalog: bool = False
+    residence_country: str = ""  # self-declared; never a legal authorization
     font_family: str = ""
     font_size: int = 13
     #: Окремий масштаб ІНТЕРФЕЙСУ (панелі, підписи, чат), не коду.
@@ -516,6 +560,7 @@ class UISettings:
     def normalise(self) -> "UISettings":
         """Привести значення до відомих і сумісних із поточною версією."""
         self.show_mature_catalog = self.show_mature_catalog is True
+        self.residence_country = normalise_residence_country(self.residence_country)
         clean = str(self.theme or "").strip().lower()
         self.theme = clean if clean in ("light", "dark") else "dark"
         # Масштаб інтерфейсу: чуже або безглузде значення не має ламати
@@ -1023,8 +1068,10 @@ class Settings:
                 # Нічого не прочитали — лишаємо порожнім, щоб агент чесно
                 # сказав «ключ не заданий», а не стукав із сміттям.
                 llm.api_key = ""
-        ui = UISettings(**cls._only_known(
-            UISettings, data.get("ui") if isinstance(data.get("ui"), dict) else {})).normalise()
+        ui_data = data.get("ui") if isinstance(data.get("ui"), dict) else {}
+        ui_fields = cls._only_known(UISettings, ui_data)
+        ui_fields["residence_country"] = _read_residence_country(ui_data.get("residence_country_enc"))
+        ui = UISettings(**ui_fields).normalise()
         agent = AgentSettings(**cls._only_known(
             AgentSettings, data.get("agent") if isinstance(data.get("agent"), dict) else {}))
         # ── МІГРАЦІЯ ДО ПОВНОЇ АВТОНОМІЇ (21.11.2026) ─────────────────────
@@ -1244,10 +1291,12 @@ class Settings:
         git = asdict(self.git)
         git_token = str(git.pop("token", "") or "")
         git["token_enc"] = secrets.encrypt(git_token)
+        ui = asdict(self.ui)
+        ui["residence_country_enc"] = _write_residence_country(ui.pop("residence_country", ""))
         return {
             "workspace": self.workspace,
             "llm": llm,
-            "ui": asdict(self.ui),
+            "ui": ui,
             "agent": asdict(self.agent),
             "engine": asdict(self.engine),
             "mcp": asdict(self.mcp),
@@ -1264,7 +1313,7 @@ class Settings:
         }
 
 
-    def save(self, path: Path | None = None) -> Path:
+    def save(self, path: Path | None = None, *, raise_on_error: bool = False) -> Path:
         """Записати налаштування на диск.
 
         Захист від тестів: якщо виставлено ``BLACKCHPOK_NO_SAVE=1``, запис
@@ -1288,6 +1337,8 @@ class Settings:
             write_json_atomic(target, self.to_dict())
         except OSError as exc:
             LOG.warning("Не вдалось зберегти налаштування: %s", exc)
+            if raise_on_error:
+                raise
         return target
 
     # ── зручності ──────────────────────────────────────────────────────────
