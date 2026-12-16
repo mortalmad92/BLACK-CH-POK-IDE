@@ -463,6 +463,7 @@ class LLMSettings:
 
 @dataclass
 class UISettings:
+    show_mature_catalog: bool = False
     font_family: str = ""
     font_size: int = 13
     #: Окремий масштаб ІНТЕРФЕЙСУ (панелі, підписи, чат), не коду.
@@ -514,6 +515,7 @@ class UISettings:
 
     def normalise(self) -> "UISettings":
         """Привести значення до відомих і сумісних із поточною версією."""
+        self.show_mature_catalog = self.show_mature_catalog is True
         clean = str(self.theme or "").strip().lower()
         self.theme = clean if clean in ("light", "dark") else "dark"
         # Масштаб інтерфейсу: чуже або безглузде значення не має ламати
