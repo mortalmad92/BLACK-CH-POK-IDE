@@ -30,7 +30,8 @@ class TaskAcceptance:
         digest_value(self.result_digest)
         digest_value(self.evidence_digest)
         integer(self.input_tokens,0,MAX_TOKENS)
-        integer(self.output_tokens,0,MAX_TOKENS)
+        # No input-only charge for a failed or empty generation.
+        integer(self.output_tokens,1,MAX_TOKENS)
 
 
 @dataclass(frozen=True)
