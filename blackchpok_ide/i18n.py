@@ -181,6 +181,7 @@ _STRINGS.update({
     "chat.flow.failed": {"uk": "Помилок: {count}", "en": "Failed: {count}"},
     "model.catalog.alignment": {"uk": "Без цензури / змінене вирівнювання (заявлено в каталозі)", "en": "Uncensored / modified alignment (catalog claim)"},
     "model.catalog.mature": {"uk": "18+ (позначка каталогу)", "en": "18+ (catalog label)"},
+    "setup.region_step": {"uk": "Регіон", "en": "Region"},
     "settings.residence_country": {"uk": "Країна проживання (код ISO)", "en": "Country of residence (ISO code)"},
     "settings.residence_country_note": {"uk": "Необов’язково. Вибір країни не є юридичним дозволом; регіональні правила ще не перевірено.", "en": "Optional. Country selection is not legal authorization; regional rules are not yet verified."},
     "settings.residence_session_only": {"uk": "Захищене сховище недоступне: країна зберігається лише до закриття IDE.", "en": "Protected storage unavailable: country is kept only until the IDE closes."},
