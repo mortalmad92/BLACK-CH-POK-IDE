@@ -1164,12 +1164,12 @@ Android: власний встановлюваний підписаний APK, A
 
 | Фаза | Результат | Необхідний доказ |
 |---|---|---|
-| MOBILE-0 | Stable baseline, desktop deliverables, спільний API | Публічний Stable, реальна стабільність Chain/Light Node, recovery/soak, підписані пакети та власник підтвердив старт фази |
-| MOBILE-1 | Android/iOS chat, identity, remote PC + token-paid AI | Реальні пристрої, pairing/revoke/recovery, weak-client end-to-end coding, cost/quality/settlement, offline/reconnect |
-| MOBILE-2 | P2P-файли, захищений месенджер | Real device transfers, E2E independent review, group/key rotation, corruption, cancel/resume, privacy/security |
-| MOBILE-3 | Голосові та відеодзвінки | NAT/CGNAT/relay, mobile handoff, latency/jitter/loss, battery/thermal, permissions, групова приватність |
-| MOBILE-4 | Соціальна мережа фото/відео | Видимість/модерація, consent, abuse report/block, media safety, deletion/retention, юридична перевірка, load tests |
-| MOBILE-5 | Опційна mobile DHT node та реліз | Бюджети CPU/RAM/traffic/battery на слабких/сучасних телефонах, suspend/resume, коректні routing/rewards, store compliance, signed reproducible packages, updates/rollback, independent security audit |
+| `MOBILE-0` | Stable baseline, desktop deliverables, спільний API | Публічний Stable, реальна стабільність Chain/Light Node, recovery/soak, підписані пакети та власник підтвердив старт фази |
+| `MOBILE-1` | Android/iOS chat, identity, remote PC + token-paid AI | Реальні пристрої, pairing/revoke/recovery, weak-client end-to-end coding, cost/quality/settlement, offline/reconnect |
+| `MOBILE-2` | P2P-файли, захищений месенджер | Real device transfers, E2E independent review, group/key rotation, corruption, cancel/resume, privacy/security |
+| `MOBILE-3` | Голосові та відеодзвінки | NAT/CGNAT/relay, mobile handoff, latency/jitter/loss, battery/thermal, permissions, групова приватність |
+| `MOBILE-4` | Соціальна мережа фото/відео | Видимість/модерація, consent, abuse report/block, media safety, deletion/retention, юридична перевірка, load tests |
+| `MOBILE-5` | Опційна mobile DHT node та реліз | Бюджети CPU/RAM/traffic/battery на слабких/сучасних телефонах, suspend/resume, коректні routing/rewards, store compliance, signed reproducible packages, updates/rollback, independent security audit |
 
 Метрики вимірювати на однаковому workload/device/OS: idle battery drain і bytes/hour, startup, p95 UI latency, message/file delivery, call setup/jitter/loss, energy/thermal, background availability, crash/recovery і actual useful contribution. Затвердити реалістичні бюджети після baseline, не вигадувати 0% battery cost. Приймати кожний компонент окремо, не оголошувати готовим за існуванням APK або тестової демонстрації. Поточний desktop Stable — перший пріоритет; мобільна фаза запланована, не реалізована.
 
