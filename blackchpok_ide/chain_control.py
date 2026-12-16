@@ -120,6 +120,35 @@ def validate_financial_snapshot(value):
     return dict(value)
 
 
+def financial_view_text(health):
+    """Bilingual diagnostic presentation; never infer spendable balance."""
+    unavailable=("CHPOK · — / недоступно",
+                 "Authenticated local balance unavailable / Автентифікований локальний баланс недоступний.\n"
+                 "No spending or finality verified / Витрати та фінальність не підтверджені.")
+    if (type(health) is not dict or health.get("authenticated") is not True
+            or health.get("owned") is not True or health.get("status")!="RUNNING"
+            or health.get("mode")!="LOCAL_RELAY"):
+        return unavailable
+    try:
+        value=validate_financial_snapshot(health.get("financial"))
+        audit=health.get("audit")
+        if (type(audit) is not dict or audit.get("status")!="PASS"
+                or audit.get("block_count")!=value["height"]):
+            return unavailable
+    except (ValueError,TypeError):
+        return unavailable
+    whole,fraction=divmod(value["local_balance_atomic"],100_000_000)
+    amount=f"{whole}.{fraction:08d}"
+    return ("CHPOK · local / локально",
+            f"Local ledger balance / Локальний баланс: {amount} CHPOK\n"
+            f"Blocks / Блоків: {value['height']}\n"
+            "Available / Доступно: —\nReserved / Зарезервовано: —\n"
+            "AI spent / Витрачено на ШІ: —\nAI earned / Зароблено: —\n"
+            "Refunded / Повернено: —\nPending / Очікує підтвердження: —\n\n"
+            "Network finality not verified / Фінальність мережі не підтверджена.\n"
+            "Read-only diagnostics; no spending authority / Лише перегляд, без дозволу на витрати.")
+
+
 class ControlSession:
     def __init__(self, key: bytes):
         if type(key) is not bytes or len(key) != 32:
