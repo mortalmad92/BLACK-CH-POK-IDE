@@ -5,7 +5,7 @@
 A fresh 256-bit key is stored in the native per-user credential store for each
 server lifetime. It is not a wallet credential and cannot authorize signing.
 HMAC authenticates both directions, not confidentiality or hostile same-user
-isolation. Only one fixed read-only operation is currently supported.
+isolation. Status and member transfer estimates are read-only operations.
 """
 from __future__ import annotations
 
@@ -97,9 +97,41 @@ def decode(raw: bytes) -> dict:
     return result
 
 
-def make_request(key: bytes) -> dict:
+def validate_transfer_request(value):
+    if (type(value) is not dict or set(value)!={"wallet","recipient","amount_micro","tip"}
+            or any(type(value[k]) is not str or not re.fullmatch(r"chpok1[0-9a-f]{38}",value[k])
+                   for k in ("wallet","recipient"))
+            or value["wallet"]==value["recipient"]
+            or type(value["tip"]) is not str or not HEX64.fullmatch(value["tip"])
+            or type(value["amount_micro"]) is not int
+            or not 1<=value["amount_micro"]<=21_000_000*1_000_000):
+        raise ValueError("Invalid member transfer estimate request")
+    return dict(value)
+
+
+def validate_transfer_quote(value, expected):
+    expected=validate_transfer_request(expected)
+    fields=set(expected)|{"fee_micro","burn_micro","total_micro","local_balance_atomic",
+                          "sufficient_local_balance","finality_verified","spend_authorized"}
+    if (type(value) is not dict or set(value)!=fields
+            or any(value[k]!=v or type(value[k]) is not type(v) for k,v in expected.items())
+            or any(type(value[k]) is not int or not 0<=value[k]<=21_000_000*1_000_000
+                   for k in ("fee_micro","burn_micro","total_micro"))
+            or value["total_micro"]!=value["amount_micro"]+value["fee_micro"]+value["burn_micro"]
+            or type(value["local_balance_atomic"]) is not int
+            or not 0<=value["local_balance_atomic"]<=21_000_000*100_000_000
+            or type(value["sufficient_local_balance"]) is not bool
+            or value["sufficient_local_balance"]!=(value["local_balance_atomic"]>=100*value["total_micro"])
+            or value["finality_verified"] is not False or value["spend_authorized"] is not False):
+        raise ValueError("Invalid read-only transfer estimate")
+    return dict(value)
+
+
+def make_request(key: bytes, *, transfer=None) -> dict:
     body = {"protocol": PROTOCOL, "action": "status", "nonce": secrets.token_hex(32),
             "timestamp": int(time.time())}
+    if transfer is not None:
+        body.update(action="transfer_quote",transfer=validate_transfer_request(transfer))
     return {"body": body, "mac": _mac(key, "REQUEST", body)}
 
 
@@ -161,12 +193,14 @@ class ControlSession:
         self._last_mono = self._mono
         self._clock_fault = False
 
-    def respond(self, request: dict, provider) -> dict:
+    def respond(self, request: dict, provider, *, transfer_provider=None) -> dict:
         if type(request) is not dict or set(request) != {"body", "mac"}:
             raise PermissionError("Invalid control request.")
         body, mac = request["body"], request["mac"]
-        if (type(body) is not dict or set(body) != {"protocol", "action", "nonce", "timestamp"}
-                or body["protocol"] != PROTOCOL or body["action"] != "status"
+        fields={"protocol", "action", "nonce", "timestamp"}
+        if (type(body) is not dict or set(body) not in (fields,fields|{"transfer"})
+                or body["protocol"] != PROTOCOL
+                or (body["action"],"transfer" in body) not in (("status",False),("transfer_quote",True))
                 or not isinstance(body["nonce"], str) or not HEX64.fullmatch(body["nonce"])
                 or type(body["timestamp"]) is not int or not 0 <= body["timestamp"] <= 2**63-1
                 or not isinstance(mac, str) or not HEX64.fullmatch(mac)
@@ -189,6 +223,13 @@ class ControlSession:
             if nonce in self._seen or len(self._seen) >= MAX_NONCES:
                 raise PermissionError("Replay or control request capacity exceeded.")
             self._seen[nonce] = monotonic + 2 * WINDOW + 10
+        if body["action"]=="transfer_quote":
+            if transfer_provider is None:
+                raise PermissionError("Member transfer estimate unavailable")
+            transfer=validate_transfer_request(body["transfer"])
+            quote=validate_transfer_quote(transfer_provider(transfer),transfer)
+            result={"protocol":PROTOCOL,"nonce":nonce,"quote":quote,"wallet_operations_authorized":False}
+            return {"body":result,"mac":_mac(self._key,"RESPONSE",result)}
         raw_health = provider()
         health = validate_health(raw_health)
         result = {"protocol": PROTOCOL, "nonce": nonce,
@@ -210,6 +251,16 @@ def verify_response(key: bytes, request: dict, response: dict) -> dict:
     if type(response) is not dict or set(response) != {"body", "mac"}:
         raise PermissionError("Invalid control response.")
     body, mac = response["body"], response["mac"]
+    if request["body"].get("action")=="transfer_quote":
+        if (type(body) is not dict or set(body)!={"protocol","nonce","quote","wallet_operations_authorized"}
+                or body["protocol"]!=PROTOCOL or body["nonce"]!=request["body"]["nonce"]
+                or body["wallet_operations_authorized"] is not False
+                or type(mac) is not str or not HEX64.fullmatch(mac)
+                or not hmac.compare_digest(mac,_mac(key,"RESPONSE",body))):
+            raise PermissionError("Invalid transfer estimate authentication")
+        return {"status":"TRANSFER_QUOTE_ONLY","authenticated":True,
+                "quote":validate_transfer_quote(body["quote"],request["body"]["transfer"]),
+                "wallet_operations_authorized":False}
     fields={"protocol", "nonce", "health", "wallet_operations_authorized"}
     if (type(body) is not dict or set(body) not in (fields,fields|{"financial"})
             or body["protocol"] != PROTOCOL or body["nonce"] != request["body"]["nonce"]
@@ -228,12 +279,12 @@ def verify_response(key: bytes, request: dict, response: dict) -> dict:
     return result
 
 
-def secure_status(port: int = 39930) -> dict:
+def secure_status(port: int = 39930, *, transfer=None) -> dict:
     """No redirect, proxy, unauthenticated fallback, or transmission of the key."""
     connection = None
     try:
         key = load_session(port)
-        request = make_request(key)
+        request = make_request(key,transfer=transfer)
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
         connection.request("POST", PATH, body=_canonical(request),
                            headers={"Content-Type": "application/json", "Connection": "close"})
