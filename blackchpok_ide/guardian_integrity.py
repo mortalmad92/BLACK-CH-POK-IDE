@@ -1,6 +1,6 @@
-# CHPOK-STABLE-REVIEW: 2026-12-14 | scoped-static-reviewed; runtime-tests=pending
+# CHPOK-STABLE-REVIEW: 2026-12-16 | scoped-static-reviewed; runtime-tests=pending
 # Pass 141: protect live desktop and MCP admission modules from direct IDE writes.
-# Scope: SEC-01 protect installed Polyglot execution gate as well as existing Guardian modules.
+# Scope: SEC-01 protect installed Polyglot execution gate and point-edit trust boundary.
 """Protect the running Guardian's code from direct IDE file tools.
 
 Not an OS ACL or a defense against arbitrary host shell execution. Separate
@@ -18,7 +18,8 @@ _NAMES = ("skill_security.py", "endpoint_security.py", "guardian_sandbox.py",
           "mcp_supervisor.py", "mcp_watch.py",
           "codemesh_delivery_controller.py", "codemesh_delivery_host.py",
           "codemesh_delivery_recovery.py", "codemesh_provisioning.py",
-          "operation_journal.py")
+          "operation_journal.py", "workspace.py", "point_edit.py",
+          "scoped_code_edit.py")
 _PROTECTED = tuple(_PACKAGE / name for name in _NAMES)
 
 

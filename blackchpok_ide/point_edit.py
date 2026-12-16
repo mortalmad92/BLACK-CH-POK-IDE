@@ -61,13 +61,25 @@ def _replacement(value: str) -> bytes:
     return text_bytes(value.encode("utf-8"), limit=MAX_REPLACEMENT)
 
 
+def _line_style(base: bytes, left: int, right: int) -> bytes:
+    """Use the affected line's terminator, or the last preceding terminator."""
+    match = _EOL.search(base, left, right) or _EOL.search(base, right)
+    if match:
+        return match.group()
+    pos = max(base.rfind(b"\r", 0, left), base.rfind(b"\n", 0, left))
+    if pos < 0:
+        return b"\n"
+    if base[pos:pos+1] == b"\n" and pos > 0 and base[pos-1:pos] == b"\r":
+        return b"\r\n"
+    return base[pos:pos+1]
+
+
 def line_change(base: bytes, start: int, end: int, new_string: str):
     """Compute one edit, preserving BOM and untouched mixed line endings."""
     left, last_body, right = _range(base, start, end)
     raw = _replacement(new_string)
     old_tail = base[last_body:right]
-    first = _EOL.search(base[left:right])
-    style = first.group() if first else b"\n"
+    style = _line_style(base, left, right)
     if raw:
         lines = _EOL.split(raw)
         if _EOL.search(raw) and lines[-1] == b"":
@@ -95,9 +107,10 @@ def exact_changes(base: bytes, old_string: str, new_string: str, *, replace_all=
     changes = []
     projected_size = len(base)
     for match in matches:
-        newline = _EOL.search(match.group())
-        style = newline.group() if newline else (b"\r\n" if b"\r\n" in base else b"\n")
-        replacement = _EOL.sub(lambda _: style, new)
+        replacement = new
+        if _EOL.search(new):
+            style = _line_style(base, match.start(), match.end())
+            replacement = _EOL.sub(lambda _: style, new)
         projected_size += len(replacement) - (match.end() - match.start())
         if projected_size > MAX_FILE:
             raise ValueError("Edited file exceeds size limit")

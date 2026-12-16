@@ -20,6 +20,20 @@ class PointEditTests(unittest.TestCase):
         change = pe.line_change(base, 2, 2, "")
         self.assertEqual(pe.apply_changes(base, [change]), b"a\r\nc")
 
+    def test_last_unterminated_line_uses_preceding_style(self):
+        for eol in (b"\r\n", b"\r", b"\n"):
+            with self.subTest(eol=eol):
+                base = b"first" + eol + b"last"
+                change = pe.line_change(base, 2, 2, "new\nsecond\n")
+                self.assertEqual(pe.apply_changes(base, [change]),
+                                 b"first" + eol + b"new" + eol + b"second")
+
+    def test_exact_multiline_replacement_uses_each_local_line_style(self):
+        base = b"x\r\nx\rx\nx"
+        changes = pe.exact_changes(base, "x", "a\nb", replace_all=True)
+        self.assertEqual(pe.apply_changes(base, changes),
+                         b"a\r\nb\r\na\rb\ra\nb\na\nb")
+
     def test_exact_match_with_crlf_and_unicode(self):
         base = "a\r\nстарий\r\nтекст\r\nz".encode()
         changes = pe.exact_changes(base, "старий\nтекст", "новий\nкод")
