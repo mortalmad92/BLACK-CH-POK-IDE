@@ -80,6 +80,23 @@ class LedgerAuditTests(unittest.TestCase):
             chain.enqueue_mempool_tx(self.address,1.0)
         self.assertEqual(pending.read_bytes(),original)
 
+    def test_exact_ledger_signature_cache_never_reuses_mutated_input_or_failure(self):
+        mesh._valid_ledger_signature.cache_clear()
+        self.addCleanup(mesh._valid_ledger_signature.cache_clear)
+        message="TX:synthetic immutable public ledger commitment"
+        signature=mesh.sign_ed25519_message(self.private,message)
+        self.assertTrue(mesh._verify_ledger_signature(self.public,message,signature))
+        self.assertTrue(mesh._verify_ledger_signature(self.public,message,signature))
+        info=mesh._valid_ledger_signature.cache_info()
+        self.assertEqual(info.hits,1)
+        self.assertEqual(info.currsize,1)
+        self.assertEqual(info.maxsize,4096)
+        for public,msg,sig in ((self.public,message+"!",signature),
+                               (self.public,message,"0"*128),
+                               ("0"*64,message,signature)):
+            self.assertFalse(mesh._verify_ledger_signature(public,msg,sig))
+        self.assertEqual(mesh._valid_ledger_signature.cache_info().currsize,1)
+
     def test_reward_window_matches_original_order_and_boundary(self):
         import math
         import random

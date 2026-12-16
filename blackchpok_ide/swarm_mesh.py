@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -576,6 +577,29 @@ def verify_ed25519_signature(pub_hex: str, message: str, sig_hex: str) -> bool:
         pk.verify(bytes.fromhex(sig_hex.strip()), message.encode("utf-8"))
         return True
     except Exception:
+        return False
+
+
+@lru_cache(maxsize=4096)
+def _valid_ledger_signature(verifier,public,message,signature):
+    # Cache only successful cryptographic checks on exact immutable inputs.
+    # Authorization, owner role, balances, replay and all other consensus
+    # checks remain outside this cache and run for every audit.
+    if verifier(public,message,signature) is not True:
+        raise ValueError("Invalid signature")
+    return True
+
+
+def _verify_ledger_signature(public,message,signature):
+    # Ledger messages only, bounded cache; never cache arbitrary user data
+    # from generic signing/verification APIs or cache failed signatures.
+    if (type(public) is not str or len(public)!=64
+            or type(signature) is not str or len(signature)!=128
+            or type(message) is not str or len(message)>1024):
+        return verify_ed25519_signature(public,message,signature)
+    try:
+        return _valid_ledger_signature(verify_ed25519_signature,public,message,signature)
+    except ValueError:
         return False
 
 
@@ -2913,7 +2937,7 @@ class BlackChpokChain:
                     _msg = f"TX:{b.index}:{b.prev_hash}:{b.sender}:{b.recipient}:{amt}:{fee}:{burn}"
                 if binding_message is not None:
                     _msg = binding_message
-                if not verify_ed25519_signature(_pub_h, _msg, _sig_h):
+                if not _verify_ledger_signature(_pub_h, _msg, _sig_h):
                     return False, f"Invalid Ed25519 signature at #{b.index}"
 
             if b.sender in ("GENESIS", "COINBASE_POI", "OWNER_MINT"):
