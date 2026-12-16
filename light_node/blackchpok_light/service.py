@@ -60,9 +60,13 @@ def default_wallet_key():
 
 
 def run_service(*,host,port,key_path=None,data_dir=None,mesh_scope=None,
-                public_checkpoint=None,checkpoint_sha256=None,public_cache_key=None,recovery_roster=None,emit,stop_event=None):
+                public_checkpoint=None,checkpoint_sha256=None,public_cache_key=None,recovery_roster=None,recovery_endpoint=None,emit,stop_event=None):
     # Validate before creating any new profile. Acquire the host lease before
     # identity initialization so concurrent starts cannot create extra keys.
+    if recovery_endpoint is not None:
+        from .recovery_link import RecoveryEndpoint
+        if not isinstance(recovery_endpoint,RecoveryEndpoint) or recovery_endpoint.scope!=mesh_scope:
+            raise PermissionError("Explicit matching authenticated recovery policy required")
     if port==LOCK_PORT:
         raise ValueError("Service port reserved for host lease")
     transport._validate_endpoint(host,port,bind=True)
@@ -141,6 +145,8 @@ def run_service(*,host,port,key_path=None,data_dir=None,mesh_scope=None,
             cache.offer(body,expected_sha256=checkpoint_sha256)
             cache.flush_due()
         options={"directory":directory} if directory is not None else {}
+        if recovery_endpoint is not None:
+            options["recovery_endpoint"]=recovery_endpoint
         with transport.make_server(host,port,key,**options) as server:
             if cache is not None:
                 server.service_actions=cache.flush_due
@@ -152,6 +158,8 @@ def run_service(*,host,port,key_path=None,data_dir=None,mesh_scope=None,
                   "public_cache":"ENCRYPTED_TWO_SLOTS" if cache is not None else "RAM_ONLY",
                   "public_cache_recovery_required":cache_fault,
                   "checkpoint_source":source,
+                  "owner_recovery_endpoint_enabled":recovery_endpoint is not None,
+                  "owner_recovery_retention":"RAM_ONLY",
                   "checkpoint_recovery":recovery_report,
                   "public_cache_min_write_interval_seconds":60,
                   "legacy_cache_files_removed":removed,

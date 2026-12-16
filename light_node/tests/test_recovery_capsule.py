@@ -82,6 +82,51 @@ class CapsuleTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             vault.put(self.owner,self.capsule())
 
+    def test_actual_private_tcp_recovery_endpoint_is_opt_in_and_pinned(self):
+        import threading
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from blackchpok_light import transport
+        try:
+            owner,node,wrong=[hs.Identity.generate() for _ in range(3)]
+        except (PermissionError,ImportError,UnsupportedAlgorithm,NotImplementedError):
+            self.skipTest("Actual hybrid backend unavailable")
+        self.owner=owner.peer.identity
+        self.opts["owner"]=self.owner
+        record=self.capsule()
+        digest=cap.digest(record)
+        vault=self.vault()
+        token=os.urandom(32).hex()
+        endpoint=link.RecoveryEndpoint(scope=self.scope,identity=node,routes={token:owner.peer},vault=vault)
+        with transport.make_server("127.0.0.1",0,Ed25519PrivateKey.generate(),recovery_endpoint=endpoint) as server:
+            worker=threading.Thread(target=server.serve_forever,kwargs={"poll_interval":0.05})
+            worker.start()
+            try:
+                def connect(identity=owner,route=token):
+                    return link.connect_recovery("127.0.0.1",server.server_address[1],scope=self.scope,
+                        identity=identity,peer=node.peer,route=route,deadline=time.monotonic()+5)
+                for identity,route in ((wrong,token),(owner,"f"*64)):
+                    with self.assertRaises((PermissionError,OSError,ValueError)):
+                        connect(identity,route)
+                ch=connect()
+                try:
+                    status=link.replicate([ch],record,scope=self.scope,owner=self.owner,
+                        expected_digest=digest,now=100,deadline=time.monotonic()+5)
+                    self.assertEqual(status["acknowledged"],(node.peer.identity,))
+                finally:
+                    ch.close()
+                ch=connect()
+                try:
+                    plain,_,_=link.recover([ch],**self.opts,generation=1,
+                        expected_digest=digest,deadline=time.monotonic()+5)
+                    self.assertEqual(plain,self.data)
+                finally:
+                    ch.close()
+            finally:
+                server.shutdown()
+                worker.join(5)
+        with self.assertRaises(PermissionError):
+            vault.get(self.owner,self.handle,digest)
+
     def test_two_hybrid_replicas_and_recover_after_one_node_lost(self):
         try:
             owner,node1,node2=[hs.Identity.generate() for _ in range(3)]

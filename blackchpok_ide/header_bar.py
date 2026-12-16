@@ -623,7 +623,21 @@ class HeaderBar(tk.Frame):
                 v_gb = float(getattr(getattr(node, "verification", None), "vram_gb", 12.0) or 12.0)
                 med_tps = swarm_mesh.GLOBAL_TPS_TELEMETRY.median_tps(v_gb)
                 tps_seg = f" · {med_tps:.1f} tok/s" if med_tps is not None else ""
-                if p2p is not None and getattr(p2p, "_running", False):
+                supervisor=getattr(top,"_chain_supervisor",None)
+                if supervisor is not None:
+                    report=supervisor.snapshot()
+                    ready=report.get("status")=="RUNNING"
+                    if ready:
+                        audit=report.get("audit",{})
+                        count=audit.get("block_count",0)
+                        verified=report.get("authenticated") is True
+                        healthy=verified and audit.get("status")=="PASS" and report.get("mode")=="LOCAL_RELAY"
+                        self._chain_badge_state="connected" if healthy else "listening"
+                        text=f"· Chain · #{max(0,count-1)}" if healthy else "· Chain · "+("Review" if verified else "Unverified")
+                    else:
+                        self._chain_badge_state="offline"
+                        text="· Chain · "+("Starting" if report.get("status") in ("STARTING","STARTING_OR_UNAVAILABLE") else "Unavailable")
+                elif p2p is not None and getattr(p2p, "_running", False):
                     cnt = len(getattr(p2p, "peers", {}))
                     self._chain_badge_state = "connected" if cnt else "listening"
                     text = f"· {cnt} peers · #{h_num}{tps_seg}"

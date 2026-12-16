@@ -214,11 +214,17 @@ def verify_response(nonce: bytes, response: bytes, expected_public: str) -> None
     Ed25519PublicKey.from_public_bytes(expected).verify(response[36:], DOMAIN + nonce)
 
 
-def make_server(host: str, port: int, key, *, directory=None,max_workers=DEFAULT_SERVICE_WORKERS):
+def make_server(host: str, port: int, key, *, directory=None,max_workers=DEFAULT_SERVICE_WORKERS,recovery_endpoint=None):
     if type(max_workers) is not int or not 1<=max_workers<=MAX_SERVICE_WORKERS:
         raise ValueError("Invalid service worker limit")
     host, family = _validate_endpoint(host, port, bind=True)
     public = bytes.fromhex(public_hex(key))
+    if recovery_endpoint is not None:
+        from .recovery_link import RecoveryEndpoint
+        if not isinstance(recovery_endpoint,RecoveryEndpoint):
+            raise ValueError("Explicit authenticated recovery endpoint required")
+        if directory is not None and directory.scope!=recovery_endpoint.scope:
+            raise PermissionError("Directory and recovery scope mismatch")
 
     class Handler(socketserver.BaseRequestHandler):
         def handle(self):
@@ -233,6 +239,8 @@ def make_server(host: str, port: int, key, *, directory=None,max_workers=DEFAULT
                     signature = key.sign(BENCH_DOMAIN + request[4:] + hashlib.sha256(payload).digest())
                     self.request.settimeout(_remaining(deadline))
                     self.request.sendall(BENCH_RESPONSE + public + signature + payload)
+                elif recovery_endpoint is not None and request[:4]==b"REC1":
+                    recovery_endpoint.handle(self.request,request,deadline=deadline)
                 elif directory is not None:
                     from . import mesh_directory
                     if request[:4] in (mesh_directory.FIND,mesh_directory.PUBLISH,mesh_directory.GET):
@@ -271,6 +279,13 @@ def make_server(host: str, port: int, key, *, directory=None,max_workers=DEFAULT
                 super().process_request_thread(request,client_address)
             finally:
                 self._slots.release()
+
+        def server_close(self):
+            try:
+                super().server_close()
+            finally:
+                if recovery_endpoint is not None:
+                    recovery_endpoint.close()
 
         def handle_error(self,request,client_address):
             # The default implementation logs the peer address and traceback.
