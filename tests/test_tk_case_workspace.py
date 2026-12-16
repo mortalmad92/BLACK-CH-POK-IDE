@@ -5,10 +5,120 @@ import tkinter as tk
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 from blackchpok_ide.agent import AgentRunner
 from blackchpok_ide.main_window import BlackChpokIDE
+
+
+class FollowUpTests(unittest.TestCase):
+    def setUp(self):
+        from blackchpok_ide.chat_panel import ChatPanel
+
+        panel = self.panel = object.__new__(ChatPanel)
+        panel.settings = SimpleNamespace(workspace=Path.cwd())
+        panel.chat_id_provider = Mock(return_value="first")
+        panel.runner = SimpleNamespace(busy=True, session=SimpleNamespace(
+            messages=[{"role": "user", "content": "original"}]))
+        panel._cards = [Mock(is_user=True)]
+        panel.transcript = Mock()
+        panel.on_status = None
+        for name in ("_new_card", "_body_text", "_show_card_thumbs",
+                     "_pending_image_paths", "_remember", "_scroll_to_end", "_note"):
+            setattr(panel, name, Mock())
+
+    def test_busy_followup_preserves_active_request(self):
+        panel = self.panel
+        card = panel._cards[0]
+        self.assertFalse(panel._send("follow up"))
+        self.assertEqual(panel._cards, [card])
+        card.destroy.assert_not_called()
+        self.assertEqual(panel.runner.session.messages,
+                         [{"role": "user", "content": "original"}])
+        self.assertEqual(panel.take_hot_request(), "follow up")
+
+    def test_pending_followups_are_private_to_chat_and_workspace(self):
+        panel = self.panel
+        panel._queue_hot("first request")
+        panel._queue_hot("second request")
+        panel.chat_id_provider.return_value = "other"
+        self.assertEqual(panel.hot_pending, 0)
+        self.assertFalse(panel._run_hot_next())
+        panel._queue_hot("other request")
+        panel.chat_id_provider.return_value = "first"
+        panel.settings.workspace = Path.cwd() / "different"
+        self.assertEqual(panel.take_hot_request(), "")
+        panel.settings.workspace = Path.cwd()
+        self.assertEqual(panel.take_hot_request(), "first request")
+        self.assertEqual(panel.take_hot_request(), "second request")
+        panel.chat_id_provider.return_value = "other"
+        self.assertEqual(panel.take_hot_request(), "other request")
+
+    def test_refused_dispatch_keeps_queue_order_and_history(self):
+        panel = self.panel
+        panel._queue_hot("first")
+        panel._queue_hot("second")
+        panel.runner.busy = False
+        panel._project_ok = Mock(return_value=False)
+        self.assertFalse(panel._run_hot_next())
+        self.assertEqual(panel.take_hot_request(), "first")
+        self.assertEqual(panel.take_hot_request(), "second")
+        self.assertEqual(panel._remember.call_count, 2)
+
+    def test_done_before_thread_exit_does_not_requeue_or_switch_chat(self):
+        panel = self.panel
+        panel.after = Mock()
+        panel._send = Mock(return_value=True)
+        panel._queue_hot("next")
+        self.assertFalse(panel._run_hot_next())
+        panel._send.assert_not_called()
+        retry = panel.after.call_args.args[1]
+        panel.chat_id_provider.return_value = "second"
+        panel._queue_hot("different")
+        panel.runner.busy = False
+        retry()
+        panel._send.assert_not_called()
+        panel.chat_id_provider.return_value = "first"
+        self.assertEqual(panel.hot_pending, 1)
+        panel.runner.busy = True
+        panel._run_hot_next()
+        panel.runner.busy = False
+        panel.after.call_args.args[1]()
+        panel._send.assert_called_once_with("next", hot=True)
+        self.assertEqual(panel.hot_pending, 0)
+
+    def test_only_an_accepted_restart_clears_an_interrupted_stream(self):
+        panel = self.panel
+        panel.stage_strip = SimpleNamespace(stages=[])
+        panel.runner.start = Mock(side_effect=[False, True])
+        panel.clear_project_results = Mock()
+        panel._stream_parts = ["partial"]
+        panel._stream_reasoning = ["old"]
+        panel._stream_dirty = True
+        panel._stream_card = None
+        with patch("blackchpok_ide.chat_panel.task_plan.split_into_stages", return_value=[]):
+            self.assertFalse(panel._start_with_stages("new"))
+            self.assertEqual(panel._stream_parts, ["partial"])
+            self.assertTrue(panel._start_with_stages("new"))
+        panel._on_token("fresh")
+        self.assertEqual(panel._stream_parts, ["fresh"])
+        self.assertEqual(panel._stream_reasoning, [])
+
+    def test_dispatch_does_not_duplicate_saved_message(self):
+        panel = self.panel
+        panel._queue_hot("follow up")
+        panel.runner.busy = False
+        panel.auto_split = True
+        panel.before_send = None
+        panel._project_ok = Mock(return_value=True)
+        panel.on_split_task = Mock()
+        panel._show_local_stages = Mock()
+        with patch("blackchpok_ide.chat_panel.planner.is_big_task", return_value=True):
+            self.assertTrue(panel._run_hot_next())
+        panel.on_split_task.assert_called_once_with("follow up")
+        panel._remember.assert_called_once_with("user", "follow up")
+        panel.transcript.add.assert_called_once()
+        panel._new_card.assert_called_once()
 
 
 class CaseWorkspaceTkTests(unittest.TestCase):
