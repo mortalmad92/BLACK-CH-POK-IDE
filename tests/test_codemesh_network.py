@@ -336,6 +336,7 @@ class LoopbackTLSRegression(unittest.TestCase):
 
     def test_strict_hybrid_route_never_sends_body_after_downgrade(self):
         from unittest.mock import patch
+        from blackchpok_ide.codemesh_protocol import canonical
         body = canonical({"job": D})
         store = TransferStore(self.path,manifest=D,recipient=self.b)
         calls = []

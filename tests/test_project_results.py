@@ -479,7 +479,9 @@ class ProjectResultTests(unittest.TestCase):
         verdict = TaskValidator(lambda: self.workspace).validate(
             task, "Created result.txt", changed=["result.txt"])
         self.assertFalse(verdict.ok)
-        self.write(runner=runner)
+        edited = runner.call_tool("edit_file", {"path":"result.txt","old_string":"old file",
+                                                "new_string":"actual local result"})
+        self.assertTrue(edited.ok, edited.output)
         self.assertTrue(TaskValidator(lambda: self.workspace).validate(task, "Done").ok)
         (self.workspace / "result.txt").write_text("newer user edit", encoding="utf-8")
         self.assertFalse(TaskValidator(lambda: self.workspace).validate(task, "Done").ok)
@@ -574,7 +576,7 @@ class ProjectResultTests(unittest.TestCase):
     def test_static_preview_rechecks_revision_scope_and_cancel_after_start(self):
         for change in ("file", "workspace", "cancel", "exception"):
             with self.subTest(change=change):
-                artifact = self.write("index.html", "<h1>Original revision</h1>")
+                artifact = self.write(f"{change}.html", "<h1>Original revision</h1>")
                 selected = [self.workspace]
                 cancel = threading.Event()
                 controller = AppController(lambda: selected[0])
