@@ -1461,6 +1461,20 @@ class LedgerAuditTests(unittest.TestCase):
                 self.assertFalse(health["wallet_operations_authorized"])
                 with patch.object(control, "load_session", return_value=b"x"*32):
                     self.assertEqual(control.secure_status(http_server.server_port)["status"], "UNAVAILABLE")
+                quote=dict(wallet="chpok1"+"a"*38,recipient="chpok1"+"b"*38,
+                    amount_micro=1000000,tip=self.genesis.block_hash,fee_micro=0,burn_micro=0,
+                    total_micro=1000000,local_balance_atomic=100000000,sufficient_local_balance=True,
+                    finality_verified=False,spend_authorized=False)
+                fixture_request=control.make_review_prepare(key,quote)
+                conn=http.client.HTTPConnection("127.0.0.1",http_server.server_port,timeout=5)
+                try:
+                    conn.request("POST",control.PATH,body=json.dumps(fixture_request),
+                                 headers={"Content-Type":"application/json"})
+                    response=conn.getresponse()
+                    self.assertEqual(response.status,403)
+                    response.read()
+                finally:
+                    conn.close()
                 request = control.make_request(key)
                 for expected in (200, 403):
                     conn = http.client.HTTPConnection("127.0.0.1", http_server.server_port, timeout=5)
