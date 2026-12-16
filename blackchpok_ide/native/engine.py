@@ -1459,6 +1459,10 @@ class NativeEngine:
                         tool_calls.append(call)
             if tool_calls:
                 finish_reason = "tool_calls"
+            else:
+                from ..tool_dialect import has_explicit_tool_call
+                if has_explicit_tool_call(searchable):
+                    finish_reason = "invalid_tool_call"
         payload = StreamChunk(done=True, stats=stats, finish_reason=finish_reason,
                               tokens=produced, tool_calls=tool_calls,
                               text="", reasoning="".join(reasoning_parts))

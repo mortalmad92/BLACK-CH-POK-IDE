@@ -539,18 +539,18 @@ def extract_native_calls(
     found: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
 
-    def accept(name: str, arguments: Any) -> None:
+    def accept(name: str, arguments: Any) -> bool:
         clean = str(name or "").strip()
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.\-]{0,63}", clean) or len(found) >= _MAX_CALLS:
-            return
+            return False
         if known is not None and clean not in allowed:
-            return
+            return False
         data = _arguments(arguments)
         if data is None:
-            return
+            return False
         key = (clean, json.dumps(data, sort_keys=True, ensure_ascii=False))
         if key in seen:
-            return
+            return True
         seen.add(key)
         found.append({
             "id": f"call_{len(found)}",
@@ -560,6 +560,7 @@ def extract_native_calls(
                 "arguments": json.dumps(data, ensure_ascii=False),
             },
         })
+        return True
 
     blocks, protected, broken = _explicit_blocks(body)
     if broken is not None:
@@ -574,7 +575,8 @@ def extract_native_calls(
                 data = decoder.decode(inner)
             except (ValueError, RecursionError):
                 return []
-            accept(mistral_name, data)
+            if not accept(mistral_name, data):
+                return []
             continue
         function = re.fullmatch(r"<function=([\w.-]+)>(.*?)</function>", inner, re.S)
         if function:
@@ -586,7 +588,8 @@ def extract_native_calls(
                     return []
                 arguments[param[1]] = param[2]
                 params = params[param.end():].strip()
-            accept(function[1], arguments)
+            if not accept(function[1], arguments):
+                return []
             continue
         try:
             payload = decoder.decode(inner)
@@ -601,7 +604,8 @@ def extract_native_calls(
             name = item.get("name") or item.get("tool") or item.get("tool_name") or function.get("name")
             arguments = next((item[key] for key in ("arguments", "parameters", "args")
                               if key in item), function.get("arguments"))
-            accept(str(name or ""), arguments)
+            if not accept(str(name or ""), arguments):
+                return []
 
     # ── 3. Власний протокол DeepSeek: <|DSML| invoke …> ──────────────────
     # Заміряно на хмарній deepseek-v4.1-flash: модель віддала три виклики

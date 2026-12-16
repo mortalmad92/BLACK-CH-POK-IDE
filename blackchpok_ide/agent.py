@@ -7242,6 +7242,7 @@ class AgentRunner:
         budget = self.step_budget
         self._steps_used = 0
         length_retry_used = False
+        invalid_tool_retry_used = False
         length_recovery_pending = False
         for step in range(budget):
             self._steps_used = step
@@ -7322,6 +7323,22 @@ class AgentRunner:
                                 duration=elapsed)
             if agent_runtime.incomplete_reason(str(result.finish_reason or "")):
                 reason = str(result.finish_reason or "").lower()
+                if (reason == "invalid_tool_call" and not invalid_tool_retry_used
+                        and step < budget - 1 and not self._cancel.is_set()):
+                    invalid_tool_retry_used = True
+                    self.session.runtime_notice = json.dumps({
+                        "event": "invalid_tool_call",
+                        "instruction": (
+                            "The preceding tool-call batch was invalid and none of its calls "
+                            "were executed. Use the exact registered name and schema; "
+                            "if unsure, use find_tools or load_tools. Return one complete call "
+                            "with a valid JSON argument object. Preserve all previously verified "
+                            "results; do not repeat successful mutations."
+                        ),
+                    }, ensure_ascii=False)
+                    self.lifecycle.advance(task_lifecycle.Phase.RECOVERING)
+                    self._emit("status", "Некоректний виклик інструмента — одна контрольована спроба виправлення.")
+                    continue
                 if (reason in {"length", "max_tokens", "max_output_tokens"}
                         and not length_retry_used and step < budget - 1
                         and not self._cancel.is_set()):

@@ -214,4 +214,5 @@ def incomplete_reason(finish_reason: str) -> bool:
     return finish_reason.strip().lower() in {
         "length", "max_tokens", "max_output_tokens", "content_filter",
         "safety", "cancelled", "canceled", "incomplete", "error", "max_length",
+        "invalid_tool_call",
     }

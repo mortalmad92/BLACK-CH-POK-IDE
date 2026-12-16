@@ -570,9 +570,8 @@ class ToolCallParser:
         if stray is not None:
             self._buffer = self._buffer[stray:]
             return "handled", ""
-        marker = getattr(self.dialect, "call_marker", "") if self.dialect else ""
-        if marker != "[TOOL_CALLS]":
-            return "none", ""
+        # Some local models emit the Mistral marker despite a generic template.
+        marker = "[TOOL_CALLS]"
         index = self._buffer.find(marker)
         if earlier and (index < 0 or min(earlier) < index):
             return "none", ""

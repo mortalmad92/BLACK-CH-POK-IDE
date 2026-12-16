@@ -142,6 +142,15 @@ class NativeToolFrameTests(unittest.TestCase):
         self.assertEqual(llm_client.extract_tool_calls(text, [], known), [])
         self.assertEqual(NativeEngine()._extract_calls(text, [], "", known_names=known), [])
 
+    def test_invalid_member_rejects_entire_explicit_batch(self):
+        import json
+        from blackchpok_ide import tool_dialect
+        good = {"name": "read_file", "arguments": {"path": "fixture.txt"}}
+        for bad in ({"name": "unknown", "arguments": {}},
+                    {"name": "read_file", "arguments": "broken"}):
+            text = "<tool_call>" + json.dumps([good, bad]) + "</tool_call>"
+            self.assertEqual(tool_dialect.extract_native_calls(text, {"read_file"}), [])
+
     def test_invalid_text_arguments_do_not_become_empty_object(self):
         from blackchpok_ide.llm_client import _as_tool_calls
         known = {"list_dir"}
