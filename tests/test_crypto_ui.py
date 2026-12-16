@@ -7,6 +7,21 @@ from blackchpok_ide import crypto_ui, theme
 
 
 class CryptoUITests(unittest.TestCase):
+    def test_local_transfer_receipt_survives_relay_scheduling_failure(self):
+        ui = SimpleNamespace(master=SimpleNamespace(swarm_p2p=Mock()),
+                             _refresh_live_views=Mock())
+        block = SimpleNamespace(index=7, block_hash="a" * 64)
+        with patch.object(wallet_dialog.threading, "Thread", side_effect=RuntimeError("offline")), \
+                patch.object(wallet_dialog.messagebox, "showinfo") as info:
+            wallet_dialog.WalletCabinetDialog._show_local_transfer_receipt(ui, block, parent=ui)
+        ui.master.swarm_p2p.broadcast_block.assert_not_called()
+        ui._refresh_live_views.assert_called_once_with(force=True)
+        info.assert_called_once()
+        receipt = info.call_args.args[1]
+        self.assertIn(block.block_hash, receipt)
+        self.assertIn("Network finality not verified", receipt)
+        self.assertIn("Do not resend the payment", receipt)
+
     def test_striping_preserves_semantic_tags(self):
         tags = {"a": ("sender", "tx_in"), "b": ("recipient", "tx_out", "crypto_even")}
         tree = Mock()
