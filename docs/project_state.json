@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-16T18:27:39Z",
-  "last_code_sha": "3dd1009845ef7c12c9f49a95ad57f098159e2f42",
+  "updated_at": "2026-12-16T18:30:25Z",
+  "last_code_sha": "2b93f9b9fc2891557e00cd960819fa9cb8d11f34",
   "source_code_sha": "5b25bfbb8e3a5a1a3bddcfc345eaee55ae0222e0",
   "integrated_code_sha": "3674f431badbf67828e6059fc5ea75a5bbd9f9d1",
   "code_provenance": {
@@ -1994,6 +1994,46 @@
       "skips": 0,
       "observed_at": "2026-12-16T18:27:39Z",
       "summary": "191 tests passed across test_tk_case_workspace.py, test_agent_runtime.py, test_workspace*.py, test_project_results.py and test_chat*.py. Reproduced the Tk workspace error on main and delayed status on the previous backport. Both case and chat reject stale status. Tk ThemeChanged teardown warnings observed. No real inference or release acceptance."
+    },
+    {
+      "id": "pr46-manifest-da8d08e",
+      "kind": "ci",
+      "outcome": "failed",
+      "subject_sha": "da8d08e398471b7dd12ffe9f8b24bd1fc0c49f0b",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49872114679/job/153684827389",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Linux"
+      ],
+      "environment": "GitHub Actions full-regression",
+      "observed_at": "2026-12-16T18:30:25Z",
+      "skips": null,
+      "summary": "Manifest rejected unclassified test_tk_case_workspace.py before full discovery."
+    },
+    {
+      "id": "pr46-ui-2b93f9b",
+      "kind": "implementation",
+      "outcome": "passed",
+      "subject_sha": "2b93f9b9fc2891557e00cd960819fa9cb8d11f34",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/2b93f9b9fc2891557e00cd960819fa9cb8d11f34",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Local Python unittest",
+      "observed_at": "2026-12-16T18:30:25Z",
+      "skips": null,
+      "summary": "Registered the Tk regression module in ui. python run_tests.py --list passed and all seven test_suite_runner tests passed. Fresh CI required."
     }
   ],
   "requirements": [
@@ -3150,7 +3190,9 @@
       "evidence_ids": [
         "main-workspace-02f3b65",
         "ci-handoff-pr46-failure",
-        "s1-case-3dd1009"
+        "s1-case-3dd1009",
+        "pr46-manifest-da8d08e",
+        "pr46-ui-2b93f9b"
       ],
       "affected_paths": [
         "blackchpok_ide/main_window.py",
@@ -3159,7 +3201,8 @@
         "tests/test_workspace_dock.py",
         "blackchpok_ide/agent.py",
         "blackchpok_ide/chat_panel.py",
-        "tests/test_tk_case_workspace.py"
+        "tests/test_tk_case_workspace.py",
+        "run_tests.py"
       ]
     }
   ],
@@ -3176,7 +3219,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "3dd1009845ef7c12c9f49a95ad57f098159e2f42",
+    "expected_ref": "2b93f9b9fc2891557e00cd960819fa9cb8d11f34",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
