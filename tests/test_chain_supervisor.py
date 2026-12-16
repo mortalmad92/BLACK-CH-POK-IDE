@@ -76,3 +76,55 @@ class SupervisorTests(unittest.TestCase):
             supervisor._run()
         spawn.assert_not_called()
         self.assertFalse(supervisor.snapshot()["owned"])
+
+
+    def test_authenticated_finance_is_read_only_and_rejects_forged_values(self):
+        from blackchpok_ide import chain_control as cc
+        from blackchpok_ide.chain_client import HEALTH_PROTOCOL,validate_health
+        key=b"k"*32
+        financial=dict(wallet="chpok1"+"a"*38,height=2,tip="b"*64,
+            local_balance_atomic=123456789,finality_verified=False,
+            available_atomic=None,reserved_atomic=None,spent_ai_atomic=None,
+            earned_ai_atomic=None,refunded_atomic=None,pending_atomic=None)
+        health=dict(protocol=HEALTH_PROTOCOL,mode="LOCAL_RELAY",activation_authorized=False,
+                    audit=dict(status="PASS",code="OK",block_count=2,first_block=None),
+                    financial=financial)
+        request=cc.make_request(key)
+        response=cc.ControlSession(key).respond(request,lambda:health)
+        verified=cc.verify_response(key,request,response)
+        self.assertEqual(verified["financial"],financial)
+        self.assertFalse(verified["wallet_operations_authorized"])
+        self.assertNotIn("financial",validate_health(health))
+        title,detail=cc.financial_view_text(dict(verified,owned=True))
+        self.assertIn("1.23456789 CHPOK",detail)
+        self.assertIn("Reserved / Зарезервовано: —",detail)
+        for changes in (dict(authenticated=False),dict(owned=False),dict(mode="HISTORICAL_REVIEW_ONLY")):
+            self.assertNotIn("1.23456789",cc.financial_view_text(dict(verified,owned=True)|changes)[1])
+        for changes in (dict(available_atomic=0),dict(finality_verified=True),
+                        dict(local_balance_atomic=True),dict(height=3)):
+            bad=dict(health,financial=dict(financial,**changes))
+            with self.assertRaises((ValueError,PermissionError)):
+                cc.ControlSession(key).respond(cc.make_request(key),lambda:bad)
+        response["body"]["financial"]["local_balance_atomic"]=0
+        with self.assertRaises(PermissionError):
+            cc.verify_response(key,request,response)
+
+    def test_finance_snapshot_expires_and_does_not_survive_process_exit(self):
+        supervisor=cs.ChainSupervisor()
+        child=Mock()
+        child.poll.return_value=None
+        supervisor._child=child
+        with patch.object(cs.time,"monotonic",return_value=100):
+            supervisor._set(dict(status="RUNNING",owned=True,authenticated=True,
+                                 financial={"local_balance_atomic":1}))
+            view=supervisor.snapshot()
+            view["financial"]["local_balance_atomic"]=999
+            self.assertEqual(supervisor.snapshot()["financial"]["local_balance_atomic"],1)
+        with patch.object(cs.time,"monotonic",return_value=121):
+            self.assertNotIn("financial",supervisor.snapshot())
+        with patch.object(cs.time,"monotonic",return_value=105):
+            child.poll.return_value=2
+            self.assertNotIn("financial",supervisor.snapshot())
+            child.poll.return_value=None
+            supervisor._stop.set()
+            self.assertNotIn("financial",supervisor.snapshot())
