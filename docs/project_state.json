@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "scope_version": 8,
-  "updated_at": "2026-12-16T12:32:40Z",
-  "last_code_sha": "4a40482791ce5926d1cd250f9874e15dc0293a47",
+  "scope_version": 9,
+  "updated_at": "2026-12-16T12:38:47Z",
+  "last_code_sha": "ae5a5529badbec3dfb487df73cc066bc82bd8166",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -2881,6 +2881,26 @@
       "skips": null,
       "observed_at": "2026-12-16T12:32:40Z",
       "summary": "Preserve local line-ending style and protect live workspace and point-edit trust boundary. Exact-head integrated CI pending; no new acceptance."
+    },
+    {
+      "id": "public-release-gate-ae5a552",
+      "kind": "implementation",
+      "subject_sha": "ae5a5529badbec3dfb487df73cc066bc82bd8166",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/ae5a5529badbec3dfb487df73cc066bc82bd8166",
+      "scope": [
+        "QA-01",
+        "IDE-07",
+        "S7",
+        "P4"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub source review",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T12:38:47Z",
+      "summary": "Owner requires public Stable and main publication only at 100% verified full-project readiness. Added fail-closed validator, exact-tree release workflow preflight and three synthetic regression methods. PR #46 held in draft; main unchanged. Integrated CI pending."
     }
   ],
   "requirements": [
@@ -4397,6 +4417,29 @@
         "docs/MASTER_ROADMAP.md",
         "docs/TEST_SUITES.md"
       ]
+    },
+    {
+      "id": "PUBLIC-STABLE-PUBLICATION",
+      "title": "Public Stable release only at 100% verified readiness",
+      "status": "review",
+      "scope": [
+        "QA-01",
+        "IDE-07",
+        "S7",
+        "P4"
+      ],
+      "next_action": "Keep PR #46 draft and main unchanged until 47/47 requirements, S0-S7, P0-P4, full-project acceptance, exact-candidate CI, physical acceptance and explicit production authorization are complete. Verify release gate, sign artifacts and publish only accepted tree.",
+      "blocker": "Full-project acceptance remains open; release preflight and integrated CI pending. Repository rulesets must separately enforce required checks and tag protection.",
+      "evidence_ids": [
+        "public-release-gate-ae5a552"
+      ],
+      "affected_paths": [
+        "docs/MASTER_ROADMAP.md",
+        "AGENTS.md",
+        "tools/project_state.py",
+        "tools/test_project_state.py",
+        ".github/workflows/release.yml"
+      ]
     }
   ],
   "active_work_item": "LIGHT-NODE-GLOBAL",
@@ -4581,7 +4624,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "4a40482791ce5926d1cd250f9874e15dc0293a47",
+    "expected_ref": "ae5a5529badbec3dfb487df73cc066bc82bd8166",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -5001,7 +5044,7 @@
   },
   "production_authorization": {
     "status": "not_granted",
-    "note": "Owner decision 2026-12-16 sets production Stable release of IDE, Chain and Light Node with real wallets/network as the target and authorizes preparation. Operational activation, historical migration and live monetary settlement remain blocked until the required acceptance evidence is obtained; no release or main merge claimed."
+    "note": "Owner decision 2026-12-16 sets production Stable release of IDE, Chain and Light Node with real wallets/network as the target and authorizes preparation. Operational activation, historical migration and live monetary settlement remain blocked until the required acceptance evidence is obtained; no release or main merge claimed. Public main/Stable publication is now prohibited until 100% verified full-project acceptance and the separate production decision; partial main publication plan superseded."
   },
   "ci_snapshot": {
     "subject_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
