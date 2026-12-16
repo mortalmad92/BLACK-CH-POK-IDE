@@ -504,6 +504,16 @@ def regional_research_key(country: Any) -> str:
             "US": "settings.region_law_us"}.get(code, "settings.region_law_unknown")
 
 
+def regional_privacy_research_key(country: Any) -> str:
+    """Informational reference only; unknown jurisdictions are not approvals."""
+    code = normalise_residence_country(country)
+    if code in _EU_RESEARCH_COUNTRIES:
+        return "privacy.region.eu"
+    return {"UA": "privacy.region.ua", "GB": "privacy.region.gb",
+            "US": "privacy.region.us", "CA": "privacy.region.ca",
+            "AU": "privacy.region.au"}.get(code, "privacy.region.unknown")
+
+
 _RESIDENCE_SECRET_CONTEXT = "residence-country-v1:"
 
 
