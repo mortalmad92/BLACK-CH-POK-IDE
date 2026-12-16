@@ -607,10 +607,12 @@ class ChatStore:
     # ── файл ───────────────────────────────────────────────────────────────
     def _load(self) -> None:
         """Load without ever replacing a damaged or unreadable history."""
+        disk_opened = False
         try:
             if self.path.is_symlink():
                 raise ValueError("Linked chat history")
             with self.path.open("rb") as stream:
+                disk_opened = True
                 raw = stream.read(_MAX_HISTORY_FILE + 1)
             if len(raw) > _MAX_HISTORY_FILE:
                 raise ValueError("Chat history limit exceeded")
@@ -633,7 +635,9 @@ class ChatStore:
                     raise ValueError("Legacy history limit exceeded")
                 self._legacy_history = True
         except FileNotFoundError:
-            self._storage_fault=self.path.is_symlink()
+            # A missing credential or backing wallet after opening the file
+            # is a read fault, never a fresh empty profile.
+            self._storage_fault = disk_opened or self.path.is_symlink()
             return
         except Exception:
             self._storage_fault=True
@@ -719,7 +723,11 @@ class ChatStore:
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
                     dir=self.path.parent,prefix=".chpok-chat-",delete=False) as stream:
                 tmp=Path(stream.name)
-                json.dump(payload,stream,ensure_ascii=False,indent=2,default=str)
+                encoded = json.dumps(payload, ensure_ascii=False, indent=2, default=str)
+                limit = _MAX_HISTORY_FILE if self._wallet_storage is not None else _MAX_HISTORY_BYTES
+                if len(encoded.encode("utf-8")) > limit:
+                    raise ValueError("Chat history limit exceeded")
+                stream.write(encoded)
                 stream.flush()
                 os.fsync(stream.fileno())
             durable_io.publish_staged(tmp,self.path,replace=True)
