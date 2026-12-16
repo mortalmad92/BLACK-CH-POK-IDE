@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "scope_version": 6,
-  "updated_at": "2026-12-16T07:04:49Z",
-  "last_code_sha": "2a2111e10b37125d17a426c5c599eb169548b3fc",
+  "scope_version": 7,
+  "updated_at": "2026-12-16T07:27:34Z",
+  "last_code_sha": "8233a455a6aa1c65bc5a22ce40b5927a58022c7e",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -4289,8 +4289,8 @@
         "S6",
         "QA-01"
       ],
-      "next_action": "Stable release preparation: canonical ledger/proof RPC and real wallet integration, verified historical reconciliation and durable transaction/receipt recovery; owner-side encrypted job recovery for all subagents; actual TPM enrollment, private WAN DHT/relay, signed bundles, physical and CI acceptance. Synthetic wallets only as test fixtures.",
-      "blocker": "Owner approved production as release target; operational acceptance not yet proven. Actual ledger and chat/task persistence strengthened, optional encrypted two-slot public cache published; exact-head CI pending. Real consensus, historical reconciliation, canonical wallet integration, hardware provenance, WAN routing, encrypted all-subagent recovery and physical power-cut acceptance open. AMSI native desktop blocker retained.",
+      "next_action": "Stable: verify exact-head CI; complete authenticated canonical wallet RPC and owner/member UI on independent Chain; integrate durable owner-side checkpoint and recovery into every subagent dispatcher, independent WAN paths and replica repair with trusted provisioning, finalize consensus and physical outage acceptance. Synthetic fixtures only for verification.",
+      "blocker": "Independent Chain supervision and private authenticated RAM recovery adapter plus public checkpoint failover published; latest CI pending. In-process wallet writer removed, wallet cabinet now status-only until authenticated wallet RPC; this is a release blocker. No automatic global route repair, durable owner integration, hardware provenance, WAN finality or live settlement proven. AMSI native desktop gate remains.",
       "evidence_ids": [],
       "affected_paths": [
         "light_node/blackchpok_light/service.py",
@@ -4341,7 +4341,23 @@
         "tests/test_ledger_audit.py",
         "tests/test_config_admission.py",
         "light_node/blackchpok_light/public_cache.py",
-        "light_node/tests/test_public_cache.py"
+        "light_node/tests/test_public_cache.py",
+        "chain_node/funded_service.py",
+        "chain_node/tests/test_funded_service.py",
+        "blackchpok_ide/queue_engine.py",
+        "tests/test_workspace_binding.py",
+        "tools/benchmark_chain_hotpath.py",
+        "blackchpok_ide/chain_supervisor.py",
+        "blackchpok_ide/chain_server.py",
+        "main.py",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/header_bar.py",
+        "tests/test_chain_supervisor.py",
+        "light_node/blackchpok_light/transport.py",
+        "light_node/blackchpok_light/recovery_capsule.py",
+        "light_node/blackchpok_light/recovery_link.py",
+        "light_node/tests/test_recovery_capsule.py",
+        "tests/test_project_results.py"
       ]
     }
   ],
@@ -4501,13 +4517,29 @@
         "tests/test_ledger_audit.py",
         "tests/test_config_admission.py",
         "light_node/blackchpok_light/public_cache.py",
-        "light_node/tests/test_public_cache.py"
+        "light_node/tests/test_public_cache.py",
+        "chain_node/funded_service.py",
+        "chain_node/tests/test_funded_service.py",
+        "blackchpok_ide/queue_engine.py",
+        "tests/test_workspace_binding.py",
+        "tools/benchmark_chain_hotpath.py",
+        "blackchpok_ide/chain_supervisor.py",
+        "blackchpok_ide/chain_server.py",
+        "main.py",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/header_bar.py",
+        "tests/test_chain_supervisor.py",
+        "light_node/blackchpok_light/transport.py",
+        "light_node/blackchpok_light/recovery_capsule.py",
+        "light_node/blackchpok_light/recovery_link.py",
+        "light_node/tests/test_recovery_capsule.py",
+        "tests/test_project_results.py"
       ],
-      "note": "Pass 188 portable build and process-kill gate; pass 189 retires persistent peer endpoints, redacts discovery CLI, and offers password-confirmed first wallet setup. Latest integrated tests pending, no physical or live monetary/network acceptance. Pass 190 adds pinned synthetic device lease validation, independently verified public delivery and capped atomic minute rehearsal, plus volatile scoped relay tickets; fixes prior point-edit/TLS test fixtures and installer selftest platform. Latest tests not yet accepted; local Git DNS unavailable. Pass 191 fixes isolated Chain imports, SQLite sidecars and Windows pip UTF-8, adds signed scoped synthetic debit/credit ledger and endpoint-only ChaCha20-Poly1305 frames with direction keys and replay limits. Previous checkpoint 7/10 CI successful; 804 runtime tests OK with 8 skipped, native Windows desktop smoke blocked by unavailable AMSI. Separate Chain fix push 49735227941 successful; latest tests pending. No live activation. Pass 192: checkpoint 191 CI 9/10, runtime 805 tests passed with 8 skips, only actual Windows desktop AMSI gate failed. Hybrid handshake commit 1a3dcdd standalone run 49737136280 succeeded in seven jobs; 39 tests per OS/Python combination, actual ML-KEM/ML-DSA roundtrip and negative tests passed without skips in all six combinations. Added rotating opaque rendezvous, explicit interactive synthetic transfer CLI on both launchers, and bounded wire/socketpair integration. Latest revisions not yet confirmed. No activation. Pass 193: challenge-bound durable device leases required before simulated allocation; overlapping device/service leases rejected, consumed challenge signature rechecked and local revocation lock held across settlement. Relay quotas serialized. Actual hybrid connected-stream adapter and dedicated two-relay socketpair test authored; restricted pinned TPM RSASSA/SHA-256 quote candidate binds fresh challenge and exact approved PCR values, synthetic RSA fixtures only. Initial Chain push run 49738110028 passed all three OS jobs with 21 tests each, all four admission tests passed. Later changes pending CI, no hardware or WAN acceptance. Local git DNS failure reconfirmed. Pass 194: owner explicitly directs real Stable IDE/Chain/Light release, not synthetic wallets as product. Existing ledger durability and uncertain-write fence, actual chat/task/settings publication and corruption preservation, pending transaction no-drop guard, RAM-only user transit and opt-in two encrypted public slots at 60 seconds. New code CI pending; power-cut, canonical network and unified subagent recovery still open. See roadmap §5.2."
+      "note": "Pass 188 portable build and process-kill gate; pass 189 retires persistent peer endpoints, redacts discovery CLI, and offers password-confirmed first wallet setup. Latest integrated tests pending, no physical or live monetary/network acceptance. Pass 190 adds pinned synthetic device lease validation, independently verified public delivery and capped atomic minute rehearsal, plus volatile scoped relay tickets; fixes prior point-edit/TLS test fixtures and installer selftest platform. Latest tests not yet accepted; local Git DNS unavailable. Pass 191 fixes isolated Chain imports, SQLite sidecars and Windows pip UTF-8, adds signed scoped synthetic debit/credit ledger and endpoint-only ChaCha20-Poly1305 frames with direction keys and replay limits. Previous checkpoint 7/10 CI successful; 804 runtime tests OK with 8 skipped, native Windows desktop smoke blocked by unavailable AMSI. Separate Chain fix push 49735227941 successful; latest tests pending. No live activation. Pass 192: checkpoint 191 CI 9/10, runtime 805 tests passed with 8 skips, only actual Windows desktop AMSI gate failed. Hybrid handshake commit 1a3dcdd standalone run 49737136280 succeeded in seven jobs; 39 tests per OS/Python combination, actual ML-KEM/ML-DSA roundtrip and negative tests passed without skips in all six combinations. Added rotating opaque rendezvous, explicit interactive synthetic transfer CLI on both launchers, and bounded wire/socketpair integration. Latest revisions not yet confirmed. No activation. Pass 193: challenge-bound durable device leases required before simulated allocation; overlapping device/service leases rejected, consumed challenge signature rechecked and local revocation lock held across settlement. Relay quotas serialized. Actual hybrid connected-stream adapter and dedicated two-relay socketpair test authored; restricted pinned TPM RSASSA/SHA-256 quote candidate binds fresh challenge and exact approved PCR values, synthetic RSA fixtures only. Initial Chain push run 49738110028 passed all three OS jobs with 21 tests each, all four admission tests passed. Later changes pending CI, no hardware or WAN acceptance. Local git DNS failure reconfirmed. Pass 194: owner explicitly directs real Stable IDE/Chain/Light release, not synthetic wallets as product. Existing ledger durability and uncertain-write fence, actual chat/task/settings publication and corruption preservation, pending transaction no-drop guard, RAM-only user transit and opt-in two encrypted public slots at 60 seconds. New code CI pending; power-cut, canonical network and unified subagent recovery still open. See roadmap §5.2. Pass 195: indexed reward audit, bounded exact signature reuse and benchmark, concurrent Light Node requests, durable queue flush fixes and TPM-independent existing-funds claim contract (no live escrow). At 2c4f3e6 standalone Chain PR/push and CodeMesh passed; Agent runtime had two chat publication fixture failures and native AMSI blocker. Pass 196: independent Chain child, parent pipe, bounded restart, authenticated status badge, owner-encrypted two-path RAM fragments with idle expiry and opt-in pinned private TCP adapter, up to four alternate public checkpoint peers. Chat publication tests updated to actual durable primitive; new tests authored, exact-head CI not confirmed. Local git DNS unavailable. See §5.3; no production activation or claim of all-subagent recovery."
     }
   ],
   "coordination": {
-    "expected_ref": "2a2111e10b37125d17a426c5c599eb169548b3fc",
+    "expected_ref": "8233a455a6aa1c65bc5a22ce40b5927a58022c7e",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
