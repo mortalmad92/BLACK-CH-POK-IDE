@@ -8755,6 +8755,9 @@ class BlackChpokIDE(tk.Tk):
         view = getattr(getattr(self, "chat", None), "project_results_view", None)
         if view is not None:
             view.clear_draft()
+        tabs = getattr(self, "tabs", None)
+        if tabs is not None and hasattr(tabs, "clear_agent_draft_badge"):
+            tabs.clear_agent_draft_badge()
 
     def _reset_agent_draft(self) -> None:
         self._close_agent_draft()
@@ -8783,6 +8786,10 @@ class BlackChpokIDE(tk.Tk):
             return
         try:
             self.chat.show_project_draft(clean, content)
+            # Proposed code is never inserted into the editable document.
+            # Only an existing lexical path gets a receiving indicator.
+            if scope["turn_id"] and hasattr(self.tabs, "present_agent_draft_badge"):
+                self.tabs.present_agent_draft_badge(Path(scope["workspace"]), clean)
         except (tk.TclError, AttributeError):
             LOG.debug("Embedded agent draft unavailable", exc_info=True)
 
