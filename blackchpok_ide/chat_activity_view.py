@@ -141,3 +141,54 @@ def project_activity(rows):
             category=TO_CATEGORY.get(name,"other") if type(name) is str else "other"
             marks.append(ActivityMark(number,category,state))
     return ActivityView(len(records),succeeded,failed,pending,tuple(marks),summarize_outcomes(records))
+
+def activity_to_meta(view):
+    """Serialize only the bounded, redacted projection, not ledger records."""
+    from dataclasses import asdict
+    if not isinstance(view, ActivityView):
+        raise ValueError("Expected activity view")
+    return {"version": 1, **asdict(view), "marks": [asdict(mark) for mark in view.marks]}
+
+
+def activity_from_meta(data):
+    """Decode inert historical data; malformed metadata never becomes a widget."""
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
+        return None
+    def count(value):
+        if type(value) is not int or not 0 <= value <= MAX_RECORDS:
+            raise ValueError("Invalid count")
+        return value
+    try:
+        retained, succeeded, failed, pending = (count(data[key]) for key in
+            ("retained", "succeeded", "failed", "pending"))
+        if not retained or succeeded + failed + pending != retained:
+            return None
+        raw = data["marks"]
+        if not isinstance(raw, list) or len(raw) != min(retained, MAX_MARKS):
+            return None
+        marks = []
+        for number, mark in enumerate(raw, retained - len(raw) + 1):
+            if (not isinstance(mark, dict) or type(mark.get("number")) is not int
+                    or mark["number"] != number
+                    or mark.get("category") not in (*CATEGORIES, "other")
+                    or mark.get("state") not in ("success", "failed", "pending")):
+                return None
+            marks.append(ActivityMark(number, mark["category"], mark["state"]))
+        for state, total in (("success", succeeded), ("failed", failed), ("pending", pending)):
+            if sum(mark.state == state for mark in marks) > total:
+                return None
+        raw_outcomes = data["outcomes"]
+        if not isinstance(raw_outcomes, dict):
+            return None
+        outcomes = OutcomeSummary(**{key: count(raw_outcomes[key])
+                                     for key in OutcomeSummary.__dataclass_fields__})
+        if (outcomes.changed_files > succeeded or outcomes.captures_reported > succeeded
+                or outcomes.checks_succeeded + outcomes.commands_succeeded > succeeded
+                or outcomes.checks_failed + outcomes.commands_failed > failed
+                or sum((outcomes.source_passed, outcomes.source_failed,
+                        outcomes.source_unavailable, outcomes.source_not_checked)) > succeeded + failed):
+            return None
+        return ActivityView(retained, succeeded, failed, pending, tuple(marks), outcomes)
+    except (KeyError, TypeError, ValueError):
+        return None
+
