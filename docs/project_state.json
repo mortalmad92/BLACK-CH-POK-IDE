@@ -1,19 +1,11 @@
 {
   "schema_version": 1,
   "scope_version": 8,
-  "updated_at": "2026-12-16T07:32:00Z",
-  "last_code_sha": "8217818929f082d90b28684628d6769d3121528f",
+  "updated_at": "2026-12-16T12:32:40Z",
+  "last_code_sha": "4a40482791ce5926d1cd250f9874e15dc0293a47",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
-  "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
-  "code_provenance": {
-    "source_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
-    "integrated_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
-    "source_tree_sha": "1b22c599dbdbf14e8bcfe588c71d6e3d5ecdbc66",
-    "integrated_tree_sha": "1b22c599dbdbf14e8bcfe588c71d6e3d5ecdbc66",
-    "evidence_ids": [
-      "merge-pr31"
-    ]
-  },
+  "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
+  "code_provenance": null,
   "work_branch": "fix/live-case-workspace-binding-20261213",
   "canonical_branch": "integration/design-and-blockchain",
   "pull_request": {
@@ -2850,6 +2842,45 @@
       "skips": null,
       "observed_at": "2026-12-15T23:08:38Z",
       "summary": "Fresh Windows install stages verified ZIP bundle and requires loader probe; populated target preserved, destructive flatten removed, automatic upgrade disabled pending recoverable transaction. Two new tests authored; integrated CI pending."
+    },
+    {
+      "id": "main-workspace-02f3b65",
+      "kind": "implementation",
+      "subject_sha": "02f3b65771822571e99e8c041333c700c3879331",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/46",
+      "scope": [
+        "S1-LIVE-WORKSPACE-BINDING",
+        "IDE-06",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub source review",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T12:32:40Z",
+      "summary": "Isolated workspace backport in PR #46. Handoff CI failure addressed by c7182fc; fresh CI and physical retest pending. Not merged into main."
+    },
+    {
+      "id": "point-guardian-4a40482",
+      "kind": "implementation",
+      "subject_sha": "4a40482791ce5926d1cd250f9874e15dc0293a47",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/4a40482791ce5926d1cd250f9874e15dc0293a47",
+      "scope": [
+        "GLOBAL-POINT-EDIT",
+        "GUARDIAN-SKILL-EXECUTION",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published source and regression fixtures",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T12:32:40Z",
+      "summary": "Preserve local line-ending style and protect live workspace and point-edit trust boundary. Exact-head integrated CI pending; no new acceptance."
     }
   ],
   "requirements": [
@@ -4002,11 +4033,12 @@
         "IDE-08",
         "QA-01"
       ],
-      "next_action": "Verify exact PR #45 head CI, then retest live case events and workspace switching on physical Windows. Merge only after applicable gates pass.",
-      "blocker": "Fresh CI and physical GUI retest pending.",
+      "next_action": "PR #46 isolates the workspace patch for main; verify its new checkpoint and exact-head CI, then physical Windows event flow. Preserve subsequent PR #45 changes.",
+      "blocker": "Previous PR #46 checkpoint-presence check failed; correction published. Fresh CI and physical GUI retest pending.",
       "evidence_ids": [
         "workspace-pr45-implementation",
-        "workspace-pr45-handoff-failed"
+        "workspace-pr45-handoff-failed",
+        "main-workspace-02f3b65"
       ],
       "affected_paths": [
         "blackchpok_ide/main_window.py",
@@ -4026,8 +4058,8 @@
         "IDE-02",
         "QA-01"
       ],
-      "next_action": "Verify exact candidate CI; address generated command shims and build reviewed installation and managed-launch gates. Continue Guardian center and physical acceptance.",
-      "blocker": "New exact-head CI pending. Tree and package comparisons are point-in-time; .bin contents, hidden metadata, arbitrary shell and OS isolation are not certified. Physical acceptance pending.",
+      "next_action": "Complete dependency-closed Guardian backport, including import, permission, endpoint and managed-launch wiring; verify exact CI before main publication. Preserve AMSI denial.",
+      "blocker": "Guardian is absent from the integration baseline. Direct copying of individual modules is not a functional release; integrated tests and physical acceptance pending.",
       "evidence_ids": [
         "guardian-static-first-layer",
         "guardian-exact-human-review",
@@ -4046,7 +4078,8 @@
         "guardian-npm-artifact-ci",
         "guardian-npm-installed-comparison",
         "guardian-npm-installed-ci",
-        "guardian-npm-tree-inventory"
+        "guardian-npm-tree-inventory",
+        "point-guardian-4a40482"
       ],
       "affected_paths": [
         "blackchpok_ide/skill_security.py",
@@ -4175,11 +4208,12 @@
         "GPU-14",
         "QA-01"
       ],
-      "next_action": "Verify exact-head runtime and CodeMesh CI; test live local agent on 2000-line and multi-file code, measure rendered input/output tokens against full-file baseline; wire approved scope planning, chat delegation and delivery transaction to CodeMesh/NeuralMesh and Network Only. Finish installer and owner-first resource work in parallel.",
-      "blocker": "Seven pure core tests passed; new integrated local/remote/native fixtures pending. Actual model/GPU, multi-host fabric, explicit consent/host scope provisioning, editor transaction and non-UTF-8 support remain incomplete. Native KV clear is logical only; no production or settlement activation.",
+      "next_action": "Complete dependency-closed point-edit backport and verify local registry, revision writes, CodeMesh scope and delivery before main publication. Test actual agent and token use.",
+      "blocker": "Line-ending and trust-boundary fixes published; exact-head CI, real model and remote delivery acceptance pending.",
       "evidence_ids": [
         "point185-offline-byte-regression",
-        "point185-shared-scoped-implementation"
+        "point185-shared-scoped-implementation",
+        "point-guardian-4a40482"
       ],
       "affected_paths": [
         "blackchpok_ide/point_edit.py",
@@ -4547,7 +4581,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "8217818929f082d90b28684628d6769d3121528f",
+    "expected_ref": "4a40482791ce5926d1cd250f9874e15dc0293a47",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
