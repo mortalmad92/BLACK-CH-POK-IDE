@@ -115,7 +115,17 @@ class LedgerAuditTests(unittest.TestCase):
             with self.assertRaises((PermissionError,ValueError)):
                 chain.execute_member_transfer_review(quote,totp_code="",consent=True)
             self.assertEqual(self.path.read_bytes(),before)
-            block=chain.execute_member_transfer_review(quote,totp_code=code,consent=True)
+            from concurrent.futures import ThreadPoolExecutor
+            def submit(_):
+                try:
+                    return chain.execute_member_transfer_review(quote,totp_code=code,consent=True)
+                except PermissionError:
+                    return None
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                outcomes=list(pool.map(submit,range(2)))
+            accepted=[item for item in outcomes if item is not None]
+            self.assertEqual(len(accepted),1)
+            block=accepted[0]
             self.assertEqual(chain.balance(self.address),0.9)
             self.assertEqual(chain.balance(recipient),1.0)
             committed=self.path.read_bytes()
