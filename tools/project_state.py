@@ -367,7 +367,7 @@ def validate(state, roadmap):
 
 
 def require_public_release(state, roadmap):
-    """Fail closed for public main/Stable publication, not internal testing.
+    """Fail closed for full public Stable publication, not component merges or internal testing.
 
     Records are validated offline; the caller must still verify live GitHub
     checks, the actual candidate tree, signed artifacts and owner approval.
