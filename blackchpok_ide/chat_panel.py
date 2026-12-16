@@ -30,7 +30,8 @@ from .agent import AgentEvent, AgentRunner
 from .agent_tools import ToolRegistry
 from .config import Settings
 from . import i18n, icons, file_evidence
-from .chat_activity_view import project_activity, result_group
+from .chat_activity_view import (activity_from_meta, activity_to_meta,
+                                 project_activity, result_group)
 from .chat_activity_ribbon import ActivityRibbon
 from . import project_results
 from .project_results_view import ProjectResultsView
@@ -805,9 +806,8 @@ class ChatPanel(tk.Frame):
 
         # The new tabs are projections of received events, not model claims.
         self._activity = work_log.ActivityLedger()
-        self._activity_ribbon = ActivityRibbon(self.thoughts_dock)
-        self._activity_ribbon.grid(row=1,column=0,columnspan=2,sticky="ew",padx=10,pady=(2,4))
-        self._activity_ribbon.grid_remove()
+        # Each active turn owns its inline message; history cards are immutable.
+        self._inline_activity_card = None
         self._activity_visual_dirty = False
         self._activity_visual_last = 0.0
         self._activity_visual_lang = i18n.get_lang()
@@ -2286,8 +2286,7 @@ class ChatPanel(tk.Frame):
             self.stage_strip.clear()
         if hasattr(self, "_activity"):
             self._activity.clear()
-            if hasattr(self, "_activity_ribbon"):
-                self._activity_ribbon.show_view(project_activity(self._activity.rows))
+            self._inline_activity_card = None
             self._activity_visual_dirty = False
             self._show_timeline("collapsed")
             self.thoughts_dock.grid_remove()
@@ -2364,7 +2363,9 @@ class ChatPanel(tk.Frame):
                     card.add_action("\U0001f4cb", lambda t=text: self._copy(t), "\u041a\u043e\u043f\u0456\u044e\u0432\u0430\u0442\u0438 \u0437\u0430\u043f\u0438\u0442")
                     self.transcript.add(f"\n{ROLE_USER}\n{text}\n")
                 elif role == "assistant":
-                    self._add_assistant(text)
+                    meta = getattr(message, "meta", None)
+                    view = activity_from_meta(meta.get("inline_activity")) if isinstance(meta, dict) else None
+                    self._add_assistant(text, activity_view=view)
                 elif role == "tool":
                     self._note(text)
         finally:
@@ -3417,6 +3418,9 @@ class ChatPanel(tk.Frame):
         # Етапи показуємо ОДРАЗУ, до будь-якого розгалуження: людина має
         # бачити поділ задачі навіть тоді, коли далі йде глибокий аналіз
         # або черга. Розбиття локальне (без моделі), тож затримки не додає.
+        self._activity.clear()
+        self._inline_activity_card = None
+        self._activity_visual_dirty = False
         self._show_local_stages(text)
         # Велике завдання розбиваємо на кроки автоматично — без жодних
         # команд. Користувач просто пише, чого хоче, як замовник.
@@ -3831,7 +3835,7 @@ class ChatPanel(tk.Frame):
         if not started and not (self.runner and self.runner.busy):
             self.set_busy(False)
 
-    def _remember(self, role: str, text: str) -> None:
+    def _remember(self, role: str, text: str, *, meta=None) -> None:
         """Зберегти повідомлення в історію чатів (якщо підключено).
 
         Під час відтворення збереженої історії запис заборонений: інакше
@@ -3843,8 +3847,9 @@ class ChatPanel(tk.Frame):
             return
         # Збій збереження історії має бути ВИДНО: інакше повідомлення
         # зникає з пам'яті без жодного сліду.
+        kwargs = {"meta": meta} if meta else {}
         safe.call(self.on_message, role, text, where="збереження історії чату",
-                  on_error=self._note)
+                  on_error=self._note, **kwargs)
 
     # ── події агента ───────────────────────────────────────────────────────
 
@@ -3991,6 +3996,9 @@ class ChatPanel(tk.Frame):
             # Хід завершився — етап, що був у роботі, отримує підсумок.
             # Без цього спінер крутився б вічно після останньої відповіді.
             self.finish_stages(ok=ok)
+            # Freeze the current card before any queued turn starts.
+            self._flush_activity_visual(force=True)
+            self._inline_activity_card = None
             # Зона мислення більше не потрібна — приховуємо, щоб не
             # забирала місце над полем вводу.
             # disabled_arrow: self._arrow_thought("", show=False)
@@ -4139,7 +4147,7 @@ class ChatPanel(tk.Frame):
         return bool(self._stream_parts) or self._stream_card is not None
 
     def _add_assistant(self, text: str, *, offline: bool = False,
-                       final: bool = True) -> None:
+                       final: bool = True, activity_view=None) -> None:
         """Відповідь агента.
 
         Проміжний текст (модель каже, що робитиме далі) — це рядок журналу
@@ -4171,10 +4179,20 @@ class ChatPanel(tk.Frame):
         text = streamed or text
         self._finish_work_log(ok=True)
         role = "АГЕНТ · локальний роутер" if offline else ROLE_AGENT
-        card = self._new_card(role, accent=theme.CHAT_OK, bg=theme.BG_CARD)
+        if not self._replaying and final:
+            activity_view = project_activity(self._activity.rows)
+        card = None if self._replaying else self._inline_activity_card
+        if card is None or not card.winfo_exists():
+            card = self._new_card(role, accent=theme.CHAT_OK, bg=theme.BG_CARD)
+        if activity_view is not None and activity_view.retained:
+            self._show_inline_activity(card, activity_view)
+        self._inline_activity_card = None
         self._render_markdown(card, text, key_prefix=f"a{len(self._cards)}")
         self.transcript.add(f"\n{role}\n{text}\n")
-        self._remember("assistant", text)
+        meta = {"inline_activity": activity_to_meta(activity_view)} if activity_view is not None and activity_view.retained else None
+        self._remember("assistant", text, meta=meta)
+        if not self._replaying and final:
+            self._activity_visual_dirty = False
         card.add_action("\U0001f4cb", lambda t=text: self._copy(t), "Копіювати відповідь")
         card.add_action("⇥", lambda: self._insert_last_code(card), "Вставити код у редактор")
         self._scroll_to_end()
@@ -4899,21 +4917,39 @@ class ChatPanel(tk.Frame):
             except Exception:
                 pass
 
-    def _flush_activity_visual(self) -> None:
-        if not hasattr(self, "_activity_ribbon"):
+    def _show_inline_activity(self, card, view) -> None:
+        ribbon = getattr(card, "_inline_activity_ribbon", None)
+        if ribbon is None:
+            host = tk.Frame(card.content, bg=theme.BG_CARD)
+            host.pack(fill="x", pady=(0, 6))
+            host.columnconfigure(0, weight=1)
+            ribbon = ActivityRibbon(host)
+            ribbon.grid(row=0, column=0, sticky="ew")
+            card._inline_activity_ribbon = ribbon
+        ribbon.show_view(view)
+
+    def _flush_activity_visual(self, *, force=False) -> None:
+        if not hasattr(self, "_activity"):
             return
         lang=i18n.get_lang()
         language_changed=lang!=self._activity_visual_lang
         if not getattr(self, "_activity_visual_dirty", False) and not language_changed:
             return
         now=time.monotonic()
-        if now-self._activity_visual_last<0.125:
+        if not force and now-self._activity_visual_last<0.125:
             return
         self._activity_visual_last=now
         self._activity_visual_lang=lang
+        activity_dirty = self._activity_visual_dirty
         self._activity_visual_dirty=False
         try:
-            self._activity_ribbon.show_view(project_activity(self._activity.rows))
+            view = project_activity(self._activity.rows)
+            if view.retained and activity_dirty:
+                card = self._inline_activity_card
+                if card is None or not card.winfo_exists():
+                    card = self._new_card(ROLE_AGENT, accent=theme.CHAT_OK, bg=theme.BG_CARD)
+                    self._inline_activity_card = card
+                self._show_inline_activity(card, view)
             if language_changed:
                 self._timeline_tabs["files"].configure(text=i18n.tr("result.files_tab"))
             if self._timeline_mode in ("commands", "results"):
