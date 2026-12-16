@@ -276,7 +276,15 @@ class DesktopSession:
                 if verb == "type":
                     if (not text or len(text) > MAX_TEXT or any(ord(c) < 32 for c in text)
                             or direction or any(unicodedata.category(ch) in ("Cc", "Cf", "Cs") for ch in text)
-                            or secrets.redact(text) != text or guardian_launch.text_findings(text)):
+                            or secrets.redact(text) != text):
+                        guardian_launch.record_block("desktop", ("desktop-input-blocked",))
+                        raise DesktopError("Guardian rejected text; enter sensitive text manually")
+                    findings=guardian_launch.text_findings(text)
+                    if findings:
+                        # Only fixed diagnostic labels, never the input itself.
+                        if "amsi-unavailable" in findings:
+                            guardian_launch.record_block("desktop", ("amsi-unavailable",))
+                            raise DesktopError("Guardian blocked automated input: Windows AMSI unavailable; enter manually")
                         guardian_launch.record_block("desktop", ("desktop-input-blocked",))
                         raise DesktopError("Guardian rejected text; enter sensitive text manually")
                 elif text or (verb == "scroll" and direction not in ("up", "down")) or (
