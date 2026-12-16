@@ -14,7 +14,7 @@ from typing import Any, Callable, Optional
 from . import browser_panel, cloud_agents, secrets, social, theme, voice, widgets
 from . import autonomy, i18n
 from .agent import ModelProbe
-from .config import Settings, MAX_TOKENS_LIMIT
+from .config import Settings, MAX_TOKENS_LIMIT, RESIDENCE_COUNTRIES, normalise_residence_country
 from .llm_client import KNOWN_ENDPOINTS
 
 LOG = __import__("logging").getLogger("blackchpok.settings")
@@ -788,6 +788,23 @@ class SettingsDialog(tk.Toplevel):
         ttk.Checkbutton(frame, text="Відновлювати відкриті вкладки при старті", variable=self.restore_var).grid(
             row=row, column=1, sticky="w", padx=(10, 0), pady=4)
         row += 1
+        ttk.Label(frame, text=i18n.tr("settings.residence_country")).grid(
+            row=row, column=0, sticky="w", pady=(10, 4))
+        self.residence_var = tk.StringVar(value=normalise_residence_country(
+            getattr(self.settings.ui, "residence_country", "")))
+        ttk.Combobox(frame, textvariable=self.residence_var, state="readonly",
+                     values=("", *RESIDENCE_COUNTRIES), width=12).grid(
+            row=row, column=1, sticky="w", padx=(10, 0))
+        row += 1
+        ttk.Label(frame, text=i18n.tr("settings.residence_country_note"),
+                  wraplength=420, style="Dim.TLabel").grid(
+            row=row, column=0, columnspan=2, sticky="w")
+        row += 1
+        if not secrets.available():
+            ttk.Label(frame, text=i18n.tr("settings.residence_session_only"),
+                      wraplength=420, style="Dim.TLabel").grid(
+                row=row, column=0, columnspan=2, sticky="w")
+            row += 1
         self.mature_catalog_var = tk.BooleanVar(
             value=getattr(self.settings.ui, "show_mature_catalog", False) is True)
         ttk.Checkbutton(frame, text=i18n.tr("settings.mature_catalog"),
@@ -1882,6 +1899,8 @@ class SettingsDialog(tk.Toplevel):
         s.ui.show_line_numbers = bool(self.numbers_var.get())
         s.ui.highlight_current_line = bool(self.current_line_var.get())
         s.ui.restore_session = bool(self.restore_var.get())
+        if hasattr(self, "residence_var"):
+            s.ui.residence_country = normalise_residence_country(self.residence_var.get())
         if hasattr(self, "mature_catalog_var"):
             s.ui.show_mature_catalog = self.mature_catalog_var.get() is True
         s.ui.theme = "light" if self.theme_combo.current() == 1 else "dark"
@@ -2035,4 +2054,4 @@ class SettingsDialog(tk.Toplevel):
             values = {name: entry.get().strip() for name, entry in entries.items()}
             s.social.set_values(key, values)
 
-        self.settings.save()
+        self.settings.save(raise_on_error=True)
