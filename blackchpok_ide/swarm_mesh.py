@@ -3199,7 +3199,7 @@ class BlackChpokChain:
                 # Tip comparison and amount/fee checks share the commit lock.
                 # Never refresh a stale quote into a new debit automatically.
                 from decimal import Decimal
-                from . import ledger_audit
+                from . import ledger_audit,ledger_disk
                 if (getattr(self,"_ledger_recovery_required",False) or not self.blocks
                         or snd_addr!=expected_quote["wallet"] or rcp!=expected_quote["recipient"]
                         or self.blocks[-1].block_hash!=expected_quote["tip"]
@@ -3207,6 +3207,7 @@ class BlackChpokChain:
                         or expected_quote["sufficient_local_balance"] is not True
                         or ledger_audit.audit_blocks(self.blocks)["status"]!="PASS"):
                     raise PermissionError("Member quote stale, invalid or insufficient.")
+                ledger_disk.require_current(self.chain_path,self._ledger_disk_digest)
                 costs=self._transfer_cost(amt)
                 if any(Decimal(str(v))*1_000_000!=expected_quote[k] for v,k in
                         zip(costs,("fee_micro","burn_micro","total_micro"))):
@@ -3254,6 +3255,23 @@ class BlackChpokChain:
             self.blocks = candidate
             return blk
 
+
+    def execute_member_transfer_review(self, quote, *, totp_code, consent=False):
+        """Exercise the real signing boundary only on isolated fixture ledgers.
+
+        No live RPC or automatic retries. A real deployment requires
+        protected user authorization, durable operation identity and finality.
+        """
+        from .chain_control import validate_transfer_quote,validate_transfer_request
+        if consent is not True or getattr(self,"_isolated",False) is not True:
+            raise PermissionError("Explicit isolated member transfer review required.")
+        if type(quote) is not dict:
+            raise ValueError("Expected frozen member transfer quote.")
+        request=validate_transfer_request({k:quote.get(k) for k in
+            ("wallet","recipient","amount_micro","tip")})
+        quote=validate_transfer_quote(quote,request)
+        return self.transfer(recipient=request["recipient"],amount=request["amount_micro"]/1_000_000,
+                             totp_code=totp_code,expected_quote=quote)
 
     def member_transfer_receipt(self, quote):
         """Recover a matching local ledger append; never create a transaction.
