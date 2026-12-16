@@ -60,14 +60,24 @@ class ChainSupervisor:
         self._child=None
         self._status={"status":"STARTING","authenticated":False}
         self._attempts=0
+        self._updated_at=time.monotonic()
 
     def snapshot(self):
         with self._lock:
-            return dict(self._status)
+            result=dict(self._status)
+            financial=result.pop("financial",None)
+            if (result.get("authenticated") is True and result.get("owned") is True
+                    and result.get("status")=="RUNNING" and not self._stop.is_set()
+                    and self._child is not None and self._child.poll() is None
+                    and time.monotonic()-self._updated_at<=20
+                    and type(financial) is dict):
+                result["financial"]=dict(financial)
+            return result
 
     def _set(self,value):
         with self._lock:
             self._status=dict(value)
+            self._updated_at=time.monotonic()
 
     def start(self):
         with self._lock:
