@@ -3005,6 +3005,13 @@ class BlackChpokChain:
                 # A longer valid remote chain is not authorization to discard
                 # an unaudited local history. Preserve it for explicit migration.
                 if getattr(self, "_isolated", False) is not True:
+                    # Until independently authenticated fork choice and finality
+                    # exist, a longer peer history is not authority to replace
+                    # an already observed balance or transaction. Conflicts
+                    # require reconciliation; only exact prefix extensions
+                    # may be imported through this legacy review route.
+                    if proposed[:len(self.blocks)] != self.blocks:
+                        return False
                     # Importing a self-signed legacy reward is not authority
                     # for new issuance. Keep exact already observed rewards
                     # valid as history without admitting new or replaced ones.
