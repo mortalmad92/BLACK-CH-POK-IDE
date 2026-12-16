@@ -20,6 +20,9 @@ FILES=(
     "blackchpok_light/mesh_directory.py","blackchpok_light/service_review.py",
     "blackchpok_light/singleton.py","blackchpok_light/transport.py",
     "blackchpok_light/wallet.py","tests/test_standalone.py",
+    "blackchpok_light/recovery.py","blackchpok_light/dashboard.py",
+    "install_light_node.bat","install_light_node.sh","start_gui.bat","start_gui.sh",
+    "start_headless.bat","start_headless.sh","tests/test_recovery.py",
 )
 
 

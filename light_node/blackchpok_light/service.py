@@ -43,6 +43,8 @@ def profile_key(data_dir=None):
     key=path/"service.key"
     if created:
         transport.init_key(key)
+        from .file_io import sync_directory
+        sync_directory(path.parent)
     return key
 
 
@@ -53,7 +55,7 @@ def default_wallet_key():
 
 
 def run_service(*,host,port,key_path=None,data_dir=None,mesh_scope=None,
-                public_checkpoint=None,checkpoint_sha256=None,emit):
+                public_checkpoint=None,checkpoint_sha256=None,emit,stop_event=None):
     # Validate before creating any new profile. Acquire the host lease before
     # identity initialization so concurrent starts cannot create extra keys.
     if port==LOCK_PORT:
@@ -71,16 +73,43 @@ def run_service(*,host,port,key_path=None,data_dir=None,mesh_scope=None,
             body=read_bytes(public_checkpoint,limit=MAX_CHECKPOINT_BYTES)
             directory.load_public_checkpoint(body,expected_sha256=checkpoint_sha256)
     with host_lease():
-        key=transport.load_key(key_path if key_path is not None else profile_key(data_dir))
+        selected_key=key_path if key_path is not None else profile_key(data_dir)
+        key=transport.load_key(selected_key)
+        recovery=None
+        # Only the managed private profile owns recoverable contact data.
+        if directory is not None and key_path is None:
+            from .recovery import ContactRecovery
+            recovery=ContactRecovery(directory, selected_key.parent)
+            recovery.restore()
         options={"directory":directory} if directory is not None else {}
         with transport.make_server(host,port,key,**options) as server:
+            def checkpoint(final=False):
+                if recovery is not None:
+                    try:
+                        recovery.save(final=final)
+                    except (OSError, ValueError, RuntimeError):
+                        emit({"status":"CONTACT_CACHE_WRITE_FAILED",
+                              "activation_authorized":False,"reward_eligible":False})
             emit({"status":"REACHABILITY_SERVICE_RUNNING","version":__version__,
                   "service_public":transport.public_hex(key),"host":host,
                   "port":server.server_address[1],"mesh_scope":mesh_scope,
                   "directory_enabled":directory is not None,
+                  "restored_contacts":recovery.restored if recovery else 0,
+                  "rejected_cache_slots":recovery.rejected if recovery else 0,
                   "public_checkpoint_sha256":checkpoint_sha256,
                   "finality_verified":False,"process":metrics.sample_process(),
                   "host_load":metrics.sample_host_load(),"reward_eligible":False,
                   "activation_authorized":False})
-            server.serve_forever(poll_interval=0.5)
+            try:
+                if stop_event is None:
+                    if recovery is not None:
+                        server.service_actions = checkpoint
+                    server.serve_forever(poll_interval=0.5)
+                else:
+                    server.timeout = 0.5
+                    while not stop_event.is_set():
+                        server.handle_request()
+                        checkpoint()
+            finally:
+                checkpoint(final=True)
     return 0

@@ -40,6 +40,11 @@ def main(argv=None):
     start.add_argument("--port", type=int, default=39931)
     start.add_argument("--mesh-scope",help="Enable private signed directory with this 64-hex scope")
 
+    gui = commands.add_parser("gui", help="Run the same node in a lightweight desktop window")
+    gui.add_argument("--data-dir", type=Path)
+    gui.add_argument("--host", default="127.0.0.1")
+    gui.add_argument("--port", type=int, default=39931)
+    gui.add_argument("--mesh-scope")
     serve = commands.add_parser("serve", help="Serve signed reachability challenges only")
     serve.add_argument("--key", type=Path, required=True)
     serve.add_argument("--host", default="127.0.0.1", help="Explicit bind address; loopback by default")
@@ -131,6 +136,10 @@ def main(argv=None):
         parser.error("Port must be between 1 and 65535.")
 
     try:
+        if args.command == "gui":
+            from .dashboard import run
+            return run(data_dir=args.data_dir, host=args.host, port=args.port,
+                       mesh_scope=args.mesh_scope)
         if args.command in ("mesh-contact","mesh-publish","mesh-find"):
             import time
             from cryptography.exceptions import InvalidSignature

@@ -84,7 +84,7 @@ def _regular(info,private):
 
 
 def read_bytes(path,*,limit,private=False):
-    if type(limit) is not int or not 1<=limit<=8192:
+    if type(limit) is not int or not 1<=limit<=512*1024:
         raise ValueError("Invalid read limit")
     selected=_selected(path)
     before=selected.lstat()
@@ -125,6 +125,16 @@ def read_bytes(path,*,limit,private=False):
     return data
 
 
+def sync_directory(path):
+    """Persist POSIX directory entries; Windows directory flush is not portable."""
+    if os.name == "posix":
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
 def publish_new(path,data):
     """Publish complete bytes, never overwrite; no unsafe fallback."""
     if type(data) is not bytes or not 0<len(data)<=8192:
@@ -143,5 +153,6 @@ def publish_new(path,data):
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+    sync_directory(selected.parent)
     if read_bytes(path,limit=len(data),private=True)!=data:
         raise PermissionError("Published file readback mismatch")

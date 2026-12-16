@@ -306,3 +306,13 @@ checkpoint response and a separate recipient acknowledgement. Its bounded
 batch review rejects duplicate deliveries and reports verified bytes. It does
 not prove finalized state, independent operators or actual payout eligibility.
 Only public fixtures are permitted; no transaction/ledger writes.
+
+
+## Portable candidate: installation, GUI and power-loss recovery / Переносима версія
+
+- Windows: extract the ZIP, run `install_light_node.bat`, then `start_gui.bat` or `start_headless.bat`. Python 3.10+ is required; the installer can offer official Python 3.12 through winget if available. It never installs the IDE, GPU runtime or AI models.
+- Linux/macOS: `sh install_light_node.sh`, then `sh start_gui.sh` or `sh start_headless.sh`. Python with venv is required; Tk/display is required only for GUI. No unattended sudo.
+- Both modes use the same private profile and host singleton. To test on another LAN machine, explicitly configure an allowed private bind with `launch_light_node.py start --host <private-IP> --mesh-scope <64-hex-scope>` (or `gui` with the same flags) via the local venv Python. No automatic public exposure.
+- Private directory contacts are a disposable cache: verified signed records, two alternating checksummed slots, only changed snapshots at a 120-second minimum interval during service, plus a final changed snapshot on normal stop. No idle writes, no repeated identity regeneration. Expired/unverified records are discarded on startup. A failed cache write is diagnostic, not a reward or finality claim.
+- Power failure can lose the latest unflushed contacts; contacts expire and can be republished. Actual hardware/storage flush behavior cannot be guaranteed. Back up the separate private identity securely; never include keys, wallets or user profiles in a distribution ZIP. No automatic boot registration, public relay, production consensus, payouts or real transfers.
+- Package: `python package_standalone.py --output BlackChpok-LightNode.zip` (source ZIP, not a bundled interpreter). GitHub Actions uploads the ZIP after standalone tests pass. Recreate the local venv on the destination instead of copying it.

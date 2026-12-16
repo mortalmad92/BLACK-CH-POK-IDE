@@ -6,7 +6,7 @@ set "PYTHONPATH="
 set "PYTHONHOME="
 set "VENV_PY=%~dp0.venv\Scripts\python.exe"
 set "MODE=%~1"
-if not "%MODE%"=="" if /i not "%MODE%"=="--setup" if /i not "%MODE%"=="--check" if /i not "%MODE%"=="--status" if /i not "%MODE%"=="--wallet" goto :usage
+if not "%MODE%"=="" if /i not "%MODE%"=="--setup" if /i not "%MODE%"=="--check" if /i not "%MODE%"=="--status" if /i not "%MODE%"=="--wallet" if /i not "%MODE%"=="--gui" if /i not "%MODE%"=="--headless" goto :usage
 if not "%~2"=="" goto :usage
 if exist "%VENV_PY%" goto :ready
 if exist "%~dp0.venv" goto :broken
@@ -59,7 +59,12 @@ if /i "%MODE%"=="--setup" exit /b 0
 :run
 if /i "%MODE%"=="--check" goto :check
 if /i "%MODE%"=="--status" goto :status
-if /i "%MODE%"=="--wallet" goto :wallet
+if /i "%MODE%"=="--wallet" goto :gui
+"%VENV_PY%" -I "%~dp0launch_light_node.py" gui
+exit /b %ERRORLEVEL%
+
+:wallet
+if /i "%MODE%"=="--gui" goto :gui
 echo BLACK CHPOK Light Node - local reachability prototype
 echo CPU-only. Local loopback by default. Rewards and transfers are disabled.
 echo Press Ctrl+C to stop.
@@ -105,5 +110,5 @@ if "%MODE%"=="" pause
 exit /b 2
 
 :usage
-echo Usage: start_light_node.bat [--setup ^| --check ^| --status ^| --wallet]
+echo Usage: start_light_node.bat [--setup ^| --check ^| --status ^| --wallet ^| --gui ^| --headless]
 exit /b 2
