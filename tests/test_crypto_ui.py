@@ -471,6 +471,15 @@ class WalletWindowAuthorizationTests(unittest.TestCase):
         self.assertTrue(self.authorize())
         self.assertEqual(self.ask.call_count, 2)
 
+    def test_explicit_device_cabinet_preference_invalidates_cached_confirmation(self):
+        self.parent._chpok_2fa_verified_until = float("inf")
+        self.chain.has_recoverable_2fa_secret.return_value = False
+        self.assertTrue(wallet_dialog.authorize_wallet_window(
+            self.parent, self.chain, "Test", skip_cabinet_lock=True))
+        self.ask.assert_not_called()
+        self.assertEqual(self.parent._chpok_2fa_verified_until, 0.0)
+        self.assertFalse(self.authorize())
+
     def test_ledger_binding_requires_authentication_even_if_local_flag_missing(self):
         self.chain.is_2fa_confirmed.return_value = False
         self.chain.get_onchain_2fa_commitment.return_value = "fixture-binding"
