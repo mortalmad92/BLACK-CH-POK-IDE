@@ -16,6 +16,40 @@ class FileEvidenceTests(unittest.TestCase):
     def snap(self):
         return snapshot(self.root, "main.py")
 
+    def test_editor_delta_counts_disjoint_point_changes(self):
+        from blackchpok_ide.file_evidence import editor_delta, editor_lines
+        before = "a\\nb\\nc\\nd\\ne\\n"
+        after = "A\\nb\\nc\\nnew\\ne\\nmore\\n"
+        delta = editor_delta(before, after)
+        self.assertEqual((delta.added, delta.removed), (3, 2))
+        lines = editor_lines(delta.before)
+        for i, k, j, m in reversed(delta.hunks):
+            lines[i:k] = editor_lines(delta.after)[j:m]
+        self.assertEqual("".join(lines), after)
+
+    def test_editor_delta_point_edit_large_repeated_file(self):
+        from blackchpok_ide.file_evidence import editor_delta
+        old = "same\\n" * 1999 + "old\\n"
+        new = "same\\n" * 1999 + "new\\n"
+        delta = editor_delta(old, new)
+        self.assertEqual(delta.hunks, ((1999, 2000, 1999, 2000),))
+        self.assertEqual((delta.added, delta.removed), (1, 1))
+
+    def test_editor_delta_normalizes_display_but_preserves_final_newline(self):
+        from blackchpok_ide.file_evidence import editor_delta
+        self.assertIsNone(editor_delta("\\ufeffa\\r\\n", "a\\n"))
+        delta = editor_delta("a", "a\\n")
+        self.assertEqual((delta.added, delta.removed), (1, 1))
+        self.assertEqual(delta.after, "a\\n")
+        self.assertEqual(editor_delta("a\\n", "").removed, 1)
+        self.assertEqual(editor_delta("", "a\\n").added, 1)
+
+    def test_editor_delta_bounded_work_reports_unknown(self):
+        from blackchpok_ide.file_evidence import editor_delta
+        self.assertIsNone(editor_delta("a\\n" * 2000, "b\\n" * 2000))
+        self.assertIsNone(editor_delta("x\\n" * 4097, "y\\n"))
+        self.assertIsNone(editor_delta("a", "b" * (128*1024+1)))
+
     def test_created_and_unchanged(self):
         before = self.snap()
         self.file.write_text("print(1)", encoding="utf-8")
