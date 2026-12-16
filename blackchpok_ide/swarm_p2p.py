@@ -316,7 +316,9 @@ class SwarmP2PEngine:
                     from .chain_http import control_response
                     try:
                         response = control_response(self, engine_ref._control_session,
-                                                    engine_ref._authenticated_relay_health)
+                                                    engine_ref._authenticated_relay_health,
+                                                    transfer_provider=engine_ref.node.chain.member_transfer_quote
+                                                    if engine_ref.relay_only else None)
                     except TimeoutError:
                         return
                     except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
