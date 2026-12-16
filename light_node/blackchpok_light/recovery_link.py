@@ -40,7 +40,7 @@ def serve_once(channel,vault,*,deadline):
 def _channels(channels,scope,owner):
     if type(channels) not in (tuple,list) or not 1<=len(channels)<=2:
         raise ValueError("One or two explicitly selected replicas required")
-    if any(not isinstance(ch,_Channel) or ch.scope!=scope or ch.local!=owner for ch in channels):
+    if any(not isinstance(ch,_Channel) or ch.scope!=scope or ch.local!=owner or ch.peer==owner for ch in channels):
         raise PermissionError("Replica identity or scope mismatch")
     if len({ch.peer for ch in channels})!=len(channels):
         raise PermissionError("Duplicate recovery peer")

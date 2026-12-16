@@ -21,6 +21,35 @@ def command(mode,port):
     entry=Path(__file__).resolve().parent.parent/"main.py"
     return [sys.executable,"-I",str(entry),*tail]
 
+def wait_parent_pipe():
+    """Read only the inherited anonymous parent pipe, including windowed EXEs.
+
+    A missing/non-pipe handle is a closed lease, not permission to run a
+    detached process. No child credentials are read from this pipe.
+    """
+    if os.name=="nt":
+        import ctypes
+        from ctypes import wintypes
+        api=ctypes.WinDLL("kernel32.dll",use_last_error=True,winmode=0x800)
+        api.GetStdHandle.argtypes=[wintypes.DWORD]
+        api.GetStdHandle.restype=wintypes.HANDLE
+        api.GetFileType.argtypes=[wintypes.HANDLE]
+        api.GetFileType.restype=wintypes.DWORD
+        handle=api.GetStdHandle(-10 & 0xffffffff)
+        if not handle or handle==ctypes.c_void_p(-1).value or api.GetFileType(handle)!=3:
+            return
+        api.ReadFile.argtypes=[wintypes.HANDLE,ctypes.c_void_p,wintypes.DWORD,
+                              ctypes.POINTER(wintypes.DWORD),ctypes.c_void_p]
+        api.ReadFile.restype=wintypes.BOOL
+        byte=ctypes.create_string_buffer(1)
+        count=wintypes.DWORD()
+        api.ReadFile(handle,byte,1,ctypes.byref(count),None)
+    else:
+        import stat
+        if stat.S_ISFIFO(os.fstat(0).st_mode):
+            os.read(0,1)
+
+
 class ChainSupervisor:
     def __init__(self,*,port=DEFAULT_PORT):
         command("serve",port)
@@ -58,6 +87,7 @@ class ChainSupervisor:
 
     def _run(self):
         mode="serve"
+        owned_ready=False
         try:
             while not self._stop.is_set():
                 health=read_chain_health(self.port,timeout=0.5)
@@ -68,7 +98,10 @@ class ChainSupervisor:
                     from .chain_control import secure_status
                     verified=secure_status(self.port)
                     status=verified if verified.get("authenticated") is True else health
-                    self._set(dict(status,owned=child is not None and child.poll() is None))
+                    owned=child is not None and child.poll() is None
+                    if owned and verified.get("authenticated") is True:
+                        owned_ready=True
+                    self._set(dict(status,owned=owned))
                     if self._stop.wait(10):
                         break
                     continue
@@ -83,8 +116,11 @@ class ChainSupervisor:
                         self._child=None
                     # A failed audited live start may only fall back to read-only
                     # historical review. Do not retry financial actions.
-                    if child.returncode!=0:
+                    if child.returncode==2 or (child.returncode!=0 and not owned_ready):
                         mode="review"
+                    # An unexpected exit after a healthy owned session may
+                    # restart the audited service within the same bounded budget.
+                    owned_ready=False
                 if self._attempts>=3:
                     self._set({"status":"START_BLOCKED","authenticated":False})
                     self._stop.wait(15)

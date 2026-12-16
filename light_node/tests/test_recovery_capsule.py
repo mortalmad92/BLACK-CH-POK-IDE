@@ -19,7 +19,9 @@ class CapsuleTests(unittest.TestCase):
     def capsule(self,generation=1):
         return cap.seal(self.data,**self.opts,generation=generation,expires=160)
     def vault(self):
-        return cap.VolatileVault(scope=self.scope,approved_owners=frozenset({self.owner}),clock=lambda:self.now)
+        vault=cap.VolatileVault(scope=self.scope,approved_owners=frozenset({self.owner}),clock=lambda:self.now)
+        self.addCleanup(vault.close)
+        return vault
 
     def test_exact_revision_recovery_and_expiry(self):
         vault=self.vault()
@@ -41,6 +43,19 @@ class CapsuleTests(unittest.TestCase):
         self.assertEqual(vault.sweep(),0)
         with self.assertRaises(PermissionError):
             vault.get(self.owner,self.handle,cap.digest(second))
+
+    def test_idle_capsules_are_pruned_without_new_requests(self):
+        vault=self.vault()
+        vault.put(self.owner,self.capsule())
+        self.now=160
+        end=time.monotonic()+3
+        while time.monotonic()<end:
+            with vault._lock:
+                if not vault._rows:
+                    break
+            time.sleep(0.05)
+        else:
+            self.fail("Idle expiry worker retained capsule")
 
     def test_wrong_key_scope_commitment_and_tamper(self):
         record=self.capsule()

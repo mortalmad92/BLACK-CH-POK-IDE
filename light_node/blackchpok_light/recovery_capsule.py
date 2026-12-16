@@ -97,6 +97,18 @@ class VolatileVault:
         self._last=-1
         self._closed=False
         self._lock=threading.RLock()
+        self._stop=threading.Event()
+        self._sweeper=threading.Thread(target=self._sweep_loop,name="recovery-expiry",daemon=True)
+        self._sweeper.start()
+
+    def _sweep_loop(self):
+        # Idle capsules must expire even if no further requests arrive.
+        while not self._stop.wait(1):
+            try:
+                self.sweep()
+            except (PermissionError,ValueError):
+                self.close()
+                return
 
     def _now(self):
         now=_clock(self.clock())
@@ -156,6 +168,7 @@ class VolatileVault:
             return len(self._rows)
 
     def close(self):
+        self._stop.set()
         with self._lock:
             self._closed=True
             self._rows.clear()

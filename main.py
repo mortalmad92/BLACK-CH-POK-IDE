@@ -273,7 +273,8 @@ def main(argv: list[str] | None = None) -> int:
         stop=threading.Event()
         def watch_parent():
             try:
-                sys.stdin.buffer.read(1)
+                from blackchpok_ide.chain_supervisor import wait_parent_pipe
+                wait_parent_pipe()
             except (OSError,AttributeError):
                 pass
             finally:
