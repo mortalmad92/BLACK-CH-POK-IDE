@@ -75,6 +75,7 @@ class ModelHit:
     #: моделей. llama.cpp запускається з ``--mmproj <файл>`` — без нього
     #: модель не бачить зображень узагалі.
     vision_file: str = ""
+    mature_catalog: bool = False  # source-declared label; never runtime authorization
 
     @property
     def is_vision(self) -> bool:
@@ -689,6 +690,7 @@ def _civitai_items(data: Any) -> list[ModelHit]:
                 tags=[str(t) for t in (item.get("tags") or [])][:10],
                 kind=str(item.get("type") or "checkpoint").lower(),
                 base_model=str(version.get("baseModel") or ""),
+                mature_catalog=item.get("nsfw") is True,
             )
         )
     return hits
