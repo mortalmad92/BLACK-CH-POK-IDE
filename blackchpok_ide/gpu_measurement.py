@@ -116,7 +116,9 @@ class Observation:
 
 
 def measured_preview(policy, *, observations, approved_keys, expected_challenge,
-                     now, **preview_inputs):
+                     now, premium_offers=(), approved_assessors=None,
+                     approved_premium_caps=None, expected_benchmark=None,
+                     workload=None, **preview_inputs):
     """Validate a complete supplied measurement roster before planning.
 
     Busy owner devices are not offered to either assistance mode. No fallback
@@ -151,10 +153,37 @@ def measured_preview(policy, *, observations, approved_keys, expected_challenge,
         seen.add(device.device_id)
         devices.append(replace(device, admitted=False) if obs.owner_busy else device)
         evidence.append({"observation": asdict(obs), "key": key, "signature": signature})
+    premium_reviews = []
+    if type(premium_offers) is not tuple or len(premium_offers) > MAX_DEVICES:
+        raise ValueError("Expected bounded premium offer roster")
+    if premium_offers:
+        if type(approved_assessors) is not dict or type(approved_premium_caps) is not dict:
+            raise ValueError("Trusted assessor and buyer price cap required")
+        digest_value(expected_benchmark)
+        roster = {device.device_id: device for device in devices}
+        reviewed = set()
+        for row in premium_offers:
+            if type(row) is not tuple or len(row) != 2 or type(row[0]) is not PremiumQualification:
+                raise ValueError("Invalid premium qualification envelope")
+            q, signature = row
+            device = roster.get(q.device_id)
+            if (device is None or q.device_id in reviewed
+                    or q.device_id not in approved_assessors or q.device_id not in approved_premium_caps):
+                raise PermissionError("Premium device not independently enrolled")
+            key = approved_assessors[q.device_id]
+            if key == policy.owner_id:
+                raise PermissionError("Premium assessor must be independent of buyer")
+            premium_reviews.append(review_premium_offer(q, device=device, assessor_key=key,
+                signature=signature, expected_challenge=expected_challenge,
+                expected_benchmark=expected_benchmark, workload=workload,
+                now=now, approved_rate_cap=approved_premium_caps[q.device_id]))
+            reviewed.add(q.device_id)
     result = preview(policy, devices=tuple(devices), **preview_inputs)
     # Wrap rather than alter the exact preview consumed by the payment reviewer.
     report = {"preview": result, "measurement_digest": commitment(
         "gpu-measurement-roster-v1", evidence), "challenge": expected_challenge,
         "reviewed_at": now, "execution_authorized": False,
         "reservation_authorized": False, "spend_authorized": False}
+    if premium_reviews:
+        report["premium_rate_reviews"] = premium_reviews
     return dict(report, review_digest=commitment("gpu-measured-preview-v1", report))
