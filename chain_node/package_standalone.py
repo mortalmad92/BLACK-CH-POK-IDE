@@ -15,7 +15,8 @@ PUBLIC_FILES=("README.md","requirements.txt","start_chain.bat","start_chain.sh",
               "launch_chain.py","reward_registry.py","light_settlement_review.py","tests/test_standalone.py","tests/test_settlement_review.py",
               "transfer_ledger_review.py","tests/test_transfer_review.py",
               "device_admission_review.py","tests/test_device_admission_review.py",
-              "tpm_quote_review.py","tests/test_tpm_quote_review.py")
+              "tpm_quote_review.py","tests/test_tpm_quote_review.py",
+              "funded_service.py","tests/test_funded_service.py")
 MAX_FILE=2*1024*1024
 
 
