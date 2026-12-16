@@ -2301,6 +2301,12 @@ class WalletCabinetDialog(tk.Toplevel):
 
         #  Tab 1: Wallet & Real P2P Transfers (Modern 2-Column Web3 Layout)
         t_wal.configure(bg=theme.BG)
+        tk.Label(t_wal,text="AI settlement / AI-розрахунки: not activated / не активовані",
+                 bg=theme.BG,fg=theme.WARN,font=theme.font(9,"bold"),anchor="w").pack(fill="x",padx=14,pady=(8,0))
+        tk.Label(t_wal,text="Available / Доступно: —   Reserved / Резерв: —   Pending / Очікує: —\n"
+                 "AI spent / Витрачено: —   AI earned / Зароблено: —   Refunded / Повернено: —",
+                 bg=theme.BG,fg=theme.FG_DIM,font=theme.font(8),justify="left",anchor="w",
+                 wraplength=540).pack(fill="x",padx=14,pady=(2,4))
         w_cols = tk.Frame(t_wal, bg=theme.BG)
         w_cols.pack(fill="both", expand=True, padx=14, pady=12)
         w_cols.columnconfigure(0, weight=1, uniform="wcol")
