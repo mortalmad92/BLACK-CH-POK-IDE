@@ -173,6 +173,22 @@ def _quote_digest(quote):
     return hashlib.sha256(b"BLACKCHPOK:TRANSFER-REVIEW:v1:"+_canonical(frozen_quote(quote))).hexdigest()
 
 
+def review_operation_id(genesis, quote):
+    """Stable full intent commitment, not a network transaction identifier."""
+    if type(genesis) is not str or not HEX64.fullmatch(genesis):
+        raise ValueError("Invalid genesis identity")
+    return hashlib.sha256(b"BLACKCHPOK:FIXTURE:OPERATION:v1:"+_canonical(
+        {"genesis":genesis,"quote":frozen_quote(quote)})).hexdigest()
+
+
+def review_journal_scope(genesis, wallet):
+    if (type(genesis) is not str or not HEX64.fullmatch(genesis)
+            or type(wallet) is not str or not re.fullmatch(r"chpok1[0-9a-f]{38}",wallet)):
+        raise ValueError("Invalid fixture journal scope")
+    return hashlib.sha256(b"BLACKCHPOK:FIXTURE:JOURNAL:v1:"+_canonical(
+        {"genesis":genesis,"wallet":wallet})).hexdigest()[:32]
+
+
 def _review_key(key):
     # Domain-separated key; never use a wallet key or the HMAC key directly.
     from cryptography.hazmat.primitives import hashes
@@ -280,13 +296,21 @@ def financial_view_text(health):
 
 
 class ControlSession:
-    def __init__(self, key: bytes, *, isolated_review_chain=None):
+    def __init__(self, key: bytes, *, isolated_review_chain=None, review_journal=None):
         if isolated_review_chain is not None:
             from .swarm_mesh import BlackChpokChain
             if (type(isolated_review_chain) is not BlackChpokChain
                     or getattr(isolated_review_chain,"_isolated",False) is not True):
                 raise PermissionError("Only an explicit isolated fixture signer is permitted")
+        if review_journal is not None:
+            from .operation_journal import OperationJournal
+            if (isolated_review_chain is None or type(review_journal) is not OperationJournal
+                    or not isolated_review_chain.blocks
+                    or review_journal.scope!=review_journal_scope(
+                        isolated_review_chain.blocks[0].block_hash,isolated_review_chain.address)):
+                raise PermissionError("Wrong isolated transfer journal scope")
         self._review_chain=isolated_review_chain
+        self._review_journal=review_journal
         self._review_challenges={}
         if type(key) is not bytes or len(key) != 32:
             raise ValueError("Invalid control session key.")
@@ -341,6 +365,10 @@ class ControlSession:
                 request_fields={k:quote[k] for k in ("wallet","recipient","amount_micro","tip")}
                 if chain.member_transfer_quote(request_fields)!=quote or not quote["sufficient_local_balance"]:
                     raise PermissionError("Fixture quote changed or insufficient")
+                if self._review_journal is not None:
+                    operation=review_operation_id(chain.blocks[0].block_hash,quote)
+                    if self._review_journal.read_receipt(operation[:32],operation[32:]) is not None:
+                        raise PermissionError("Fixture operation already recorded; reconcile only")
                 with self._lock:
                     now=time.monotonic()
                     self._review_challenges={k:v for k,v in self._review_challenges.items() if v[0]>now}
@@ -364,8 +392,28 @@ class ControlSession:
                 quote=stored[1]
                 challenge=_challenge(supplied,_quote_digest(quote))
                 code=_open_review_confirmation(self._key,body)
+                journal=self._review_journal
+                claim=None
                 try:
+                    if journal is not None:
+                        operation=review_operation_id(chain.blocks[0].block_hash,quote)
+                        claim=journal.begin(operation[:32],operation[32:])
+                        if not claim.acquired:
+                            raise PermissionError("Fixture operation already claimed; reconcile only")
                     block=chain.execute_member_transfer_review(quote,totp_code=code,consent=True)
+                    if type(block.block_hash) is not str or not HEX64.fullmatch(block.block_hash):
+                        raise ValueError("Invalid fixture block identity")
+                    if journal is not None and not journal.finish(operation[:32],claim.token,
+                            evidence_id=block.block_hash[:32]):
+                        raise PermissionError("Fixture outcome requires reconciliation")
+                except BaseException:
+                    if journal is not None and claim is not None and claim.acquired:
+                        # A crash or failed publication never authorizes a retry.
+                        try:
+                            journal.finish(operation[:32],claim.token)
+                        except Exception:
+                            pass
+                    raise
                 finally:
                     del code
                 result={"protocol":PROTOCOL,"nonce":nonce,"fixture_receipt":{
