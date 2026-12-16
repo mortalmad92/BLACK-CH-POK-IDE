@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from dataclasses import asdict,dataclass
 
-from .codemesh_protocol import commitment,digest_value,identifier,integer
+from .codemesh_protocol import canonical,commitment,digest_value,identifier,integer
+from hashlib import sha256
 from .codemesh_payment_contract import valid_signature
 from .compute_market import CAP_MICRO,MAX_TOKENS,quote_micro
 from .gpu_fabric import MAX_DEVICES,MAX_STAGE_MS
@@ -187,3 +188,83 @@ def review(policy,*,preview_inputs=None,expected_preview_digest,acceptance,
             "unused_cap_micro":plan["aggregate_cap_micro"]-total,
             "spend_authorized":False,"settlement_authorized":False,"activation_authorized":False}
     return dict(result,review_digest=commitment("hybrid-cost-review-v1",result))
+
+
+AI_DOMAIN="BLACKCHPOK:AI:FUNDED-REVIEW:v1"
+
+
+def _chain_terms(policy,*,measured_inputs,expected_preview_digest,scope,escrow,
+                 approved_auditor,issued,expires):
+    """Prepare the exact standalone Chain fixture grant from a measured quote.
+
+    No signature, key access, reservation, dispatch or live wallet action.
+    Fee routing is deliberately unsupported until a frozen fee recipient exists.
+    """
+    from .gpu_measurement import measured_preview
+    if type(policy) is not ChatPolicy or type(measured_inputs) is not dict:
+        raise ValueError("Expected independently retained measured quote")
+    for value in (scope,escrow,approved_auditor,policy.owner_id,expected_preview_digest):
+        digest_value(value)
+    integer(issued,0,2**63-2)
+    integer(expires,issued+1,issued+15)
+    plan=measured_preview(policy,**measured_inputs)["preview"]
+    if (plan["status"]!="ASSISTANCE_PREVIEW" or plan["preview_digest"]!=expected_preview_digest
+            or plan["fees_cap_micro"] or approved_auditor==policy.owner_id):
+        raise PermissionError("Exact measured remote quote without fees required")
+    caps={}
+    fabric=plan["distributed_plan"]
+    for row in (*plan["independent_tasks"],*(fabric["stages"] if fabric else ())):
+        key=digest_value(row["provider_id"])
+        if key==approved_auditor or (key==policy.owner_id)!=row.get("local",False):
+            raise PermissionError("Overlapping payment identities")
+        amount=row["max_charge_micro"]
+        if amount:
+            caps[key]=caps.get(key,0)+amount
+    if not caps or sum(caps.values())!=plan["aggregate_cap_micro"]:
+        raise PermissionError("No payable remote quote or inconsistent cap")
+    return dict(domain=AI_DOMAIN,scope=scope,escrow=escrow,buyer=policy.owner_id,
+                auditor=approved_auditor,quote=expected_preview_digest,caps=dict(sorted(caps.items())),
+                issued=issued,expires=expires)
+
+
+def chain_grant_body(policy,**inputs):
+    """Return the exact unsigned synthetic grant body for explicit buyer review."""
+    return _chain_terms(policy,**inputs)
+
+
+def chain_signing_message(body,role):
+    """Shared wire bytes; caller must explicitly authorize signing elsewhere."""
+    if role not in ("GRANT","BUYER","AUDITOR") or type(body) is not dict:
+        raise ValueError("Invalid fixture signing role")
+    expected=AI_DOMAIN if role=="GRANT" else AI_DOMAIN+":RECEIPT"
+    if body.get("domain")!=expected:
+        raise ValueError("Wrong fixture signing domain")
+    return AI_DOMAIN.encode("ascii")+b":"+role.encode("ascii")+b":"+canonical(body)
+
+
+def chain_receipt_body(policy,*,terms,measured_inputs,acceptance,buyer_signature,
+                       auditor_signature,approved_auditor,now,minute):
+    """Recompute the signed cost review, then prepare an unsigned Chain receipt.
+
+    The trusted caller retains the originally approved grant and measured
+    inputs. Standalone Chain checks separate buyer/auditor receipt signatures;
+    it does not independently establish semantic correctness of inference.
+    """
+    if type(terms) is not dict:
+        raise ValueError("Expected frozen grant")
+    expected=_chain_terms(policy,measured_inputs=measured_inputs,
+        expected_preview_digest=terms["quote"],scope=terms["scope"],escrow=terms["escrow"],
+        approved_auditor=approved_auditor,issued=terms["issued"],expires=terms["expires"])
+    if terms!=expected:
+        raise PermissionError("Original measured grant changed")
+    integer(minute,terms["issued"],terms["expires"]-1)
+    result=review(policy,measured_inputs=measured_inputs,expected_preview_digest=terms["quote"],
+        acceptance=acceptance,buyer_signature=buyer_signature,auditor_signature=auditor_signature,
+        approved_auditor=approved_auditor,now=now)
+    payouts=result["provider_cost_micro"]
+    if (result["reviewed_fees_micro"] or sum(payouts.values())!=result["total_reviewed_micro"]
+            or any(amount>terms["caps"].get(key,0) for key,amount in payouts.items())):
+        raise PermissionError("Reviewed payouts outside frozen grant")
+    return dict(domain=AI_DOMAIN+":RECEIPT",terms=sha256(canonical(terms)).hexdigest(),
+                quote=terms["quote"],acceptance=result["acceptance_digest"],
+                review=result["review_digest"],payouts=payouts,minute=minute)
