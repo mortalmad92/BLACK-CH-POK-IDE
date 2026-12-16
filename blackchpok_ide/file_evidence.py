@@ -173,3 +173,58 @@ def verified_diff(root: Path, relative: str, before_sha256: str,
         return old, new
     except (OSError, ValueError, RuntimeError, TypeError):
         return None
+
+@dataclass(frozen=True)
+class EditorDelta:
+    """Ephemeral bounded display projection of two verified text revisions.
+
+    Hunks are zero-based, half-open line ranges in old/new buffers. This
+    object grants no permission to write a workspace file.
+    """
+    before: str
+    after: str
+    hunks: tuple[tuple[int, int, int, int], ...]
+    added: int
+    removed: int
+
+
+def editor_lines(text: str) -> list[str]:
+    """Split on Tk's newline only, preserving final newline differences."""
+    parts = text.split("\n")
+    return [part + "\n" for part in parts[:-1]] + ([parts[-1]] if parts[-1] else [])
+
+
+def editor_delta(before: str, after: str) -> EditorDelta | None:
+    """Build exact bounded line hunks off the GUI thread.
+
+    Trim equal prefix/suffix first, then cap the worst-case comparison
+    work. An unavailable diff is not a zero-change result.
+    """
+    from difflib import SequenceMatcher
+    if (type(before) is not str or type(after) is not str
+            or len(before) > MAX_DIFF_BYTES or len(after) > MAX_DIFF_BYTES):
+        return None
+    def display(text):
+        return text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    before, after = display(before), display(after)
+    if before == after:
+        return None
+    old, new = editor_lines(before), editor_lines(after)
+    if max(len(old), len(new)) > 4096:
+        return None
+    prefix = 0
+    while prefix < min(len(old), len(new)) and old[prefix] == new[prefix]:
+        prefix += 1
+    end_old, end_new = len(old), len(new)
+    while end_old > prefix and end_new > prefix and old[end_old-1] == new[end_new-1]:
+        end_old -= 1
+        end_new -= 1
+    if (end_old-prefix) * (end_new-prefix) > 2_000_000:
+        return None
+    matcher = SequenceMatcher(None, old[prefix:end_old], new[prefix:end_new], autojunk=False)
+    hunks = tuple((i+prefix, k+prefix, j+prefix, m+prefix)
+                  for tag, i, k, j, m in matcher.get_opcodes() if tag != "equal")
+    return EditorDelta(before, after, hunks,
+                       sum(m-j for _, _, j, m in hunks),
+                       sum(k-i for i, k, _, _ in hunks))
+
