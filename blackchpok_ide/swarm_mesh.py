@@ -2234,7 +2234,9 @@ class BlackChpokChain:
             raise PermissionError("Encrypted wallet recovery required; no replacement was generated.")
         if getattr(self, "_uses_desktop_vault", False):
             vault = find_desktop_gdrive_vault()
-            if vault is not None and has_encrypted_wallet_artifacts(vault):
+            if vault is None:
+                raise PermissionError("Select and connect the existing cloud vault before wallet creation or recovery; no replacement was generated.")
+            if has_encrypted_wallet_artifacts(vault):
                 raise PermissionError("Encrypted wallet recovery required; no replacement was generated.")
         secret = secrets.token_hex(32)
         _, public_key = generate_ed25519_keypair(secret)
