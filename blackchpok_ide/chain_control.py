@@ -103,6 +103,23 @@ def make_request(key: bytes) -> dict:
     return {"body": body, "mac": _mac(key, "REQUEST", body)}
 
 
+def validate_financial_snapshot(value):
+    """Strict public-ledger summary; unavailable values must remain unknown."""
+    fields={"wallet","height","tip","local_balance_atomic","finality_verified",
+            "available_atomic","reserved_atomic","spent_ai_atomic","earned_ai_atomic",
+            "refunded_atomic","pending_atomic"}
+    if (type(value) is not dict or set(value)!=fields
+            or type(value["wallet"]) is not str or not re.fullmatch(r"chpok1[0-9a-f]{38}",value["wallet"])
+            or type(value["height"]) is not int or not 1<=value["height"]<=10_000_000
+            or type(value["tip"]) is not str or not HEX64.fullmatch(value["tip"])
+            or type(value["local_balance_atomic"]) is not int
+            or not 0<=value["local_balance_atomic"]<=21_000_000*100_000_000
+            or value["finality_verified"] is not False
+            or any(value[k] is not None for k in fields-{"wallet","height","tip","local_balance_atomic","finality_verified"})):
+        raise ValueError("Invalid unfinalized financial snapshot")
+    return dict(value)
+
+
 class ControlSession:
     def __init__(self, key: bytes):
         if type(key) is not bytes or len(key) != 32:
@@ -143,9 +160,16 @@ class ControlSession:
             if nonce in self._seen or len(self._seen) >= MAX_NONCES:
                 raise PermissionError("Replay or control request capacity exceeded.")
             self._seen[nonce] = monotonic + 2 * WINDOW + 10
-        health = validate_health(provider())
+        raw_health = provider()
+        health = validate_health(raw_health)
         result = {"protocol": PROTOCOL, "nonce": nonce,
                   "health": health, "wallet_operations_authorized": False}
+        if "financial" in raw_health:
+            financial=validate_financial_snapshot(raw_health["financial"])
+            if (health["mode"]!="LOCAL_RELAY" or health["audit"]["status"]!="PASS"
+                    or financial["height"]!=health["audit"]["block_count"]):
+                raise PermissionError("Financial snapshot requires matching audited relay")
+            result["financial"]=financial
         return {"body": result, "mac": _mac(self._key, "RESPONSE", result)}
 
 
@@ -157,14 +181,22 @@ def verify_response(key: bytes, request: dict, response: dict) -> dict:
     if type(response) is not dict or set(response) != {"body", "mac"}:
         raise PermissionError("Invalid control response.")
     body, mac = response["body"], response["mac"]
-    if (type(body) is not dict or set(body) != {"protocol", "nonce", "health", "wallet_operations_authorized"}
+    fields={"protocol", "nonce", "health", "wallet_operations_authorized"}
+    if (type(body) is not dict or set(body) not in (fields,fields|{"financial"})
             or body["protocol"] != PROTOCOL or body["nonce"] != request["body"]["nonce"]
             or body["wallet_operations_authorized"] is not False
             or not isinstance(mac, str) or not HEX64.fullmatch(mac)
             or not hmac.compare_digest(mac, _mac(key, "RESPONSE", body))):
         raise PermissionError("Invalid control response authentication.")
     health = validate_health(body["health"])
-    return dict(health, authenticated=True, wallet_operations_authorized=False)
+    result=dict(health, authenticated=True, wallet_operations_authorized=False)
+    if "financial" in body:
+        financial=validate_financial_snapshot(body["financial"])
+        if (health["mode"]!="LOCAL_RELAY" or health["audit"]["status"]!="PASS"
+                or financial["height"]!=health["audit"]["block_count"]):
+            raise PermissionError("Untrusted financial snapshot")
+        result["financial"]=financial
+    return result
 
 
 def secure_status(port: int = 39930) -> dict:
