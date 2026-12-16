@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import math
@@ -565,6 +566,13 @@ class Chat:
 # Сховище
 # ─────────────────────────────────────────────────────────────────────────────
 
+# Wallet-bound envelope; no extra credential, password or stored data key.
+_MAX_HISTORY_BYTES = 64 * 1024 * 1024
+_MAX_HISTORY_FILE = 90 * 1024 * 1024
+_HISTORY_PROTECTION = "wallet-profile-v1"
+_HISTORY_RECORD = "profile-history"
+
+
 class ChatStore:
     """Файлове сховище розмов.
 
@@ -574,8 +582,20 @@ class ChatStore:
     малює рядки, а порядок на екрані задає сама панель.
     """
 
-    def __init__(self, path: Path | None = None) -> None:
+    def __init__(self, path: Path | None = None, *, wallet_storage=None,
+                 allow_legacy_migration: bool = False) -> None:
         self.path: Path = Path(path) if path else chats_path()
+        # The host must supply a trusted, authorized local wallet storage
+        # session. Never obtain root material from a model or an RPC.
+        if wallet_storage is not None:
+            from .encrypted_wallet_storage import EncryptedWalletStorage
+            if type(wallet_storage) is not EncryptedWalletStorage:
+                raise TypeError("Expected verified local wallet storage")
+        self._wallet_storage = wallet_storage
+        self._allow_legacy_migration = allow_legacy_migration is True
+        self._legacy_history = False
+        self._protected_history = False
+        self._write_fault = False
         self.chats: list[Chat] = []
         self.active_id: str = ""
         self._save_lock = threading.Lock()
@@ -588,11 +608,34 @@ class ChatStore:
     def _load(self) -> None:
         """Load without ever replacing a damaged or unreadable history."""
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if self.path.is_symlink():
+                raise ValueError("Linked chat history")
+            with self.path.open("rb") as stream:
+                raw = stream.read(_MAX_HISTORY_FILE + 1)
+            if len(raw) > _MAX_HISTORY_FILE:
+                raise ValueError("Chat history limit exceeded")
+            data = json.loads(raw.decode("utf-8"))
+            if isinstance(data, dict) and ("protection" in data or "ciphertext" in data):
+                if (set(data) != {"protection", "ciphertext"}
+                        or data.get("protection") != _HISTORY_PROTECTION
+                        or type(data["ciphertext"]) is not str
+                        or self._wallet_storage is None):
+                    raise PermissionError("Protected history requires original wallet")
+                encrypted = base64.b64decode(data["ciphertext"], validate=True)
+                if base64.b64encode(encrypted).decode("ascii") != data["ciphertext"]:
+                    raise ValueError("Noncanonical protected history")
+                raw = self._wallet_storage.open_profile_data(
+                    "chat-history", _HISTORY_RECORD, encrypted)
+                data = json.loads(raw.decode("utf-8"))
+                self._protected_history = True
+            else:
+                if len(raw) > _MAX_HISTORY_BYTES:
+                    raise ValueError("Legacy history limit exceeded")
+                self._legacy_history = True
         except FileNotFoundError:
             self._storage_fault=self.path.is_symlink()
             return
-        except (OSError,ValueError,RecursionError):
+        except Exception:
             self._storage_fault=True
             LOG.warning("Chat storage requires recovery; original retained")
             return
@@ -633,6 +676,18 @@ class ChatStore:
     def storage_fault(self) -> bool:
         return self._storage_fault
 
+    @property
+    def protection_status(self) -> str:
+        if self._storage_fault:
+            return "read_fault"
+        if self._write_fault:
+            return "write_blocked"
+        if self._protected_history:
+            return "encrypted"
+        if self._legacy_history or self._wallet_storage is None:
+            return "legacy"
+        return "pending"
+
     def _save_sync(self) -> bool:
         """Persist only if the existing history was successfully loaded."""
         if self._storage_fault:
@@ -645,6 +700,21 @@ class ChatStore:
         }
         tmp = None
         try:
+            if self.path.is_symlink():
+                raise PermissionError("Linked history destination")
+            if self._wallet_storage is not None:
+                if self._legacy_history and not self._allow_legacy_migration:
+                    raise PermissionError("Explicit history migration required")
+                raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"),
+                                 default=str).encode("utf-8")
+                if len(raw) > _MAX_HISTORY_BYTES:
+                    raise ValueError("Chat history limit exceeded")
+                encrypted = self._wallet_storage.seal_profile_data(
+                    "chat-history", _HISTORY_RECORD, raw)
+                payload = {"protection": _HISTORY_PROTECTION,
+                           "ciphertext": base64.b64encode(encrypted).decode("ascii")}
+            elif self._protected_history:
+                raise PermissionError("Protected history cannot downgrade")
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
                     dir=self.path.parent,prefix=".chpok-chat-",delete=False) as stream:
@@ -654,9 +724,13 @@ class ChatStore:
                 os.fsync(stream.fileno())
             durable_io.publish_staged(tmp,self.path,replace=True)
             durable_io.sync_directory(self.path.parent)
+            self._protected_history = self._wallet_storage is not None
+            self._legacy_history = not self._protected_history
+            self._write_fault = False
             return True
-        except OSError as exc:
-            LOG.warning("Не вдалось зберегти чати: %s", exc)
+        except Exception:
+            self._write_fault = True
+            LOG.warning("Chat history save refused or failed; recovery may be required")
             return False
         finally:
             if tmp is not None:
