@@ -399,6 +399,10 @@ class CodeEditor(tk.Frame):
                 if self.text.compare(end, ">", "end-1c"):
                     end = "end-1c"
                 self.text.replace(start, end, "".join(new_lines[j:m]))
+            if self.get_text() != delta.after:
+                # Defensive fallback: never leave a partial display mutation.
+                self.set_text(current)
+                return False
             # A disk refresh must not make the older disk revision undoable.
             self.text.edit_reset()
             self.text.edit_modified(False)
@@ -420,8 +424,8 @@ class CodeEditor(tk.Frame):
             if k > i:
                 anchor = min(last, j+1)
                 self._agent_delta_marks[anchor] = "±" if m > j else "−"
-                if m == j:
-                    self.text.tag_add("agent_deleted_anchor", f"{anchor}.0", f"{anchor}.end")
+                # Deleted text no longer exists in the editable document.
+                # Mark the gutter anchor red, not an unrelated surviving line.
         self.text.tag_raise("agent_patch_hl")
         self.text.tag_lower("agent_patch_hl", "sel")
         self.text.tag_lower("agent_deleted_anchor", "sel")
