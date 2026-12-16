@@ -1266,7 +1266,8 @@ class LLMClient:
             return self._chat_embedded(messages, tools=tools,
                                        temperature=temperature,
                                        max_tokens=max_tokens,
-                                       stream_callback=stream_callback)
+                                       stream_callback=stream_callback,
+                                       known_tools=known_tools)
         if self.style == provider_adapters.ANTHROPIC:
             return self._chat_anthropic(messages, tools=tools,
                                         temperature=temperature,
@@ -1363,6 +1364,7 @@ class LLMClient:
         temperature: float | None = None,
         max_tokens: int | None = None,
         stream_callback: Callable[[str], None] | None = None,
+        known_tools: Iterable[str] | None = None,
     ) -> ChatResult:
         """Запит до власного рушія (llama.dll у цьому ж процесі).
 
@@ -1381,6 +1383,7 @@ class LLMClient:
                 tools=tools,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                known_tools=known_tools,
                 # Тайм-аут із налаштувань МУСИТЬ доходити до рушія: без нього
                 # діяла типова стеля 600 с, і одна застрягла генерація
                 # тримала потік агента десять хвилин (заміряно

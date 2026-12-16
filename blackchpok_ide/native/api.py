@@ -291,7 +291,8 @@ class NativeRuntime:
                  timeout: float = DEFAULT_TIMEOUT,
                  on_text: Callable[[str], None] | None = None,
                  should_stop: Callable[[], bool] | None = None,
-                 expected_model: str | None = None) -> dict[str, Any]:
+                 expected_model: str | None = None,
+                 known_tools: Iterable[str] | None = None) -> dict[str, Any]:
         """Згенерувати відповідь (блокуюче) з тайм-аутом і телеметрією.
 
         Тайм-аут справді діє: він перетворюється у ``should_stop``, який
@@ -312,7 +313,8 @@ class NativeRuntime:
         try:
             with self._dispatch_guard(expected_model):
                 result = self.engine.generate(messages, params=settings, tools=tools,
-                                             on_text=on_text, should_stop=_stop)
+                                             on_text=on_text, should_stop=_stop,
+                                             known_tools=known_tools)
             if not settings.isolated_context:
                 self._generation = result
             payload = {

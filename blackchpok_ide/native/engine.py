@@ -1123,12 +1123,14 @@ class NativeEngine:
                  on_text: Callable[[str], None] | None = None,
                  on_reasoning: Callable[[str], None] | None = None,
                  should_stop: Callable[[], bool] | None = None,
-                 stop: tuple[str, ...] | None = None) -> GenerationResult:
+                 stop: tuple[str, ...] | None = None,
+                 known_tools: Iterable[str] | None = None) -> GenerationResult:
         """Згенерувати відповідь (блокуюче); токени йдуть у ``on_text``."""
         with self._lock:
             result=GenerationResult(model=self.model_path,finish_reason="incomplete")
             stream=self.generate_stream(messages,params=params,tools=tools,
-                                        should_stop=should_stop,stop=stop)
+                                        should_stop=should_stop,stop=stop,
+                                        known_tools=known_tools)
             try:
                 for chunk in stream:
                     if chunk.text:

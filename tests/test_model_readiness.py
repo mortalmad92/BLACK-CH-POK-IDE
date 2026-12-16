@@ -1208,6 +1208,39 @@ class ContextTelemetryBoundaryTests(unittest.TestCase):
 
 
 class NativeTerminalBoundaryTests(unittest.TestCase):
+    def test_blocking_client_preserves_full_lazy_registry_to_native_runtime(self):
+        from blackchpok_ide import llm_client
+        from blackchpok_ide.native import bridge, api
+        with tempfile.TemporaryDirectory() as folder:
+            model = str(Path(folder) / "fixture.gguf")
+            known = ["read_file", "edit_file"]
+            schemas = [{"type": "function", "function": {"name": "read_file"}}]
+            stats = SimpleNamespace(to_dict=lambda: {})
+            fake = SimpleNamespace(_lock=threading.RLock(), model_path=model,
+                                   generate=Mock(return_value=SimpleNamespace(
+                                       text="", tool_calls=[{"id": "fixture", "type": "function",
+                                           "function": {"name": "edit_file", "arguments": "{}"}}],
+                                       finish_reason="tool_calls", stats=stats, model=model)))
+            runtime = api.NativeRuntime(manager=Mock(), engine=fake)
+            client = llm_client.LLMClient("native://blackchpok", model=model)
+            with patch.object(bridge, "_ensure_loaded", return_value=runtime):
+                result = client.chat([{"role": "user", "content": "inspect"}],
+                                     tools=schemas, known_tools=known)
+            self.assertEqual(fake.generate.call_args.kwargs["known_tools"], known)
+            self.assertEqual(fake.generate.call_args.kwargs["tools"], schemas)
+            self.assertEqual(result.tool_calls[0]["function"]["name"], "edit_file")
+
+    def test_blocking_engine_forwards_registry_to_stream_parser(self):
+        from blackchpok_ide.native import engine
+        native = engine.NativeEngine()
+        known = ["read_file", "edit_file"]
+        def chunks(*args, **kwargs):
+            self.assertEqual(kwargs["known_tools"], known)
+            yield engine.StreamChunk(done=True, finish_reason="stop")
+        with patch.object(native, "generate_stream", side_effect=chunks) as stream:
+            native.generate("fixture", known_tools=known)
+        stream.assert_called_once()
+
     def test_blocking_native_timeout_and_incomplete_status_never_release_tools(self):
         from blackchpok_ide.native import bridge
         call={"id":"a","function":{"name":"read_file","arguments":"{}"}}

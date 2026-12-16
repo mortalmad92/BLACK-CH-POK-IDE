@@ -215,6 +215,7 @@ def chat(
     should_stop: Callable[[], bool] | None = None,
     timeout: float | None = None,
     require_loaded: bool = False,
+    known_tools: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """Блокуюча генерація у форматі відповіді OpenAI.
 
@@ -248,6 +249,7 @@ def chat(
         should_stop=should_stop,
         timeout=float(timeout) if timeout and timeout > 0 else 0.0,
         expected_model=identity,
+        known_tools=known_tools,
     )
     text = payload_in.get("text") or ""
     text, reasoning = _split_thinking(text)
