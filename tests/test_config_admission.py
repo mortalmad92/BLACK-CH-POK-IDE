@@ -75,6 +75,20 @@ class TestConfigAdmission(unittest.TestCase):
         self.assertEqual(Settings.from_dict({"ui": {"residence_country": "UA"}})
                          .ui.residence_country, "")
 
+    def test_privacy_research_has_explicit_unknown_fallback(self):
+        from blackchpok_ide.config import RESIDENCE_COUNTRIES, regional_privacy_research_key
+        from blackchpok_ide import i18n
+        groups = {"UA": "ua", "PL": "eu", "GB": "gb", "US": "us",
+                  "CA": "ca", "AU": "au", "BR": "br", "JP": "jp", "NZ": "nz"}
+        for country, suffix in groups.items():
+            self.assertEqual(regional_privacy_research_key(country), "privacy.region." + suffix)
+        for country in RESIDENCE_COUNTRIES:
+            key = regional_privacy_research_key(country)
+            for lang in ("uk", "en"):
+                self.assertNotEqual(i18n.tr(key, target_lang=lang), key)
+        for invalid in ("ZZ", "", None, 123, "IN"):
+            self.assertEqual(regional_privacy_research_key(invalid), "privacy.region.unknown")
+
     def test_regional_research_is_notice_only_and_unknown_is_explicit(self):
         from blackchpok_ide.config import regional_research_key, REGIONAL_RESEARCH_DATE
         from blackchpok_ide import i18n
