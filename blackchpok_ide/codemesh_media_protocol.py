@@ -230,3 +230,50 @@ class MediaRequest:
     @cached_property
     def digest(self):
         return commitment("media-request-v1",asdict(self))
+
+# Bounded local video candidate profile. Deliberately not admitted by the
+# image-only v1 wire/service; old commitments and limits remain unchanged.
+MAX_VIDEO_FRAMES = 32
+MAX_VIDEO_SIDE = 512
+MAX_VIDEO_PIXELS = 8 * 1024 * 1024
+MAX_VIDEO_BYTES = 8 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class VideoTask:
+    """Local preview generation contract; no network or spending authority."""
+    modality: str
+    model: str
+    adapter: str
+    prompt_digest: str
+    width: int
+    height: int
+    frames: int
+    fps: int
+    steps: int
+    max_output_bytes: int
+    reference: MediaRef | None = None
+
+    def __post_init__(self):
+        if self.modality not in ("text_to_video", "image_to_video"):
+            raise ValueError("Unsupported local video profile")
+        for value in (self.model, self.adapter, self.prompt_digest):
+            digest_value(value)
+        integer(self.width, 1, MAX_VIDEO_SIDE)
+        integer(self.height, 1, MAX_VIDEO_SIDE)
+        integer(self.frames, 2, MAX_VIDEO_FRAMES)
+        integer(self.fps, 1, 60)
+        integer(self.steps, 1, 100)
+        integer(self.max_output_bytes, 1, MAX_VIDEO_BYTES)
+        if self.width * self.height * self.frames > MAX_VIDEO_PIXELS:
+            raise ValueError("Video decoded pixel budget exceeded")
+        if self.modality == "image_to_video":
+            if type(self.reference) is not MediaRef:
+                raise ValueError("Exact PNG reference required")
+        elif self.reference is not None:
+            raise ValueError("Unexpected video reference")
+
+    @cached_property
+    def digest(self):
+        return commitment("local-video-task-v1", asdict(self))
+
