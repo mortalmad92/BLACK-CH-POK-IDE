@@ -381,6 +381,11 @@ class ProjectResultHostTests(unittest.TestCase):
         self.tabs.select.assert_called_once_with("existing")
         self.assertEqual(self.path.read_text(encoding="utf-8"), self.recorded)
 
+    def test_live_scope_uses_settings_and_rejects_previous_workspace(self):
+        self.assertTrue(self.window._project_result_scope_current(self.scope))
+        self.window.settings.workspace = self.workspace / "different"
+        self.assertFalse(self.window._project_result_scope_current(self.scope))
+
     def test_scoped_tool_and_done_events_reject_old_turn_or_other_chat(self):
         import queue
         from blackchpok_ide.agent import AgentEvent, AgentRunner
