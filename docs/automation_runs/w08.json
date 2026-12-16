@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "team_id": "blackchpok-maxdev-v1",
+  "worker_key": "w08",
+  "assignment_id": "blackchpok-maxdev-v1-w08-g1",
+  "generation": 1,
+  "branch": "automation/w08-capacity-freshness",
+  "task_id": "AUTO-W08-ATOMIC-CANDIDATE-COMPLETION",
+  "roadmap_ids": [
+    "S2",
+    "GPU-05",
+    "GPU-16",
+    "QA-01"
+  ],
+  "rationale": "BackgroundExecutor currently checks stop and subsequently publishes success without atomic ordering against owner demand or accepted cancel. Fence success at actual backend release and terminal state publication; avoid claiming canceled work succeeded.",
+  "dependencies": [
+    "w08-capacity-freshness-01"
+  ],
+  "scope_paths": [
+    "blackchpok_ide/provider_admission.py",
+    "blackchpok_ide/codemesh_background.py",
+    "tests/test_provider_admission.py"
+  ],
+  "overlap": "No peer receipt lists these paths; prior W08 batch remains predecessor.",
+  "lease": null,
+  "ready_batches": [
+    {
+      "batch_id": "w08-capacity-freshness-01",
+      "task_id": "AUTO-W08-CAPACITY-FRESHNESS",
+      "roadmap_ids": [
+        "S2",
+        "GPU-04",
+        "GPU-06",
+        "GPU-16",
+        "QA-01"
+      ],
+      "base_sha": "5687be97c5a532357446bd6867132468ee27da93",
+      "source_sha": "5ceb853913aa5a4f5b5c804cbd7e36c0b9d87562",
+      "predecessor_batches": [],
+      "dependency_batches": [],
+      "dependencies": [
+        "a3a91a94b97a822dfda0e0086c7aad0ba2e3c94e"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/codemesh_capacity.py",
+        "blackchpok_ide/provider_admission.py",
+        "tests/test_provider_admission.py"
+      ],
+      "behavior": "Stalled CPU observation expires at the same configured lifetime as admission, drops obsolete readings, and resets continuous idle streak. Fresh observation cannot revive a remote lease that crossed expiry without polling. Owner demand, bad observations and stop deny admission and request cancellation; the occupied slot persists until actual backend completion.",
+      "checks": {
+        "remote_sha": "verified branch readback",
+        "diff": "three production/test paths plus initial receipt verified",
+        "focused": "12/12 unittest cases passed (including five new regressions) on Linux Python 3.13.5 in isolated harness; all three changed file Git blob SHAs matched the published source; package initialization and unrelated protocol dependencies not loaded, exact integer validator extracted unchanged",
+        "compile": "py_compile all three changed files passed",
+        "full_checkout": "unavailable: container DNS cannot resolve github.com",
+        "full_suite": "not run; coordinator integration CI required",
+        "physical_gpu_model_wan": "not run; synthetic CPU admission only"
+      },
+      "integration": "Integrate exact code source SHA with coordinator checkpoint; run normal provider admission suite in full package and required cross-platform CI. No new gate policy, public listener, GPU approval or settlement activation.",
+      "next_action": "Inspect actual trusted runtime capacity/admission consumer wiring and choose the next independent ready S2 prerequisite; avoid model readiness or transport work owned by peers."
+    },
+    {
+      "batch_id": "w08-atomic-candidate-completion-02",
+      "task_id": "AUTO-W08-ATOMIC-CANDIDATE-COMPLETION",
+      "roadmap_ids": [
+        "S2",
+        "GPU-05",
+        "GPU-16",
+        "QA-01"
+      ],
+      "base_sha": "8aa15e5e0ab0ffbb7f061755eb2a831b0515da19",
+      "source_sha": "17338d28d72c0342b96a31eb1d3b8d7e213e09a1",
+      "predecessor_batches": [
+        "w08-capacity-freshness-01"
+      ],
+      "dependency_batches": [
+        "w08-capacity-freshness-01"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/provider_admission.py",
+        "blackchpok_ide/codemesh_background.py",
+        "tests/test_provider_admission.py"
+      ],
+      "behavior": "CodeMesh background executor linearizes completion against accepted cancellation/stop, deadline and owner-first admission; gate atomically checks the exact returned lease and resource freshness before releasing. Late stop/demand/expiry cannot publish a successful candidate. A pre-backend exception releases the never-started slot; an exception after backend entry still fences owner access until trusted termination confirmation. No payment or quality acceptance implied.",
+      "checks": {
+        "remote_sha": "Verified live branch head and exact Git blobs of all 3 changed files plus unchanged capacity module",
+        "diff": "Verified predecessor-to-source comparison; only 3 code/test files and own lease receipt changed",
+        "focused": "19/19 admission/capacity/candidate tests passed on 825992d (Linux Python 3.13.5 isolated harness). After test-only refinement, 8/8 candidate tests passed on final 17338d; remaining 13 cases and production blobs unchanged. All executed changed file Git blob SHAs matched source, plus unchanged capacity module. Harness omitted package init and extracted unchanged RemoteRequest and relevant protocol helpers/constants.",
+        "compile": "py_compile changed production files and test module passed; refined tests compiled again",
+        "full_checkout": "unavailable: container DNS cannot resolve github.com; GitHub connector used for CAS publication",
+        "full_package_ci": "not run; coordinator must run full package tests and exact-source integration CI",
+        "physical_gpu_model_wan": "not run; synthetic fixture only"
+      },
+      "integration": "Integrate after predecessor w08-capacity-freshness-01. Pin this exact source; new OwnerFirstAdmission.complete_remote is used only by background code executor; no wire contract, disclosure authority, settlement, media execution or production activation changed. Test through regular provider admission group and CodeMesh integration.",
+      "next_action": "Inspect durable job-claim and queue admission recovery for code service, or apply the same completion fence to media after confirming scope and dependencies; continue independent ready S2 work first."
+    }
+  ],
+  "next_action": "Inspect durable job-claim and queue admission recovery for code service, or apply the same completion fence to media after confirming scope and dependencies; continue independent ready S2 work first."
+}
