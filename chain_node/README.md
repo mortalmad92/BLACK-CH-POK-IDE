@@ -108,3 +108,6 @@ Both extracted clients include the same service_review verifier. A valid
 review receipt requires the retained challenge and public content, provider
 signature and separately approved recipient signature. Batch duplicate checks
 are in memory only; durable settlement and consensus remain separate gates.
+
+## Isolated device-bound settlement review
+`light_settlement_review.SettlementReview` validates a pinned verifier's signed opaque device lease, registered wallet and independently retained public delivery proof, deduplicates devices/services/receipts and closes each synthetic minute atomically in a separate SQLite database. Exact replay returns the previous allocation without writing a new credit. No hardware verifier, real attestation, consensus, global anti-Sybil guarantee, rollback defense or wallet mutation is provided. The trusted operator must supply a complete batch and separate recipient roster. This is an offline test API, not live RPC.

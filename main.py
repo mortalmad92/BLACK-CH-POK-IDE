@@ -144,6 +144,7 @@ def run_selftest() -> int:
     # other systems must never attempt to download a Windows executable.
     from unittest.mock import patch
     with patch.object(rt, "managed_engine_download_supported", return_value=True), \
+            patch.object(rt.platform, "system", return_value="Windows"), \
             patch.object(rt, "_is_arm64", return_value=False):
         assets, _tried = rt.plan_engine_install(profile, releases=releases)
     check("вибір збірки рушія (синтетичний Windows-каталог)", bool(assets),
