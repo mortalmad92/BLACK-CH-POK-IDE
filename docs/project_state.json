@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-16T20:15:36Z",
-  "last_code_sha": "339122c619e0a0b209393132d0df055da4de7ef9",
+  "updated_at": "2026-12-16T20:25:50Z",
+  "last_code_sha": "7a6bc3b266b852d2557e8790a6261c05ed8b4508",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -3271,6 +3271,110 @@
       "skips": null,
       "observed_at": "2026-12-16T20:15:36Z",
       "summary": "Explicit invalid native batches reject rather than partially dispatch; one bounded recovery with registered-schema feedback; one parser and two runner regression methods authored. No live model or new integrated tests executed locally."
+    },
+    {
+      "id": "regression-ci-01baa0a",
+      "kind": "ci",
+      "subject_sha": "01baa0ad1bf6ca2b3952c7abb185ff1ec59bd830",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49894837953",
+      "scope": [
+        "IDE-01",
+        "IDE-02",
+        "IDE-05",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Linux",
+        "Windows"
+      ],
+      "environment": "CodeMesh review baseline jobs full-regression and platform-runtime",
+      "outcome": "failed",
+      "skips": 1,
+      "observed_at": "2026-12-16T20:25:50Z",
+      "summary": "Linux full discovery 1733 tests, one error and one skip; Windows and Linux window smoke referenced retired live_studio pane; failing blocking-client fixture used Mock as model path. Corrections published in e447eda, rerun pending."
+    },
+    {
+      "id": "chat-regression-581dc04",
+      "kind": "implementation",
+      "subject_sha": "581dc042aba82fe01726a9030ab234fbef54a4a0",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/581dc042aba82fe01726a9030ab234fbef54a4a0",
+      "scope": [
+        "IDE-02",
+        "IDE-04",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published GitHub source changes and regression authoring; no physical acceptance",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T20:25:50Z",
+      "summary": "Stream and final display sanitization, reject raw fallback; three regression methods authored, actual local-model run pending."
+    },
+    {
+      "id": "account-route-b52f6a2",
+      "kind": "implementation",
+      "subject_sha": "b52f6a2eb05f5e4ff458b0e0c249c8bda15d8beb",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/b52f6a2eb05f5e4ff458b0e0c249c8bda15d8beb",
+      "scope": [
+        "SEC-01",
+        "CHAIN-01",
+        "CHAIN-04",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published GitHub source changes and regression authoring; no physical acceptance",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T20:25:50Z",
+      "summary": "Authenticated window request to single chain owner; wallet and chat local read-only view only, no spend/owner management/global send enabled."
+    },
+    {
+      "id": "health-e447eda",
+      "kind": "implementation",
+      "subject_sha": "e447eda29ef497077702bf4d14d8e6b28a4cf656",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/e447eda29ef497077702bf4d14d8e6b28a4cf656",
+      "scope": [
+        "CHAIN-01",
+        "IDE-01",
+        "IDE-08",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published GitHub source changes and regression authoring; no physical acceptance",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T20:25:50Z",
+      "summary": "Shared health projection, redacted startup codes; corrected model mock and embedded Studio smoke for actual inline layout. New tests not yet verified."
+    },
+    {
+      "id": "account-7a6bc3b",
+      "kind": "implementation",
+      "subject_sha": "7a6bc3b266b852d2557e8790a6261c05ed8b4508",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/7a6bc3b266b852d2557e8790a6261c05ed8b4508",
+      "scope": [
+        "SEC-01",
+        "CHAIN-01",
+        "CHAIN-04",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published GitHub source changes and regression authoring; no physical acceptance",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T20:25:50Z",
+      "summary": "Additional read-only login/owner proof and dispatch regressions, optional window failure containment, startup diagnostics. Real Drive/TOTP/Windows acceptance not observed."
     }
   ],
   "requirements": [
@@ -4377,14 +4481,14 @@
     },
     {
       "id": "NEXT-MODEL-CONTEXT-EVIDENCE",
-      "title": "BlackChpok — контекст моделі",
+      "title": "Phase 1 continuation — NEUROMESH long-chat and cache lifecycle",
       "status": "review",
       "scope": [
         "S1",
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Verify long-chat PR CI, then measure paraphrase retrieval, conflicting decisions, large transcripts and sustained 16k/32k usage on target systems.",
+      "next_action": "Immediately after local tool/chat fixes: trace NEUROMESH persistence and bounded retrieval, token budgeting, durable history, exact tool outcomes, chat/project isolation, repeated KV resets, safe idle unload/reload and RAM/VRAM/embedding release. Prove repeated 16k/32k context rollover, remembered constraints and early facts, changed decisions, crash/restart and real resource measurements; no wallet/Chain dependencies.",
       "blocker": "",
       "evidence_ids": [
         "local-transcript-c2b0d70"
@@ -4635,11 +4739,14 @@
         "IDE-08",
         "QA-01"
       ],
-      "next_action": "Verify exact-head blockchain/UI CI and physical OWNER/MEMBER QR/TOTP/Drive; exercise personal and explicit treasury transfers using disposable fixtures only. Finish member/owner session lifetimes, asynchronous send/enrollment, atomic wallet mutation and recovery. Preserve legacy ledger and keys; no production migration.",
-      "blocker": "Explicit signing routes and QR/broadcast fixes published; integrated tests and physical GUI pending. Legacy treasury-address users without an independent MEMBER wallet require deliberate recovery/migration, not automatic identity replacement. Backend chat legacy signature format, OS ACLs and full session concurrency still open.",
+      "next_action": "DEFERRED until Phase 1 local agent and NEUROMESH acceptance. Verify exact-head authenticated read-only account windows, full MEMBER/OWNER login and status, Drive/QR/TOTP, then finish permitted cabinet operations and global chat without second writer or weakened authorization.",
+      "blocker": "Read-only account route and shared diagnostics published; full cabinet, send and owner controls unfinished. Actual Drive/TOTP, existing ledger and Windows acceptance pending; no live activation.",
       "evidence_ids": [
         "security186-owner-member-implementation",
-        "security187-explicit-signing"
+        "security187-explicit-signing",
+        "account-route-b52f6a2",
+        "health-e447eda",
+        "account-7a6bc3b"
       ],
       "affected_paths": [
         "blackchpok_ide/wallet_dialog.py",
@@ -4647,7 +4754,13 @@
         "tests/test_owner_authorization.py",
         "tests/test_crypto_ui.py",
         "blackchpok_ide/swarm_mesh.py",
-        "tests/test_2fa_binding_protocol.py"
+        "tests/test_2fa_binding_protocol.py",
+        "blackchpok_ide/chain_control.py",
+        "blackchpok_ide/chain_server.py",
+        "blackchpok_ide/chain_supervisor.py",
+        "blackchpok_ide/swarm_p2p.py",
+        "blackchpok_ide/header_bar.py",
+        "tests/test_chain_supervisor.py"
       ]
     },
     {
@@ -4913,7 +5026,7 @@
     },
     {
       "id": "LOCAL-TOOL-RELIABILITY",
-      "title": "Local model tool-call reliability",
+      "title": "Phase 1 — Local Only agent, chat and tools",
       "status": "review",
       "scope": [
         "IDE-02",
@@ -4922,12 +5035,15 @@
         "QA-01",
         "S1"
       ],
-      "next_action": "Check exact-head CI for nine new regression methods; test real Qwen2.5-Coder-14B and Qwen3-Coder-Next tool discovery, point edits, read/write/verify, malformed protocol recovery and cancellation on Windows. Continue audit of argument schemas, tool-result history, IDs, and context budget; do not weaken permissions or fake model success.",
-      "blocker": "Live local model, GPU and full checkout unavailable in this environment; new CI not completed. Previous consolidated runtime suite passed but physical Windows desktop smoke remains blocked by AMSI.",
+      "next_action": "FIRST: verify exact-head CI, fix regressions, reproduce raw JSON leakage across stream/final/history and verify real local tool discovery, exact schema, Global Point Edit/reread/check, cancel/restart/queue/Guardian. Then complete NEXT-MODEL-CONTEXT-EVIDENCE and local NEUROMESH/cache lifecycle (same phase) before wallet/Chain/subagents. Follow local-first roadmap.",
+      "blocker": "Actual local-model/GPU/Windows session unavailable here; latest CI pending; separate WindowsDesktopSmoke previously blocked by AMSI. No phase acceptance until live evidence.",
       "evidence_ids": [
         "native-tool-recovery-4080538",
         "native-tool-recovery-5f40a13",
-        "native-tool-recovery-339122c"
+        "native-tool-recovery-339122c",
+        "regression-ci-01baa0a",
+        "chat-regression-581dc04",
+        "health-e447eda"
       ],
       "affected_paths": [
         "blackchpok_ide/llm_client.py",
@@ -4940,7 +5056,11 @@
         "blackchpok_ide/agent.py",
         "tests/test_model_readiness.py",
         "tests/test_tool_protocol.py",
-        "tests/test_runner_loop.py"
+        "tests/test_runner_loop.py",
+        "blackchpok_ide/response_engine.py",
+        "blackchpok_ide/chat_panel.py",
+        "tests/test_chat_activity_view.py",
+        "tools/ide_startup_smoke.py"
       ]
     }
   ],
@@ -5123,10 +5243,37 @@
         "docs/TEST_SUITES.md"
       ],
       "note": "Pass 188 portable build and process-kill gate; pass 189 retires persistent peer endpoints, redacts discovery CLI, and offers password-confirmed first wallet setup. Latest integrated tests pending, no physical or live monetary/network acceptance. Pass 190 adds pinned synthetic device lease validation, independently verified public delivery and capped atomic minute rehearsal, plus volatile scoped relay tickets; fixes prior point-edit/TLS test fixtures and installer selftest platform. Latest tests not yet accepted; local Git DNS unavailable. Pass 191 fixes isolated Chain imports, SQLite sidecars and Windows pip UTF-8, adds signed scoped synthetic debit/credit ledger and endpoint-only ChaCha20-Poly1305 frames with direction keys and replay limits. Previous checkpoint 7/10 CI successful; 804 runtime tests OK with 8 skipped, native Windows desktop smoke blocked by unavailable AMSI. Separate Chain fix push 49735227941 successful; latest tests pending. No live activation. Pass 192: checkpoint 191 CI 9/10, runtime 805 tests passed with 8 skips, only actual Windows desktop AMSI gate failed. Hybrid handshake commit 1a3dcdd standalone run 49737136280 succeeded in seven jobs; 39 tests per OS/Python combination, actual ML-KEM/ML-DSA roundtrip and negative tests passed without skips in all six combinations. Added rotating opaque rendezvous, explicit interactive synthetic transfer CLI on both launchers, and bounded wire/socketpair integration. Latest revisions not yet confirmed. No activation. Pass 193: challenge-bound durable device leases required before simulated allocation; overlapping device/service leases rejected, consumed challenge signature rechecked and local revocation lock held across settlement. Relay quotas serialized. Actual hybrid connected-stream adapter and dedicated two-relay socketpair test authored; restricted pinned TPM RSASSA/SHA-256 quote candidate binds fresh challenge and exact approved PCR values, synthetic RSA fixtures only. Initial Chain push run 49738110028 passed all three OS jobs with 21 tests each, all four admission tests passed. Later changes pending CI, no hardware or WAN acceptance. Local git DNS failure reconfirmed. Pass 194: owner explicitly directs real Stable IDE/Chain/Light release, not synthetic wallets as product. Existing ledger durability and uncertain-write fence, actual chat/task/settings publication and corruption preservation, pending transaction no-drop guard, RAM-only user transit and opt-in two encrypted public slots at 60 seconds. New code CI pending; power-cut, canonical network and unified subagent recovery still open. See roadmap §5.2. Pass 195: indexed reward audit, bounded exact signature reuse and benchmark, concurrent Light Node requests, durable queue flush fixes and TPM-independent existing-funds claim contract (no live escrow). At 2c4f3e6 standalone Chain PR/push and CodeMesh passed; Agent runtime had two chat publication fixture failures and native AMSI blocker. Pass 196: independent Chain child, parent pipe, bounded restart, authenticated status badge, owner-encrypted two-path RAM fragments with idle expiry and opt-in pinned private TCP adapter, up to four alternate public checkpoint peers. Chat publication tests updated to actual durable primitive; new tests authored, exact-head CI not confirmed. Local git DNS unavailable. See §5.3; no production activation or claim of all-subagent recovery. Pass 197: owner mandates existing-module completion, no new source/test file except documented necessity. Reviewed full tree 519 blobs/444 source-test files and selected major entry points, not exhaustive line-by-line; fixed existing test manifest at 8217818 (67/67 exact paths). Ordered ST-00–09 integration and provisional measurable budgets in §8.3; no new files, no measured performance or readiness increase. Latest full CI not confirmed; DNS prevents local full checkout. Keep existing security gates."
+    },
+    {
+      "work_item": "LOCAL-TOOL-RELIABILITY",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/response_engine.py",
+        "blackchpok_ide/chat_panel.py",
+        "tests/test_chat_activity_view.py",
+        "tests/test_model_readiness.py",
+        "tools/ide_startup_smoke.py"
+      ],
+      "note": "Chat protocol display fixes and CI fixture corrections published in 581dc04/e447eda. Real streaming, valid user-requested JSON preservation and full tool lifecycle must be verified; then local NEUROMESH and cache lifecycle."
+    },
+    {
+      "work_item": "OWNER-MEMBER-CABINETS",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/chain_control.py",
+        "blackchpok_ide/chain_server.py",
+        "blackchpok_ide/swarm_p2p.py",
+        "blackchpok_ide/chain_supervisor.py",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/header_bar.py",
+        "blackchpok_ide/wallet_dialog.py",
+        "tests/test_chain_supervisor.py"
+      ],
+      "note": "b52f6a2/e447eda/7a6bc3b: read-only account window route and shared health diagnostics, no owner management/send or production authorization. Deferred by owner until local agent phase accepted."
     }
   ],
   "coordination": {
-    "expected_ref": "339122c619e0a0b209393132d0df055da4de7ef9",
+    "expected_ref": "7a6bc3b266b852d2557e8790a6261c05ed8b4508",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -5558,6 +5705,6 @@
     "evidence_ids": [
       "ci-pr31-merge"
     ],
-    "note": "Verified historical integration baseline only. PR #51 consolidated runtime suite passed with 8 skips; separate WindowsDesktopSmoke failed due to unavailable AMSI. New local tool-call candidate requires exact-head CI and real-model acceptance."
+    "note": "Historical successful baseline only. CodeMesh baseline 01baa0a failed Linux full discovery (1733 tests, 1 error, 1 skip) and Linux/Windows window smoke; corrections published, exact-head CI pending. At 7a6bc3b Project handoff workflow passed, 9 workflows pending/queued. Local-first phase remains unaccepted; AMSI and actual local model/GPU gates open."
   }
 }
