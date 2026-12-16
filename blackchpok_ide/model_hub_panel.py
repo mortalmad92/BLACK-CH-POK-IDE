@@ -438,7 +438,24 @@ class ModelHubPanel(ttk.Frame):
                 pass
         self._search_after = self.after(450, self.start_search)
 
+    def _retire_search(self) -> None:
+        if self._search_after:
+            try:
+                self.after_cancel(self._search_after)
+            except (tk.TclError, ValueError):
+                pass
+            self._search_after = None
+        job = self.search_job
+        self.search_job = None
+        if job is not None:
+            job.cancel()
+
     def start_search(self) -> None:
+        self._retire_search()
+        self._selected = None
+        self.results.delete(*self.results.get_children(""))
+        self.hits.clear()
+        self._on_select()
         query = self.query.get().strip()
         if len(query) < 2:
             self._set_status("Введи хоча б два символи назви моделі.")
@@ -447,16 +464,11 @@ class ModelHubPanel(ttk.Frame):
         if not sources:
             self._set_status("Обери хоча б одне джерело.")
             return
-        if self.search_job is not None and self.search_job.running:
-            self.search_job.cancel()
-
-        self.results.delete(*self.results.get_children(""))
-        self.hits.clear()
         self._set_status(f"Шукаю «{query}» у {len(sources)} джерелах…")
         self.sources_note.configure(text="")
         job = hub.SearchJob(query, sources, limit=12)
-        job.start()
         self.search_job = job
+        job.start()
         threading.Thread(target=self._collect_search, args=(job,), daemon=True).start()
 
     def _collect_search(self, job: hub.SearchJob) -> None:
@@ -470,7 +482,7 @@ class ModelHubPanel(ttk.Frame):
         що частина джерел не відповіла, і звільняємо потік.
         """
         deadline = time.monotonic() + SEARCH_DEADLINE_S
-        while True:
+        while self.search_job is job:
             try:
                 source, hits, error = job.results.get(timeout=0.3)
             except Exception:  # noqa: BLE001 - queue.Empty
@@ -479,20 +491,27 @@ class ModelHubPanel(ttk.Frame):
                 if time.monotonic() > deadline:
                     LOG.warning("Пошук моделей не завершився за %s с — "
                                 "показую те, що встигло прийти", SEARCH_DEADLINE_S)
-                    self._ui(self._note_error, "пошук",
+                    self._ui(self._search_callback, job, self._note_error, "пошук",
                              f"частина джерел не відповіла за "
                              f"{int(SEARCH_DEADLINE_S)} с")
                     break
                 continue
             if error:
-                self._ui(self._note_error, source, error)
+                self._ui(self._search_callback, job, self._note_error, source, error)
                 continue
             for hit in hits:
-                self._ui(self._add_hit, hit)
+                self._ui(self._search_callback, job, self._add_hit, hit)
+        self._ui(self._search_callback, job, self._finish_search)
+
+    def _search_callback(self, job, callback, *args) -> None:
+        if self.search_job is job:
+            callback(*args)
+
+    def _finish_search(self) -> None:
         total = len(self.hits)
-        self._ui(self._set_status, f"Знайдено {total} результатів." if total else
-                 "Нічого не знайдено. Спробуй іншу назву або інше джерело.")
-        self._ui(self.nb.select, 0)
+        self._set_status(f"Знайдено {total} результатів." if total else
+                         "Нічого не знайдено. Спробуй іншу назву або інше джерело.")
+        self.nb.select(0)
 
     def _note_error(self, source: str, error: str) -> None:
         label = hub.SOURCE_LABELS.get(source, source)
@@ -561,6 +580,7 @@ class ModelHubPanel(ttk.Frame):
             self.selection_label.configure(text=f"{name}  |  {hit.size_text}" + (f"  |  {notes}" if notes else ""))
 
     def _clear(self) -> None:
+        self._retire_search()
         self.query.set("")
         self.results.delete(*self.results.get_children(""))
         self.hits.clear()
@@ -604,6 +624,8 @@ class ModelHubPanel(ttk.Frame):
         self._start_download(hit)
 
     def _start_download(self, hit: hub.ModelHit) -> None:
+        if not self._catalog_visible(hit):
+            return
         if self.download is not None and self.download.running:
             self._set_status("Уже завантажую іншу модель. Дочекайся або натисни «Стоп».")
             return
@@ -1151,7 +1173,7 @@ class ModelHubPanel(ttk.Frame):
     # ── додаткові дії ──────────────────────────────────────────────────────
     def show_quants(self) -> None:
         hit = self._selected
-        if hit is None or hit.source != "huggingface":
+        if hit is None or not self._catalog_visible(hit) or hit.source != "huggingface":
             self._set_status("Варіанти квантування доступні для моделей Hugging Face.")
             return
         self._set_status(f"Читаю список файлів {hit.model_id}…")
@@ -1170,6 +1192,8 @@ class ModelHubPanel(ttk.Frame):
         self._ui(self._show_quant_dialog, hit, options)
 
     def _show_quant_dialog(self, hit: hub.ModelHit, options: list[dict[str, Any]]) -> None:
+        if self._selected is not hit or not self._catalog_visible(hit):
+            return
         dialog = tk.Toplevel(self)
         dialog.title(f"Квантування · {hit.name}")
         dialog.configure(bg=theme.BG)
@@ -1209,6 +1233,8 @@ class ModelHubPanel(ttk.Frame):
                 size_bytes=int(item["size"]),
                 page_url=hit.page_url,
                 download_url=hub.download_url_for(hit.model_id, item["name"]),
+                tags=list(hit.tags),
+                mature_catalog=hit.mature_catalog,
             )
             self._start_download(variant)
 
@@ -1223,7 +1249,7 @@ class ModelHubPanel(ttk.Frame):
 
     def open_page(self) -> None:
         hit = self._selected
-        if hit is None or not hit.page_url:
+        if hit is None or not self._catalog_visible(hit) or not hit.page_url:
             self._set_status("Вибери результат, щоб відкрити його сторінку.")
             return
         # Сторінка моделі — у вбудованому браузері, а не в браузері ПК.
