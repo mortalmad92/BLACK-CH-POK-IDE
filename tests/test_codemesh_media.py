@@ -169,6 +169,26 @@ class MultimodalTests(unittest.TestCase):
         self.assertEqual(preview(sig,result=P)["estimated_accepted_micro"],0)
 
 
+    def test_paid_media_requires_buyer_receipt_even_for_objective_rubric(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from blackchpok_ide.codemesh_media_quality import paid_delivery_preview
+        reviewer, buyer = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+        key, buyer_key = public_key_hex(reviewer), public_key_hex(buyer)
+        task = replace(self.task, subjective_approval=False)
+        request = replace(self.request, task=task)
+        evidence = MediaEvidence(request.digest, D, task.rubric_digest, key, D, 190,
+                                 tuple(sorted((g, "PASS") for g in IMAGE_GATES)))
+        evidence = replace(evidence, signature=reviewer.sign(evidence.message()).hex())
+        args = dict(result_digest=D, reviewers={key: ("independent", D)}, buyer=buyer_key, now=100)
+        self.assertEqual(paid_delivery_preview(request, evidence, **args)["estimated_accepted_micro"], 0)
+        receipt = buyer.sign(approval_message(request, evidence, buyer_key)).hex()
+        accepted = paid_delivery_preview(request, evidence, **args, receipt_signature=receipt)
+        self.assertTrue(accepted["delivery_accepted"])
+        self.assertEqual(accepted["estimated_accepted_micro"], 70)
+        self.assertFalse(accepted["settlement_authorized"])
+        self.assertEqual(paid_delivery_preview(request, evidence, **dict(args, result_digest=P),
+                                               receipt_signature=receipt)["estimated_accepted_micro"], 0)
+
     def test_reviewer_enrollment_must_identify_independent_operator(self):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         reviewer=Ed25519PrivateKey.generate()
