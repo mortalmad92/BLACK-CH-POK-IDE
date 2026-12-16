@@ -429,6 +429,22 @@ class BindingProtocolTests(unittest.TestCase):
         self.assertEqual(self.chain.blocks, [genesis, invalid])
         self.assertEqual(self.chain.chain_path.read_bytes(), raw)
 
+    def test_live_longer_valid_fork_cannot_replace_legacy_observed_history(self):
+        genesis = self.chain.blocks[0]
+        first = self.block(genesis, version=1)
+        self.assertTrue(self.chain.accept_external_block(asdict(first)))
+        alternative = self.block(genesis, version=1, commitment="b"*64)
+        later = self.block(alternative, version=1, commitment="b"*64)
+        candidate = [genesis, alternative, later]
+        self.assertEqual(self.chain.validate_ledger_security(candidate), (True, "OK"))
+        self.chain._isolated = False
+        raw = self.chain.chain_path.read_bytes()
+        with patch.object(self.chain, "_save_chain") as save:
+            self.assertFalse(self.chain.accept_external_chain(candidate))
+            save.assert_not_called()
+        self.assertEqual(self.chain.blocks, [genesis, first])
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+
     def test_successful_live_extension_is_not_blocked_by_history_guard(self):
         self.chain._isolated = False
         first = self.block(self.chain.blocks[0])
