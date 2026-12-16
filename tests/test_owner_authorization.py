@@ -540,6 +540,7 @@ class EncryptedOwnerSigningTests(unittest.TestCase):
             wallet = json.loads(chain.wallet_path.read_text(encoding="utf-8"))
             wallet.update(totp_confirmed=True, totp_secret=chain.totp_secret)
             chain.wallet_path.write_text(json.dumps(wallet), encoding="utf-8")
+            chain.is_2fa_confirmed.return_value = True
             with self.assertRaises(PermissionError):
                 chain.transfer(recipient=chain.address, amount=1, encrypted_owner=auth)
             self.assertEqual(len(chain.blocks), 1)
