@@ -7,6 +7,7 @@ No network, legacy ledger, consensus or actual chain finality is involved.
 import os
 import stat
 import hashlib
+import funded_service as fs
 from pathlib import Path
 from reward_registry import RewardRegistry
 from blackchpok_light import reward_binding as rb, economics, transfer_review as tr
@@ -14,6 +15,7 @@ from blackchpok_light import reward_binding as rb, economics, transfer_review as
 NAME="synthetic-transfer-review.sqlite"
 MAX_ACCOUNTS=4096
 MAX_TRANSFERS=10000
+MAX_ESCROWS=8192
 
 class TransferLedgerReview(RewardRegistry):
     def __init__(self,directory,*,scope,genesis=None):
@@ -41,12 +43,16 @@ class TransferLedgerReview(RewardRegistry):
                 db.execute("INSERT INTO meta VALUES (?,?,0,0)",(scope,supply))
                 db.execute("CREATE TABLE accounts(address TEXT PRIMARY KEY, balance INTEGER NOT NULL CHECK(balance>=0), nonce INTEGER NOT NULL CHECK(nonce>=0))")
                 db.execute("CREATE TABLE transfers(id TEXT PRIMARY KEY, sender TEXT, nonce INTEGER, minute INTEGER, body BLOB, UNIQUE(sender,nonce))")
+                db.execute("""CREATE TABLE service_escrows(escrow TEXT PRIMARY KEY, request TEXT NOT NULL UNIQUE,
+                    terms TEXT NOT NULL, buyer TEXT NOT NULL, wallet TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount>0),
+                    expires INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('reserved','settled','released')),
+                    evidence TEXT, CHECK((state='settled')=(evidence IS NOT NULL)))""")
                 db.executemany("INSERT INTO accounts VALUES (?,?,0)",sorted(initial.items()))
             self._check(db)
 
     def _check(self,db):
         tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
-        if tables!={"meta","accounts","transfers"}:
+        if tables!={"meta","accounts","transfers","service_escrows"}:
             raise ValueError("Invalid synthetic ledger schema")
         rows=db.execute("SELECT scope,supply,burned,minute FROM meta LIMIT 2").fetchall()
         if len(rows)!=1 or rows[0][0]!=self.scope:
@@ -56,7 +62,8 @@ class TransferLedgerReview(RewardRegistry):
         economics._integer(burned,0,supply)
         economics._integer(minute,0,tr.MAX_NONCE)
         count,total=db.execute("SELECT COUNT(*),COALESCE(SUM(balance),0) FROM accounts").fetchone()
-        if count>MAX_ACCOUNTS or total+burned!=supply:
+        escrow_count,held=db.execute("SELECT COUNT(*),COALESCE(SUM(CASE WHEN state='reserved' THEN amount ELSE 0 END),0) FROM service_escrows").fetchone()
+        if count>MAX_ACCOUNTS or escrow_count>MAX_ESCROWS or total+burned+held!=supply:
             raise PermissionError("Synthetic supply invariant failed")
         return supply,burned,minute
 
@@ -68,6 +75,102 @@ class TransferLedgerReview(RewardRegistry):
         balance,nonce=row or (0,0)
         return dict(status="SYNTHETIC_BALANCE_ONLY",address=address,scope=self.scope,
                     balance_micro=balance,next_nonce=nonce,activation_authorized=False)
+
+    def _service_row(self,db,terms):
+        row=db.execute("SELECT request,terms,buyer,wallet,amount,expires,state,evidence FROM service_escrows WHERE escrow=?",
+                       (terms["escrow"],)).fetchone()
+        if row is not None and row[:6]!=(terms["request"],fs.commitment(terms),rb.address(terms["buyer"]),
+                                       terms["wallet"],terms["amount_micro"],terms["expires"]):
+            raise PermissionError("Escrow already bound to different signed terms")
+        return row
+
+    def _service_report(self,terms,row,*,replay):
+        state,evidence=row[6:]
+        return dict(status="SYNTHETIC_SERVICE_ESCROW_ONLY",escrow=terms["escrow"],
+                    request=terms["request"],state=state,already_recorded=replay,
+                    held_micro=terms["amount_micro"] if state=="reserved" else 0,
+                    paid_micro=terms["amount_micro"] if state=="settled" else 0,
+                    released_micro=terms["amount_micro"] if state=="released" else 0,
+                    evidence_digest=evidence,activation_authorized=False,
+                    payment_authorized=False,finality_verified=False)
+
+    def reserve_service(self,grant,*,minute):
+        """Hold existing fixture funds in the same transaction as transfers."""
+        terms=fs.verify_grant(grant,scope=self.scope)
+        economics._integer(minute,0,economics.TERM_MINUTES-1)
+        buyer=rb.address(terms["buyer"])
+        with self._transaction() as db:
+            _,_,last=self._check(db)
+            row=self._service_row(db,terms)
+            if row is not None:
+                return self._service_report(terms,row,replay=True)
+            if minute<last or not terms["issued"]<=minute<terms["expires"]:
+                raise PermissionError("Stale or expired escrow grant")
+            if (db.execute("SELECT 1 FROM service_escrows WHERE request=?",(terms["request"],)).fetchone()
+                    or db.execute("SELECT COUNT(*) FROM service_escrows").fetchone()[0]>=MAX_ESCROWS):
+                raise PermissionError("Delivery already reserved or capacity reached")
+            updated=db.execute("UPDATE accounts SET balance=balance-? WHERE address=? AND balance>=?",
+                               (terms["amount_micro"],buyer,terms["amount_micro"]))
+            if updated.rowcount!=1:
+                raise PermissionError("Insufficient synthetic available balance")
+            db.execute("INSERT INTO service_escrows VALUES (?,?,?,?,?,?,?,'reserved',NULL)",
+                       (terms["escrow"],terms["request"],fs.commitment(terms),buyer,terms["wallet"],
+                        terms["amount_micro"],terms["expires"]))
+            db.execute("UPDATE meta SET minute=?",(minute,))
+            self._check(db)
+            return self._service_report(terms,self._service_row(db,terms),replay=False)
+
+    def settle_service(self,grant,*,minute,registry,expected_challenge,public_bytes,proof,approved_recipients):
+        """Recheck independently retained delivery; never accept a naked claim."""
+        terms=fs.verify_grant(grant,scope=self.scope)
+        economics._integer(minute,0,economics.TERM_MINUTES-1)
+        if registry.directory!=self.directory:
+            raise PermissionError("Service registry outside fixture directory")
+        # Verify registration and receipt before acquiring the ledger lock.
+        # Registration has no rotation/revocation in this isolated rehearsal.
+        claim=fs.prepare_claim(grant,scope=self.scope,minute=minute,registry=registry,
+            expected_challenge=expected_challenge,public_bytes=public_bytes,proof=proof,
+            approved_recipients=approved_recipients)
+        with self._transaction() as db:
+            _,_,last=self._check(db)
+            row=self._service_row(db,terms)
+            if row is None or claim.terms_digest!=row[1]:
+                raise PermissionError("No matching reserved delivery")
+            if row[6]=="settled":
+                if row[7]!=claim.evidence_digest:
+                    raise PermissionError("Different delivery after settlement")
+                return self._service_report(terms,row,replay=True)
+            if row[6]!="reserved" or minute<last or minute>=row[5]:
+                raise PermissionError("Escrow unavailable")
+            if (db.execute("SELECT 1 FROM accounts WHERE address=?",(terms["wallet"],)).fetchone() is None
+                    and db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]>=MAX_ACCOUNTS):
+                raise PermissionError("Synthetic account capacity reached")
+            db.execute("INSERT INTO accounts VALUES (?,?,0) ON CONFLICT(address) DO UPDATE SET balance=balance+excluded.balance",
+                       (terms["wallet"],terms["amount_micro"]))
+            db.execute("UPDATE service_escrows SET state='settled',evidence=? WHERE escrow=?",
+                       (claim.evidence_digest,terms["escrow"]))
+            db.execute("UPDATE meta SET minute=?",(minute,))
+            self._check(db)
+            return self._service_report(terms,self._service_row(db,terms),replay=False)
+
+    def expire_service(self,grant,*,minute):
+        """Return unused fixture funds once; settled escrows cannot be refunded."""
+        terms=fs.verify_grant(grant,scope=self.scope)
+        economics._integer(minute,0,tr.MAX_NONCE)
+        with self._transaction() as db:
+            _,_,last=self._check(db)
+            row=self._service_row(db,terms)
+            if row is None:
+                raise PermissionError("Unknown escrow")
+            if row[6]!="reserved":
+                return self._service_report(terms,row,replay=True)
+            if minute<last or minute<row[5]:
+                raise PermissionError("Escrow not expired")
+            db.execute("UPDATE accounts SET balance=balance+? WHERE address=?",(row[4],row[2]))
+            db.execute("UPDATE service_escrows SET state='released' WHERE escrow=?",(terms["escrow"],))
+            db.execute("UPDATE meta SET minute=?",(minute,))
+            self._check(db)
+            return self._service_report(terms,self._service_row(db,terms),replay=False)
 
     def submit(self,envelope,*,minute):
         value,txid,raw=tr.verify(envelope,scope=self.scope)
