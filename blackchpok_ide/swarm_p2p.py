@@ -634,13 +634,20 @@ class SwarmP2PEngine:
                 data = json.loads(resp.read().decode("utf-8"))
             raw_blocks = data.get("blocks") or []
             cand = [self.node.chain.blocks[0].__class__(**b) for b in raw_blocks]
-            if len(cand) > len(self.node.chain.blocks):
-                if not self.node.chain.accept_external_chain(cand):
+            local = self.node.chain.blocks
+            if not cand or len(cand) < len(local):
+                return False
+            if len(cand) == len(local):
+                if cand != local:
                     return False
+            elif not self.node.chain.accept_external_chain(cand):
+                return False
             self.peers[peer_url]["last_seen"] = time.time()
             return True
         except Exception:
-            return True
+            # A timeout, malformed response or unavailable peer is not
+            # evidence of synchronization or network confirmation.
+            return False
 
     def broadcast_governance(self, params: dict[str, Any]) -> int:
         block = params.get("_last_gov_block")
@@ -732,17 +739,12 @@ class SwarmP2PEngine:
                     with urllib.request.urlopen(req, timeout=30) as resp:
                         res = json.loads(resp.read().decode("utf-8"))
                     if res.get("text"):
-                        w_addr = str(peer.get("wallet") or "")
                         toks = int(res.get("tokens") or 64)
-                        rate = float(self.node.chain.params.get("reward_per_1k_tokens", 0.5))
-                        fee_chpok = round(max(0.001, (toks / 1000.0) * rate), 6)
-                        if w_addr.startswith("chpok1") and w_addr != self.node.chain.address and self.node.chain.balance() >= fee_chpok:
-                            try:
-                                tx_blk = self.node.chain.transfer(recipient=w_addr, amount=fee_chpok)
-                                self.broadcast_block(tx_blk)
-                            except Exception:
-                                pass
-                        return {"index": idx, "role": role, "node": peer["url"], "ping_ms": peer["ping_ms"], "text": res["text"], "tokens": toks}
+                        # Legacy fixture inference has no funded escrow or
+                        # accepted delivery proof. Never debit a user's wallet
+                        # automatically or misrepresent a response as paid.
+                        return {"index": idx, "role": role, "node": peer["url"], "ping_ms": peer["ping_ms"], "text": res["text"], "tokens": toks,
+                                "settlement_state": "REVIEW_ONLY"}
                 except Exception as peer_exc:
                     body_err = ""
                     if hasattr(peer_exc, "read"):
