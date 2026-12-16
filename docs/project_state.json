@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 5,
-  "updated_at": "2026-12-16T05:57:09Z",
-  "last_code_sha": "a5fd4c3dfb0eae7ed883cb9b6e4c3d99c355dc26",
+  "updated_at": "2026-12-16T06:30:46Z",
+  "last_code_sha": "7235e74bc00b303638e0d6853f1313f056a3ae7c",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -4289,8 +4289,8 @@
         "S6",
         "QA-01"
       ],
-      "next_action": "Verify exact-head CI; implement real hardware attestation and canonical testnet wallet proof/transfer API; integrate opaque DHT rendezvous and encrypted relay adapters after policy tests. Keep settlement review-only and enforce cap and no production activation.",
-      "blocker": "Signed review device lease, durable local minute allocation and bounded RAM-only relay admission are implemented but latest CI is pending. Actual hardware attestation, verified WAN relay, consensus, transfers, payout and physical acceptance remain open.",
+      "next_action": "Verify exact-head CI including extracted synthetic transfer and relay envelope tests; add trusted actual hardware verifier and canonical testnet RPC and chain finality; implement private opaque DHT and authenticated fresh key establishment before integrating relay. Keep all monetary and network activation disabled.",
+      "blocker": "Isolated synthetic transfer ledger and endpoint encrypted frames published; standalone Chain fix passed on 566b0d1, latest head CI pending. Real hardware attestation, fresh authenticated key exchange, WAN DHT/relay, actual finality, live transfers/rewards and physical acceptance remain open. Windows desktop full smoke blocked by AMSI HRESULT 0x80070015; preserve fail-closed.",
       "evidence_ids": [],
       "affected_paths": [
         "light_node/blackchpok_light/service.py",
@@ -4307,7 +4307,17 @@
         "light_node/blackchpok_light/relay_policy.py",
         "light_node/tests/test_relay_policy.py",
         "chain_node/package_standalone.py",
-        "light_node/package_standalone.py"
+        "light_node/package_standalone.py",
+        "light_node/blackchpok_light/transfer_review.py",
+        "chain_node/transfer_ledger_review.py",
+        "chain_node/tests/test_transfer_review.py",
+        "light_node/blackchpok_light/relay_envelope.py",
+        "light_node/tests/test_relay_envelope.py",
+        "chain_node/reward_registry.py",
+        "tools/install_ide.py",
+        "tests/test_install_ide.py",
+        "light_node/README.md",
+        "chain_node/README.md"
       ]
     }
   ],
@@ -4433,13 +4443,23 @@
         "light_node/blackchpok_light/relay_policy.py",
         "light_node/tests/test_relay_policy.py",
         "chain_node/package_standalone.py",
-        "light_node/package_standalone.py"
+        "light_node/package_standalone.py",
+        "light_node/blackchpok_light/transfer_review.py",
+        "chain_node/transfer_ledger_review.py",
+        "chain_node/tests/test_transfer_review.py",
+        "light_node/blackchpok_light/relay_envelope.py",
+        "light_node/tests/test_relay_envelope.py",
+        "chain_node/reward_registry.py",
+        "tools/install_ide.py",
+        "tests/test_install_ide.py",
+        "light_node/README.md",
+        "chain_node/README.md"
       ],
-      "note": "Pass 188 portable build and process-kill gate; pass 189 retires persistent peer endpoints, redacts discovery CLI, and offers password-confirmed first wallet setup. Latest integrated tests pending, no physical or live monetary/network acceptance. Pass 190 adds pinned synthetic device lease validation, independently verified public delivery and capped atomic minute rehearsal, plus volatile scoped relay tickets; fixes prior point-edit/TLS test fixtures and installer selftest platform. Latest tests not yet accepted; local Git DNS unavailable."
+      "note": "Pass 188 portable build and process-kill gate; pass 189 retires persistent peer endpoints, redacts discovery CLI, and offers password-confirmed first wallet setup. Latest integrated tests pending, no physical or live monetary/network acceptance. Pass 190 adds pinned synthetic device lease validation, independently verified public delivery and capped atomic minute rehearsal, plus volatile scoped relay tickets; fixes prior point-edit/TLS test fixtures and installer selftest platform. Latest tests not yet accepted; local Git DNS unavailable. Pass 191 fixes isolated Chain imports, SQLite sidecars and Windows pip UTF-8, adds signed scoped synthetic debit/credit ledger and endpoint-only ChaCha20-Poly1305 frames with direction keys and replay limits. Previous checkpoint 7/10 CI successful; 804 runtime tests OK with 8 skipped, native Windows desktop smoke blocked by unavailable AMSI. Separate Chain fix push 49735227941 successful; latest tests pending. No live activation."
     }
   ],
   "coordination": {
-    "expected_ref": "a5fd4c3dfb0eae7ed883cb9b6e4c3d99c355dc26",
+    "expected_ref": "7235e74bc00b303638e0d6853f1313f056a3ae7c",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
