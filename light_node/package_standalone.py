@@ -28,6 +28,7 @@ FILES=(
     "blackchpok_light/transfer_review.py",
     "blackchpok_light/relay_envelope.py","tests/test_relay_envelope.py",
     "blackchpok_light/hybrid_session.py","tests/test_hybrid_session.py",
+    "blackchpok_light/rendezvous_review.py","tests/test_rendezvous_review.py",
 )
 
 
