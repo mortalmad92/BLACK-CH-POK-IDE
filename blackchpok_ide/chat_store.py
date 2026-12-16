@@ -581,16 +581,20 @@ class ChatStore:
         self._save_lock = threading.Lock()
         self._save_timer: threading.Timer | None = None
         self._saved_timer: threading.Timer | None = None
+        self._storage_fault = False
         self._load()
 
     # ── файл ───────────────────────────────────────────────────────────────
     def _load(self) -> None:
-        """Прочитати файл; будь-яка проблема означає «почати з порожнього»."""
+        """Load without ever replacing a damaged or unreadable history."""
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:      # ValueError ловить і JSONDecodeError
-            if self.path.exists():
-                LOG.warning("Не вдалось прочитати чати %s: %s", self.path, exc)
+        except FileNotFoundError:
+            self._storage_fault=self.path.is_symlink()
+            return
+        except (OSError,ValueError,RecursionError):
+            self._storage_fault=True
+            LOG.warning("Chat storage requires recovery; original retained")
             return
         if isinstance(data, list):        # найпростіший формат — лише список
             raw_chats: Any = data
@@ -599,16 +603,22 @@ class ChatStore:
             raw_chats = data.get("chats")
             raw_active = data.get("active")
         else:
+            self._storage_fault=True
+            return
+        if not isinstance(raw_chats,list):
+            self._storage_fault=True
             return
         restored: list[Chat] = []
         seen: set[str] = set()
-        for item in raw_chats if isinstance(raw_chats, list) else []:
-            if not isinstance(item, dict):
+        for item in raw_chats:
+            if not isinstance(item,dict):
+                self._storage_fault=True
                 continue
             try:
                 chat = Chat.from_dict(item)
             except Exception:             # noqa: BLE001 - дискові дані не мають валити старт
-                LOG.debug("Пропущено пошкоджений чат", exc_info=True)
+                self._storage_fault=True
+                LOG.warning("Damaged chat retained on disk; recovery required")
                 continue
             if chat.id in seen:
                 chat.id = uuid.uuid4().hex[:12]
@@ -619,8 +629,15 @@ class ChatStore:
         active = _as_text(raw_active)
         self.active_id = active if any(chat.id == active for chat in restored) else ""
 
+    @property
+    def storage_fault(self) -> bool:
+        return self._storage_fault
+
     def _save_sync(self) -> bool:
-        """Записати стан атомарно (``.tmp`` + :func:`os.replace`)."""
+        """Persist only if the existing history was successfully loaded."""
+        if self._storage_fault:
+            LOG.warning("Chat write refused pending recovery")
+            return False
         payload = {
             "version": 1,
             "active": self.active_id,

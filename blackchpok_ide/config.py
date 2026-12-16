@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
-from . import secrets
+from . import secrets, durable_io
 
 APP_NAME = "BlackChpok IDE"
 APP_SLUG = "BlackChpokIDE"
@@ -893,42 +893,30 @@ def write_json_atomic(target: Path, data: Any, *, indent: int = 2) -> Path:
     ``WinError 32``. Запис серіалізується замком — так простіше й
     надійніше, ніж ловити гонки на самій файловій системі.
     """
-    path = Path(target)
-    with _STATE_WRITE_LOCK:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(data, ensure_ascii=False, indent=indent, default=str)
-        suffix = f".{os.getpid()}.{threading.get_ident()}.tmp"
-        temporary = path.with_name(path.name + suffix)
-        try:
-            temporary.write_text(payload, encoding="utf-8")
-            os.replace(temporary, path)
-        except OSError:
-            # Не лишаємо сміття: якщо підміна не вдалась, тимчасовий файл
-            # більше не потрібен.
-            try:
-                temporary.unlink()
-            except OSError:
-                pass
-            raise
-    return path
+    return write_text_atomic(target,json.dumps(data,ensure_ascii=False,indent=indent,default=str))
 
 
 def write_text_atomic(target: Path, text: str) -> Path:
-    """Те саме для довільного тексту (журнали, списки рядків)."""
-    path = Path(target)
+    """Flush a private same-directory staging file before durable publication."""
+    path=Path(target)
+    temporary=None
     with _STATE_WRITE_LOCK:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        suffix = f".{os.getpid()}.{threading.get_ident()}.tmp"
-        temporary = path.with_name(path.name + suffix)
+        path.parent.mkdir(parents=True,exist_ok=True)
         try:
-            temporary.write_text(text, encoding="utf-8")
-            os.replace(temporary, path)
-        except OSError:
-            try:
-                temporary.unlink()
-            except OSError:
-                pass
-            raise
+            with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",
+                    dir=path.parent,prefix=".chpok-state-",delete=False) as stream:
+                temporary=Path(stream.name)
+                stream.write(text)
+                stream.flush()
+                os.fsync(stream.fileno())
+            durable_io.publish_staged(temporary,path,replace=True)
+            durable_io.sync_directory(path.parent)
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
     return path
 
 

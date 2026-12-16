@@ -2625,39 +2625,56 @@ class BlackChpokChain:
         return self.chain_path.with_name("chpok_mempool.json")
 
     def enqueue_mempool_tx(self, recipient: str, amount: float) -> dict[str, Any]:
-        _recent_bh = self.blocks[-1].block_hash if self.blocks else self.chrono_clock.head_hash
-        self.replay_guard.register_blockhash(_recent_bh)
-        _tx_nonce = secrets.token_hex(12)
-        _ok_replay, _why_replay = self.replay_guard.validate_and_consume(_recent_bh, _tx_nonce)
-        if not _ok_replay:
-            raise ValueError(_why_replay)
-        _chrono_stamp = self.chrono_clock.tick(f"{self.address}:{recipient}:{amount}:{_tx_nonce}")
-        tx = {
-            "recent_blockhash": _recent_bh,
-            "tx_nonce": _tx_nonce,
-            "chrono_hash": _chrono_stamp,
-            "tx_id": secrets.token_hex(16),
-            "sender": self.address,
-            "pub_key": self.public_key_hex,
-            "recipient": str(recipient).strip(),
-            "amount": round(float(amount), 6),
-            "timestamp": time.time(),
-        }
-        payload = f"{tx['tx_id']}:{tx['sender']}:{tx['recipient']}:{tx['amount']}:{tx['timestamp']}"
-        tx["signature"] = sign_ed25519_message(self.private_key_hex, payload)
-        mp = self.get_mempool()
-        mp.append(tx)
-        self._mempool_path().write_text(json.dumps(mp[-200:], indent=2), encoding="utf-8")
-        return tx
+        with self._lock:
+            if getattr(self,"_ledger_recovery_required",False):
+                raise PermissionError("Ledger requires reconciliation")
+            mp=self.get_mempool(strict=True)
+            if len(mp)>=200:
+                raise PermissionError("Pending transaction capacity reached; reconcile before retrying")
+            _recent_bh = self.blocks[-1].block_hash if self.blocks else self.chrono_clock.head_hash
+            self.replay_guard.register_blockhash(_recent_bh)
+            _tx_nonce = secrets.token_hex(12)
+            _ok_replay, _why_replay = self.replay_guard.validate_and_consume(_recent_bh, _tx_nonce)
+            if not _ok_replay:
+                raise ValueError(_why_replay)
+            _chrono_stamp = self.chrono_clock.tick(f"{self.address}:{recipient}:{amount}:{_tx_nonce}")
+            tx = {
+                "recent_blockhash": _recent_bh,
+                "tx_nonce": _tx_nonce,
+                "chrono_hash": _chrono_stamp,
+                "tx_id": secrets.token_hex(16),
+                "sender": self.address,
+                "pub_key": self.public_key_hex,
+                "recipient": str(recipient).strip(),
+                "amount": round(float(amount), 6),
+                "timestamp": time.time(),
+            }
+            payload = f"{tx['tx_id']}:{tx['sender']}:{tx['recipient']}:{tx['amount']}:{tx['timestamp']}"
+            tx["signature"] = sign_ed25519_message(self.private_key_hex, payload)
+            mp.append(tx)
+            from .config import write_json_atomic
+            write_json_atomic(self._mempool_path(),mp)
+            return tx
 
-    def get_mempool(self) -> list[dict[str, Any]]:
-        mp_file = self._mempool_path()
-        if not mp_file.is_file():
+    def get_mempool(self, *, strict=False) -> list[dict[str, Any]]:
+        from .skill_security import read_bounded_bytes
+        from .ledger_disk import _unique, _constant
+        mp_file=self._mempool_path()
+        try:
+            mp_file.lstat()
+        except FileNotFoundError:
             return []
         try:
-            raw = json.loads(mp_file.read_text(encoding="utf-8"))
-            return raw if isinstance(raw, list) else []
-        except Exception:
+            raw=json.loads(read_bounded_bytes(mp_file,mp_file.parent,limit=2*1024*1024),
+                           object_pairs_hook=_unique,parse_constant=_constant)
+            if (type(raw) is not list or len(raw)>200 or any(type(row) is not dict for row in raw)
+                    or any(type(row.get("tx_id")) is not str or not row["tx_id"] for row in raw)
+                    or len({row["tx_id"] for row in raw})!=len(raw)):
+                raise ValueError("Invalid pending transaction file")
+            return raw
+        except (OSError,ValueError,TypeError,RecursionError):
+            if strict:
+                raise PermissionError("Pending transactions require recovery; original retained") from None
             return []
 
     def daily_mined_stats(self, addr: str | None = None) -> tuple[int, float]:

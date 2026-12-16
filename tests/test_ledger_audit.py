@@ -65,6 +65,21 @@ class LedgerAuditTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(),old)
         self.assertEqual(list(self.path.parent.iterdir()),[self.path])
 
+    def test_pending_transaction_corruption_and_capacity_refuse_overwrite(self):
+        chain=self.verifier
+        chain.chain_path=self.path
+        chain._lock=threading.Lock()
+        pending=chain._mempool_path()
+        pending.write_bytes(b'{"partial":')
+        with self.assertRaises(PermissionError):
+            chain.enqueue_mempool_tx(self.address,1.0)
+        self.assertEqual(pending.read_bytes(),b'{"partial":')
+        pending.write_text(json.dumps([{"tx_id":str(i)} for i in range(200)]),encoding="utf-8")
+        original=pending.read_bytes()
+        with self.assertRaises(PermissionError):
+            chain.enqueue_mempool_tx(self.address,1.0)
+        self.assertEqual(pending.read_bytes(),original)
+
     def test_valid_history_uses_no_wallet_constructor_or_native_store(self):
         self.write([self.genesis, self.binding(2)])
         raw = self.path.read_bytes()

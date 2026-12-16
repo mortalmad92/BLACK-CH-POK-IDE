@@ -8,6 +8,33 @@ from blackchpok_ide.config import (
 
 
 class TestConfigAdmission(unittest.TestCase):
+    def test_atomic_state_write_retains_original_on_flush_failure(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from blackchpok_ide import config
+        with TemporaryDirectory() as folder:
+            path=Path(folder)/"queue.json"
+            path.write_bytes(b"original")
+            with patch.object(config.os,"fsync",side_effect=OSError("synthetic flush failure")):
+                with self.assertRaises(OSError):
+                    config.write_json_atomic(path,{"tasks":[]})
+            self.assertEqual(path.read_bytes(),b"original")
+            self.assertEqual(list(path.parent.iterdir()),[path])
+
+    def test_corrupt_chat_cannot_be_silently_overwritten(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from blackchpok_ide.chat_store import ChatStore
+        with TemporaryDirectory() as folder:
+            path=Path(folder)/"chats.json"
+            path.write_bytes(b'{"chats":[')
+            store=ChatStore(path)
+            self.assertTrue(store.storage_fault)
+            store.create(title="new synthetic chat")
+            self.assertFalse(store.flush())
+            self.assertEqual(path.read_bytes(),b'{"chats":[')
+
     def test_managed_endpoint_uses_authority_not_substring(self):
         engine = EngineSettings(port=8999)
         for url in ("http://localhost:8080/v1", "http://127.0.0.1:8999/v1",
