@@ -643,7 +643,9 @@ def find_desktop_gdrive_vault() -> Path | None:
         try:
             vault = Path(configured).expanduser()
             if vault.is_absolute() and vault.is_dir() and not vault.is_symlink():
-                if vault.resolve() != default_chain_dir().resolve():
+                resolved = vault.resolve()
+                local = default_chain_dir().resolve()
+                if resolved != local and local not in resolved.parents and resolved not in local.parents:
                     return vault
         except (OSError, RuntimeError, ValueError):
             pass
@@ -665,33 +667,50 @@ def find_desktop_gdrive_vault() -> Path | None:
         for letter in "GHIJKLMNOPQRSTUVWXYZDEF":
             for sub in ("My Drive", "\u041c\u0456\u0439 \u0434\u0438\u0441\u043a", "\u041c\u043e\u0439 \u0434\u0438\u0441\u043a", ""):
                 candidates.append(Path(f"{letter}:/{sub}") if sub else Path(f"{letter}:/"))
-    candidates.extend([Path.home() / "Google Drive" / "My Drive", Path.home() / "Google Drive"])
-    for root in candidates:
+    home = Path.home()
+    candidates.extend([home / "Google Drive" / "My Drive", home / "Google Drive"])
+    # Drive for desktop on macOS uses per-account File Provider roots.
+    # Never choose an account by ordering or by possession of an owner key.
+    if platform.system() == "Darwin":
         try:
-            vault = root / "BlackChpokIDE_Vault"
-            if vault.is_dir() and (vault / "owner_master.key").is_file():
-                return vault
+            for account in (home / "Library" / "CloudStorage").glob("GoogleDrive-*"):
+                candidates.extend((account / "My Drive", account))
         except OSError:
-            continue
-    for root in candidates:
-        try:
-            vault = root / "BlackChpokIDE_Vault"
-            if vault.is_dir() and (vault / "chpok_wallet.key").is_file():
-                return vault
-        except OSError:
-            continue
-    for root in candidates:
-        try:
-            if root.is_dir() and (root / "desktop.ini").exists() or (root.parent == root and root.exists() and "google" in str(root).lower()):
-                vdir = root / "BlackChpokIDE_Vault"
-                vdir.mkdir(parents=True, exist_ok=True)
-                return vdir
-            if root.is_dir() and root.name in ("My Drive", "\u041c\u0456\u0439 \u0434\u0438\u0441\u043a", "\u041c\u043e\u0439 \u0434\u0438\u0441\u043a", "Google Drive"):
-                vdir = root / "BlackChpokIDE_Vault"
-                vdir.mkdir(parents=True, exist_ok=True)
-                return vdir
-        except Exception:
             pass
+
+    existing = {}
+    roots = {}
+    try:
+        local = default_chain_dir().resolve()
+        for root in candidates:
+            if not root.is_dir():
+                continue
+            vault = root / "BlackChpokIDE_Vault"
+            resolved = vault.resolve()
+            if resolved == local or local in resolved.parents or resolved in local.parents:
+                continue
+            if vault.is_symlink():
+                continue
+            if vault.is_dir():
+                existing[str(resolved)] = vault
+            elif not vault.exists() and root.name in (
+                    "My Drive", "Мій диск", "Мой диск", "Google Drive"):
+                roots[str(root.resolve())] = root
+        # A second account with an existing vault is a recovery/selection
+        # decision, not permission to pick the first discovered identity.
+        if len(existing) == 1:
+            return next(iter(existing.values()))
+        if len(existing) > 1:
+            return None
+        # Only initialize an empty folder when there is one candidate root.
+        # For ambiguous mounts the user must configure BLACKCHPOK_VAULT_DIR.
+        if len(roots) == 1:
+            vault = next(iter(roots.values())) / "BlackChpokIDE_Vault"
+            vault.mkdir(parents=False, exist_ok=True)
+            if vault.is_dir() and not vault.is_symlink():
+                return vault
+    except (OSError, RuntimeError, ValueError):
+        return None
     return None
 
 
