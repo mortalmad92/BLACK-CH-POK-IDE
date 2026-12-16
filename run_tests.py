@@ -45,6 +45,7 @@ GROUPS = {
         "test_crypto_ui.py",
         "test_dht_diagnostic.py",
         "test_outline_icons.py",
+        "test_tk_case_workspace.py",
         "test_workspace_dock.py",
         "test_workspace_geometry.py",
     ),
