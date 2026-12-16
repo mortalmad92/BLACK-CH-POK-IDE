@@ -223,6 +223,7 @@ class CodeEditor(tk.Frame):
                                     f"{line}.0", f"{line}.1")
         self.gutter.tag_configure("current", foreground=theme.FG_BRIGHT)
         self.gutter.configure(state="disabled")
+        self.gutter.yview_moveto(self.text.yview()[0])
 
     def _mark_current_line(self) -> None:
         self.text.tag_remove("current_line", "1.0", "end")
@@ -437,7 +438,7 @@ class CodeEditor(tk.Frame):
         if self.text.edit_modified():
             self.text.edit_modified(False)
             if not self._readonly:
-                if self._agent_delta_summary is not None:
+                if getattr(self, "_agent_delta_summary", None) is not None:
                     self.clear_agent_delta()
                 self.modified = True
                 if self.on_change:
