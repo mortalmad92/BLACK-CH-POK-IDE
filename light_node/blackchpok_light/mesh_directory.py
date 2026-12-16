@@ -91,7 +91,7 @@ def verify_contact(value,*,scope,now):
 
 
 class Directory:
-    """Fixed-capacity in-memory XOR-distance routing table, single service loop."""
+    """Fixed-capacity in-memory XOR-distance table, synchronized per operation."""
     def __init__(self,scope,*,clock=lambda:int(time.time())):
         if not rb._hex(scope,64) or not callable(clock):
             raise ValueError("Explicit private mesh scope required")
@@ -99,6 +99,8 @@ class Directory:
         self.clock=clock
         self._records={}
         self._checkpoint=None
+        import threading
+        self._lock=threading.RLock()
 
     def load_public_checkpoint(self,body,*,expected_sha256):
         """Only explicit local public data. Never accept remote cache writes.
@@ -110,40 +112,45 @@ class Directory:
                 or not rb._hex(expected_sha256,64)
                 or hashlib.sha256(body).hexdigest()!=expected_sha256):
             raise ValueError("Invalid public checkpoint commitment")
-        self._checkpoint=(expected_sha256,body)
+        with self._lock:
+            self._checkpoint=(expected_sha256,body)
 
     def checkpoint(self,digest):
-        if not rb._hex(digest,64) or self._checkpoint is None or self._checkpoint[0]!=digest:
-            raise PermissionError("Checkpoint unavailable")
-        return self._checkpoint[1]
+        with self._lock:
+            if not rb._hex(digest,64) or self._checkpoint is None or self._checkpoint[0]!=digest:
+                raise PermissionError("Checkpoint unavailable")
+            return self._checkpoint[1]
 
     def _prune(self,now):
         self._records={key:value for key,value in self._records.items()
                        if value["issued"]<=now<value["expires"]}
 
     def publish(self,value):
-        now=_clock(self.clock())
-        record=verify_contact(value,scope=self.scope,now=now)
-        self._prune(now)
-        public=record["public"]
-        old=self._records.get(public)
-        if old is not None and record["issued"]<=old["issued"]:
-            if record==old:
-                return False
-            raise PermissionError("Stale or conflicting contact")
-        if old is None and len(self._records)>=MAX_RECORDS:
-            raise PermissionError("Directory full")
-        self._records[public]=record
-        return True
+        with self._lock:
+            now=_clock(self.clock())
+            record=verify_contact(value,scope=self.scope,now=now)
+            self._prune(now)
+            public=record["public"]
+            old=self._records.get(public)
+            if old is not None and record["issued"]<=old["issued"]:
+                if record==old:
+                    return False
+                raise PermissionError("Stale or conflicting contact")
+            if old is None and len(self._records)>=MAX_RECORDS:
+                raise PermissionError("Directory full")
+            self._records[public]=record
+            return True
 
     def nearest(self,target):
         if not rb._hex(target,64):
             raise ValueError("Invalid target")
-        self._prune(_clock(self.clock()))
-        target=int(target,16)
-        ordered=sorted(self._records.values(),
+        import heapq
+        with self._lock:
+            self._prune(_clock(self.clock()))
+            target=int(target,16)
+            ordered=heapq.nsmallest(MAX_RESULTS,self._records.values(),
                        key=lambda record:(int(record["public"],16)^target,record["public"]))
-        return [dict(value,roles=list(value["roles"])) for value in ordered[:MAX_RESULTS]]
+            return [dict(value,roles=list(value["roles"])) for value in ordered]
 
 
 def _read_frame(sock,limit,deadline):

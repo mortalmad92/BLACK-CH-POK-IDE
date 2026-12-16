@@ -37,6 +37,8 @@ BENCH_BYTES = 64 * 1024
 BENCH_DOMAIN = b"BLACKCHPOK:LIGHT:LINK-BENCH:TEST:v1\x00"
 TIMEOUT = 3.0
 MAX_CONNECT_CANDIDATES = 16
+DEFAULT_SERVICE_WORKERS = 4
+MAX_SERVICE_WORKERS = 8
 _DNS_SLOT = threading.BoundedSemaphore(1)
 _PRIVATE_V4 = tuple(ipaddress.ip_network(cidr) for cidr in
                     ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"))
@@ -212,7 +214,9 @@ def verify_response(nonce: bytes, response: bytes, expected_public: str) -> None
     Ed25519PublicKey.from_public_bytes(expected).verify(response[36:], DOMAIN + nonce)
 
 
-def make_server(host: str, port: int, key, *, directory=None):
+def make_server(host: str, port: int, key, *, directory=None,max_workers=DEFAULT_SERVICE_WORKERS):
+    if type(max_workers) is not int or not 1<=max_workers<=MAX_SERVICE_WORKERS:
+        raise ValueError("Invalid service worker limit")
     host, family = _validate_endpoint(host, port, bind=True)
     public = bytes.fromhex(public_hex(key))
 
@@ -240,11 +244,38 @@ def make_server(host: str, port: int, key, *, directory=None):
                 if not isinstance(exc,InvalidSignature):
                     raise
 
-    # A bounded, sequential prototype; no unbounded thread per remote request.
-    # It deliberately offers no proxy, arbitrary forwarding or external URL API.
-    class Server(socketserver.TCPServer):
+    # Admit at most the configured number of requests. No unbounded queue
+    # or worker creation. Saturation closes new sockets without retaining IPs.
+    class Server(socketserver.ThreadingMixIn,socketserver.TCPServer):
         address_family = family
         request_queue_size = 8
+        daemon_threads=False
+        block_on_close=True
+
+        def __init__(self,*args):
+            self._slots=threading.BoundedSemaphore(max_workers)
+            super().__init__(*args)
+
+        def process_request(self,request,client_address):
+            if not self._slots.acquire(blocking=False):
+                self.shutdown_request(request)
+                return
+            try:
+                super().process_request(request,client_address)
+            except BaseException:
+                self._slots.release()
+                raise
+
+        def process_request_thread(self,request,client_address):
+            try:
+                super().process_request_thread(request,client_address)
+            finally:
+                self._slots.release()
+
+        def handle_error(self,request,client_address):
+            # The default implementation logs the peer address and traceback.
+            # Never disclose remote endpoints or payloads to the host log.
+            return
 
     return Server((host, port), Handler)
 

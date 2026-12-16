@@ -37,6 +37,31 @@ class StandaloneTests(unittest.TestCase):
                 self.assertEqual(main(args),2)
                 self.assertEqual(output.read_bytes(),before)
 
+    def test_slow_client_does_not_block_independent_signed_probe(self):
+        import socket
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        key=Ed25519PrivateKey.generate()
+        with transport.make_server("127.0.0.1",0,key,max_workers=2) as server:
+            port=server.server_address[1]
+            worker=threading.Thread(target=server.serve_forever,kwargs={"poll_interval":0.05})
+            worker.start()
+            try:
+                with socket.create_connection(("127.0.0.1",port),timeout=2) as slow:
+                    slow.sendall(transport.REQUEST)
+                    result=transport.probe("127.0.0.1",port,transport.public_hex(key))
+                    self.assertEqual(result["status"],"REACHABILITY_VERIFIED")
+            finally:
+                server.shutdown()
+                worker.join(5)
+            self.assertFalse(worker.is_alive())
+
+    def test_service_worker_limit_is_bounded(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        key=Ed25519PrivateKey.generate()
+        for invalid in (0,True,transport.MAX_SERVICE_WORKERS+1):
+            with self.assertRaises(ValueError):
+                transport.make_server("127.0.0.1",0,key,max_workers=invalid)
+
     def test_version_and_no_ide_import(self):
         self.assertTrue(__version__)
         self.assertFalse(any(name=="blackchpok_ide" or name.startswith("blackchpok_ide.")
