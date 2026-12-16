@@ -2035,7 +2035,7 @@ class BlackChpokIDE(tk.Tk):
                     f"Audit: {audit['status']} ({audit['code']})\\n"
                     f"Blocks: {audit['block_count']}\\n"
                     f"Authenticated status: {authenticated}\\n\\n"
-                    "Wallet control RPC is not available yet. / "
+                    "Transfer signing through the separate process is not available yet. / "
                     "Підпис переказу через окремий процес ще недоступний.\n\n"+finance
                     + ("\n\nCalculate a transfer? / Розрахувати переказ?" if health.get("financial") else ""),parent=self)
                 if health.get("financial") and choice is True:
