@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-16T19:01:08Z",
-  "last_code_sha": "08b83dc4dba257eeca646892fd3f5ca5d18c11ef",
+  "updated_at": "2026-12-16T19:12:03Z",
+  "last_code_sha": "2fd335bfd9d3880ec8dd57081a6c991c67703fb4",
   "source_code_sha": "5b25bfbb8e3a5a1a3bddcfc345eaee55ae0222e0",
   "integrated_code_sha": "3674f431badbf67828e6059fc5ea75a5bbd9f9d1",
   "code_provenance": {
@@ -2094,6 +2094,26 @@
       "observed_at": "2026-12-16T19:01:08Z",
       "skips": 1,
       "summary": "Verified draft preservation and refusal after a chat, workspace or turn change. Real Tk menu clicks in Ukrainian and English dispatched exactly once to a mock. UI 240 passed, runtime 313 passed with one POSIX skip, CodeMesh 143 passed. Full discovery restarted with missing argon2 installed in an isolated dependency directory, result pending. Previous PR revision had a CodeMesh timeout in job 153693200213. Unchanged CI rerun and four local repetitions passed, cause unknown. No real model acceptance."
+    },
+    {
+      "id": "s1-stop-2fd335b",
+      "kind": "implementation",
+      "outcome": "passed",
+      "subject_sha": "2fd335bfd9d3880ec8dd57081a6c991c67703fb4",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/2fd335bfd9d3880ec8dd57081a6c991c67703fb4",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Python unittest, Tk 8.6, temporary profiles, synthetic agent requests",
+      "observed_at": "2026-12-16T19:12:03Z",
+      "skips": 1,
+      "summary": "Stop waits for the worker outcome. Cancelled follow-ups remain paused, manual dispatch runs one item, and a stale done cannot trigger another workspace. Tk click checks in Ukrainian and English with synthetic dispatch, real AgentRunner thread with synthetic worker. Windows full discovery ran 1027 tests, 1026 passed, one POSIX-only skip. Real model acceptance pending."
     }
   ],
   "requirements": [
@@ -3255,7 +3275,8 @@
         "pr46-ui-2b93f9b",
         "s1-restart-b44560e",
         "s1-followups-d3bcd6b",
-        "s1-resume-08b83dc"
+        "s1-resume-08b83dc",
+        "s1-stop-2fd335b"
       ],
       "affected_paths": [
         "blackchpok_ide/main_window.py",
@@ -3283,7 +3304,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "08b83dc4dba257eeca646892fd3f5ca5d18c11ef",
+    "expected_ref": "2fd335bfd9d3880ec8dd57081a6c991c67703fb4",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
