@@ -189,6 +189,24 @@ def review_journal_scope(genesis, wallet):
         {"genesis":genesis,"wallet":wallet})).hexdigest()[:32]
 
 
+def review_operation_state(chain,journal,quote):
+    """Read-only recovery; never return a new claim or infer finality."""
+    from .operation_journal import OperationJournal
+    if (getattr(chain,"_isolated",False) is not True or type(journal) is not OperationJournal
+            or not chain.blocks or journal.scope!=review_journal_scope(chain.blocks[0].block_hash,chain.address)):
+        raise PermissionError("Wrong isolated transfer journal scope")
+    quote=frozen_quote(quote)
+    operation=review_operation_id(chain.blocks[0].block_hash,quote)
+    receipt=journal.read_receipt(operation[:32],operation[32:])
+    ledger=validate_transfer_receipt(chain.member_transfer_receipt(quote),quote)
+    state=receipt.state if receipt else "absent"
+    if state=="confirmed" and (ledger["transaction_hash"] is None
+            or ledger["transaction_hash"][:32]!=receipt.evidence_id):
+        state="evidence_conflict"
+    return dict(operation_id=operation,journal_state=state,ledger=ledger,
+                retry_authorized=False,fixture_only=True,finality_verified=False)
+
+
 def _review_key(key):
     # Domain-separated key; never use a wallet key or the HMAC key directly.
     from cryptography.hazmat.primitives import hashes
