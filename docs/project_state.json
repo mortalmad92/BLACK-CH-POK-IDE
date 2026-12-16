@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-13T08:50:03+00:00",
-  "last_code_sha": "226ada6f64f3831fbc4b534426544f0ae3e9500e",
+  "updated_at": "2026-12-16T12:32:40Z",
+  "last_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "source_code_sha": "5b25bfbb8e3a5a1a3bddcfc345eaee55ae0222e0",
   "integrated_code_sha": "3674f431badbf67828e6059fc5ea75a5bbd9f9d1",
   "code_provenance": {
@@ -14,14 +14,14 @@
       "merge-pr30"
     ]
   },
-  "work_branch": "integration/long-chat-memory",
+  "work_branch": "integration/design-and-blockchain",
   "canonical_branch": "integration/design-and-blockchain",
   "pull_request": {
-    "number": 31,
-    "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/31",
+    "number": 46,
+    "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/46",
     "state": "open",
-    "head": "integration/long-chat-memory",
-    "base": "integration/design-and-blockchain"
+    "head": "integration/design-and-blockchain",
+    "base": "main"
   },
   "evidence": [
     {
@@ -1937,6 +1937,43 @@
       "observed_at": "2026-12-13T08:50:03+00:00",
       "environment": "Python 3.12.14 isolated local relay fixtures",
       "summary": "PR #31 job 151000144432 failed starting first port=0 listener. Random selection could collide. OS-assigned ephemeral loopback port now recorded before native control. Five relay tests passed and exact bind conflict regression passed 25 consecutive runs. Recheck new full Windows CI."
+    },
+    {
+      "id": "main-workspace-02f3b65",
+      "kind": "implementation",
+      "subject_sha": "02f3b65771822571e99e8c041333c700c3879331",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/02f3b65771822571e99e8c041333c700c3879331",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub source review",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T12:32:40Z",
+      "summary": "Nine authoritative workspace references fixed with updated test fixtures; no product test pass claimed."
+    },
+    {
+      "id": "ci-handoff-pr46-failure",
+      "kind": "ci",
+      "subject_sha": "02f3b65771822571e99e8c041333c700c3879331",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49796495124",
+      "scope": [
+        "QA-01"
+      ],
+      "platforms": [
+        "Linux"
+      ],
+      "environment": "GitHub Actions checkpoint job 153417217803",
+      "outcome": "failed",
+      "skips": null,
+      "observed_at": "2026-12-16T12:32:40Z",
+      "summary": "Roadmap check and 12 validator tests passed; implementation checkpoint presence check failed. This documentation update addresses that failure; fresh CI required."
     }
   ],
   "requirements": [
@@ -3077,9 +3114,32 @@
         "blackchpok_ide/codemesh_media_artifacts.py",
         "tests/test_codemesh_media.py"
       ]
+    },
+    {
+      "id": "MAIN-WORKSPACE-BACKPORT",
+      "title": "Isolated workspace binding release",
+      "status": "review",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "next_action": "PR #46 isolates nine settings.workspace corrections and regression fixtures. Check exact-head CI and physical Windows event flow before merging into main.",
+      "blocker": "Project handoff check failed on missing checkpoint; corrected here, fresh CI pending.",
+      "evidence_ids": [
+        "main-workspace-02f3b65",
+        "ci-handoff-pr46-failure"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/main_window.py",
+        "tests/test_workspace_binding.py",
+        "tests/test_project_results.py",
+        "tests/test_workspace_dock.py"
+      ]
     }
   ],
-  "active_work_item": "NEXT-MODEL-CONTEXT-EVIDENCE",
+  "active_work_item": "MAIN-WORKSPACE-BACKPORT",
   "partial_work": [
     {
       "work_item": "DOCS-PUBLISH-FULL",
@@ -3092,7 +3152,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "226ada6f64f3831fbc4b534426544f0ae3e9500e",
+    "expected_ref": "02f3b65771822571e99e8c041333c700c3879331",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
