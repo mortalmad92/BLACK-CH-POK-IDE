@@ -17,6 +17,7 @@ from threading import Lock
 from .codemesh_protocol import digest_value
 
 SERVICE = "BlackChpokIDE.CodeMesh.Storage.v1"
+CHAT_HISTORY_SERVICE = "BlackChpokIDE.ChatHistory.v1"
 _CREDENTIAL_LOCK = Lock()
 # Deliberately reject generic/chained/third-party or file-based backends.
 NATIVE_BACKENDS = frozenset((
@@ -32,7 +33,10 @@ class KeyUnavailable(RuntimeError):
 
 class NativeCredentialStore:
     """Conservative platform adapter; actual availability must be tested."""
-    def __init__(self):
+    def __init__(self, *, service=SERVICE):
+        if service not in (SERVICE, CHAT_HISTORY_SERVICE):
+            raise ValueError("Unknown credential namespace")
+        self._service = service
         try:
             import keyring
             backend = keyring.get_keyring()
@@ -45,19 +49,19 @@ class NativeCredentialStore:
 
     def read(self, account):
         try:
-            return self._backend.get_password(SERVICE,account)
+            return self._backend.get_password(self._service,account)
         except Exception:
             raise KeyUnavailable("Credential read unavailable") from None
 
     def write(self, account, value):
         try:
-            self._backend.set_password(SERVICE,account,value)
+            self._backend.set_password(self._service,account,value)
         except Exception:
             raise KeyUnavailable("Credential write unavailable") from None
 
     def delete(self, account):
         try:
-            self._backend.delete_password(SERVICE,account)
+            self._backend.delete_password(self._service,account)
         except Exception:
             raise KeyUnavailable("Credential deletion unavailable") from None
 
