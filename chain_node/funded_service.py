@@ -67,6 +67,22 @@ class FundedDeliveryClaim:
                     hardware_attestation_required=False,mint_eligible=False,
                     finality_verified=False,payment_authorized=False)
 
+def verify_grant(grant,*,scope):
+    """Verify immutable buyer terms independently of delivery and clock."""
+    if type(grant) is not dict or set(grant)!={"body","signature"}:
+        raise ValueError("Invalid signed funded service grant")
+    terms=_terms(grant["body"])
+    signature=grant["signature"]
+    if terms["scope"]!=scope or not rb._hex(signature,128):
+        raise PermissionError("Grant scope or signature mismatch")
+    try:
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(terms["buyer"])).verify(
+            bytes.fromhex(signature),rb.canonical(terms))
+    except InvalidSignature as exc:
+        raise PermissionError("Invalid buyer authorization") from exc
+    return terms
+
+
 def prepare_claim(grant,*,scope,minute,registry,expected_challenge,public_bytes,proof,approved_recipients):
     """Check exact buyer consent, independent registration and delivery.
 
@@ -74,19 +90,10 @@ def prepare_claim(grant,*,scope,minute,registry,expected_challenge,public_bytes,
     come from the verifier, not from the submitted grant. A genuine chain
     reservation/finality/escrow check is still REQUIRED at atomic commit.
     """
-    if type(grant) is not dict or set(grant)!={"body","signature"}:
-        raise ValueError("Invalid signed funded service grant")
-    terms=_terms(grant["body"])
+    terms=verify_grant(grant,scope=scope)
     economics._integer(minute,0,economics.TERM_MINUTES-1)
-    if (terms["scope"]!=scope or registry.scope!=scope
-            or not terms["issued"]<=minute<terms["expires"]
-            or not rb._hex(grant["signature"],128)):
-        raise PermissionError("Grant scope, signature or expiry mismatch")
-    try:
-        Ed25519PublicKey.from_public_bytes(bytes.fromhex(terms["buyer"])).verify(
-            bytes.fromhex(grant["signature"]),rb.canonical(terms))
-    except InvalidSignature as exc:
-        raise PermissionError("Invalid buyer authorization") from exc
+    if registry.scope!=scope or not terms["issued"]<=minute<terms["expires"]:
+        raise PermissionError("Grant scope or expiry mismatch")
     expected=sr.validate(expected_challenge)
     if (expected["scope"]!=scope or expected["provider"]!=terms["service"]
             or expected["recipient"]!=terms["buyer"] or commitment(expected)!=terms["request"]
