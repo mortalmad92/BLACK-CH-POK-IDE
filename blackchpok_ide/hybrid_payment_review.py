@@ -89,23 +89,37 @@ class Acceptance:
         return bytes.fromhex(commitment("hybrid-acceptance-"+role+"-v1",self.digest))
 
 
-def review(policy,*,preview_inputs,expected_preview_digest,acceptance,
-           buyer_signature,auditor_signature,approved_auditor,now):
+def review(policy,*,preview_inputs=None,expected_preview_digest,acceptance,
+           buyer_signature,auditor_signature,approved_auditor,now,measured_inputs=None):
     """Compute accepted cost and unused cap from a freshly recomputed preview.
 
     Only separately accepted A tasks are charged; B requires a complete
     accepted session with every planned stage represented exactly once.
     Local GPU stages are zero-cost. No unaccepted/retry usage is charged.
     Fees require an accepted remote result and signed aggregate approval.
+    Measured quotes must be revalidated using their original trusted inputs;
+    raw roster previews cannot reproduce a measured quote digest.
     This is neither proof of actual compute nor a settlement authorization.
     """
-    if type(policy) is not ChatPolicy or type(preview_inputs) is not dict or type(acceptance) is not Acceptance:
-        raise ValueError("Expected trusted preview inputs and frozen acceptance")
+    if (type(policy) is not ChatPolicy or type(acceptance) is not Acceptance
+            or (preview_inputs is None)==(measured_inputs is None)
+            or (preview_inputs is not None and type(preview_inputs) is not dict)
+            or (measured_inputs is not None and type(measured_inputs) is not dict)):
+        raise ValueError("Expected exactly one trusted quote input and frozen acceptance")
     digest_value(policy.owner_id)
     digest_value(approved_auditor)
     digest_value(expected_preview_digest)
     integer(now,0,2**63-1)
-    plan=preview(policy,**preview_inputs)
+    if measured_inputs is not None:
+        from .gpu_measurement import measured_preview
+        # Revalidate at the original host-approved quote time, not the later
+        # delivery time. The retained digest commits that time and evidence.
+        quote_time=integer(measured_inputs.get("now"),1,2**63-1)
+        if quote_time>now:
+            raise PermissionError("Quote time cannot follow delivery review")
+        plan=measured_preview(policy,**measured_inputs)["preview"]
+    else:
+        plan=preview(policy,**preview_inputs)
     if (plan["status"] not in ("ASSISTANCE_PREVIEW","LOCAL_ONLY")
             or plan["preview_digest"]!=expected_preview_digest
             or acceptance.preview_digest!=expected_preview_digest
