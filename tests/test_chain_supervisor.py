@@ -240,3 +240,87 @@ class SupervisorTests(unittest.TestCase):
         response["body"]["receipt"]["transaction_hash"]="f"*64
         with self.assertRaises(PermissionError):
             cc.verify_response(key,request,response)
+
+
+    def test_sealed_fixture_confirmation_refuses_tampering_expiry_and_live_session(self):
+        from blackchpok_ide import chain_control as cc
+        from blackchpok_ide.swarm_mesh import BlackChpokChain
+        from types import SimpleNamespace
+        import copy
+        key=b"r"*32
+        quote=dict(wallet="chpok1"+"a"*38,recipient="chpok1"+"b"*38,
+            amount_micro=1000000,tip="c"*64,fee_micro=70000,burn_micro=30000,
+            total_micro=1100000,local_balance_atomic=200000000,
+            sufficient_local_balance=True,finality_verified=False,spend_authorized=False)
+        chain=BlackChpokChain.__new__(BlackChpokChain)
+        chain._isolated=False
+        with self.assertRaises(PermissionError):
+            cc.ControlSession(key,isolated_review_chain=chain)
+        chain._isolated=True
+        chain.member_transfer_quote=Mock(return_value=quote)
+        chain.execute_member_transfer_review=Mock(return_value=SimpleNamespace(block_hash="d"*64))
+        prepare=cc.make_review_prepare(key,quote)
+        with self.assertRaises(PermissionError):
+            cc.ControlSession(key).respond(prepare,Mock())
+        session=cc.ControlSession(key,isolated_review_chain=chain)
+        def new_challenge():
+            request=cc.make_review_prepare(key,quote)
+            return cc.verify_response(key,request,session.respond(request,Mock()))["challenge"]
+        def confirm(challenge):
+            return cc.make_review_confirmation(key,challenge,quote,totp_code="012345",consent=True)
+        challenge=new_challenge()
+        with self.assertRaises(PermissionError):
+            cc.make_review_confirmation(key,challenge,quote,totp_code="012345")
+        with self.assertRaises(ValueError):
+            cc.make_review_confirmation(key,challenge,dict(quote,recipient="chpok1"+"e"*38),
+                                        totp_code="012345",consent=True)
+        request=confirm(challenge)
+        self.assertNotIn("totp_code",request["body"])
+        self.assertEqual(cc._open_review_confirmation(key,request["body"]),"012345")
+        forged=copy.deepcopy(request)
+        # Even an authenticated outer envelope must not allow changing AAD.
+        forged["body"]["nonce"]="e"*64
+        forged["mac"]=cc._mac(key,"REQUEST",forged["body"])
+        with self.assertRaises(PermissionError):
+            session.respond(forged,Mock())
+        with self.assertRaises(PermissionError):
+            session.respond(request,Mock())
+        chain.execute_member_transfer_review.assert_not_called()
+        expired=new_challenge()
+        session._review_challenges[expired["challenge"]]=(0,quote)
+        with self.assertRaises(PermissionError):
+            session.respond(confirm(expired),Mock())
+        chain.execute_member_transfer_review.assert_not_called()
+        valid=new_challenge()
+        result_request=confirm(valid)
+        result=session.respond(result_request,Mock())
+        self.assertEqual(cc.verify_response(key,result_request,result)["fixture_receipt"]["transaction_hash"],"d"*64)
+        chain.execute_member_transfer_review.assert_called_once_with(quote,totp_code="012345",consent=True)
+        with self.assertRaises(PermissionError):
+            session.respond(confirm(valid),Mock())
+        with self.assertRaises(PermissionError):
+            cc.ControlSession(key,isolated_review_chain=chain).respond(confirm(valid),Mock())
+        chain._isolated=False
+        with self.assertRaises(PermissionError):
+            session.respond(cc.make_review_prepare(key,quote),Mock())
+
+    def test_sealed_fixture_confirmation_failed_signer_cannot_reuse_challenge(self):
+        from blackchpok_ide import chain_control as cc
+        from blackchpok_ide.swarm_mesh import BlackChpokChain
+        key=b"s"*32
+        quote=dict(wallet="chpok1"+"a"*38,recipient="chpok1"+"b"*38,
+            amount_micro=1000000,tip="c"*64,fee_micro=0,burn_micro=0,
+            total_micro=1000000,local_balance_atomic=100000000,
+            sufficient_local_balance=True,finality_verified=False,spend_authorized=False)
+        chain=BlackChpokChain.__new__(BlackChpokChain)
+        chain._isolated=True
+        chain.member_transfer_quote=Mock(return_value=quote)
+        chain.execute_member_transfer_review=Mock(side_effect=PermissionError("Fixture code refused"))
+        session=cc.ControlSession(key,isolated_review_chain=chain)
+        prepare=cc.make_review_prepare(key,quote)
+        challenge=cc.verify_response(key,prepare,session.respond(prepare,Mock()))["challenge"]
+        for _ in range(2):
+            request=cc.make_review_confirmation(key,challenge,quote,totp_code="123456",consent=True)
+            with self.assertRaises(PermissionError):
+                session.respond(request,Mock())
+        self.assertEqual(chain.execute_member_transfer_review.call_count,1)
