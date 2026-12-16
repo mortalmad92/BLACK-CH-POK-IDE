@@ -2011,7 +2011,10 @@ class BlackChpokIDE(tk.Tk):
                   f"Local balance sufficient / Локального балансу достатньо: "
                   f"{'Yes / Так' if q['sufficient_local_balance'] else 'No / Ні'}\n\n"
                   "Estimate only; no transfer signed or sent. / Лише розрахунок; переказ не підписано й не надіслано.")
-            messagebox.showinfo("CHPOK · Transfer estimate",text,parent=self)
+            if messagebox.askyesno("CHPOK · Transfer estimate",text+
+                    "\n\nSave read-only quote for later reconciliation? / Зберегти розрахунок для подальшої звірки?",
+                    parent=self):
+                self._save_member_review_quote(q)
         def work():
             try:
                 result=secure_status(supervisor.port,transfer=request)
@@ -2019,6 +2022,70 @@ class BlackChpokIDE(tk.Tk):
                 result={}
             self._ui_call(finish,result)
         threading.Thread(target=work,name="ChainTransferQuote",daemon=True).start()
+
+    def _save_member_review_quote(self, quote):
+        import json
+        from .chain_control import frozen_quote
+        filename=filedialog.asksaveasfilename(parent=self,defaultextension=".json",
+            initialfile="chpok-transfer-quote.json",filetypes=[("JSON","*.json")])
+        if not filename:
+            return
+        try:
+            raw=json.dumps(frozen_quote(quote),sort_keys=True,allow_nan=False).encode("ascii")
+            # Explicit export only; never overwrite an existing file.
+            with Path(filename).open("xb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+        except (OSError,ValueError,TypeError):
+            messagebox.showwarning("CHPOK","Quote export refused / Не вдалося зберегти розрахунок",parent=self)
+
+    def _reconcile_member_review_quote(self):
+        from .chain_control import decode,frozen_quote,secure_status,MAX_BODY
+        from .skill_security import read_bounded_bytes
+        supervisor=getattr(self,"_chain_supervisor",None)
+        finance=supervisor.snapshot().get("financial") if supervisor else None
+        if not finance or getattr(self,"_chain_quote_busy",False):
+            return
+        filename=filedialog.askopenfilename(parent=self,filetypes=[("JSON","*.json")])
+        if not filename:
+            return
+        try:
+            path=Path(filename)
+            quote=frozen_quote(decode(read_bounded_bytes(path,path.parent,limit=MAX_BODY)))
+            if quote["wallet"]!=finance["wallet"]:
+                raise PermissionError("Quote belongs to another wallet")
+        except (OSError,ValueError,TypeError,RecursionError):
+            messagebox.showwarning("CHPOK","Invalid quote or wallet / Некоректний розрахунок або гаманець",parent=self)
+            return
+        self._chain_quote_busy=True
+        def finish(result):
+            self._chain_quote_busy=False
+            if not self._timer_alive():
+                return
+            latest=supervisor.snapshot().get("financial")
+            if (not latest or latest["wallet"]!=quote["wallet"]
+                    or result.get("status")!="TRANSFER_RECONCILIATION_ONLY"):
+                messagebox.showwarning("CHPOK","Reconciliation unavailable / Звірка недоступна",parent=self)
+                return
+            receipt=result["receipt"]
+            labels={
+                "MATCHING_LOCAL_TRANSFER":"Matching local transfer found / Знайдено відповідний локальний переказ",
+                "NOT_RECORDED_AT_TIP":"No append at this tip / Переказ за цим блоком не записано",
+                "TIP_CONSUMED_BY_OTHER_APPEND":"Tip consumed by another append / Після блока записано іншу операцію",
+                "PREDECESSOR_UNKNOWN":"Predecessor unknown / Попередній блок не знайдено"}
+            detail=labels[receipt["status"]]
+            if receipt["transaction_hash"]:
+                detail+="\n"+receipt["transaction_hash"]
+            detail+="\n\nRead-only; not network finality or proof of request origin. Do not automatically resend. / Лише звірка; не фінальність мережі. Не повторюйте переказ автоматично."
+            messagebox.showinfo("CHPOK · Reconciliation",detail,parent=self)
+        def work():
+            try:
+                result=secure_status(supervisor.port,receipt_quote=quote)
+            except Exception:
+                result={}
+            self._ui_call(finish,result)
+        threading.Thread(target=work,name="ChainTransferReconciliation",daemon=True).start()
 
     def open_wallet_cabinet(self) -> None:
         from . import wallet_dialog
@@ -2029,7 +2096,7 @@ class BlackChpokIDE(tk.Tk):
                 audit=health["audit"]
                 authenticated=health.get("authenticated") is True
                 _title,finance=self._chain_financial_view()
-                show_quote=messagebox.askyesno if health.get("financial") else messagebox.showinfo
+                show_quote=messagebox.askyesnocancel if health.get("financial") else messagebox.showinfo
                 choice=show_quote("BlackChpok Chain",
                     f"Chain: {health['mode']}\\n"
                     f"Audit: {audit['status']} ({audit['code']})\\n"
@@ -2037,9 +2104,13 @@ class BlackChpokIDE(tk.Tk):
                     f"Authenticated status: {authenticated}\\n\\n"
                     "Transfer signing through the separate process is not available yet. / "
                     "Підпис переказу через окремий процес ще недоступний.\n\n"+finance
-                    + ("\n\nCalculate a transfer? / Розрахувати переказ?" if health.get("financial") else ""),parent=self)
-                if health.get("financial") and choice is True:
-                    self._request_member_transfer_quote()
+                    + ("\n\nYes: calculate / Так: розрахувати\nNo: reconcile saved quote / Ні: звірити збережений розрахунок"
+                       if health.get("financial") else ""),parent=self)
+                if health.get("financial"):
+                    if choice is True:
+                        self._request_member_transfer_quote()
+                    elif choice is False:
+                        self._reconcile_member_review_quote()
             else:
                 messagebox.showwarning("BlackChpok Chain",
                     f"Chain: {health.get('status','UNAVAILABLE')}\\n"
