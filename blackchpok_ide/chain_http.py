@@ -144,7 +144,7 @@ def discard_refused_body(handler):
         raise TimeoutError("Refused request input expired")
 
 
-def control_response(handler, control, provider, *, transfer_provider=None):
+def control_response(handler, control, provider, *, transfer_provider=None, receipt_provider=None):
     """Accept a single length-delimited JSON control request, no chunking."""
     if control is None:
         raise PermissionError("Authenticated control unavailable.")
@@ -164,6 +164,6 @@ def control_response(handler, control, provider, *, transfer_provider=None):
     if isinstance(handler.server, LocalChainHTTPServer) and not handler.server.admit(handler.request):
         raise TimeoutError("Control input expired.")
     request=chain_control.decode(raw)
-    if transfer_provider is None:
+    if transfer_provider is None and receipt_provider is None:
         return control.respond(request, provider)
-    return control.respond(request, provider, transfer_provider=transfer_provider)
+    return control.respond(request, provider, transfer_provider=transfer_provider, receipt_provider=receipt_provider)
