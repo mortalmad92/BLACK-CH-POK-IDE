@@ -16,6 +16,39 @@ from unittest.mock import Mock, patch
 from blackchpok_ide import auto_setup, power, runtime, server_state
 
 
+class CatalogLabelTests(unittest.TestCase):
+    def test_alignment_and_age_metadata_are_distinct(self):
+        from blackchpok_ide import model_caps as caps
+        model = caps.detect("fixture-uncensored")
+        self.assertTrue(model.has(caps.UNCENSORED))
+        self.assertFalse(model.has(caps.MATURE_CATALOG))
+        self.assertIn("⚑", model.icons())
+        mature = caps.from_hit({"name": "fixture", "mature_catalog": True})
+        self.assertTrue(mature.has(caps.MATURE_CATALOG))
+        self.assertFalse(mature.has(caps.UNCENSORED))
+        self.assertIn("18+", mature.icons())
+
+    def test_catalog_claims_do_not_follow_families_or_truthy_strings(self):
+        from blackchpok_ide import model_caps as caps
+        for name in ("fixture-dolphin", "fixture-nous-hermes", "fixture-notuncensored"):
+            self.assertFalse(caps.detect(name).has(caps.UNCENSORED))
+        self.assertFalse(caps.from_hit({"mature_catalog": "true"}).has(caps.MATURE_CATALOG))
+        self.assertTrue(caps.from_hit({"tags": ["nsfw"],
+            "capabilities": {"mature_catalog": False}}).has(caps.MATURE_CATALOG))
+        self.assertFalse(caps.from_hit({"capabilities": {"uncensored": True}}).has(caps.UNCENSORED))
+
+    def test_mature_catalog_visibility_is_metadata_only(self):
+        from blackchpok_ide.model_hub_panel import ModelHubPanel
+        from blackchpok_ide.model_hub import ModelHit
+        hit = ModelHit("huggingface", "fixture", mature_catalog=True)
+        host = SimpleNamespace(settings=SimpleNamespace(ui=SimpleNamespace(show_mature_catalog=False)))
+        self.assertFalse(ModelHubPanel._catalog_visible(host, hit))
+        host.settings.ui.show_mature_catalog = True
+        self.assertTrue(ModelHubPanel._catalog_visible(host, hit))
+        host.settings.ui.show_mature_catalog = "true"
+        self.assertFalse(ModelHubPanel._catalog_visible(host, hit))
+
+
 class MetadataServerTests(unittest.TestCase):
     def setUp(self):
         self.models = [{"id": "fixture-model", "context_length": 131072}]
