@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 5,
-  "updated_at": "2026-12-16T06:44:24Z",
-  "last_code_sha": "c5cc8d40aa5400127cdddcb7583d45b8ad6b10f6",
+  "updated_at": "2026-12-16T06:52:15Z",
+  "last_code_sha": "9c55deb4e4b89841941a3b341b7ee29368e3ce92",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -4289,8 +4289,8 @@
         "S6",
         "QA-01"
       ],
-      "next_action": "Verify exact-head CI for opaque rendezvous, synthetic CLI and bounded connected-stream tests. Implement actual hardware-backed enrollment with independent verifier, trusted key provisioning/revocation, canonical testnet RPC/finality and explicit authenticated multi-hop transport. No live monetary/network activation.",
-      "blocker": "Actual hybrid application handshake verified on all six Windows/Linux/macOS Python 3.10/3.12 CI combinations at 1a3dcdd; opaque rendezvous, synthetic transfer CLI and integrated stream candidate published, latest CI pending. No real TPM attestation, private WAN DHT, global relay, canonical chain finality or live payouts. Native desktop smoke remains blocked by AMSI HRESULT 0x80070015.",
+      "next_action": "Verify exact-head CI (persisted device proof, TPM quote fixtures, dedicated two-hop hybrid stream); validate real TPM/swtpm interoperability and independent EK trust/AK activation, device revocation/provisioning, private WAN DHT and explicit authenticated transport; canonical testnet RPC/finality and physical acceptance. No production activation.",
+      "blocker": "Initial challenge-bound admission commit ea60006 passed all three OS standalone Chain jobs (21 tests each). Later durable proof revalidation, local serialized admission/relay and TPM quote verification candidate, plus dedicated authenticated local two-relay path are published; exact-head tests pending. No verified physical hardware provenance, EK/AK enrollment, WAN DHT or real global relay, consensus, payout or live wallet transfer. AMSI native desktop blocker remains.",
       "evidence_ids": [],
       "affected_paths": [
         "light_node/blackchpok_light/service.py",
@@ -4325,7 +4325,14 @@
         "light_node/blackchpok_light/review_wire.py",
         "light_node/tests/test_review_wire.py",
         "light_node/tests/test_standalone.py",
-        "chain_node/launch_chain.py"
+        "chain_node/launch_chain.py",
+        "chain_node/device_admission_review.py",
+        "chain_node/tests/test_device_admission_review.py",
+        "chain_node/tpm_quote_review.py",
+        "chain_node/tests/test_tpm_quote_review.py",
+        "light_node/blackchpok_light/review_channel.py",
+        "light_node/blackchpok_light/relay_bridge_review.py",
+        "light_node/tests/test_review_channel.py"
       ]
     }
   ],
@@ -4469,13 +4476,20 @@
         "light_node/blackchpok_light/review_wire.py",
         "light_node/tests/test_review_wire.py",
         "light_node/tests/test_standalone.py",
-        "chain_node/launch_chain.py"
+        "chain_node/launch_chain.py",
+        "chain_node/device_admission_review.py",
+        "chain_node/tests/test_device_admission_review.py",
+        "chain_node/tpm_quote_review.py",
+        "chain_node/tests/test_tpm_quote_review.py",
+        "light_node/blackchpok_light/review_channel.py",
+        "light_node/blackchpok_light/relay_bridge_review.py",
+        "light_node/tests/test_review_channel.py"
       ],
-      "note": "Pass 188 portable build and process-kill gate; pass 189 retires persistent peer endpoints, redacts discovery CLI, and offers password-confirmed first wallet setup. Latest integrated tests pending, no physical or live monetary/network acceptance. Pass 190 adds pinned synthetic device lease validation, independently verified public delivery and capped atomic minute rehearsal, plus volatile scoped relay tickets; fixes prior point-edit/TLS test fixtures and installer selftest platform. Latest tests not yet accepted; local Git DNS unavailable. Pass 191 fixes isolated Chain imports, SQLite sidecars and Windows pip UTF-8, adds signed scoped synthetic debit/credit ledger and endpoint-only ChaCha20-Poly1305 frames with direction keys and replay limits. Previous checkpoint 7/10 CI successful; 804 runtime tests OK with 8 skipped, native Windows desktop smoke blocked by unavailable AMSI. Separate Chain fix push 49735227941 successful; latest tests pending. No live activation. Pass 192: checkpoint 191 CI 9/10, runtime 805 tests passed with 8 skips, only actual Windows desktop AMSI gate failed. Hybrid handshake commit 1a3dcdd standalone run 49737136280 succeeded in seven jobs; 39 tests per OS/Python combination, actual ML-KEM/ML-DSA roundtrip and negative tests passed without skips in all six combinations. Added rotating opaque rendezvous, explicit interactive synthetic transfer CLI on both launchers, and bounded wire/socketpair integration. Latest revisions not yet confirmed. No activation."
+      "note": "Pass 188 portable build and process-kill gate; pass 189 retires persistent peer endpoints, redacts discovery CLI, and offers password-confirmed first wallet setup. Latest integrated tests pending, no physical or live monetary/network acceptance. Pass 190 adds pinned synthetic device lease validation, independently verified public delivery and capped atomic minute rehearsal, plus volatile scoped relay tickets; fixes prior point-edit/TLS test fixtures and installer selftest platform. Latest tests not yet accepted; local Git DNS unavailable. Pass 191 fixes isolated Chain imports, SQLite sidecars and Windows pip UTF-8, adds signed scoped synthetic debit/credit ledger and endpoint-only ChaCha20-Poly1305 frames with direction keys and replay limits. Previous checkpoint 7/10 CI successful; 804 runtime tests OK with 8 skipped, native Windows desktop smoke blocked by unavailable AMSI. Separate Chain fix push 49735227941 successful; latest tests pending. No live activation. Pass 192: checkpoint 191 CI 9/10, runtime 805 tests passed with 8 skips, only actual Windows desktop AMSI gate failed. Hybrid handshake commit 1a3dcdd standalone run 49737136280 succeeded in seven jobs; 39 tests per OS/Python combination, actual ML-KEM/ML-DSA roundtrip and negative tests passed without skips in all six combinations. Added rotating opaque rendezvous, explicit interactive synthetic transfer CLI on both launchers, and bounded wire/socketpair integration. Latest revisions not yet confirmed. No activation. Pass 193: challenge-bound durable device leases required before simulated allocation; overlapping device/service leases rejected, consumed challenge signature rechecked and local revocation lock held across settlement. Relay quotas serialized. Actual hybrid connected-stream adapter and dedicated two-relay socketpair test authored; restricted pinned TPM RSASSA/SHA-256 quote candidate binds fresh challenge and exact approved PCR values, synthetic RSA fixtures only. Initial Chain push run 49738110028 passed all three OS jobs with 21 tests each, all four admission tests passed. Later changes pending CI, no hardware or WAN acceptance. Local git DNS failure reconfirmed."
     }
   ],
   "coordination": {
-    "expected_ref": "c5cc8d40aa5400127cdddcb7583d45b8ad6b10f6",
+    "expected_ref": "9c55deb4e4b89841941a3b341b7ee29368e3ce92",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
