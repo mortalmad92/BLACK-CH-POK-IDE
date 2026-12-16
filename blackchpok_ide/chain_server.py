@@ -93,8 +93,8 @@ def _stop_signals(stop):
             signal.signal(sig,handler)
 
 
-def _review_server(directory: Path, port: int, *, authenticated: bool = False) -> int:
-    stop = threading.Event()
+def _review_server(directory: Path, port: int, *, authenticated: bool = False,parent_stop=None) -> int:
+    stop = parent_stop if parent_stop is not None else threading.Event()
     with _stop_signals(stop), ReviewHTTPServer(("127.0.0.1", port), review_handler(directory)) as server:
         # Bind before publishing the native session credential. A failed bind
         # must not rotate a running server's credential.
@@ -116,7 +116,7 @@ def _review_server(directory: Path, port: int, *, authenticated: bool = False) -
     return 0
 
 
-def main(argv=None) -> int:
+def main(argv=None,*,parent_stop=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("audit", "review", "serve", "status", "secure-status"), nargs="?", default="audit")
     parser.add_argument("--port", type=int, default=39930)
@@ -141,7 +141,7 @@ def main(argv=None) -> int:
         return 0 if report["status"] == "PASS" else 2
     if args.mode == "review":
         try:
-            return _review_server(directory, args.port, authenticated=args.authenticated)
+            return _review_server(directory, args.port, authenticated=args.authenticated,parent_stop=parent_stop)
         except (OSError, ValueError, RuntimeError):
             print(json.dumps({"status": "START_BLOCKED", "code": "REVIEW_BIND_FAILED"}))
             return 2
@@ -166,7 +166,7 @@ def main(argv=None) -> int:
         if not engine.start():
             print(json.dumps({"status": "START_BLOCKED", "code": "BIND_FAILED"}))
             return 2
-        stop = threading.Event()
+        stop = parent_stop if parent_stop is not None else threading.Event()
         with _stop_signals(stop):
             print(json.dumps({"status": "RUNNING", "mode": "LOCAL_RELAY",
                               "url": f"http://127.0.0.1:{engine.port}",

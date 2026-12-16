@@ -544,21 +544,13 @@ class BlackChpokIDE(tk.Tk):
         self._build_layout()
         self._build_menu()
         self._build_status()
+        # The independent service is launched by launch(), never by the GUI
+        # constructor. No second in-process wallet/ledger writer.
         self._chain_session_claimed = False
-        try:
-            from . import swarm_mesh as _sm_init
-            from .chain_process import claim_chain_directory
-            claim_chain_directory(_sm_init.default_chain_dir())
-            self._chain_session_claimed = True
-            self.swarm_node = _sm_init.GlobalNeuroMeshNode(max_gpu_share_pct=30)
-            # Keep existing eligible-node wallet synchronization, not
-            # automatic compute sharing or public legacy discovery.
-            if self.swarm_node.verification.eligible:
-                self.swarm_node.start_background_sync(10.0)
-            self.swarm_p2p = None
-        except Exception:
-            self.swarm_node = None
-            self._chain_session_unavailable = not self._chain_session_claimed
+        self._chain_session_unavailable = True
+        self._chain_supervisor = None
+        self.swarm_node = None
+        self.swarm_p2p = None
 
         try:
             from . import i18n as _i18n_reg
@@ -1955,21 +1947,22 @@ class BlackChpokIDE(tk.Tk):
     def open_wallet_cabinet(self) -> None:
         from . import wallet_dialog
         if getattr(self, "swarm_node", None) is None and getattr(self, "_chain_session_unavailable", False) is True:
-            from .chain_client import read_chain_health
-            health = read_chain_health()
-            if health["status"] == "RUNNING":
-                audit = health["audit"]
+            supervisor=getattr(self,"_chain_supervisor",None)
+            health=supervisor.snapshot() if supervisor is not None else {"status":"UNAVAILABLE"}
+            if health.get("status")=="RUNNING":
+                audit=health["audit"]
+                authenticated=health.get("authenticated") is True
                 messagebox.showinfo("BlackChpok Chain",
-                    "Окремий локальний сервер відповідає.\n"
-                    f"Режим: {health['mode']}\n"
-                    f"Аудит: {audit['status']} ({audit['code']})\n"
-                    f"Кількість блоків: {audit['block_count']}\n\n"
-                    "Це непідтверджена діагностична інформація. "
-                    "Керування гаманцем через сервер ще недоступне. "
-                    "Щоб відкрити локальний гаманець, зупиніть сервер і перезапустіть IDE.", parent=self)
+                    f"Chain: {health['mode']}\\n"
+                    f"Audit: {audit['status']} ({audit['code']})\\n"
+                    f"Blocks: {audit['block_count']}\\n"
+                    f"Authenticated status: {authenticated}\\n\\n"
+                    "Wallet control RPC is not available yet. / "
+                    "Керування гаманцем через окремий процес ще недоступне.",parent=self)
             else:
                 messagebox.showwarning("BlackChpok Chain",
-                    "Локальний вузол недоступний. Якщо запущено окремий сервер, зупиніть його й перезапустіть IDE.", parent=self)
+                    f"Chain: {health.get('status','UNAVAILABLE')}\\n"
+                    "Local IDE remains available. / Локальна IDE працює.",parent=self)
             return
         existing = getattr(self, "_wallet_cabinet_win", None)
         if existing is not None and existing.winfo_exists():
@@ -11672,5 +11665,16 @@ def launch(settings: Settings) -> int:
     if _os_aud.environ.get("BLACKCHPOK_AUDIT_LIMIT") is not None:
         from . import in_app_audit as _ia
         _ia.attach_to_window(app, limit=int(_os_aud.environ["BLACKCHPOK_AUDIT_LIMIT"] or 0))
-    app.mainloop()
+    from .chain_supervisor import ChainSupervisor
+    disabled=(_os_aud.environ.get("BLACKCHPOK_NO_SAVE","").strip().lower() in {"1","true","yes"}
+              or _os_aud.environ.get("BLACKCHPOK_AUDIT_LIMIT") is not None)
+    supervisor=None if disabled else ChainSupervisor()
+    app._chain_supervisor=supervisor
+    if supervisor is not None:
+        supervisor.start()
+    try:
+        app.mainloop()
+    finally:
+        if supervisor is not None:
+            supervisor.close()
     return 0

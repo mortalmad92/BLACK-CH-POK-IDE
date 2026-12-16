@@ -264,6 +264,22 @@ def run_selftest() -> int:
 def main(argv: list[str] | None = None) -> int:
     _ensure_stdio()
     _ensure_repo_on_path()
+    actual=list(sys.argv[1:] if argv is None else argv)
+    if actual[:1]==["--chain-service"]:
+        # This private entry point works in both source and frozen builds.
+        # EOF on the parent-owned pipe requests a graceful chain shutdown.
+        import threading
+        from blackchpok_ide import chain_server
+        stop=threading.Event()
+        def watch_parent():
+            try:
+                sys.stdin.buffer.read(1)
+            except (OSError,AttributeError):
+                pass
+            finally:
+                stop.set()
+        threading.Thread(target=watch_parent,name="chain-parent-lease",daemon=True).start()
+        return chain_server.main(actual[1:],parent_stop=stop)
     parser = argparse.ArgumentParser(prog="blackchpok", description="BlackChpok IDE")
     parser.add_argument("workspace", nargs="?", default="", help="Папка проєкту")
     parser.add_argument("--audit-tools", nargs="?", const=0, type=int, default=None, help="Run in-app E2E tool audit")
