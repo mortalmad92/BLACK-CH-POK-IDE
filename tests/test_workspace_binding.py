@@ -146,6 +146,7 @@ class OperationDispatchBindingTests(unittest.TestCase):
     def test_storage_failure_pauses_before_any_agent_launch(self):
         from blackchpok_ide import queue_engine as q
 
+        original=self.queue.path.read_bytes()
         with patch("blackchpok_ide.queue_engine.os.fsync", side_effect=OSError("storage failure")):
             self.assertIsNone(self.window.executor.start(self.task))
         self.window.chat._send.assert_not_called()
@@ -153,10 +154,28 @@ class OperationDispatchBindingTests(unittest.TestCase):
         self.assertTrue(self.task.recovery_required)
         self.assertEqual(self.task.operation_scope, "")
         self.assertEqual(self.window.executor.current_id, "")
-        self.assertEqual(q.TaskQueue(self.queue.path).get(self.task.id).status, q.PAUSED)
+        # A pre-publication flush failure cannot persist a new pause either.
+        # Preserve the last durable PENDING record; no operation was started.
+        self.assertEqual(self.queue.path.read_bytes(),original)
+        restored=q.TaskQueue(self.queue.path).get(self.task.id)
+        self.assertEqual(restored.status,q.PENDING)
+        self.assertEqual(restored.operation_scope,"")
         self.assertTrue(self.queue.storage_fault)
         self.assertTrue(self.queue.paused)
         self.assertFalse(self.window.executor.resume())
+
+    def test_post_publication_failure_preserves_uncertain_dispatch_for_recovery(self):
+        from blackchpok_ide import queue_engine as q
+        from blackchpok_ide import durable_io
+        with patch.object(durable_io,"sync_directory",side_effect=OSError("post publication flush failure")):
+            self.assertIsNone(self.window.executor.start(self.task))
+        self.window.chat._send.assert_not_called()
+        self.assertTrue(self.queue.storage_fault)
+        self.assertTrue(self.queue.paused)
+        recovered=q.TaskQueue(self.queue.path).get(self.task.id)
+        self.assertEqual(recovered.status,q.PAUSED)
+        self.assertTrue(recovered.recovery_required)
+        self.assertEqual(recovered.operation_scope,"")
 
     def test_legacy_interrupted_step_stays_paused_on_explicit_retry(self):
         from blackchpok_ide import queue_engine as q

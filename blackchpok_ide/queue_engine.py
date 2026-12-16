@@ -498,16 +498,9 @@ class TaskQueue:
                     raise OSError("Queue storage limit")
                 write_json_atomic(self.path, payload)
                 self._disk_revision=self._revision()
-                if strict:
-                    # Dispatch depends on this identity surviving a crash.
-                    with self.path.open("r+b") as stream:
-                        os.fsync(stream.fileno())
-                    if os.name == "posix":
-                        fd = os.open(self.path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-                        try:
-                            os.fsync(fd)
-                        finally:
-                            os.close(fd)
+                # write_json_atomic already flushes the staged file before
+                # publication and synchronizes the directory / write-through.
+                # Do not repeat the same durability barrier for strict saves.
                 self._disk_rows=self._row_digests(payload["tasks"])
                 self._disk_paused=payload["paused"]
                 self._mark_own_disk_write()
