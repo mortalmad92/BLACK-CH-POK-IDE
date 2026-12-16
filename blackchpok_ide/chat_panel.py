@@ -23,7 +23,7 @@ from . import (autonomy, command_menu, deep_mode, deep_view, effort, markdown_vi
                message_parts, model_menu, permissions, planner, safe,
                slash_commands, stage_strip, stats_bar, task_plan, theme, thumbs,
                voice, voice_panel, widgets, work_log)
-from .agent import AgentEvent, AgentRunner
+from .agent import AgentEvent, AgentRunner, TURN_DISPLAY_EVENTS
 from .agent_tools import ToolRegistry
 from .config import Settings
 from . import i18n, icons, file_evidence
@@ -3880,7 +3880,7 @@ class ChatPanel(tk.Frame):
                 return
             # A project switch may keep the same chat and turn. Compare the
             # captured absolute path without filesystem I/O on the Tk thread.
-            if event.kind == "status":
+            if event.kind in TURN_DISPLAY_EVENTS:
                 current = getattr(getattr(self, "settings", None), "workspace", None)
                 source = event.data.get("workspace")
                 if not current or not source or Path(source) != Path(current):

@@ -12,6 +12,39 @@ from blackchpok_ide.main_window import BlackChpokIDE
 
 
 class CaseWorkspaceTkTests(unittest.TestCase):
+    def test_cancelled_turn_cannot_write_to_a_restarted_chat(self):
+        import threading
+        from blackchpok_ide.chat_panel import ChatPanel
+
+        runner = object.__new__(AgentRunner)
+        runner.events = queue.Queue()
+        runner._thread = None
+        runner._cancel = threading.Event()
+        runner._project_turn_id = "old"
+        runner._project_chat_id = "chat"
+        runner._project_workspace = Path.cwd()
+        runner._operation_context = None
+        runner._may_override_model = lambda: False
+        panel = Mock(runner=runner, settings=SimpleNamespace(workspace=Path.cwd()))
+        panel.chat_id_provider.return_value = "chat"
+        for kind in ("token", "reasoning_token", "assistant", "reasoning", "error"):
+            runner._emit(kind, "old text")
+        runner.cancel()
+        # Model a new accepted turn before Tk drains the old event queue.
+        runner._project_turn_id = "new"
+        runner._cancel.clear()
+        while not runner.events.empty():
+            ChatPanel._handle_event(panel, runner.events.get_nowait())
+        panel.on_event.assert_not_called()
+        panel._on_token.assert_not_called()
+        panel._on_reasoning_token.assert_not_called()
+        panel._add_assistant.assert_not_called()
+        panel._add_reasoning.assert_not_called()
+        panel.end_deep.assert_not_called()
+        runner._emit("token", "current")
+        ChatPanel._handle_event(panel, runner.events.get_nowait())
+        panel._on_token.assert_called_once_with("current")
+
     def test_status_cannot_reach_another_workspace_in_the_same_chat(self):
         from blackchpok_ide.chat_panel import ChatPanel
 
