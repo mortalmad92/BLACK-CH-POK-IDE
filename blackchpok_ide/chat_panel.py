@@ -3878,6 +3878,13 @@ class ChatPanel(tk.Frame):
             provider = getattr(self, "chat_id_provider", None)
             if callable(provider) and str(provider() or "") != event.data.get("chat_id", ""):
                 return
+            # A project switch may keep the same chat and turn. Compare the
+            # captured absolute path without filesystem I/O on the Tk thread.
+            if event.kind == "status":
+                current = getattr(getattr(self, "settings", None), "workspace", None)
+                source = event.data.get("workspace")
+                if not current or not source or Path(source) != Path(current):
+                    return
         safe.call_quiet(self.on_event, event, where="панель справ")
         if event.kind == "assistant":
             self._add_assistant(event.text, offline=bool(event.data.get("offline")),

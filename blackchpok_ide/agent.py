@@ -5609,7 +5609,7 @@ class AgentRunner:
         інлайн-код, шляхи, імена файлів, URL і рядки, схожі на код. Інакше
         ``get_state()`` перетворилось би на ``get_стан()``.
         """
-        if kind in {"tool_call", "tool_result", "edit_delta", "done"} and getattr(self, "_project_turn_id", ""):
+        if kind in {"status", "tool_call", "tool_result", "edit_delta", "done"} and getattr(self, "_project_turn_id", ""):
             context = getattr(self, "_operation_context", None)
             data.update(turn_id=self._project_turn_id,
                         workspace=str(self._project_workspace),
