@@ -92,6 +92,25 @@ class FundedServiceTests(unittest.TestCase):
         self.assertEqual(reopened.balance(self.address)["balance_micro"],25)
         self.assertEqual(reopened.balance(buyer_address)["balance_micro"],75)
 
+    def test_concurrent_transfer_and_reservation_cannot_double_spend(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from blackchpok_light import transfer_review as tr
+        ledger=self.ledger()
+        grant=fs.authorize(self.buyer,**dict(self.terms,amount_micro=80))
+        tx=tr.sign(self.buyer,scope=self.scope,recipient=self.address,
+            amount=80,fee=1,nonce=0,issued=10,expires=12)
+        def run(operation):
+            try:
+                operation()
+                return "accepted"
+            except PermissionError:
+                return "refused"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(run,(lambda: ledger.reserve_service(grant,minute=10),
+                                       lambda: ledger.submit(tx,minute=10))))
+        self.assertCountEqual(results,["accepted","refused"])
+        self.assertIn(ledger.balance(rb.address(rb.public_hex(self.buyer)))["balance_micro"],(19,20))
+
     def test_expired_service_refunded_once_and_never_settled(self):
         ledger=self.ledger()
         grant=fs.authorize(self.buyer,**self.terms)
