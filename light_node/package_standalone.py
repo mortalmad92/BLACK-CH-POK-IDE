@@ -24,6 +24,7 @@ FILES=(
     "install_light_node.bat","install_light_node.sh","start_gui.bat","start_gui.sh",
     "start_headless.bat","start_headless.sh","tests/test_recovery.py",
     "node_config.example.json","build_windows_portable.py",
+    "blackchpok_light/relay_policy.py","tests/test_relay_policy.py",
 )
 
 
