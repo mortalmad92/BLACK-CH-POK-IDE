@@ -2331,8 +2331,6 @@ class BlackChpokIDE(tk.Tk):
                  str(self.centre): "editor",
                  str(self.context_host): "context",
                  str(self.preview_host): "preview"}
-        if hasattr(self, "live_studio"):
-            names[str(self.live_studio)] = "studio"
         return [names.get(str(pane), str(pane)) for pane in panes]
 
     def _remember_layout(self) -> None:
@@ -2361,8 +2359,6 @@ class BlackChpokIDE(tk.Tk):
                     self.layout.set("chat_split", spans["chat"])
                 if spans.get("context", 0) >= 170:
                     self.layout.set("context_width", spans["context"])
-                if spans.get("studio", 0) >= 240:
-                    self.layout.set("studio_width", spans["studio"])
                 if spans.get("preview", 0) >= 100:
                     self.layout.set("preview_width", spans["preview"])
             height = self.v_split.winfo_height()
@@ -2384,7 +2380,7 @@ class BlackChpokIDE(tk.Tk):
             ("context", self._context_shown), ("preview", self._preview_shown),
             ("bottom", self._bottom_shown), ("dock_maximized", self._dock_maximized),
             ("browser_focused", self._browser_focused),
-            ("studio", self._studio_shown),
+            ("studio", False),
         ):
             self.layout.set_visible(key, value)
         pages = {"tasks": self.task_center, "terminal": self.terminal,
