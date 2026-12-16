@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-16T20:04:21Z",
-  "last_code_sha": "cf0c2a4f17496977b196d847eff07825888cc668",
+  "updated_at": "2026-12-16T20:15:36Z",
+  "last_code_sha": "339122c619e0a0b209393132d0df055da4de7ef9",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -3188,6 +3188,89 @@
       "skips": null,
       "observed_at": "2026-12-16T20:04:21Z",
       "summary": "Preserved worker receipts and integrated scoped agent callbacks, cancellation, chat/workspace follow-ups, bilingual catalog and Tk regressions into STABLE. Retained desktop and image draft guards; additional synthetic regression authored. No full checkout or exact-head runtime tests executed."
+    },
+    {
+      "id": "stable-324b062-runtime-ci",
+      "kind": "ci",
+      "subject_sha": "324b0625deab804957c7dd14c6f3b1b21a8d6da3",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49892582809",
+      "scope": [
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "GitHub Actions runtime (runtime) job 153757222559",
+      "outcome": "failed",
+      "skips": 8,
+      "observed_at": "2026-12-16T20:07:55Z",
+      "summary": "Runtime suite 837 tests, OK with 8 skips; separate real WindowsDesktopSmoke failed because Guardian blocked input while AMSI unavailable (0x80070015). Other four runtime workflow jobs passed. Handoff passed. Do not count desktop acceptance as passed."
+    },
+    {
+      "id": "native-tool-recovery-4080538",
+      "kind": "implementation",
+      "subject_sha": "40805389a8f9b2245665efc87bc91b55ed328fcf",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/40805389a8f9b2245665efc87bc91b55ed328fcf",
+      "scope": [
+        "IDE-02",
+        "IDE-03",
+        "IDE-05",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub exact-revision source review and synthetic regression authoring",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T20:15:36Z",
+      "summary": "Blocking client, bridge, API and engine now preserve the full known-tool registry without expanding schemas; two regression methods authored."
+    },
+    {
+      "id": "native-tool-recovery-5f40a13",
+      "kind": "implementation",
+      "subject_sha": "5f40a130613ffb60d6563f75af984e7d11bbe862",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/5f40a130613ffb60d6563f75af984e7d11bbe862",
+      "scope": [
+        "IDE-02",
+        "IDE-03",
+        "IDE-05",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub exact-revision source review and synthetic regression authoring",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T20:15:36Z",
+      "summary": "Native Mistral/Qwen outer framing respects JSON string boundaries, whitespace and embedded markers; malformed text arguments are not coerced to empty objects; four regression methods authored."
+    },
+    {
+      "id": "native-tool-recovery-339122c",
+      "kind": "implementation",
+      "subject_sha": "339122c619e0a0b209393132d0df055da4de7ef9",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/339122c619e0a0b209393132d0df055da4de7ef9",
+      "scope": [
+        "IDE-02",
+        "IDE-03",
+        "IDE-05",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "GitHub exact-revision source review and synthetic regression authoring",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T20:15:36Z",
+      "summary": "Explicit invalid native batches reject rather than partially dispatch; one bounded recovery with registered-schema feedback; one parser and two runner regression methods authored. No live model or new integrated tests executed locally."
     }
   ],
   "requirements": [
@@ -4812,7 +4895,8 @@
       "next_action": "Verify PR #51 exact-head CI and reconcile any new commits on historical branches. Retire old branch refs only after ancestry, content and applicable acceptance checks; continue all roadmap work on STABLE. Main remains the published baseline.",
       "blocker": "Full checkout DNS unavailable in this session; merged tree runtime and physical Windows AMSI acceptance pending. Remote connector has no branch deletion action.",
       "evidence_ids": [
-        "stable-consolidation-cf0c2a4"
+        "stable-consolidation-cf0c2a4",
+        "stable-324b062-runtime-ci"
       ],
       "affected_paths": [
         "AGENTS.md",
@@ -4826,9 +4910,41 @@
         "run_tests.py",
         "tests/test_tk_case_workspace.py"
       ]
+    },
+    {
+      "id": "LOCAL-TOOL-RELIABILITY",
+      "title": "Local model tool-call reliability",
+      "status": "review",
+      "scope": [
+        "IDE-02",
+        "IDE-03",
+        "IDE-05",
+        "QA-01",
+        "S1"
+      ],
+      "next_action": "Check exact-head CI for nine new regression methods; test real Qwen2.5-Coder-14B and Qwen3-Coder-Next tool discovery, point edits, read/write/verify, malformed protocol recovery and cancellation on Windows. Continue audit of argument schemas, tool-result history, IDs, and context budget; do not weaken permissions or fake model success.",
+      "blocker": "Live local model, GPU and full checkout unavailable in this environment; new CI not completed. Previous consolidated runtime suite passed but physical Windows desktop smoke remains blocked by AMSI.",
+      "evidence_ids": [
+        "native-tool-recovery-4080538",
+        "native-tool-recovery-5f40a13",
+        "native-tool-recovery-339122c"
+      ],
+      "affected_paths": [
+        "blackchpok_ide/llm_client.py",
+        "blackchpok_ide/native/bridge.py",
+        "blackchpok_ide/native/api.py",
+        "blackchpok_ide/native/engine.py",
+        "blackchpok_ide/native/chatfmt.py",
+        "blackchpok_ide/tool_dialect.py",
+        "blackchpok_ide/agent_runtime.py",
+        "blackchpok_ide/agent.py",
+        "tests/test_model_readiness.py",
+        "tests/test_tool_protocol.py",
+        "tests/test_runner_loop.py"
+      ]
     }
   ],
-  "active_work_item": "STABLE-CONSOLIDATION",
+  "active_work_item": "LOCAL-TOOL-RELIABILITY",
   "partial_work": [
     {
       "work_item": "DOCS-PUBLISH-FULL",
@@ -5010,7 +5126,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "cf0c2a4f17496977b196d847eff07825888cc668",
+    "expected_ref": "339122c619e0a0b209393132d0df055da4de7ef9",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -5442,6 +5558,6 @@
     "evidence_ids": [
       "ci-pr31-merge"
     ],
-    "note": "Verified historical integration baseline only. Consolidated STABLE PR #51 requires exact-head CI and physical acceptance."
+    "note": "Verified historical integration baseline only. PR #51 consolidated runtime suite passed with 8 skips; separate WindowsDesktopSmoke failed due to unavailable AMSI. New local tool-call candidate requires exact-head CI and real-model acceptance."
   }
 }
