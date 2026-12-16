@@ -736,7 +736,6 @@ class BlackChpokIDE(tk.Tk):
         view_menu.add_command(label="Панель агента", accelerator="Ctrl+Alt+B", command=self.toggle_chat)
         view_menu.add_command(label="Колонка контексту", command=self.toggle_context)
         view_menu.add_command(label="Live Preview", accelerator="Ctrl+Alt+V", command=self.toggle_preview)
-        view_menu.add_command(label="Live Studio", command=self.open_live_studio)
         view_menu.add_command(label="Термінал", accelerator="Ctrl+`", command=self.toggle_terminal)
         view_menu.add_command(label="Сайт у браузері", accelerator="Ctrl+Alt+P",
                               command=self.open_site)
@@ -1699,7 +1698,6 @@ class BlackChpokIDE(tk.Tk):
         self.agent_new_chat_btn = widgets.IconButton(agent_header, "＋", self.new_chat_session,
                            tooltip="Новий чат")
         self.agent_new_chat_btn.pack(side="right", padx=4)
-        ttk.Button(agent_header, text="Live Studio", command=self.open_live_studio).pack(side="right", padx=4)
 
         # Вертикальний поділ: стрічка діалогу зверху, композер знизу.
         self.v_split = ttk.PanedWindow(self.conversation_host, orient="vertical")
@@ -1721,7 +1719,6 @@ class BlackChpokIDE(tk.Tk):
         self.chat.on_queue_task = self._queue_from_chat
         self.chat.on_split_task = self._split_task_to_queue
         self.chat.on_open_queue = lambda: self.show_bottom("tasks")
-        self.chat.stage_strip.set_studio_command(self.open_live_studio)
         self.chat.on_open_skills = lambda: self.show_side("skills")
         self.chat.on_new_chat = self._on_new_chat
         self.chat.on_busy_change = self._on_chat_busy
@@ -2428,8 +2425,8 @@ class BlackChpokIDE(tk.Tk):
             page = pages.get(saved.get_text("bottom_tab", "tasks"), self.task_center)
             self.bottom_tabs.select(page)
             self.toggle_bottom(saved.is_visible("bottom", self.settings.ui.bottom_visible))
-        if saved.is_visible("studio", False) and self._chat_shown:
-            self.open_live_studio()
+        # Migrate the legacy Studio pane visibility; rendering now belongs to messages.
+        self.layout.set_visible("studio", False)
         if saved.is_visible("browser_focused", False) and self._preview_shown:
             self.toggle_browser_focus(True)
         if saved.is_visible("dock_maximized", False) and self._bottom_shown:
@@ -4912,7 +4909,7 @@ class BlackChpokIDE(tk.Tk):
         except (tk.TclError, AttributeError):
             pass
 
-    def _remember_message(self, role: str, text: str) -> None:
+    def _remember_message(self, role: str, text: str, *, meta=None) -> None:
         """Зберегти повідомлення; саме тут народжується запис чату.
 
         «Новий чат» готує порожню стрічку без запису в сховище, тож перший
@@ -4928,8 +4925,11 @@ class BlackChpokIDE(tk.Tk):
             self._ensure_pending_chat()
         if not self.chat_store.active():
             return
+        metadata = dict(meta) if isinstance(meta, dict) else {}
         if getattr(getattr(getattr(self, "agent", None), "state", None), "private", False):
-            self.chat_store.append(role, text, meta={"private": True})
+            metadata["private"] = True
+        if metadata:
+            self.chat_store.append(role, text, meta=metadata)
         else:
             self.chat_store.append(role, text)
         # Контекст агента зберігаємо разом із повідомленням: навіть якщо
@@ -9273,9 +9273,7 @@ class BlackChpokIDE(tk.Tk):
                 wanted.append((self.centre, 1))
             if self._preview_shown:
                 wanted.append((self.preview_host, 0 if with_centre else 1))
-            if self._studio_shown and self._chat_shown and hasattr(self, "live_studio") and not self._focus_mode:
-                wanted.append((self.live_studio, 0))
-            elif self._context_shown:
+            if self._context_shown:
                 wanted.append((self.context_host, 0))
         try:
             current = [str(pane) for pane in self.h_split.panes()]
@@ -9499,25 +9497,28 @@ class BlackChpokIDE(tk.Tk):
         self._auto_context(target)
 
     def open_live_studio(self) -> None:
-        """Reveal an embedded panel beside the chat, never a Toplevel."""
-        from .live_studio import LiveStudio
-        if not hasattr(self, "live_studio"):
-            self.live_studio = LiveStudio(self.h_split, queue=self.task_queue,
-                chat_id_provider=self._active_chat_id, on_close=self.close_live_studio)
-            session = getattr(self, "_studio_session", None)
-            if session is not None:
-                self.live_studio.attach_session(session, chat_id=self._studio_session_chat)
+        """Compatibility route: reveal the conversation, never a separate pane."""
         if self._focus_mode:
             self.toggle_focus_mode(False)
         self._browser_focused = False
         self._chat_shown = True
-        self._studio_shown = True
-        self._reorder_panes(with_centre=(self._view == "workspace"))
-        self.live_studio.refresh()
-
-    def close_live_studio(self) -> None:
         self._studio_shown = False
         self._reorder_panes(with_centre=(self._view == "workspace"))
+        self.chat._scroll_to_end()
+
+    def close_live_studio(self) -> None:
+        """Close only an explicitly attached inline network visualization."""
+        card = getattr(self, "_studio_message_card", None)
+        self._studio_message_card = None
+        self._studio_shown = False
+        if card is not None:
+            try:
+                if card in self.chat._cards:
+                    self.chat._cards.remove(card)
+                if card.winfo_exists():
+                    card.destroy()
+            except tk.TclError:
+                pass
 
     def attach_live_studio_session(self, session, *, chat_id=None) -> None:
         """Attach an already provisioned CodeMesh session on the UI thread."""
@@ -9532,8 +9533,19 @@ class BlackChpokIDE(tk.Tk):
             raise ValueError("CodeMesh session requires a chat owner")
         self._studio_session = session
         self._studio_session_chat = owner
-        if hasattr(self, "live_studio"):
-            self.live_studio.attach_session(session, chat_id=owner)
+        # Session ownership is established by the host, not model text.
+        self.close_live_studio()
+        if session is not None and owner == self._active_chat_id():
+            from .live_studio import LiveStudio
+            card = self.chat._new_card("Live Studio", accent=theme.CHAT_OK)
+            self._studio_message_card = card
+            panel = LiveStudio(card.content, queue=self.task_queue,
+                chat_id_provider=self._active_chat_id, on_close=self.close_live_studio)
+            panel.pack(fill="x")
+            panel.attach_session(session, chat_id=owner)
+            panel._source.set("mixed")
+            panel.refresh()
+            self.chat._scroll_to_end()
 
     def show_bottom(self, which: str = "terminal") -> None:
         """Показати нижню висувну панель (термінал, пошук, хаб, сайт).
