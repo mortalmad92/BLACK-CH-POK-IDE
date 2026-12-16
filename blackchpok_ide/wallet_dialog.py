@@ -2000,6 +2000,10 @@ class WalletCabinetDialog(tk.Toplevel):
                 cache_sig = (len(blocks), blocks[-1].block_hash if blocks else "", q, scope, page_lim, self.node.chain.address)
                 if force or getattr(self, "_last_exp_sig", None) != cache_sig:
                     self._last_exp_sig = cache_sig
+                    if hasattr(self, "_exp_height_label"):
+                        self._exp_height_label.configure(text=f"{len(blocks)} blocks / блоків")
+                    if hasattr(self, "_exp_supply_label"):
+                        self._exp_supply_label.configure(text=f"{self.node.chain.total_minted_supply():,.2f} / 21M CHPOK")
                     _old_kids = self.exp_tree.get_children()
                     if _old_kids:
                         self.exp_tree.delete(*_old_kids)
@@ -2565,25 +2569,24 @@ class WalletCabinetDialog(tk.Toplevel):
         peer_combo.pack(side="left", fill="x", expand=True, padx=6)
 
         def _refresh_online_peers():
-            import json as _js, urllib.request as _ur
+            # Discovery metadata is advisory, not an authenticated payment
+            # destination. Do not fetch arbitrary peer URLs on the Tk thread.
             p2p = getattr(self.master, "swarm_p2p", None)
-            opts = []
+            opts = set()
             if p2p is not None:
-                for purl in list(getattr(p2p, "peers", {}).keys()):
-                    try:
-                        with _ur.urlopen(_ur.Request(f"{purl}/swarm/status"), timeout=2) as resp:
-                            sd = _js.loads(resp.read().decode("utf-8"))
-                            w_addr = sd.get("wallet") or ""
-                            if w_addr:
-                                opts.append(f"{w_addr}")
-                    except Exception:
-                        pass
-            peer_combo["values"] = opts if opts else ["\u041d\u0435\u043c\u0430\u0454 \u0456\u043d\u0448\u0438х \u043e\u043d\u043b\u0430\u0439\u043d-\u0432\u0443\u0437\u043b\u0456\u0432"]
+                for row in list(getattr(p2p, "peers", {}).values()):
+                    if not isinstance(row, dict):
+                        continue
+                    address = row.get("wallet")
+                    if (isinstance(address, str) and re.fullmatch(r"chpok1[0-9a-f]{38}", address)
+                            and address != self.node.chain.address):
+                        opts.add(address)
+            peer_combo["values"] = sorted(opts) if opts else ["No advertised addresses / Немає адрес"]
 
         def _on_peer_pick(_ev=None):
             val = peer_combo.get()
-            if val.startswith("chpok1"):
-                rcp_v.set(val.split(" ", 1))
+            if re.fullmatch(r"chpok1[0-9a-f]{38}", val):
+                rcp_v.set(val)
 
         peer_combo.bind("<<ComboboxSelected>>", _on_peer_pick)
         tk.Button(r_peers_sel, text="\u21bb", command=_refresh_online_peers, bg=theme.BG_INPUT, fg=theme.ACCENT, relief="flat", font=("Segoe UI", 9, "bold"), padx=8, pady=2, cursor="hand2").pack(side="left")
@@ -2611,13 +2614,26 @@ class WalletCabinetDialog(tk.Toplevel):
                 if not (chain.is_2fa_confirmed() or chain.get_onchain_2fa_commitment()):
                     messagebox.showwarning("BlackChpok Wallet", "Bind Google Authenticator in Security first. / Спочатку прив’яжіть Google Authenticator у налаштуваннях безпеки.", parent=self)
                     return
+                recipient = rcp_v.get().strip()
+                amount = float(amt_v.get())
+                import math
+                if (recipient != swarm_mesh.OWNER_TREASURY_ADDRESS
+                        and not re.fullmatch(r"chpok1[0-9a-f]{38}", recipient)):
+                    raise ValueError("Invalid recipient address / Некоректна адреса отримувача")
+                if not math.isfinite(amount) or round(amount, 6) <= 0:
+                    raise ValueError("Invalid amount / Некоректна сума")
+                if not messagebox.askyesno("BlackChpok Chain",
+                    f"Send {round(amount, 6):.6f} CHPOK to / Переказ на:\n{recipient}\n"
+                    "Verify the address independently. Fees are additional. / Перевірте адресу незалежно. Комісії додатково.",
+                    parent=self):
+                    return
                 t_code = ask_2fa_numpad_dialog(self, chain,
                     "BlackChpok On-Chain 2FA", "Підтвердьте переказ $CHPOK:")
                 if not isinstance(t_code, str) or not re.fullmatch(r"[0-9]{6}", t_code):
                     return
                 if not self._alive or not self._wallet_authorized or chain.address != self._login_identity:
                     return
-                blk = chain.transfer(recipient=rcp_v.get(), amount=float(amt_v.get()), totp_code=t_code)
+                blk = chain.transfer(recipient=recipient, amount=amount, totp_code=t_code)
             except Exception as exc:
                 messagebox.showerror("BlackChpok Chain", str(exc), parent=self)
                 return
@@ -2637,13 +2653,14 @@ class WalletCabinetDialog(tk.Toplevel):
         for _ci in range(3):
             exp_kpi.columnconfigure(_ci, weight=1, uniform="ekpi")
 
-        def _exp_card(col: int, title: str, val: str, accent: str) -> None:
+        def _exp_card(col: int, title: str, val: str, accent: str) -> tk.Label:
             card, label = crypto_ui.metric_card(exp_kpi, title=title, value=val, accent=accent)
             card.grid(row=0, column=col, sticky="nsew", padx=5)
+            return label
 
 
-        _exp_card(0, "LEDGER HEIGHT", f"{len(self.node.chain.blocks)} \u0431\u043b\u043e\u043a\u0456\u0432", theme.ACCENT)
-        _exp_card(1, "TOTAL MINTED SUPPLY", f"{self.node.chain.total_minted_supply():,.2f} / 21M $CHPOK", theme.SUCCESS)
+        self._exp_height_label = _exp_card(0, "LOCAL LEDGER HEIGHT", f"{len(self.node.chain.blocks)} \u0431\u043b\u043e\u043a\u0456\u0432", theme.ACCENT)
+        self._exp_supply_label = _exp_card(1, "LOCAL MINTED SUPPLY", f"{self.node.chain.total_minted_supply():,.2f} / 21M $CHPOK", theme.SUCCESS)
         _exp_card(2, "LOCAL SIGNATURES / ЛОКАЛЬНІ ПІДПИСИ", "Ed25519 + SHA-256", theme.PURPLE)
         tk.Label(t_exp, text="Network finality not verified / Мережева фінальність не підтверджена",
                  bg=theme.BG, fg=theme.WARN).pack(anchor="w", padx=19, pady=(0, 6))
@@ -3226,9 +3243,32 @@ class WalletCabinetDialog(tk.Toplevel):
 
         _kpi_card(0, "TREASURY RESERVE", f"{self.node.chain.balance(swarm_mesh.OWNER_TREASURY_ADDRESS):,.2f} $CHPOK", "Ed25519 + On-Chain 2FA", theme.ACCENT)
         self._kpi_supply_lbl = _kpi_card(1, "TOTAL SUPPLY / HARD CAP", f"{supply_now:,.0f} / 21M", f"{pct_cap:.2f}% \u0432\u0438\u043f\u0443\u0449\u0435\u043d\u043e (Halving 2.0M)", theme.SUCCESS)
-        _kpi_card(2, "CURRENT REWARD RATE", _kpi_rate_val, _kpi_rate_sub, theme.WARN)
+        _kpi_card(2, "LEGACY GPU RATE", _kpi_rate_val, _kpi_rate_sub, theme.WARN)
         _kpi_card(3, i18n.tr("dht.gpu"), tps_disp, i18n.tr("dht.limit", limit=lim_tps), theme.PURPLE)
 
+        proposed = tk.LabelFrame(tab_owner, text="Proposed tokenomics / Проєкт токеноміки",
+                                 bg=theme.BG_CARD, fg=theme.FG, padx=10, pady=6)
+        proposed.pack(fill="x", padx=19, pady=(0, 8))
+        try:
+            from decimal import Decimal
+            try:
+                from light_node.blackchpok_light import economics as light_economics
+            except ImportError:
+                from blackchpok_light import economics as light_economics
+            issued = Decimal(str(supply_now)) * light_economics.MICRO
+            if not issued.is_finite() or issued != issued.to_integral_value():
+                raise ValueError("Invalid local issuance")
+            pools = light_economics.pools(int(issued))
+            summary = "\n".join(f"{label}: {Decimal(pools[key]) / light_economics.MICRO:,.6f} CHPOK"
+                                for key, label in (("compute", "Compute / Обчислення"),
+                                    ("light", "Light Nodes"), ("reserve", "Reserve / Резерв")))
+            summary += f"\n{light_economics.YEARS} years / років · local ledger preview / локальна оцінка"
+        except (ImportError, ValueError, ArithmeticError):
+            summary = "Policy preview unavailable / Перегляд політики недоступний"
+        tk.Label(proposed, text=summary, bg=theme.BG_CARD, fg=theme.FG,
+                 justify="left", anchor="w").pack(fill="x")
+        tk.Label(proposed, text="REVIEW ONLY · Verified compute, storage and seeding settlement pending. / ЛИШЕ ОГЛЯД · Виплати за обчислення, зберігання й роздачу ще не активовані.",
+                 bg=theme.BG_CARD, fg=theme.WARN, wraplength=850, justify="left").pack(anchor="w")
         bar_wrap = tk.Frame(tab_owner, bg=theme.BG_CARD, highlightbackground=theme.BORDER, highlightthickness=1)
         bar_wrap.pack(fill="x", padx=19, pady=(0, 10))
         bar_hdr = tk.Frame(bar_wrap, bg=theme.BG_CARD)
