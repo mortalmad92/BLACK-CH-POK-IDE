@@ -16,6 +16,11 @@ from pathlib import Path
 import tempfile
 
 from . import ledger_audit as audit
+from . import durable_io
+
+
+class PublicationUncertain(RuntimeError):
+    """Rename succeeded but durability/readback was not confirmed."""
 
 
 def _unique(pairs):
@@ -96,11 +101,13 @@ def publish(path: Path, raw: bytes, expected: str | None) -> str:
             stream.flush()
             os.fsync(stream.fileno())
         require_current(path, expected)
-        if expected is None:
-            # Exclusive first publication; never overwrite a competing genesis.
-            os.link(temporary, path)
-        else:
-            temporary.replace(path)
+        durable_io.publish_staged(temporary,path,replace=expected is not None)
+        try:
+            durable_io.sync_directory(path.parent)
+            if digest(read_bytes(path))!=digest(raw):
+                raise PermissionError("Ledger publication readback mismatch")
+        except Exception as exc:
+            raise PublicationUncertain("Ledger publication requires reconciliation; do not retry") from exc
     finally:
         if temporary is not None:
             # A cleanup failure cannot undo a completed publication.

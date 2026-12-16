@@ -24,13 +24,14 @@ import math
 import os
 import re
 import threading
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
-from . import project_results, task_lifecycle
+from . import project_results, task_lifecycle, durable_io
 from .config import app_data_dir
 
 
@@ -625,25 +626,27 @@ class ChatStore:
             "active": self.active_id,
             "chats": [chat.to_dict() for chat in self.chats],
         }
-        try:
-            tmp = self.path.with_suffix(".tmp")
-        except ValueError:
-            tmp = self.path.with_name(self.path.name + ".tmp")
+        tmp = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2, default=str),
-                encoding="utf-8",
-            )
-            os.replace(tmp, self.path)
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                    dir=self.path.parent,prefix=".chpok-chat-",delete=False) as stream:
+                tmp=Path(stream.name)
+                json.dump(payload,stream,ensure_ascii=False,indent=2,default=str)
+                stream.flush()
+                os.fsync(stream.fileno())
+            durable_io.publish_staged(tmp,self.path,replace=True)
+            durable_io.sync_directory(self.path.parent)
             return True
         except OSError as exc:
             LOG.warning("Не вдалось зберегти чати: %s", exc)
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
             return False
+        finally:
+            if tmp is not None:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def _write_pending(self, timer: threading.Timer) -> bool:
         # A cancelled timer may already be waiting behind a previous write.

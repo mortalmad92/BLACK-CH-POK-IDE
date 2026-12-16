@@ -42,6 +42,29 @@ class LedgerAuditTests(unittest.TestCase):
     def write(self, blocks):
         self.path.write_text(json.dumps([asdict(b) for b in blocks]), encoding="utf-8")
 
+    def test_ledger_durable_publication_and_uncertain_sync(self):
+        from blackchpok_ide import ledger_disk
+        self.write([self.genesis])
+        old=self.path.read_bytes()
+        raw=json.dumps([asdict(self.genesis),asdict(self.binding(2))]).encode("utf-8")
+        with patch.object(ledger_disk.durable_io,"sync_directory",side_effect=OSError("synthetic flush failure")):
+            with self.assertRaises(ledger_disk.PublicationUncertain):
+                ledger_disk.publish(self.path,raw,ledger_disk.digest(old))
+        self.assertEqual(self.path.read_bytes(),raw)
+        with self.assertRaises(PermissionError):
+            ledger_disk.publish(self.path,raw,ledger_disk.digest(old))
+
+    def test_ledger_failed_rename_retains_original_bytes(self):
+        from blackchpok_ide import ledger_disk
+        self.write([self.genesis])
+        old=self.path.read_bytes()
+        raw=json.dumps([asdict(self.genesis),asdict(self.binding(2))]).encode("utf-8")
+        with patch.object(ledger_disk.durable_io,"publish_staged",side_effect=OSError("synthetic rename failure")):
+            with self.assertRaises(OSError):
+                ledger_disk.publish(self.path,raw,ledger_disk.digest(old))
+        self.assertEqual(self.path.read_bytes(),old)
+        self.assertEqual(list(self.path.parent.iterdir()),[self.path])
+
     def test_valid_history_uses_no_wallet_constructor_or_native_store(self):
         self.write([self.genesis, self.binding(2)])
         raw = self.path.read_bytes()

@@ -10,7 +10,7 @@ import hashlib
 import stat
 import zipfile
 
-MODULES=["chain_server","chain_client","chain_http","chain_control","chain_process","swarm_mesh","swarm_p2p","ledger_audit","ledger_disk","device_key_store","wallet_process_lock","portable_key_vault","encrypted_wallet_storage","encrypted_owner_storage","ledger_migration","dht_discovery","config","secrets","provider_adapters","skill_security"]
+MODULES=["chain_server","chain_client","chain_http","chain_control","chain_process","swarm_mesh","swarm_p2p","ledger_audit","ledger_disk","durable_io","device_key_store","wallet_process_lock","portable_key_vault","encrypted_wallet_storage","encrypted_owner_storage","ledger_migration","dht_discovery","config","secrets","provider_adapters","skill_security"]
 PUBLIC_FILES=("README.md","requirements.txt","start_chain.bat","start_chain.sh",
               "launch_chain.py","reward_registry.py","light_settlement_review.py","tests/test_standalone.py","tests/test_settlement_review.py",
               "transfer_ledger_review.py","tests/test_transfer_review.py",

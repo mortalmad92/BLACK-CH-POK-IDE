@@ -2591,7 +2591,11 @@ class BlackChpokChain:
         expected = getattr(self, "_ledger_disk_digest", None)
         if expected is None and hasattr(self, "blocks"):
             raise PermissionError("Ledger publication requires a loaded disk checkpoint.")
-        self._ledger_disk_digest = ledger_disk.publish(self.chain_path, document, expected)
+        try:
+            self._ledger_disk_digest = ledger_disk.publish(self.chain_path, document, expected)
+        except ledger_disk.PublicationUncertain:
+            self._ledger_recovery_required = True
+            raise
         # The atomic replace already succeeded. Publish the committed list
         # in memory before touching secondary caches, so a later cache error
         # cannot make the caller retry against the pre-commit history.
