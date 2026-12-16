@@ -39,6 +39,7 @@ from .config import APP_VERSION, RESIDENCE_COUNTRIES, normalise_residence_countr
 
 #: Кроки майстра (ключ, підпис на смузі кроків).
 STEPS: tuple[tuple[str, str], ...] = (
+    ("region", "setup.region_step"),
     ("hardware", "Залізо"),
     ("libs", "Бібліотеки"),
     ("tools", "Програми"),
@@ -68,7 +69,7 @@ class FirstRunWizard(tk.Toplevel):
         self._environment_ready = False
         self._closed = False
         #: Який крок показуємо (ключ зі :data:`STEPS`).
-        self.step = "hardware"
+        self.step = "region"
         #: Стани пакетів і програм (заповнюються під час перевірки).
         self.lib_rows: list[env.ItemState] = []
         self.tool_rows: list[env.ItemState] = []
@@ -132,7 +133,7 @@ class FirstRunWizard(tk.Toplevel):
         self.step_bar.grid(row=2, column=0, sticky="ew", pady=(0, 12))
         self._step_labels: dict[str, tk.Label] = {}
         for index, (key, label) in enumerate(STEPS):
-            chip = tk.Label(self.step_bar, text=f"{index + 1}. {label}", bg=theme.BG_ALT,
+            chip = tk.Label(self.step_bar, text=f"{index + 1}. {i18n.tr(label)}", bg=theme.BG_ALT,
                             fg=theme.FG_FAINT, font=theme.font(8),
                             padx=10, pady=4, cursor="hand2")
             chip.pack(side="left", padx=(0, 4))
@@ -149,6 +150,7 @@ class FirstRunWizard(tk.Toplevel):
         body.rowconfigure(3, weight=1)
 
         self.pages: dict[str, ttk.Frame] = {}
+        self._build_region_page()
         self._build_hardware_page()
         self._build_libs_page()
         self._build_tools_page()
@@ -194,7 +196,7 @@ class FirstRunWizard(tk.Toplevel):
         ):
             widgets.Tip(button, tip)
 
-        self.show_step("hardware")
+        self.show_step("region")
         self._sync_controls()
 
     # ── сторінка: залізо ───────────────────────────────────────────────────
@@ -245,8 +247,12 @@ class FirstRunWizard(tk.Toplevel):
         self._option_map = {}
         self.alternative.configure(values=self._catalog_labels())
 
-        region = ttk.LabelFrame(page, text=i18n.tr("settings.residence_country"), padding=8)
-        region.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+    def _build_region_page(self) -> None:
+        page = ttk.Frame(self.page_host)
+        page.columnconfigure(0, weight=1)
+        self.pages["region"] = page
+        region = ttk.LabelFrame(page, text=i18n.tr("settings.residence_country"), padding=12)
+        region.grid(row=0, column=0, sticky="ew", pady=(8, 0))
         region.columnconfigure(1, weight=1)
         self.residence_var = tk.StringVar(value=normalise_residence_country(
             getattr(self.settings.ui, "residence_country", "")))
