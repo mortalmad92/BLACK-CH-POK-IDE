@@ -505,11 +505,26 @@ class ModelHubPanel(ttk.Frame):
         caps = model_caps.from_hit(hit)
         return model_caps.split_icons(caps), caps.tooltip()
 
+    def _catalog_visible(self, hit: hub.ModelHit) -> bool:
+        ui = getattr(self.settings, "ui", None)
+        return (getattr(ui, "show_mature_catalog", False) is True
+                or not model_caps.from_hit(hit).has(model_caps.MATURE_CATALOG))
+
+    def refresh_catalog_visibility(self) -> None:
+        """Reapply metadata visibility without sending another network query."""
+        retained = [hit for hit in self.hits if self._catalog_visible(hit)]
+        if len(retained) == len(self.hits):
+            return
+        self.results.delete(*self.results.get_children(""))
+        self.hits.clear()
+        self._selected = None
+        for hit in retained:
+            self._add_hit(hit)
+        self._on_select()
+
     def _add_hit(self, hit: hub.ModelHit) -> None:
         # Recheck current preference on UI delivery; async results may arrive late.
-        ui = getattr(self.settings, "ui", None)
-        if (model_caps.from_hit(hit).has(model_caps.MATURE_CATALOG)
-                and getattr(ui, "show_mature_catalog", False) is not True):
+        if not self._catalog_visible(hit):
             return
         if len(self.hits) >= 200:
             return
