@@ -616,7 +616,7 @@ def ask_2fa_numpad_dialog(parent: tk.Misc, chain: Any, title: str, subtitle: str
     return res_code["val"]
 
 
-def authorize_wallet_window(parent, chain, title: str) -> bool:
+def authorize_wallet_window(parent, chain, title: str, *, skip_cabinet_lock: bool = False) -> bool:
     """Require fresh 2FA on first entry and reject unavailable bound secrets.
 
     A cached cabinet confirmation is scoped to the current wallet address,
@@ -627,7 +627,9 @@ def authorize_wallet_window(parent, chain, title: str) -> bool:
         commitment = chain.get_onchain_2fa_commitment()
         bound = bool(chain.is_2fa_confirmed() or commitment)
         identity = chain.address
-        if not bound:
+        if not bound or skip_cabinet_lock is True:
+            # Read access only: native vault unlock, owner proof and spending
+            # authentication remain independent of this device preference.
             return True
         if not chain.has_recoverable_2fa_secret():
             messagebox.showwarning(title, "Прив'язаний Google Authenticator недоступний. Вхід заблоковано.", parent=parent)
@@ -756,6 +758,7 @@ class WalletCabinetDialog(tk.Toplevel):
         self.resizable(True, True)
         self._alive = True
         self._state_file = self.node.chain.wallet_path.with_name("wallet_window_state.json")
+        self._cabinet_lock_disabled = False
         self._restore_window_geometry()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.bind("<Escape>", lambda _e: self._on_close())
@@ -788,7 +791,8 @@ class WalletCabinetDialog(tk.Toplevel):
             master._chpok_2fa_verified_until = 0.0
         try:
             self.node.chain.ensure_user_identity_key()
-            authorized = authorize_wallet_window(master, self.node.chain, "BlackChpok On-Chain 2FA")
+            authorized = authorize_wallet_window(master, self.node.chain, "BlackChpok On-Chain 2FA",
+                                                 skip_cabinet_lock=self._cabinet_lock_disabled)
         except Exception:
             authorized = False
         if not self._alive or not authorized or self.node.chain.address != self._login_identity:
@@ -816,6 +820,8 @@ class WalletCabinetDialog(tk.Toplevel):
         if self._state_file.is_file():
             try:
                 st = json.loads(self._state_file.read_text(encoding="utf-8"))
+                self._cabinet_lock_disabled = (st.get("wallet_address") == self.node.chain.address
+                                               and st.get("cabinet_lock_disabled") is True)
                 geom = str(st.get("geometry") or default_geom)
                 self.geometry(geom)
                 if st.get("zoomed"):
@@ -825,10 +831,11 @@ class WalletCabinetDialog(tk.Toplevel):
                 pass
         self.geometry(default_geom)
 
-    def _save_window_geometry(self) -> None:
+    def _save_window_geometry(self) -> bool:
         try:
             is_zoomed = (self.state() == "zoomed")
-            data = {"zoomed": is_zoomed}
+            data = {"zoomed": is_zoomed, "wallet_address": self.node.chain.address,
+                    "cabinet_lock_disabled": getattr(self, "_cabinet_lock_disabled", False) is True}
             if not is_zoomed:
                 data["geometry"] = self.geometry()
             elif self._state_file.is_file():
@@ -836,9 +843,11 @@ class WalletCabinetDialog(tk.Toplevel):
                 data["geometry"] = prev.get("geometry", "1180x760")
             else:
                 data["geometry"] = "1180x760"
-            self._state_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            from .config import write_json_atomic
+            write_json_atomic(self._state_file, data)
+            return True
         except Exception:
-            pass
+            return False
 
     def _on_window_configure(self, event: tk.Event) -> None:
         if event.widget is self and getattr(self, "_alive", False):
@@ -1705,9 +1714,13 @@ class WalletCabinetDialog(tk.Toplevel):
         phrase = None
         options = {"owner_treasury": True} if operation == "transfer" else {}
         try:
-            if (chain.is_2fa_confirmed()
-                    or chain.get_onchain_2fa_commitment(chain.address)
-                    or chain.get_onchain_2fa_commitment(swarm_mesh.OWNER_TREASURY_ADDRESS)):
+            bound = (chain.is_2fa_confirmed()
+                     or chain.get_onchain_2fa_commitment(chain.address)
+                     or chain.get_onchain_2fa_commitment(swarm_mesh.OWNER_TREASURY_ADDRESS))
+            if operation == "transfer" and not bound:
+                messagebox.showwarning(title, "Bind Google Authenticator before treasury transfers. / Прив’яжіть Google Authenticator перед переказом зі скарбниці.", parent=self)
+                return None
+            if bound:
                 code = ask_2fa_numpad_dialog(
                     self, chain, title, "Підтвердьте операцію OWNER через Google Authenticator.")
                 if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
@@ -1940,19 +1953,20 @@ class WalletCabinetDialog(tk.Toplevel):
             st = dict(self.node.status_dict(), is_owner=allowed)
             p_net = st["params"]
             self._update_network_overview(st)
+            treasury_label = getattr(self, "_treasury_balance_label", None)
+            if allowed and treasury_label is not None and treasury_label.winfo_exists():
+                treasury_label.configure(text=f"Local treasury / Локальна скарбниця: {self.node.chain.balance(swarm_mesh.OWNER_TREASURY_ADDRESS):.8f} CHPOK")
             if hasattr(self, "bal_lbl"):
-                self.bal_lbl.configure(text=self._render_balance_text(st["balance_chpok"]))
+                self.bal_lbl.configure(text=self._render_balance_text(self.node.chain.balance(self.node.chain.address)))
             if hasattr(self, "rate_badge"):
                 self.rate_badge.configure(text=f"{_t('Network Rate:')} {p_net['reward_per_1k_tokens']:.2f} CHPOK / 1k tok  (GPU: {p_net['worker_share_pct']:.1f}%)")
             if hasattr(self, "exp_tree"):
                 q = self.exp_search_v.get().strip().lower() if hasattr(self, "exp_search_v") else ""
                 scope = self.exp_scope_v.get() if hasattr(self, "exp_scope_v") else "mine"
                 my_addrs = {self.node.chain.address}
-                if allowed:
-                    my_addrs.add(swarm_mesh.OWNER_TREASURY_ADDRESS)
                 blocks = self.node.chain.blocks
                 page_lim = int(getattr(self, "_exp_page_limit", 250))
-                cache_sig = (len(blocks), q, scope, page_lim, self.node.chain.address)
+                cache_sig = (len(blocks), blocks[-1].block_hash if blocks else "", q, scope, page_lim, self.node.chain.address)
                 if force or getattr(self, "_last_exp_sig", None) != cache_sig:
                     self._last_exp_sig = cache_sig
                     _old_kids = self.exp_tree.get_children()
@@ -2219,10 +2233,12 @@ class WalletCabinetDialog(tk.Toplevel):
         self.rate_badge.pack(anchor="w", pady=(2, 0))
 
         self._bal_exact_mode = False
-        self._last_bal_val = float(st["balance_chpok"])
-        self.bal_lbl = tk.Label(hero, text=f"{format_chpok_amount(st['balance_chpok'])} CHPOK", bg=theme.ACCENT_SOFT, fg=theme.ACCENT, font=theme.font(12, "bold"), padx=14, pady=6, cursor="hand2")
+        self._last_bal_val = float(self.node.chain.balance(self.node.chain.address))
+        self.bal_lbl = tk.Label(hero, text=f"{format_chpok_amount(self._last_bal_val)} CHPOK", bg=theme.ACCENT_SOFT, fg=theme.ACCENT, font=theme.font(12, "bold"), padx=14, pady=6, cursor="hand2")
         self.bal_lbl.pack(anchor="e", pady=(0, 2))
         self.bal_lbl.bind("<Button-1>", self._toggle_balance_precision)
+        tk.Label(hero, text="Local ledger · not finalized / Локальний реєстр · без фінальності",
+                 bg=theme.BG_ALT, fg=theme.WARN, font=theme.font(8)).pack(anchor="e")
 
         nb = ttk.Notebook(self)
         self.nb = nb
@@ -2288,6 +2304,37 @@ class WalletCabinetDialog(tk.Toplevel):
                 w_ch.destroy()
             if self.node.chain.is_2fa_confirmed() or self.node.chain.get_onchain_2fa_commitment():
                 tk.Label(qr_holder, text="\u2705 On-Chain 2FA ACTIVE (\u0421\u0435\u043a\u0440\u0435\u0442 \u0441\u0442\u0435\u0440\u0442\u043e \u0437 \u0434\u0438\u0441\u043a\u0430 \u00b7 AES-256-GCM)", bg=theme.DIFF_ADD_BG, fg=theme.SUCCESS, font=("Segoe UI", 8, "bold"), justify="left", wraplength=330, padx=8, pady=5).pack(fill="x", pady=(0, 6))
+                tk.Label(qr_holder, text=_t("Transfers always require a fresh authenticator code. / Перекази завжди потребують коду Authenticator."),
+                         bg=theme.BG_ALT, fg=theme.FG, wraplength=330, justify="left").pack(anchor="w", pady=3)
+                unlocked_v = tk.BooleanVar(value=self._cabinet_lock_disabled)
+
+                def _set_device_lock():
+                    old = self._cabinet_lock_disabled
+                    requested = unlocked_v.get() is True
+                    if requested and not old:
+                        if not messagebox.askyesno("Wallet", "Open cabinet without a login code on this device? Transfers still require 2FA. / Відкривати кабінет на цьому ПК без коду входу? Перекази все одно захищені 2FA.", parent=self):
+                            unlocked_v.set(old)
+                            return
+                        code = ask_2fa_numpad_dialog(self, self.node.chain, "Wallet", "Confirm local access preference / Підтвердьте налаштування доступу")
+                        try:
+                            if self.node.chain.verify_authenticator_login(code) is not True:
+                                raise PermissionError("Authentication required")
+                        except Exception:
+                            unlocked_v.set(old)
+                            return
+                    if not self._alive or self.node.chain.address != self._login_identity:
+                        unlocked_v.set(old)
+                        return
+                    self._cabinet_lock_disabled = requested
+                    if not self._save_window_geometry():
+                        self._cabinet_lock_disabled = old
+                        unlocked_v.set(old)
+                        messagebox.showwarning("Wallet", "Local setting not saved / Налаштування не збережено", parent=self)
+                    self.master._chpok_2fa_verified_until = 0.0
+
+                tk.Checkbutton(qr_holder, text="Open cabinet without login code on this PC / Без коду входу на цьому ПК",
+                               variable=unlocked_v, command=_set_device_lock, bg=theme.BG_ALT,
+                               fg=theme.FG, wraplength=330, justify="left").pack(anchor="w", pady=4)
                 cur_cfg = self.node.chain.get_2fa_settings()
                 lock_v = tk.IntVar(value=int(cur_cfg.get("auto_lock_minutes", 2)))
                 chat2fa_v = tk.BooleanVar(value=bool(cur_cfg.get("chat_require_2fa", False)))
@@ -2530,12 +2577,13 @@ class WalletCabinetDialog(tk.Toplevel):
                 chain = self.node.chain
                 if not self._wallet_authorized or chain.address != self._login_identity:
                     raise PermissionError("Wallet session is not verified")
-                t_code = ""
-                if chain.is_2fa_confirmed() or chain.get_onchain_2fa_commitment():
-                    t_code = ask_2fa_numpad_dialog(self, chain,
-                        "BlackChpok On-Chain 2FA", "Підтвердьте переказ $CHPOK:")
-                    if not isinstance(t_code, str) or not re.fullmatch(r"[0-9]{6}", t_code):
-                        return
+                if not (chain.is_2fa_confirmed() or chain.get_onchain_2fa_commitment()):
+                    messagebox.showwarning("BlackChpok Wallet", "Bind Google Authenticator in Security first. / Спочатку прив’яжіть Google Authenticator у налаштуваннях безпеки.", parent=self)
+                    return
+                t_code = ask_2fa_numpad_dialog(self, chain,
+                    "BlackChpok On-Chain 2FA", "Підтвердьте переказ $CHPOK:")
+                if not isinstance(t_code, str) or not re.fullmatch(r"[0-9]{6}", t_code):
+                    return
                 if not self._alive or not self._wallet_authorized or chain.address != self._login_identity:
                     return
                 blk = chain.transfer(recipient=rcp_v.get(), amount=float(amt_v.get()), totp_code=t_code)
@@ -2562,7 +2610,9 @@ class WalletCabinetDialog(tk.Toplevel):
 
         _exp_card(0, "LEDGER HEIGHT", f"{len(self.node.chain.blocks)} \u0431\u043b\u043e\u043a\u0456\u0432", theme.ACCENT)
         _exp_card(1, "TOTAL MINTED SUPPLY", f"{self.node.chain.total_minted_supply():,.2f} / 21M $CHPOK", theme.SUCCESS)
-        _exp_card(2, "CONSENSUS & HASHING", "Ed25519 + SHA-256", theme.PURPLE)
+        _exp_card(2, "LOCAL SIGNATURES / ЛОКАЛЬНІ ПІДПИСИ", "Ed25519 + SHA-256", theme.PURPLE)
+        tk.Label(t_exp, text="Network finality not verified / Мережева фінальність не підтверджена",
+                 bg=theme.BG, fg=theme.WARN).pack(anchor="w", padx=19, pady=(0, 6))
 
         c_exp = tk.Frame(t_exp, bg=theme.BG_CARD, highlightbackground=theme.BORDER, highlightthickness=1)
         c_exp.pack(fill="both", expand=True, padx=19, pady=(0, 12))
@@ -3017,6 +3067,8 @@ class WalletCabinetDialog(tk.Toplevel):
         treasury_box = tk.LabelFrame(tab_owner, text="Treasury transfer / Переказ зі скарбниці",
                                     bg=theme.BG, fg=theme.FG, padx=10, pady=8)
         treasury_box.pack(fill="x", padx=14, pady=6)
+        self._treasury_balance_label = tk.Label(treasury_box, text=f"Local treasury / Локальна скарбниця: {self.node.chain.balance(swarm_mesh.OWNER_TREASURY_ADDRESS):.8f} CHPOK", bg=theme.BG, fg=theme.WARN)
+        self._treasury_balance_label.pack(anchor="w")
         treasury_recipient = tk.StringVar(master=window)
         treasury_amount = tk.StringVar(master=window)
         tk.Entry(treasury_box, textvariable=treasury_recipient, width=48).pack(anchor="w", pady=2)
