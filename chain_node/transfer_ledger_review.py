@@ -47,12 +47,18 @@ class TransferLedgerReview(RewardRegistry):
                     terms TEXT NOT NULL, buyer TEXT NOT NULL, wallet TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount>0),
                     expires INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('reserved','settled','released')),
                     evidence TEXT, CHECK((state='settled')=(evidence IS NOT NULL)))""")
+                db.execute("""CREATE TABLE ai_escrows(escrow TEXT PRIMARY KEY, quote TEXT NOT NULL UNIQUE,
+                    terms TEXT NOT NULL, buyer TEXT NOT NULL, cap INTEGER NOT NULL CHECK(cap>0), expires INTEGER NOT NULL,
+                    state TEXT NOT NULL CHECK(state IN ('reserved','settled','released')),
+                    paid INTEGER NOT NULL DEFAULT 0 CHECK(paid>=0 AND paid<=cap),
+                    acceptance TEXT UNIQUE, receipt TEXT, CHECK((state='settled')=(receipt IS NOT NULL)),
+                    CHECK((state='settled')=(acceptance IS NOT NULL)), CHECK(state='settled' OR paid=0))""")
                 db.executemany("INSERT INTO accounts VALUES (?,?,0)",sorted(initial.items()))
             self._check(db)
 
     def _check(self,db):
         tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
-        if tables!={"meta","accounts","transfers","service_escrows"}:
+        if tables!={"meta","accounts","transfers","service_escrows","ai_escrows"}:
             raise ValueError("Invalid synthetic ledger schema")
         rows=db.execute("SELECT scope,supply,burned,minute FROM meta LIMIT 2").fetchall()
         if len(rows)!=1 or rows[0][0]!=self.scope:
@@ -63,7 +69,8 @@ class TransferLedgerReview(RewardRegistry):
         economics._integer(minute,0,tr.MAX_NONCE)
         count,total=db.execute("SELECT COUNT(*),COALESCE(SUM(balance),0) FROM accounts").fetchone()
         escrow_count,held=db.execute("SELECT COUNT(*),COALESCE(SUM(CASE WHEN state='reserved' THEN amount ELSE 0 END),0) FROM service_escrows").fetchone()
-        if count>MAX_ACCOUNTS or escrow_count>MAX_ESCROWS or total+burned+held!=supply:
+        ai_count,ai_held=db.execute("SELECT COUNT(*),COALESCE(SUM(CASE WHEN state='reserved' THEN cap ELSE 0 END),0) FROM ai_escrows").fetchone()
+        if count>MAX_ACCOUNTS or escrow_count+ai_count>MAX_ESCROWS or total+burned+held+ai_held!=supply:
             raise PermissionError("Synthetic supply invariant failed")
         return supply,burned,minute
 
@@ -74,6 +81,8 @@ class TransferLedgerReview(RewardRegistry):
             row=db.execute("SELECT balance,nonce FROM accounts WHERE address=?",(address,)).fetchone()
             held=db.execute("SELECT COALESCE(SUM(amount),0) FROM service_escrows WHERE buyer=? AND state='reserved'",
                             (address,)).fetchone()[0]
+            held+=db.execute("SELECT COALESCE(SUM(cap),0) FROM ai_escrows WHERE buyer=? AND state='reserved'",
+                             (address,)).fetchone()[0]
         balance,nonce=row or (0,0)
         return dict(status="SYNTHETIC_BALANCE_ONLY",address=address,scope=self.scope,
                     balance_micro=balance,held_micro=held,total_micro=balance+held,
@@ -110,7 +119,8 @@ class TransferLedgerReview(RewardRegistry):
             if minute<last or not terms["issued"]<=minute<terms["expires"]:
                 raise PermissionError("Stale or expired escrow grant")
             if (db.execute("SELECT 1 FROM service_escrows WHERE request=?",(terms["request"],)).fetchone()
-                    or db.execute("SELECT COUNT(*) FROM service_escrows").fetchone()[0]>=MAX_ESCROWS):
+                    or db.execute("SELECT 1 FROM ai_escrows WHERE escrow=?",(terms["escrow"],)).fetchone()
+                    or db.execute("SELECT (SELECT COUNT(*) FROM service_escrows)+(SELECT COUNT(*) FROM ai_escrows)").fetchone()[0]>=MAX_ESCROWS):
                 raise PermissionError("Delivery already reserved or capacity reached")
             updated=db.execute("UPDATE accounts SET balance=balance-? WHERE address=? AND balance>=?",
                                (terms["amount_micro"],buyer,terms["amount_micro"]))
@@ -174,6 +184,105 @@ class TransferLedgerReview(RewardRegistry):
             db.execute("UPDATE meta SET minute=?",(minute,))
             self._check(db)
             return self._service_report(terms,self._service_row(db,terms),replay=False)
+
+    def _ai_row(self,db,terms):
+        row=db.execute("SELECT quote,terms,buyer,cap,expires,state,paid,acceptance,receipt FROM ai_escrows WHERE escrow=?",
+                       (terms["escrow"],)).fetchone()
+        if row is not None and row[:5]!=(terms["quote"],fs.commitment(terms),rb.address(terms["buyer"]),
+                                        sum(terms["caps"].values()),terms["expires"]):
+            raise PermissionError("AI escrow terms changed")
+        return row
+
+    def _ai_report(self,terms,row,*,replay):
+        state,paid,acceptance,receipt=row[5:]
+        cap=row[3]
+        held=cap if state=="reserved" else 0
+        return dict(status="SYNTHETIC_AI_ESCROW_ONLY",escrow=terms["escrow"],quote=terms["quote"],
+                    state=state,already_recorded=replay,held_micro=held,paid_micro=paid,
+                    released_micro=cap-held-paid,acceptance_digest=acceptance,receipt_digest=receipt,
+                    payment_authorized=False,activation_authorized=False,finality_verified=False)
+
+    def reserve_ai(self,grant,*,minute,approved_auditor):
+        terms=fs.verify_ai_grant(grant,scope=self.scope,approved_auditor=approved_auditor)
+        economics._integer(minute,0,economics.TERM_MINUTES-1)
+        cap=sum(terms["caps"].values())
+        buyer=rb.address(terms["buyer"])
+        with self._transaction() as db:
+            _,_,last=self._check(db)
+            row=self._ai_row(db,terms)
+            if row is not None:
+                return self._ai_report(terms,row,replay=True)
+            if minute<last or not terms["issued"]<=minute<terms["expires"]:
+                raise PermissionError("Stale or expired AI escrow")
+            if (db.execute("SELECT 1 FROM ai_escrows WHERE quote=?",(terms["quote"],)).fetchone()
+                    or db.execute("SELECT 1 FROM service_escrows WHERE escrow=?",(terms["escrow"],)).fetchone()
+                    or db.execute("SELECT (SELECT COUNT(*) FROM service_escrows)+(SELECT COUNT(*) FROM ai_escrows)").fetchone()[0]>=MAX_ESCROWS):
+                raise PermissionError("Duplicate AI quote or escrow capacity reached")
+            if db.execute("UPDATE accounts SET balance=balance-? WHERE address=? AND balance>=?",
+                          (cap,buyer,cap)).rowcount!=1:
+                raise PermissionError("Insufficient synthetic available funds")
+            db.execute("INSERT INTO ai_escrows(escrow,quote,terms,buyer,cap,expires,state) VALUES (?,?,?,?,?,?,'reserved')",
+                       (terms["escrow"],terms["quote"],fs.commitment(terms),buyer,cap,terms["expires"]))
+            db.execute("UPDATE meta SET minute=?",(minute,))
+            self._check(db)
+            return self._ai_report(terms,self._ai_row(db,terms),replay=False)
+
+    def settle_ai(self,grant,receipt,*,minute,approved_auditor):
+        """Only synthetic accounting of independently signed acceptance claims."""
+        terms=fs.verify_ai_grant(grant,scope=self.scope,approved_auditor=approved_auditor)
+        economics._integer(minute,0,economics.TERM_MINUTES-1)
+        # Retained signed receipt minute is verified even on later replay.
+        if type(receipt) is not dict or type(receipt.get("body")) is not dict:
+            raise ValueError("Invalid AI receipt")
+        receipt_minute=receipt["body"].get("minute")
+        body=fs.verify_ai_receipt(receipt,terms=terms,minute=receipt_minute)
+        digest=fs.commitment(body)
+        with self._transaction() as db:
+            _,_,last=self._check(db)
+            row=self._ai_row(db,terms)
+            if row is None:
+                raise PermissionError("No AI reserve")
+            if row[5]=="settled":
+                if row[7:]!=(body["acceptance"],digest):
+                    raise PermissionError("Different AI receipt after settlement")
+                return self._ai_report(terms,row,replay=True)
+            if row[5]!="reserved" or minute<last or minute>=row[4] or receipt_minute!=minute:
+                raise PermissionError("AI reserve unavailable")
+            if db.execute("SELECT 1 FROM ai_escrows WHERE acceptance=?",(body["acceptance"],)).fetchone():
+                raise PermissionError("AI acceptance already consumed")
+            payouts=body["payouts"]
+            paid=sum(payouts.values())
+            for key,amount in payouts.items():
+                destination=rb.address(key)
+                if (db.execute("SELECT 1 FROM accounts WHERE address=?",(destination,)).fetchone() is None
+                        and db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]>=MAX_ACCOUNTS):
+                    raise PermissionError("Synthetic account capacity reached")
+                db.execute("INSERT INTO accounts VALUES (?,?,0) ON CONFLICT(address) DO UPDATE SET balance=balance+excluded.balance",
+                           (destination,amount))
+            db.execute("UPDATE accounts SET balance=balance+? WHERE address=?",(row[3]-paid,row[2]))
+            db.execute("UPDATE ai_escrows SET state='settled',paid=?,acceptance=?,receipt=? WHERE escrow=?",
+                       (paid,body["acceptance"],digest,terms["escrow"]))
+            db.execute("UPDATE meta SET minute=?",(minute,))
+            self._check(db)
+            return self._ai_report(terms,self._ai_row(db,terms),replay=False)
+
+    def expire_ai(self,grant,*,minute,approved_auditor):
+        terms=fs.verify_ai_grant(grant,scope=self.scope,approved_auditor=approved_auditor)
+        economics._integer(minute,0,tr.MAX_NONCE)
+        with self._transaction() as db:
+            _,_,last=self._check(db)
+            row=self._ai_row(db,terms)
+            if row is None:
+                raise PermissionError("Unknown AI reserve")
+            if row[5]!="reserved":
+                return self._ai_report(terms,row,replay=True)
+            if minute<last or minute<row[4]:
+                raise PermissionError("AI reserve not expired")
+            db.execute("UPDATE accounts SET balance=balance+? WHERE address=?",(row[3],row[2]))
+            db.execute("UPDATE ai_escrows SET state='released' WHERE escrow=?",(terms["escrow"],))
+            db.execute("UPDATE meta SET minute=?",(minute,))
+            self._check(db)
+            return self._ai_report(terms,self._ai_row(db,terms),replay=False)
 
     def submit(self,envelope,*,minute):
         value,txid,raw=tr.verify(envelope,scope=self.scope)
