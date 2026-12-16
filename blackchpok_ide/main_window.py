@@ -1690,6 +1690,11 @@ class BlackChpokIDE(tk.Tk):
         self.agent_chat_title = tk.Label(agent_identity, text="Локальний агент розробки", bg=theme.BG,
                                          fg=theme.FG_DIM, font=theme.font(9), anchor="w")
         self.agent_chat_title.pack(fill="x", pady=(2, 0))
+        self._chain_finance_label=tk.Label(agent_identity,text="CHPOK · —",bg=theme.BG,
+            fg=theme.FG_DIM,font=theme.font(8),anchor="w",cursor="hand2")
+        self._chain_finance_label.pack(fill="x",pady=(2,0))
+        self._chain_finance_label.bind("<Button-1>",lambda _event:self._show_chain_finance())
+        self.after(1000,self._refresh_chain_finance)
         self.agent_header_state = tk.Label(agent_header, text="Очікує", bg=theme.ACCENT_SOFT,
                                           fg=theme.FG_DIM, font=theme.font(10, "bold"),
                                           padx=14, pady=6, highlightthickness=1,
@@ -1941,6 +1946,27 @@ class BlackChpokIDE(tk.Tk):
         # «Live Preview» або автоматично, коли агент запускає застосунок.
         self._preview_shown = False
 
+    def _chain_financial_view(self):
+        """Only cached, authenticated read-only diagnostics; never open a wallet."""
+        supervisor=getattr(self,"_chain_supervisor",None)
+        health=supervisor.snapshot() if supervisor is not None else {}
+        from .chain_control import financial_view_text
+        return financial_view_text(health)
+
+    def _refresh_chain_finance(self):
+        label=getattr(self,"_chain_finance_label",None)
+        if label is None or not label.winfo_exists():
+            return
+        # Do not show the personal amount in a persistent unlocked chat header.
+        # An explicit click opens the read-only local-ledger diagnostics.
+        title,_detail=self._chain_financial_view()
+        label.configure(text=title)
+        self.after(3000,self._refresh_chain_finance)
+
+    def _show_chain_finance(self):
+        _title,detail=self._chain_financial_view()
+        messagebox.showinfo("CHPOK · Chain",detail,parent=self)
+
     def open_wallet_cabinet(self) -> None:
         from . import wallet_dialog
         if getattr(self, "swarm_node", None) is None and getattr(self, "_chain_session_unavailable", False) is True:
@@ -1949,13 +1975,14 @@ class BlackChpokIDE(tk.Tk):
             if health.get("status")=="RUNNING":
                 audit=health["audit"]
                 authenticated=health.get("authenticated") is True
+                _title,finance=self._chain_financial_view()
                 messagebox.showinfo("BlackChpok Chain",
                     f"Chain: {health['mode']}\\n"
                     f"Audit: {audit['status']} ({audit['code']})\\n"
                     f"Blocks: {audit['block_count']}\\n"
                     f"Authenticated status: {authenticated}\\n\\n"
                     "Wallet control RPC is not available yet. / "
-                    "Керування гаманцем через окремий процес ще недоступне.",parent=self)
+                    "Керування гаманцем через окремий процес ще недоступне.\n\n"+finance,parent=self)
             else:
                 messagebox.showwarning("BlackChpok Chain",
                     f"Chain: {health.get('status','UNAVAILABLE')}\\n"
