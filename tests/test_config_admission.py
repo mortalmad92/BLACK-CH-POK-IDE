@@ -64,6 +64,66 @@ class TestConfigAdmission(unittest.TestCase):
         self.assertEqual(_as_int("9007199254740993", 0), 9007199254740993)
         self.assertFalse(_as_bool(float("nan"), False))
 
+    def test_residence_country_is_explicit_metadata_not_a_legal_allowlist(self):
+        from blackchpok_ide.config import RESIDENCE_COUNTRIES, normalise_residence_country
+        self.assertEqual(len(RESIDENCE_COUNTRIES), 249)
+        self.assertEqual(len(set(RESIDENCE_COUNTRIES)), 249)
+        self.assertEqual(normalise_residence_country(" ua "), "UA")
+        for invalid in ("ZZ", "UK", "Ukraine", "UА", "UA\\nUS", 1, True, [], None):
+            self.assertEqual(normalise_residence_country(invalid), "")
+        self.assertEqual(Settings().ui.residence_country, "")
+        self.assertEqual(Settings.from_dict({"ui": {"residence_country": "UA"}})
+                         .ui.residence_country, "")
+
+    def test_residence_country_has_no_plaintext_persistence_fallback(self):
+        from unittest.mock import patch
+        from blackchpok_ide import config
+        settings = Settings()
+        settings.ui.residence_country = "UA"
+        with patch.object(config.secrets, "encrypt", return_value=""):
+            ui = settings.to_dict()["ui"]
+        self.assertNotIn("residence_country", ui)
+        self.assertEqual(ui["residence_country_enc"], "")
+        self.assertEqual(Settings.from_dict({"ui": ui}).ui.residence_country, "")
+        self.assertEqual(Settings.from_dict({"ui": {
+            "residence_country_enc": "residence-country-v1:UA"}}).ui.residence_country, "")
+
+    def test_residence_round_trip_requires_encrypted_field_and_context(self):
+        from unittest.mock import patch
+        from blackchpok_ide import config
+        settings = Settings()
+        settings.ui.residence_country = "UA"
+        ciphertext = config.secrets.PREFIX + "fixture"
+        def encrypt(value):
+            return ciphertext if value == "residence-country-v1:UA" else ""
+        with patch.object(config.secrets, "encrypt", side_effect=encrypt):
+            ui = settings.to_dict()["ui"]
+        self.assertEqual(ui["residence_country_enc"], ciphertext)
+        self.assertNotIn("residence_country", ui)
+        for decoded, expected in (("residence-country-v1:UA", "UA"),
+                                  ("UA", ""), ("residence-country-v1:ZZ", ""), ("", "")):
+            with patch.object(config.secrets, "decrypt", return_value=decoded):
+                self.assertEqual(Settings.from_dict({"ui": ui}).ui.residence_country, expected)
+
+    def test_explicit_settings_save_reports_write_or_encryption_failure(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from blackchpok_ide import config
+        settings = Settings()
+        with TemporaryDirectory() as folder:
+            target = Path(folder) / "settings.json"
+            target.write_text("original", encoding="utf-8")
+            with patch.object(config, "write_json_atomic", side_effect=OSError("fixture")):
+                with self.assertRaises(OSError):
+                    settings.save(target, raise_on_error=True)
+            settings.ui.residence_country = "UA"
+            with patch.object(config.secrets, "available", return_value=True), \\
+                    patch.object(config.secrets, "encrypt", return_value=""):
+                with self.assertRaises(OSError):
+                    settings.save(target, raise_on_error=True)
+            self.assertEqual(target.read_text(encoding="utf-8"), "original")
+
     def test_mature_catalog_visibility_requires_explicit_boolean(self):
         for value in ("true", "false", 1, [], {}, None, False):
             settings = Settings.from_dict({"ui": {"show_mature_catalog": value}})
@@ -106,6 +166,22 @@ class SetupSettingsTests(unittest.TestCase):
         self.assertTrue(_matches_section("GPU context", "AI Runtime", "gpu ram context"))
         self.assertTrue(_matches_section("ШРИФТ", "Редактор", "шрифт тема"))
         self.assertFalse(_matches_section("GPU wallet", "AI Runtime", "gpu ram"))
+
+    def test_first_run_region_preferences_are_draft_only(self):
+        from copy import deepcopy
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide.first_run import FirstRunWizard
+        live = Settings()
+        draft = deepcopy(live)
+        host = SimpleNamespace(residence_var=Mock(), mature_catalog_var=Mock())
+        host.residence_var.get.return_value = "UA"
+        host.mature_catalog_var.get.return_value = True
+        FirstRunWizard._apply_region_preferences(host, draft)
+        self.assertEqual(draft.ui.residence_country, "UA")
+        self.assertTrue(draft.ui.show_mature_catalog)
+        self.assertEqual(live.ui.residence_country, "")
+        self.assertFalse(live.ui.show_mature_catalog)
 
     def test_cancel_does_not_release_operation_before_worker_finishes(self):
         from types import SimpleNamespace
