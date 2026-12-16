@@ -93,9 +93,7 @@ class WorkspaceDockTests(unittest.TestCase):
         BlackChpokIDE._reorder_panes(ui, with_centre=True)
         self.assertEqual(ui.h_split.panes()[0], str(ui.conversation_host))
 
-    def test_live_studio_remains_embedded_and_restores_context(self):
-        from blackchpok_ide import theme
-        theme.Theme(self.root)
+    def test_live_studio_route_preserves_chat_and_context_without_new_pane(self):
         ui = self.ui
         for name in ("conversation_host", "centre", "preview_host", "context_host"):
             setattr(ui, name, tk.Frame(ui.h_split))
@@ -103,28 +101,15 @@ class WorkspaceDockTests(unittest.TestCase):
         ui._chat_shown = ui._context_shown = True
         ui._preview_shown = False
         ui._view = "workspace"
-        ui.task_queue = SimpleNamespace(tasks=[], paused=False)
-        ui._active_chat_id = lambda: "fixture-chat"
+        ui.chat = Mock()
         ui._reorder_panes = lambda **kw: BlackChpokIDE._reorder_panes(ui, **kw)
-        ui.close_live_studio = lambda: BlackChpokIDE.close_live_studio(ui)
-        self.root.deiconify()
-        self.root.update()
         ui._reorder_panes(with_centre=True)
         original = ui.h_split.panes()
         BlackChpokIDE.open_live_studio(ui)
-        self.root.update()
-        studio = ui.live_studio
-        self.assertIs(studio.master, ui.h_split)
-        self.assertIs(studio.winfo_toplevel(), self.root)
-        self.assertEqual(ui.h_split.panes(),
-                         (str(ui.conversation_host), str(ui.centre), str(studio)))
-        ui.close_live_studio()
-        self.root.update()
         self.assertEqual(ui.h_split.panes(), original)
-        self.assertIsNone(studio._timer)
-        BlackChpokIDE.open_live_studio(ui)
-        self.root.update()
-        self.assertIs(ui.live_studio, studio)
+        self.assertFalse(ui._studio_shown)
+        self.assertFalse(hasattr(ui, "live_studio"))
+        ui.chat._scroll_to_end.assert_called_once_with()
 
     def test_code_studio_is_read_only_and_chat_scoped(self):
         from blackchpok_ide import theme, i18n
@@ -901,7 +886,7 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertEqual(ui.layout.get_text("bottom_tab"), "terminal")
         self.assertEqual(ui.layout.get_text("active_side"), "mcp")
         self.assertTrue(ui.layout.is_visible("preview"))
-        self.assertTrue(ui.layout.is_visible("studio"))
+        self.assertFalse(ui.layout.is_visible("studio"))
         save.assert_called_once_with(ui.layout)
 
     def test_rounded_card_keeps_native_controls_above_surface(self):
