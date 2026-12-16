@@ -2521,6 +2521,19 @@ class HardwareObservationSafetyTests(unittest.TestCase):
 
 
 class HardwarePlacementSafetyTests(unittest.TestCase):
+    def test_unified_memory_is_one_pool_and_never_double_counted(self):
+        from blackchpok_ide import hardware as hw
+        from dataclasses import replace
+        profile = hw.HardwareProfile(ram_total_gb=128, ram_available_gb=32,
+            ram_available_known=True, arch="aarch64",
+            gpus=[hw.GpuInfo("NVIDIA GB10", 128, vendor="nvidia", backend="cuda",
+                 vram_available_gb=32, shared_system_memory=True)])
+        self.assertEqual(profile.usable_gb, profile.ram_budget_gb)
+        choice = replace(hw.MODEL_CATALOG[0], approx_gb=profile.ram_budget_gb+2)
+        self.assertFalse(hw.fit(profile, choice, target_ctx=1024).fits_memory)
+        profile.ram_available_known = False
+        self.assertEqual(profile.vram_budget_gb, 0)
+
     def test_cpu_target_is_hard_ceiling(self):
         from blackchpok_ide import hardware as hw
         profile = hw.HardwareProfile(ram_total_gb=32, ram_available_gb=24)
