@@ -9,6 +9,7 @@ import stat
 import hashlib
 from pathlib import Path
 from reward_registry import RewardRegistry
+from device_admission_review import DeviceAdmissionReview
 from blackchpok_light import reward_binding as rb, economics, service_review, device_review
 
 NAME="light-settlement-review.sqlite"
@@ -50,8 +51,10 @@ class SettlementReview(RewardRegistry):
         economics._integer(total,0,economics.pools(self.historical)["light"])
         return last,total
 
-    def settle(self,*,minute,items,certificates,registry,approved_recipients):
-        if registry.scope!=self.scope or type(certificates) not in (list,tuple) or len(certificates)>256:
+    def settle(self,*,minute,items,certificates,registry,admission,approved_recipients):
+        if (registry.scope!=self.scope or not isinstance(admission,DeviceAdmissionReview)
+                or admission.scope!=self.scope or admission.issuer!=self.issuer
+                or type(certificates) not in (list,tuple) or len(certificates)>256):
             raise ValueError("Invalid review batch")
         economics._integer(minute,0,economics.TERM_MINUTES-1)
         delivery=service_review.review_batch(items,scope=self.scope,review_minute=minute,
@@ -60,7 +63,7 @@ class SettlementReview(RewardRegistry):
         leases={}
         devices=set()
         for cert in certificates:
-            row=device_review.verify(cert,scope=self.scope,minute=minute,issuer=self.issuer)
+            row=admission.require(cert,minute=minute)
             service=row["service"]
             if service in leases or row["device"] in devices or service not in providers:
                 raise PermissionError("Duplicate device/service or missing delivery")

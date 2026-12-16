@@ -11,6 +11,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from blackchpok_light import reward_binding as rb, mesh_directory as md, transport, service_review as sr, device_review as dr
 from reward_registry import RewardRegistry
 from light_settlement_review import SettlementReview
+from device_admission_review import DeviceAdmissionReview, sign_response
 
 class SettlementTests(unittest.TestCase):
     def test_delivery_admission_budget_and_restart(self):
@@ -39,12 +40,17 @@ class SettlementTests(unittest.TestCase):
                     server.shutdown()
                     worker.join(5)
             cert=dr.issue(issuer,scope=scope,device="b"*64,service=public,wallet=address,first=10,last=20)
-            args=dict(minute=10,items=[(challenge,data,proof)],certificates=[cert],registry=registry,
+            admission=DeviceAdmissionReview(folder,scope=scope,issuer=rb.public_hex(issuer),create=True)
+            enrollment=admission.issue_challenge(public,address,minute=10)
+            args=dict(minute=10,items=[(challenge,data,proof)],certificates=[cert],registry=registry,admission=admission,
                       approved_recipients=frozenset({rb.public_hex(recipient)}))
             with self.assertRaises(PermissionError):
                 db.settle(**dict(args,certificates=[]))
             with self.assertRaises(PermissionError):
                 db.settle(**dict(args,certificates=[cert,cert]))
+            with self.assertRaises(PermissionError):
+                db.settle(**args)
+            admission.admit(enrollment,cert,sign_response(issuer,enrollment,cert),minute=10)
             result=db.settle(**args)
             self.assertFalse(result["activation_authorized"])
             self.assertLessEqual(result["simulated_micro"],1000)
