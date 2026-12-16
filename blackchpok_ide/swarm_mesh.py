@@ -3139,26 +3139,28 @@ class BlackChpokChain:
         amt = round(float(amount), 6)
         if not math.isfinite(amt) or amt <= 0:
             raise ValueError("Amount must be finite and positive.")
-        if self.is_2fa_confirmed() or self.get_onchain_2fa_commitment():
+        with self._lock:
+            # Cabinet access preferences never authorize spending. Require an
+            # enrolled authenticator and verify a code at the signing boundary.
+            # This is local signer enforcement, not distributed proof of TOTP.
+            snd_addr = OWNER_TREASURY_ADDRESS if treasury else self._member_signing_address()
+            active_binding = self.get_onchain_2fa_commitment(self.address)
+            sender_binding = self.get_onchain_2fa_commitment(snd_addr)
+            if not (self.is_2fa_confirmed() or active_binding or sender_binding):
+                raise PermissionError("Bind Google Authenticator before transferring CHPOK.")
+            if not isinstance(totp_code, str) or not re.fullmatch(r"[0-9]{6}", totp_code):
+                raise PermissionError("A fresh six-digit Google Authenticator code is required.")
             if self.verify_authenticator_login(totp_code) is not True:
                 raise PermissionError("Wallet authenticator verification failed.")
-        elif totp_code and not verify_totp_code(self.totp_secret, totp_code):
-            raise ValueError("Invalid Google Authenticator 6-digit code.")
-        fee = round(amt * (float(self.params.get("treasury_fee_pct", 7.0)) / 100.0), 6)
-        burn = round(amt * (float(self.params.get("burn_pct", 3.0)) / 100.0), 6)
-        total_need = round(amt + fee + burn, 6)
-        with self._lock:
+            if sender_binding:
+                actual = hashlib.sha256(f"CHPOK_2FA_COMMIT:{self.totp_secret}".encode()).hexdigest()
+                if not hmac.compare_digest(sender_binding, actual):
+                    raise PermissionError("Sender authenticator commitment mismatch.")
+            fee = round(amt * (float(self.params.get("treasury_fee_pct", 7.0)) / 100.0), 6)
+            burn = round(amt * (float(self.params.get("burn_pct", 3.0)) / 100.0), 6)
+            total_need = round(amt + fee + burn, 6)
             prev = self.blocks[-1]
             idx, ts = prev.index + 1, time.time()
-            snd_addr = OWNER_TREASURY_ADDRESS if treasury else self._member_signing_address()
-            if treasury and encrypted_owner is None:
-                commitment = self.get_onchain_2fa_commitment(snd_addr)
-                if commitment:
-                    if self.verify_authenticator_login(totp_code) is not True:
-                        raise PermissionError("Treasury authenticator verification failed.")
-                    actual = hashlib.sha256(f"CHPOK_2FA_COMMIT:{self.totp_secret}".encode()).hexdigest()
-                    if not hmac.compare_digest(commitment, actual):
-                        raise PermissionError("Treasury authenticator commitment mismatch.")
             if rcp == snd_addr:
                 raise ValueError("Cannot transfer $CHPOK to your own active address.")
             if self.balance(snd_addr) + 1e-9 < total_need:
