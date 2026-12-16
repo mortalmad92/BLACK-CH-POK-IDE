@@ -28,6 +28,8 @@ PATH = "/control/v1/status"
 MAX_BODY = 32768
 WINDOW = 30
 MAX_NONCES = 2048
+REVIEW_TTL = 60
+MAX_REVIEW_CHALLENGES = 16
 HEX64 = re.compile(r"[0-9a-f]{64}")
 
 
@@ -165,6 +167,70 @@ def make_request(key: bytes, *, transfer=None, receipt_quote=None) -> dict:
     return {"body": body, "mac": _mac(key, "REQUEST", body)}
 
 
+def _quote_digest(quote):
+    return hashlib.sha256(b"BLACKCHPOK:TRANSFER-REVIEW:v1:"+_canonical(frozen_quote(quote))).hexdigest()
+
+
+def _review_key(key):
+    # Domain-separated key; never use a wallet key or the HMAC key directly.
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+    if type(key) is not bytes or len(key)!=32:
+        raise ValueError("Invalid control session key")
+    return HKDF(algorithm=hashes.SHA256(),length=32,salt=None,
+                info=b"BLACKCHPOK:CONTROL:FIXTURE:CONFIRM:v1").derive(key)
+
+
+def _challenge(value, expected_digest):
+    if (type(value) is not dict or set(value)!={"challenge","quote_digest","ttl_seconds","fixture_only"}
+            or type(value["challenge"]) is not str or not HEX64.fullmatch(value["challenge"])
+            or value["quote_digest"]!=expected_digest or type(value["ttl_seconds"]) is not int
+            or value["ttl_seconds"]!=REVIEW_TTL or value["fixture_only"] is not True):
+        raise ValueError("Invalid fixture transfer challenge")
+    return dict(value)
+
+
+def make_review_prepare(key, quote):
+    """Fixture-only request; ordinary network client never calls this."""
+    body={"protocol":PROTOCOL,"action":"transfer_review_prepare","nonce":secrets.token_hex(32),
+          "timestamp":int(time.time()),"review":frozen_quote(quote)}
+    return {"body":body,"mac":_mac(key,"REQUEST",body)}
+
+
+def make_review_confirmation(key, challenge, quote, *, totp_code, consent=False):
+    """Encrypt a synthetic authenticator code; bind exact quote and request."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    if consent is not True or type(totp_code) is not str or not re.fullmatch(r"[0-9]{6}",totp_code):
+        raise PermissionError("Explicit fixture consent and six-digit code required")
+    challenge=_challenge(challenge,_quote_digest(quote))
+    body={"protocol":PROTOCOL,"action":"transfer_review_confirm","nonce":secrets.token_hex(32),
+          "timestamp":int(time.time()),"review":challenge}
+    iv=secrets.token_bytes(12)
+    # AAD includes action, timestamp, nonce, challenge and exact quote digest.
+    ciphertext=AESGCM(_review_key(key)).encrypt(iv,totp_code.encode("ascii"),_canonical(body))
+    body["sealed"]={"iv":iv.hex(),"ciphertext":ciphertext.hex()}
+    return {"body":body,"mac":_mac(key,"REQUEST",body)}
+
+
+def _open_review_confirmation(key,body):
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    sealed=body["sealed"]
+    if (type(sealed) is not dict or set(sealed)!={"iv","ciphertext"}
+            or type(sealed["iv"]) is not str or not re.fullmatch(r"[0-9a-f]{24}",sealed["iv"])
+            or type(sealed["ciphertext"]) is not str or not re.fullmatch(r"[0-9a-f]{44}",sealed["ciphertext"])):
+        raise PermissionError("Fixture confirmation refused")
+    try:
+        clear=AESGCM(_review_key(key)).decrypt(bytes.fromhex(sealed["iv"]),
+            bytes.fromhex(sealed["ciphertext"]),_canonical({k:v for k,v in body.items() if k!="sealed"}))
+        code=clear.decode("ascii")
+    except (InvalidTag,ValueError,UnicodeError):
+        raise PermissionError("Fixture confirmation refused") from None
+    if not re.fullmatch(r"[0-9]{6}",code):
+        raise PermissionError("Fixture confirmation refused")
+    return code
+
+
 def validate_financial_snapshot(value):
     """Strict public-ledger summary; unavailable values must remain unknown."""
     fields={"wallet","height","tip","local_balance_atomic","finality_verified",
@@ -212,7 +278,14 @@ def financial_view_text(health):
 
 
 class ControlSession:
-    def __init__(self, key: bytes):
+    def __init__(self, key: bytes, *, isolated_review_chain=None):
+        if isolated_review_chain is not None:
+            from .swarm_mesh import BlackChpokChain
+            if (type(isolated_review_chain) is not BlackChpokChain
+                    or getattr(isolated_review_chain,"_isolated",False) is not True):
+                raise PermissionError("Only an explicit isolated fixture signer is permitted")
+        self._review_chain=isolated_review_chain
+        self._review_challenges={}
         if type(key) is not bytes or len(key) != 32:
             raise ValueError("Invalid control session key.")
         self._key = key
@@ -228,10 +301,12 @@ class ControlSession:
             raise PermissionError("Invalid control request.")
         body, mac = request["body"], request["mac"]
         fields={"protocol", "action", "nonce", "timestamp"}
-        if (type(body) is not dict or set(body) not in (fields,fields|{"transfer"},fields|{"quote"})
+        actions={"status":fields,"transfer_quote":fields|{"transfer"},
+                 "transfer_receipt":fields|{"quote"},"transfer_review_prepare":fields|{"review"},
+                 "transfer_review_confirm":fields|{"review","sealed"}}
+        if (type(body) is not dict or type(body.get("action")) is not str
+                or set(body)!=actions.get(body["action"])
                 or body["protocol"] != PROTOCOL
-                or (body["action"],"transfer" in body,"quote" in body) not in
-                   (("status",False,False),("transfer_quote",True,False),("transfer_receipt",False,True))
                 or not isinstance(body["nonce"], str) or not HEX64.fullmatch(body["nonce"])
                 or type(body["timestamp"]) is not int or not 0 <= body["timestamp"] <= 2**63-1
                 or not isinstance(mac, str) or not HEX64.fullmatch(mac)
@@ -254,6 +329,46 @@ class ControlSession:
             if nonce in self._seen or len(self._seen) >= MAX_NONCES:
                 raise PermissionError("Replay or control request capacity exceeded.")
             self._seen[nonce] = monotonic + 2 * WINDOW + 10
+        if body["action"] in ("transfer_review_prepare","transfer_review_confirm"):
+            # Production and historical servers never construct a fixture session.
+            chain=self._review_chain
+            if chain is None or getattr(chain,"_isolated",False) is not True:
+                raise PermissionError("Fixture transfer review unavailable")
+            if body["action"]=="transfer_review_prepare":
+                quote=frozen_quote(body["review"])
+                request_fields={k:quote[k] for k in ("wallet","recipient","amount_micro","tip")}
+                if chain.member_transfer_quote(request_fields)!=quote or not quote["sufficient_local_balance"]:
+                    raise PermissionError("Fixture quote changed or insufficient")
+                with self._lock:
+                    now=time.monotonic()
+                    self._review_challenges={k:v for k,v in self._review_challenges.items() if v[0]>now}
+                    if len(self._review_challenges)>=MAX_REVIEW_CHALLENGES:
+                        raise PermissionError("Fixture challenge capacity reached")
+                    challenge={"challenge":secrets.token_hex(32),"quote_digest":_quote_digest(quote),
+                               "ttl_seconds":REVIEW_TTL,"fixture_only":True}
+                    self._review_challenges[challenge["challenge"]]=(now+REVIEW_TTL,quote)
+                result={"protocol":PROTOCOL,"nonce":nonce,"challenge":challenge,"wallet_operations_authorized":False}
+            else:
+                supplied=body["review"]
+                if type(supplied) is not dict or type(supplied.get("challenge")) is not str:
+                    raise PermissionError("Invalid fixture challenge")
+                with self._lock:
+                    # Consume before decryption/signing, including failed attempts.
+                    stored=self._review_challenges.pop(supplied["challenge"],None)
+                    if stored is None or stored[0]<=time.monotonic():
+                        raise PermissionError("Fixture challenge expired or consumed")
+                quote=stored[1]
+                challenge=_challenge(supplied,_quote_digest(quote))
+                code=_open_review_confirmation(self._key,body)
+                try:
+                    block=chain.execute_member_transfer_review(quote,totp_code=code,consent=True)
+                finally:
+                    del code
+                result={"protocol":PROTOCOL,"nonce":nonce,"fixture_receipt":{
+                        "challenge":challenge["challenge"],"quote_digest":challenge["quote_digest"],
+                        "transaction_hash":block.block_hash,"fixture_only":True,"finality_verified":False},
+                        "wallet_operations_authorized":False}
+            return {"body":result,"mac":_mac(self._key,"RESPONSE",result)}
         if body["action"]=="transfer_quote":
             if transfer_provider is None:
                 raise PermissionError("Member transfer estimate unavailable")
@@ -290,7 +405,29 @@ def verify_response(key: bytes, request: dict, response: dict) -> dict:
     if type(response) is not dict or set(response) != {"body", "mac"}:
         raise PermissionError("Invalid control response.")
     body, mac = response["body"], response["mac"]
-    if request["body"].get("action")=="transfer_quote":
+    action=request["body"].get("action")
+    if action in ("transfer_review_prepare","transfer_review_confirm"):
+        field="challenge" if action=="transfer_review_prepare" else "fixture_receipt"
+        if (type(body) is not dict or set(body)!={"protocol","nonce",field,"wallet_operations_authorized"}
+                or body["protocol"]!=PROTOCOL or body["nonce"]!=request["body"]["nonce"]
+                or body["wallet_operations_authorized"] is not False
+                or type(mac) is not str or not HEX64.fullmatch(mac)
+                or not hmac.compare_digest(mac,_mac(key,"RESPONSE",body))):
+            raise PermissionError("Invalid fixture review response")
+        if field=="challenge":
+            value=_challenge(body[field],_quote_digest(request["body"]["review"]))
+        else:
+            value=body[field]
+            challenge=request["body"]["review"]
+            if (type(value) is not dict or set(value)!={"challenge","quote_digest","transaction_hash",
+                    "fixture_only","finality_verified"} or value["challenge"]!=challenge["challenge"]
+                    or value["quote_digest"]!=challenge["quote_digest"]
+                    or type(value["transaction_hash"]) is not str or not HEX64.fullmatch(value["transaction_hash"])
+                    or value["fixture_only"] is not True or value["finality_verified"] is not False):
+                raise ValueError("Invalid fixture transfer receipt")
+        return {"status":"ISOLATED_TRANSFER_REVIEW_ONLY","authenticated":True,
+                field:dict(value),"wallet_operations_authorized":False}
+    if action=="transfer_quote":
         if (type(body) is not dict or set(body)!={"protocol","nonce","quote","wallet_operations_authorized"}
                 or body["protocol"]!=PROTOCOL or body["nonce"]!=request["body"]["nonce"]
                 or body["wallet_operations_authorized"] is not False
