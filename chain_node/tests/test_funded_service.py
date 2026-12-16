@@ -135,3 +135,65 @@ class FundedServiceTests(unittest.TestCase):
         for amount in (0,True,10**30):
             with self.assertRaises(ValueError):
                 fs.authorize(self.buyer,**dict(self.terms,amount_micro=amount))
+
+
+    def ai_fixture(self):
+        auditor=Ed25519PrivateKey.generate()
+        p,q=rb.public_hex(self.provider),rb.public_hex(self.wallet)
+        terms=fs.ai_terms(dict(domain=fs.AI_DOMAIN,scope=self.scope,escrow="d"*64,
+            buyer=rb.public_hex(self.buyer),auditor=rb.public_hex(auditor),quote="e"*64,
+            caps={p:30,q:20},issued=10,expires=12))
+        def sign(key,body,role):
+            return key.sign(fs.AI_DOMAIN.encode("ascii")+b":"+role.encode("ascii")+b":"+rb.canonical(body)).hex()
+        grant=dict(body=terms,signature=sign(self.buyer,terms,"GRANT"))
+        body=dict(domain=fs.AI_DOMAIN+":RECEIPT",terms=fs.commitment(terms),quote=terms["quote"],
+                  acceptance="f"*64,review="1"*64,payouts={p:10,q:15},minute=11)
+        def receipt(**changes):
+            changed=dict(body,**changes)
+            return dict(body=changed,buyer_signature=sign(self.buyer,changed,"BUYER"),
+                        auditor_signature=sign(auditor,changed,"AUDITOR"))
+        return grant,receipt,dict(approved_auditor=terms["auditor"]),p,q
+
+    def test_ai_multi_provider_reserve_settle_and_restart(self):
+        from transfer_ledger_review import TransferLedgerReview
+        grant,receipt,opts,p,q=self.ai_fixture()
+        ledger=self.ledger()
+        buyer=rb.address(rb.public_hex(self.buyer))
+        self.assertEqual(ledger.reserve_ai(grant,minute=10,**opts)["held_micro"],50)
+        self.assertEqual(ledger.balance(buyer)["held_micro"],50)
+        ledger.reserve_service(fs.authorize(self.buyer,**self.terms),minute=10)
+        self.assertEqual(ledger.balance(buyer)["balance_micro"],25)
+        with self.assertRaises(PermissionError):
+            ledger.settle_ai(grant,receipt(payouts={p:31}),minute=11,**opts)
+        with self.assertRaises(PermissionError):
+            ledger.settle_ai(grant,dict(receipt(),auditor_signature="0"*128),minute=11,**opts)
+        result=ledger.settle_ai(grant,receipt(),minute=11,**opts)
+        self.assertEqual((result["paid_micro"],result["released_micro"]),(25,25))
+        self.assertFalse(result["finality_verified"])
+        ledger=TransferLedgerReview(self.registry.directory,scope=self.scope)
+        self.assertTrue(ledger.settle_ai(grant,receipt(),minute=15,**opts)["already_recorded"])
+        self.assertEqual(ledger.balance(rb.address(p))["balance_micro"],10)
+        self.assertEqual(ledger.balance(rb.address(q))["balance_micro"],15)
+        self.assertEqual(ledger.balance(buyer)["balance_micro"],50)
+        with self.assertRaises(PermissionError):
+            ledger.settle_ai(grant,receipt(payouts={p:1}),minute=15,**opts)
+
+    def test_ai_expiry_or_zero_result_never_pays(self):
+        for success in (False,True):
+            with self.subTest(success=success):
+                import tempfile
+                from transfer_ledger_review import TransferLedgerReview
+                with tempfile.TemporaryDirectory() as directory:
+                    buyer=rb.address(rb.public_hex(self.buyer))
+                    ledger=TransferLedgerReview(directory,scope=self.scope,genesis={buyer:100})
+                    grant,receipt,opts,p,q=self.ai_fixture()
+                    ledger.reserve_ai(grant,minute=10,**opts)
+                    if success:
+                        result=ledger.settle_ai(grant,receipt(payouts={}),minute=11,**opts)
+                    else:
+                        result=ledger.expire_ai(grant,minute=12,**opts)
+                        with self.assertRaises(PermissionError):
+                            ledger.settle_ai(grant,receipt(),minute=12,**opts)
+                    self.assertEqual(result["paid_micro"],0)
+                    self.assertEqual(result["released_micro"],50)
+                    self.assertEqual(ledger.balance(buyer)["balance_micro"],100)
