@@ -97,3 +97,9 @@ These requirements apply to human contributors and all AI coding agents.
 ## Interface localization
 
 - Ukrainian and English are mandatory for new interface elements, including dynamic status, tooltips, error explanations, graph labels, preview controls and cost formatting. Reuse existing i18n with stable message IDs and named placeholders; keep protocol identifiers and user content unchanged. Design catalogs to allow future languages without rewriting UI components. Full multilingual coverage and real language-switching tests are required before claiming completion.
+
+## Post-Stable multiplatform ecosystem — deferred owner roadmap
+
+- Follow MASTER_ROADMAP §10 only after the first public Stable IDE/Chain/Light Node release, all current acceptance gates and tests, actual stable network operation, recovery evidence and explicit owner go-ahead. Do not open mobile work branches, add mobile dependencies, or create mobile prototypes during current Stable consolidation. Desktop executable/installable deliverables remain a first-Stable requirement; verified component merges into main continue.
+- Subsequent scope: signed Android APK/AAB and iOS/iPadOS apps, other verified OS packages, unified wallet/profile, private messenger and voice/video calls, P2P file/photo/video exchange, social feed, mobile agent/remote-PC coding and token-paid Network Only, opt-in resource-bounded mobile DHT. Reuse the existing canonical protocol, consent, secure storage, Guardian, delivery and useful-result payment contracts. Never put private user/media data on an immutable public ledger, promise background availability or bypass OS permissions. Verify current platform/store/legal/security requirements at implementation.
+- Keep this deferred phase out of the first release's 47-requirement denominator and unfinished-work gate; track as future scope, not current acceptance evidence. No feature or platform readiness is claimed by its roadmap entry.
