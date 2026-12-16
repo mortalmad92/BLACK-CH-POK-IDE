@@ -18,6 +18,89 @@ class VaultCryptoTests(unittest.TestCase):
         self.payload = {"fixture": "synthetic", "value": 42}
         self.password = "test-only high entropy fixture password"
 
+    def _profile_session(self, secret, root):
+        from blackchpok_ide.encrypted_wallet_storage import EncryptedWalletStorage
+        from blackchpok_ide import device_key_store as device
+        address = mesh.address_from_pubkey(mesh.generate_ed25519_keypair(secret)[1])
+        wallet = {"address": address, "secret": secret}
+        with patch.object(device, "load_checkpoint", return_value=("revision", "checkpoint")), \
+                patch.object(device, "open_pinned_wallet_data", return_value=wallet):
+            store = EncryptedWalletStorage(address, root, root, consent=True)
+        # Fixture replaces only the wallet reader. Encryption stays real.
+        store.read = Mock(side_effect=lambda: (store._require_open(), wallet)[1])
+        return store
+
+    def test_profile_data_one_wallet_recovery_and_domain_separation(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            first = self._profile_session("a" * 64, root)
+            recovered = self._profile_session("a" * 64, root)
+            other = self._profile_session("b" * 64, root)
+            data = b"private synthetic fixture"
+            blob = first.seal_profile_data("chat-history", "profile-history", data)
+            self.assertNotEqual(blob, first.seal_profile_data("chat-history", "profile-history", data))
+            self.assertEqual(recovered.open_profile_data("chat-history", "profile-history", blob), data)
+            for session, domain, record in ((other, "chat-history", "profile-history"),
+                    (first, "memory", "profile-history"), (first, "chat-history", "other")):
+                with self.assertRaises(ValueError):
+                    session.open_profile_data(domain, record, blob)
+            with self.assertRaises(ValueError):
+                first.open_profile_data("chat-history", "profile-history",
+                                        blob[:-1] + bytes([blob[-1] ^ 1]))
+            first.close()
+            with self.assertRaises(PermissionError):
+                first.seal_profile_data("chat-history", "profile-history", data)
+
+    def test_profile_data_refuses_legacy_identity_and_unapproved_domain(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            store = self._profile_session("a" * 64, root)
+            with self.assertRaises(ValueError):
+                store.seal_profile_data("transaction-signing", "fixture", b"x")
+            store.read.return_value = {}
+            store.read.side_effect = None
+            with self.assertRaises(ValueError):
+                store.seal_profile_data("chat-history", "fixture", b"x")
+
+    def test_wallet_protected_chat_roundtrip_and_no_downgrade(self):
+        from blackchpok_ide.chat_store import ChatStore
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            wallet = self._profile_session("a" * 64, root)
+            store = ChatStore(path, wallet_storage=wallet)
+            store.create("private fixture title")
+            store.append("user", "private fixture prompt")
+            self.assertTrue(store.flush())
+            self.assertEqual(store.protection_status, "encrypted")
+            original = path.read_bytes()
+            self.assertNotIn(b"private fixture", original)
+            restored = ChatStore(path, wallet_storage=self._profile_session("a" * 64, root))
+            self.assertEqual(restored.active().messages[0].text, "private fixture prompt")
+            for denied in (ChatStore(path),
+                           ChatStore(path, wallet_storage=self._profile_session("b" * 64, root))):
+                self.assertTrue(denied.storage_fault)
+                self.assertFalse(denied._save_sync())
+                self.assertEqual(path.read_bytes(), original)
+
+    def test_wallet_history_migration_requires_explicit_approval(self):
+        from blackchpok_ide.chat_store import ChatStore
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "chats.json"
+            legacy = ChatStore(path)
+            legacy.create("legacy fixture")
+            self.assertTrue(legacy.flush())
+            original = path.read_bytes()
+            wallet = self._profile_session("a" * 64, root)
+            unapproved = ChatStore(path, wallet_storage=wallet)
+            self.assertFalse(unapproved._save_sync())
+            self.assertEqual(path.read_bytes(), original)
+            approved = ChatStore(path, wallet_storage=wallet, allow_legacy_migration=True)
+            self.assertTrue(approved._save_sync())
+            self.assertNotIn(b"legacy fixture", path.read_bytes())
+            self.assertEqual(ChatStore(path, wallet_storage=wallet).active().title, "legacy fixture")
+
     def test_v2_round_trip_and_randomized_ciphertext(self):
         a = mesh.encrypt_cloud_vault(self.payload, self.password)
         b = mesh.encrypt_cloud_vault(self.payload, self.password)
