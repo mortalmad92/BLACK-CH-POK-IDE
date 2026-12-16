@@ -14,11 +14,11 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-16T12:41:55Z`.
+- Оновлено: `2026-12-16T12:45:29Z`.
 - Гілка роботи: `fix/live-case-workspace-binding-20261213`; канонічна інтеграція: `integration/design-and-blockchain`.
 - Остання база коду продукту: `d7d7196faad52e68ccdd4fb49a2fd3e5a18f06a8`; інтегрована база: `02f3b65771822571e99e8c041333c700c3879331`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `5cba1fae0874d29715132a1f80d0e4d5a34b5fc4`.
-- Digest критеріїв §1–8.1: `f979416330b82169f12fd66cc022140e41c777a222223658cdbbf7f45c44121f`.
+- Digest критеріїв §1–8.1: `f4ce3d8de48ff3dc98a3f7c4418fccfc6e2c43eabfc1bae3146643e4a085e23a`.
 - [PR #45](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/45): `open`.
 
 CI snapshot `521a8067c88a`: 13 successful, 0 failed, 0 cancelled, 0 pending. Observed `2026-12-13T09:41:24+00:00`. Verified integration baseline only. PR #45 candidate requires fresh CI and physical GUI retest.
@@ -59,6 +59,7 @@ CI snapshot `521a8067c88a`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | GLOBAL-PQ-MIGRATION | review | S0, S2, SEC-01, SEC-02, CHAIN-02, CHAIN-03, CHAIN-04, NET-01, NET-02, GPU-04, GPU-12, GPU-14, LIGHT-01, QA-01 | Validate actual supported cryptography and Python TLS group observer in isolated CI; run positive/negative real hybrid handshakes on target platforms, stage versioned independently pinned hybrid peer signatures and downgrade-resistant enrollment. No live network activation. | Six exact-blob offline policy tests passed. Python 3.13.5/OpenSSL 3.5.5/cryptography 46.0.4 local probe reports UNAVAILABLE for both PQ primitives and no TLS group observer. Actual hybrid key exchange/identity, real CodeMesh testnet, consensus migration and production remain unverified. |
 | LIGHT-NODE-GLOBAL **active** | review | LIGHT-01, LIGHT-02, LIGHT-03, LIGHT-04, LIGHT-05, LIGHT-06, NET-01, NET-02, NET-03, CHAIN-01, CHAIN-02, CHAIN-03, CHAIN-04, ECON-01, ECON-02, ECON-03, ECON-04, SEC-01, SEC-02, S4, S6, QA-01 | ST-00: verify exact-head CI and exhaustive caller/import audit; then ST-01 authenticated canonical wallet RPC on independent Chain, ST-02 state/finality, ST-03 local agent, ST-04 Light recovery, ST-05–09 remaining integrated acceptance. Follow §8.3; extend existing modules/tests, zero new code files by default. | Full Git-tree inventory and selected core review complete; exhaustive line-level audit and runtime tests blocked/pending (local clone DNS, CI queued/cancelled). Fixed unclassified Chain supervisor test (67/67 modules now registered). Wallet RPC still status-only, canonical finality, WAN repair, durable all-subagent integration and physical acceptance open. release.yml lacks macOS build. AMSI gate remains. |
 | PUBLIC-STABLE-PUBLICATION | review | QA-01, IDE-07, S7, P4 | Verify PR #46 as an independent workspace-binding package against current main; merge only after all applicable CI and relevant physical acceptance. Continue dependency-closed Stable-ready batches. Full public Stable release requires 47/47 requirements, S0-S7, P0-P4, exact integrated candidate CI, physical acceptance, signed artifacts and explicit production authorization. | PR #46 handoff CI passed; remaining applicable CI and physical acceptance pending. Full-project acceptance remains open. Release workflow and repository tag protection need verification. |
+| CONTINUOUS-UI-UX-PERFORMANCE | todo | IDE-01, IDE-03, IDE-04, IDE-05, IDE-06, IDE-07, IDE-08, QA-01, S1, S7 | Apply the new §3.1 acceptance criteria in each affected component. Start with existing theme/icons/layout/chat and UI diagnostics; capture baseline, implement one coherent improvement, test real interactions and compare p95 latency/resources. Review current official IDE releases before significant UX packages; merge verified packages into main incrementally. | No UI implementation, screenshots, physical benchmark or acceptance claimed for this policy update; verify target platforms and exact-head CI. |
 
 ### Часткова / ще не опублікована робота
 
@@ -314,13 +315,14 @@ CI snapshot `521a8067c88a`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | [point-guardian-4a40482](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/4a40482791ce5926d1cd250f9874e15dc0293a47) | `4a40482791ce5926d1cd250f9874e15dc0293a47` | GLOBAL-POINT-EDIT, GUARDIAN-SKILL-EXECUTION, SEC-01, QA-01; source | recorded; skips=unknown | Preserve local line-ending style and protect live workspace and point-edit trust boundary. Exact-head integrated CI pending; no new acceptance. |
 | [public-release-gate-ae5a552](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/ae5a5529badbec3dfb487df73cc066bc82bd8166) | `ae5a5529badbec3dfb487df73cc066bc82bd8166` | QA-01, IDE-07, S7, P4; source | recorded; skips=unknown | Owner requires public Stable and main publication only at 100% verified full-project readiness. Added fail-closed validator, exact-tree release workflow preflight and three synthetic regression methods. PR #46 held in draft; main unchanged. Integrated CI pending. |
 | [incremental-main-d7d7196](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/d7d7196faad52e68ccdd4fb49a2fd3e5a18f06a8) | `d7d7196faad52e68ccdd4fb49a2fd3e5a18f06a8` | QA-01, IDE-07, S7, P4; source | recorded; skips=unknown | Owner clarified verified incremental main merges are allowed. Removed ordinary pull_request trigger from full-release workflow; exact-main tag/manual release gate remains. No component merged or release published; new CI pending. |
+| [ui-modernization-3b8dc63](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3b8dc63589686631eefbbd4715b66c9baa478a6e) | `3b8dc63589686631eefbbd4715b66c9baa478a6e` | IDE-01, IDE-03, IDE-04, IDE-05, IDE-06, IDE-07, IDE-08, QA-01, S1, S7; source | recorded; skips=unknown | Recorded continuing 2026-2027 UX modernization, accessibility, message-embedded Live Studio, incremental integration and measured performance targets. No UI implementation or acceptance credit. |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `d7d7196faad52e68ccdd4fb49a2fd3e5a18f06a8`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `3b8dc63589686631eefbbd4715b66c9baa478a6e`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume

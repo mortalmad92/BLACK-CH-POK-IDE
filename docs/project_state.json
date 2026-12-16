@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "scope_version": 10,
-  "updated_at": "2026-12-16T12:41:55Z",
+  "scope_version": 11,
+  "updated_at": "2026-12-16T12:45:29Z",
   "last_code_sha": "d7d7196faad52e68ccdd4fb49a2fd3e5a18f06a8",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
@@ -2921,6 +2921,32 @@
       "skips": null,
       "observed_at": "2026-12-16T12:41:55Z",
       "summary": "Owner clarified verified incremental main merges are allowed. Removed ordinary pull_request trigger from full-release workflow; exact-main tag/manual release gate remains. No component merged or release published; new CI pending."
+    },
+    {
+      "id": "ui-modernization-3b8dc63",
+      "kind": "documentation",
+      "subject_sha": "3b8dc63589686631eefbbd4715b66c9baa478a6e",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3b8dc63589686631eefbbd4715b66c9baa478a6e",
+      "scope": [
+        "IDE-01",
+        "IDE-03",
+        "IDE-04",
+        "IDE-05",
+        "IDE-06",
+        "IDE-07",
+        "IDE-08",
+        "QA-01",
+        "S1",
+        "S7"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Owner directive and review of 2026 official IDE release notes",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-16T12:45:29Z",
+      "summary": "Recorded continuing 2026-2027 UX modernization, accessibility, message-embedded Live Studio, incremental integration and measured performance targets. No UI implementation or acceptance credit."
     }
   ],
   "requirements": [
@@ -4461,6 +4487,39 @@
         "tools/test_project_state.py",
         ".github/workflows/release.yml"
       ]
+    },
+    {
+      "id": "CONTINUOUS-UI-UX-PERFORMANCE",
+      "title": "Continuous UI/UX modernization and measured performance 2026-2027",
+      "status": "todo",
+      "scope": [
+        "IDE-01",
+        "IDE-03",
+        "IDE-04",
+        "IDE-05",
+        "IDE-06",
+        "IDE-07",
+        "IDE-08",
+        "QA-01",
+        "S1",
+        "S7"
+      ],
+      "next_action": "Apply the new §3.1 acceptance criteria in each affected component. Start with existing theme/icons/layout/chat and UI diagnostics; capture baseline, implement one coherent improvement, test real interactions and compare p95 latency/resources. Review current official IDE releases before significant UX packages; merge verified packages into main incrementally.",
+      "blocker": "No UI implementation, screenshots, physical benchmark or acceptance claimed for this policy update; verify target platforms and exact-head CI.",
+      "evidence_ids": [
+        "ui-modernization-3b8dc63"
+      ],
+      "affected_paths": [
+        "AGENTS.md",
+        "docs/MASTER_ROADMAP.md",
+        "blackchpok_ide/main_window.py",
+        "blackchpok_ide/chat_panel.py",
+        "blackchpok_ide/ui_diagnostics.py",
+        "tests/test_workspace_dock.py",
+        "tests/test_workspace_binding.py",
+        "tools/ide_startup_smoke.py",
+        "bench.py"
+      ]
     }
   ],
   "active_work_item": "LIGHT-NODE-GLOBAL",
@@ -4645,7 +4704,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "d7d7196faad52e68ccdd4fb49a2fd3e5a18f06a8",
+    "expected_ref": "3b8dc63589686631eefbbd4715b66c9baa478a6e",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
