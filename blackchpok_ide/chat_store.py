@@ -772,7 +772,10 @@ class ChatStore:
         timer.start()
 
     def flush(self) -> bool:
-        """Finish pending saves on orderly close. Leave untouched stores alone."""
+        """Finish pending saves; never report damaged history as saved."""
+        if self._storage_fault:
+            LOG.warning("Chat flush refused pending recovery")
+            return False
         timer = self._save_timer
         if timer is None:
             return True
