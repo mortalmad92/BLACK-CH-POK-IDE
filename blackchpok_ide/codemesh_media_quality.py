@@ -117,3 +117,24 @@ def acceptance_preview(request,evidence,*,result_digest,reviewers,buyer,now,
     return {"evidence_accepted":accepted,
             "estimated_accepted_micro":request.quote_micro if accepted else 0,
             "spend_authorized":False,"activation_authorized":False}
+
+
+def paid_delivery_preview(request, evidence, *, result_digest, reviewers, buyer, now,
+                          receipt_signature=""):
+    """Paid media requires explicit receipt of the exact reviewed artifact.
+
+    Even objective visual tasks need a buyer acknowledgement before a
+    paid-delivery preview. No authorization to spend or settle is issued.
+    """
+    result = acceptance_preview(request, evidence, result_digest=result_digest,
+                                reviewers=reviewers, buyer=buyer, now=now,
+                                approval_signature=receipt_signature)
+    received = (result["evidence_accepted"]
+                and _signature(buyer, approval_message(request, evidence, buyer),
+                               receipt_signature))
+    return {"status": "PAID_DELIVERY_REVIEW_ONLY",
+            "delivery_accepted": bool(received),
+            "estimated_accepted_micro": request.quote_micro if received else 0,
+            "spend_authorized": False, "settlement_authorized": False,
+            "activation_authorized": False}
+
