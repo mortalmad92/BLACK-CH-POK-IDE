@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 5,
-  "updated_at": "2026-12-16T06:30:46Z",
-  "last_code_sha": "7235e74bc00b303638e0d6853f1313f056a3ae7c",
+  "updated_at": "2026-12-16T06:44:24Z",
+  "last_code_sha": "c5cc8d40aa5400127cdddcb7583d45b8ad6b10f6",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -4289,8 +4289,8 @@
         "S6",
         "QA-01"
       ],
-      "next_action": "Verify exact-head CI including extracted synthetic transfer and relay envelope tests; add trusted actual hardware verifier and canonical testnet RPC and chain finality; implement private opaque DHT and authenticated fresh key establishment before integrating relay. Keep all monetary and network activation disabled.",
-      "blocker": "Isolated synthetic transfer ledger and endpoint encrypted frames published; standalone Chain fix passed on 566b0d1, latest head CI pending. Real hardware attestation, fresh authenticated key exchange, WAN DHT/relay, actual finality, live transfers/rewards and physical acceptance remain open. Windows desktop full smoke blocked by AMSI HRESULT 0x80070015; preserve fail-closed.",
+      "next_action": "Verify exact-head CI for opaque rendezvous, synthetic CLI and bounded connected-stream tests. Implement actual hardware-backed enrollment with independent verifier, trusted key provisioning/revocation, canonical testnet RPC/finality and explicit authenticated multi-hop transport. No live monetary/network activation.",
+      "blocker": "Actual hybrid application handshake verified on all six Windows/Linux/macOS Python 3.10/3.12 CI combinations at 1a3dcdd; opaque rendezvous, synthetic transfer CLI and integrated stream candidate published, latest CI pending. No real TPM attestation, private WAN DHT, global relay, canonical chain finality or live payouts. Native desktop smoke remains blocked by AMSI HRESULT 0x80070015.",
       "evidence_ids": [],
       "affected_paths": [
         "light_node/blackchpok_light/service.py",
@@ -4317,7 +4317,15 @@
         "tools/install_ide.py",
         "tests/test_install_ide.py",
         "light_node/README.md",
-        "chain_node/README.md"
+        "chain_node/README.md",
+        "light_node/blackchpok_light/hybrid_session.py",
+        "light_node/tests/test_hybrid_session.py",
+        "light_node/blackchpok_light/rendezvous_review.py",
+        "light_node/tests/test_rendezvous_review.py",
+        "light_node/blackchpok_light/review_wire.py",
+        "light_node/tests/test_review_wire.py",
+        "light_node/tests/test_standalone.py",
+        "chain_node/launch_chain.py"
       ]
     }
   ],
@@ -4453,13 +4461,21 @@
         "tools/install_ide.py",
         "tests/test_install_ide.py",
         "light_node/README.md",
-        "chain_node/README.md"
+        "chain_node/README.md",
+        "light_node/blackchpok_light/hybrid_session.py",
+        "light_node/tests/test_hybrid_session.py",
+        "light_node/blackchpok_light/rendezvous_review.py",
+        "light_node/tests/test_rendezvous_review.py",
+        "light_node/blackchpok_light/review_wire.py",
+        "light_node/tests/test_review_wire.py",
+        "light_node/tests/test_standalone.py",
+        "chain_node/launch_chain.py"
       ],
-      "note": "Pass 188 portable build and process-kill gate; pass 189 retires persistent peer endpoints, redacts discovery CLI, and offers password-confirmed first wallet setup. Latest integrated tests pending, no physical or live monetary/network acceptance. Pass 190 adds pinned synthetic device lease validation, independently verified public delivery and capped atomic minute rehearsal, plus volatile scoped relay tickets; fixes prior point-edit/TLS test fixtures and installer selftest platform. Latest tests not yet accepted; local Git DNS unavailable. Pass 191 fixes isolated Chain imports, SQLite sidecars and Windows pip UTF-8, adds signed scoped synthetic debit/credit ledger and endpoint-only ChaCha20-Poly1305 frames with direction keys and replay limits. Previous checkpoint 7/10 CI successful; 804 runtime tests OK with 8 skipped, native Windows desktop smoke blocked by unavailable AMSI. Separate Chain fix push 49735227941 successful; latest tests pending. No live activation."
+      "note": "Pass 188 portable build and process-kill gate; pass 189 retires persistent peer endpoints, redacts discovery CLI, and offers password-confirmed first wallet setup. Latest integrated tests pending, no physical or live monetary/network acceptance. Pass 190 adds pinned synthetic device lease validation, independently verified public delivery and capped atomic minute rehearsal, plus volatile scoped relay tickets; fixes prior point-edit/TLS test fixtures and installer selftest platform. Latest tests not yet accepted; local Git DNS unavailable. Pass 191 fixes isolated Chain imports, SQLite sidecars and Windows pip UTF-8, adds signed scoped synthetic debit/credit ledger and endpoint-only ChaCha20-Poly1305 frames with direction keys and replay limits. Previous checkpoint 7/10 CI successful; 804 runtime tests OK with 8 skipped, native Windows desktop smoke blocked by unavailable AMSI. Separate Chain fix push 49735227941 successful; latest tests pending. No live activation. Pass 192: checkpoint 191 CI 9/10, runtime 805 tests passed with 8 skips, only actual Windows desktop AMSI gate failed. Hybrid handshake commit 1a3dcdd standalone run 49737136280 succeeded in seven jobs; 39 tests per OS/Python combination, actual ML-KEM/ML-DSA roundtrip and negative tests passed without skips in all six combinations. Added rotating opaque rendezvous, explicit interactive synthetic transfer CLI on both launchers, and bounded wire/socketpair integration. Latest revisions not yet confirmed. No activation."
     }
   ],
   "coordination": {
-    "expected_ref": "7235e74bc00b303638e0d6853f1313f056a3ae7c",
+    "expected_ref": "c5cc8d40aa5400127cdddcb7583d45b8ad6b10f6",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
