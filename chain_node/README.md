@@ -111,3 +111,6 @@ are in memory only; durable settlement and consensus remain separate gates.
 
 ## Isolated device-bound settlement review
 `light_settlement_review.SettlementReview` validates a pinned verifier's signed opaque device lease, registered wallet and independently retained public delivery proof, deduplicates devices/services/receipts and closes each synthetic minute atomically in a separate SQLite database. Exact replay returns the previous allocation without writing a new credit. No hardware verifier, real attestation, consensus, global anti-Sybil guarantee, rollback defense or wallet mutation is provided. The trusted operator must supply a complete batch and separate recipient roster. This is an offline test API, not live RPC.
+
+## Synthetic wallet transfer review
+`TransferLedgerReview` is a separate private fixture ledger (not a real network or production wallet). It checks the shared signed `transfer_review.py` scope, sender public key, exact integer amount, explicit fee, nonce and expiry; debits and credits atomically, rejects conflicts and insufficient balances, preserves exact replay idempotency across restart, and checks supply conservation including simulated fee burn. No production funds, RPC, finality or mint authority. Fixture genesis can only be provided on exclusive creation; it is not a token issuance mechanism.

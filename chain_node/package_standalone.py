@@ -12,7 +12,8 @@ import zipfile
 
 MODULES=["chain_server","chain_client","chain_http","chain_control","chain_process","swarm_mesh","swarm_p2p","ledger_audit","ledger_disk","device_key_store","wallet_process_lock","portable_key_vault","encrypted_wallet_storage","encrypted_owner_storage","ledger_migration","dht_discovery","config","secrets","provider_adapters","skill_security"]
 PUBLIC_FILES=("README.md","requirements.txt","start_chain.bat","start_chain.sh",
-              "launch_chain.py","reward_registry.py","light_settlement_review.py","tests/test_standalone.py","tests/test_settlement_review.py")
+              "launch_chain.py","reward_registry.py","light_settlement_review.py","tests/test_standalone.py","tests/test_settlement_review.py",
+              "transfer_ledger_review.py","tests/test_transfer_review.py")
 MAX_FILE=2*1024*1024
 
 
@@ -66,7 +67,7 @@ def build(repo,output):
         payload[relative]=body
     # Byte-identical shared Light Node verifier; no spending-key implementation.
     payload["blackchpok_light/__init__.py"]=b'"""Shared offline reward review protocol."""\n'
-    for name in ("reward_binding.py","file_io.py","minute_review.py","transport.py","economics.py","mesh_directory.py","service_review.py","device_review.py"):
+    for name in ("reward_binding.py","file_io.py","minute_review.py","transport.py","economics.py","mesh_directory.py","service_review.py","device_review.py","transfer_review.py"):
         payload["blackchpok_light/"+name]=read_source(repo/"light_node"/"blackchpok_light",name)
     with Path(output).open("xb") as stream:
         with zipfile.ZipFile(stream,"w",compression=zipfile.ZIP_DEFLATED) as archive:

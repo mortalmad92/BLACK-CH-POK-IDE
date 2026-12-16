@@ -25,6 +25,7 @@ FILES=(
     "start_headless.bat","start_headless.sh","tests/test_recovery.py",
     "node_config.example.json","build_windows_portable.py",
     "blackchpok_light/relay_policy.py","tests/test_relay_policy.py",
+    "blackchpok_light/transfer_review.py",
 )
 
 
