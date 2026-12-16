@@ -1,5 +1,5 @@
-# CHPOK-STABLE-REVIEW: 2026-12-13 | static-reviewed; runtime-tests=pending
-# Scope: IDE-02 reject untrusted SQLite sidecars and expose bounded read-only unresolved operation IDs.
+# CHPOK-STABLE-REVIEW: 2026-12-16 | static-reviewed; runtime-tests=pending
+# Scope: IDE-02 reject untrusted SQLite sidecars and expose bounded read-only unresolved operation IDs; bounded retry of pre-transaction SQLITE_BUSY.
 """Local, review-only operation receipt primitive for agent recovery.
 
 One database per stable local task scope, outside the Git workspace.
@@ -17,6 +17,7 @@ import os
 import re
 import sqlite3
 import stat
+import time
 from uuid import uuid4
 
 MAX_OPERATIONS = 4096
@@ -134,7 +135,20 @@ class OperationJournal:
         try:
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA synchronous=FULL")
-            db.execute("BEGIN IMMEDIATE")
+            # Windows SQLite may return BUSY before its busy timeout expires.
+            # Retry only lock acquisition, never a transaction body or commit.
+            for attempt in range(3):
+                self._check_file()
+                try:
+                    db.execute("BEGIN IMMEDIATE")
+                    break
+                except sqlite3.OperationalError as exc:
+                    code = getattr(exc, "sqlite_errorcode", None)
+                    if (attempt == 2 or code is None
+                            or (code & 0xff) != sqlite3.SQLITE_BUSY
+                            or db.in_transaction):
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
             self._check_file()
             yield db
             self._check_file()
