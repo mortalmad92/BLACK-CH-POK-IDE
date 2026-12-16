@@ -14,7 +14,8 @@ from typing import Any, Callable, Optional
 from . import browser_panel, cloud_agents, secrets, social, theme, voice, widgets
 from . import autonomy, i18n
 from .agent import ModelProbe
-from .config import Settings, MAX_TOKENS_LIMIT, RESIDENCE_COUNTRIES, normalise_residence_country
+from .config import (Settings, MAX_TOKENS_LIMIT, RESIDENCE_COUNTRIES, normalise_residence_country,
+                     REGIONAL_RESEARCH_DATE, regional_research_key)
 from .llm_client import KNOWN_ENDPOINTS
 
 LOG = __import__("logging").getLogger("blackchpok.settings")
@@ -813,6 +814,13 @@ class SettingsDialog(tk.Toplevel):
         ttk.Label(frame, text=i18n.tr("settings.mature_catalog_note"),
                   wraplength=420, style="Dim.TLabel").grid(
             row=row+1, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        notice = ttk.Label(frame, wraplength=420, justify="left", style="Dim.TLabel")
+        notice.grid(row=row+2, column=0, columnspan=2, sticky="w", pady=(6, 4))
+        def refresh_notice(*_args):
+            notice.configure(text=i18n.tr(regional_research_key(self.residence_var.get()))
+                             + "\n" + i18n.tr("settings.region_law_date", date=REGIONAL_RESEARCH_DATE))
+        self.residence_var.trace_add("write", refresh_notice)
+        refresh_notice()
         return frame
 
     # ── розділи програми ───────────────────────────────────────────────────
