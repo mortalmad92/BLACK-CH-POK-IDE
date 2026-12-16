@@ -3145,8 +3145,9 @@ class BlackChpokChain:
                     or request["wallet"]!=self._member_signing_address()
                     or request["tip"]!=self.blocks[-1].block_hash):
                 raise PermissionError("Member wallet or local ledger tip changed.")
+            from . import ledger_audit
             valid,_reason=self.validate_ledger_security(self.blocks)
-            if not valid:
+            if not valid or ledger_audit.audit_blocks(self.blocks)["status"]!="PASS":
                 raise PermissionError("Local ledger audit failed.")
             fee,burn,total=self._transfer_cost(request["amount_micro"]/1_000_000)
             def exact(value,scale):
