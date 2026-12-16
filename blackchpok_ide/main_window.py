@@ -7776,6 +7776,69 @@ class BlackChpokIDE(tk.Tk):
         except (tk.TclError, AttributeError):
             pass
 
+    def _queue_verified_editor_delta(self, data: dict) -> None:
+        """Bound concurrent revision/diff work; only current scoped events enter."""
+        scope = {key: str(data.get(key) or "") for key in
+                 ("workspace", "chat_id", "task_id", "dispatch_id", "turn_id")}
+        scope["live"] = True
+        relative, evidence = data.get("changed_path"), data.get("diff_evidence")
+        if (not scope["turn_id"] or not self._project_result_scope_current(scope)
+                or data.get("ok") is not True or type(relative) is not str
+                or not relative or len(relative) > 1024 or type(evidence) is not dict
+                or evidence.get("before_state") not in ("present", "missing")):
+            return
+        before, after = evidence.get("before_sha256"), evidence.get("after_sha256")
+        if (type(after) is not str or not re.fullmatch(r"[0-9a-f]{64}", after)
+                or (evidence["before_state"] == "present" and
+                    (type(before) is not str or not re.fullmatch(r"[0-9a-f]{64}", before)))):
+            return
+        from pathlib import PurePosixPath, PureWindowsPath
+        clean = relative.replace("\\", "/")
+        if (PurePosixPath(clean).is_absolute() or PureWindowsPath(clean).drive
+                or any(part in ("", ".", "..") for part in clean.split("/"))):
+            return
+        root = Path(scope["workspace"])
+        path = root / clean
+        if self.tabs.by_path(path) is None:
+            return
+        if not hasattr(self, "_editor_delta_slots"):
+            self._editor_delta_slots = threading.BoundedSemaphore(2)
+            self._editor_delta_latest = {}
+        key = (scope["workspace"], clean)
+        ticket = object()
+        latest = self._editor_delta_latest
+        if len(latest) >= 128 and key not in latest:
+            latest.pop(next(iter(latest)))
+        latest[key] = ticket
+        slots = self._editor_delta_slots
+        if not slots.acquire(blocking=False):
+            return
+        created = evidence["before_state"] == "missing"
+        def work():
+            try:
+                from . import file_evidence
+                diff = file_evidence.verified_diff(root, clean, before or "", after, created=created)
+                delta = file_evidence.editor_delta(*diff) if diff is not None else None
+                self._ui_call(self._present_verified_editor_delta, scope, key, ticket, path, delta, slots)
+            except Exception:
+                slots.release()
+        try:
+            threading.Thread(target=work, daemon=True, name="editor-delta").start()
+        except Exception:
+            slots.release()
+
+    def _present_verified_editor_delta(self, scope, key, ticket, path, delta, slots) -> None:
+        try:
+            if (self._editor_delta_latest.get(key) is not ticket
+                    or not self._project_result_scope_current(scope)):
+                return
+            self._editor_delta_latest.pop(key, None)
+            if delta is not None and self.tabs.present_verified_delta(path, delta):
+                self.set_status(f"{path.name}: +{delta.added} −{delta.removed} · "
+                                + i18n.tr("editor.delta_applied"))
+        finally:
+            slots.release()
+
     def _case_on_event(self, event) -> None:
         """Перекласти подію агента в крок справи."""
         kind = getattr(event, "kind", "")
@@ -7820,6 +7883,8 @@ class BlackChpokIDE(tk.Tk):
                 if str(data.get("name")) == "app_screenshot":
                     self._ui_call(self._auto_show_preview)
             elif kind == "tool_result":
+                if data.get("diff_evidence") and data.get("turn_id"):
+                    self._ui_call(self._queue_verified_editor_delta, dict(data))
                 if str(data.get("effective_tool") or data.get("name")) in self._WRITE_TOOLS:
                     self._ui_call(self._close_agent_draft)
                 self.case_book.finish_step(
