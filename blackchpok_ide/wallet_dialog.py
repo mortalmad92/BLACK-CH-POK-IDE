@@ -627,9 +627,12 @@ def authorize_wallet_window(parent, chain, title: str, *, skip_cabinet_lock: boo
         commitment = chain.get_onchain_2fa_commitment()
         bound = bool(chain.is_2fa_confirmed() or commitment)
         identity = chain.address
-        if not bound or skip_cabinet_lock is True:
-            # Read access only: native vault unlock, owner proof and spending
-            # authentication remain independent of this device preference.
+        if skip_cabinet_lock is True:
+            # Read access only, not an authentication event. Never leave a
+            # cached confirmation usable by another window after opting out.
+            parent._chpok_2fa_verified_until = 0.0
+            return True
+        if not bound:
             return True
         if not chain.has_recoverable_2fa_secret():
             messagebox.showwarning(title, "Прив'язаний Google Authenticator недоступний. Вхід заблоковано.", parent=parent)
@@ -759,6 +762,7 @@ class WalletCabinetDialog(tk.Toplevel):
         self._alive = True
         self._state_file = self.node.chain.wallet_path.with_name("wallet_window_state.json")
         self._cabinet_lock_disabled = False
+        self._cabinet_entry_bypassed = False
         self._restore_window_geometry()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.bind("<Escape>", lambda _e: self._on_close())
@@ -791,8 +795,12 @@ class WalletCabinetDialog(tk.Toplevel):
             master._chpok_2fa_verified_until = 0.0
         try:
             self.node.chain.ensure_user_identity_key()
+            # A personal display preference must not skip owner entry checks.
+            skip_entry = (self._cabinet_lock_disabled is True
+                          and self._vault_owner_status == "ABSENT")
             authorized = authorize_wallet_window(master, self.node.chain, "BlackChpok On-Chain 2FA",
-                                                 skip_cabinet_lock=self._cabinet_lock_disabled)
+                                                 skip_cabinet_lock=skip_entry)
+            self._cabinet_entry_bypassed = skip_entry
         except Exception:
             authorized = False
         if not self._alive or not authorized or self.node.chain.address != self._login_identity:
@@ -924,6 +932,11 @@ class WalletCabinetDialog(tk.Toplevel):
             session = getattr(self, "_encrypted_owner_session", None)
             if session is not None:
                 return self.node.chain.encrypted_owner_session_valid(session) is True
+            # A later cloud sync may discover an owner key. Do not promote a
+            # cabinet that deliberately skipped authentication; reopen or
+            # explicitly prove the encrypted owner session first.
+            if getattr(self, "_cabinet_entry_bypassed", False) is True:
+                return False
             return self.node.chain.is_owner() is True
         except Exception:
             return False
