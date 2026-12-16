@@ -325,8 +325,37 @@ class BindingProtocolTests(unittest.TestCase):
         self.assertEqual(self.chain.chain_path.read_bytes(), raw)
 
 
+    def test_unbound_member_transfer_refused_even_with_valid_code(self):
+        self.chain.mint_inference_block("synthetic-gpu", 1000)
+        before = list(self.chain.blocks)
+        raw = self.chain.chain_path.read_bytes()
+        with patch.object(self.chain, "_save_chain") as save:
+            with self.assertRaisesRegex(PermissionError, "Bind Google Authenticator"):
+                self.chain.transfer(recipient="chpok1"+"a"*38, amount=0.001,
+                                    totp_code=mesh.compute_totp_code(self.chain.totp_secret))
+            save.assert_not_called()
+        self.assertEqual(self.chain.blocks, before)
+        self.assertEqual(self.chain.chain_path.read_bytes(), raw)
+
+    def test_bound_member_transfer_requires_fresh_code_even_without_cabinet_lock(self):
+        self.chain.mint_inference_block("synthetic-gpu", 1000)
+        code = mesh.compute_totp_code(self.chain.totp_secret)
+        self.assertTrue(self.chain.confirm_2fa_binding(code))
+        self.chain.save_2fa_settings(auto_lock_minutes=0, chat_require_2fa=False)
+        before = list(self.chain.blocks)
+        with patch.object(self.chain, "_save_chain") as save:
+            with self.assertRaises(PermissionError):
+                self.chain.transfer(recipient="chpok1"+"a"*38, amount=0.001)
+            wrong = "000000" if code != "000000" else "111111"
+            with patch.object(mesh, "verify_totp_code", return_value=False):
+                with self.assertRaises((PermissionError, ValueError)):
+                    self.chain.transfer(recipient="chpok1"+"a"*38, amount=0.001, totp_code=wrong)
+            save.assert_not_called()
+        self.assertEqual(self.chain.blocks, before)
+
     def test_member_transfer_is_audited_before_writing(self):
         self.chain.mint_inference_block("synthetic-gpu", 1000)
+        self.assertTrue(self.chain.confirm_2fa_binding(mesh.compute_totp_code(self.chain.totp_secret)))
         before = list(self.chain.blocks)
         raw = self.chain.chain_path.read_bytes()
         recipient = "chpok1" + "a"*38
@@ -334,18 +363,19 @@ class BindingProtocolTests(unittest.TestCase):
                           return_value=(False, "synthetic refusal")), patch.object(
                               self.chain, "_save_chain") as save:
             with self.assertRaisesRegex(ValueError, "synthetic refusal"):
-                self.chain.transfer(recipient=recipient, amount=0.001)
+                self.chain.transfer(recipient=recipient, amount=0.001, totp_code=mesh.compute_totp_code(self.chain.totp_secret))
             save.assert_not_called()
         self.assertEqual(self.chain.blocks, before)
         self.assertEqual(self.chain.chain_path.read_bytes(), raw)
-        self.chain.transfer(recipient=recipient, amount=0.001)
+        self.chain.transfer(recipient=recipient, amount=0.001, totp_code=mesh.compute_totp_code(self.chain.totp_secret))
         self.assertEqual(self.chain.validate_ledger_security(self.chain.blocks), (True, "OK"))
 
     def test_member_transfer_never_selects_owner_treasury(self):
         self.chain.mint_inference_block("synthetic-gpu", 1000)
+        self.assertTrue(self.chain.confirm_2fa_binding(mesh.compute_totp_code(self.chain.totp_secret)))
         with patch.object(self.chain, "is_owner", return_value=True), patch.object(
                 self.chain, "_sign_owner_block", side_effect=AssertionError("implicit owner signing")):
-            block = self.chain.transfer(recipient="chpok1"+"c"*38, amount=0.001)
+            block = self.chain.transfer(recipient="chpok1"+"c"*38, amount=0.001, totp_code=mesh.compute_totp_code(self.chain.totp_secret))
             self.assertEqual(block.sender, self.chain.address)
             chat = self.chain.post_chat_message("Synthetic member message")
             self.assertEqual(chat.sender, self.chain.address)
@@ -358,11 +388,12 @@ class BindingProtocolTests(unittest.TestCase):
 
     def test_member_transfer_write_failure_preserves_previous_state(self):
         self.chain.mint_inference_block("synthetic-gpu", 1000)
+        self.assertTrue(self.chain.confirm_2fa_binding(mesh.compute_totp_code(self.chain.totp_secret)))
         before = list(self.chain.blocks)
         raw = self.chain.chain_path.read_bytes()
         with patch.object(self.chain, "_save_chain", side_effect=OSError("fixture failure")):
             with self.assertRaises(OSError):
-                self.chain.transfer(recipient="chpok1"+"b"*38, amount=0.001)
+                self.chain.transfer(recipient="chpok1"+"b"*38, amount=0.001, totp_code=mesh.compute_totp_code(self.chain.totp_secret))
         self.assertEqual(self.chain.blocks, before)
         self.assertEqual(self.chain.chain_path.read_bytes(), raw)
 
