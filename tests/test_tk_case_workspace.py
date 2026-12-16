@@ -54,6 +54,90 @@ class FollowUpTests(unittest.TestCase):
         panel.chat_id_provider.return_value = "other"
         self.assertEqual(panel.take_hot_request(), "other request")
 
+    def test_unavailable_project_keeps_draft_and_followup_separate(self):
+        panel = self.panel
+        panel._queue_hot("queued")
+        panel.runner.busy = False
+        panel.project_ready = Mock(return_value=False)
+        panel.on_need_project = Mock()
+        panel.set_text = Mock()
+        self.assertFalse(panel._run_hot_next())
+        panel.set_text.assert_not_called()
+        panel.on_need_project.assert_called_once()
+        self.assertEqual(panel.take_hot_request(), "queued")
+
+    def test_project_switch_in_folder_guard_does_not_dispatch(self):
+        panel = self.panel
+        panel._queue_hot("queued")
+        panel.runner.busy = False
+        panel.project_ready = lambda: True
+        panel.before_send = None
+        panel._show_local_stages = Mock()
+        panel.auto_split = True
+        panel.on_split_task = Mock()
+
+        def switch():
+            panel.settings.workspace = Path.cwd() / "new"
+            return True
+
+        panel.folder_guard = switch
+        with patch("blackchpok_ide.chat_panel.planner.is_big_task", return_value=True):
+            self.assertFalse(panel._run_hot_next())
+        panel.on_split_task.assert_not_called()
+        panel.settings.workspace = Path.cwd()
+        self.assertEqual(panel.take_hot_request(), "queued")
+
+    def test_nested_dispatch_and_failed_start_preserve_single_request(self):
+        panel = self.panel
+        panel._queue_hot("queued")
+        panel.runner.busy = False
+
+        def nested(*args, **kwargs):
+            self.assertFalse(panel._run_hot_next())
+            raise RuntimeError("start failed")
+
+        panel._send = Mock(side_effect=nested)
+        with self.assertRaisesRegex(RuntimeError, "start failed"):
+            panel._run_hot_next()
+        panel._send.assert_called_once()
+        panel._send = Mock(return_value=True)
+        self.assertTrue(panel._run_hot_next())
+        self.assertEqual(panel.hot_pending, 0)
+
+    def test_resume_menu_checks_chat_head_and_busy_state_at_click(self):
+        panel = self.panel
+        panel._queue_hot("one")
+        panel._queue_hot("two")
+        panel.runner.busy = False
+        panel._busy = False
+        panel._send = Mock(return_value=True)
+        panel.mode_label = Mock()
+        panel.mode_label.winfo_rooty.return_value = 0
+        panel.mode_label.winfo_height.return_value = 1
+        panel._chat_menu = Mock()
+        panel._refresh_queue_badge = Mock()
+        panel.on_open_queue = None
+
+        def menu(language):
+            with patch("blackchpok_ide.i18n.get_lang", return_value=language):
+                panel._show_hot_queue_popup()
+            return dict(panel._chat_menu.call_args.args[1])
+
+        resume = menu("en")["Run next follow-up"]
+        panel.runner.busy = True
+        resume()
+        self.assertNotIn("Run next follow-up", menu("en"))
+        panel.runner.busy = False
+        panel.chat_id_provider.return_value = "other"
+        resume()
+        panel.chat_id_provider.return_value = "first"
+        self.assertEqual(panel.take_hot_request(), "one")
+        resume()
+        panel._send.assert_not_called()
+        menu("uk")["Запустити наступний запит"]()
+        panel._send.assert_called_once_with("two", hot=True)
+        self.assertEqual(panel.hot_pending, 0)
+
     def test_refused_dispatch_keeps_queue_order_and_history(self):
         panel = self.panel
         panel._queue_hot("first")

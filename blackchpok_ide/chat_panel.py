@@ -1283,7 +1283,7 @@ class ChatPanel(tk.Frame):
         self.model_button.grid(row=0, column=3, sticky="e", padx=(0, 8))
         widgets.Tip(self.model_button, "\u041c\u043e\u0434\u0435\u043b\u044c \u0456 \u0437\u0443\u0441\u0438\u043b\u043b\u044f")
         self.mode_label = widgets.HoverLabel(
-            tools_row, "Черга: 0", self._show_hot_queue_popup,
+            tools_row, i18n.tr("followup.badge", count=0), self._show_hot_queue_popup,
             bg=theme.BG_INPUT, fg=theme.FG_FAINT, font=theme.font(8), padx=5)
         self.mode_label.grid(row=0, column=4, sticky="e", padx=(0, 8))
         self._queue_badge_job = self.after(500, self._tick_queue_badge)
@@ -3260,7 +3260,7 @@ class ChatPanel(tk.Frame):
             total = hot_cnt + q_cnt
             if getattr(self, "mode_label", None) is not None and self.mode_label.winfo_exists():
                 self.mode_label.configure(
-                    text=f"\u0427\u0435\u0440\u0433\u0430: {total}",
+                    text=i18n.tr("followup.badge", count=total),
                     fg=(theme.ACCENT if total > 0 else theme.FG_FAINT),
                 )
         except Exception:
@@ -3271,27 +3271,44 @@ class ChatPanel(tk.Frame):
         hot_list = list(source)
         items = []
         if hot_list:
-            items.append((f"Гаряча черга ({len(hot_list)})", None))
+            items.append((i18n.tr("followup.title", count=len(hot_list)), None))
+            runner = self.runner
+            turn = getattr(runner, "_project_turn_id", None)
+
+            def ready():
+                return (runner is not None and self.runner is runner
+                        and getattr(runner, "_project_turn_id", None) == turn
+                        and not self._busy and not runner.busy
+                        and not getattr(self, "_dispatching_followup", False))
+
+            def resume():
+                # The menu may outlive a chat switch or an automatic dispatch.
+                if ready() and self._hot_queue is source and source == hot_list:
+                    self._run_hot_next()
+                    self._refresh_queue_badge()
+
+            if ready():
+                items.append((i18n.tr("followup.run_next"), resume))
             for idx, item in enumerate(hot_list):
                 short = str(item).replace("\n", " ").strip()
                 if len(short) > 54:
                     short = short[:51] + "…"
                 def remove(i=idx, expected=item):
                     reqs = getattr(self, "_hot_queue", None)
-                    if reqs is source and 0 <= i < len(reqs) and reqs[i] == expected:
+                    if reqs is source and reqs == hot_list and reqs[i] == expected:
                         reqs.pop(i)
                     self._refresh_queue_badge()
                 items.append((f"{idx + 1}. {short}  [✕]", remove))
             def clear():
                 reqs = getattr(self, "_hot_queue", None)
-                if reqs is source:
+                if reqs is source and reqs == hot_list:
                     reqs.clear()
                 self._refresh_queue_badge()
-            items.extend([("", None), ("Очистити гарячу чергу", clear)])
+            items.extend([("", None), (i18n.tr("followup.clear"), clear)])
         else:
-            items.append(("Гаряча черга порожня (0)", None))
+            items.append((i18n.tr("followup.empty"), None))
         if self.on_open_queue:
-            items.extend([("", None), ("Відкрити панель завдань →", self.on_open_queue)])
+            items.extend([("", None), (i18n.tr("followup.tasks"), self.on_open_queue)])
         point = SimpleNamespace(x_root=self.mode_label.winfo_rootx(),
                                 y_root=self.mode_label.winfo_rooty() + self.mode_label.winfo_height())
         self._chat_menu(point, items)
@@ -3318,7 +3335,7 @@ class ChatPanel(tk.Frame):
         показує «готово» передчасно.
         """
         pending = self._hot_queue
-        if not pending or self.runner is None:
+        if not pending or self.runner is None or getattr(self, "_dispatching_followup", False):
             return False
         if self.runner.busy:
             # done precedes the operation callback and worker thread exit.
@@ -3335,8 +3352,12 @@ class ChatPanel(tk.Frame):
             return False
         scope = self._hot_scope()
         text = pending[0]
-        if not self._send(text, hot=True):
-            return False
+        self._dispatching_followup = True
+        try:
+            if not self._send(text, hot=True):
+                return False
+        finally:
+            self._dispatching_followup = False
         if pending and pending[0] == text:
             pending.pop(0)
         if not pending and self._hot_queues.get(scope) is pending:
@@ -3402,7 +3423,11 @@ class ChatPanel(tk.Frame):
             if not hot and not plan_step and operation_context is None:
                 self._queue_hot(text)
             return False
-        if not self._project_ok(text):
+        # A queued message is already retained. Never replace a newer draft
+        # with its text if the project picker must be shown.
+        source = self._hot_queue if hot else None
+        turn = getattr(runner, "_project_turn_id", None) if hot else None
+        if not self._project_ok("" if hot else text):
             return False
         # ── Модель могла бути вивантажена простоєм ─────────────────────────
         # Перевіряємо ПЕРЕД стартом роботи: якщо модель пішла з пам'яті,
@@ -3419,6 +3444,11 @@ class ChatPanel(tk.Frame):
                 self._note("Запит лишається в теці цього чату. Інша папка не відкрита.",
                            kind="error")
                 return False
+        # Folder selection can enter a nested Tk event loop.
+        if hot and (self.runner is not runner or self._hot_queue is not source
+                    or getattr(runner, "_project_turn_id", None) != turn
+                    or not source or source[0] != text or runner.busy):
+            return False
         # Етапи показуємо ОДРАЗУ, до будь-якого розгалуження: людина має
         # бачити поділ задачі навіть тоді, коли далі йде глибокий аналіз
         # або черга. Розбиття локальне (без моделі), тож затримки не додає.
