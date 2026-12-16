@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 5,
-  "updated_at": "2026-12-16T05:42:54Z",
-  "last_code_sha": "e4ebcf5a7505475256c2b05cd7783d58b0ccd4d8",
+  "updated_at": "2026-12-16T05:57:09Z",
+  "last_code_sha": "a5fd4c3dfb0eae7ed883cb9b6e4c3d99c355dc26",
   "source_code_sha": "5cba1fae0874d29715132a1f80d0e4d5a34b5fc4",
   "integrated_code_sha": "521a8067c88a212073ae8f8768983357e03fcd48",
   "code_provenance": {
@@ -4289,8 +4289,8 @@
         "S6",
         "QA-01"
       ],
-      "next_action": "Verify standalone CI and physical bundle; implement canonical testnet wallet RPC and verified device enrollment, then opaque DHT rendezvous and constrained authenticated relay under §5.1. Preserve capped emissions and no production activation.",
-      "blocker": "Protected wallet onboarding and volatile endpoints published; actual hardware attestation, private WAN DHT/relay, live consensus, transfers, rewards and physical acceptance not verified.",
+      "next_action": "Verify exact-head CI; implement real hardware attestation and canonical testnet wallet proof/transfer API; integrate opaque DHT rendezvous and encrypted relay adapters after policy tests. Keep settlement review-only and enforce cap and no production activation.",
+      "blocker": "Signed review device lease, durable local minute allocation and bounded RAM-only relay admission are implemented but latest CI is pending. Actual hardware attestation, verified WAN relay, consensus, transfers, payout and physical acceptance remain open.",
       "evidence_ids": [],
       "affected_paths": [
         "light_node/blackchpok_light/service.py",
@@ -4300,7 +4300,14 @@
         "light_node/blackchpok_light/__main__.py",
         "light_node/blackchpok_light/mesh_directory.py",
         "light_node/launch_light_node.py",
-        "light_node/tests/test_recovery.py"
+        "light_node/tests/test_recovery.py",
+        "light_node/blackchpok_light/device_review.py",
+        "chain_node/light_settlement_review.py",
+        "chain_node/tests/test_settlement_review.py",
+        "light_node/blackchpok_light/relay_policy.py",
+        "light_node/tests/test_relay_policy.py",
+        "chain_node/package_standalone.py",
+        "light_node/package_standalone.py"
       ]
     }
   ],
@@ -4419,13 +4426,20 @@
         "light_node/blackchpok_light/__main__.py",
         "light_node/blackchpok_light/mesh_directory.py",
         "light_node/launch_light_node.py",
-        "light_node/tests/test_recovery.py"
+        "light_node/tests/test_recovery.py",
+        "light_node/blackchpok_light/device_review.py",
+        "chain_node/light_settlement_review.py",
+        "chain_node/tests/test_settlement_review.py",
+        "light_node/blackchpok_light/relay_policy.py",
+        "light_node/tests/test_relay_policy.py",
+        "chain_node/package_standalone.py",
+        "light_node/package_standalone.py"
       ],
-      "note": "Pass 188 portable build and process-kill gate; pass 189 retires persistent peer endpoints, redacts discovery CLI, and offers password-confirmed first wallet setup. Latest integrated tests pending, no physical or live monetary/network acceptance."
+      "note": "Pass 188 portable build and process-kill gate; pass 189 retires persistent peer endpoints, redacts discovery CLI, and offers password-confirmed first wallet setup. Latest integrated tests pending, no physical or live monetary/network acceptance. Pass 190 adds pinned synthetic device lease validation, independently verified public delivery and capped atomic minute rehearsal, plus volatile scoped relay tickets; fixes prior point-edit/TLS test fixtures and installer selftest platform. Latest tests not yet accepted; local Git DNS unavailable."
     }
   ],
   "coordination": {
-    "expected_ref": "e4ebcf5a7505475256c2b05cd7783d58b0ccd4d8",
+    "expected_ref": "a5fd4c3dfb0eae7ed883cb9b6e4c3d99c355dc26",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
