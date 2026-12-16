@@ -35,7 +35,8 @@ from . import hardware as hw
 from . import model_hub as hub
 from . import runtime as rt
 from . import theme, widgets, i18n, secrets
-from .config import APP_VERSION, RESIDENCE_COUNTRIES, normalise_residence_country
+from .config import (APP_VERSION, RESIDENCE_COUNTRIES, normalise_residence_country,
+                     REGIONAL_RESEARCH_DATE, regional_research_key)
 
 #: Кроки майстра (ключ, підпис на смузі кроків).
 STEPS: tuple[tuple[str, str], ...] = (
@@ -272,6 +273,13 @@ class FirstRunWizard(tk.Toplevel):
         ttk.Label(region, text=i18n.tr("settings.mature_catalog_note"),
                   wraplength=500, justify="left").grid(
             row=2, column=0, columnspan=2, sticky="w")
+        notice = ttk.Label(region, wraplength=500, justify="left")
+        notice.grid(row=3, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        def refresh_notice(*_args):
+            notice.configure(text=i18n.tr(regional_research_key(self.residence_var.get()))
+                             + "\n" + i18n.tr("settings.region_law_date", date=REGIONAL_RESEARCH_DATE))
+        self.residence_var.trace_add("write", refresh_notice)
+        refresh_notice()
 
     # ── сторінка: бібліотеки ───────────────────────────────────────────────
     def _build_libs_page(self) -> None:
