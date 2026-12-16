@@ -64,6 +64,13 @@ class TestConfigAdmission(unittest.TestCase):
         self.assertEqual(_as_int("9007199254740993", 0), 9007199254740993)
         self.assertFalse(_as_bool(float("nan"), False))
 
+    def test_mature_catalog_visibility_requires_explicit_boolean(self):
+        for value in ("true", "false", 1, [], {}, None, False):
+            settings = Settings.from_dict({"ui": {"show_mature_catalog": value}})
+            self.assertFalse(settings.ui.show_mature_catalog)
+        self.assertFalse(Settings.from_dict({}).ui.show_mature_catalog)
+        self.assertTrue(Settings.from_dict({"ui": {"show_mature_catalog": True}}).ui.show_mature_catalog)
+
     def test_malformed_mcp_permissions_fail_closed(self):
         for value in ("false", "true", 1, [], {}, None):
             settings = Settings.from_dict({"mcp": {"enabled": "false",
