@@ -30,12 +30,15 @@ REASONING = "reasoning"
 VISION = "vision"
 AUDIO = "audio"
 UNCENSORED = "uncensored"
+MATURE_CATALOG = "mature_catalog"
 
 ICONS: dict[str, str] = {
     TOOLS: "\U0001f6e0",
     REASONING: "\U0001f9e0",
     VISION: "\U0001f441",
     AUDIO: "🎙",
+    UNCENSORED: "⚑",
+    MATURE_CATALOG: "18+",
 }
 
 LABELS: dict[str, str] = {
@@ -43,10 +46,12 @@ LABELS: dict[str, str] = {
     REASONING: "\U0001f9e0",
     VISION: "\U0001f441",
     AUDIO: "Працює з голосом",
+    UNCENSORED: "Modified alignment (catalog)",
+    MATURE_CATALOG: "18+ (catalog)",
 }
 
 #: Порядок показу позначок.
-ORDER: tuple[str, ...] = (TOOLS, REASONING, VISION, AUDIO, UNCENSORED)
+ORDER: tuple[str, ...] = (TOOLS, REASONING, VISION, AUDIO, UNCENSORED, MATURE_CATALOG)
 
 
 # ── Ознаки в назві ──────────────────────────────────────────────────────────
@@ -76,10 +81,11 @@ VISION_MARKERS: tuple[str, ...] = (
 
 #: Ознаки голосових моделей.
 
+# Explicit catalog terms only; a family name is not evidence of alignment.
 UNCENSORED_MARKERS: tuple[str, ...] = (
-    "abliterated", "uncensored", "lorablated", "heretic", "dolphin-",
-    "lexi-", "wizardlm-uncensored", "nous-hermes", "mythomax",
+    "abliterated", "uncensored", "lorablated",
 )
+MATURE_TAGS = frozenset(("nsfw", "18+", "adult", "mature-content"))
 
 AUDIO_MARKERS: tuple[str, ...] = (
     "whisper", "audio", "speech", "voice", "bark", "tortoise", "coqui",
@@ -117,7 +123,10 @@ class Capabilities:
         return " ".join(self.icons())
 
     def labels(self) -> list[str]:
-        return [LABELS[key] for key in ORDER if key in LABELS and self.flags.get(key)]
+        from . import i18n
+        translated = {UNCENSORED: "model.catalog.alignment", MATURE_CATALOG: "model.catalog.mature"}
+        return [i18n.tr(translated[key]) if key in translated else LABELS[key]
+                for key in ORDER if key in LABELS and self.flags.get(key)]
 
     def tooltip(self) -> str:
         found = self.labels()
@@ -203,6 +212,15 @@ def detect(
     if marker:
         caps.set(AUDIO, True, f"ознака «{marker}»")
 
+    # Catalog descriptors, not an inference test or authority to run a model.
+    catalog_name = _text_blob(name, model_id, filename)[:8192]
+    tag_set = {tag.strip().casefold() for tag in tags if isinstance(tag, str)}
+    for marker in UNCENSORED_MARKERS:
+        if marker in tag_set or re.search(r"(?<![a-z0-9])" + re.escape(marker) + r"(?![a-z0-9])", catalog_name):
+            caps.set(UNCENSORED, True, "catalog metadata")
+            break
+    if tag_set & MATURE_TAGS:
+        caps.set(MATURE_CATALOG, True, "catalog metadata")
     return caps
 
 
@@ -254,12 +272,14 @@ def from_hit(hit: Any) -> Capabilities:
         description=_get("description"),
         local_path=_get("path", None),
     )
+    if _get("mature_catalog", False) is True:
+        caps.set(MATURE_CATALOG, True, "catalog metadata")
     # Уже збережене ручне виправлення користувача має вищий пріоритет за
     # автоматичне вгадування: людина могла перевірити модель на практиці.
     stored = _get("capabilities", None)
     if isinstance(stored, dict) and stored:
         for key in ORDER:
-            if type(stored.get(key)) is bool:
+            if key not in (UNCENSORED, MATURE_CATALOG) and type(stored.get(key)) is bool:
                 caps.flags[key]=stored[key]
         if caps.has(VISION) and _get("path",None) is not None:
             _verify_vision(caps,_get("path"))
@@ -297,6 +317,8 @@ __all__ = [
     "AUDIO_MARKERS",
     "Capabilities",
     "ICONS",
+    "UNCENSORED",
+    "MATURE_CATALOG",
     "LABELS",
     "ORDER",
     "REASONING",
