@@ -192,14 +192,19 @@ class SupervisorTests(unittest.TestCase):
             validate_ledger_security=Mock(return_value=(True,"OK")),
             balance=Mock(return_value=2.0),_save_chain=Mock(),transfer=Mock())
         chain._transfer_cost=lambda amount:BlackChpokChain._transfer_cost(chain,amount)
-        result=BlackChpokChain.member_transfer_quote(chain,req)
-        self.assertEqual(result["total_micro"],1100000)
-        self.assertTrue(result["sufficient_local_balance"])
-        chain._save_chain.assert_not_called()
-        chain.transfer.assert_not_called()
-        for changes in (dict(tip="d"*64),dict(wallet="chpok1"+"d"*38)):
+        with patch("blackchpok_ide.ledger_audit.audit_blocks",return_value={"status":"PASS"}) as audit:
+            result=BlackChpokChain.member_transfer_quote(chain,req)
+            self.assertEqual(result["total_micro"],1100000)
+            self.assertTrue(result["sufficient_local_balance"])
+            chain._save_chain.assert_not_called()
+            chain.transfer.assert_not_called()
+            for changes in (dict(tip="d"*64),dict(wallet="chpok1"+"d"*38)):
+                with self.assertRaises(PermissionError):
+                    BlackChpokChain.member_transfer_quote(chain,dict(req,**changes))
+            chain.validate_ledger_security.return_value=(False,"invalid")
             with self.assertRaises(PermissionError):
-                BlackChpokChain.member_transfer_quote(chain,dict(req,**changes))
-        chain.validate_ledger_security.return_value=(False,"invalid")
-        with self.assertRaises(PermissionError):
-            BlackChpokChain.member_transfer_quote(chain,req)
+                BlackChpokChain.member_transfer_quote(chain,req)
+            chain.validate_ledger_security.return_value=(True,"OK")
+            audit.return_value={"status":"BLOCKED"}
+            with self.assertRaises(PermissionError):
+                BlackChpokChain.member_transfer_quote(chain,req)
