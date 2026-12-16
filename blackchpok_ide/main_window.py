@@ -7801,43 +7801,73 @@ class BlackChpokIDE(tk.Tk):
         path = root / clean
         if self.tabs.by_path(path) is None:
             return
-        if not hasattr(self, "_editor_delta_slots"):
-            self._editor_delta_slots = threading.BoundedSemaphore(2)
+        if not hasattr(self, "_editor_delta_pending"):
+            self._editor_delta_pending = {}
             self._editor_delta_latest = {}
+            self._editor_delta_running = 0
         key = (scope["workspace"], clean)
         ticket = object()
-        latest = self._editor_delta_latest
-        if len(latest) >= 128 and key not in latest:
-            latest.pop(next(iter(latest)))
+        pending, latest = self._editor_delta_pending, self._editor_delta_latest
+        if len(pending) >= 16 and key not in pending:
+            evicted = next(iter(pending))
+            pending.pop(evicted)
+            latest.pop(evicted, None)
         latest[key] = ticket
-        slots = self._editor_delta_slots
-        if not slots.acquire(blocking=False):
-            return
-        created = evidence["before_state"] == "missing"
-        def work():
-            try:
-                from . import file_evidence
-                diff = file_evidence.verified_diff(root, clean, before or "", after, created=created)
-                delta = file_evidence.editor_delta(*diff) if diff is not None else None
-                self._ui_call(self._present_verified_editor_delta, scope, key, ticket, path, delta, slots)
-            except Exception:
-                slots.release()
-        try:
-            threading.Thread(target=work, daemon=True, name="editor-delta").start()
-        except Exception:
-            slots.release()
+        # Coalesce to the newest revision for the same file. Never treat
+        # an evicted or superseded result as a completed edit.
+        pending[key] = (scope, key, ticket, path, root, clean, before or "",
+                        after, evidence["before_state"] == "missing")
+        self._drain_editor_delta_pending()
 
-    def _present_verified_editor_delta(self, scope, key, ticket, path, delta, slots) -> None:
+    def _drain_editor_delta_pending(self) -> None:
+        pending = self._editor_delta_pending
+        while pending and self._editor_delta_running < 2:
+            args = pending.pop(next(iter(pending)))
+            scope, key, ticket, path, root, clean, before, after, created = args
+            if not self._project_result_scope_current(scope):
+                if self._editor_delta_latest.get(key) is ticket:
+                    self._editor_delta_latest.pop(key, None)
+                continue
+            editor = self.tabs.by_path(path)
+            if editor is None:
+                if self._editor_delta_latest.get(key) is ticket:
+                    self._editor_delta_latest.pop(key, None)
+                continue
+            self._editor_delta_running += 1
+            def work(scope=scope, key=key, ticket=ticket, path=path, root=root,
+                     clean=clean, before=before, after=after, created=created, editor=editor):
+                delta = None
+                try:
+                    from . import file_evidence
+                    diff = file_evidence.verified_diff(root, clean, before, after, created=created)
+                    if diff is not None:
+                        delta = file_evidence.editor_delta(*diff)
+                except Exception:
+                    pass
+                finally:
+                    self._ui_call(self._present_verified_editor_delta, scope, key,
+                                  ticket, path, editor, delta)
+            try:
+                threading.Thread(target=work, daemon=True, name="editor-delta").start()
+            except Exception:
+                self._editor_delta_running -= 1
+                if self._editor_delta_latest.get(key) is ticket:
+                    self._editor_delta_latest.pop(key, None)
+
+    def _present_verified_editor_delta(self, scope, key, ticket, path, editor, delta) -> None:
         try:
-            if (self._editor_delta_latest.get(key) is not ticket
-                    or not self._project_result_scope_current(scope)):
+            if self._editor_delta_latest.get(key) is not ticket:
                 return
             self._editor_delta_latest.pop(key, None)
+            if (not self._project_result_scope_current(scope)
+                    or self.tabs.by_path(path) is not editor):
+                return
             if delta is not None and self.tabs.present_verified_delta(path, delta):
                 self.set_status(f"{path.name}: +{delta.added} −{delta.removed} · "
                                 + i18n.tr("editor.delta_applied"))
         finally:
-            slots.release()
+            self._editor_delta_running -= 1
+            self._drain_editor_delta_pending()
 
     def _case_on_event(self, event) -> None:
         """Перекласти подію агента в крок справи."""
