@@ -72,9 +72,12 @@ class TransferLedgerReview(RewardRegistry):
         with self._transaction() as db:
             self._check(db)
             row=db.execute("SELECT balance,nonce FROM accounts WHERE address=?",(address,)).fetchone()
+            held=db.execute("SELECT COALESCE(SUM(amount),0) FROM service_escrows WHERE buyer=? AND state='reserved'",
+                            (address,)).fetchone()[0]
         balance,nonce=row or (0,0)
         return dict(status="SYNTHETIC_BALANCE_ONLY",address=address,scope=self.scope,
-                    balance_micro=balance,next_nonce=nonce,activation_authorized=False)
+                    balance_micro=balance,held_micro=held,total_micro=balance+held,
+                    next_nonce=nonce,activation_authorized=False)
 
     def _service_row(self,db,terms):
         row=db.execute("SELECT request,terms,buyer,wallet,amount,expires,state,evidence FROM service_escrows WHERE escrow=?",
