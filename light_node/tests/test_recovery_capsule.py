@@ -82,6 +82,41 @@ class CapsuleTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             vault.put(self.owner,self.capsule())
 
+    def test_short_recovery_deadline_reserves_time_for_alternate_peer(self):
+        from unittest.mock import Mock, patch
+        first, second = [Mock(spec=rc._Channel) for _ in range(2)]
+        for ch, peer in ((first, "d"*64), (second, "e"*64)):
+            ch.scope, ch.local, ch.peer = self.scope, self.owner, peer
+        clock = [100.0]
+        def fail_send(kind, payload, *, deadline):
+            self.assertEqual(deadline, 101.0)
+            clock[0] = deadline
+            raise TimeoutError("first peer unavailable")
+        first.send.side_effect = fail_send
+        record = self.capsule()
+        second.receive.return_value = link.DATA + record
+        with patch.object(link.time, "monotonic", side_effect=lambda: clock[0]):
+            plain, recovered, peer = link.recover(
+                (first, second), **self.opts, generation=1,
+                expected_digest=cap.digest(record), deadline=102.0)
+        self.assertEqual((plain, recovered, peer), (self.data, record, second.peer))
+        first.close.assert_called_once()
+        second.send.assert_called_once_with(link.KIND,
+            link.GET + bytes.fromhex(self.handle) + bytes.fromhex(cap.digest(record)),
+            deadline=102.0)
+
+    def test_invalid_recovery_deadline_does_not_dispatch(self):
+        from unittest.mock import Mock, patch
+        ch = Mock(spec=rc._Channel)
+        ch.scope, ch.local, ch.peer = self.scope, self.owner, "d"*64
+        record = self.capsule()
+        for deadline in (99.0, 100.0, 131.0, float("nan"), float("inf"), True):
+            with self.subTest(deadline=deadline), patch.object(link.time, "monotonic", return_value=100.0):
+                with self.assertRaises(ValueError):
+                    link.replicate([ch], record, scope=self.scope, owner=self.owner,
+                        expected_digest=cap.digest(record), now=self.now, deadline=deadline)
+        ch.send.assert_not_called()
+
     def test_actual_private_tcp_recovery_endpoint_is_opt_in_and_pinned(self):
         import threading
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
