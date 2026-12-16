@@ -69,16 +69,23 @@ class RecoveryTests(unittest.TestCase):
 
     def test_real_process_kill_and_restart_preserves_key(self):
         import json
+        import os
         import queue
+        import socket
         import subprocess
         import sys
         launcher = Path(__file__).resolve().parents[1]/"launch_light_node.py"
         with tempfile.TemporaryDirectory() as path:
             profile = Path(path)/"profile"
             identities = []
+            executable = os.environ.get("CHPOK_LIGHT_TEST_EXE")
+            command = [executable] if executable else [sys.executable,"-I",str(launcher)]
             for _ in range(2):
-                proc = subprocess.Popen([sys.executable,"-I",str(launcher),"start",
-                                         "--data-dir",str(profile),"--host","127.0.0.1"],
+                with socket.socket() as candidate:
+                    candidate.bind(("127.0.0.1",0))
+                    port = candidate.getsockname()[1]
+                proc = subprocess.Popen(command+["start","--data-dir",str(profile),
+                                         "--host","127.0.0.1","--port",str(port)],
                                         stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                                         text=True)
                 output = queue.Queue()

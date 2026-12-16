@@ -37,14 +37,26 @@ def configured_args(root, argv):
 
 
 def main():
-    root = Path(__file__).resolve().parent
-    sys.path.insert(0, str(root))
+    if getattr(sys, "frozen", False):
+        root = Path(sys.executable).resolve().parent
+    else:
+        root = Path(__file__).resolve().parent
+        sys.path.insert(0, str(root))
     from blackchpok_light.__main__ import main as cli
     if sys.argv[1:] == ["--check"]:
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         key = Ed25519PrivateKey.generate()
         key.public_key().verify(key.sign(b"light-node-check"), b"light-node-check")
         return cli(["status"])
+    if sys.argv[1:] == ["--gui-smoke"]:
+        # Isolated local test; never start a real profile or public listener.
+        import tempfile
+        from blackchpok_light.dashboard import run
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                return run(data_dir=Path(folder)/"profile", port=0, smoke=True)
+        except (ImportError, RuntimeError, OSError):
+            return 2
     try:
         argv = configured_args(root, sys.argv[1:] or ["start"])
     except (OSError, ValueError, TypeError, RecursionError):

@@ -69,3 +69,33 @@ jobs:
           name: BlackChpok-LightNode-${{ matrix.os }}-py${{ matrix.python }}
           path: ${{ runner.temp }}/Standalone Light Node/BlackChpok-LightNode.zip
           if-no-files-found: error
+
+  portable-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: 'x64'
+      - name: Install build dependencies
+        run: python -I -m pip --isolated --disable-pip-version-check install --only-binary=:all: --index-url https://pypi.org/simple -r light_node/requirements.txt "PyInstaller>=6.12,<7"
+      - name: Build and test offline Windows distribution
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'BlackChpok-LightNode-Windows-x64.zip'
+          python -I light_node/build_windows_portable.py --output "$zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          "$hash  BlackChpok-LightNode-Windows-x64.zip" | Set-Content -Encoding ascii "$zip.sha256"
+      - name: Upload tested offline Windows archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: BlackChpok-LightNode-Windows-x64-offline
+          path: |
+            ${{ runner.temp }}/BlackChpok-LightNode-Windows-x64.zip
+            ${{ runner.temp }}/BlackChpok-LightNode-Windows-x64.zip.sha256
+          if-no-files-found: error

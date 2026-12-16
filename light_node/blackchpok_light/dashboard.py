@@ -6,7 +6,7 @@ import time
 from . import metrics
 from .service import run_service
 
-def run(*, data_dir=None, host="127.0.0.1", port=39931, mesh_scope=None):
+def run(*, data_dir=None, host="127.0.0.1", port=39931, mesh_scope=None, smoke=False):
     import tkinter as tk
     from tkinter import ttk
     try:
@@ -40,6 +40,7 @@ def run(*, data_dir=None, host="127.0.0.1", port=39931, mesh_scope=None):
     stop = threading.Event()
     worker = None
     closing = False
+    smoke_verified = False
 
     def emit(report):
         # Noncritical diagnostics must not block the service.
@@ -86,7 +87,7 @@ def run(*, data_dir=None, host="127.0.0.1", port=39931, mesh_scope=None):
     stop_button.pack(side="left", padx=8)
 
     def poll():
-        nonlocal last_sample, last_cpu
+        nonlocal last_sample, last_cpu, smoke_verified
         now = time.monotonic()
         if now - last_sample >= 2:
             sample = metrics.sample_process()
@@ -108,6 +109,9 @@ def run(*, data_dir=None, host="127.0.0.1", port=39931, mesh_scope=None):
                 status.set("Running / Працює" if not stop.is_set() else "Stopping / Зупинка")
                 details.set(f"Recovered contacts / Відновлено контактів: {report['restored_contacts']}"
                             + f" | Invalid cache slots: {report['rejected_cache_slots']}")
+                if smoke:
+                    smoke_verified = True
+                    close()
             elif state == "CONTACT_CACHE_WRITE_FAILED":
                 details.set("Contact cache write failed / Помилка кешу контактів")
             elif state == "OPERATION_REFUSED":
@@ -127,8 +131,10 @@ def run(*, data_dir=None, host="127.0.0.1", port=39931, mesh_scope=None):
     root.protocol("WM_DELETE_WINDOW", close)
     root.after(0, start)
     root.after(250, poll)
+    if smoke:
+        root.after(10000, close)
     root.mainloop()
     stop.set()
     if worker is not None:
         worker.join()
-    return 0
+    return 0 if not smoke or smoke_verified else 2
