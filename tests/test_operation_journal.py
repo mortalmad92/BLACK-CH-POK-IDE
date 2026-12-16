@@ -58,6 +58,49 @@ class OperationJournalTests(unittest.TestCase):
         self.assertEqual(sum(c.acquired for c in results), 1)
         self.assertEqual(self.reopen().summary(), Summary(pending=1))
 
+    def test_busy_begin_is_retried_without_replaying_body(self):
+        real_connect = sqlite3.connect
+        attempts = []
+        class Connection(sqlite3.Connection):
+            def execute(self, sql, *args):
+                if sql == "BEGIN IMMEDIATE":
+                    attempts.append(sql)
+                    if len(attempts) < 3:
+                        exc = sqlite3.OperationalError("database is locked")
+                        exc.sqlite_errorcode = sqlite3.SQLITE_BUSY
+                        raise exc
+                return super().execute(sql, *args)
+        def connect(*args, **kwargs):
+            return real_connect(*args, factory=Connection, **kwargs)
+        with patch("blackchpok_ide.operation_journal.sqlite3.connect", side_effect=connect), patch("blackchpok_ide.operation_journal.time.sleep") as sleep:
+            claim = self.journal.begin(self.op, self.binding)
+        self.assertTrue(claim.acquired)
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(self.reopen().summary(), Summary(pending=1))
+        self.assertFalse(self.reopen().begin(self.op, self.binding).acquired)
+
+    def test_busy_exhaustion_and_nonbusy_error_leave_no_claim(self):
+        real_connect = sqlite3.connect
+        for code, expected in ((sqlite3.SQLITE_BUSY, 3), (sqlite3.SQLITE_IOERR, 1)):
+            with self.subTest(code=code):
+                attempts = []
+                class Connection(sqlite3.Connection):
+                    def execute(self, sql, *args):
+                        if sql == "BEGIN IMMEDIATE":
+                            attempts.append(sql)
+                            exc = sqlite3.OperationalError("synthetic failure")
+                            exc.sqlite_errorcode = code
+                            raise exc
+                        return super().execute(sql, *args)
+                def connect(*args, **kwargs):
+                    return real_connect(*args, factory=Connection, **kwargs)
+                with patch("blackchpok_ide.operation_journal.sqlite3.connect", side_effect=connect), patch("blackchpok_ide.operation_journal.time.sleep"):
+                    with self.assertRaises(sqlite3.OperationalError):
+                        self.journal.begin(self.op, self.binding)
+                self.assertEqual(len(attempts), expected)
+                self.assertEqual(self.reopen().summary(), Summary())
+
     def test_scope_binding_and_missing_journal_fail_closed(self):
         self.journal.begin(self.op, self.binding)
         with self.assertRaises(ValueError):
