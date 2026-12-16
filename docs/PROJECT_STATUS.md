@@ -14,9 +14,9 @@ Production authorization: **not_granted**. No production activation, migration, 
 
 ## Контрольна точка
 
-- Оновлено: `2026-12-16T12:32:40Z`.
+- Оновлено: `2026-12-16T18:27:39Z`.
 - Гілка роботи: `integration/design-and-blockchain`; канонічна інтеграція: `integration/design-and-blockchain`.
-- Остання база коду продукту: `02f3b65771822571e99e8c041333c700c3879331`; інтегрована база: `3674f431badbf67828e6059fc5ea75a5bbd9f9d1`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
+- Остання база коду продукту: `3dd1009845ef7c12c9f49a95ad57f098159e2f42`; інтегрована база: `3674f431badbf67828e6059fc5ea75a5bbd9f9d1`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `5b25bfbb8e3a5a1a3bddcfc345eaee55ae0222e0`.
 - Digest критеріїв §1–8.1: `b89a57cbf3e47e99aefa2182eb655217cb95f10241f0994d2ceac9d58c198a67`.
 - [PR #46](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/46): `open`.
@@ -50,7 +50,7 @@ CI snapshot `3674f431badb`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | AUTO-W09-DELIVERY-PREFLIGHT | done | S2, GPU-11, IDE-06, QA-01 | Integrated in PR #30. Track broader acceptance in the roadmap. | — |
 | NEXT-MODEL-CONTEXT-EVIDENCE | review | S1, IDE-05, QA-01 | Verify long-chat PR CI, then measure paraphrase retrieval, conflicting decisions, large transcripts and sustained 16k/32k usage on target systems. | — |
 | NEXT-MEDIA-DELIVERY-PREFLIGHT | todo | S2, S3, GPU-19, QA-01 | Unassigned ready candidate for worker self-selection after checking current code, dependencies and peers' receipts. Record the chosen task/scope in the worker receipt and proceed on its own branch without waiting for a new coordinator generation. The team remains within the confirmed ten-task limit. Перевір validate_delivery/decode_png_worker і реалізуй окрему worker-side all-asset preflight для exact approved artifacts, digest, geometry та bounded decode. Збережи lightweight structural validation клієнта. Валідний decode не є visual quality, acceptance або payment. Лише синтетичні public PNG, без model download або private image transfer. | — |
-| MAIN-WORKSPACE-BACKPORT **active** | review | IDE-06, IDE-08, QA-01, S1 | PR #46 isolates nine settings.workspace corrections and regression fixtures. Check exact-head CI and physical Windows event flow before merging into main. | Project handoff check failed on missing checkpoint; corrected here, fresh CI pending. |
+| MAIN-WORKSPACE-BACKPORT **active** | review | IDE-06, IDE-08, QA-01, S1 | Check fresh PR #46 workflows, then exercise live model events, project switch and cancel/restart on Windows. Keep S1 in review. | Local Windows Tk tests used synthetic agent events. Real model, full UI and new cross-platform CI remain unverified. |
 
 ### Часткова / ще не опублікована робота
 
@@ -256,13 +256,14 @@ CI snapshot `3674f431badb`: 13 successful, 0 failed, 0 cancelled, 0 pending. Obs
 | [relay-ephemeral-226ada6](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/226ada6f64f3831fbc4b534426544f0ae3e9500e) | `226ada6f64f3831fbc4b534426544f0ae3e9500e` | S0, CHAIN-01, QA-01; Windows | recorded; skips=0 | PR #31 job 151000144432 failed starting first port=0 listener. Random selection could collide. OS-assigned ephemeral loopback port now recorded before native control. Five relay tests passed and exact bind conflict regression passed 25 consecutive runs. Recheck new full Windows CI. |
 | [main-workspace-02f3b65](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/02f3b65771822571e99e8c041333c700c3879331) | `02f3b65771822571e99e8c041333c700c3879331` | IDE-06, IDE-08, QA-01, S1; source | recorded; skips=unknown | Nine authoritative workspace references fixed with updated test fixtures; no product test pass claimed. |
 | [ci-handoff-pr46-failure](https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/49796495124) | `02f3b65771822571e99e8c041333c700c3879331` | QA-01; Linux | failed; skips=unknown | Roadmap check and 12 validator tests passed; implementation checkpoint presence check failed. This documentation update addresses that failure; fresh CI required. |
+| [s1-case-3dd1009](https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3dd1009845ef7c12c9f49a95ad57f098159e2f42) | `3dd1009845ef7c12c9f49a95ad57f098159e2f42` | IDE-06, IDE-08, QA-01, S1; Windows | passed; skips=0 | 191 tests passed across test_tk_case_workspace.py, test_agent_runtime.py, test_workspace*.py, test_project_results.py and test_chat*.py. Reproduced the Tk workspace error on main and delayed status on the previous backport. Both case and chat reject stale status. Tk ThemeChanged teardown warnings observed. No real inference or release acceptance. |
 
 ## Спільна робота та захист від застарілого запису
 
 Claim: `docs/project_state.json#/coordination/claim`. Claim є advisory, не lock і не дозвіл на force push.
 Активний advisory claim не записаний.
 
-Збережений expected ref гілки роботи: `02f3b65771822571e99e8c041333c700c3879331`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
+Збережений expected ref гілки роботи: `3dd1009845ef7c12c9f49a95ad57f098159e2f42`. Перед записом fetch/read живий ref і порівняти його зі спостереженим expected SHA. При розбіжності зупинити запис, перечитати стан і узгодити зміни. Публікувати лише fast-forward; жодних force push чи перезапису чужого результату. Прострочений claim не дозволяє втратити чужу роботу.
 
 ```bash
 python tools/project_state.py --resume

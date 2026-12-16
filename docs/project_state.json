@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 1,
-  "updated_at": "2026-12-16T12:32:40Z",
-  "last_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
+  "updated_at": "2026-12-16T18:27:39Z",
+  "last_code_sha": "3dd1009845ef7c12c9f49a95ad57f098159e2f42",
   "source_code_sha": "5b25bfbb8e3a5a1a3bddcfc345eaee55ae0222e0",
   "integrated_code_sha": "3674f431badbf67828e6059fc5ea75a5bbd9f9d1",
   "code_provenance": {
@@ -1974,6 +1974,26 @@
       "skips": null,
       "observed_at": "2026-12-16T12:32:40Z",
       "summary": "Roadmap check and 12 validator tests passed; implementation checkpoint presence check failed. This documentation update addresses that failure; fresh CI required."
+    },
+    {
+      "id": "s1-case-3dd1009",
+      "kind": "implementation",
+      "subject_sha": "3dd1009845ef7c12c9f49a95ad57f098159e2f42",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/3dd1009845ef7c12c9f49a95ad57f098159e2f42",
+      "scope": [
+        "IDE-06",
+        "IDE-08",
+        "QA-01",
+        "S1"
+      ],
+      "platforms": [
+        "Windows"
+      ],
+      "environment": "Windows, Python unittest, Tk 8.6, synthetic AgentRunner events",
+      "outcome": "passed",
+      "skips": 0,
+      "observed_at": "2026-12-16T18:27:39Z",
+      "summary": "191 tests passed across test_tk_case_workspace.py, test_agent_runtime.py, test_workspace*.py, test_project_results.py and test_chat*.py. Reproduced the Tk workspace error on main and delayed status on the previous backport. Both case and chat reject stale status. Tk ThemeChanged teardown warnings observed. No real inference or release acceptance."
     }
   ],
   "requirements": [
@@ -3125,17 +3145,21 @@
         "QA-01",
         "S1"
       ],
-      "next_action": "PR #46 isolates nine settings.workspace corrections and regression fixtures. Check exact-head CI and physical Windows event flow before merging into main.",
-      "blocker": "Project handoff check failed on missing checkpoint; corrected here, fresh CI pending.",
+      "next_action": "Check fresh PR #46 workflows, then exercise live model events, project switch and cancel/restart on Windows. Keep S1 in review.",
+      "blocker": "Local Windows Tk tests used synthetic agent events. Real model, full UI and new cross-platform CI remain unverified.",
       "evidence_ids": [
         "main-workspace-02f3b65",
-        "ci-handoff-pr46-failure"
+        "ci-handoff-pr46-failure",
+        "s1-case-3dd1009"
       ],
       "affected_paths": [
         "blackchpok_ide/main_window.py",
         "tests/test_workspace_binding.py",
         "tests/test_project_results.py",
-        "tests/test_workspace_dock.py"
+        "tests/test_workspace_dock.py",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/chat_panel.py",
+        "tests/test_tk_case_workspace.py"
       ]
     }
   ],
@@ -3152,7 +3176,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "02f3b65771822571e99e8c041333c700c3879331",
+    "expected_ref": "3dd1009845ef7c12c9f49a95ad57f098159e2f42",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
