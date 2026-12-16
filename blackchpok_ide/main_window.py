@@ -10761,6 +10761,9 @@ class BlackChpokIDE(tk.Tk):
         """
         try:
             self._sync_mcp_policy()
+            hub_panel = getattr(self, "model_hub", None)
+            if hub_panel is not None and hasattr(hub_panel, "refresh_catalog_visibility"):
+                hub_panel.refresh_catalog_visibility()
             self._apply_settings_steps()
         except Exception:  # noqa: BLE001 - налаштування не мають валити вікно
             LOG.warning("Застосування налаштувань упало", exc_info=True)
