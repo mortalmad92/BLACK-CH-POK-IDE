@@ -325,6 +325,39 @@ class BindingProtocolTests(unittest.TestCase):
         self.assertEqual(self.chain.chain_path.read_bytes(), raw)
 
 
+    def test_malformed_recipient_cannot_be_signed_or_saved(self):
+        self.chain.mint_inference_block("synthetic-gpu", 1000)
+        code = mesh.compute_totp_code(self.chain.totp_secret)
+        self.assertTrue(self.chain.confirm_2fa_binding(code))
+        before = list(self.chain.blocks)
+        with patch.object(self.chain, "_save_chain") as save:
+            for address in ("chpok1", "chpok1not-a-wallet", "chpok1" + "g"*38):
+                with self.subTest(address=address), self.assertRaisesRegex(ValueError, "Canonical"):
+                    self.chain.transfer(recipient=address, amount=0.001, totp_code=code)
+            save.assert_not_called()
+        self.assertEqual(self.chain.blocks, before)
+
+    def test_peer_sync_timeout_and_equal_height_conflict_are_not_success(self):
+        import io
+        import json
+        from types import SimpleNamespace
+        from blackchpok_ide import swarm_p2p
+        peer = "http://127.0.0.1:39999"
+        engine = SimpleNamespace(node=SimpleNamespace(chain=self.chain),
+            peers={peer: {"url": peer}}, legacy_fixture_inference_available=lambda: True,
+            _allow_peer_subnet=lambda _: True)
+        with patch.object(swarm_p2p.urllib.request, "urlopen", side_effect=OSError("offline")):
+            self.assertFalse(swarm_p2p.SwarmP2PEngine.sync_with_peer(engine, peer))
+        valid = [asdict(block) for block in self.chain.blocks]
+        conflict = [dict(block) for block in valid]
+        conflict[-1]["block_hash"] = "a"*64
+        for blocks, expected in ((conflict, False), (valid, True)):
+            with self.subTest(expected=expected), patch.object(swarm_p2p.urllib.request, "urlopen",
+                side_effect=[io.BytesIO(b"{}"), io.BytesIO(json.dumps({"blocks": blocks}).encode())]), patch.object(
+                    self.chain, "accept_external_chain") as accept:
+                self.assertIs(swarm_p2p.SwarmP2PEngine.sync_with_peer(engine, peer), expected)
+                accept.assert_not_called()
+
     def test_unbound_member_transfer_refused_even_with_valid_code(self):
         self.chain.mint_inference_block("synthetic-gpu", 1000)
         before = list(self.chain.blocks)
