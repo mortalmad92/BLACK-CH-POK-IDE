@@ -289,6 +289,17 @@ class OwnerAuthorizationTests(unittest.TestCase):
         ui._vault_owner_status = "SYNCED"
         self.assertTrue(WalletCabinetDialog._owner_access_allowed(ui))
 
+    def test_personal_cabinet_opt_out_cannot_promote_later_owner_sync(self):
+        self.write()
+        ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain),
+                             _wallet_authorized=True, _login_identity=self.chain.address,
+                             _vault_owner_status="ABSENT", _cabinet_entry_bypassed=True)
+        self.assertFalse(WalletCabinetDialog._owner_access_allowed(ui))
+        ui._vault_owner_status = "SYNCED"
+        self.assertFalse(WalletCabinetDialog._owner_access_allowed(ui))
+        ui._cabinet_entry_bypassed = False
+        self.assertTrue(WalletCabinetDialog._owner_access_allowed(ui))
+
     def test_owner_cabinet_denies_missing_login_sync_and_wrong_identity(self):
         self.write()
         ui = SimpleNamespace(node=SimpleNamespace(chain=self.chain))
