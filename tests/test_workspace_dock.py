@@ -46,6 +46,47 @@ class WorkspaceDockTests(unittest.TestCase):
             self.root.tk.call("after", "cancel", job)
         self.root.destroy()
 
+    def test_verified_delta_updates_only_clean_editor_and_marks_counts(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.editor import CodeEditor
+        from blackchpok_ide.file_evidence import editor_delta
+        editor = CodeEditor(self.root, theme.Theme(self.root), "fixture.txt")
+        before = "old\nkeep\nremove\nlast\n"
+        after = "new\nkeep\nlast\nadded\n"
+        editor.set_text(before)
+        editor.text.mark_set("insert", "2.1")
+        delta = editor_delta(before, after)
+        self.assertTrue(editor.apply_agent_delta(delta))
+        self.assertEqual(editor.get_text(), after)
+        self.assertFalse(editor.modified)
+        self.assertFalse(editor.text.edit_modified())
+        self.assertEqual(editor.text.index("insert"), "2.1")
+        self.assertEqual(editor._agent_delta_summary, (2, 2))
+        self.assertTrue(editor.text.tag_ranges("agent_patch_hl"))
+        self.assertIn("±1", editor.gutter.get("1.0", "end"))
+        self.assertIn("−3", editor.gutter.get("1.0", "end"))
+        editor.text.insert("end-1c", "local edit")
+        dirty = editor.get_text()
+        self.assertFalse(editor.apply_agent_delta(editor_delta(after, "other\n")))
+        self.assertEqual(editor.get_text(), dirty)
+
+    def test_verified_editor_callback_rejects_replaced_tab(self):
+        from pathlib import Path
+        from blackchpok_ide.file_evidence import editor_delta
+        ticket, old_editor, new_editor = object(), object(), object()
+        key = ("workspace", "fixture.py")
+        tabs = SimpleNamespace(by_path=Mock(return_value=new_editor),
+                               present_verified_delta=Mock())
+        host = SimpleNamespace(_editor_delta_latest={key: ticket},
+                               _editor_delta_running=1, tabs=tabs,
+                               _project_result_scope_current=Mock(return_value=True),
+                               _drain_editor_delta_pending=Mock())
+        BlackChpokIDE._present_verified_editor_delta(
+            host, {}, key, ticket, Path("fixture.py"), old_editor, editor_delta("a", "b"))
+        tabs.present_verified_delta.assert_not_called()
+        self.assertEqual(host._editor_delta_running, 0)
+        host._drain_editor_delta_pending.assert_called_once()
+
     def test_slow_chat_events_yield_to_tk_and_preserve_fifo(self):
         import queue
         from unittest.mock import patch
