@@ -261,18 +261,19 @@ class ProjectResultTests(unittest.TestCase):
 
     def test_chat_flush_serializes_with_inflight_write_and_fences_old_timer(self):
         from blackchpok_ide.chat_store import ChatStore
+        from blackchpok_ide import durable_io
 
         store = ChatStore(self.root / "chats.json")
         in_replace, release = threading.Event(), threading.Event()
-        replace_file = os.replace
+        publish_file = durable_io.publish_staged
 
-        def publish(source, target):
+        def publish(source, target, *, replace):
             in_replace.set()
             if not release.wait(3):
                 raise OSError("timed out waiting for fixture")
-            replace_file(source, target)
+            publish_file(source,target,replace=replace)
 
-        with patch("blackchpok_ide.chat_store.os.replace", side_effect=publish) as writer:
+        with patch.object(durable_io,"publish_staged",side_effect=publish) as writer:
             owner = store.create(title="before")
             old = store._save_timer
             try:
@@ -319,7 +320,7 @@ class ProjectResultTests(unittest.TestCase):
         previous = store.path.read_bytes()
         self.write()
         host._present_project_result(self.runner._emit.call_args.kwargs)
-        with patch("blackchpok_ide.chat_store.os.replace", side_effect=OSError("fixture")), \
+        with patch("blackchpok_ide.chat_store.durable_io.publish_staged", side_effect=OSError("fixture")), \
                 patch.object(main_window.messagebox, "askyesno", return_value=False) as confirm, \
                 self.assertLogs("blackchpok.chats", level="WARNING"):
             for language in ("uk", "en"):
@@ -337,7 +338,9 @@ class ProjectResultTests(unittest.TestCase):
         untouched = self.root / "broken.json"
         untouched.write_bytes(b"malformed")
         with self.assertLogs("blackchpok.chats", level="WARNING"):
-            self.assertTrue(ChatStore(untouched).flush())
+            damaged=ChatStore(untouched)
+            self.assertTrue(damaged.storage_fault)
+            self.assertFalse(damaged.flush())
         self.assertEqual(untouched.read_bytes(), b"malformed")
 
     def test_wrapped_append_and_delete_record_actual_latest_result(self):
