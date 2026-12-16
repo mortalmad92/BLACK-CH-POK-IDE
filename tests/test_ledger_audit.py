@@ -115,17 +115,26 @@ class LedgerAuditTests(unittest.TestCase):
             with self.assertRaises((PermissionError,ValueError)):
                 chain.execute_member_transfer_review(quote,totp_code="",consent=True)
             self.assertEqual(self.path.read_bytes(),before)
+            from blackchpok_ide import chain_control as cc
             from concurrent.futures import ThreadPoolExecutor
-            def submit(_):
+            key=b"f"*32
+            session=cc.ControlSession(key,isolated_review_chain=chain)
+            prepare=cc.make_review_prepare(key,quote)
+            challenge=cc.verify_response(key,prepare,session.respond(prepare,Mock()))["challenge"]
+            requests=[cc.make_review_confirmation(key,challenge,quote,totp_code=code,consent=True)
+                      for _ in range(2)]
+            def submit(request):
                 try:
-                    return chain.execute_member_transfer_review(quote,totp_code=code,consent=True)
+                    return cc.verify_response(key,request,session.respond(request,Mock()))["fixture_receipt"]
                 except PermissionError:
                     return None
             with ThreadPoolExecutor(max_workers=2) as pool:
-                outcomes=list(pool.map(submit,range(2)))
+                outcomes=list(pool.map(submit,requests))
             accepted=[item for item in outcomes if item is not None]
             self.assertEqual(len(accepted),1)
-            block=accepted[0]
+            block=chain.blocks[-1]
+            self.assertEqual(accepted[0]["transaction_hash"],block.block_hash)
+            self.assertTrue(accepted[0]["fixture_only"])
             self.assertEqual(chain.balance(self.address),0.9)
             self.assertEqual(chain.balance(recipient),1.0)
             committed=self.path.read_bytes()
