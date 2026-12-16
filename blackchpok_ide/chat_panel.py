@@ -81,6 +81,11 @@ SETTLE_SCROLL_TRIES = 3
 HOT_QUEUE_LIMIT = 8
 
 
+class _FollowUps(list[str]):
+    """Each chat and workspace owns its own pause state."""
+    paused = False
+
+
 class Transcript:
     """Плоский текстовий журнал чату (для експорту, копіювання й тестів)."""
 
@@ -2021,11 +2026,18 @@ class ChatPanel(tk.Frame):
                         where="меню режимів")
 
     def stop(self) -> None:
-        if self.runner and self.runner.busy:
-            self.runner.cancel()
-            self._note("Агента зупинено користувачем.")
-            self.set_busy(False)
-
+        runner = self.runner
+        if runner is None:
+            return
+        # done may already be in Tk's queue, or a worker-exit retry may be due.
+        pending = self._hot_queue
+        if pending:
+            pending.paused = True
+        if runner.busy:
+            runner.cancel()
+            self._note(i18n.tr("followup.stopping"))
+        elif pending:
+            self._note(i18n.tr("followup.paused"))
 
     def _chat_neon_tick(self) -> None:
         """BlackChpok IDE 3.0.0."""
@@ -3192,9 +3204,9 @@ class ChatPanel(tk.Frame):
         return chat, Path(workspace) if workspace else None
 
     @property
-    def _hot_queue(self) -> list[str]:
+    def _hot_queue(self) -> _FollowUps:
         # Reading the badge must not create empty queues for every visited chat.
-        return getattr(self, "_hot_queues", {}).get(self._hot_scope(), [])
+        return getattr(self, "_hot_queues", {}).get(self._hot_scope(), _FollowUps())
 
     def _queue_hot(self, text: str) -> None:
         """Поставити запит у чергу «на льоту» — він стартує після ходу.
@@ -3214,21 +3226,23 @@ class ChatPanel(tk.Frame):
         # накопичували б десятки задач, і агент працював би годинами.
         if not hasattr(self, "_hot_queues"):
             self._hot_queues = {}
-        pending = self._hot_queues.setdefault(self._hot_scope(), [])
+        pending = self._hot_queues.setdefault(self._hot_scope(), _FollowUps())
         if len(pending) >= HOT_QUEUE_LIMIT:
             self._note(
                 f"Черга вже має {len(pending)} запитів — дочекайся, поки "
                 f"агент їх виконає.", kind="error")
             return
+        if not pending:
+            pending.paused = False
         pending.append(clean)
         self._record_user_request(clean)
         self._last_user_text = clean
         self._scroll_to_end()
-        self._note(
-            f"Запит додано в чергу на льоту ({len(pending)}). "
-            f"Він піде одразу після поточного кроку.", kind="info")
+        message = (i18n.tr("followup.paused") if pending.paused else
+                   i18n.tr("followup.enqueued", count=len(pending)))
+        self._note(message, kind="info")
         if self.on_status:
-            self.on_status("Запит у черзі — стартує після поточного кроку.")
+            self.on_status(message)
 
     def _cancel_queue_badge(self, event=None) -> None:
         if event is not None and event.widget is not self:
@@ -3284,7 +3298,7 @@ class ChatPanel(tk.Frame):
             def resume():
                 # The menu may outlive a chat switch or an automatic dispatch.
                 if ready() and self._hot_queue is source and source == hot_list:
-                    self._run_hot_next()
+                    self._run_hot_next(manual=True)
                     self._refresh_queue_badge()
 
             if ready():
@@ -3328,7 +3342,7 @@ class ChatPanel(tk.Frame):
         """Скільки запитів чекає в «гарячій» черзі."""
         return len(getattr(self, "_hot_queue", None) or ())
 
-    def _run_hot_next(self) -> bool:
+    def _run_hot_next(self, *, manual: bool = False) -> bool:
         """Запустити наступний гарячий запит (кличе обробник ``done``).
 
         Повертає ``True``, якщо робота справді почалась — тоді стрічка не
@@ -3336,6 +3350,8 @@ class ChatPanel(tk.Frame):
         """
         pending = self._hot_queue
         if not pending or self.runner is None or getattr(self, "_dispatching_followup", False):
+            return False
+        if pending.paused and not manual:
             return False
         if self.runner.busy:
             # done precedes the operation callback and worker thread exit.
@@ -3358,6 +3374,7 @@ class ChatPanel(tk.Frame):
                 return False
         finally:
             self._dispatching_followup = False
+        # A manual launch runs one item only. Keep any paused tail paused.
         if pending and pending[0] == text:
             pending.pop(0)
         if not pending and self._hot_queues.get(scope) is pending:
@@ -3918,7 +3935,7 @@ class ChatPanel(tk.Frame):
                 return
             # A project switch may keep the same chat and turn. Compare the
             # captured absolute path without filesystem I/O on the Tk thread.
-            if event.kind in TURN_DISPLAY_EVENTS:
+            if event.kind == "done" or event.kind in TURN_DISPLAY_EVENTS:
                 current = getattr(getattr(self, "settings", None), "workspace", None)
                 source = event.data.get("workspace")
                 if not current or not source or Path(source) != Path(current):
@@ -4022,11 +4039,14 @@ class ChatPanel(tk.Frame):
             # створена, і звичайний _scroll_to_end прокручував до ще старої
             # висоти — користувач лишався всередині останньої відповіді.
             self._settle_scroll()
-            # ── Гаряча черга: запит, доданий під час роботи ───────────────
-            # Користувач дописав уточнення, поки агент працював — воно
-            # стартує ЗАРАЗ, щоб не довелось натискати Enter удруге.
-            # ``_send`` уже виставить зайнятість, тому ``set_busy(False)``
-            # вище не лишає стрічку в стані «готово».
+            # A cancelled turn must not silently start more work. Only the
+            # explicit menu action can start the next paused request.
+            pending = self._hot_queue
+            outcome = event.data.get("outcome") or {}
+            if pending and (pending.paused or outcome.get("status") == "cancelled"):
+                pending.paused = True
+                self._note(i18n.tr("followup.paused"))
+                return
             try:
                 self._run_hot_next()
             except Exception:  # noqa: BLE001 - черга не має ламати хід

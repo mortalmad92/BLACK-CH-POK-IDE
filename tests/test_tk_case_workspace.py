@@ -27,6 +27,117 @@ class FollowUpTests(unittest.TestCase):
                      "_pending_image_paths", "_remember", "_scroll_to_end", "_note"):
             setattr(panel, name, Mock())
 
+    def prepare_completion(self):
+        panel = self.panel
+        panel._busy = True
+        panel._send = Mock(return_value=True)
+        for name in ("set_busy", "_finish_work_log", "end_deep", "finish_stages",
+                     "_settle_scroll", "on_event"):
+            setattr(panel, name, Mock())
+        panel._queue_hot("next")
+
+    def test_stop_waits_for_worker_outcome_and_keeps_followup_for_manual_resume(self):
+        from threading import Event
+        from blackchpok_ide.config import AgentSettings, LLMSettings
+        from blackchpok_ide.agent_tools import ToolRegistry
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            panel = self.panel
+            panel.settings.workspace = root
+            runner = panel.runner = AgentRunner(
+                ToolRegistry(root, confirm_commands=True), LLMSettings(),
+                AgentSettings(memory_participates=False, self_learning=False,
+                              save_traces=False, git_offer_publish=False), root)
+            self.prepare_completion()
+            release = Event()
+
+            def worker(*args):
+                release.wait(5)
+                runner._finish_turn(False)
+
+            runner._run = worker
+            self.assertTrue(runner.start("fixture", chat_id="first"))
+            try:
+                panel.stop()
+                premature = panel.set_busy.called
+            finally:
+                release.set()
+                runner._thread.join(5)
+            self.assertFalse(runner.busy)
+            done = next(e for e in runner.events.queue if e.kind == "done")
+            self.assertEqual(done.data["outcome"]["status"], "cancelled")
+            panel._handle_event(done)
+            self.assertFalse(premature)
+            panel.set_busy.assert_called_once_with(False)
+            panel._send.assert_not_called()
+            self.assertEqual(panel.hot_pending, 1)
+            self.assertFalse(panel._run_hot_next())
+            self.assertTrue(panel._run_hot_next(manual=True))
+            panel._send.assert_called_once_with("next", hot=True)
+
+    def test_external_cancellation_pauses_followups_but_success_advances(self):
+        from blackchpok_ide.agent import AgentEvent
+
+        self.prepare_completion()
+        panel = self.panel
+        panel.runner.busy = False
+        panel._handle_event(AgentEvent("done", "", dict(ok=False, outcome={"status": "cancelled"})))
+        panel._send.assert_not_called()
+        panel.chat_id_provider.return_value = "second"
+        panel._queue_hot("other")
+        panel._handle_event(AgentEvent("done", "", dict(ok=True, outcome={"status": "replied"})))
+        panel._send.assert_called_once_with("other", hot=True)
+        panel.chat_id_provider.return_value = "first"
+        self.assertEqual(panel.take_hot_request(), "next")
+
+    def test_manual_launch_after_stop_runs_only_one_item(self):
+        from blackchpok_ide.agent import AgentEvent
+
+        self.prepare_completion()
+        panel = self.panel
+        panel._queue_hot("later")
+        panel.runner.cancel = Mock()
+        panel.stop()
+        panel.runner.busy = False
+        panel._handle_event(AgentEvent("done", "", dict(ok=True, outcome={"status": "replied"})))
+        panel._send.assert_not_called()
+        panel._send.return_value = False
+        self.assertFalse(panel._run_hot_next(manual=True))
+        self.assertFalse(panel._run_hot_next())
+        self.assertEqual(panel.hot_pending, 2)
+        panel._send.reset_mock()
+        panel._send.return_value = True
+        self.assertTrue(panel._run_hot_next(manual=True))
+        panel._handle_event(AgentEvent("done", "", dict(ok=True, outcome={"status": "replied"})))
+        panel._send.assert_called_once_with("next", hot=True)
+        self.assertEqual(panel.take_hot_request(), "later")
+
+    def test_stop_during_worker_exit_fences_pending_retry(self):
+        self.prepare_completion()
+        panel = self.panel
+        panel.runner.cancel = Mock()
+        panel.after = Mock()
+        panel._run_hot_next()
+        retry = panel.after.call_args.args[1]
+        panel.stop()
+        panel.runner.busy = False
+        retry()
+        panel._send.assert_not_called()
+        self.assertEqual(panel.hot_pending, 1)
+
+    def test_old_workspace_done_cannot_run_current_queue(self):
+        from blackchpok_ide.agent import AgentEvent
+
+        self.prepare_completion()
+        panel = self.panel
+        panel.runner.busy = False
+        panel.runner._project_turn_id = "turn"
+        panel._handle_event(AgentEvent("done", "", dict(ok=True, chat_id="first",
+                            turn_id="turn", workspace=str(Path.cwd() / "previous"))))
+        panel._send.assert_not_called()
+        panel.set_busy.assert_not_called()
+
     def test_busy_followup_preserves_active_request(self):
         panel = self.panel
         card = panel._cards[0]
