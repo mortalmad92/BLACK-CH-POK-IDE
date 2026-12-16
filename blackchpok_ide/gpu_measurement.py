@@ -16,6 +16,86 @@ from .gpu_fabric import Device, MAX_DEVICES
 from .hybrid_assistance import ChatPolicy, preview
 
 MAX_AGE_SECONDS = 15
+MAX_PREMIUM_BP = 30000  # review ceiling, not an active rate or mint policy
+
+
+@dataclass(frozen=True)
+class PremiumQualification:
+    """Independent assessment for one exact model/backend and measured workload.
+
+    Hardware branding is descriptive only. A host-provisioned evaluator
+    attests to the benchmark and quality; the buyer must still approve the
+    resulting price and an independent result reviewer must accept delivery.
+    """
+    device_id: str
+    provider_id: str
+    model_digest: str
+    backend: str
+    benchmark_digest: str
+    challenge: str
+    workload: str
+    base_rate_micro: int
+    premium_bp: int
+    quality_bp: int
+    reliability_bp: int
+    expires_at: int
+
+    def __post_init__(self):
+        from .compute_market import CAP_MICRO
+        for value in (self.device_id, self.provider_id, self.backend):
+            identifier(value)
+        for value in (self.model_digest, self.benchmark_digest, self.challenge):
+            digest_value(value)
+        if self.workload not in ("text", "code", "vision", "image_generate", "image_edit", "visual_qa", "ocr"):
+            raise ValueError("Unsupported measured workload")
+        integer(self.base_rate_micro, 1, CAP_MICRO)
+        integer(self.premium_bp, 10000, MAX_PREMIUM_BP)
+        integer(self.quality_bp, 0, 10000)
+        integer(self.reliability_bp, 0, 10000)
+        integer(self.expires_at, 1, 2**63-1)
+
+    @property
+    def qualified_rate(self):
+        from .compute_market import CAP_MICRO
+        return integer((self.base_rate_micro * self.premium_bp + 9999) // 10000, 1, CAP_MICRO)
+
+    def message(self):
+        return b"blackchpok/premium-qualification/v1\x00" + canonical(asdict(self))
+
+
+def review_premium_offer(qualification, *, device, assessor_key, signature,
+                         expected_challenge, expected_benchmark, workload,
+                         now, approved_rate_cap):
+    """Verify a proposed higher rate; never approve payment or new issuance.
+
+    The assessor key and challenge are supplied by trusted enrollment, not
+    advertised by the provider. The device must also have passed the existing
+    measured-preview admission before any future dispatch.
+    """
+    from .compute_market import CAP_MICRO
+    if type(qualification) is not PremiumQualification or type(device) is not Device:
+        raise ValueError("Expected immutable qualification and device")
+    digest_value(assessor_key)
+    digest_value(expected_challenge)
+    digest_value(expected_benchmark)
+    integer(now, 1, 2**63-1)
+    integer(approved_rate_cap, 0, CAP_MICRO)
+    q = qualification
+    if (device.local or not device.admitted or assessor_key == device.provider_id
+            or q.device_id != device.device_id or q.provider_id != device.provider_id
+            or q.model_digest != device.model_digest or q.backend != device.backend
+            or q.challenge != expected_challenge or q.benchmark_digest != expected_benchmark
+            or q.workload != workload or not now < q.expires_at
+            or q.quality_bp < 8000 or q.reliability_bp < 9000
+            or q.qualified_rate > approved_rate_cap
+            or device.rate_micro_per_second != q.qualified_rate
+            or not valid_signature(assessor_key, q.message(), signature)):
+        raise PermissionError("Premium rate not independently qualified")
+    return {"status": "PREMIUM_RATE_REVIEW_ONLY", "workload": q.workload,
+            "rate_micro_per_second": q.qualified_rate,
+            "qualification_digest": commitment("premium-qualification-v1", asdict(q)),
+            "execution_authorized": False, "spend_authorized": False,
+            "settlement_authorized": False, "activation_authorized": False}
 
 
 @dataclass(frozen=True)
