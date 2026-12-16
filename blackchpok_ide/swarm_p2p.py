@@ -442,6 +442,7 @@ class SwarmP2PEngine:
                 continue
 
         if self._server is None:
+            self.start_failure_code = "BIND_FAILED"
             return False
 
         if self.authenticated_control:
@@ -452,6 +453,7 @@ class SwarmP2PEngine:
                 key = lease.enter_context(native_session(self.port))
                 self._control_session = ControlSession(key, account_ui=getattr(self, "_local_account_ui", None))
             except (OSError, ValueError, RuntimeError):
+                self.start_failure_code = "NATIVE_CONTROL_UNAVAILABLE"
                 try:
                     lease.close()
                 finally:

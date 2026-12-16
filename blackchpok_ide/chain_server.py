@@ -195,8 +195,18 @@ def main(argv=None,*,parent_stop=None) -> int:
     if args.mode == "review":
         try:
             return _review_server(directory, args.port, authenticated=args.authenticated,parent_stop=parent_stop)
+        except chain_control.device.DeviceStoreUnavailable:
+            # Read-only audit remains available without native credentials;
+            # do not fall back to unauthenticated wallet access.
+            print(json.dumps({"status": "START_BLOCKED", "code": "NATIVE_CREDENTIAL_STORE_UNAVAILABLE"}), flush=True)
+            if args.authenticated:
+                try:
+                    return _review_server(directory, args.port, authenticated=False, parent_stop=parent_stop)
+                except (OSError, ValueError, RuntimeError):
+                    pass
+            return 2
         except (OSError, ValueError, RuntimeError):
-            print(json.dumps({"status": "START_BLOCKED", "code": "REVIEW_BIND_FAILED"}))
+            print(json.dumps({"status": "START_BLOCKED", "code": "REVIEW_BIND_FAILED"}), flush=True)
             return 2
     engine = None
     try:
@@ -228,7 +238,8 @@ def main(argv=None,*,parent_stop=None) -> int:
                     return False
             engine._local_account_ui = open_account
         if not engine.start():
-            print(json.dumps({"status": "START_BLOCKED", "code": "BIND_FAILED"}))
+            print(json.dumps({"status": "START_BLOCKED",
+                              "code": getattr(engine, "start_failure_code", "BIND_FAILED")}), flush=True)
             return 2
         stop = parent_stop if parent_stop is not None else threading.Event()
         with _stop_signals(stop):
@@ -243,8 +254,14 @@ def main(argv=None,*,parent_stop=None) -> int:
         return 0
     except KeyboardInterrupt:
         return 0
+    except chain_control.device.DeviceStoreUnavailable:
+        print(json.dumps({"status": "START_BLOCKED", "code": "NATIVE_CREDENTIAL_STORE_UNAVAILABLE"}), flush=True)
+        return 2
+    except PermissionError:
+        print(json.dumps({"status": "START_BLOCKED", "code": "CHAIN_SESSION_OR_VAULT_REFUSED"}), flush=True)
+        return 2
     except Exception:
-        print(json.dumps({"status": "START_BLOCKED", "code": "CHAIN_SESSION_UNAVAILABLE"}))
+        print(json.dumps({"status": "START_BLOCKED", "code": "CHAIN_SESSION_UNAVAILABLE"}), flush=True)
         return 2
     finally:
         if engine is not None:

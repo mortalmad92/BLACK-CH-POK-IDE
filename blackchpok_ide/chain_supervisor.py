@@ -6,6 +6,8 @@ a separate authenticated transaction protocol.
 """
 from pathlib import Path
 import os
+import json
+import re
 import subprocess
 import sys
 import threading
@@ -50,6 +52,24 @@ def wait_parent_pipe():
             os.read(0,1)
 
 
+def status_presentation(report):
+    """One truthful projection for both badge and monitor; no invented peers."""
+    state = report.get("status", "UNAVAILABLE")
+    mode = report.get("mode")
+    audit = report.get("audit") or {}
+    if state == "RUNNING":
+        if report.get("authenticated") is not True:
+            return "listening", "Локально · не підтверджено / Local · unverified"
+        if mode == "HISTORICAL_REVIEW_ONLY":
+            return "listening", "Перегляд історії / Historical review"
+        if mode == "LOCAL_RELAY" and audit.get("status") == "PASS":
+            return "connected", f"Локальний вузол / Local relay · #{max(0, audit.get('block_count', 0)-1)}"
+        return "listening", "Аудит заблоковано / Audit blocked"
+    if state in ("STARTING", "STARTING_OR_UNAVAILABLE"):
+        return "listening", "Запуск / Starting"
+    return "offline", "Недоступно / Unavailable"
+
+
 class ChainSupervisor:
     def __init__(self,*,port=DEFAULT_PORT):
         command("serve",port)
@@ -61,11 +81,23 @@ class ChainSupervisor:
         self._status={"status":"STARTING","authenticated":False}
         self._attempts=0
         self._updated_at=time.monotonic()
+        self._startup_code = ""
+        self._child_started = 0.0
 
     def snapshot(self):
         with self._lock:
             result=dict(self._status)
             financial=result.pop("financial",None)
+            if self._startup_code:
+                result["startup_code"] = self._startup_code
+            if isinstance(result.get("audit"), dict):
+                result["audit"] = dict(result["audit"])
+            if result.get("status") == "RUNNING" and (
+                    self._stop.is_set() or time.monotonic() - self._updated_at > 20
+                    or (result.get("owned") is True and
+                        (self._child is None or self._child.poll() is not None))):
+                result.update(status="HEALTH_STALE", authenticated=False)
+                result.pop("audit", None)
             if (result.get("authenticated") is True and result.get("owned") is True
                     and result.get("status")=="RUNNING" and not self._stop.is_set()
                     and self._child is not None and self._child.poll() is None
@@ -86,13 +118,44 @@ class ChainSupervisor:
             self._thread=threading.Thread(target=self._run,name="chain-supervisor",daemon=True)
             self._thread.start()
 
+    def _read_startup_codes(self, child):
+        # Drain stdout, retaining only fixed-format failure codes. Never log
+        # arbitrary output, filenames, wallet addresses or credentials.
+        stream = child.stdout
+        if stream is None:
+            return
+        try:
+            while True:
+                line = stream.readline(2048)
+                if not line:
+                    break
+                if len(line) >= 2048 or not line.endswith(b"\n"):
+                    continue
+                try:
+                    item = json.loads(line)
+                    code = item.get("code") if type(item) is dict else None
+                    if (item.get("status") in ("START_BLOCKED", "STOPPED", "ACCOUNT_UI_UNAVAILABLE")
+                            and type(code) is str and re.fullmatch(r"[A-Z][A-Z0-9_]{0,79}", code)):
+                        with self._lock:
+                            if self._child is child:
+                                self._startup_code = code
+                except (ValueError, AttributeError, TypeError, RecursionError):
+                    continue
+        except (OSError, ValueError):
+            pass
+        finally:
+            stream.close()
+
     def _spawn(self,mode):
         flags=getattr(subprocess,"CREATE_NO_WINDOW",0) if os.name=="nt" else 0
         child=subprocess.Popen(command(mode,self.port),stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,close_fds=True,
+            stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,close_fds=True,
             cwd=str(Path(sys.executable).resolve().parent),creationflags=flags)
         with self._lock:
             self._child=child
+            self._child_started=time.monotonic()
+        threading.Thread(target=self._read_startup_codes,args=(child,),
+                         daemon=True,name="chain-startup-diagnostics").start()
         return child
 
     def _run(self):
@@ -100,7 +163,7 @@ class ChainSupervisor:
         owned_ready=False
         try:
             while not self._stop.is_set():
-                health=read_chain_health(self.port,timeout=0.5)
+                health=read_chain_health(self.port,timeout=2.0)
                 child=self._child
                 if health.get("status")=="RUNNING":
                     # Verify native control separately; do not treat a foreign
@@ -116,7 +179,10 @@ class ChainSupervisor:
                         break
                     continue
                 if child is not None and child.poll() is None:
-                    self._set({"status":"STARTING_OR_UNAVAILABLE","authenticated":False,"owned":True})
+                    status = ("HEALTH_UNAVAILABLE" if time.monotonic() - self._child_started >= 30
+                              else "STARTING_OR_UNAVAILABLE")
+                    self._set({"status":status,"authenticated":False,"owned":True,
+                               "code":"HEALTH_UNAVAILABLE_OR_INVALID"})
                     self._stop.wait(2)
                     continue
                 if child is not None:
@@ -141,7 +207,8 @@ class ChainSupervisor:
                 try:
                     self._spawn(mode)
                 except OSError:
-                    self._set({"status":"START_BLOCKED","authenticated":False})
+                    self._set({"status":"START_BLOCKED","authenticated":False,
+                               "code":"CHILD_LAUNCH_FAILED"})
                 self._stop.wait(1)
         finally:
             self._shutdown_owned()

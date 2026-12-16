@@ -137,23 +137,40 @@ def verify(root: Path, windows_trial: bool) -> None:
                 self.set_view("workspace")
                 if windows_trial:
                     verify_workspace_tools(self, workspace)
+                # Live Studio now belongs to the active conversation, not
+                # a separate IDE pane. Attach an inert synthetic session.
+                from blackchpok_ide.codemesh_mixed_coordinator import MixedCoordinator
+                from blackchpok_ide.codemesh_session import MeshSession
+                from blackchpok_ide.live_studio import LiveStudio
                 self.open_live_studio()
                 self.update_idletasks()
-                studio = self.live_studio
-                assert studio.winfo_toplevel() is self
-                assert str(studio) in self.h_split.panes()
                 assert self.h_split.panes()[0] == str(self.conversation_host)
+                assert getattr(self, "_studio_message_card", None) is None
+                session = MeshSession(object.__new__(MixedCoordinator))
+                owner = self._active_chat_id()
+                self.attach_live_studio_session(session, chat_id=owner)
+                self.update()
+                card = self._studio_message_card
+                studio = next(child for child in card.content.winfo_children()
+                              if isinstance(child, LiveStudio))
+                assert studio.winfo_toplevel() is self
+                assert str(studio) not in self.h_split.panes()
+                assert studio._session is session and studio._session_chat == owner
                 for lang, label in (("en", "Collapse"), ("uk", "Згорнути")):
                     i18n.set_lang(lang)
                     self.update()
                     assert studio._labels["close"].get() == label
                 self.close_live_studio()
                 self.update()
-                assert str(studio) not in self.h_split.panes()
+                assert not studio.winfo_exists()
                 assert studio._timer is None
-                self.open_live_studio()
+                assert self._studio_message_card is None
+                self.attach_live_studio_session(session, chat_id=owner)
                 self.update()
-                assert self.live_studio is studio
+                assert self._studio_message_card is not None
+                self.attach_live_studio_session(None)
+                self.update()
+                assert self._studio_message_card is None
                 assert not errors, "Tk callback errors"
                 completed.append(True)
                 print(f"IDE_SMOKE_WINDOW_OK elapsed_s={monotonic()-start:.3f}", flush=True)

@@ -1221,7 +1221,9 @@ class NativeTerminalBoundaryTests(unittest.TestCase):
                                        text="", tool_calls=[{"id": "fixture", "type": "function",
                                            "function": {"name": "edit_file", "arguments": "{}"}}],
                                        finish_reason="tool_calls", stats=stats, model=model)))
-            runtime = api.NativeRuntime(manager=Mock(), engine=fake)
+            manager = Mock()
+            manager.get.return_value = None
+            runtime = api.NativeRuntime(manager=manager, engine=fake)
             client = llm_client.LLMClient("native://blackchpok", model=model)
             with patch.object(bridge, "_ensure_loaded", return_value=runtime):
                 result = client.chat([{"role": "user", "content": "inspect"}],

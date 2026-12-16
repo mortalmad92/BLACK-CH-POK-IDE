@@ -63,6 +63,26 @@ class SupervisorTests(unittest.TestCase):
                         child.kill()
                         child.wait(timeout=5)
 
+    def test_status_projection_distinguishes_local_review_and_offline(self):
+        for health, expected in (
+                (dict(status="STARTING"), "listening"),
+                (dict(status="RUNNING", authenticated=False), "listening"),
+                (dict(status="RUNNING", authenticated=True, mode="HISTORICAL_REVIEW_ONLY"), "listening"),
+                (dict(status="RUNNING", authenticated=True, mode="LOCAL_RELAY",
+                      audit=dict(status="PASS", block_count=2)), "connected"),
+                (dict(status="HEALTH_STALE"), "offline")):
+            self.assertEqual(cs.status_presentation(health)[0], expected)
+
+    def test_startup_diagnostics_only_retain_redacted_code(self):
+        import io
+        supervisor = cs.ChainSupervisor()
+        child = Mock()
+        child.stdout = io.BytesIO(b'private text\n{"status":"START_BLOCKED","code":"VAULT_REFUSED","secret":"hidden"}\n')
+        supervisor._child = child
+        supervisor._read_startup_codes(child)
+        self.assertEqual(supervisor.snapshot()["startup_code"], "VAULT_REFUSED")
+        self.assertNotIn("hidden", repr(supervisor.snapshot()))
+
     def test_existing_listener_does_not_spawn(self):
         supervisor=cs.ChainSupervisor()
         health=dict(status="RUNNING",authenticated=False)

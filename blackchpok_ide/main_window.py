@@ -1965,7 +1965,18 @@ class BlackChpokIDE(tk.Tk):
 
     def _show_chain_finance(self):
         _title,detail=self._chain_financial_view()
-        messagebox.showinfo("CHPOK · Chain",detail,parent=self)
+        supervisor=getattr(self,"_chain_supervisor",None)
+        health=supervisor.snapshot() if supervisor is not None else {}
+        if health.get("financial"):
+            choice=messagebox.askyesnocancel("CHPOK · Chain",detail+
+                "\n\nYes: calculate / Так: розрахувати\nNo: reconcile / Ні: звірити",
+                parent=self)
+            if choice is True:
+                self._request_member_transfer_quote()
+            elif choice is False:
+                self._reconcile_member_review_quote()
+        else:
+            messagebox.showinfo("CHPOK · Chain",detail,parent=self)
 
     def _request_member_transfer_quote(self):
         from tkinter import simpledialog
@@ -2099,6 +2110,7 @@ class BlackChpokIDE(tk.Tk):
             messagebox.showwarning("BlackChpok Chain",
                 f"Chain: {health.get('status', 'UNAVAILABLE')} / {health.get('mode', '—')}\n"
                 f"Audit: {audit.get('code', health.get('code', '—'))}\n"
+                f"Startup: {health.get('startup_code', '—')}\n"
                 "Захищений локальний вхід недоступний. Ключі не видаляйте.\n"
                 "Authenticated local account unavailable. Keep your keys.", parent=self)
             return
