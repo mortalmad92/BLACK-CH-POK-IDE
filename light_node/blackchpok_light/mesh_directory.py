@@ -248,14 +248,15 @@ def publish(host,port,public,*,scope,contact,now=None):
     return result
 
 
-def checkpoint_transcript(host,port,public,*,scope,expected_sha256,nonce):
+def checkpoint_transcript(host,port,public,*,scope,expected_sha256,nonce,deadline=None):
     """Return exact response bytes and signature for a scoped challenge."""
     if (not all(rb._hex(v,64) for v in (public,scope,expected_sha256))
             or type(nonce) is not bytes or len(nonce)!=32):
         raise ValueError("Pinned peer, scope, digest and nonce required")
     host,port=_endpoint(host,port)
     context=bytes.fromhex(scope+expected_sha256)
-    deadline=time.monotonic()+transport.TIMEOUT
+    local_deadline=time.monotonic()+transport.TIMEOUT
+    deadline=local_deadline if deadline is None else min(local_deadline,deadline)
     with transport._connect_deadline(host,port,deadline) as sock:
         sock.settimeout(transport._remaining(deadline))
         sock.sendall(GET+nonce+context)
@@ -274,6 +275,46 @@ def fetch_checkpoint(host,port,public,*,scope,expected_sha256):
     body,_=checkpoint_transcript(host,port,public,scope=scope,
                         expected_sha256=expected_sha256,nonce=secrets.token_bytes(32))
     return body
+
+
+def validate_recovery_roster(value):
+    """Operator-approved endpoints only; a remote hint cannot add a dial target."""
+    if type(value) is not dict or set(value)!={"peers"} or type(value["peers"]) is not list or not 1<=len(value["peers"])<=4:
+        raise ValueError("Expected one to four explicitly admitted recovery peers")
+    result=[]
+    identities=set()
+    endpoints=set()
+    for row in value["peers"]:
+        if type(row) is not dict or set(row)!={"public","host","port"} or not rb._hex(row["public"],64):
+            raise ValueError("Invalid recovery peer")
+        endpoint=_endpoint(row["host"],row["port"])
+        if row["public"] in identities or endpoint in endpoints:
+            raise PermissionError("Recovery peers must have distinct identities and endpoints")
+        identities.add(row["public"])
+        endpoints.add(endpoint)
+        result.append(dict(public=row["public"],host=endpoint[0],port=endpoint[1]))
+    return tuple(result)
+
+
+def recover_checkpoint(roster,*,scope,expected_sha256,stop=lambda:False):
+    """Try independent pinned paths within a finite budget. No untrusted state adoption."""
+    if not all(rb._hex(v,64) for v in (scope,expected_sha256)) or not callable(stop):
+        raise ValueError("Independent checkpoint commitment required")
+    peers=validate_recovery_roster(roster)
+    deadline=time.monotonic()+12
+    attempts=0
+    for peer in peers:
+        if stop() or time.monotonic()>=deadline:
+            break
+        attempts+=1
+        try:
+            body,_=checkpoint_transcript(peer["host"],peer["port"],peer["public"],
+                scope=scope,expected_sha256=expected_sha256,nonce=secrets.token_bytes(32),deadline=deadline)
+            return body,{"attempted":attempts,"failed":attempts-1,"status":"PINNED_CHECKPOINT_RECOVERED",
+                         "finality_verified":False}
+        except (OSError,ValueError,TypeError,InvalidSignature,RecursionError):
+            continue
+    raise PermissionError("No approved recovery path returned the pinned checkpoint")
 
 
 def checkpoint_cli(argv):

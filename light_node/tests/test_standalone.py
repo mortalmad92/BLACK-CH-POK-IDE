@@ -62,6 +62,39 @@ class StandaloneTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 transport.make_server("127.0.0.1",0,key,max_workers=invalid)
 
+    def test_public_checkpoint_failover_between_actual_pinned_servers(self):
+        import hashlib
+        from blackchpok_light import mesh_directory as md
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        scope="a"*64
+        body=b"synthetic approved public chain bytes"
+        digest=hashlib.sha256(body).hexdigest()
+        wrong,correct=[Ed25519PrivateKey.generate() for _ in range(2)]
+        directory=md.Directory(scope)
+        directory.load_public_checkpoint(body,expected_sha256=digest)
+        with transport.make_server("127.0.0.1",0,wrong) as first, \
+             transport.make_server("127.0.0.1",0,correct,directory=directory) as second:
+            workers=[threading.Thread(target=s.serve_forever,kwargs={"poll_interval":0.05}) for s in (first,second)]
+            for worker in workers:
+                worker.start()
+            try:
+                roster={"peers":[dict(public=transport.public_hex(k),host="127.0.0.1",port=s.server_address[1])
+                                 for k,s in ((wrong,first),(correct,second))]}
+                recovered,report=md.recover_checkpoint(roster,scope=scope,expected_sha256=digest)
+                self.assertEqual(recovered,body)
+                self.assertEqual(report["attempted"],2)
+                self.assertEqual(report["failed"],1)
+                self.assertFalse(report["finality_verified"])
+                with self.assertRaises(PermissionError):
+                    md.recover_checkpoint(roster,scope=scope,expected_sha256="b"*64)
+                with self.assertRaises(PermissionError):
+                    md.validate_recovery_roster({"peers":[roster["peers"][0]]*2})
+            finally:
+                for server in (first,second):
+                    server.shutdown()
+                for worker in workers:
+                    worker.join(5)
+
     def test_version_and_no_ide_import(self):
         self.assertTrue(__version__)
         self.assertFalse(any(name=="blackchpok_ide" or name.startswith("blackchpok_ide.")

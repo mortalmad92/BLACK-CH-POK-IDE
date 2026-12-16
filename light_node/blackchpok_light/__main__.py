@@ -57,6 +57,8 @@ def main(argv=None):
                                     help="Explicit public bytes approved for sharing")
         service_parser.add_argument("--checkpoint-sha256",
                                     help="Independently verified expected public data digest")
+        service_parser.add_argument("--recovery-roster",type=Path,
+                                    help="Explicit JSON roster of up to four pinned recovery peers")
     commands.add_parser("checkpoint-fetch",help="Fetch pinned public data; no finality claim")
     commands.add_parser("mesh-lookup",help="Bounded multi-hop lookup with approved endpoint roster")
 
@@ -404,7 +406,7 @@ def main(argv=None):
                 data_dir=args.data_dir if args.command=="start" else None,
                 mesh_scope=args.mesh_scope,public_checkpoint=args.public_checkpoint,
                 public_cache_key=getattr(args,"public_cache_key",None),
-                checkpoint_sha256=args.checkpoint_sha256,emit=emit)
+                checkpoint_sha256=args.checkpoint_sha256,recovery_roster=args.recovery_roster,emit=emit)
 
         # Reject a malformed pinned identity before entering watch mode.
         import re

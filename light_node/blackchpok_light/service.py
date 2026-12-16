@@ -60,24 +60,40 @@ def default_wallet_key():
 
 
 def run_service(*,host,port,key_path=None,data_dir=None,mesh_scope=None,
-                public_checkpoint=None,checkpoint_sha256=None,public_cache_key=None,emit,stop_event=None):
+                public_checkpoint=None,checkpoint_sha256=None,public_cache_key=None,recovery_roster=None,emit,stop_event=None):
     # Validate before creating any new profile. Acquire the host lease before
     # identity initialization so concurrent starts cannot create extra keys.
     if port==LOCK_PORT:
         raise ValueError("Service port reserved for host lease")
     transport._validate_endpoint(host,port,bind=True)
     directory=None
-    if (public_cache_key is None and ((public_checkpoint is None)!=(checkpoint_sha256 is None))
-            or checkpoint_sha256 is not None and mesh_scope is None
-            or public_cache_key is not None and (key_path is not None or checkpoint_sha256 is None)):
-        raise ValueError("Explicit mesh scope, public checkpoint digest and managed cache required")
+    body=None
+    source=None
+    cache_fault=False
+    roster=None
+    checkpoint_requested=any(v is not None for v in (public_checkpoint,public_cache_key,recovery_roster))
+    if (checkpoint_requested!=(checkpoint_sha256 is not None)
+            or checkpoint_requested and mesh_scope is None
+            or public_cache_key is not None and key_path is not None):
+        raise ValueError("Explicit mesh scope, pinned checkpoint and recovery source required")
     if mesh_scope is not None:
-        from .mesh_directory import Directory,MAX_CHECKPOINT_BYTES
+        from .mesh_directory import Directory,MAX_CHECKPOINT_BYTES,validate_recovery_roster
+        from . import reward_binding as rb
+        from .file_io import read_bytes
         directory=Directory(mesh_scope)
+        if checkpoint_requested and not rb._hex(checkpoint_sha256,64):
+            raise ValueError("Pinned checkpoint digest required")
+        if recovery_roster is not None:
+            roster=rb.decode(read_bytes(recovery_roster,limit=8192))
+            validate_recovery_roster(roster)
         if public_checkpoint is not None:
-            from .file_io import read_bytes
-            body=read_bytes(public_checkpoint,limit=MAX_CHECKPOINT_BYTES)
-            directory.load_public_checkpoint(body,expected_sha256=checkpoint_sha256)
+            try:
+                candidate=read_bytes(public_checkpoint,limit=MAX_CHECKPOINT_BYTES)
+                directory.load_public_checkpoint(candidate,expected_sha256=checkpoint_sha256)
+                body,source=candidate,"LOCAL_PUBLIC_FILE"
+            except (OSError,ValueError):
+                if roster is None and public_cache_key is None:
+                    raise
     with host_lease():
         if stop_event is not None and stop_event.is_set():
             return 0
@@ -93,13 +109,37 @@ def run_service(*,host,port,key_path=None,data_dir=None,mesh_scope=None,
         if public_cache_key is not None:
             from .public_cache import PublicCache
             from .file_io import read_bytes
-            cache=PublicCache(selected_key.parent,scope=mesh_scope,
-                              key=read_bytes(public_cache_key,limit=32,private=True))
-            if public_checkpoint is None:
-                directory.load_public_checkpoint(cache.recover(checkpoint_sha256),expected_sha256=checkpoint_sha256)
-            else:
-                cache.offer(body,expected_sha256=checkpoint_sha256)
-                cache.flush_due()
+            key_bytes=read_bytes(public_cache_key,limit=32,private=True)
+            if len(key_bytes)!=32 or key_bytes==bytes(32):
+                raise ValueError("Invalid independent public cache key")
+            try:
+                cache=PublicCache(selected_key.parent,scope=mesh_scope,key=key_bytes)
+            except (OSError,ValueError):
+                # Never replace unreadable encrypted slots or change the key.
+                # A pinned peer may still recover public bytes into RAM.
+                if roster is None and body is None:
+                    raise
+                cache_fault=True
+            if cache is not None and body is None:
+                try:
+                    candidate=cache.recover(checkpoint_sha256)
+                    directory.load_public_checkpoint(candidate,expected_sha256=checkpoint_sha256)
+                    body,source=candidate,"ENCRYPTED_LOCAL_CACHE"
+                except (OSError,ValueError):
+                    if roster is None:
+                        raise
+        recovery_report=None
+        if checkpoint_requested and body is None:
+            if roster is None:
+                raise PermissionError("Pinned checkpoint unavailable; recovery source required")
+            from .mesh_directory import recover_checkpoint
+            body,recovery_report=recover_checkpoint(roster,scope=mesh_scope,expected_sha256=checkpoint_sha256,
+                stop=(stop_event.is_set if stop_event is not None else lambda:False))
+            directory.load_public_checkpoint(body,expected_sha256=checkpoint_sha256)
+            source="PINNED_PEER"
+        if cache is not None and body is not None:
+            cache.offer(body,expected_sha256=checkpoint_sha256)
+            cache.flush_due()
         options={"directory":directory} if directory is not None else {}
         with transport.make_server(host,port,key,**options) as server:
             if cache is not None:
@@ -110,6 +150,9 @@ def run_service(*,host,port,key_path=None,data_dir=None,mesh_scope=None,
                   "directory_enabled":directory is not None,
                   "peer_endpoint_storage":"RAM_ONLY","user_payload_storage":"RAM_ONLY",
                   "public_cache":"ENCRYPTED_TWO_SLOTS" if cache is not None else "RAM_ONLY",
+                  "public_cache_recovery_required":cache_fault,
+                  "checkpoint_source":source,
+                  "checkpoint_recovery":recovery_report,
                   "public_cache_min_write_interval_seconds":60,
                   "legacy_cache_files_removed":removed,
                   "public_checkpoint_sha256":checkpoint_sha256,
