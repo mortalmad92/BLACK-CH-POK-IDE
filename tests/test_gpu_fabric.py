@@ -209,6 +209,53 @@ class HybridPaymentTests(unittest.TestCase):
             self.assertEqual(result["unused_cap_micro"],unused)
             self.assertFalse(result["settlement_authorized"])
 
+    def test_measured_payment_binds_premium_and_rejects_raw_roster(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        from blackchpok_ide.gpu_measurement import Observation, PremiumQualification, measured_preview
+        fixture=self.fixture()
+        policy,inputs,_,accepted,buyer,auditor=fixture
+        def pub(key):
+            return key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex()
+        assessor=Ed25519PrivateKey.generate()
+        devices=inputs["devices"]
+        keys={}
+        observations=[]
+        for device in devices:
+            key=Ed25519PrivateKey.generate()
+            keys[device.device_id]=pub(key)
+            obs=Observation(device,"a"*64,10,False)
+            observations.append((obs,key.sign(obs.message()).hex()))
+        device=devices[0]
+        q=PremiumQualification(device.device_id,device.provider_id,device.model_digest,
+            device.backend,"b"*64,"a"*64,"text",100,10100,9000,9500,15)
+        measured=dict(inputs)
+        del measured["devices"]
+        measured.update(observations=tuple(observations),approved_keys=keys,
+            expected_challenge="a"*64,now=10,premium_offers=((q,assessor.sign(q.message()).hex()),),
+            approved_assessors={device.device_id:pub(assessor)},
+            approved_premium_caps={device.device_id:101},expected_benchmark="b"*64,workload="text")
+        plan=measured_preview(policy,**measured)["preview"]
+        self.assertNotEqual(plan["preview_digest"],fixture[2]["preview_digest"])
+        accepted=replace(accepted,preview_digest=plan["preview_digest"])
+        args=dict(expected_preview_digest=plan["preview_digest"],now=20)
+        result=self.reviewed(fixture,accepted,preview_inputs=None,measured_inputs=measured,**args)
+        self.assertEqual(result["total_reviewed_micro"],157)
+        self.assertFalse(result["spend_authorized"])
+        with self.assertRaises(PermissionError):
+            self.reviewed(fixture,accepted,**args)
+        for changes in (dict(premium_offers=()),
+                        dict(approved_premium_caps={device.device_id:102}),
+                        dict(workload="vision")):
+            with self.subTest(changes=changes), self.assertRaises(PermissionError):
+                self.reviewed(fixture,accepted,preview_inputs=None,
+                    measured_inputs=dict(measured,**changes),**args)
+        with self.assertRaises(PermissionError):
+            self.reviewed(fixture,accepted,preview_inputs=None,measured_inputs=measured,
+                **dict(args,now=9))
+        with self.assertRaises(ValueError):
+            self.reviewed(fixture,accepted,measured_inputs=measured,**args)
+
     def test_failed_fabric_has_zero_stage_cost_and_no_partial_acceptance(self):
         fixture=self.fixture()
         accepted=fixture[3]
