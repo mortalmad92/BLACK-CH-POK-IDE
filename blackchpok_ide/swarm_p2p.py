@@ -316,7 +316,7 @@ class SwarmP2PEngine:
                     from .chain_http import control_response
                     try:
                         response = control_response(self, engine_ref._control_session,
-                                                    engine_ref._relay_health)
+                                                    engine_ref._authenticated_relay_health)
                     except TimeoutError:
                         return
                     except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
@@ -486,18 +486,33 @@ class SwarmP2PEngine:
         return bool(self._running and self._server_thread is not None
                     and self._server_thread.is_alive())
 
-    def _relay_health(self) -> dict:
+    def _relay_health(self, *, include_financial=False) -> dict:
         from . import ledger_audit
         from .chain_client import HEALTH_PROTOCOL
         chain = self.node.chain
         with chain._lock:
             blocks = list(chain.blocks)
             recovery = getattr(chain, "_ledger_recovery_required", False) is True
+            wallet = chain.address if include_financial else None
+            balance = chain.balance(wallet) if include_financial and not recovery else None
         audit = ({"status": "BLOCKED", "code": "RECOVERY_REQUIRED",
                   "block_count": len(blocks), "first_block": None}
                  if recovery else ledger_audit.audit_blocks(blocks))
-        return {"protocol": HEALTH_PROTOCOL, "mode": "LOCAL_RELAY",
+        result={"protocol": HEALTH_PROTOCOL, "mode": "LOCAL_RELAY",
                 "activation_authorized": False, "audit": audit}
+        if include_financial and audit["status"]=="PASS" and blocks and wallet and balance is not None:
+            from decimal import Decimal
+            from .chain_control import validate_financial_snapshot
+            atomic=Decimal(str(balance))*100_000_000
+            if atomic.is_finite() and atomic==atomic.to_integral_value():
+                result["financial"]=validate_financial_snapshot(dict(wallet=wallet,height=len(blocks),
+                    tip=blocks[-1].block_hash,local_balance_atomic=int(atomic),finality_verified=False,
+                    available_atomic=None,reserved_atomic=None,spent_ai_atomic=None,earned_ai_atomic=None,
+                    refunded_atomic=None,pending_atomic=None))
+        return result
+
+    def _authenticated_relay_health(self):
+        return self._relay_health(include_financial=True)
 
     def stop(self) -> None:
         global ACTIVE_SWARM_ENGINE
