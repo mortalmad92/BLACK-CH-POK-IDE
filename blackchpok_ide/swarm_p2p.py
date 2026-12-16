@@ -318,6 +318,8 @@ class SwarmP2PEngine:
                         response = control_response(self, engine_ref._control_session,
                                                     engine_ref._authenticated_relay_health,
                                                     transfer_provider=engine_ref.node.chain.member_transfer_quote
+                                                    if engine_ref.relay_only else None,
+                                                    receipt_provider=engine_ref.node.chain.member_transfer_receipt
                                                     if engine_ref.relay_only else None)
                     except TimeoutError:
                         return
