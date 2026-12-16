@@ -107,3 +107,70 @@ def prepare_claim(grant,*,scope,minute,registry,expected_challenge,public_bytes,
     return FundedDeliveryClaim(scope,terms["escrow"],terms["buyer"],terms["service"],terms["wallet"],
                                terms["request"],terms["amount_micro"],commitment(terms),
                                commitment(proof),terms["expires"])
+
+
+# Separate AI rehearsal domain: no inference verification in standalone Chain.
+AI_DOMAIN="BLACKCHPOK:AI:FUNDED-REVIEW:v1"
+AI_FIELDS={"domain","scope","escrow","buyer","auditor","quote","caps","issued","expires"}
+AI_RECEIPT_FIELDS={"domain","terms","quote","acceptance","review","payouts","minute"}
+
+def _ai_amounts(values,*,allow_empty=False):
+    if type(values) is not dict or not (0 if allow_empty else 1)<=len(values)<=16:
+        raise ValueError("Invalid AI payout roster")
+    if any(not rb._hex(k,64) for k in values):
+        raise ValueError("Invalid AI payee")
+    frozen={k:economics._integer(v,1,economics.CAP) for k,v in values.items()}
+    economics._integer(sum(frozen.values()),0,economics.CAP)
+    return frozen
+
+def ai_terms(value):
+    if type(value) is not dict or set(value)!=AI_FIELDS or value["domain"]!=AI_DOMAIN:
+        raise ValueError("Invalid AI review grant")
+    if not all(rb._hex(value[k],64) for k in ("scope","escrow","buyer","auditor","quote")):
+        raise ValueError("Invalid AI grant identity")
+    caps=_ai_amounts(value["caps"])
+    if value["buyer"]==value["auditor"] or {value["buyer"],value["auditor"]}&caps.keys():
+        raise PermissionError("Separate buyer, auditor and payees required")
+    issued=economics._integer(value["issued"],0,economics.TERM_MINUTES-1)
+    economics._integer(value["expires"],issued+1,min(issued+MAX_WINDOW,economics.TERM_MINUTES))
+    return dict(value,caps=caps)
+
+def _check_signature(key,body,signature,role):
+    if not rb._hex(signature,128):
+        raise PermissionError("Missing AI review signature")
+    try:
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(key)).verify(
+            bytes.fromhex(signature),AI_DOMAIN.encode("ascii")+b":"+role.encode("ascii")+b":"+rb.canonical(body))
+    except InvalidSignature as exc:
+        raise PermissionError("Invalid AI review signature") from exc
+
+def verify_ai_grant(grant,*,scope,approved_auditor):
+    if type(grant) is not dict or set(grant)!={"body","signature"}:
+        raise ValueError("Invalid AI grant envelope")
+    terms=ai_terms(grant["body"])
+    if terms["scope"]!=scope or terms["auditor"]!=approved_auditor:
+        raise PermissionError("Wrong AI scope or independently pinned auditor")
+    _check_signature(terms["buyer"],terms,grant["signature"],"GRANT")
+    return terms
+
+def verify_ai_receipt(receipt,*,terms,minute):
+    """Check signed assertions, not semantic quality or physical independence."""
+    terms=ai_terms(terms)
+    if type(receipt) is not dict or set(receipt)!={"body","buyer_signature","auditor_signature"}:
+        raise ValueError("Invalid AI receipt envelope")
+    body=receipt["body"]
+    if type(body) is not dict or set(body)!=AI_RECEIPT_FIELDS or body["domain"]!=AI_DOMAIN+":RECEIPT":
+        raise ValueError("Invalid AI receipt body")
+    if not all(rb._hex(body[k],64) for k in ("terms","quote","acceptance","review")):
+        raise ValueError("Invalid AI receipt digests")
+    payouts=_ai_amounts(body["payouts"],allow_empty=True)
+    body=dict(body,payouts=payouts)
+    economics._integer(body["minute"],terms["issued"],terms["expires"]-1)
+    economics._integer(minute,0,economics.TERM_MINUTES-1)
+    if (body["terms"]!=commitment(terms) or body["quote"]!=terms["quote"]
+            or body["minute"]!=minute
+            or any(amount>terms["caps"].get(key,0) for key,amount in payouts.items())):
+        raise PermissionError("AI receipt outside frozen grant")
+    for role in ("buyer","auditor"):
+        _check_signature(terms[role],body,receipt[role+"_signature"],role.upper())
+    return body
