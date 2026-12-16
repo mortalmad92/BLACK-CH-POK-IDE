@@ -507,7 +507,7 @@ def _write_residence_country(value: Any) -> str:
 @dataclass
 class UISettings:
     show_mature_catalog: bool = False
-    residence_country: str = ""  # self-declared; never a legal authorization
+    residence_country: str = field(default="", repr=False)  # self-declared; not authorization
     font_family: str = ""
     font_size: int = 13
     #: Окремий масштаб ІНТЕРФЕЙСУ (панелі, підписи, чат), не коду.
@@ -1335,7 +1335,7 @@ class Settings:
             # Атомарний запис: збій живлення посеред запису не має
             # знищити налаштування користувача (див. write_json_atomic).
             payload = self.to_dict()
-            if (raise_on_error and normalise_residence_country(self.ui.residence_country)
+            if (normalise_residence_country(self.ui.residence_country)
                     and secrets.available() and not payload["ui"]["residence_country_enc"]):
                 raise OSError("Residence metadata encryption failed")
             write_json_atomic(target, payload)
