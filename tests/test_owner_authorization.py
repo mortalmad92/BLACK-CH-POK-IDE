@@ -523,7 +523,17 @@ class EncryptedOwnerSigningTests(unittest.TestCase):
     def test_encrypted_owner_transfer_signs_treasury_and_audits_ledger(self):
         chain, auth = self._operation_fixture()
         with patch.object(mesh, "find_desktop_gdrive_vault", return_value=self.cloud):
-            block = chain.transfer(recipient=chain.address, amount=1, encrypted_owner=auth)
+            with self.assertRaises(PermissionError):
+                chain.transfer(recipient=chain.address, amount=1, encrypted_owner=auth)
+            self.assertEqual(len(chain.blocks), 1)
+            wallet = json.loads(chain.wallet_path.read_text(encoding="utf-8"))
+            wallet.update(totp_confirmed=True, totp_secret=chain.totp_secret)
+            chain.wallet_path.write_text(json.dumps(wallet), encoding="utf-8")
+            with self.assertRaises(PermissionError):
+                chain.transfer(recipient=chain.address, amount=1, encrypted_owner=auth)
+            self.assertEqual(len(chain.blocks), 1)
+            block = chain.transfer(recipient=chain.address, amount=1, encrypted_owner=auth,
+                                   totp_code=mesh.compute_totp_code(chain.totp_secret))
         self.assertEqual(block.sender, mesh.OWNER_TREASURY_ADDRESS)
         self.assertTrue(block.signature.startswith("owner_ed25519:"))
         self.assertEqual(chain.validate_ledger_security(chain.blocks), (True, "OK"))
