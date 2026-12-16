@@ -127,11 +127,41 @@ def validate_transfer_quote(value, expected):
     return dict(value)
 
 
-def make_request(key: bytes, *, transfer=None) -> dict:
+def frozen_quote(value):
+    if type(value) is not dict:
+        raise ValueError("Expected frozen member quote")
+    request=validate_transfer_request({k:value.get(k) for k in
+        ("wallet","recipient","amount_micro","tip")})
+    return validate_transfer_quote(value,request)
+
+
+def validate_transfer_receipt(value, quote):
+    quote=frozen_quote(quote)
+    if (type(value) is not dict or set(value)!={"status","transaction_hash","tip",
+            "finality_verified","spend_authorized"}
+            or value["status"] not in ("PREDECESSOR_UNKNOWN","NOT_RECORDED_AT_TIP",
+                "TIP_CONSUMED_BY_OTHER_APPEND","MATCHING_LOCAL_TRANSFER")
+            or value["tip"]!=quote["tip"]
+            or value["finality_verified"] is not False or value["spend_authorized"] is not False):
+        raise ValueError("Invalid transfer reconciliation response")
+    tx=value["transaction_hash"]
+    if value["status"]=="MATCHING_LOCAL_TRANSFER":
+        if type(tx) is not str or not HEX64.fullmatch(tx) or tx==quote["tip"]:
+            raise ValueError("Invalid matching local transfer hash")
+    elif tx is not None:
+        raise ValueError("Unexpected transfer hash")
+    return dict(value)
+
+
+def make_request(key: bytes, *, transfer=None, receipt_quote=None) -> dict:
     body = {"protocol": PROTOCOL, "action": "status", "nonce": secrets.token_hex(32),
             "timestamp": int(time.time())}
+    if transfer is not None and receipt_quote is not None:
+        raise ValueError("Choose one control operation")
     if transfer is not None:
         body.update(action="transfer_quote",transfer=validate_transfer_request(transfer))
+    if receipt_quote is not None:
+        body.update(action="transfer_receipt",quote=frozen_quote(receipt_quote))
     return {"body": body, "mac": _mac(key, "REQUEST", body)}
 
 
@@ -193,14 +223,15 @@ class ControlSession:
         self._last_mono = self._mono
         self._clock_fault = False
 
-    def respond(self, request: dict, provider, *, transfer_provider=None) -> dict:
+    def respond(self, request: dict, provider, *, transfer_provider=None, receipt_provider=None) -> dict:
         if type(request) is not dict or set(request) != {"body", "mac"}:
             raise PermissionError("Invalid control request.")
         body, mac = request["body"], request["mac"]
         fields={"protocol", "action", "nonce", "timestamp"}
-        if (type(body) is not dict or set(body) not in (fields,fields|{"transfer"})
+        if (type(body) is not dict or set(body) not in (fields,fields|{"transfer"},fields|{"quote"})
                 or body["protocol"] != PROTOCOL
-                or (body["action"],"transfer" in body) not in (("status",False),("transfer_quote",True))
+                or (body["action"],"transfer" in body,"quote" in body) not in
+                   (("status",False,False),("transfer_quote",True,False),("transfer_receipt",False,True))
                 or not isinstance(body["nonce"], str) or not HEX64.fullmatch(body["nonce"])
                 or type(body["timestamp"]) is not int or not 0 <= body["timestamp"] <= 2**63-1
                 or not isinstance(mac, str) or not HEX64.fullmatch(mac)
@@ -229,6 +260,14 @@ class ControlSession:
             transfer=validate_transfer_request(body["transfer"])
             quote=validate_transfer_quote(transfer_provider(transfer),transfer)
             result={"protocol":PROTOCOL,"nonce":nonce,"quote":quote,"wallet_operations_authorized":False}
+            return {"body":result,"mac":_mac(self._key,"RESPONSE",result)}
+        if body["action"]=="transfer_receipt":
+            if receipt_provider is None:
+                raise PermissionError("Member receipt reconciliation unavailable")
+            quote=frozen_quote(body["quote"])
+            receipt=validate_transfer_receipt(receipt_provider(quote),quote)
+            result={"protocol":PROTOCOL,"nonce":nonce,"receipt":receipt,
+                    "wallet_operations_authorized":False}
             return {"body":result,"mac":_mac(self._key,"RESPONSE",result)}
         raw_health = provider()
         health = validate_health(raw_health)
@@ -261,6 +300,16 @@ def verify_response(key: bytes, request: dict, response: dict) -> dict:
         return {"status":"TRANSFER_QUOTE_ONLY","authenticated":True,
                 "quote":validate_transfer_quote(body["quote"],request["body"]["transfer"]),
                 "wallet_operations_authorized":False}
+    if request["body"].get("action")=="transfer_receipt":
+        if (type(body) is not dict or set(body)!={"protocol","nonce","receipt","wallet_operations_authorized"}
+                or body["protocol"]!=PROTOCOL or body["nonce"]!=request["body"]["nonce"]
+                or body["wallet_operations_authorized"] is not False
+                or type(mac) is not str or not HEX64.fullmatch(mac)
+                or not hmac.compare_digest(mac,_mac(key,"RESPONSE",body))):
+            raise PermissionError("Invalid transfer receipt authentication")
+        return {"status":"TRANSFER_RECONCILIATION_ONLY","authenticated":True,
+                "receipt":validate_transfer_receipt(body["receipt"],request["body"]["quote"]),
+                "wallet_operations_authorized":False}
     fields={"protocol", "nonce", "health", "wallet_operations_authorized"}
     if (type(body) is not dict or set(body) not in (fields,fields|{"financial"})
             or body["protocol"] != PROTOCOL or body["nonce"] != request["body"]["nonce"]
@@ -279,12 +328,12 @@ def verify_response(key: bytes, request: dict, response: dict) -> dict:
     return result
 
 
-def secure_status(port: int = 39930, *, transfer=None) -> dict:
+def secure_status(port: int = 39930, *, transfer=None, receipt_quote=None) -> dict:
     """No redirect, proxy, unauthenticated fallback, or transmission of the key."""
     connection = None
     try:
         key = load_session(port)
-        request = make_request(key,transfer=transfer)
+        request = make_request(key,transfer=transfer,receipt_quote=receipt_quote)
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
         connection.request("POST", PATH, body=_canonical(request),
                            headers={"Content-Type": "application/json", "Connection": "close"})
