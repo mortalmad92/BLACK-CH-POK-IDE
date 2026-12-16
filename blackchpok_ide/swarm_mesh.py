@@ -3165,7 +3165,16 @@ class BlackChpokChain:
 
     def transfer(self, *, recipient: str, amount: float, totp_code: str = "",
                  encrypted_owner: tuple[str, str, str] | None = None,
-                 owner_treasury: bool = False) -> ChpokBlock:
+                 owner_treasury: bool = False, expected_quote: dict | None = None) -> ChpokBlock:
+        if expected_quote is not None:
+            from .chain_control import validate_transfer_quote, validate_transfer_request
+            if type(expected_quote) is not dict:
+                raise ValueError("Expected frozen member transfer quote.")
+            request=validate_transfer_request({k:expected_quote.get(k) for k in
+                ("wallet","recipient","amount_micro","tip")})
+            expected_quote=validate_transfer_quote(expected_quote,request)
+            if owner_treasury or encrypted_owner is not None:
+                raise PermissionError("Member quote cannot authorize treasury spending.")
         if type(owner_treasury) is not bool:
             raise ValueError("Explicit treasury selection must be boolean.")
         # An existing explicit encrypted-owner credential is itself a treasury
@@ -3186,6 +3195,24 @@ class BlackChpokChain:
             # enrolled authenticator and verify a code at the signing boundary.
             # This is local signer enforcement, not distributed proof of TOTP.
             snd_addr = OWNER_TREASURY_ADDRESS if treasury else self._member_signing_address()
+            if expected_quote is not None:
+                # Tip comparison and amount/fee checks share the commit lock.
+                # Never refresh a stale quote into a new debit automatically.
+                from decimal import Decimal
+                from . import ledger_audit
+                if (getattr(self,"_ledger_recovery_required",False) or not self.blocks
+                        or snd_addr!=expected_quote["wallet"] or rcp!=expected_quote["recipient"]
+                        or self.blocks[-1].block_hash!=expected_quote["tip"]
+                        or Decimal(str(amt))*1_000_000!=expected_quote["amount_micro"]
+                        or expected_quote["sufficient_local_balance"] is not True
+                        or ledger_audit.audit_blocks(self.blocks)["status"]!="PASS"):
+                    raise PermissionError("Member quote stale, invalid or insufficient.")
+                costs=self._transfer_cost(amt)
+                if any(Decimal(str(v))*1_000_000!=expected_quote[k] for v,k in
+                        zip(costs,("fee_micro","burn_micro","total_micro"))):
+                    raise PermissionError("Member quote fees changed.")
+                if Decimal(str(self.balance(snd_addr)))*100_000_000!=expected_quote["local_balance_atomic"]:
+                    raise PermissionError("Member quote balance changed.")
             active_binding = self.get_onchain_2fa_commitment(self.address)
             sender_binding = self.get_onchain_2fa_commitment(snd_addr)
             if not (self.is_2fa_confirmed() or active_binding or sender_binding):
@@ -3227,6 +3254,50 @@ class BlackChpokChain:
             self.blocks = candidate
             return blk
 
+
+    def member_transfer_receipt(self, quote):
+        """Recover a matching local ledger append; never create a transaction.
+
+        The immutable predecessor is a conservative one-shot fence. An exact
+        matching transfer may have been created independently; this is not a
+        proof that a particular RPC request or user consent caused the append.
+        """
+        from .chain_control import validate_transfer_quote,validate_transfer_request
+        from . import ledger_audit,ledger_disk
+        from decimal import Decimal
+        if type(quote) is not dict:
+            raise ValueError("Expected frozen member transfer quote.")
+        request=validate_transfer_request({k:quote.get(k) for k in
+            ("wallet","recipient","amount_micro","tip")})
+        quote=validate_transfer_quote(quote,request)
+        with self._lock:
+            if (getattr(self,"_ledger_recovery_required",False)
+                    or request["wallet"]!=self._member_signing_address()):
+                raise PermissionError("Restart and reconcile the member ledger.")
+            ledger_disk.require_current(self.chain_path,self._ledger_disk_digest)
+            if ledger_audit.audit_blocks(self.blocks)["status"]!="PASS":
+                raise PermissionError("Local ledger audit failed.")
+            state="PREDECESSOR_UNKNOWN"
+            match=None
+            for i,block in enumerate(self.blocks):
+                if block.block_hash!=request["tip"]:
+                    continue
+                state="NOT_RECORDED_AT_TIP"
+                if i+1<len(self.blocks):
+                    next_block=self.blocks[i+1]
+                    state="TIP_CONSUMED_BY_OTHER_APPEND"
+                    if (next_block.prev_hash==request["tip"] and next_block.sender==request["wallet"]
+                            and next_block.recipient==request["recipient"]
+                            and next_block.gpu_fingerprint=="TX"
+                            and all(Decimal(str(v))*1_000_000==quote[k] for v,k in
+                                    ((next_block.amount_chpok,"amount_micro"),
+                                     (next_block.fee_treasury,"fee_micro"),
+                                     (next_block.burned_chpok,"burn_micro")))):
+                        state="MATCHING_LOCAL_TRANSFER"
+                        match=next_block.block_hash
+                break
+            return dict(status=state,transaction_hash=match,tip=request["tip"],
+                        finality_verified=False,spend_authorized=False)
 
     def get_chat_fee_quote(self, sender_addr: str | None = None) -> tuple[float, int, int]:
         """Returns (effective_fee_chpok, multiplier, burst_count_last_60s) with x2/x4/x8 anti-spam escalation."""
