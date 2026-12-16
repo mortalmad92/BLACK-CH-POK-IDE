@@ -18,7 +18,7 @@ Production authorization: **not_granted**. Owner decision 2026-12-16 sets produc
 - Гілка роботи: `fix/live-case-workspace-binding-20261213`; канонічна інтеграція: `integration/design-and-blockchain`.
 - Остання база коду продукту: `8217818929f082d90b28684628d6769d3121528f`; інтегрована база: `521a8067c88a212073ae8f8768983357e03fcd48`. Пізніші checkpoint-коміти документації та інструментів передачі стану не змінюють цю базу.
 - Перевірений вихідний кандидат: `5cba1fae0874d29715132a1f80d0e4d5a34b5fc4`.
-- Digest критеріїв §1–8.1: `33026fdca2c970520d34fdf48a28079e71df17b2011fefc5d3e6702aacc21852`.
+- Digest критеріїв §1–8.1: `cced920fcabef83eed979277997cf0b262a41b7467babb719e4cd42ec870b7c7`.
 - [PR #45](https://github.com/mortalmad92/BLACK-CH-POK-IDE/pull/45): `open`.
 
 CI snapshot `521a8067c88a`: 13 successful, 0 failed, 0 cancelled, 0 pending. Observed `2026-12-13T09:41:24+00:00`. Verified integration baseline only. PR #45 candidate requires fresh CI and physical GUI retest.
