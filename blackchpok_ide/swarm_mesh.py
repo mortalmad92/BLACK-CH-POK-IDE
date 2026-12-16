@@ -3141,8 +3141,8 @@ class BlackChpokChain:
         elif not treasury:
             self._member_signing_address()
         rcp = str(recipient or "").strip()
-        if not rcp.startswith("chpok1"):
-            raise ValueError("Recipient address must start with 'chpok1'.")
+        if rcp != OWNER_TREASURY_ADDRESS and not re.fullmatch(r"chpok1[0-9a-f]{38}", rcp):
+            raise ValueError("Canonical CHPOK recipient address required.")
         amt = round(float(amount), 6)
         if not math.isfinite(amt) or amt <= 0:
             raise ValueError("Amount must be finite and positive.")
