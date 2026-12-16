@@ -29,7 +29,7 @@ from . import (autonomy, command_menu, deep_mode, deep_view, effort, markdown_vi
 from .agent import AgentEvent, AgentRunner, TURN_DISPLAY_EVENTS
 from .agent_tools import ToolRegistry
 from .config import Settings
-from . import i18n, icons, file_evidence
+from . import i18n, icons, file_evidence, response_engine
 from .chat_activity_view import (activity_from_meta, activity_to_meta,
                                  project_activity, result_group)
 from .chat_activity_ribbon import ActivityRibbon
@@ -3979,7 +3979,9 @@ class ChatPanel(tk.Frame):
             # рядком у зону над формою. Друга гілка `reasoning` нижче була
             # недосяжною — Python зупиняється на першому збігу, тож
             # `_arrow_thought` для думок не викликався взагалі.
-            self._add_reasoning(event.text)
+            thought = response_engine.clean_for_chat(event.text)
+            if thought:
+                self._add_reasoning(thought)
             pass  # SINGLE_UNIFIED_THOUGHTS_DOCK
         elif event.kind == "token":
             self._on_token(event.text)
@@ -4048,6 +4050,8 @@ class ChatPanel(tk.Frame):
             if self.runner is None or not self.runner.busy:
                 self.set_busy(False)
         elif event.kind == "done":
+            if getattr(self, "_stream_parts", None) or getattr(self, "_stream_card", None) is not None:
+                self._end_stream()
             self._refresh_attachments()
             ok = bool(event.data.get("ok", True))
             self._finish_work_log(ok=ok)
@@ -4118,8 +4122,8 @@ class ChatPanel(tk.Frame):
         if not self._stream_dirty:
             return
         self._stream_dirty = False
-        text = "".join(self._stream_parts)
-        thought = "".join(self._stream_reasoning)
+        text = response_engine.stream_preview("".join(self._stream_parts))
+        thought = response_engine.stream_preview("".join(self._stream_reasoning))
         if thought:
             log = self._work_log()
             if log is not None:
@@ -4185,10 +4189,9 @@ class ChatPanel(tk.Frame):
             return
         self._scroll_to_end()
 
-    def _end_stream(self, final_text: str = "") -> str:
-        """Завершити стрім: прибрати тимчасову картку й віддати повний текст."""
-        collected = "".join(self._stream_parts)
-        text = (final_text or collected).strip()
+    def _end_stream(self, final_text: str | None = None) -> str:
+        """Discard provisional stream; only the final event may supply an answer."""
+        text = response_engine.clean_for_chat(final_text) if final_text is not None else ""
         self._stream_parts.clear()
         self._stream_reasoning.clear()
         self._stream_dirty = False
@@ -4226,6 +4229,12 @@ class ChatPanel(tk.Frame):
         картці аналізу**: саме так на скріншоті видно думки агента між
         згортаними блоками.
         """
+        text = response_engine.clean_for_chat(text)
+        # An empty sanitized final is authoritative; never resurrect raw
+        # stream chunks or persist them into chat history.
+        if not text:
+            self._end_stream("")
+            return
         if not final and self.deep_active():
             self._deep_narration(text)
             self.transcript.add(f"\n{ROLE_AGENT}\n{text}\n")

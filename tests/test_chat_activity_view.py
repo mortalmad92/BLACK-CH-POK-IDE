@@ -161,3 +161,33 @@ class ChatActivityViewTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+class ChatProtocolPresentationTests(unittest.TestCase):
+    def test_partial_protocol_never_visible_during_stream(self):
+        from blackchpok_ide.response_engine import stream_preview
+        for call in ('{"name":"unknown","arguments":{"path":"x"}}',
+                     '<tool_call>{"name":"read_file","arguments":{}}</tool_call>',
+                     '[TOOL_CALLS]read_file[ARGS]{"path":"x"}',
+                     '<|DSML| invoke name="read_file">'):
+            full = "Перевіряю. " + call
+            for end in range(len("Перевіряю. ") + 1, len(full) + 1):
+                self.assertEqual(stream_preview(full[:end]), "Перевіряю.")
+
+    def test_final_removes_protocol_but_preserves_ordinary_json(self):
+        from blackchpok_ide.response_engine import clean_for_chat
+        for raw in ('[{"name":"read_file","arguments":{}},{"name":"unknown","arguments":{}}]',
+                    '{"name":"read_file","arguments":{"path":"x"',
+                    '{"protocol":"blackchpok.tool/v1","ok":true,"output":"internal"}',
+                    '<tool_call>{"name":"read_file","arguments":{}}'):
+            self.assertEqual(clean_for_chat("Готово.\n" + raw), "Готово.")
+        for raw in ('{"arguments":["ordinary data"]}', '[{"title":"one"},{"title":"two"}]'):
+            self.assertEqual(clean_for_chat(raw), raw)
+
+    def test_empty_authoritative_answer_does_not_reuse_stream(self):
+        from types import SimpleNamespace
+        from blackchpok_ide.chat_panel import ChatPanel
+        panel = SimpleNamespace(_stream_parts=['{"name":"unknown","arguments":{}}'],
+                                _stream_reasoning=[], _stream_card=None, _stream_dirty=True)
+        self.assertEqual(ChatPanel._end_stream(panel, ""), "")
+        self.assertEqual(panel._stream_parts, [])
+
