@@ -59,6 +59,56 @@ class FundedServiceTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             fs.prepare_claim(fs.authorize(self.buyer,**dict(self.terms,wallet="chpok1"+"c"*38)),**self.options)
 
+    def ledger(self):
+        from transfer_ledger_review import TransferLedgerReview
+        return TransferLedgerReview(self.registry.directory,scope=self.scope,
+            genesis={rb.address(rb.public_hex(self.buyer)):100})
+
+    def test_reservation_competes_with_transfer_and_survives_restart(self):
+        from transfer_ledger_review import TransferLedgerReview
+        from blackchpok_light import transfer_review as tr
+        ledger=self.ledger()
+        grant=fs.authorize(self.buyer,**self.terms)
+        buyer_address=rb.address(rb.public_hex(self.buyer))
+        self.assertEqual(ledger.reserve_service(grant,minute=10)["held_micro"],25)
+        self.assertEqual(ledger.balance(buyer_address)["balance_micro"],75)
+        tx=tr.sign(self.buyer,scope=self.scope,recipient=self.address,
+            amount=75,fee=1,nonce=0,issued=10,expires=12)
+        with self.assertRaises(PermissionError):
+            ledger.submit(tx,minute=10)
+        duplicate=fs.authorize(self.buyer,**dict(self.terms,escrow="c"*64))
+        with self.assertRaises(PermissionError):
+            ledger.reserve_service(duplicate,minute=10)
+        reopened=TransferLedgerReview(self.registry.directory,scope=self.scope)
+        self.assertTrue(reopened.reserve_service(grant,minute=10)["already_recorded"])
+        options={k:v for k,v in self.options.items() if k!="scope"}
+        with self.assertRaises(PermissionError):
+            reopened.settle_service(grant,**dict(options,public_bytes=b"fake"))
+        result=reopened.settle_service(grant,**options)
+        self.assertEqual(result["paid_micro"],25)
+        self.assertFalse(result["payment_authorized"])
+        self.assertTrue(reopened.settle_service(grant,**options)["already_recorded"])
+        self.assertEqual(reopened.expire_service(grant,minute=11)["released_micro"],0)
+        self.assertEqual(reopened.balance(self.address)["balance_micro"],25)
+        self.assertEqual(reopened.balance(buyer_address)["balance_micro"],75)
+
+    def test_expired_service_refunded_once_and_never_settled(self):
+        ledger=self.ledger()
+        grant=fs.authorize(self.buyer,**self.terms)
+        buyer_address=rb.address(rb.public_hex(self.buyer))
+        options={k:v for k,v in self.options.items() if k!="scope"}
+        with self.assertRaises(PermissionError):
+            ledger.settle_service(grant,**options)
+        ledger.reserve_service(grant,minute=10)
+        with self.assertRaises(PermissionError):
+            ledger.expire_service(grant,minute=10)
+        self.assertEqual(ledger.expire_service(grant,minute=11)["released_micro"],25)
+        self.assertTrue(ledger.expire_service(grant,minute=12)["already_recorded"])
+        with self.assertRaises(PermissionError):
+            ledger.settle_service(grant,**options)
+        self.assertEqual(ledger.balance(buyer_address)["balance_micro"],100)
+        self.assertEqual(ledger.balance(self.address)["balance_micro"],0)
+
     def test_self_funding_and_unbounded_or_zero_payment_refused(self):
         for changes in (dict(service=rb.public_hex(self.buyer)),dict(wallet=rb.address(self.service))):
             with self.assertRaises(PermissionError):
