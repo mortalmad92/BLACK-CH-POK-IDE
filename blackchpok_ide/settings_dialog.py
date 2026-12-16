@@ -15,7 +15,7 @@ from . import browser_panel, cloud_agents, secrets, social, theme, voice, widget
 from . import autonomy, i18n
 from .agent import ModelProbe
 from .config import (Settings, MAX_TOKENS_LIMIT, RESIDENCE_COUNTRIES, normalise_residence_country,
-                     REGIONAL_RESEARCH_DATE, regional_research_key)
+                     REGIONAL_RESEARCH_DATE, regional_research_key, regional_privacy_research_key)
 from .llm_client import KNOWN_ENDPOINTS
 
 LOG = __import__("logging").getLogger("blackchpok.settings")
@@ -818,9 +818,13 @@ class SettingsDialog(tk.Toplevel):
         notice.grid(row=row+2, column=0, columnspan=2, sticky="w", pady=(6, 4))
         def refresh_notice(*_args):
             notice.configure(text=i18n.tr(regional_research_key(self.residence_var.get()))
+                             + "\n\n" + i18n.tr(regional_privacy_research_key(self.residence_var.get()))
                              + "\n" + i18n.tr("settings.region_law_date", date=REGIONAL_RESEARCH_DATE))
         self.residence_var.trace_add("write", refresh_notice)
         refresh_notice()
+        ttk.Label(frame, text=i18n.tr("privacy.audit_status"), wraplength=420,
+                  justify="left", style="Dim.TLabel").grid(
+            row=row+3, column=0, columnspan=2, sticky="w", pady=(6, 4))
         return frame
 
     # ── розділи програми ───────────────────────────────────────────────────
