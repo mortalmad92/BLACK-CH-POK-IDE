@@ -787,6 +787,15 @@ class SettingsDialog(tk.Toplevel):
         self.restore_var = tk.BooleanVar(value=self.settings.ui.restore_session)
         ttk.Checkbutton(frame, text="Відновлювати відкриті вкладки при старті", variable=self.restore_var).grid(
             row=row, column=1, sticky="w", padx=(10, 0), pady=4)
+        row += 1
+        self.mature_catalog_var = tk.BooleanVar(
+            value=getattr(self.settings.ui, "show_mature_catalog", False) is True)
+        ttk.Checkbutton(frame, text=i18n.tr("settings.mature_catalog"),
+                        variable=self.mature_catalog_var).grid(
+            row=row, column=0, columnspan=2, sticky="w", pady=(12, 4))
+        ttk.Label(frame, text=i18n.tr("settings.mature_catalog_note"),
+                  wraplength=420, style="Dim.TLabel").grid(
+            row=row+1, column=0, columnspan=2, sticky="w", pady=(0, 4))
         return frame
 
     # ── розділи програми ───────────────────────────────────────────────────
@@ -1873,6 +1882,8 @@ class SettingsDialog(tk.Toplevel):
         s.ui.show_line_numbers = bool(self.numbers_var.get())
         s.ui.highlight_current_line = bool(self.current_line_var.get())
         s.ui.restore_session = bool(self.restore_var.get())
+        if hasattr(self, "mature_catalog_var"):
+            s.ui.show_mature_catalog = self.mature_catalog_var.get() is True
         s.ui.theme = "light" if self.theme_combo.current() == 1 else "dark"
         s.ui.normalise()
 
