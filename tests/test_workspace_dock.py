@@ -707,6 +707,27 @@ class WorkspaceDockTests(unittest.TestCase):
         self.assertTrue(any(not ok and "non-overlap" in detail
                             for ok, detail in ui_diagnostics.audit_header_geometry(host)))
 
+    def test_inline_activity_is_owned_by_message_and_reuses_one_widget(self):
+        from blackchpok_ide import theme
+        from blackchpok_ide.chat_panel import ChatPanel
+        from blackchpok_ide.chat_activity_view import project_activity
+
+        theme.Theme(self.root)
+        content = tk.Frame(self.root)
+        content.pack(fill="x")
+        card = SimpleNamespace(content=content)
+        first = project_activity([{"name": "read_file", "ok": None}])
+        second = project_activity([{"name": "read_file", "ok": True}])
+        ChatPanel._show_inline_activity(None, card, first)
+        ribbon = card._inline_activity_ribbon
+        self.assertIs(ribbon.master.master, content)
+        ChatPanel._show_inline_activity(None, card, second)
+        self.assertIs(card._inline_activity_ribbon, ribbon)
+        self.assertEqual(len(content.winfo_children()), 1)
+        self.assertEqual(ribbon._view, second)
+        content.destroy()
+        self.assertTrue(ribbon._closed)
+
     def test_activity_ribbon_preserves_tk_root_lookup_and_language_events(self):
         from unittest.mock import patch
         from blackchpok_ide import i18n, theme
