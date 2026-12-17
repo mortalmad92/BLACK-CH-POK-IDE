@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-17T23:46:13Z",
-  "last_code_sha": "f203efdfd4f9a6ed6f429caf784900a0ace3a65c",
+  "updated_at": "2026-12-17T23:52:40Z",
+  "last_code_sha": "5a7dbbefb13eef0a225f7101b51a4608c0bd26a2",
   "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
@@ -4625,6 +4625,29 @@
       "rust_puzzles": [
         "point-edit"
       ]
+    },
+    {
+      "id": "point-runtime-banner-5a7dbbe",
+      "kind": "implementation",
+      "subject_sha": "5a7dbbefb13eef0a225f7101b51a4608c0bd26a2",
+      "subject_tree_sha": "2c29f31c22b6db0fd2b15dcd8d7c8532b729e450",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/5a7dbbefb13eef0a225f7101b51a4608c0bd26a2",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-06",
+        "QA-01",
+        "RUST-RUNTIME-MIGRATION"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Source-only CLI diagnostic change; no active Rust adapter.",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T23:52:40Z",
+      "summary": "Startup banner reports Point Edit Python or validated adapter-selected Rust, with unknown on reporting failure. Added two regression methods for active, inactive and unknown states; CI not verified. No Rust activation or main publication.",
+      "checks": []
     }
   ],
   "requirements": [
@@ -6565,8 +6588,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Point Edit only: finish macOS exact-core CI; reuse owner Windows and hosted Windows/Linux evidence. Evaluate PyO3/Maturin against one bounded versioned IPC, review/pin needed dependencies via Guardian, implement one adapter and verify Python public API parity, same-machine CPU/RAM/latency, local/scoped callers, packaging and rollback before isolated main publication. Reuse oracle and benchmark for incremental Migration Engine; defer external converters and later puzzles until current acceptance.",
-      "blocker": "Physical Windows transcript and exact-tree hosted Windows/Linux differential tests passed (7489 cases per run). macOS queued; native adapter, performance and integration acceptance remain open; no migration credit.",
+      "next_action": "Point Edit only: finish macOS exact-core CI; reuse owner Windows and hosted Windows/Linux evidence. Select one reviewed PyO3/Maturin or bounded IPC adapter, expose actual runtime_backend status, verify parity, same-machine performance, callers, packaging and rollback. Build isolated dependency-closed candidate against live main after safe handoff of existing rolling recipe; automatically publish immediately after exact acceptance, verify ref and credit, without another owner reminder. Do not begin the next puzzle first.",
+      "blocker": "Physical Windows and hosted Windows/Linux differential tests passed (7489 cases per run). macOS queued; adapter, benchmark, packaging and isolated main acceptance open. Main 12f4659 lacks Rust and Python Point Edit paths; existing workspace rolling recipe pending. Startup banner added, its regression CI unverified. No migration credit.",
       "evidence_ids": [
         "ci-point-baseline-8421e5b",
         "ci-point-baseline-18aa7dc",
@@ -6576,7 +6599,8 @@
         "point-performance-baseline-f4b477f",
         "point-rust-candidate-f203efd",
         "point-rust-physical-windows-f0c265c",
-        "point-rust-ci-3af6032"
+        "point-rust-ci-3af6032",
+        "point-runtime-banner-5a7dbbe"
       ],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -6595,7 +6619,9 @@
         "rust/point_edit.rs",
         "Cargo.toml",
         "Cargo.lock",
-        ".github/workflows/rust-point-edit.yml"
+        ".github/workflows/rust-point-edit.yml",
+        "blackchpok_ide/cli_logger.py",
+        "tests/test_runtime_logging.py"
       ]
     }
   ],
@@ -6944,7 +6970,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "9475a0419fab9b5ed8800c3e8eb6ba2c96f0e592",
+    "expected_ref": "5a7dbbefb13eef0a225f7101b51a4608c0bd26a2",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
