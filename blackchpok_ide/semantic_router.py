@@ -213,13 +213,14 @@ _READ_FILES = frozenset({
     "read_file", "search_text", "find_files", "list_dir", "project_tree",
     "project_search", "review_code", "db_schema", "python_check", "rag_search",
     "git_status", "git_diff", "git_remote_info", "self_diagnose", "index_project",
+    "isolated_python_tests",
 })
 _WRITE_FILES = frozenset({
     "write_file", "edit_file", "append_file", "delete_file", "create_file", "apply_patch",
     "self_repair", "create_skill", "create_tool", "index_project", "hub_download_model",
 })
 _COMMANDS = frozenset({"run_command", "terminal_run", "app_start", "app_stop",
-                       "app_restart", "run_tests", "install_package"})
+                       "app_restart", "run_tests", "install_package", "isolated_python_tests"})
 _NETWORK = frozenset({
     "search_web", "fetch_url", "web_open", "web_api", "ask_free_ai", "internet_status",
     "hub_search_models", "hub_download_model", "publish_social", "git_publish",
@@ -253,7 +254,7 @@ def blocked_action(restrictions: frozenset[Restriction], name: str, *,
         return "restricted_capability_unknown"
     rules = (
         (Restriction.NO_COMMANDS, name in _COMMANDS or is_test),
-        (Restriction.NO_TESTS, is_test or name == "run_tests"),
+        (Restriction.NO_TESTS, is_test or name in {"run_tests", "isolated_python_tests"}),
         (Restriction.NO_READ_FILES, name in _READ_FILES),
         (Restriction.NO_WRITE_FILES, name in _WRITE_FILES),
         (Restriction.NO_MODIFY_EXISTING, name in _WRITE_FILES and existing),

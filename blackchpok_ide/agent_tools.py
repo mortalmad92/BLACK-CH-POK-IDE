@@ -344,6 +344,7 @@ class ToolRegistry:
             "git_publish": self.git_publish,
             "project_tree": self.project_tree,
             "python_check": self.python_check,
+            "isolated_python_tests": self.isolated_python_tests,
             # ── контекст на вимогу: модель сама каже, скільки їй треба ──────
             "request_context": self.request_context,
             # ── саморемонт IDE (перевірка й лікування самого застосунку)
@@ -1240,6 +1241,21 @@ class ToolRegistry:
         language = ("JavaScript" if suffix in agent_runtime.JS_SUFFIXES
                     else "JSON" if suffix == ".json" else "Python")
         return f"{path}: синтаксис ок ({language}, без виконання коду)"
+
+    def isolated_python_tests(self, files: list[str], test_file: str, *, stop=None) -> ToolResult:
+        """Fixed, separately approved container test; never run project code on host."""
+        from . import guardian_sandbox
+        if not guardian_sandbox.project_tests_available():
+            return ToolResult(False, "Guardian: isolated project tests unavailable; no host fallback.",
+                              Code.PERMISSION_DENIED.value, details={"not_executed": True})
+        ok, output, details = guardian_sandbox.run_python_snapshot(
+            self.root, files, test_file, stop=stop)
+        if not details:
+            return ToolResult(False, output, Code.VALIDATION_FAILED.value)
+        summary = ("Isolated unittest snapshot: " + test_file +
+                   f" | exit={details['exit_code']}\n" + output)
+        return ToolResult(ok, summary, Code.OK.value if ok else Code.COMMAND_FAILED.value,
+                          details=details)
 
     # ── саморемонт IDE ─────────────────────────────────────────────────────
     #: Шлях до власного пакета — щоб ``self_diagnose`` знав, ЩО перевіряти.
@@ -2623,6 +2639,19 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {"path": {"type": "string"}},
                 "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "isolated_python_tests",
+            "description": "Run one unittest module in an operator-approved isolated container. Explicit Python files only (32 files, 64 KiB total). No shell, host execution, dependencies or network. Verifies only the selected snapshot.",
+            "parameters": {
+                "type": "object",
+                "properties": {"files": {"type": "array", "items": {"type": "string"}},
+                               "test_file": {"type": "string"}},
+                "required": ["files", "test_file"],
             },
         },
     },

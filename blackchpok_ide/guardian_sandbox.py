@@ -28,6 +28,12 @@ _MAX_SNAPSHOT_BYTES = 64 * 1024
 _MAX_SNAPSHOT_FILES = 32
 
 
+def project_tests_available() -> bool:
+    """Configuration admission only; physical backend preflight is still mandatory."""
+    return bool(_TESTS_APPROVED and _CONFIG[2] == "1" and all(_CONFIG[:2])
+                and not _UNCERTAIN)
+
+
 def run_python_snapshot(root, files, test_file, *, stop=None):
     """Run one explicit unittest module in a disposable, approved container.
 
@@ -46,7 +52,7 @@ def run_python_snapshot(root, files, test_file, *, stop=None):
     def refusal(message):
         return False, message, {}
 
-    if not _TESTS_APPROVED or _CONFIG[2] != "1" or not all(_CONFIG[:2]) or _UNCERTAIN:
+    if not project_tests_available():
         return refusal("Guardian: isolated project tests not approved or unavailable; no host fallback.")
     if stop is not None and not callable(stop):
         return refusal("Guardian: invalid cancellation callback.")
@@ -90,6 +96,8 @@ def run_python_snapshot(root, files, test_file, *, stop=None):
     if not ok:
         return refusal(output)
     try:
+        if stop is not None and stop():
+            return refusal("Guardian: isolated test result canceled.")
         result = json.loads(output)
         if (type(result) is not dict or set(result) != {"protocol", "exit_code", "output"}
                 or result["protocol"] != "python-unittest-snapshot-v1"
@@ -99,8 +107,18 @@ def run_python_snapshot(root, files, test_file, *, stop=None):
     except (TypeError, ValueError):
         return refusal("Guardian: isolated test result invalid; no success evidence.")
     code = result["exit_code"]
+    # Do not present results for stale source bytes as current verification.
+    try:
+        for name, digest in revisions.items():
+            if stop is not None and stop():
+                return refusal("Guardian: isolated test result canceled.")
+            current = read_bounded_bytes(root / name, root, limit=_MAX_SNAPSHOT_BYTES)
+            if hashlib.sha256(current).hexdigest() != digest:
+                return refusal("Guardian: tested snapshot differs from current workspace; rerun required.")
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return refusal("Guardian: current snapshot could not be verified.")
     details = {"isolated": True, "snapshot_sha256": revisions, "exit_code": code,
-               "test_file": test_file}
+               "test_file": test_file, "snapshot_current": True}
     return code == 0, secrets.redact(result["output"]), details
 
 

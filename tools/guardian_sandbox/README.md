@@ -30,6 +30,11 @@ container. Empty and wholly skipped suites do not count as success. No host exec
 automatic file discovery is allowed. Results carry hashes of the copied files,
 not a claim that the live workspace or full project was tested.
 
-The current implementation is a bounded host API, not yet a model-facing
-tool. A successful child exit is not proof that untrusted test code is honest.
-Physical container isolation and end-to-end acceptance remain required.
+The agent exposes the fixed `isolated_python_tests(files, test_file)` tool
+only when project test configuration is approved. Explicit no-test/no-command
+and read-only restrictions remain enforced. The tool does not accept a shell
+command or model-supplied cancellation callback. The host compares selected
+file hashes after the run and refuses stale evidence. A selected test snapshot
+does not satisfy a generic shell/build command requirement. A successful
+child exit is not proof that untrusted test code is honest. Physical
+container isolation and end-to-end acceptance remain required.

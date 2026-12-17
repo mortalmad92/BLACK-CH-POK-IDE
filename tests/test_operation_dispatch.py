@@ -151,6 +151,45 @@ class OperationDispatchTests(unittest.TestCase):
         router.schema_for.assert_not_called()
         self.assertEqual(self.runner._operation_session.summary()["confirmed"], 0)
 
+    def test_unattended_isolated_test_respects_approval_and_no_test_constraint(self):
+        from blackchpok_ide import guardian_sandbox, semantic_router
+        self.runner._operation_context = replace(self.context, unattended=True)
+        args = {"files": ["test_calc.py"], "test_file": "test_calc.py"}
+        with patch.object(guardian_sandbox, "project_tests_available", return_value=False), \
+             patch.object(guardian_sandbox, "run_python_snapshot") as run:
+            self.assertFalse(self.runner.call_tool("isolated_python_tests", args).ok)
+            run.assert_not_called()
+        with patch.object(guardian_sandbox, "project_tests_available", return_value=True), \
+             patch.object(guardian_sandbox, "run_python_snapshot") as run, \
+             patch.object(self.runner, "_active_restrictions",
+                          return_value=frozenset({semantic_router.Restriction.NO_TESTS})):
+            self.assertFalse(self.runner.call_tool("isolated_python_tests", args).ok)
+            run.assert_not_called()
+
+    def test_unattended_isolated_test_dispatch_has_host_cancellation_and_no_shell(self):
+        from blackchpok_ide import guardian_sandbox
+        self.runner._operation_context = replace(self.context, unattended=True)
+        args = {"files": ["test_calc.py"], "test_file": "test_calc.py"}
+        details = {"isolated": True, "snapshot_current": True, "exit_code": 0,
+                   "snapshot_sha256": {"test_calc.py": "a" * 64}, "test_file": "test_calc.py"}
+        with patch.object(guardian_sandbox, "project_tests_available", return_value=True), \
+             patch.object(guardian_sandbox, "run_python_snapshot",
+                          return_value=(True, "fixture", details)) as run, \
+             patch.object(self.runner.registry, "run_command") as shell:
+            result = self.runner.call_tool("isolated_python_tests", args)
+            self.assertTrue(result.ok, result.output)
+            self.assertEqual(result.details, details)
+            stop = run.call_args.kwargs["stop"]
+            self.assertFalse(stop())
+            self.runner._cancel.set()
+            self.assertTrue(stop())
+            shell.assert_not_called()
+        self.assertEqual(self.runner._operation_session.summary()["confirmed"], 0)
+        # A selected snapshot is not a generic successful build/shell command.
+        evidence = task_lifecycle.collect([SimpleNamespace(
+            name="isolated_python_tests", arguments=args, ok=True, details=details, code="ok")])
+        self.assertEqual(evidence.successful_commands, 0)
+
     def test_unattended_full_alias_cannot_write_outside_workspace(self):
         self.runner._operation_context = replace(self.context, unattended=True)
         self.runner.permission_mode = "unrestricted"

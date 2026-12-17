@@ -304,6 +304,13 @@ _NOTES: dict[str, dict[str, Any]] = {
         "failure_modes": ("непідтримуваний формат або відсутній Node.js → перевірка недоступна",),
         "example": {"path": "calc.py"},
     },
+    "isolated_python_tests": {
+        "purpose": "ізольований unittest вибраного знімка Python-файлів",
+        "category": "exec", "risk": RISK_READ_ONLY, "parallel_safe": False,
+        "side_effects": "тимчасовий контейнер; без змін робочої теки",
+        "timeout": 90.0, "retries": 0,
+        "example": {"files": ["calc.py", "test_calc.py"], "test_file": "test_calc.py"},
+    },
     "self_diagnose": {
         "purpose": ("перевірити саму IDE: файли стану, синтаксис власних "
                     "модулів, робочу теку, реєстр інструментів"),

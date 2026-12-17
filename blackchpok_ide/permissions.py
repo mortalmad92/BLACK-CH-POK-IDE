@@ -197,7 +197,7 @@ def inside(path: Path | str, root: Path | str) -> bool:
 # Only scoped primitives; existing Guardian checks remain mandatory.
 UNATTENDED_TOOLS = frozenset({
     "read_file", "list_dir", "search_text", "find_files", "project_tree",
-    "git_branches", "git_read_revision", "python_check",
+    "git_branches", "git_read_revision", "python_check", "isolated_python_tests",
     "write_file", "edit_file", "append_file",
     "find_tools", "load_tools", "run_tool", "request_context",
 })
@@ -234,6 +234,11 @@ def check_tool(
         if active != FULL:
             return Decision(False, "Desktop Control requires full mode and explicit host grant.")
         return Decision(True)  # DesktopSession independently enforces human review.
+    if name == "isolated_python_tests":
+        from . import guardian_sandbox
+        if active == READ_ONLY or not guardian_sandbox.project_tests_available():
+            return Decision(False, "Guardian: isolated project testing not approved.")
+        return Decision(True)
     if name in READ_TOOLS:
         return Decision(True)
 

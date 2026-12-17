@@ -3675,7 +3675,10 @@ class AgentRunner:
         зникнути з поля зору моделі — він лише перестає займати місце
         повною схемою.
         """
-        schemas = list(TOOL_SCHEMAS)
+        from . import guardian_sandbox
+        schemas = [schema for schema in TOOL_SCHEMAS
+                   if schema["function"]["name"] != "isolated_python_tests"
+                   or guardian_sandbox.project_tests_available()]
         if getattr(getattr(self, "_operation_context", None), "unattended", False) is True:
             # Do not enumerate remote or user-defined capabilities for a local
             # unattended turn. The dispatch gate remains authoritative.
@@ -4086,7 +4089,8 @@ class AgentRunner:
         return semantic_router.blocked_action(
             restrictions, name,
             existing=is_write and self._target_exists(data),
-            is_test=name in permissions.EXEC_TOOLS and self._looks_like_test_run(data),
+            is_test=(name == "isolated_python_tests"
+                     or name in permissions.EXEC_TOOLS and self._looks_like_test_run(data)),
         )
 
     def _target_exists(self, data: dict[str, Any]) -> bool:
@@ -4569,6 +4573,14 @@ class AgentRunner:
     def _dispatch_tool(self, name: str, data: dict[str, Any], *,
                        approved_command: str | None = None) -> ToolResult:
         """Dispatch an already permission-checked and, when needed, claimed action."""
+        if name == "isolated_python_tests":
+            if set(data) != {"files", "test_file"}:
+                return ToolResult(False, "Guardian: expected explicit files and test_file only.",
+                                  tool_protocol.Code.INVALID_ARGUMENTS.value,
+                                  details={"not_executed": True})
+            return self.registry.isolated_python_tests(
+                data["files"], data["test_file"],
+                stop=lambda: self._cancel.is_set() or not self._turn_runtime_current())
         if name == "publish_social":
             return self._publish_social(data)
         if name == "list_skills":
