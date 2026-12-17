@@ -4826,15 +4826,21 @@ class BlackChpokIDE(tk.Tk):
         if session is None:
             return False
         try:
-            self.chat_store.store_context(chat_id, session.snapshot())
+            guard = getattr(self.agent, "_skill_context_restricted", None)
+            if callable(guard):
+                guard()
+            if not self.chat_store.store_context(chat_id, session.snapshot()):
+                return False
             # Стан розуміння завдання — окремо: він переживає перезапуск і
             # саме він не дає агентові перепитувати вже пояснене.
             state = getattr(self.agent, "state", None)
             if state is not None:
-                self.chat_store.store_state(chat_id, state.to_dict())
+                if not self.chat_store.store_state(chat_id, state.to_dict()):
+                    return False
             # Хроніка довгого чату: те, що вже вийшло з вікна моделі.
             # Без неї після перезапуску довгий чат втрачає початок розмови.
-            self._save_chat_digest(chat_id)
+            if not self._save_chat_digest(chat_id):
+                return False
         except Exception:  # noqa: BLE001 - перемикання не має ламати контекст
             LOG.warning("Не вдалось зберегти контекст чату %s", chat_id,
                         exc_info=True)
@@ -4886,6 +4892,9 @@ class BlackChpokIDE(tk.Tk):
         try:
             self.agent.state = conversation.ConversationState.from_dict(
                 self.chat_store.load_state(chat_id))
+            guard = getattr(self.agent, "_skill_context_restricted", None)
+            if callable(guard):
+                guard()
         except Exception:  # noqa: BLE001
             LOG.debug("Стан чату не відновлено", exc_info=True)
             self.agent.state = conversation.ConversationState()

@@ -273,6 +273,66 @@ class GuardianTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             skill_read_snapshot(self.root, {"path": "fixture.txt"})
 
+    def test_skill_context_survives_serialization_and_refuses_remote_route(self):
+        from types import SimpleNamespace
+        from blackchpok_ide.agent import AgentRunner
+        from blackchpok_ide.conversation import ConversationState
+        runner = AgentRunner.__new__(AgentRunner)
+        runner.state = ConversationState()
+        runner.session = SimpleNamespace(messages=[{"role": "tool", "name": "read_skill",
+            "content": "synthetic reference"}])
+        self.assertFalse(runner._skill_model_allowed("https://example.invalid/v1"))
+        restored = ConversationState.from_dict(runner.state.to_dict())
+        self.assertTrue(restored.guardian_skill_exposed)
+        another = AgentRunner.__new__(AgentRunner)
+        another.state = restored
+        another.session = SimpleNamespace(messages=[])
+        self.assertFalse(another._skill_model_allowed("http://localhost:8080/v1"))
+        self.assertTrue(another._skill_model_allowed("native://blackchpok"))
+        self.assertTrue(another._guardian_skill_exposed)
+
+    def test_skill_context_never_archives_or_learns_shared_data(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide.agent import AgentRunner
+        from blackchpok_ide.conversation import ConversationState
+        runner = AgentRunner.__new__(AgentRunner)
+        runner.state = ConversationState(guardian_skill_exposed=True)
+        runner.session = SimpleNamespace(messages=[])
+        runner.memory_bridge = Mock()
+        runner.learning = Mock()
+        runner._archive_to_rag = Mock()
+        runner._emit = Mock()
+        rows = [{"role": "assistant", "content": "synthetic derived reference"}]
+        self.assertFalse(runner._archive_context_block(rows, completed=False))
+        self.assertFalse(runner._archive_context_block(rows, completed=True))
+        runner._remember_outcome(ok=True)
+        runner._learn_from_turn(ok=True)
+        runner._learn_web_text("fixture", "fixture")
+        runner._learn_from_web([])
+        runner._recall_memory("fixture")
+        runner._recall_lessons("fixture")
+        self.assertEqual(runner.memory_bridge.mock_calls, [])
+        self.assertEqual(runner.learning.mock_calls, [])
+        runner._archive_to_rag.assert_not_called()
+
+    def test_remote_skill_catalog_and_read_denied_before_dispatch(self):
+        import threading
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide.agent import AgentRunner
+        runner = AgentRunner.__new__(AgentRunner)
+        runner._turn_runtime_current = lambda: True
+        runner._cancel = threading.Event()
+        runner.tools_enabled = True
+        runner._turn_runtime_selection = SimpleNamespace(base_url="https://example.invalid")
+        runner._dispatch_tool = Mock()
+        for name in ("list_skills", "read_skill"):
+            result = runner.call_tool(name, {"name": "fixture"})
+            self.assertFalse(result.ok)
+            self.assertTrue(result.details["not_executed"])
+        runner._dispatch_tool.assert_not_called()
+
     def test_raw_read_and_search_do_not_expose_skill_content(self):
         from blackchpok_ide.agent_tools import ToolRegistry, ToolError
         registry = ToolRegistry(self.root)

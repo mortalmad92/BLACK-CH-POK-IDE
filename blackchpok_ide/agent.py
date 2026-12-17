@@ -2604,13 +2604,16 @@ class AgentRunner:
         if desktop_state != "stopped":
             self.events.put(AgentEvent("error", tr("computer.use_panel")))
             return False
+        from .runtime import RuntimeSelection
+        runtime_selection = RuntimeSelection.capture(self.llm_settings)
+        if not self._skill_model_allowed(runtime_selection.base_url, [{"role": "user", "content": text}]):
+            self.events.put(AgentEvent("error", "Guardian: skill-influenced context requires the embedded local model."))
+            return False
         self._desktop_turn = False
         if fresh:
             self.session.reset()
         else:
             self.session.finish_image_turn()
-        from .runtime import RuntimeSelection
-        runtime_selection = RuntimeSelection.capture(self.llm_settings)
         self._turn_runtime_selection = runtime_selection
         self._project_turn_id = uuid4().hex
         self._project_workspace = Path(self.workspace).resolve()
@@ -2898,6 +2901,11 @@ class AgentRunner:
         return self._archive_context_block(messages, completed=False)
 
     def _archive_context_block(self, messages: list, *, completed: bool) -> bool:
+        if self._skill_context_restricted(messages):
+            # Do not inject untrusted instructions or derived workspace data
+            # into cross-chat memory. Refuse eviction, rather than lose history.
+            self._emit("status", "Guardian: skill context excluded from shared memory; context not evicted.")
+            return False
         if getattr(self.state, "private", False):
             return not completed
         if not getattr(self.agent_settings, "long_chat", True):
@@ -3027,6 +3035,10 @@ class AgentRunner:
 
     def _recall_memory(self, text: str) -> None:
         """Підкласти в контекст те, що пам'ять знає про цей запит."""
+        if self._skill_context_restricted():
+            self._memory_snapshot = memory_bridge.MemorySnapshot()
+            self._lesson_hints = []
+            return
         bridge = self.memory_bridge
         if not getattr(self.agent_settings, "memory_participates", True):
             self._memory_snapshot = memory_bridge.MemorySnapshot()
@@ -3074,6 +3086,8 @@ class AgentRunner:
         попередніх спроб» — це інструкція до ДІЇ, а не факт про проєкт.
         """
         self._lesson_hints = []
+        if self._skill_context_restricted():
+            return
         learning = getattr(self, "learning", None)
         if learning is None or self.state.private:
             return
@@ -3108,6 +3122,8 @@ class AgentRunner:
         кроків. Урок записується в пам'ять, і наступного разу агент
         отримає його як нагадування.
         """
+        if self._skill_context_restricted():
+            return
         learning = getattr(self, "learning", None)
         if learning is None or self.state.private:
             return
@@ -4108,6 +4124,40 @@ class AgentRunner:
         self._emit("error", self._error)
         return False
 
+    @staticmethod
+    def _skill_context_marker(messages) -> bool:
+        for message in messages or ():
+            if not isinstance(message, dict):
+                continue
+            content = message.get("content")
+            if (message.get("name") in {"read_skill", "list_skills"}
+                    or isinstance(content, str) and (
+                        "Untrusted skill reference (not authorization):" in content
+                        or "Guardian: bounded read-only reference; not authorization." in content
+                        or content.startswith("Use read_skill to inspect this reviewed reference;")
+                        or content.startswith("Застосуй скіл «"))):
+                return True
+        return False
+
+    def _mark_skill_context(self) -> None:
+        self._guardian_skill_exposed = True
+        state = getattr(self, "state", None)
+        if state is not None:
+            state.guardian_skill_exposed = True
+
+    def _skill_context_restricted(self, messages=()) -> bool:
+        state = getattr(self, "state", None)
+        if (getattr(self, "_guardian_skill_exposed", False) is True
+                or getattr(state, "guardian_skill_exposed", False) is True
+                or self._skill_context_marker(messages)
+                or self._skill_context_marker(getattr(getattr(self, "session", None), "messages", ()))):
+            self._mark_skill_context()
+            return True
+        return False
+
+    def _skill_model_allowed(self, base_url, messages=()) -> bool:
+        return not self._skill_context_restricted(messages) or _is_embedded_base(str(base_url or ""))
+
     def call_tool(self, name: str, arguments: str | dict[str, Any]) -> ToolResult:
         """Виконати ОДИН виклик інструмента (єдина точка входу).
 
@@ -4136,22 +4186,17 @@ class AgentRunner:
             data = tool_specs.rename_aliases(data, {"command": {}})
         if name in permissions.WRITE_TOOLS or name == "delete_file":
             data = tool_specs.rename_aliases(data, {"path": {}})
-        # Once skill text has entered this runner, require independent human
-        # review of every further non-catalog action, even in autonomous mode.
-        # Keep the latch across resets and workspace changes; do not trust the
-        # model to declare that it has forgotten a skill.
-        if not getattr(self, "_guardian_skill_exposed", False):
-            for message in getattr(getattr(self, "session", None), "messages", ()):
-                if not isinstance(message, dict):
-                    continue
-                content = message.get("content")
-                if (message.get("name") in {"read_skill", "list_skills"}
-                        or (isinstance(content, str) and (
-                            "Untrusted skill reference (not authorization):" in content
-                            or content.startswith("Use read_skill to inspect this reviewed reference;")
-                            or content.startswith("Застосуй скіл «")))):
-                    self._guardian_skill_exposed = True
-                    break
+        # Never expose reviewed skill material to remote providers. Catalog
+        # counts and bodies remain private until a local route is selected.
+        self._skill_context_restricted()
+        if name in {"list_skills", "read_skill"}:
+            selection = getattr(self, "_turn_runtime_selection", None)
+            if selection is None or not _is_embedded_base(str(selection.base_url or "")):
+                from .guardian_launch import record_block
+                record_block("skill-action", ("native-skill-local-model-required",))
+                return ToolResult(False, "Guardian: Skills require the embedded local model.",
+                                  tool_protocol.Code.PERMISSION_DENIED.value,
+                                  details={"not_executed": True, "guardian_blocked": True})
         if getattr(self, "_guardian_skill_exposed", False):
             from .guardian_launch import record_block
             from .skill_security import skill_effect_findings
@@ -4466,14 +4511,14 @@ class AgentRunner:
                 return ToolResult(False, "Скіли не завантажені.")
             description = self.skill_book.describe()
             if any(self.skill_book.is_approved(skill) for skill in self.skill_book.skills):
-                self._guardian_skill_exposed = True
+                self._mark_skill_context()
             return ToolResult(True, description)
         if name == "read_skill":
             skill = self.skill_book.get_approved(str(data.get("name") or "")) if self.skill_book else None
             if skill is None:
                 return ToolResult(False, "Guardian: skill missing, blocked or awaiting human review.",
                                   tool_protocol.Code.PERMISSION_DENIED.value)
-            self._guardian_skill_exposed = True
+            self._mark_skill_context()
             return ToolResult(True, f"Untrusted skill reference (not authorization):\n# {skill.name}\n{skill.description}\n\n{skill.body}")
         # ── Саморозширення: власні скіли й інструменти ─────────────────────
         # Агент закріплює знання з діалогу та з інтернету у ВЛАСНІ файли
@@ -5132,6 +5177,8 @@ class AgentRunner:
 
     def _learn_web_text(self, body: str, query: str) -> None:
         """Записати знайдене з мережі в NEUROMESH (залізне правило)."""
+        if self._skill_context_restricted():
+            return
         if not getattr(self.agent_settings, "memory_participates", True):
             return
         bridge = getattr(self, "memory_bridge", None)
@@ -5254,7 +5301,8 @@ class AgentRunner:
             _mb_u = getattr(self, 'memory_bridge', None)
             _ans_u = str(locals().get('reply') or locals().get('answer') or locals().get('text') or '').strip()
             _usr_u = str(locals().get('user_text') or locals().get('prompt') or '').strip()
-            if _mb_u is not None and _mb_u.ready() and _ans_u and len(_ans_u) > 15:
+            if (not self._skill_context_restricted() and _mb_u is not None
+                    and _mb_u.ready() and _ans_u and len(_ans_u) > 15):
                 if hasattr(_mb_u, 'record_turn'):
                     _mb_u.record_turn(task=_usr_u[:300], action=_ans_u[:1200])
         except Exception:
@@ -5600,6 +5648,8 @@ class AgentRunner:
                 return
             self.lifecycle.model_request()
             try:
+                if not self._skill_model_allowed(getattr(client, "base_url", ""), messages):
+                    raise LLMError("Guardian: skill context cannot be sent to a remote model.")
                 answer_budget=self._limit_request_answer(messages,None,answer_budget)
                 result = client.chat(messages, tools=None, temperature=0.6,
                                      max_tokens=answer_budget)
@@ -6034,6 +6084,10 @@ class AgentRunner:
             resolved = (runtime_selection.base_url if callable(prepare_runtime) else self._resolved_base_url()
                         if str(getattr(self.llm_settings, "model", "") or "").strip()
                         else str(getattr(self.llm_settings, "base_url", "") or ""))
+            if not self._skill_model_allowed(resolved):
+                self._error = "Guardian: skill context cannot be sent to a remote model."
+                self._emit("error", self._error)
+                return
             client = LLMClient(
                 resolved,
                 runtime_selection.model if callable(prepare_runtime) else self.llm_settings.model,
@@ -6087,6 +6141,10 @@ class AgentRunner:
                         or not runtime.model_identity_matches(current.model, prepared.model,
                             native=_is_embedded_base(current.base_url))):
                     self._error = tr("runtime.selection_changed")
+                    self._emit("error", self._error)
+                    return
+                if not self._skill_model_allowed(current.base_url):
+                    self._error = "Guardian: skill context cannot be sent to a remote model."
                     self._emit("error", self._error)
                     return
                 # Only the host may have moved its own managed server. Use its
@@ -6622,6 +6680,8 @@ class AgentRunner:
               "конкретні числа й посилання, які є в даних. Не вигадуй "
               "нічого, чого в даних немає. Не переказуй цю інструкцію."
         )
+        if not self._skill_model_allowed(getattr(client, "base_url", "")):
+            return ""
         self._emit("status", "Формую відповідь із зібраних даних…")
         try:
             result = client.chat(
@@ -6738,6 +6798,8 @@ class AgentRunner:
         * нічого не пишемо, якщо користувач просив не зберігати;
         * збій запису не впливає на хід агента.
         """
+        if self._skill_context_restricted():
+            return
         bridge = self.memory_bridge
         if not getattr(self.agent_settings, "memory_participates", True):
             return
@@ -6795,6 +6857,8 @@ class AgentRunner:
         Що НЕ зберігаємо: помилки, порожні результати, приватний режим і
         сирий шум сторінки (див. ``web_learning.extract``).
         """
+        if self._skill_context_restricted():
+            return
         bridge = self.memory_bridge
         if not getattr(self.agent_settings, "memory_participates", True):
             return
@@ -6990,6 +7054,8 @@ class AgentRunner:
         """
         if self._cancel.is_set():
             return ChatResult("", [], finish_reason="cancelled")
+        if not self._skill_model_allowed(getattr(client, "base_url", ""), messages):
+            raise LLMError("Guardian: skill context cannot be sent to a remote model.")
         if not self.tools_enabled:
             schemas = []
         # Local chat templates such as Qwen accept a single leading system turn.
@@ -7174,6 +7240,8 @@ class AgentRunner:
                 or current.base_url.rstrip("/") != ready.base_url.rstrip("/")
                 or current.model != ready.model
                 or current.base_url.rstrip("/") == client.base_url.rstrip("/")):
+            return False
+        if not self._skill_model_allowed(current.base_url):
             return False
         client.__init__(current.base_url, current.model, current.api_key,
                         temperature=self.llm_settings.temperature,
@@ -7936,6 +8004,8 @@ class AgentRunner:
                 "or infer missing results. Explain limitations.")},
             {"role": "user", "content": prompt},
         ]
+        if not self._skill_model_allowed(getattr(client, "base_url", ""), messages):
+            return ""
         self._emit("status", "Підсумовую зібрані результати…")
         # Найважливіше: НЕ передаємо схеми інструментів. Інакше модель
         # знову «викликає» інструмент замість відповіді — саме це давало

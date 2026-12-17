@@ -260,6 +260,8 @@ class ConversationState:
     #: Лічильник ходів — для traces.
     turns: int = 0
     updated_at: float = field(default_factory=time.time)
+    # Local-only trust boundary survives chat serialization and restoration.
+    guardian_skill_exposed: bool = False
 
     # ── наповнення ────────────────────────────────────────────────────────
     def observe_user_message(self, text: str, intent: Any = None) -> None:
@@ -399,6 +401,7 @@ class ConversationState:
             "pending_field": self.pending_field,
             "completed": list(self.completed),
             "private": self.private,
+            "guardian_skill_exposed": self.guardian_skill_exposed,
             "turns": self.turns,
             "updated_at": self.updated_at,
         }
@@ -413,6 +416,7 @@ class ConversationState:
         state.pending_question = str(data.get("pending_question") or "")
         state.pending_field = str(data.get("pending_field") or "")
         state.private = bool(data.get("private"))
+        state.guardian_skill_exposed = data.get("guardian_skill_exposed") is True
         for key, attr in (("constraints", "constraints"), ("files", "files"),
                           ("features", "features"), ("recent", "recent"),
                           ("completed", "completed")):
