@@ -88,6 +88,43 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertEqual(git("rev-parse", "HEAD"), head)
         self.assertEqual(git("status", "--porcelain"), "")
 
+    def test_git_object_reads_ignore_foreign_git_environment(self):
+        import os
+        import shutil
+        import subprocess
+        from unittest.mock import patch
+        from blackchpok_ide import git_repo
+        if not shutil.which("git"):
+            self.skipTest("git unavailable")
+        def init(root, branch, content):
+            root.mkdir()
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=root,
+                    stderr=subprocess.PIPE, text=True).strip()
+            git("init", "-b", branch)
+            git("config", "user.name", "Fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            (root / "a.txt").write_text(content, encoding="utf-8")
+            git("add", "a.txt")
+            git("commit", "-m", "fixture")
+            return git("rev-parse", "HEAD")
+        own, other = self.root / "own", self.root / "other"
+        oid = init(own, "own", "own data")
+        init(other, "foreign", "foreign data")
+        with patch.dict(os.environ, {"GIT_DIR": str(other / ".git"),
+                                      "GIT_WORK_TREE": str(other),
+                                      "GIT_CONFIG_COUNT": "1",
+                                      "GIT_CONFIG_KEY_0": "core.bare",
+                                      "GIT_CONFIG_VALUE_0": "true"}):
+            report = git_repo.branch_report(own)
+            self.assertIn("refs/heads/own " + oid, report)
+            self.assertNotIn("refs/heads/foreign", report)
+            value = git_repo.read_revision_file(own, "refs/heads/own",
+                                                "a.txt", expected_commit=oid)
+            self.assertTrue(value.endswith("\nown data"))
+            with self.assertRaises(git_repo.GitError):
+                git_repo.read_revision_file(own, "refs/heads/own", ".ssh/config")
+
     def test_valid_sources_in_multiple_languages(self):
         self.write("main.py", "print('Привіт, 世界')\n")
         self.write("data.json", '{"message":"こんにちは"}')

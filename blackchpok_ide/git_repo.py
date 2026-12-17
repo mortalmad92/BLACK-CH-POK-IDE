@@ -273,25 +273,52 @@ def state(folder: Path | str) -> RepoState:
                               if not tool_owned(item)])
 
 
+def _local_object_reader(folder: Path | str):
+    """Create a workspace-bound, non-network Git object reader.
+
+    No inherited Git config injection, alternate object directories from the
+    environment, replacement refs or optional index writes. Repository-local
+    metadata remains Git-managed; this is not a sandbox for hostile Git binaries.
+    """
+    root = Path(folder).resolve(strict=True)
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",
+               GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0",
+               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    def read(*args):
+        try:
+            result = subprocess.run(
+                ["git", "--no-replace-objects", "--literal-pathspecs", *args],
+                cwd=str(root), env=env, capture_output=True, timeout=LOCAL_TIMEOUT,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.TimeoutExpired):
+            raise GitError("Local Git read unavailable.") from None
+        if result.returncode != 0:
+            raise GitError("Git ref or committed object unavailable locally.")
+        return result.stdout
+    try:
+        actual = read("rev-parse", "--show-toplevel").decode("utf-8", "strict").strip()
+        if Path(actual).resolve() != root:
+            raise GitError("Select the repository root as workspace.")
+    except UnicodeError:
+        raise GitError("Git repository path is not valid UTF-8.") from None
+    return read
+
+
 def branch_report(folder: Path | str, base: str = "", target: str = "") -> str:
     """Read bounded local and cached remote refs; compare exact known branch tips.
 
     No fetch, checkout, shell, network, hooks or worktree mutations. Remote
     tracking refs are cached, not evidence of the current server state.
     """
-    root = repo_root(folder).resolve()
-    if root != Path(folder).resolve():
-        raise GitError("Select the repository root as workspace.")
+    read = _local_object_reader(folder)
     if not isinstance(base, str) or not isinstance(target, str) or bool(base) != bool(target):
         raise GitError("Provide both full branch refs or neither.")
     if len(base) > 512 or len(target) > 512:
         raise GitError("Branch ref too long.")
-    code, out, _ = _run(["for-each-ref", "--count=201", "--sort=refname",
-                         "--format=%(refname)%09%(objectname)%09%(symref)",
-                         "refs/heads/", "refs/remotes/"], cwd=root)
-    if code:
-        raise GitError("Unable to read branch references.")
-    rows = out.splitlines()
+    rows = read("for-each-ref", "--count=201", "--sort=refname",
+                "--format=%(refname)%09%(objectname)%09%(symref)",
+                "refs/heads/", "refs/remotes/").decode("utf-8", "strict").splitlines()
     refs = {}
     for row in rows[:200]:
         fields = row.split("\t")
@@ -304,15 +331,16 @@ def branch_report(folder: Path | str, base: str = "", target: str = "") -> str:
                 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", oid)):
             raise GitError("Invalid branch reference.")
         refs[name] = oid
-    code, head, _ = _run(["symbolic-ref", "--quiet", "HEAD"], cwd=root)
-    head = head.strip() if code == 0 else "(detached or unavailable)"
+    try:
+        head = read("symbolic-ref", "--quiet", "HEAD").decode("utf-8", "strict").strip()
+    except GitError:
+        head = "(detached or unavailable)"
     if base:
         if base not in refs or target not in refs:
             raise GitError("Use exact refs from the bounded branch inventory.")
-        code, counts, _ = _run(["rev-list", "--left-right", "--count",
-                                refs[base] + "..." + refs[target]], cwd=root)
-        values = counts.split()
-        if code or len(values) != 2 or not all(re.fullmatch(r"[0-9]+", n) for n in values):
+        values = read("rev-list", "--left-right", "--count",
+                      refs[base] + "..." + refs[target]).decode("ascii").split()
+        if len(values) != 2 or not all(re.fullmatch(r"[0-9]+", n) for n in values):
             raise GitError("Unable to compare branch tips.")
         return ("Comparison of local/cached tips (not live GitHub):\n"
                 f"base {base} {refs[base]}\ntarget {target} {refs[target]}\n"
@@ -341,35 +369,19 @@ def read_revision_file(folder: Path | str, ref: str, path: str, *,
     if (not isinstance(path, str) or not path or len(path) > 1024
             or "\\" in path or ":" in path
             or any(ord(ch) < 32 or ord(ch) == 127 for ch in path)
-            or any(part in ("", ".", "..", ".git") for part in path.split("/"))
+            or any(part in ("", ".", "..") or part.casefold() == ".git"
+                   or part.rstrip(" .") != part for part in path.split("/"))
             or any(looks_like_secret(part) for part in path.split("/"))
             or tool_owned(path)):
+        raise GitError("Invalid or protected repository path.")
+    from .skill_security import _sensitive_path_spelling
+    if _sensitive_path_spelling(path):
         raise GitError("Invalid or protected repository path.")
     if (type(start_line) is not int or type(end_line) is not int
             or not 1 <= start_line <= end_line <= 65536
             or end_line - start_line >= 200):
         raise GitError("Request at most 200 lines of committed text.")
-    root = Path(folder).resolve(strict=True)
-    # Do not inherit GIT_DIR, object stores, injected configuration, or other
-    # Git environment overrides. Disable lazy fetch and all network protocols.
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
-    env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",
-               GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0",
-               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
-    def read(*args):
-        try:
-            result = subprocess.run(
-                ["git", "--no-replace-objects", "--literal-pathspecs", *args],
-                cwd=str(root), env=env, capture_output=True, timeout=LOCAL_TIMEOUT,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except (OSError, subprocess.TimeoutExpired):
-            raise GitError("Local Git read unavailable.") from None
-        if result.returncode != 0:
-            raise GitError("Git ref or committed object unavailable locally.")
-        return result.stdout
-    actual_root = read("rev-parse", "--show-toplevel").decode("utf-8", "strict").strip()
-    if Path(actual_root).resolve() != root:
-        raise GitError("Select the repository root as workspace.")
+    read = _local_object_reader(folder)
     commit = read("show-ref", "--verify", "--hash", ref).decode("ascii").strip()
     if not re.fullmatch(oid_pattern, commit) or expected_commit and commit != expected_commit:
         raise GitError("Branch changed; refresh inventory before reading.")
