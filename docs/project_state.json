@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-17T17:20:04Z",
-  "last_code_sha": "c059754e7ea542fe26b008d0a1d3e2d2c1534734",
-  "source_code_sha": "ed184b3112e6eaa0f244fff83a512a7c8bd50740",
+  "updated_at": "2026-12-17T17:28:37Z",
+  "last_code_sha": "a3163eec5059b84a34bd959ee1958a9291652036",
+  "source_code_sha": "bccc7e2669e86bf11a76bd27af0fedfc90280ce1",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
   "work_branch": "STABLE",
@@ -3934,6 +3934,108 @@
       "skips": null,
       "observed_at": "2026-12-17T17:20:04Z",
       "summary": "New memory tool ownership, generic RAG filtering, knowledge retrieval and fallback/prediction regressions await matrix. No acceptance claimed."
+    },
+    {
+      "id": "ci-runtime-bccc7e2",
+      "kind": "ci",
+      "subject_sha": "bccc7e2669e86bf11a76bd27af0fedfc90280ce1",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50112674837",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-04",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Hosted Windows runtime matrix and actual synthetic desktop; not owner hardware",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-17T17:27:15Z",
+      "summary": "Five runtime matrix jobs passed, including scoped memory tools, RAG history exclusion, paged lexical fallback and prediction filtering. All 1909 tests (12 skipped), Runtime 990 (9 skipped), actual AMSI and desktop smoke 2/2.",
+      "checks": [
+        {
+          "name": "All",
+          "platform": "Windows",
+          "tests": 1909,
+          "skips": 12
+        },
+        {
+          "name": "Runtime",
+          "platform": "Windows",
+          "tests": 990,
+          "skips": 9
+        },
+        {
+          "name": "Actual WindowsDesktopSmoke",
+          "platform": "Windows",
+          "tests": 2,
+          "skips": 0
+        }
+      ]
+    },
+    {
+      "id": "point-memory-187646e",
+      "kind": "implementation",
+      "subject_sha": "187646e6592eb465ae755ffac8c3d75ca4a1da92",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/187646e6592eb465ae755ffac8c3d75ca4a1da92",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published source and authored regression tests; exact CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T17:28:37Z",
+      "summary": "NEUROMESH query-centered contiguous excerpts before token budgeting, exact offset/length and SHA-256 point recall, no graph hydration for native point read, critical rules kept whole."
+    },
+    {
+      "id": "point-rag-a3163ee",
+      "kind": "implementation",
+      "subject_sha": "a3163eec5059b84a34bd959ee1958a9291652036",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/commit/a3163eec5059b84a34bd959ee1958a9291652036",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "source"
+      ],
+      "environment": "Published source and authored regression tests; exact CI pending",
+      "outcome": "recorded",
+      "skips": null,
+      "observed_at": "2026-12-17T17:28:37Z",
+      "summary": "Native rag_search and rag_read tools return bounded indexed passages with source coordinates and exact chunk revision, local lexical search without HTTP embedding, protected paths fenced."
+    },
+    {
+      "id": "ci-runtime-a3163ee-pending",
+      "kind": "ci",
+      "subject_sha": "a3163eec5059b84a34bd959ee1958a9291652036",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50114156316",
+      "scope": [
+        "S1",
+        "IDE-04",
+        "IDE-05",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows GitHub-hosted"
+      ],
+      "environment": "Exact implementation head, pending workflow",
+      "outcome": "pending",
+      "skips": null,
+      "observed_at": "2026-12-17T17:28:37Z",
+      "summary": "Query-focused memory excerpts, revision-bound recall and point RAG tools await matrix. No physical or release acceptance claimed."
     }
   ],
   "requirements": [
@@ -3977,7 +4079,8 @@
         "ci-runtime-b3a7dd9-pending",
         "ci-runtime-fdf4903",
         "ci-runtime-e7d059f",
-        "ci-runtime-ed184b3"
+        "ci-runtime-ed184b3",
+        "ci-runtime-bccc7e2"
       ]
     },
     {
@@ -4014,7 +4117,11 @@
         "rag-archive-filter-f2f3e06",
         "knowledge-filter-64c19d3",
         "bounded-lexical-c059754",
-        "ci-runtime-c059754-pending"
+        "ci-runtime-c059754-pending",
+        "ci-runtime-bccc7e2",
+        "point-memory-187646e",
+        "point-rag-a3163ee",
+        "ci-runtime-a3163ee-pending"
       ]
     },
     {
@@ -4051,7 +4158,11 @@
         "rag-archive-filter-f2f3e06",
         "knowledge-filter-64c19d3",
         "bounded-lexical-c059754",
-        "ci-runtime-c059754-pending"
+        "ci-runtime-c059754-pending",
+        "ci-runtime-bccc7e2",
+        "point-memory-187646e",
+        "point-rag-a3163ee",
+        "ci-runtime-a3163ee-pending"
       ]
     },
     {
@@ -4132,7 +4243,8 @@
         "rag-archive-filter-f2f3e06",
         "knowledge-filter-64c19d3",
         "bounded-lexical-c059754",
-        "ci-runtime-c059754-pending"
+        "ci-runtime-c059754-pending",
+        "ci-runtime-bccc7e2"
       ]
     },
     {
@@ -4512,7 +4624,11 @@
         "rag-archive-filter-f2f3e06",
         "knowledge-filter-64c19d3",
         "bounded-lexical-c059754",
-        "ci-runtime-c059754-pending"
+        "ci-runtime-c059754-pending",
+        "ci-runtime-bccc7e2",
+        "point-memory-187646e",
+        "point-rag-a3163ee",
+        "ci-runtime-a3163ee-pending"
       ]
     }
   ],
@@ -4570,7 +4686,11 @@
         "rag-archive-filter-f2f3e06",
         "knowledge-filter-64c19d3",
         "bounded-lexical-c059754",
-        "ci-runtime-c059754-pending"
+        "ci-runtime-c059754-pending",
+        "ci-runtime-bccc7e2",
+        "point-memory-187646e",
+        "point-rag-a3163ee",
+        "ci-runtime-a3163ee-pending"
       ]
     },
     {
@@ -5155,8 +5275,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "Verify host-bound memory tools, generic RAG filtering, knowledge retrieval and paged lexical fallback. Review remaining graph/file/history access paths, prove repeated 16k/32k/64k rollovers, early facts, changed decisions, crash/restart and actual RAM/VRAM measurements.",
-      "blocker": "Actual local model/GPU and long-chat measurements unavailable here; latest CI pending. Shared embedding fallback and remaining graph/file/history paths need acceptance.",
+      "next_action": "Verify query-centered point retrieval and revision-bound reads. Measure actual model token reduction, repeated 16k/32k/64k rollovers, early facts, changed decisions, crash/restart and RAM/VRAM. Review indexed snapshot versus live revision, remaining graph/file/history paths and local-only embedding fallback.",
+      "blocker": "Actual local model/GPU and long-chat measurements unavailable here; latest CI pending. Point retrieval reduces prompt size by design, but physical savings and all access paths are not accepted.",
       "evidence_ids": [
         "local-transcript-c2b0d70",
         "ci-amsi-c6e4c97",
@@ -5180,7 +5300,11 @@
         "rag-archive-filter-f2f3e06",
         "knowledge-filter-64c19d3",
         "bounded-lexical-c059754",
-        "ci-runtime-c059754-pending"
+        "ci-runtime-c059754-pending",
+        "ci-runtime-bccc7e2",
+        "point-memory-187646e",
+        "point-rag-a3163ee",
+        "ci-runtime-a3163ee-pending"
       ],
       "affected_paths": [
         "blackchpok_ide/model_verify.py",
@@ -5200,7 +5324,9 @@
         "blackchpok_ide/pcmm/retrieval.py",
         "blackchpok_ide/memory_bridge.py",
         "blackchpok_ide/agent.py",
-        "blackchpok_ide/pcmm/tools.py"
+        "blackchpok_ide/pcmm/tools.py",
+        "blackchpok_ide/pcmm/budget.py",
+        "blackchpok_ide/agent_tools.py"
       ]
     },
     {
@@ -5740,8 +5866,8 @@
         "QA-01",
         "S1"
       ],
-      "next_action": "Verify c059754 exact-head runtime CI; continue real local tool discovery, point edits, chat stream/history, cancel/restart/queue and same-phase long-chat/cache acceptance before wallet/Chain/subagents.",
-      "blocker": "Hosted AMSI passed at ed184b3. Owner Windows/Xlite, local model/GPU and cross-platform physical acceptance not verified; latest runtime CI pending.",
+      "next_action": "Verify a3163ee exact-head runtime CI; exercise native rag_search/rag_read and memory_search/memory_recall with point editing, real tool routing, chat stream/history, cancel/restart/queue and same-phase long-chat/cache acceptance before wallet/Chain/subagents.",
+      "blocker": "Hosted AMSI passed at bccc7e2. Owner Windows/Xlite, local model/GPU and cross-platform physical acceptance not verified; latest runtime CI pending.",
       "evidence_ids": [
         "native-tool-recovery-4080538",
         "native-tool-recovery-5f40a13",
@@ -5763,7 +5889,10 @@
         "ci-runtime-fd7182a-pending",
         "ci-runtime-ed184b3",
         "memory-tools-7635f9a",
-        "ci-runtime-c059754-pending"
+        "ci-runtime-c059754-pending",
+        "ci-runtime-bccc7e2",
+        "point-rag-a3163ee",
+        "ci-runtime-a3163ee-pending"
       ],
       "affected_paths": [
         "blackchpok_ide/llm_client.py",
@@ -6062,10 +6191,27 @@
         "tests/test_pcmm_durability.py"
       ],
       "note": "7635f9a, f2f3e06, 64c19d3 and c059754: model-facing archive scope, generic RAG/knowledge filters and paged lexical fallback published; CI pending. Physical acceptance and remaining graph/file/history access paths remain open."
+    },
+    {
+      "work_item": "NEXT-MODEL-CONTEXT-EVIDENCE",
+      "state": "published_partial",
+      "paths": [
+        "blackchpok_ide/memory_bridge.py",
+        "blackchpok_ide/pcmm/budget.py",
+        "blackchpok_ide/pcmm/service.py",
+        "blackchpok_ide/pcmm/tools.py",
+        "tests/test_context_policy.py",
+        "tests/test_pcmm_durability.py",
+        "rag_engine.py",
+        "blackchpok_ide/agent_tools.py",
+        "blackchpok_ide/agent.py",
+        "blackchpok_ide/rag.py"
+      ],
+      "note": "187646e and a3163ee: query-centered NEUROMESH excerpts and native point RAG with revision-bound reads published; CI pending. Actual token savings, physical acceptance, complete access-path review and long-chat recovery remain open."
     }
   ],
   "coordination": {
-    "expected_ref": "c059754e7ea542fe26b008d0a1d3e2d2c1534734",
+    "expected_ref": "a3163eec5059b84a34bd959ee1958a9291652036",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -6488,15 +6634,15 @@
     "note": "Owner decision 2026-12-16 sets production Stable release of IDE, Chain and Light Node with real wallets/network as the target and authorizes preparation. Operational activation, historical migration and live monetary settlement remain blocked until the required acceptance evidence is obtained; no release or main merge claimed. Verified Stable-ready components may be merged into main incrementally; only the full public Stable release and production activation require 100% full-project acceptance and separate owner authorization."
   },
   "ci_snapshot": {
-    "subject_sha": "ed184b3112e6eaa0f244fff83a512a7c8bd50740",
-    "observed_at": "2026-12-17T17:15:25Z",
+    "subject_sha": "bccc7e2669e86bf11a76bd27af0fedfc90280ce1",
+    "observed_at": "2026-12-17T17:27:15Z",
     "successful_jobs": 5,
     "failed_jobs": 0,
     "cancelled_jobs": 0,
     "pending_jobs": 0,
     "evidence_ids": [
-      "ci-runtime-ed184b3"
+      "ci-runtime-bccc7e2"
     ],
-    "note": "Historical Agent runtime matrix only; hosted AMSI and native UIA passed. New c059754 implementation head not yet verified. Actual GPU/long-chat acceptance and owner Windows/Xlite scanner availability remain open."
+    "note": "Historical Agent runtime matrix only; hosted AMSI and native UIA passed. New a3163ee point retrieval head not yet verified. Actual GPU/long-chat acceptance and owner Windows/Xlite scanner availability remain open."
   }
 }
