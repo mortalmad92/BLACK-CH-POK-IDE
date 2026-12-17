@@ -1419,14 +1419,19 @@ class ChatPanel(tk.Frame):
         self._layout_quick_flags(self.bottom_box.winfo_width())
 
     def _layout_quick_flags(self, width: int) -> None:
-        available = max(1, width - 2 * theme.SPACE_SM)
+        # Geometry is not yet known during construction. Start in the
+        # reference layout and reflow on the first real Configure event.
+        available = max(1, (width if width > 1 else 720) - 2 * theme.SPACE_SM)
         row = column = used = 0
         for control in self._quick_flags.values():
             size = control.winfo_reqwidth() + 6
             if column and used + size > available:
                 row += 1
                 column = used = 0
-            control.grid(row=row, column=column, sticky="w", padx=(0, 6), pady=1)
+            position = (row, column)
+            if getattr(control, "_quick_position", None) != position:
+                control.grid(row=row, column=column, sticky="w", padx=(0, 6), pady=1)
+                control._quick_position = position
             used += size
             column += 1
         self._quick_flag_rows = row + 1
