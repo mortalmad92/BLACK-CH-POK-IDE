@@ -1006,35 +1006,56 @@ def _managed_wheel_files(name, row, raw):
     return files
 
 
+def _managed_verify_slot(slot, store, files, stop):
+    """Require the complete exact directory and regular-file inventory."""
+    from .skill_security import read_bounded_bytes, checked_skill_path
+    checked_skill_path(slot, store)
+    if not slot.is_dir() or stop():
+        raise PermissionError("managed slot unavailable")
+    expected_dirs = {
+        parent.as_posix()
+        for relative in files
+        for parent in Path(relative).parents
+        if parent != Path(".")
+    }
+    actual_dirs = set()
+    actual_files = set()
+
+    def fail_walk(error):
+        raise error
+
+    for folder, dirs, names in os.walk(slot, followlinks=False, onerror=fail_walk):
+        if stop():
+            raise PermissionError("managed install canceled")
+        for item in dirs:
+            path = Path(folder) / item
+            rel = path.relative_to(slot).as_posix()
+            if stop() or rel not in expected_dirs:
+                raise PermissionError("managed installed directory")
+            checked_skill_path(path, store)
+            if not path.is_dir():
+                raise PermissionError("managed installed directory type")
+            actual_dirs.add(rel)
+        for item in names:
+            if stop():
+                raise PermissionError("managed install canceled")
+            path = Path(folder) / item
+            rel = path.relative_to(slot).as_posix()
+            if rel not in files or read_bounded_bytes(path, store, limit=_MANAGED_LIMIT) != files[rel]:
+                raise PermissionError("managed installed revision")
+            actual_files.add(rel)
+    if stop() or actual_files != set(files) or actual_dirs != expected_dirs:
+        raise PermissionError("managed installed inventory")
+
+
 def _managed_install_source(store, name, row, raw, stop):
     """Publish exact reviewed files into an independent immutable-version slot."""
-    import hashlib
-    from .skill_security import read_bounded_bytes, checked_skill_path
     files = _managed_wheel_files(name, row, raw)
     if stop():
         raise PermissionError("managed install canceled")
     slot = store / (name + "-" + row[0] + "-" + row[3])
     if slot.exists() or slot.is_symlink():
-        checked_skill_path(slot, store)
-        if not slot.is_dir():
-            raise PermissionError("managed slot type")
-        expected = set(files)
-        actual = set()
-        for folder, dirs, names in os.walk(slot, followlinks=False):
-            if stop():
-                raise PermissionError("managed install canceled")
-            for item in dirs:
-                checked_skill_path(Path(folder) / item, store)
-            for item in names:
-                if stop():
-                    raise PermissionError("managed install canceled")
-                path = Path(folder) / item
-                rel = path.relative_to(slot).as_posix()
-                if rel not in files or read_bounded_bytes(path, store, limit=_MANAGED_LIMIT) != files[rel]:
-                    raise PermissionError("managed installed revision")
-                actual.add(rel)
-        if actual != expected:
-            raise PermissionError("managed installed inventory")
+        _managed_verify_slot(slot, store, files, stop)
         return "installed-isolated"
     with tempfile.TemporaryDirectory(dir=store, prefix=".install-") as folder:
         staging = Path(folder) / "payload"
@@ -1046,6 +1067,7 @@ def _managed_install_source(store, name, row, raw, stop):
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open("xb") as stream:
                 stream.write(data)
+        _managed_verify_slot(staging, store, files, stop)
         if stop() or slot.exists() or slot.is_symlink():
             raise PermissionError("managed install canceled or raced")
         # Never modify an existing version directory. Neither the slot nor its

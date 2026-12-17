@@ -766,11 +766,41 @@ class AgentRuntimeTests(unittest.TestCase):
                 self.assertFalse(install().ok)
                 self.assertEqual(target.read_bytes(), b"value = 2\n")
                 target.write_bytes(b"value = 1\n")
+                unexpected = slot / "unexpected"
+                unexpected.mkdir()
+                self.assertFalse(install().ok)
+                self.assertTrue(unexpected.is_dir())
+                unexpected.rmdir()
+                target.unlink()
+                self.assertFalse(install().ok)
+                self.assertFalse(target.exists())
+                target.write_bytes(b"value = 1\n")
+                self.assertTrue(install().ok)
                 cache.write_bytes(b"tampered")
                 self.assertFalse(install().ok)
                 self.assertEqual(cache.read_bytes(), b"tampered")
                 self.assertEqual(target.read_bytes(), b"value = 1\n")
                 downloader.assert_called_once()
+
+    def test_managed_slot_walk_error_and_cancellation_are_not_success(self):
+        from unittest.mock import patch
+        from blackchpok_ide import env_setup
+        slot = self.root / "slot"
+        slot.mkdir()
+        files = {"module.py": b"value = 1\n"}
+        (slot / "module.py").write_bytes(files["module.py"])
+        env_setup._managed_verify_slot(slot, self.root, files, lambda: False)
+
+        def failed_walk(*args, **kwargs):
+            kwargs["onerror"](PermissionError("fixture walk error"))
+            return iter(())
+
+        with patch.object(env_setup.os, "walk", side_effect=failed_walk):
+            with self.assertRaises(PermissionError):
+                env_setup._managed_verify_slot(slot, self.root, files, lambda: False)
+        with self.assertRaises(PermissionError):
+            env_setup._managed_verify_slot(slot, self.root, files, lambda: True)
+        self.assertEqual((slot / "module.py").read_bytes(), files["module.py"])
 
     def test_workspace_boundary(self):
         errors = workspace_diagnostics(self.root, ["../outside.py"])
