@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "scope_version": 11,
-  "updated_at": "2026-12-17T21:23:51Z",
-  "last_code_sha": "c3679b0132d9cc6c1da2fd268bab0c8f69161148",
-  "source_code_sha": "21c336cb035f488a3658c2d104290040f597faf0",
+  "updated_at": "2026-12-17T21:57:48Z",
+  "last_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
+  "source_code_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
   "integrated_code_sha": "02f3b65771822571e99e8c041333c700c3879331",
   "code_provenance": null,
   "work_branch": "STABLE",
@@ -4201,6 +4201,29 @@
       "skips": null,
       "observed_at": "2026-12-17T21:23:51Z",
       "summary": "All five runtime matrix jobs passed; real pinned wheel source and mocked sandbox selection verified. Physical managed sandbox execution and owner GPU/long-chat acceptance remain open."
+    },
+    {
+      "id": "ci-runtime-0acd9ef",
+      "kind": "ci",
+      "subject_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
+      "subject_tree_sha": "8f4967f872ffbf1487a11f0391f2f9e7c4313207",
+      "url": "https://github.com/mortalmad92/BLACK-CH-POK-IDE/actions/runs/50166517885",
+      "scope": [
+        "S1",
+        "IDE-02",
+        "IDE-03",
+        "IDE-05",
+        "SEC-01",
+        "QA-01"
+      ],
+      "platforms": [
+        "Windows and Linux hosted CI"
+      ],
+      "environment": "Agent runtime matrix and actual Linux Guardian Docker fixture",
+      "outcome": "passed",
+      "skips": null,
+      "observed_at": "2026-12-17T21:57:48Z",
+      "summary": "Six jobs passed. Actual isolated Packaging 26.0 version smoke, offline reuse, tampered cache denial and container cleanup passed; checked merge tree matches STABLE source tree. Not full library activation or local-agent acceptance."
     }
   ],
   "requirements": [
@@ -6051,8 +6074,8 @@
         "QA-01",
         "S1"
       ],
-      "next_action": "Verify real pinned Packaging version smoke in Guardian container and offline reuse; then close library activation/rollback and local-agent acceptance before wallet/Chain/subagents.",
-      "blocker": "New managed execution CI pending; actual host/project activation and rollback not implemented. Physical owner GPU and long-chat acceptance open.",
+      "next_action": "Complete verified managed library/analyzer use and rollback in the current local-agent phase; preserve the passing isolated Packaging scope. Then finish actual local-agent and long-chat acceptance before migrating accepted modules.",
+      "blocker": "Linux Guardian isolation passed. General library activation/rollback, owner physical Windows/GPU and long-chat acceptance remain open.",
       "evidence_ids": [
         "native-tool-recovery-4080538",
         "native-tool-recovery-5f40a13",
@@ -6085,7 +6108,8 @@
         "ci-runtime-787ca68",
         "ci-runtime-af96345",
         "ci-runtime-b491155-pending",
-        "ci-runtime-21c336c"
+        "ci-runtime-21c336c",
+        "ci-runtime-0acd9ef"
       ],
       "affected_paths": [
         "blackchpok_ide/llm_client.py",
@@ -6140,8 +6164,8 @@
         "IDE-05",
         "QA-01"
       ],
-      "next_action": "After current Guardian/dependency execution regression closure, perform R0 inventory and reproducible baseline; then complete R1-R5 sequentially per MASTER_ROADMAP, publishing accepted slices only.",
-      "blocker": "Not started. No Rust crate in current Git tree; ABI, baseline, cross-platform hardware tests and migration acceptance outstanding.",
+      "next_action": "Rust-first R0-R5 after current stabilization; migrate only exact accepted 100% modules with parity and measured performance. Internal Migration Engine first, broader systems Rust-first in their existing phases.",
+      "blocker": "No accepted migration baseline or Rust crate yet. Existing modules must first pass their applicable acceptance; no conversion or benchmark claimed.",
       "evidence_ids": [],
       "affected_paths": [
         "docs/MASTER_ROADMAP.md",
@@ -6502,7 +6526,7 @@
     }
   ],
   "coordination": {
-    "expected_ref": "e37ff03dea8c74ebaec74e5fc54f024f8ed1ff87",
+    "expected_ref": "8421e5bb8deb2d44ff264fa4c61e1d3dbcf7f28c",
     "force_push_allowed": false,
     "claim": null,
     "automation_team": {
@@ -6925,16 +6949,16 @@
     "note": "Owner decision 2026-12-16 sets production Stable release of IDE, Chain and Light Node with real wallets/network as the target and authorizes preparation. Operational activation, historical migration and live monetary settlement remain blocked until the required acceptance evidence is obtained; no release or main merge claimed. Verified Stable-ready components may be merged into main incrementally; only the full public Stable release and production activation require 100% full-project acceptance and separate owner authorization."
   },
   "ci_snapshot": {
-    "subject_sha": "21c336cb035f488a3658c2d104290040f597faf0",
-    "observed_at": "2026-12-17T21:23:51Z",
-    "successful_jobs": 5,
+    "subject_sha": "0acd9ef6eac499012846d8e4b2d25705362420ec",
+    "observed_at": "2026-12-17T21:57:48Z",
+    "successful_jobs": 6,
     "failed_jobs": 0,
     "cancelled_jobs": 0,
     "pending_jobs": 0,
     "evidence_ids": [
-      "ci-runtime-21c336c"
+      "ci-runtime-0acd9ef"
     ],
-    "note": "Previous exact implementation runtime matrix; new library execution/health-reporting candidate requires fresh CI. First isolated main candidate Windows/Linux passed; macOS pending. No main update or full acceptance claimed."
+    "note": "All six runtime jobs passed including actual Linux Guardian container. Exact merge tree equals STABLE source tree. New documentation checkpoint CI and macOS isolated main candidate pending; full product acceptance open."
   },
   "rolling_component": {
     "id": "workspace-authoritative-settings",
