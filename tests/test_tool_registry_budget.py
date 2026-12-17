@@ -61,6 +61,26 @@ class ToolRegistryBudgetTests(unittest.TestCase):
         self.assertTrue(router.knows(large))
         self.assertTrue(router.knows(small))
 
+    def test_economical_registry_keeps_every_tool_but_not_every_schema(self):
+        router = LazyToolRouter()
+        schemas = [schema("read_file")] + [schema(f"mcp__demo__tool_{i}") for i in range(100)]
+        self.assertTrue(router.update(schemas, budget_tokens=100000,
+                                      token_counter=lambda _: 10, economical=True))
+        self.assertEqual(names(router.all_schemas()), names(schemas))
+        self.assertEqual(names(router.eager_schemas()), set(CONTROL_TOOLS) | {"read_file"})
+        for item in schemas:
+            name = item["function"]["name"]
+            self.assertTrue(router.knows(name))
+            self.assertEqual(router.schema_for(name), item)
+        hidden = "mcp__demo__tool_99"
+        self.assertEqual(router.find(hidden)[0].name, hidden)
+        router.activate([hidden])
+        self.assertIn(hidden, names(router.eager_schemas()))
+        router.activate([f"mcp__demo__tool_{i}" for i in range(100)])
+        self.assertLessEqual(len(router.eager_schemas()), 12 + len(CONTROL_TOOLS))
+        self.assertEqual(len(router.all_schemas()), 101)
+        self.assertLessEqual(len(router.compact_text(max_chars=800)), 800)
+
     def test_removed_tool_is_not_retained(self):
         router = LazyToolRouter()
         router.update([schema("read_file"), schema("special_tool")],
@@ -130,6 +150,22 @@ class AgentContextNegotiationTests(unittest.TestCase):
             self.assertNotIn("isolated_python_tests", names(runner._available_schemas()))
         with patch("blackchpok_ide.guardian_sandbox.project_tests_available", return_value=True):
             self.assertIn("isolated_python_tests", names(runner._available_schemas()))
+
+    def test_runner_preserves_catalog_even_with_legacy_narrowing_preference(self):
+        from unittest.mock import Mock
+        runner = self.runner()
+        runner.tools_enabled = True
+        runner.agent_settings.full_tools = False
+        runner._specs = {}
+        runner._emit = Mock()
+        schemas = [schema("read_file")] + [schema(f"special_{i}") for i in range(50)]
+        runner._available_schemas = Mock(return_value=schemas)
+        runner._select_schemas = Mock(side_effect=AssertionError("catalog narrowed"))
+        runner._fit_schemas = lambda rows, **kwargs: rows
+        visible = runner.tool_schemas(probe_window=False)
+        self.assertTrue(set(CONTROL_TOOLS) <= names(visible))
+        self.assertEqual(names(runner.lazy_router().all_schemas()), names(schemas))
+        runner._select_schemas.assert_not_called()
 
     def test_history_reserve_uses_working_not_requested_window(self):
         runner = self.runner()

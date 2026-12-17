@@ -3401,43 +3401,18 @@ class AgentRunner:
             except Exception:  # noqa: BLE001 - не має ламати вибір схем
                 LOG.debug("Вікно перед вибором схем не визначено", exc_info=True)
         available = self._available_schemas()
-        # ── ПОВНИЙ НАБІР ІНСТРУМЕНТІВ (без звуження) ──────────────────────
-        # Вимога користувача (21.11.2026): «ніяких режимів лінивий, тільки
-        # повний режим з повною автономією!».
-        #
-        # Що було. Два шари звужували набір незалежно: авто-роутер
-        # (:mod:`tool_select`) брав «профіль за наміром» — у живому прогоні
-        # 13 інструментів із 87, — а «лінивий» реєстр лишав ядро плюс те, що
-        # модель здогадалась завантажити. Наслідок: модель не бачила
-        # потрібного інструмента, витрачала кроки на ``load_tools`` і йшла по
-        # колу замість роботи.
-        #
-        # Що тепер. Якщо набір узагалі вміщається у вікно — модель бачить
-        # УСІ схеми. Звуження лишається ЛИШЕ як запобіжник для вузьких
-        # вікон (8k і менше), де повний набір фізично не вміщається: краще
-        # показати ядро, ніж обірвати запит помилкою контексту.
-        # ``getattr`` тут, а не пряме звертання: раннер можна створити
-        # частково (тести, відновлення) без ``agent_settings``, і вибір схем
-        # не має через це падати — типово повний режим.
-        settings = getattr(self, "agent_settings", None)
-        full_tools = bool(getattr(settings, "full_tools", True))
-        if not full_tools and self._may_override_model():
-            available = self._select_schemas(available)
-        # ── Рішення: повний набір чи лінивий реєстр ─────────────────────────
-        # Порівнюємо РЕАЛЬНИЙ розмір схем із бюджетом схем. Якщо все вміщається
-        # — передаємо повний набір і не змушуємо модель робити зайвий крок.
+        # Availability and prompt visibility are independent. The host
+        # registry retains every admitted tool, even on small contexts.
+        # A legacy full_tools setting cannot cause eager loading of the
+        # whole catalog or irreversible intent-based catalog narrowing.
         router = self.lazy_router()
-        full_fits = full_tools and self._full_set_fits(available)
+        full_fits = False
         lazy = router.update(
             available,
-            budget_tokens=self._schema_budget(full=full_fits),
+            budget_tokens=self._schema_budget(),
             token_counter=AgentSession._tokens_in,
-            specs=self._specs or None,
-            # Повний режим: лінивість вимикаємо, поки набір РАЗОМ із
-            # системою й відповіддю лишає місце на історію. Перевірка бере
-            # реальні схеми: з 91 інструментом вони важать 11 520 токенів, і
-            # «вікно 16k» саме по собі нічого не гарантує.
-            force_full=full_fits,
+            specs=getattr(self, "_specs", None) or None,
+            economical=True,
         )
         self._schemas_lazy = bool(lazy)
         if lazy:
@@ -3458,6 +3433,17 @@ class AgentRunner:
             available, full=full_fits and not lazy)
         # Кеш для оцінки токенів: схеми займають помітну частину вікна,
         # і бюджет історії має це враховувати.
+        # If even a small registry was trimmed, keep discovery alive.
+        if not lazy and len(schemas) < len(available):
+            router.update(available, budget_tokens=self._schema_budget(),
+                          token_counter=AgentSession._tokens_in,
+                          specs=getattr(self, "_specs", None) or None,
+                          economical=True, force_full=False)
+            # Force the discovery route when final fitting drops schemas.
+            router._lazy = True
+            router._recount()
+            lazy = self._schemas_lazy = True
+            schemas = self._fit_schemas(router.eager_schemas(), full=False)
         self._schemas_cache = schemas
         self.session._schemas_cache = schemas
         # Реєстр описів будуємо з ТИХ САМИХ схем, які бачить модель:
@@ -3665,7 +3651,9 @@ class AgentRunner:
         router = getattr(self, "_lazy_router", None)
         if router is None:
             return ""
-        return router.compact_text()
+        visible = {tool_lazy._schema_name(item)
+                   for item in (getattr(self, "_schemas_cache", None) or [])}
+        return router.compact_text(visible_names=visible)
 
     def _available_schemas(self) -> list[dict[str, Any]]:
         """УСІ схеми, які існують у системі: без обрізання й без лінивості.
@@ -5039,13 +5027,21 @@ class AgentRunner:
                               exc_info=True)
             lines: list[str] = []
             if loaded:
-                lines.append("Повні схеми завантажено: " + ", ".join(loaded) + ".")
-                lines.append("Вони доступні у наступному кроці — виклич потрібну.")
+                visible = {tool_lazy._schema_name(item)
+                           for item in (getattr(self, "_schemas_cache", None) or [])}
+                admitted = [item for item in loaded if item in visible]
+                deferred = [item for item in loaded if item not in visible]
+                if admitted:
+                    lines.append("Схеми доступні в наступному кроці: " + ", ".join(admitted))
+                if deferred:
+                    lines.append("Не вмістились у бюджет схем: " + ", ".join(deferred)
+                                 + ". Використай run_tool за назвою.")
             duplicates = [item for item in names if item not in loaded
                           and item not in unknown]
             if duplicates:
-                lines.append("Уже були завантажені: "
-                             + ", ".join(sorted(set(duplicates))) + ".")
+                lines.append("Назви вже відомі реєстру: "
+                             + ", ".join(sorted(set(duplicates)))
+                             + ". Якщо повної схеми немає у вікні, використовуй run_tool.")
             if unknown:
                 lines.append("Невідомі інструменти: " + ", ".join(unknown) + ".")
                 lines.append(

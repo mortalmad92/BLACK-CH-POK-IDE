@@ -1126,6 +1126,9 @@ class Settings:
         # «Ніяких режимів лінивий, тільки повний режим з повною автономією»
         # (21.11.2026). Старі значення у файлі інакше жили б далі, і правка в
         # коді не діяла б — та сама пастка, що вже траплялась з промптом.
+        # Full access means all admitted tools stay in the host registry.
+        # AgentRunner now loads schemas economically regardless of this
+        # legacy preference; no intent-based loss of capabilities.
         agent.full_tools = True
         # Рівень свободи: заводське «balanced» (і «cautious») замінюємо на
         # «explorer» — максимум кроків без перепитувань. Якщо людина свідомо
