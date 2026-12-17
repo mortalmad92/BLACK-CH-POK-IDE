@@ -2614,6 +2614,9 @@ class AgentRunner:
             self.session.finish_image_turn()
         self._turn_runtime_selection = runtime_selection
         self._project_turn_id = uuid4().hex
+        router = getattr(self, "_lazy_router", None)
+        if router is not None:
+            router.reset_active()
         self._project_workspace = Path(self.workspace).resolve()
         self._project_chat_id = operation_context.chat_id if operation_context else str(chat_id)
         self._project_artifacts = {}
@@ -3793,7 +3796,9 @@ class AgentRunner:
         asked = getattr(router_now, "_loaded", set()) if router_now else set()
         ordered = sorted(schemas, key=lambda item: (
             0 if _schema_rank(item)[1] in tool_lazy.CONTROL_TOOLS else
-            1 if _schema_rank(item)[1] in asked else 2, _schema_rank(item)))
+            1 if _schema_rank(item)[1] in asked else 2,
+            router_now.active_priority(_schema_rank(item)[1]) if router_now else 0,
+            _schema_rank(item)))
         kept: list[dict[str, Any]] = []
         used = 0
         for schema in ordered:
@@ -5003,8 +5008,9 @@ class AgentRunner:
                 names = [str(item) for item in raw]
             else:
                 names = []
-            if not names:
-                return ToolResult(False, "Не вказано жодної назви інструмента.")
+            if not names or len(names) > 12 or any(len(item) > 256 for item in names):
+                return ToolResult(False, "Вкажи від 1 до 12 точних назв інструментів (до 256 символів).")
+            names = list(dict.fromkeys(names))
             loaded, unknown = router.activate(names)
             # Перебудувати набір схем, щоб завантажені повні схеми справді
             # пішли моделі в наступному кроці.

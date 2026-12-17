@@ -81,6 +81,26 @@ class ToolRegistryBudgetTests(unittest.TestCase):
         self.assertEqual(len(router.all_schemas()), 101)
         self.assertLessEqual(len(router.compact_text(max_chars=800)), 800)
 
+    def test_economical_active_schemas_rotate_without_losing_discovery(self):
+        router = LazyToolRouter()
+        schemas = [schema("read_file")] + [schema(f"mcp__demo__lookup_{i}") for i in range(30)]
+        router.update(schemas, budget_tokens=100000,
+                      token_counter=lambda _: 10, economical=True)
+        for item in schemas[1:]:
+            router.activate([item["function"]["name"]])
+        self.assertEqual(router.loaded_count, 12)
+        self.assertIn("mcp__demo__lookup_29", names(router.eager_schemas()))
+        self.assertNotIn("mcp__demo__lookup_0", names(router.eager_schemas()))
+        self.assertEqual(router.find("mcp__demo__lookup_0", limit=10000)[0].name,
+                         "mcp__demo__lookup_0")
+        self.assertLessEqual(len(router.find("", limit=10000)), 24)
+        router.activate(["mcp__demo__lookup_0"])
+        self.assertIn("mcp__demo__lookup_0", names(router.eager_schemas()))
+        router.reset_active()
+        self.assertEqual(router.loaded_count, 0)
+        self.assertEqual(names(router.all_schemas()), names(schemas))
+        self.assertTrue(router.knows("mcp__demo__lookup_29"))
+
     def test_removed_tool_is_not_retained(self):
         router = LazyToolRouter()
         router.update([schema("read_file"), schema("special_tool")],

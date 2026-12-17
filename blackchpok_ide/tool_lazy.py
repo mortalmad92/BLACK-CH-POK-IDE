@@ -398,6 +398,8 @@ class LazyToolRouter:
         self._cards: list[ToolCard] = []
         #: Назви, чиї повні схеми вже показані моделі.
         self._loaded: set[str] = set()
+        self._recent: dict[str, None] = {}
+        self._economical = False
         #: Чи ввімкнено лінивість для ПОТОЧНОГО набору.
         self._lazy = False
         #: Причина рішення — для журналу й для індикатора в інтерфейсі.
@@ -449,6 +451,7 @@ class LazyToolRouter:
             self._all = {}
             self._cards = []
             self._loaded.clear()
+            self._recent.clear()
             self._lazy = False
             self._reason = "інструментів немає"
             self._signature = ""
@@ -465,6 +468,7 @@ class LazyToolRouter:
                 LOG.info("Інструменти зникли з реєстру: %s",
                          ", ".join(sorted(gone)))
             self._loaded &= set(fresh)
+            self._recent = {name: None for name in self._recent if name in fresh}
             self._signature = signature
         self._all = fresh
         self._rebuild_cards(specs or {})
@@ -587,8 +591,10 @@ class LazyToolRouter:
             # Preserve the complete host-side registry. Admit loaded tools
             # before core tools, and never eagerly inject unrelated MCP
             # schemas. The runner still applies its final prompt budget.
-            ordered = sorted(mandatory, key=lambda name: (
-                0 if name in self._loaded else 1, self._tier_of(name), name))
+            recent = list(reversed(self._recent))
+            ordered = recent + sorted(
+                (name for name in mandatory if name not in self._loaded),
+                key=lambda name: (self._tier_of(name), name))
             remaining = max(0, self._budget - self._discovery_cost)
             selected = []
             for name in ordered:
@@ -646,10 +652,13 @@ class LazyToolRouter:
         Спершу — збіг у назві (це найточніше), потім у призначенні, далі в
         категорії. Порожній запит повертає найважливіші інструменти.
         """
-        normalized = str(query or "").lower()
-        words = [part for part in re.split(r"[^\w\u0400-\u04FF]+",
-                                           normalized) if part]
-        count = max(1, int(limit or 8))
+        normalized = str(query or "")[:512].strip().lower()
+        words = list(dict.fromkeys(part for part in re.split(r"[^\w\u0400-\u04FF]+",
+                                           normalized) if part))[:32]
+        try:
+            count = max(1, min(24, int(limit or 8)))
+        except (TypeError, ValueError, OverflowError):
+            count = 8
         if not words:
             # _rebuild_cards already sorts by (tier, name).
             return self._cards[:count]
@@ -665,9 +674,10 @@ class LazyToolRouter:
                 bonus = 2 if any(word in low_name for word in words) else 0
                 if phrase in low_name:
                     bonus = 4
-                yield (card.tier - bonus, -hits, card.name, card)
+                yield (0 if low_name == phrase else 1,
+                       card.tier - bonus, -hits, card.name, card)
 
-        return [item[3] for item in heapq.nsmallest(count, scores())]
+        return [item[4] for item in heapq.nsmallest(count, scores())]
 
 
     def activate(self, names: Iterable[str]) -> tuple[list[str], list[str]]:
@@ -691,11 +701,34 @@ class LazyToolRouter:
             if name not in self._loaded:
                 self._loaded.add(name)
                 loaded.append(name)
+            elif self._economical and next(reversed(self._recent), None) != name:
+                # A previously loaded but displaced schema can be requested again.
+                loaded.append(name)
+            self._recent.pop(name, None)
+            self._recent[name] = None
+            if self._economical:
+                while len(self._recent) > 12:
+                    oldest = next(iter(self._recent))
+                    del self._recent[oldest]
+                    self._loaded.discard(oldest)
         if loaded:
             self._recount()
             LOG.info("Схеми інструментів завантажено на вимогу: %s",
                      ", ".join(loaded))
         return loaded, unknown
+
+    def active_priority(self, name: str) -> int:
+        """Recently requested schemas take precedence over older active ones."""
+        try:
+            return list(reversed(self._recent)).index(name)
+        except ValueError:
+            return len(self._recent)
+
+    def reset_active(self) -> None:
+        """Free the working schema selection, without losing the host catalog."""
+        self._loaded.clear()
+        self._recent.clear()
+        self._recount()
 
     def is_control(self, name: str) -> bool:
         return str(name or "") in _RECURSION_GUARD
@@ -825,6 +858,7 @@ class LazyToolRouter:
         self._all = {}
         self._cards = []
         self._loaded.clear()
+        self._recent.clear()
         self._lazy = False
         self._reason = ""
         self.eager_count = self.total_count = self.loaded_count = 0
