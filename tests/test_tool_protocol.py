@@ -66,6 +66,21 @@ class ToolProtocolTests(unittest.TestCase):
         self.assertLessEqual(len(smaller), 130)
         self.assertTrue(protocol.decode(smaller)["untrusted"])
 
+    def test_clipping_retains_small_revision_reference_not_bulky_metadata(self):
+        digest = "a" * 64
+        payload = protocol.observation_payload(observation(
+            details={"read_path": "src/app.py", "read_sha256": digest, "large": "x" * 10000},
+            output="fixture " * 100))
+        clipped = protocol.decode(protocol.encode(payload, 600))
+        self.assertEqual(clipped["details"], {"read_path": "src/app.py", "read_sha256": digest})
+        self.assertTrue(clipped["untrusted"])
+        self.assertTrue(clipped["truncated"])
+        for path in ("../secret", "/etc/passwd", "C:/secret", "a\\b", "x\nnew"):
+            invalid = dict(payload, details={"read_path": path, "read_sha256": digest})
+            self.assertEqual(protocol.historical_revision(invalid), {})
+        self.assertEqual(protocol.historical_revision(dict(payload, cached=True)), {})
+        self.assertEqual(protocol.historical_revision(dict(payload, ok=False)), {})
+
     def test_tiny_limit_preserves_minimum_envelope(self):
         payload = protocol.observation_payload(observation(
             ok=False, code="permission_denied", error="denied",

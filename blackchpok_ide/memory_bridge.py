@@ -64,6 +64,7 @@ def archive_chunks(messages: Sequence[Mapping[str, Any]], *, limit: int = 840) -
     """
     import re
     from .secrets import redact
+    from . import tool_protocol
     if type(limit) is not int or not 600 <= limit <= 1800:
         raise ValueError("Invalid archive chunk budget")
     chunks, rows = [], []
@@ -83,16 +84,36 @@ def archive_chunks(messages: Sequence[Mapping[str, Any]], *, limit: int = 840) -
             continue
         content = message.get("content")
         body = " ".join(content.split()) if isinstance(content, str) else ""
-        # Fail closed on recognized credential material; never put it into
-        # a shared semantic index, even if only part of the row would fit.
-        if (message.get("private") or redact(body) != body
-                or re.search(r"(?i)-----BEGIN .*PRIVATE KEY|\b(?:github_pat_|gh[pousr]_|glpat-)[A-Za-z0-9_-]+|\b(?:password|passphrase|seed phrase|recovery phrase|пароль)\s*[:=]", body)):
+        payload = tool_protocol.decode(content) if role == "tool" and isinstance(content, str) else None
+
+        def sensitive(text):
+            return (redact(text) != text or re.search(
+                r"""(?i)-----BEGIN .*PRIVATE KEY|\b(?:github_pat_|gh[pousr]_|glpat-)[A-Za-z0-9_-]+|\b(?:password|passphrase|seed phrase|recovery phrase|пароль)["']?\s*[:=]""",
+                text))
+
+        # Check the original envelope AND its decoded text, before clipping.
+        # Never allow structured metadata to bypass the existing secret gate.
+        if (message.get("private") or sensitive(body)
+                or (payload is not None and sensitive(payload["output"]))):
             add(f"{role}: [sensitive content omitted]")
             continue
         if role == "tool":
             name = str(message.get("name") or "tool")
             if not re.fullmatch(r"[A-Za-z0-9_:.\-]{1,120}", name):
                 name = "tool"
+            if (payload is not None and payload.get("tool") == name
+                    and payload.get("call_id") == message.get("tool_call_id")):
+                revision = tool_protocol.historical_revision(payload)
+                if revision:
+                    path = revision.get("read_path", revision.get("file_path"))
+                    digest = revision.get("read_sha256", revision.get("after_sha256"))
+                    reference = f"Historical file reference (reread required): {path} SHA-256={digest}"
+                    if revision.get("before_sha256"):
+                        reference += f" previous={revision['before_sha256']}"
+                    if not sensitive(reference):
+                        add(reference)
+                # Archive the output as data, not fragments of raw JSON.
+                body = " ".join(payload["output"].split())
             if body:
                 # Keep both ends: the last lines frequently contain the
                 # actual test outcome, error, or revision confirmation.

@@ -232,6 +232,33 @@ class ContextArchiveSafetyTests(unittest.TestCase):
         remember.side_effect = [{"created": True}] * (len(chunks) - 1) + [False]
         self.assertFalse(bridge.archive_turn(rows))
 
+    def test_archive_preserves_historical_revision_without_raw_json_or_secrets(self):
+        from blackchpok_ide import memory_bridge, tool_protocol
+        from blackchpok_ide.tool_orchestrator import Observation
+        digest = "b" * 64
+        before = "a" * 64
+        result = Observation(name="edit_file", ok=True, call_id="revision",
+                             output="edited " * 300 + "FINAL",
+                             details={"file_path": "src/app.py", "after_sha256": digest,
+                                      "before_sha256": before, "before_state": "present",
+                                      "after_state": "present", "change_verified": True})
+        row = {"role": "tool", "name": "edit_file", "tool_call_id": "revision",
+               "content": result.model_payload(4000)}
+        chunks = memory_bridge.archive_chunks([row])
+        text = " ".join(chunks)
+        self.assertIn("reread required", text)
+        self.assertIn(digest, text)
+        self.assertIn(before, text)
+        self.assertIn("FINAL", text)
+        self.assertNotIn(tool_protocol.VERSION, text)
+        self.assertTrue(all(len(chunk) <= 840 for chunk in chunks))
+        # A secret anywhere in the structured output excludes the whole row.
+        result.output = '{"password": "fixture-secret"}'
+        private = dict(row, content=result.model_payload(4000))
+        rejected = " ".join(memory_bridge.archive_chunks([private, dict(row, private=True)]))
+        self.assertNotIn("fixture-secret", rejected)
+        self.assertNotIn(digest, rejected)
+
     def test_rag_archive_requires_all_bounded_chunks(self):
         from blackchpok_ide.agent import AgentRunner
         from unittest.mock import Mock

@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+import re
+from pathlib import PurePosixPath, PureWindowsPath
 from enum import Enum
 from typing import Any
 
@@ -23,6 +25,43 @@ class Code(str, Enum):
 
 
 VERSION = "blackchpok.tool/v1"
+
+
+def historical_revision(payload: dict[str, Any]) -> dict[str, Any]:
+    """Select bounded file revision references, never current authorization.
+
+    Only structured successful local file-tool observations qualify. Restored
+    envelopes are untrusted history; callers must reread before acting.
+    """
+    if (payload.get("ok") is not True or payload.get("cached") is True
+            or payload.get("rejected") is True):
+        return {}
+    details = payload.get("details")
+    if not isinstance(details, dict):
+        return {}
+    tool = payload.get("tool")
+    if tool == "read_file":
+        path, digest = details.get("read_path"), details.get("read_sha256")
+        selected = {"read_path": path, "read_sha256": digest}
+    elif tool in ("write_file", "edit_file", "append_file", "delete_file"):
+        if details.get("change_verified") is not True or details.get("after_state") != "present":
+            return {}
+        path, digest = details.get("file_path"), details.get("after_sha256")
+        selected = {"file_path": path, "after_sha256": digest,
+                    "change_verified": True, "after_state": "present"}
+        before = details.get("before_sha256")
+        if (details.get("before_state") == "present" and isinstance(before, str)
+                and re.fullmatch(r"[0-9a-f]{64}", before)):
+            selected.update(before_state="present", before_sha256=before)
+    else:
+        return {}
+    if (not isinstance(path, str) or not 1 <= len(path) <= 256
+            or "\\" in path or any(ord(ch) < 32 or ord(ch) == 127 for ch in path)
+            or PurePosixPath(path).is_absolute() or PureWindowsPath(path).drive
+            or any(part in {"", ".", ".."} for part in path.split("/"))
+            or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+        return {}
+    return selected
 
 
 def encode(payload: dict[str, Any], limit: int) -> str:
@@ -56,6 +95,11 @@ def encode(payload: dict[str, Any], limit: int) -> str:
                 data[key] = original[key]
                 if len(dump()) > limit:
                     del data[key]
+        revision = historical_revision(original)
+        if revision and "tool" in data:
+            data["details"] = revision
+            if len(dump()) > limit:
+                del data["details"]
     low, high = 0, min(len(body), max(0, limit))
     while low < high:
         mid = (low + high + 1) // 2
