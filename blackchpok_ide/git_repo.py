@@ -273,6 +273,59 @@ def state(folder: Path | str) -> RepoState:
                               if not tool_owned(item)])
 
 
+def branch_report(folder: Path | str, base: str = "", target: str = "") -> str:
+    """Read bounded local and cached remote refs; compare exact known branch tips.
+
+    No fetch, checkout, shell, network, hooks or worktree mutations. Remote
+    tracking refs are cached, not evidence of the current server state.
+    """
+    root = repo_root(folder).resolve()
+    if root != Path(folder).resolve():
+        raise GitError("Select the repository root as workspace.")
+    if not isinstance(base, str) or not isinstance(target, str) or bool(base) != bool(target):
+        raise GitError("Provide both full branch refs or neither.")
+    if len(base) > 512 or len(target) > 512:
+        raise GitError("Branch ref too long.")
+    code, out, _ = _run(["for-each-ref", "--count=201", "--sort=refname",
+                         "--format=%(refname)%09%(objectname)%09%(symref)",
+                         "refs/heads/", "refs/remotes/"], cwd=root)
+    if code:
+        raise GitError("Unable to read branch references.")
+    rows = out.splitlines()
+    refs = {}
+    for row in rows[:200]:
+        fields = row.split("\t")
+        if len(fields) != 3:
+            raise GitError("Invalid branch inventory.")
+        name, oid, symbolic = fields
+        if symbolic:
+            continue
+        if (not name.startswith(("refs/heads/", "refs/remotes/"))
+                or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", oid)):
+            raise GitError("Invalid branch reference.")
+        refs[name] = oid
+    code, head, _ = _run(["symbolic-ref", "--quiet", "HEAD"], cwd=root)
+    head = head.strip() if code == 0 else "(detached or unavailable)"
+    if base:
+        if base not in refs or target not in refs:
+            raise GitError("Use exact refs from the bounded branch inventory.")
+        code, counts, _ = _run(["rev-list", "--left-right", "--count",
+                                refs[base] + "..." + refs[target]], cwd=root)
+        values = counts.split()
+        if code or len(values) != 2 or not all(re.fullmatch(r"[0-9]+", n) for n in values):
+            raise GitError("Unable to compare branch tips.")
+        return ("Comparison of local/cached tips (not live GitHub):\n"
+                f"base {base} {refs[base]}\ntarget {target} {refs[target]}\n"
+                f"base-only: {values[0]}\ntarget-only: {values[1]}")
+    lines = ["Local/cached branch refs (not live GitHub):", "HEAD: " + head]
+    lines.extend(f"{name} {oid}" for name, oid in refs.items())
+    if len(rows) > 200:
+        lines.append("Inventory truncated at 200 refs.")
+    if not refs:
+        lines.append("No branch tips found.")
+    return "\n".join(lines)
+
+
 def is_clean_enough(folder: Path | str) -> tuple[bool, str]:
     """Чи можна публікувати: репозиторій є, origin є, секретів немає."""
     current = state(folder)

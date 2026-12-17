@@ -38,6 +38,45 @@ class AgentRuntimeTests(unittest.TestCase):
             self.assertFalse((root / "app.js.bak").exists())
             registry.write_file("app.js", registry.read_file("app.js", raw=True))
 
+    def test_git_branch_inventory_and_comparison_do_not_mutate_repository(self):
+        import shutil
+        import subprocess
+        from blackchpok_ide.agent_tools import ToolRegistry
+        from blackchpok_ide import permissions
+        if not shutil.which("git"):
+            self.skipTest("git unavailable")
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.root,
+                                           stderr=subprocess.PIPE, text=True).strip()
+        git("init", "-b", "main")
+        git("config", "user.name", "Fixture")
+        git("config", "user.email", "fixture@example.invalid")
+        self.write("a.txt", "one")
+        git("add", "a.txt")
+        git("commit", "-m", "first")
+        first = git("rev-parse", "HEAD")
+        git("branch", "base")
+        self.write("a.txt", "two")
+        git("commit", "-am", "second")
+        head = git("rev-parse", "HEAD")
+        git("update-ref", "refs/remotes/origin/main", first)
+        registry = ToolRegistry(self.root)
+        self.assertTrue(permissions.check_tool("git_branches", {},
+                                               mode=permissions.READ_ONLY).allowed)
+        inventory = registry.call("git_branches", {})
+        self.assertTrue(inventory.ok)
+        self.assertIn("refs/heads/main " + head, inventory.output)
+        self.assertIn("refs/remotes/origin/main " + first, inventory.output)
+        compare = registry.call("git_branches", {"base": "refs/heads/base",
+                                                "target": "refs/heads/main"})
+        self.assertTrue(compare.ok)
+        self.assertIn("base-only: 0", compare.output)
+        self.assertIn("target-only: 1", compare.output)
+        self.assertFalse(registry.call("git_branches", {"base": "--all",
+                                                       "target": "refs/heads/main"}).ok)
+        self.assertEqual(git("rev-parse", "HEAD"), head)
+        self.assertEqual(git("status", "--porcelain"), "")
+
     def test_valid_sources_in_multiple_languages(self):
         self.write("main.py", "print('Привіт, 世界')\n")
         self.write("data.json", '{"message":"こんにちは"}')

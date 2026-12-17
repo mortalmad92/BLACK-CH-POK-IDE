@@ -338,6 +338,7 @@ class ToolRegistry:
             "run_command": self.run_command,
             "git_status": self.git_status,
             "git_diff": self.git_diff,
+            "git_branches": self.git_branches,
             "git_remote_info": self.git_remote_info,
             "git_publish": self.git_publish,
             "project_tree": self.project_tree,
@@ -1106,6 +1107,13 @@ class ToolRegistry:
         if path:
             args.extend(["--", ws.relative_to_root(self.root, self.resolve(path))])
         return self._git(args)
+
+    def git_branches(self, base: str = "", target: str = "") -> str:
+        from . import git_repo
+        try:
+            return git_repo.branch_report(self.root, base, target)
+        except (git_repo.GitError, OSError) as exc:
+            raise ToolError(str(exc)) from exc
 
     # ── git: публікація на GitHub ──────────────────────────────────────────
     def git_remote_info(self) -> str:
@@ -2509,6 +2517,18 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "name": "git_status",
             "description": "Стан git-репозиторію (status --short --branch).",
             "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "git_branches",
+            "description": ("List local and cached remote Git branch refs with commit IDs, "
+                            "or compare two exact full refs from that list. No network or writes."),
+            "parameters": {"type": "object", "properties": {
+                "base": {"type": "string", "description": "Exact full base ref"},
+                "target": {"type": "string", "description": "Exact full target ref"}
+            }, "additionalProperties": False},
         },
     },
     {

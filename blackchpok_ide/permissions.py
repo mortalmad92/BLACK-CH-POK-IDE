@@ -49,7 +49,7 @@ MODE_LABELS: dict[str, tuple[str, str, str]] = {
 #: Інструменти, які нічого не змінюють.
 READ_TOOLS = frozenset({
     "read_file", "list_dir", "search_text", "find_files", "project_tree",
-    "git_status", "git_diff", "git_remote_info", "python_check",
+    "git_status", "git_diff", "git_remote_info", "git_branches", "python_check",
     "list_skills", "read_skill",
     # Діагностика лише читає й компілює в тимчасову теку — стан проєкту
     # вона не змінює, тому дозволена навіть у режимі «лише читання».

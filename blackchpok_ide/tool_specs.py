@@ -248,6 +248,13 @@ _NOTES: dict[str, dict[str, Any]] = {
         "failure_modes": ("змін немає → порожній diff, це нормально",),
         "example": {},
     },
+    "git_branches": {
+        "purpose": "локальні та кешовані remote refs; порівняння двох гілок",
+        "category": "exec", "risk": RISK_READ_ONLY,
+        "side_effects": "немає; не оновлює віддалені refs",
+        "failure_modes": ("використовуй точні refs з переліку",),
+        "example": {"base": "refs/heads/main", "target": "refs/heads/dev"},
+    },
     "git_remote_info": {
         "purpose": "стан репозиторію й адреса GitHub (для питання користувачу)",
         "category": "exec", "risk": RISK_READ_ONLY,
