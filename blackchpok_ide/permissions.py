@@ -194,6 +194,38 @@ def inside(path: Path | str, root: Path | str) -> bool:
         return False
 
 
+def protected_repository_path(path: Path | str) -> bool:
+    """Control metadata and known secret paths are not autonomous source files."""
+    from .git_repo import looks_like_secret
+    from .skill_security import _sensitive_path_spelling
+    spelling = str(path).replace("\\", "/")
+    parts = spelling.split("/")
+    return (_sensitive_path_spelling(spelling)
+            or any(part.casefold().rstrip(" .") in {".git", ".hg", ".svn", ".agents",
+                        ".dsh", ".buildtmp", ".blackchpok_rag"}
+                   or looks_like_secret(part) for part in parts))
+
+
+def unattended_path_allowed(root: Path | str, path: str) -> bool:
+    """Validate lexical and resolved workspace paths before unattended dispatch."""
+    from .skill_security import checked_skill_path
+    from .skills import is_skill_path
+    try:
+        if type(path) is not str or "\x00" in path:
+            return False
+        root = Path(root).resolve(strict=True)
+        raw = root / (path or ".")
+        candidate = checked_skill_path(raw, root)
+        relative = candidate.relative_to(root)
+        resolved = candidate.resolve().relative_to(root)
+        return (not any(":" in part or part.rstrip(" .") != part for part in relative.parts)
+                and not protected_repository_path(relative)
+                and not protected_repository_path(resolved)
+                and not is_skill_path(root, candidate))
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return False
+
+
 # Only scoped primitives; existing Guardian checks remain mandatory.
 UNATTENDED_TOOLS = frozenset({
     "read_file", "list_dir", "search_text", "find_files", "project_tree",

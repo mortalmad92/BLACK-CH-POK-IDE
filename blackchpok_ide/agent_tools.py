@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -863,6 +864,26 @@ class ToolRegistry:
         except Exception as exc:
             raise ToolError(f"Не вдалося виконати підзадачі у Swarm: {exc}") from exc
 
+    def _source_entries(self, folder: Path):
+        """List regular workspace entries without following links or reparse points."""
+        from .permissions import protected_repository_path
+        entries = []
+        for entry in folder.iterdir():
+            try:
+                relative = entry.relative_to(self.root)
+                if protected_repository_path(relative):
+                    continue
+                info = entry.lstat()
+                if getattr(info, "st_file_attributes", 0) & 0x400:
+                    continue
+                directory = stat.S_ISDIR(info.st_mode)
+                if not directory and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
+                    continue
+                entries.append((entry, directory, info.st_size))
+            except (OSError, ValueError):
+                continue
+        return sorted(entries, key=lambda item: (not item[1], item[0].name.lower()))
+
     def list_dir(self, path: str = ".") -> str:
         """Показати вміст теки.
 
@@ -883,18 +904,14 @@ class ToolRegistry:
         by_suffix: dict[str, int] = {}
         files = 0
         dirs = 0
-        for entry in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
-            if entry.is_dir():
+        for entry, directory, size in self._source_entries(target):
+            if directory:
                 dirs += 1
                 rows.append(f"{entry.name}/")
                 continue
             files += 1
             suffix = entry.suffix.lower() or "(без розширення)"
             by_suffix[suffix] = by_suffix.get(suffix, 0) + 1
-            try:
-                size = entry.stat().st_size
-            except OSError:
-                size = 0
             rows.append(f"{entry.name}  ({size:,} B)")
         shown = rows[:400]
         head = (f"{target.resolve()} — {len(rows)} записів "
@@ -914,9 +931,11 @@ class ToolRegistry:
 
     def search_text(self, query: str, glob: str = "", regex: bool = False, case: bool = False, limit: int = 120) -> str:
         from .skills import is_skill_path
+        from .permissions import protected_repository_path
         hits=ws.search_text(self.root,query,glob=glob,regex=regex,case=case,
                             limit=min(int(limit or 120),300),
-                            exclude=lambda path:is_skill_path(self.root,path))
+                            exclude=lambda path: (is_skill_path(self.root,path)
+                                or protected_repository_path(path.relative_to(self.root))))
         if not hits:
             return "Нічого не знайдено."
         lines = [f"{ws.relative_to_root(self.root, hit.path)}:{hit.line}: {hit.text}" for hit in hits]
@@ -950,8 +969,12 @@ class ToolRegistry:
         # щоб відповідь не вибухнула, але й не обрізалась на 200.
         full_scan = wanted == 0
         hard_cap = 2000 if full_scan else wanted
+        from .permissions import protected_repository_path
+        from .skills import is_skill_path
         for item in ws.walk_text_files(base):
             rel = ws.relative_to_root(self.root, item)
+            if protected_repository_path(rel) or is_skill_path(self.root, item):
+                continue
             if not (_fnmatch.fnmatch(rel, pattern)
                     or _fnmatch.fnmatch(item.name, pattern)):
                 continue
@@ -1213,15 +1236,17 @@ class ToolRegistry:
             if level > depth:
                 return
             try:
-                entries = sorted(folder.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
-            except OSError:
+                from .skill_security import checked_skill_path
+                checked_skill_path(folder, root)
+                entries = self._source_entries(folder)
+            except (OSError, ValueError, RuntimeError):
                 return
-            entries = [e for e in entries if e.name not in ws.SKIP_DIRS]
-            for index, entry in enumerate(entries[:60]):
+            entries = [item for item in entries if item[0].name not in ws.SKIP_DIRS]
+            for index, (entry, directory, _size) in enumerate(entries[:60]):
                 last = index == min(len(entries), 60) - 1
                 branch = "└── " if last else "├── "
-                lines.append(f"{prefix}{branch}{entry.name}{'/' if entry.is_dir() else ''}")
-                if entry.is_dir():
+                lines.append(f"{prefix}{branch}{entry.name}{'/' if directory else ''}")
+                if directory:
                     walk(entry, prefix + ("    " if last else "│   "), level + 1)
 
         walk(root, "", 1)

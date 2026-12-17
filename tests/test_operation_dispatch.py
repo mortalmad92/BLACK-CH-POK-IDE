@@ -209,6 +209,29 @@ class OperationDispatchTests(unittest.TestCase):
             review.assert_called_once_with(self.runner.registry.root, "main", "")
         self.assertEqual(self.runner._operation_session.summary()["confirmed"], 0)
 
+    def test_unattended_file_tools_cannot_touch_git_metadata_or_secret_paths(self):
+        self.runner._operation_context = replace(self.context, unattended=True)
+        (self.root / ".git").mkdir()
+        config = self.root / ".git" / "config"
+        config.write_text("fixture")
+        secret = self.root / ".env"
+        secret.write_text("fixture")
+        for name, args in (
+                ("read_file", {"file_path": ".env"}),
+                ("read_file", {"path": ".git/config"}),
+                ("list_dir", {"path": ".git"}),
+                ("find_files", {"pattern": "*", "path": ".git"}),
+                ("python_check", {"path": ".git/config"}),
+                ("append_file", {"path": ".git/config", "content": "modified"}),
+                ("write_file", {"path": ".env", "content": "modified"})):
+            with self.subTest(name=name, args=args):
+                result = self.runner.call_tool(name, args)
+                self.assertFalse(result.ok, result.output)
+                self.assertEqual(result.code, "permission_denied")
+        self.assertEqual(config.read_text(), "fixture")
+        self.assertEqual(secret.read_text(), "fixture")
+        self.assertEqual(self.runner._operation_session.summary()["confirmed"], 0)
+
     def test_unattended_full_alias_cannot_write_outside_workspace(self):
         self.runner._operation_context = replace(self.context, unattended=True)
         self.runner.permission_mode = "unrestricted"

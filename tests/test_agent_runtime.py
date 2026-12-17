@@ -222,6 +222,28 @@ class AgentRuntimeTests(unittest.TestCase):
         with self.assertRaises(git_repo.GitError):
             git_repo.branch_report(child)
 
+    def test_source_enumeration_excludes_links_and_protected_files(self):
+        from blackchpok_ide.agent_tools import ToolRegistry
+        root = self.root / "project"
+        root.mkdir()
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "outside_marker.txt").write_text("unique_fixture", encoding="utf-8")
+        (root / "safe.txt").write_text("unique_fixture", encoding="utf-8")
+        (root / ".env").write_text("unique_fixture", encoding="utf-8")
+        (root / ".git").mkdir()
+        (root / ".git" / "config").write_text("unique_fixture", encoding="utf-8")
+        try:
+            (root / "linked").symlink_to(outside, target_is_directory=True)
+        except OSError:
+            pass
+        registry = ToolRegistry(root)
+        for output in (registry.project_tree(), registry.list_dir(),
+                       registry.find_files("*"), registry.search_text("unique_fixture")):
+            self.assertIn("safe.txt", output)
+            for hidden in (".env", ".git", "outside_marker", "linked"):
+                self.assertNotIn(hidden, output)
+
     def test_valid_sources_in_multiple_languages(self):
         self.write("main.py", "print('Привіт, 世界')\n")
         self.write("data.json", '{"message":"こんにちは"}')

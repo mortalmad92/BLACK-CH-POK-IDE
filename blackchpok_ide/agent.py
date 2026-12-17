@@ -4239,6 +4239,14 @@ class AgentRunner:
                 scope_matches = False
             if not scope_matches:
                 return self._operation_blocked("scope_mismatch")
+        if unattended and name in {"read_file", "write_file", "edit_file", "append_file",
+                                    "python_check", "list_dir", "find_files"}:
+            data = tool_specs.rename_aliases(data, {"path": {}})
+            path = data.get("path", "" if name in {"list_dir", "find_files"} else None)
+            if not permissions.unattended_path_allowed(self.workspace, path):
+                return ToolResult(False, "Guardian: unattended source path refused.",
+                                  tool_protocol.Code.PERMISSION_DENIED.value,
+                                  details={"not_executed": True, "guardian_blocked": True})
         if unattended and name not in permissions.UNATTENDED_TOOLS:
             return ToolResult(False,
                 "Unattended development: capability outside approved local scope. "
