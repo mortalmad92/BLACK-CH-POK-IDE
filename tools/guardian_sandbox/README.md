@@ -25,8 +25,8 @@ the image after the harness change; old images cannot execute the new protocol.
 The host API `guardian_sandbox.run_python_snapshot(root, files, test_file)`
 accepts an explicit list of at most 32 UTF-8 Python files, with a combined
 64 KiB limit. It sends only those bytes, rejects linked/sensitive files and
-invalid paths, and runs a fixed unittest discovery command in the disposable
-container. No host execution, dependency installation, network, mounts or
+invalid paths, and loads exactly one selected unittest module with a fixed runner in the disposable
+container. Empty and wholly skipped suites do not count as success. No host execution, dependency installation, network, mounts or
 automatic file discovery is allowed. Results carry hashes of the copied files,
 not a claim that the live workspace or full project was tested.
 

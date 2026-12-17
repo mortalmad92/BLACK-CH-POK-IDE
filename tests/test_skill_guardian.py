@@ -707,6 +707,56 @@ class GuardianSnapshotTests(unittest.TestCase):
             run.assert_not_called()
 
 
+    def test_snapshot_refuses_linked_and_secret_sources(self):
+        from blackchpok_ide import guardian_sandbox as sandbox
+        (self.root / "secret.py").write_text("api_key = 'synthetic_secret_value'\n", encoding="utf-8")
+        import os
+        linked = self.root / "linked.py"
+        try:
+            os.link(self.root / "calc.py", linked)
+        except OSError:
+            linked = None
+        with patch.object(sandbox, "_TESTS_APPROVED", True), \
+             patch.object(sandbox, "_CONFIG", ("docker", "image", "1")), \
+             patch.object(sandbox, "_UNCERTAIN", False), patch.object(sandbox, "run") as run:
+            self.assertFalse(sandbox.run_python_snapshot(
+                self.root, ["secret.py", "test_calc.py"], "test_calc.py")[0])
+            if linked is not None:
+                self.assertFalse(sandbox.run_python_snapshot(
+                    self.root, ["linked.py", "test_calc.py"], "test_calc.py")[0])
+            run.assert_not_called()
+
+    def test_harness_uses_fixed_command_and_rejects_invalid_paths(self):
+        import base64
+        import contextlib
+        import io
+        import json
+        from types import SimpleNamespace
+        from tools.guardian_sandbox import guardian_harness as harness
+        source = base64.b64encode(b"import unittest\n").decode("ascii")
+        data = {"protocol": "python-unittest-snapshot-v1",
+                "files": {"test_calc.py": source}, "test_file": "test_calc.py"}
+        # This test does not execute project source or claim physical isolation.
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(harness.tempfile, "TemporaryDirectory",
+                              return_value=contextlib.nullcontext(directory)), \
+                 patch.object(harness.tempfile, "TemporaryFile", return_value=io.BytesIO()), \
+                 patch.object(harness.subprocess, "run", return_value=SimpleNamespace(returncode=1)) as run, \
+                 contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(harness.run_snapshot(data), 0)
+                args, kwargs = run.call_args
+                self.assertEqual(args[0][1:4], ["-I", "-B", "-c"])
+                self.assertEqual(args[0][-1], "test_calc.py")
+                self.assertIn("result.testsRun>len(result.skipped)", args[0][4])
+                self.assertNotIn("discover(", args[0][4])
+                self.assertEqual(kwargs["timeout"], 45)
+                self.assertEqual(json.loads(output.getvalue())["exit_code"], 1)
+                run.reset_mock()
+                invalid = dict(data, files={"../outside.py": source, "test_calc.py": source})
+                self.assertEqual(harness.run_snapshot(invalid), 2)
+                run.assert_not_called()
+
+
 class EndpointPolicyTests(unittest.TestCase):
     def test_windows_amsi_results_and_failure(self):
         from blackchpok_ide import endpoint_security as endpoint

@@ -2,7 +2,6 @@
 """Run a reviewed payload INSIDE the separately provisioned Guardian container."""
 import base64
 import json
-import os
 import re
 import subprocess
 import sys
@@ -39,15 +38,18 @@ def run_snapshot(data):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(raw)
         # Fixed runner; no model-supplied command, flags or environment.
-        # A zero-test suite must not be accepted as a successful run.
+        # Load exactly the selected file, not every matching basename below it.
+        # Empty or wholly skipped suites must not produce successful evidence.
         bootstrap = (
-            "import os,sys,unittest; "
+            "import importlib.util,os,sys,unittest; "
             "root=os.getcwd(); sys.path.insert(0,root); "
-            "suite=unittest.defaultTestLoader.discover("
-            "os.path.dirname(sys.argv[1]) or '.', pattern=os.path.basename(sys.argv[1])); "
-            "count=suite.countTestCases(); "
+            "path=sys.argv[1]; name=path[:-3].replace('/','.'); "
+            "spec=importlib.util.spec_from_file_location(name,os.path.join(root,path)); "
+            "module=importlib.util.module_from_spec(spec); sys.modules[name]=module; "
+            "spec.loader.exec_module(module); "
+            "suite=unittest.defaultTestLoader.loadTestsFromModule(module); "
             "result=unittest.TextTestRunner(verbosity=2).run(suite); "
-            "sys.exit(0 if count and result.wasSuccessful() else 1)"
+            "sys.exit(0 if result.testsRun>len(result.skipped) and result.wasSuccessful() else 1)"
         )
         with tempfile.TemporaryFile(dir="/tmp") as output:
             try:
