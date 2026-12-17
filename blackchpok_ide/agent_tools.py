@@ -2213,7 +2213,8 @@ class ToolRegistry:
                               Code.PERMISSION_DENIED.value, details={"not_executed": True})
         result = install_managed_library(name, self.root, stop=stop)
         return ToolResult(result.ok, result.message,
-                          details={"managed_library": name, "isolated_only": True})
+                          details={"managed_library": name, "isolated_only": True,
+                                   **result.details})
 
     def consult_free_ai(self, language: str, task: str, *, owner=None, stop=None,
                         file_mode=False):
@@ -3542,9 +3543,11 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "install_managed_library",
-            "description": ("Install a reviewed, pinned pure-Python library into a separate local store; "
-                            "Ruff/Biome currently stage candidates only. No arbitrary pip/npm commands, "
-                            "URLs, global environment changes, imports or execution. Respect user toggles."),
+            "description": ("Stage a reviewed pinned library in a separate local store. Packaging reports "
+                            "success only after an approved isolated version API smoke test; "
+                            "source_installed alone is not activation. Ruff/Biome stage candidates only. "
+                            "No arbitrary pip/npm commands, URLs, global environment changes or host "
+                            "imports/execution. Respect user toggles."),
             "parameters": {"type": "object", "properties": {
                 "name": {"type": "string", "enum": ["packaging", "ruff", "biome"]}},
                 "required": ["name"], "additionalProperties": False},

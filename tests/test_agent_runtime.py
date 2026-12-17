@@ -751,12 +751,18 @@ class AgentRuntimeTests(unittest.TestCase):
                 downloader = Mock(return_value=data)
                 install = lambda **kw: env_setup.install_managed_library(
                     "packaging", self.root, download=downloader, **kw)
-                self.assertTrue(install().ok)
+                first = install()
+                self.assertFalse(first.ok)
+                self.assertTrue(first.details["source_installed"])
+                self.assertEqual(first.details["isolated_version_smoke"], "unavailable")
+                self.assertFalse(first.details["project_activation"])
                 cache = next(store.glob("*.wheel-cache"))
                 self.assertEqual(cache.read_bytes(), data)
                 downloader.assert_called_once()
                 downloader.side_effect = OSError("offline")
-                self.assertTrue(install().ok)
+                reused = install()
+                self.assertFalse(reused.ok)
+                self.assertTrue(reused.details["source_installed"])
                 self.assertFalse(install(stop=lambda: True).ok)
                 downloader.assert_called_once()
 
@@ -935,7 +941,9 @@ class AgentRuntimeTests(unittest.TestCase):
             store = Path(folder).resolve()
             with patch.object(env_setup, "_analyzer_store", return_value=store):
                 result = env_setup.install_managed_library("packaging", self.root)
-                self.assertTrue(result.ok, result.message)
+                self.assertFalse(result.ok, result.message)
+                self.assertTrue(result.details.get("source_installed"), result.message)
+                self.assertEqual(result.details["isolated_version_smoke"], "unavailable")
                 slot = store / ("packaging-" + row[0] + "-" + row[3])
                 self.assertTrue((slot / "packaging" / "__init__.py").is_file())
                 self.assertTrue((slot / ("packaging-" + row[0] + ".dist-info")
@@ -970,7 +978,46 @@ class AgentRuntimeTests(unittest.TestCase):
                 offline = Mock(side_effect=OSError("offline"))
                 reused = env_setup.install_managed_library(
                     "packaging", self.root, download=offline)
+                self.assertFalse(reused.ok, reused.message)
+                self.assertTrue(reused.details.get("source_installed"), reused.message)
+                self.assertEqual(reused.details["isolated_version_smoke"], "unavailable")
+                offline.assert_not_called()
+                self.assertEqual(tuple(sys.path), before)
+                self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_managed_packaging_real_guardian_execution(self):
+        """Explicit Linux CI opt-in: exercise the real approved Docker backend."""
+        import os
+        import sys
+        from unittest.mock import Mock, patch
+        from blackchpok_ide import env_setup, guardian_sandbox
+
+        if os.environ.get("BLACKCHPOK_MANAGED_SANDBOX_LIVE") != "1":
+            self.skipTest("explicit managed sandbox acceptance not requested")
+        self.assertTrue(guardian_sandbox.project_tests_available(),
+                        "real Guardian backend must be explicitly provisioned")
+        before = tuple(sys.path)
+        with tempfile.TemporaryDirectory() as folder:
+            store = Path(folder).resolve()
+            with patch.object(env_setup, "_analyzer_store", return_value=store):
+                result = env_setup.install_managed_library("packaging", self.root)
+                self.assertTrue(result.ok, result.message)
+                self.assertTrue(result.details["source_installed"])
+                self.assertEqual(result.details["isolated_version_smoke"], "passed")
+                self.assertFalse(result.details["host_activation"])
+                self.assertFalse(result.details["project_activation"])
+                offline = Mock(side_effect=OSError("offline"))
+                reused = env_setup.install_managed_library(
+                    "packaging", self.root, download=offline)
                 self.assertTrue(reused.ok, reused.message)
+                self.assertEqual(reused.details["isolated_version_smoke"], "passed")
+                offline.assert_not_called()
+                cache = next(store.glob("*.wheel-cache"))
+                cache.write_bytes(cache.read_bytes() + b"tampered")
+                refused = env_setup.install_managed_library(
+                    "packaging", self.root, download=offline)
+                self.assertFalse(refused.ok)
+                self.assertNotEqual(refused.details.get("isolated_version_smoke"), "passed")
                 offline.assert_not_called()
                 self.assertEqual(tuple(sys.path), before)
                 self.assertEqual(list(self.root.iterdir()), [])

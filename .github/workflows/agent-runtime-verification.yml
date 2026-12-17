@@ -84,3 +84,55 @@ jobs:
         env:
           BLACKCHPOK_WINDOWS_DESKTOP_SMOKE: "1"
         run: python -m unittest discover -s tests -p test_computer_use.py -k WindowsDesktopSmoke -v
+
+  managed-library-isolation:
+    name: Actual managed library Guardian isolation (Linux)
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      BLACKCHPOK_NO_SAVE: "1"
+      PYTHONUTF8: "1"
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install project requirements
+        run: python -m pip install -r requirements.txt
+      - name: Provision disposable CI-only reviewed Guardian image
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Provision only on the disposable runner, never from the IDE.
+          # Resolve the fixed official Python tag to an immutable repo digest
+          # and record both base and final local image identity for this run.
+          docker pull docker.io/library/python:3.12.12-slim-bookworm
+          base="$(docker image inspect --format '{{index .RepoDigests 0}}' docker.io/library/python:3.12.12-slim-bookworm)"
+          [[ "$base" =~ ^(python|docker.io/library/python)@sha256:[0-9a-f]{64}$ ]]
+          printf 'Reviewed CI base: %s\n' "$base"
+          docker build --pull=false --network=none --build-arg "BASE_IMAGE=$base" -t blackchpok-guardian-ci:local tools/guardian_sandbox
+          image="$(docker image inspect --format '{{.Id}}' blackchpok-guardian-ci:local)"
+          [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'CI Guardian image: %s\n' "$image"
+          {
+            echo "BLACKCHPOK_HOME=$RUNNER_TEMP/blackchpok-managed-sandbox"
+            echo "BLACKCHPOK_GUARDIAN_DOCKER=$(command -v docker)"
+            echo "BLACKCHPOK_GUARDIAN_IMAGE=$image"
+            echo "BLACKCHPOK_GUARDIAN_APPROVED=1"
+            echo "BLACKCHPOK_GUARDIAN_TESTS=1"
+            echo "BLACKCHPOK_MANAGED_SANDBOX_LIVE=1"
+          } >> "$GITHUB_ENV"
+      - name: Execute actual pinned Packaging version API and offline reuse
+        timeout-minutes: 5
+        run: python -m unittest discover -s tests -p test_agent_runtime.py -k test_managed_packaging_real_guardian_execution -v
+      - name: Confirm disposable Guardian containers are gone
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          containers="$(docker ps -a --filter 'name=blackchpok-mesh-' --format '{{.Names}}')"
+          test -z "$containers"

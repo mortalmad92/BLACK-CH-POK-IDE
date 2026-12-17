@@ -357,6 +357,9 @@ class StepResult:
     output: str = ""
     #: True, якщо замість тихої установки відкрили сторінку завантаження.
     opened_page: bool = False
+    # Machine-readable state for managed components; ordinary setup steps
+    # leave this empty. Never infer execution permission from installation.
+    details: dict = field(default_factory=dict)
 
 
 def _run(command: list[str], *, timeout: int, cwd=None, env=None) -> tuple[int, str]:
@@ -1299,10 +1302,18 @@ def install_managed_library(name, workspace, *, stop=lambda: False, download=Non
                                             download or _managed_wheel_download)
             stage = "version-smoke"
             health = _managed_packaging_smoke(store, row, stop)
-            return StepResult(name, health in ("passed", "unavailable"),
+            # A verified source cache is useful offline, but it is not
+            # an activated library. Report this separately from tool success.
+            return StepResult(name, health == "passed",
                               name + " " + row[0] + ": " + state +
                               "; isolated version smoke: " + health +
-                              "; no host import or project activation.")
+                              "; no host import or project activation.",
+                              details={"version": row[0], "sha256": row[3],
+                                       "source_installed": True,
+                                       "isolated_version_smoke": health,
+                                       "host_activation": False,
+                                       "project_activation": False,
+                                       "execution_scope": "version-smoke-only"})
         rows = _analyzer_rows(name)
         if not rows:
             return StepResult(name, False, "Guardian: no approved platform artifact.")
@@ -1312,7 +1323,9 @@ def install_managed_library(name, workspace, *, stop=lambda: False, download=Non
         stage = "analyzer-stage"
         _analyzer_stage_verified(store, row, raw, stop)
         return StepResult(name, False, name + " " + row[1] +
-                          ": candidate staged; executable activation not yet supported.")
+                          ": candidate staged; executable activation not yet supported.",
+                          details={"version": row[1], "candidate_staged": True,
+                                   "host_activation": False, "project_activation": False})
     except Exception as exc:
         return StepResult(name, False, _managed_failure(stage, exc))
     finally:

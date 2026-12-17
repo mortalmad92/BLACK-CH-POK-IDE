@@ -356,9 +356,9 @@ _NOTES: dict[str, dict[str, Any]] = {
         "example": {},
     },
     "install_managed_library": {
-        "purpose": "Install an approved pinned library in an isolated version store",
+        "purpose": "Stage an approved pinned library and verify its supported isolated smoke scope",
         "category": "exec", "risk": RISK_EXTERNAL, "parallel_safe": False,
-        "side_effects": "download and isolated local files; no activation",
+        "side_effects": "download, isolated local files and approved fixed smoke; no host or project activation",
         "timeout": 180.0, "retries": 0, "example": {"name": "packaging"},
     },
     "search_web": {
