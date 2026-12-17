@@ -428,6 +428,27 @@ class MemoryRecallTests(unittest.TestCase):
 
 
 class ContextArchiveSafetyTests(unittest.TestCase):
+    def test_point_reads_revalidate_instead_of_replaying_cached_observations(self):
+        from blackchpok_ide.agent_tools import ToolResult
+        from blackchpok_ide.tool_orchestrator import Orchestrator
+        from blackchpok_ide.tool_specs import ToolSpec
+        for name in ("rag_search", "rag_read", "memory_search", "memory_recall"):
+            with self.subTest(tool=name):
+                replies = iter([ToolResult(True, "old revision"),
+                                ToolResult(False, "revoked or stale"),
+                                ToolResult(True, "new revision")])
+                orchestrator = Orchestrator(lambda *_: next(replies),
+                                            {name: ToolSpec(name, "point read")})
+                first = orchestrator.run(name, {}, call_id="1")
+                second = orchestrator.run(name, {}, call_id="2")
+                third = orchestrator.run(name, {}, call_id="3")
+                self.assertTrue(first.ok)
+                self.assertFalse(second.ok)
+                self.assertEqual(third.output, "new revision")
+                self.assertFalse(third.duplicate)
+                self.assertEqual(orchestrator.executed, 3)
+                self.assertEqual(orchestrator.duplicates, 0)
+
     def test_exact_read_projection_preserves_history_and_reanchors_after_eviction(self):
         import json
         from pathlib import Path

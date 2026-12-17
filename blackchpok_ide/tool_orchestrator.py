@@ -273,6 +273,12 @@ _STATE_CHANGING: frozenset[str] = frozenset({
 })
 
 
+# Point retrieval must revalidate ownership, permissions and live revisions on
+# every invocation, including repeats within a turn. Prompt projection, not
+# execution caching, removes repeated text from the model context.
+_LIVE_POINT_READS = frozenset({"rag_search", "rag_read", "memory_search", "memory_recall"})
+
+
 class Orchestrator:
     """Виконує виклики інструментів так, як їх задумано виконувати.
 
@@ -403,6 +409,7 @@ class Orchestrator:
         if self._should_stop is not None and self._should_stop():
             return Observation(name=name, ok=False, call_id=call_id, arguments=data,
                                error="Скасовано.", code=Code.CANCELLED.value, attempts=0)
+        cacheable = local_read and name not in _LIVE_POINT_READS
         key = self.fingerprint(name, data)
         with self._lock:
             if not local_read:
@@ -412,7 +419,7 @@ class Orchestrator:
                     self._seen.clear()
                     self._invalidated += 1
             revision = self._cache_revision
-            previous = self._seen.get(key) if local_read else None
+            previous = self._seen.get(key) if cacheable else None
         if previous is not None:
             with self._lock:
                 self.duplicates += 1
@@ -486,7 +493,7 @@ class Orchestrator:
                 # Читання, розпочате під час виконання цієї дії, вже застаріло.
                 self._active_mutations -= 1
                 self._cache_revision += 1
-            elif ok and not self._active_mutations and revision == self._cache_revision:
+            elif cacheable and ok and not self._active_mutations and revision == self._cache_revision:
                 self._seen[key] = observation
         return observation
 
