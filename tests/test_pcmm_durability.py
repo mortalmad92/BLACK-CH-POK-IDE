@@ -65,6 +65,66 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             self.assertEqual(external_reference_findings("Public reference"),
                              ("amsi-unavailable",))
 
+    def test_dream_api_pool_failover_catalog_rotation_and_discovery(self):
+        from blackchpok_ide.web_ai import DreamApiPool, DreamApiError
+        from unittest.mock import Mock
+        now = [1000.0]
+        calls = []
+        def transport(host, path, payload, **kwargs):
+            calls.append((host, path, payload))
+            if host == "raw.githubusercontent.com":
+                raise DreamApiError("offline catalog")
+            if host == "api.github.com":
+                return {"items": [{"full_name": "example/free-api"}, {"full_name": "../bad/path"}]}
+            if host == "ai-gateway.kilo.ai":
+                raise DreamApiError("HTTP 429", 700)
+            if path.endswith("/models"):
+                return {"data": [
+                    {"id": "example/paid", "billing_mode": "paid", "available": True, "categories": ["chat"]},
+                    {"id": "example/free", "billing_mode": "free", "available": True, "categories": ["chat"]}]}
+            return {"model": "example/free", "choices": [{"message": {"content": "once"}}]}
+        pool = DreamApiPool(transport=transport, clock=lambda: now[0])
+        with patch("blackchpok_ide.endpoint_security.scan_findings", return_value=()):
+            model, _, source = pool.answer("python-defaults")
+            self.assertEqual(model, "example/free")
+            self.assertEqual(source, "https://blockrun.ai/api/v1")
+            self.assertEqual(pool.health["kilo"]["retry"], 1700)
+            self.assertEqual(pool.candidates, ("example/free-api",))
+            pool.answer("python-defaults")
+        self.assertEqual(sum(host == "ai-gateway.kilo.ai" for host, _, _ in calls), 1)
+        self.assertTrue(all(p["model"] == "example/free" for _, _, p in calls if p))
+        before = len(calls)
+        with self.assertRaises(DreamApiError):
+            pool.answer("python-defaults", should_stop=lambda: True)
+        self.assertEqual(len(calls), before)
+
+    def test_dream_api_catalog_removes_obsolete_providers_and_rejects_bad_paths(self):
+        from blackchpok_ide.web_ai import DreamApiPool, DreamApiError
+        row = {"key": "new", "host": "api.example.com", "base": "/v1", "rule": "suffix"}
+        def transport(host, path, payload, **kwargs):
+            if host == "raw.githubusercontent.com":
+                return {"version": 1, "providers": [row]}
+            return {"items": []}
+        pool = DreamApiPool(transport=transport)
+        pool.health["kilo"] = {"last": "offline"}
+        pool.maintain()
+        self.assertEqual(set(pool.providers), {"new"})
+        self.assertEqual(pool.health, {})
+        with self.assertRaises(DreamApiError):
+            pool._manifest({"version": 1, "providers": [{**row, "base": "/../v1"}]})
+        with self.assertRaises(DreamApiError):
+            pool._manifest({"version": 1, "providers": [{**row, "host": "127.0.0.1"}]})
+
+    def test_dream_api_transport_rejects_private_dns(self):
+        from blackchpok_ide.web_ai import _dream_http, DreamApiError
+        import socket
+        with patch("socket.getaddrinfo", return_value=[
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]):
+            with patch("socket.socket") as connect:
+                with self.assertRaises(DreamApiError):
+                    _dream_http("api.example.com", "/v1/models")
+                connect.assert_not_called()
+
     def test_dream_api_only_persists_locally_verified_lesson(self):
         from blackchpok_ide.pcmm.service import Neuromesh
         from blackchpok_ide.web_ai import DREAM_API_TOPICS

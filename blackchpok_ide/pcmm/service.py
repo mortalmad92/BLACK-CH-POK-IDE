@@ -172,6 +172,8 @@ class Neuromesh:
         self._dream_api_status = {"last": "idle", "verified": 0}
         self._dream_api_retry = 0.0
         self._dream_api_failures = 0
+        from ..web_ai import DreamApiPool
+        self._dream_api_pool = DreamApiPool()
 
     # ── конфігурація ──────────────────────────────────────────────────────
     def attach_engine(self, engine: Any) -> None:
@@ -741,12 +743,14 @@ class Neuromesh:
 
     def dream_api_step(self, *, should_stop=lambda: False, fetch=None):
         """Store only independently checked, built-in public lessons."""
-        from ..web_ai import DREAM_API_TOPICS, dream_api_answer
+        from ..web_ai import DREAM_API_TOPICS, _DREAM_MODEL_ID
         if should_stop() or not self._dream_api_lock.acquire(blocking=False):
             return {"status": "paused"}
         status = "deferred"
         try:
-            if time.monotonic() < self._dream_api_retry:
+            if fetch is None:
+                self._dream_api_pool.maintain(should_stop=should_stop)
+            if should_stop() or time.monotonic() < self._dream_api_retry:
                 return {"status": status}
             generation = self._dream_generation
             with self.store.idle_access() as admitted:
@@ -757,10 +761,12 @@ class Neuromesh:
             if topic is None:
                 status = "complete"
                 return {"status": status}
-            model, lesson = (fetch or dream_api_answer)(topic, should_stop=should_stop)
-            import re
-            if (not isinstance(model, str)
-                    or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+:free", model)
+            if fetch is None:
+                model, lesson, provenance = self._dream_api_pool.answer(topic, should_stop=should_stop)
+            else:
+                model, lesson = fetch(topic, should_stop=should_stop)
+                provenance = "fixture:public-api"
+            if (not isinstance(model, str) or not _DREAM_MODEL_ID.fullmatch(model)
                     or lesson != DREAM_API_TOPICS[topic][2]):
                 raise ValueError("Unverified lesson")
             if should_stop():
@@ -775,7 +781,7 @@ class Neuromesh:
                     if self.repository.get(ident) is None:
                         self.repository.save(Memory(id=ident, kind="lesson",
                             content=lesson, task=ident, source="dream-api",
-                            provenance="https://ai-gateway.kilo.ai/api/v1",
+                            provenance=provenance,
                             confidence=0.6, tags=["public", "verified-exercise"]),
                             check_duplicates=False, actor="dream-api")
                     if should_stop():
@@ -1210,7 +1216,7 @@ class Neuromesh:
             "kinds_available": list(KINDS),
             "dream": dict(self._dream_status),
             "dream_web": dict(self._dream_web_status),
-            "dream_api": dict(self._dream_api_status),
+            "dream_api": {**self._dream_api_status, **self._dream_api_pool.status()},
             "dream_vectors": dict(self._dream_vector_status),
             "last_context": self.last_context(),
             "events": self.repository.events(limit=10),
