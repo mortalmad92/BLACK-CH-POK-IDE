@@ -138,7 +138,7 @@ class WorkspaceBindingTests(unittest.TestCase):
 class OperationDispatchBindingTests(unittest.TestCase):
     def setUp(self):
         from blackchpok_ide.main_window import BlackChpokIDE
-        from blackchpok_ide import queue_engine, task_executor
+        from blackchpok_ide import autonomous, queue_engine, task_executor
 
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -149,6 +149,7 @@ class OperationDispatchBindingTests(unittest.TestCase):
         self.task = self.queue.add("Inspect project", chat_id="one")
         self.window = SimpleNamespace(
             task_queue=self.queue, settings=SimpleNamespace(workspace=self.workspace),
+            autonomous_engine=autonomous.AutonomousEngine(queue=self.queue),
             _active_chat_id=lambda: "one", _chat_folder_ready=lambda: True,
             agent=SimpleNamespace(busy=False), chat=SimpleNamespace(_send=Mock(return_value=True)),
             set_status=Mock(), _update_queue_badge=Mock(),
@@ -229,6 +230,7 @@ class OperationDispatchBindingTests(unittest.TestCase):
         self.assertIsNone(self.window.executor.start(self.task))
         rejected = self.window.chat._send.call_args.kwargs["operation_context"]
         self.assertTrue(rejected.create)
+        self.assertFalse(rejected.unattended)
         self.assertEqual(self.task.status, q.PENDING)
         self.assertEqual(self.task.operation_scope, "")
         self.assertEqual(q.TaskQueue(self.queue.path).get(self.task.id).operation_scope, "")
@@ -248,6 +250,21 @@ class OperationDispatchBindingTests(unittest.TestCase):
         self.assertNotEqual(accepted_context.scope, rejected.scope)
         self.assertEqual(self.window._running_operation_dispatch_id,
                          accepted_context.dispatch_id)
+
+    def test_autonomous_dispatch_binds_unattended_authority(self):
+        self.window.show_chat = Mock()
+        self.window._set_agent_state = Mock()
+        self.window.chat_store = SimpleNamespace(active=lambda: None)
+        self.window.task_center = SimpleNamespace(refresh=Mock())
+        engine = self.window.autonomous_engine
+        engine.chat_id = "one"
+        ok, reason = engine.start(self.workspace)
+        self.assertTrue(ok, reason)
+        self.assertIs(self.window.executor.start(self.task), self.task)
+        context = self.window.chat._send.call_args.kwargs["operation_context"]
+        self.assertTrue(context.unattended)
+        self.assertEqual(context.chat_id, "one")
+        self.assertEqual(context.workspace, self.workspace.resolve())
 
     def test_old_callback_cannot_complete_or_overwrite_new_dispatch(self):
         from blackchpok_ide.main_window import BlackChpokIDE
