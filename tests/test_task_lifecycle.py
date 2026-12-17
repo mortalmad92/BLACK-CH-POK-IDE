@@ -94,7 +94,7 @@ class LifecycleTests(unittest.TestCase):
             obs("write_file", changed_path="main.py", after_sha256="revision-a"),
             obs("read_file", read_path="main.py", read_sha256="revision-a"),
             obs("run_command", exit_code=0),
-        ], returned=True, requirements=set(Requirement))
+        ], returned=True, requirements=set(Requirement) - {Requirement.ISOLATED_TEST_SUCCESS})
         self.assertEqual(result.status, Status.RESULT_READY)
         self.assertEqual(result.missing_requirements, ())
 
@@ -200,6 +200,31 @@ class LifecycleTests(unittest.TestCase):
             self.assertTrue(missing_evidence(collect([item]), req))
         wrapped = obs("run_tool", effective_tool="terminal_run", exit_code=0)
         self.assertFalse(missing_evidence(collect([wrapped]), req))
+
+    def test_isolated_test_evidence_requires_fresh_complete_snapshot(self):
+        from blackchpok_ide.task_lifecycle import Requirement, missing_evidence
+        req = {Requirement.FILE_CHANGE, Requirement.ISOLATED_TEST_SUCCESS}
+        digest = "a" * 64
+        write = obs("write_file", changed_path="main.py", after_sha256=digest)
+        details = {"isolated": True, "snapshot_current": True, "exit_code": 0,
+                   "test_file": "test_main.py",
+                   "snapshot_sha256": {"main.py": digest, "test_main.py": "b" * 64}}
+        passed = obs("isolated_python_tests", **details)
+        self.assertFalse(missing_evidence(collect([write, passed]), req))
+        self.assertTrue(missing_evidence(collect([passed, write]), req))
+        self.assertTrue(missing_evidence(collect([write, passed,
+            obs("edit_file", changed_path="main.py", after_sha256="c" * 64)]), req))
+        self.assertTrue(missing_evidence(collect([write, passed,
+            obs("edit_file", changed_path="other.py", after_sha256="d" * 64)]), req))
+        self.assertTrue(missing_evidence(collect([write, passed]),
+                                         {Requirement.COMMAND_SUCCESS}))
+        for invalid in (dict(details, snapshot_current=False), dict(details, exit_code=False),
+                        dict(details, snapshot_sha256={"test_main.py": "b" * 64}),
+                        dict(details, snapshot_sha256={"main.py": "bad", "test_main.py": "b" * 64})):
+            self.assertTrue(missing_evidence(collect([write, obs("isolated_python_tests", **invalid)]), req))
+        self.assertTrue(missing_evidence(collect([write, obs("read_file", **details)]), req))
+        wrapped = obs("run_tool", effective_tool="isolated_python_tests", **details)
+        self.assertFalse(missing_evidence(collect([write, wrapped]), req))
 
     def test_combined_contract_rejects_early_command_at_terminal_outcome(self):
         from blackchpok_ide.task_lifecycle import Requirement

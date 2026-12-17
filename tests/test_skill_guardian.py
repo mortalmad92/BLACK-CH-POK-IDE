@@ -694,6 +694,23 @@ class GuardianSnapshotTests(unittest.TestCase):
             self.assertFalse(sandbox.run_python_snapshot(
                 self.root, ["calc.py", "test_calc.py"], "test_calc.py")[0])
 
+    def test_snapshot_result_refused_if_source_changes_during_execution(self):
+        import json
+        from blackchpok_ide import guardian_sandbox as sandbox
+        def changed(*args, **kwargs):
+            (self.root / "calc.py").write_text("def add(a, b): return 0\n", encoding="utf-8")
+            return True, json.dumps({"protocol": "python-unittest-snapshot-v1",
+                                     "exit_code": 0, "output": "fixture result"})
+        with patch.object(sandbox, "_TESTS_APPROVED", True), \
+             patch.object(sandbox, "_CONFIG", ("docker", "image", "1")), \
+             patch.object(sandbox, "_UNCERTAIN", False), \
+             patch.object(sandbox, "run", side_effect=changed):
+            ok, output, evidence = sandbox.run_python_snapshot(
+                self.root, ["calc.py", "test_calc.py"], "test_calc.py")
+            self.assertFalse(ok)
+            self.assertIn("differs", output)
+            self.assertEqual(evidence, {})
+
     def test_snapshot_refuses_escape_duplicates_and_cancellation_before_dispatch(self):
         from blackchpok_ide import guardian_sandbox as sandbox
         with patch.object(sandbox, "_TESTS_APPROVED", True), \

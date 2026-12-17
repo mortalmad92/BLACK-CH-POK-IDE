@@ -121,6 +121,16 @@ class AgentContextNegotiationTests(unittest.TestCase):
         runner.registry_memory_schemas.assert_not_called()
         runner.mcp_manager.capture_turn_routes.assert_not_called()
 
+    def test_unattended_test_schema_requires_configured_sandbox(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        runner = self.runner()
+        runner._operation_context = SimpleNamespace(unattended=True)
+        with patch("blackchpok_ide.guardian_sandbox.project_tests_available", return_value=False):
+            self.assertNotIn("isolated_python_tests", names(runner._available_schemas()))
+        with patch("blackchpok_ide.guardian_sandbox.project_tests_available", return_value=True):
+            self.assertIn("isolated_python_tests", names(runner._available_schemas()))
+
     def test_history_reserve_uses_working_not_requested_window(self):
         runner = self.runner()
         self.assertEqual(runner._schema_budget(), 4608)

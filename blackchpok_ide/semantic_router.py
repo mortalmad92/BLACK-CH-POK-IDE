@@ -185,6 +185,8 @@ def classify(client: Any, text: str, recent: Sequence[str] = (),
         'For "Inspect the code without modifying any files or running commands", return '
         '{"intent":"inspect","goal":"Inspect the '
         'code","needs_tools":true,"continuation":false,"steps":[],"requirements":["tool_result"],"restrictions":["no_write_files","no_commands"]}. '
+        'For explicitly requested isolated Python snapshot unit tests, use isolated_test_success, '
+        'not command_success; this does not prove a full build or full project test. '
         'When the user explicitly requests reading back a changed file after writing, include '
         'both file_change and file_readback. A syntax check or a read before the change is '
         'not a readback. Do not require readback for a deletion. '

@@ -8386,6 +8386,9 @@ class AgentRunner:
                             "For command_success combined with file_change, run the relevant "
                             "authorized verification command after the last observed mutation; "
                             "an earlier command does not count. "
+                            "For isolated_test_success, use the approved isolated_python_tests "
+                            "tool; a syntax check is not a test. A combined file_change contract "
+                            "requires a snapshot covering every changed file at its latest revision. "
                             "Do not manufacture changes or run unrelated commands. "
                             "If inspection shows no modification is needed, explain that "
                             "with the observed evidence rather than making a dummy edit."),

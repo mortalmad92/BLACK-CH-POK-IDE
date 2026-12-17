@@ -35,6 +35,8 @@ only when project test configuration is approved. Explicit no-test/no-command
 and read-only restrictions remain enforced. The tool does not accept a shell
 command or model-supplied cancellation callback. The host compares selected
 file hashes after the run and refuses stale evidence. A selected test snapshot
-does not satisfy a generic shell/build command requirement. A successful
+does not satisfy a generic shell/build command requirement. The distinct
+`isolated_test_success` evidence contract requires fresh hashes for all
+changed files when combined with a file-change requirement. A successful
 child exit is not proof that untrusted test code is honest. Physical
 container isolation and end-to-end acceptance remain required.
