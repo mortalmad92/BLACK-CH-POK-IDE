@@ -370,6 +370,55 @@ class ProjectStateTests(unittest.TestCase):
                 state_tool.check_component(root, {**plan, "candidate": wrong, "tree": wrong_tree},
                                            base=base, head=wrong_head)
 
+    def test_component_ci_requires_exact_successful_attempt_and_all_steps(self):
+        plan = {"id": "fixture", "base": "a" * 40, "source": "b" * 40,
+                "commits": ["c" * 40], "candidate": "d" * 40, "tree": "e" * 40,
+                "paths": ["a.py"], "scope": "fixture"}
+        head = "f" * 40
+        repo = {"full_name": state_tool._COMPONENT_REPO}
+        run = {"id": 123, "head_sha": head, "head_branch": "STABLE",
+               "path": state_tool._COMPONENT_WORKFLOW, "event": "pull_request",
+               "repository": repo, "head_repository": repo, "run_attempt": 2,
+               "status": "completed", "conclusion": "success", "pull_requests": [
+                   {"number": 51, "head": {"ref": "STABLE", "sha": head},
+                    "base": {"ref": "main", "sha": plan["base"]}}]}
+        rows = [{"name": name, "id": n, "head_sha": head, "run_attempt": 2,
+                 "run_id": 123, "status": "completed", "conclusion": "success",
+                 "steps": [{"name": step, "status": "completed", "conclusion": "success"}
+                           for step in steps]}
+                for n, (name, steps) in enumerate(state_tool._COMPONENT_JOBS.items(), 1)]
+        jobs = {"total_count": len(rows), "jobs": rows}
+        def verify(run=run, jobs=jobs):
+            return state_tool.validate_component_ci(plan, run, jobs, run_id=123, head=head)
+        receipt = verify()
+        self.assertTrue(receipt["ci_passed"])
+        self.assertFalse(receipt["publication_authorized"])
+        self.assertEqual(receipt["candidate"], plan["candidate"])
+        for field, value in (("head_sha", "0" * 40), ("status", "in_progress"),
+                             ("conclusion", "failure"), ("run_attempt", 3),
+                             ("path", ".github/workflows/other.yml")):
+            with self.subTest(field=field), self.assertRaises(state_tool.StateError):
+                verify(run={**run, field: value})
+        wrong_base = deepcopy(run)
+        wrong_base["pull_requests"][0]["base"]["sha"] = "0" * 40
+        with self.assertRaises(state_tool.StateError):
+            verify(run=wrong_base)
+        for field, value in (("conclusion", "cancelled"), ("run_attempt", 1),
+                             ("run_id", 124), ("head_sha", "0" * 40)):
+            wrong = deepcopy(jobs)
+            wrong["jobs"][-1][field] = value
+            with self.subTest(job_field=field), self.assertRaises(state_tool.StateError):
+                verify(jobs=wrong)
+        for outcome in ("skipped", "failure", None):
+            wrong = deepcopy(jobs)
+            wrong["jobs"][-1]["steps"][0]["conclusion"] = outcome
+            with self.assertRaises(state_tool.StateError):
+                verify(jobs=wrong)
+        wrong = deepcopy(jobs)
+        wrong["jobs"][-1] = wrong["jobs"][0]
+        with self.assertRaises(state_tool.StateError):
+            verify(jobs=wrong)
+
     def test_malformed_nested_records_fail_cleanly_without_traceback(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(state_tool, "ROOT", Path(directory)):
             root = Path(directory)

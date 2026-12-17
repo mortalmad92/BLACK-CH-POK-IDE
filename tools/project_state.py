@@ -1,8 +1,8 @@
 """Local, standard-library project handoff and evidence consistency checks.
 
-MASTER_ROADMAP remains the requirements authority. This tool never contacts
-GitHub, runs product tests, grants permissions, or claims evidence is authentic.
---check/--resume are read-only; --render writes only PROJECT_STATUS.md.
+MASTER_ROADMAP remains the requirements authority. Ordinary checks are offline.
+Only explicit --check-component-ci reads GitHub via gh; no action publishes refs,
+runs product tests or grants permissions. --render writes only PROJECT_STATUS.md.
 """
 from __future__ import annotations
 
@@ -470,6 +470,157 @@ def check_component(root, plan, *, base, head):
             "tree": tree, "source": plan["source"], "paths": sorted(declared)}
 
 
+# This is a CI evidence gate, NOT a release/merge authorization. Keep the
+# expected workflow contract explicit so a skipped or renamed required step
+# cannot turn an incomplete run into a successful candidate.
+_COMPONENT_REPO = "mortalmad92/BLACK-CH-POK-IDE"
+_COMPONENT_WORKFLOW = ".github/workflows/project-state.yml"
+_COMPONENT_COMMON = ("Bind exact candidate SHA, tree and disposable profile",
+                     "Install candidate dependencies", "Compile candidate",
+                     "Record evidence boundary")
+_COMPONENT_JOBS = {
+    "checkpoint": ("Check roadmap coverage and generated handoff",
+                   "Verify checkpoint validator contracts",
+                   "Require a checkpoint update with implementation changes"),
+    "component-plan": ("Verify exact selected commits, preimages and candidate tree",),
+    "Component candidate (ubuntu-latest)": _COMPONENT_COMMON + (
+        "Install Linux display fixture", "Full candidate regression with Linux display",
+        "Actual candidate window smoke (Linux)"),
+    "Component candidate (windows-latest)": _COMPONENT_COMMON + (
+        "Full candidate regression on Windows and macOS",
+        "Actual candidate workspace smoke (Windows)"),
+    "Component candidate (macos-latest)": _COMPONENT_COMMON + (
+        "Full candidate regression on Windows and macOS",),
+}
+
+
+def validate_component_ci(plan, run, jobs, *, run_id, head):
+    """Check metadata from the authenticated GitHub API, never local assertions.
+
+    Caller additionally verifies the historical recipe, workflow and live refs.
+    A successful result is only CI evidence; scope-specific real acceptance,
+    review of test skips, and a non-forced expected-main update are separate.
+    """
+    validate_component(plan)
+    sha(head, "component.ci_head")
+    require(type(run_id) is int and run_id > 0, "component: invalid run ID")
+    require(type(run) is dict and run.get("id") == run_id
+            and run.get("head_sha") == head
+            and run.get("head_branch") == "STABLE"
+            and run.get("path") == _COMPONENT_WORKFLOW
+            and run.get("event") == "pull_request"
+            and run.get("repository", {}).get("full_name") == _COMPONENT_REPO
+            and run.get("head_repository", {}).get("full_name") == _COMPONENT_REPO,
+            "component: CI run identity mismatch")
+    require(run.get("status") == "completed" and run.get("conclusion") == "success",
+            "component: CI run is not successful")
+    prs = run.get("pull_requests")
+    require(type(prs) is list and len(prs) == 1
+            and prs[0].get("number") == 51
+            and prs[0].get("head", {}).get("ref") == "STABLE"
+            and prs[0]["head"].get("sha") == head
+            and prs[0].get("base", {}).get("ref") == "main"
+            and prs[0]["base"].get("sha") == plan["base"],
+            "component: CI pull request/base mismatch")
+    attempt = run.get("run_attempt")
+    require(type(attempt) is int and attempt > 0, "component: invalid run attempt")
+    require(type(jobs) is dict and jobs.get("total_count") == len(_COMPONENT_JOBS)
+            and type(jobs.get("jobs")) is list
+            and len(jobs["jobs"]) == len(_COMPONENT_JOBS),
+            "component: missing or unexpected CI jobs")
+    observed = {}
+    ids = set()
+    for job in jobs["jobs"]:
+        name = job.get("name")
+        identifier = job.get("id")
+        require(name in _COMPONENT_JOBS and name not in observed
+                and type(identifier) is int and identifier > 0 and identifier not in ids,
+                "component: duplicate or unexpected CI job")
+        require(job.get("head_sha") == head and job.get("run_attempt") == attempt
+                and job.get("run_id") == run_id
+                and job.get("status") == "completed" and job.get("conclusion") == "success",
+                "component: required job failed, pending or stale: " + name)
+        steps = job.get("steps")
+        require(type(steps) is list, "component: missing CI steps: " + name)
+        for required_step in _COMPONENT_JOBS[name]:
+            matches = [step for step in steps if step.get("name") == required_step]
+            require(len(matches) == 1 and matches[0].get("status") == "completed"
+                    and matches[0].get("conclusion") == "success",
+                    "component: required CI step not successful: " + required_step)
+        ids.add(identifier)
+        observed[name] = identifier
+    return {"candidate": plan["candidate"], "tree": plan["tree"], "base": plan["base"],
+            "ci_head": head, "run_id": run_id, "attempt": attempt, "jobs": observed,
+            "ci_passed": True, "publication_authorized": False}
+
+
+def check_live_component_ci(root, plan, run_id, *, api=None):
+    """Explicit opt-in, read-only GitHub verification via authenticated gh CLI.
+
+    No writes, pushes, token output, or automatic publication. The current
+    checkout must contain the relevant Git objects, and the live refs must
+    remain identical across the check. A newer STABLE checkpoint may retain
+    older evidence only when the exact recipe and workflow are unchanged.
+    """
+    validate_component(plan)
+    require(type(run_id) is int and run_id > 0, "component: invalid run ID")
+    root = Path(root)
+    if api is None:
+        def api(path):
+            result = subprocess.run(
+                ["gh", "api", "--hostname", "github.com",
+                 "repos/" + _COMPONENT_REPO + "/" + path],
+                cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                check=False, timeout=30)
+            require(result.returncode == 0 and len(result.stdout) <= 4 * 1024 * 1024,
+                    "component: GitHub API unavailable")
+            return json.loads(result.stdout)
+
+    def git(*args):
+        result = subprocess.run(["git", "-C", str(root), *args],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                check=False, timeout=30)
+        require(result.returncode == 0, "component: local Git objects unavailable or stale")
+        return result.stdout
+
+    def refs():
+        base = api("branches/main")["commit"]["sha"]
+        head = api("branches/STABLE")["commit"]["sha"]
+        pr = api("pulls/51")
+        require(pr.get("state") == "open" and pr["head"]["ref"] == "STABLE"
+                and pr["head"]["sha"] == head and pr["base"]["ref"] == "main"
+                and pr["base"]["sha"] == base
+                and pr["head"]["repo"]["full_name"] == _COMPONENT_REPO
+                and pr["base"]["repo"]["full_name"] == _COMPONENT_REPO,
+                "component: live PR/ref mismatch")
+        return base, head
+
+    base, live_head = refs()
+    check_component(root, plan, base=base, head=live_head)
+    historical = json.loads(git("show", live_head + ":" + STATE_PATH.as_posix()))
+    require(historical.get("rolling_component") == plan, "component: live recipe changed")
+    run = api("actions/runs/" + str(run_id))
+    run_head = run.get("head_sha")
+    sha(run_head, "component.ci_head")
+    git("merge-base", "--is-ancestor", run_head, live_head)
+    historical = json.loads(git("show", run_head + ":" + STATE_PATH.as_posix()))
+    require(historical.get("rolling_component") == plan, "component: CI recipe differs")
+    require(git("show", run_head + ":" + _COMPONENT_WORKFLOW)
+            == git("show", live_head + ":" + _COMPONENT_WORKFLOW),
+            "component: CI workflow changed; fresh evidence required")
+    attempt = run.get("run_attempt")
+    require(type(attempt) is int and attempt > 0, "component: invalid run attempt")
+    jobs = api("actions/runs/" + str(run_id) + "/attempts/" + str(attempt)
+               + "/jobs?per_page=100")
+    receipt = validate_component_ci(plan, run, jobs, run_id=run_id, head=run_head)
+    latest = api("actions/runs/" + str(run_id))
+    require(latest.get("run_attempt") == attempt and latest.get("status") == "completed"
+            and latest.get("conclusion") == "success" and latest.get("head_sha") == run_head,
+            "component: CI attempt changed; recheck")
+    require(refs() == (base, live_head), "component: live refs changed; recheck")
+    return receipt
+
+
 def require_public_release(state, roadmap):
     """Fail closed for full public Stable publication, not component merges or internal testing.
 
@@ -635,11 +786,18 @@ def main(argv=None):
     actions.add_argument("--resume", action="store_true")
     actions.add_argument("--check-public-release", action="store_true")
     actions.add_argument("--check-component", action="store_true")
+    actions.add_argument("--check-component-ci", action="store_true")
+    parser.add_argument("--component-run", type=int)
     parser.add_argument("--component-base")
     parser.add_argument("--component-head")
     args = parser.parse_args(argv)
     try:
-        if args.check_component:
+        if args.check_component_ci:
+            state, _roadmap = check()
+            print(json.dumps(check_live_component_ci(ROOT, state.get("rolling_component"),
+                                                     args.component_run),
+                             ensure_ascii=True, sort_keys=True))
+        elif args.check_component:
             state, _roadmap = check()
             plan = state.get("rolling_component")
             result = (check_component(ROOT, plan, base=args.component_base,
