@@ -5681,6 +5681,9 @@ class BlackChpokIDE(tk.Tk):
                 action = "wait"
             else:
                 recovering = engine.recovery_blocked()
+                if recovering:
+                    self.task_queue.admit_empty_journal_recovery(
+                        chat_id=engine.chat_id, workspace=engine.project)
                 pending = (not recovering and
                            self.task_queue.next_pending(chat_id=engine.chat_id) is not None)
                 recovery = (recovering and
@@ -6487,6 +6490,9 @@ class BlackChpokIDE(tk.Tk):
         """Запустити перший готовий крок плану (через виконавець)."""
         if self.task_queue.paused or self.agent.busy:
             return
+        if self.autonomous_engine.active:
+            self._autonomous_run_next()
+            return
         self.executor.start_next()
         self._update_queue_badge()
 
@@ -6524,7 +6530,9 @@ class BlackChpokIDE(tk.Tk):
                 return False
         try:
             operation_context = self.task_queue.prepare_operation_context(
-                task.id, Path(self.settings.workspace), chat_id=owner or self._active_chat_id())
+                task.id, Path(self.settings.workspace), chat_id=owner or self._active_chat_id(),
+                unattended=self.autonomous_engine.state == autonomous.STATE_RUNNING
+                and self.autonomous_engine.matches_scope(owner, self.settings.workspace))
         except Exception as exc:
             message = i18n.tr("operation.binding_mismatch" if isinstance(exc, ValueError)
                               else "operation.storage_unavailable")
@@ -6897,8 +6905,23 @@ class BlackChpokIDE(tk.Tk):
                 reason="Вибери теку проєкту — і черга продовжить роботу.")
             self.set_status("Черга чекає: спершу вибери папку проєкту.")
             return
+        engine = self.autonomous_engine
+        if engine.active:
+            if task is None:
+                self._autonomous_run_next()
+                return
+            if (engine.state != autonomous.STATE_RUNNING
+                    or not engine.matches_scope(self._active_chat_id(), self.settings.workspace)
+                    or not self._chat_folder_ready()
+                    or task.chat_id != engine.chat_id
+                    or self.executor.busy or self._agent_working()
+                    or self.task_queue.paused or self.task_queue.storage_fault):
+                return
+            if engine.recovery_blocked() and self.task_queue.next_recovery(
+                    chat_id=engine.chat_id) is not task:
+                self.set_status("Автономно: непідтверджена операція заблокована.")
+                return
         if task is not None:
-            # Конкретну задачу (від автономного режиму) запускаємо напряму.
             self.executor.start(task)
             self._update_queue_badge()
             return

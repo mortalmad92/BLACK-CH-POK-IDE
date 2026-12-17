@@ -4207,6 +4207,14 @@ class AgentRunner:
             data = tool_specs.rename_aliases(data, {"command": {}})
         if name in permissions.WRITE_TOOLS or name == "delete_file":
             data = tool_specs.rename_aliases(data, {"path": {}})
+        operation_context = getattr(self, "_operation_context", None)
+        unattended = getattr(operation_context, "unattended", False) is True
+        if unattended and name not in permissions.UNATTENDED_TOOLS:
+            return ToolResult(False,
+                "Unattended development: capability outside approved local scope. "
+                "Use local read/edit/syntax-check tools instead; do not request approval.",
+                tool_protocol.Code.PERMISSION_DENIED.value,
+                details={"not_executed": True})
         # Never expose reviewed skill material to remote providers. Catalog
         # counts and bodies remain private until a local route is selected.
         self._skill_context_restricted()
@@ -4239,6 +4247,10 @@ class AgentRunner:
                 return ToolResult(False, "Guardian: potentially unsafe skill-influenced arguments blocked.",
                                   tool_protocol.Code.PERMISSION_DENIED.value,
                                   details={"not_executed": True, "guardian_blocked": True})
+            if unattended:
+                return ToolResult(False, "Guardian: reviewed skill read unavailable in unattended mode.",
+                                  tool_protocol.Code.PERMISSION_DENIED.value,
+                                  details={"not_executed": True, "guardian_blocked": True})
             review = getattr(self.registry, "guardian_review", None)
             try:
                 snapshot = json.dumps({"tool": name, "arguments": data}, ensure_ascii=True,
@@ -4257,7 +4269,8 @@ class AgentRunner:
                                   details={"not_executed": True, "guardian_blocked": True})
         decision = permissions.check_tool(
             name, data,
-            mode=self.permission_mode,
+            mode=(permissions.WORKSPACE if unattended and self.permission_mode == permissions.FULL
+                  else self.permission_mode),
             root=self.workspace,
             confirm_commands=self.agent_settings.confirm_commands,
         )
@@ -4278,6 +4291,10 @@ class AgentRunner:
         operation_context = getattr(self, "_operation_context", None)
         approved_command = None
         if decision.needs_confirmation or (operation_context is not None and registry_confirms):
+            if unattended:
+                return ToolResult(False, "Unattended development: action requires separate authority; skipped.",
+                                  tool_protocol.Code.PERMISSION_DENIED.value,
+                                  details={"not_executed": True})
             guard = self.registry.command_guard
             # A model-provided confirm flag is not a human approval.
             if not callable(guard):

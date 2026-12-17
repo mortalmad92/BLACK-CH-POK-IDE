@@ -67,13 +67,15 @@ class OperationContext:
     create: bool = False
     recovering: bool = False
     profile: Path | None = None
+    unattended: bool = False
 
     def __post_init__(self):
         _opaque(self.scope)
         _opaque(self.dispatch_id)
         if (type(self.task_id) is not str or not 1 <= len(self.task_id) <= 256
                 or type(self.chat_id) is not str or len(self.chat_id) > 256
-                or type(self.create) is not bool or type(self.recovering) is not bool):
+                or type(self.create) is not bool or type(self.recovering) is not bool
+                or type(self.unattended) is not bool):
             raise OperationBlocked("scope_mismatch")
 
 

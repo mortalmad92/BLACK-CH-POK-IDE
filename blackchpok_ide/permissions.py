@@ -194,6 +194,15 @@ def inside(path: Path | str, root: Path | str) -> bool:
         return False
 
 
+# Only scoped primitives; existing Guardian checks remain mandatory.
+UNATTENDED_TOOLS = frozenset({
+    "read_file", "list_dir", "search_text", "find_files", "project_tree",
+    "git_branches", "git_read_revision", "python_check",
+    "write_file", "edit_file", "append_file",
+    "find_tools", "load_tools", "run_tool", "request_context",
+})
+
+
 def check_tool(
     tool: str,
     arguments: dict[str, Any] | str | None,

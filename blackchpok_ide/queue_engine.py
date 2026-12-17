@@ -334,6 +334,7 @@ class QueueTask:
             task.recovery_required = True
             task.current_step = ""
             task.finished_at = time.time()
+            task.add_history("interrupted", "Worker interrupted before completion")
         task.origin = normalise_origin(getattr(task, "origin", ""))
         return task
 
@@ -513,7 +514,8 @@ class TaskQueue:
                     raise OSError("Queue persistence unavailable") from exc
                 return False
 
-    def prepare_operation_context(self, task_id: str, workspace: Path, *, chat_id: str):
+    def prepare_operation_context(self, task_id: str, workspace: Path, *, chat_id: str,
+                                  unattended: bool = False):
         """Persist an exact task binding before any worker can claim an effect."""
         with self._save_lock:
             from .task_operations import OperationContext
@@ -556,7 +558,7 @@ class TaskQueue:
             return OperationContext(task.operation_scope, task.id, chat_id, root,
                                     task.operation_dispatch_id, create=create,
                                     recovering=task.recovery_required,
-                                    profile=self.path.parent.resolve())
+                                    profile=self.path.parent.resolve(), unattended=unattended)
 
     def operation_task(self, context) -> Optional[QueueTask]:
         """Reject callbacks from a different task, workspace or older attempt."""
@@ -1165,6 +1167,49 @@ class TaskQueue:
                 LOG.warning("External queue requires reconciliation; no automatic dispatch")
                 return 0
 
+    def admit_empty_journal_recovery(self, *, chat_id: str, workspace: Path,
+                                     max_attempts: int = 3) -> bool:
+        """Resume an interrupted worker automatically only if its actual journal is empty."""
+        from .task_operations import OperationContext, TaskOperationSession
+        with self._save_lock:
+            self._hot_sync_disk()
+            if not chat_id or self.paused or self.running_id or self._storage_fault:
+                return False
+            try:
+                root = Path(workspace).resolve(strict=True)
+            except (OSError, RuntimeError, ValueError, TypeError):
+                return False
+            for task in self.tasks:
+                if (task.chat_id != chat_id or task.status != PAUSED
+                        or not task.recovery_required or not task.operation_scope
+                        or task.operation_chat_id != chat_id
+                        or task.operation_workspace != str(root)
+                        or not 1 <= task.attempts < max_attempts
+                        or not task.history or not isinstance(task.history[-1], dict)
+                        or task.history[-1].get("kind") != "interrupted"
+                        or not self.is_ready(task)):
+                    continue
+                try:
+                    context = OperationContext(task.operation_scope, task.id, chat_id,
+                        root, task.operation_dispatch_id, recovering=True,
+                        profile=self.path.parent.resolve(), unattended=True)
+                    with TaskOperationSession(context) as journal:
+                        summary = journal.summary()
+                    if summary != {"status": "available", "pending": 0,
+                                   "confirmed": 0, "uncertain": 0}:
+                        continue
+                except Exception:
+                    continue
+                task.status = PENDING
+                task.started_at = task.finished_at = 0.0
+                task.current_step = ""
+                task.add_history("auto_recovery", "Verified empty operation journal")
+                if not self._changed(strict=True):
+                    task.status = PAUSED
+                    return False
+                return True
+            return False
+
     def next_recovery(self, *, chat_id: str) -> Optional[QueueTask]:
         """Only a user-requeued, journal-bound recovery may cross the fence."""
         with self._save_lock:
@@ -1175,7 +1220,8 @@ class TaskQueue:
                 if (task.chat_id == chat_id and task.status == PENDING
                         and task.recovery_required and task.operation_scope
                         and task.operation_chat_id == chat_id
-                        and task.history and task.history[-1].get("kind") == "retry"
+                        and task.history and isinstance(task.history[-1], dict)
+                        and task.history[-1].get("kind") in {"retry", "auto_recovery"}
                         and self.is_ready(task)):
                     return task
             return None
@@ -1438,6 +1484,10 @@ class TaskQueue:
         return self._changed(strict=True)
 
     def requeue_running(self, *, confirmed_unstarted: bool = False) -> Optional[QueueTask]:
+        with self._save_lock:
+            return self._requeue_running_locked(confirmed_unstarted=confirmed_unstarted)
+
+    def _requeue_running_locked(self, *, confirmed_unstarted: bool) -> Optional[QueueTask]:
         """Release a stale active task; only a confirmed non-start may auto-requeue.
 
         Викликається, коли агент завершив роботу без звіту про статус
@@ -1449,7 +1499,7 @@ class TaskQueue:
         if task is None:
             return None
         if task.active:
-            if confirmed_unstarted:
+            if confirmed_unstarted and not task.recovery_required:
                 task.status = PENDING
                 task.current_step = ""
                 task.finished_at = 0.0

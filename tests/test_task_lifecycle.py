@@ -508,6 +508,37 @@ class QueueOperationContextTests(unittest.TestCase):
                 self.assertEqual(self.task.operation_scope, first.scope)
                 self.assertEqual(self.task.operation_dispatch_id, first.dispatch_id)
 
+    def test_autonomous_recovery_requires_actual_empty_journal(self):
+        from blackchpok_ide import queue_engine as q
+        from blackchpok_ide.task_operations import TaskOperationSession
+        self.queue.mark_running(self.task.id)
+        context = self.prepare()
+        with TaskOperationSession(context):
+            pass
+        restored = q.TaskQueue(self.queue.path)
+        self.assertFalse(restored.admit_empty_journal_recovery(
+            chat_id="foreign", workspace=self.workspace))
+        self.assertTrue(restored.admit_empty_journal_recovery(
+            chat_id="one", workspace=self.workspace))
+        self.assertEqual(restored.next_recovery(chat_id="one").id, self.task.id)
+        self.assertEqual(restored.get(self.task.id).attempts, 1)
+        restored.mark_running(self.task.id)
+        context = restored.prepare_operation_context(self.task.id, self.workspace, chat_id="one")
+        with TaskOperationSession(context) as journal:
+            journal.begin("write_file", {"path": "a.txt", "content": "fixture"})
+        again = q.TaskQueue(restored.path)
+        self.assertFalse(again.admit_empty_journal_recovery(
+            chat_id="one", workspace=self.workspace))
+        self.assertEqual(again.get(self.task.id).status, q.PAUSED)
+
+    def test_unattended_capabilities_are_explicit_and_local(self):
+        from blackchpok_ide import permissions
+        self.assertTrue({"read_file", "edit_file", "python_check", "git_branches"}
+                        <= permissions.UNATTENDED_TOOLS)
+        self.assertFalse({"run_command", "terminal_run", "delete_file", "git_publish",
+                          "self_repair", "read_skill", "computer_action", "fetch_url"}
+                         & permissions.UNATTENDED_TOOLS)
+
     def test_missing_journal_for_legacy_interruption_cannot_create_empty_history(self):
         self.task.recovery_required = True
         with self.assertRaises(RuntimeError):
