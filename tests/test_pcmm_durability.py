@@ -117,6 +117,9 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             "group_records": "def run(records, key):\n    result = {}\n    for item in records:\n        k = item[key]\n        if k in result:\n            result[k] = result[k] + [item]\n        else:\n            result[k] = [item]\n    return result\n",
             "validate_range": "def run(value, minimum, maximum):\n    return minimum <= value <= maximum\n",
         }
+        # Warm lazy imports before forbidding exec (Python import itself uses exec).
+        self.assertEqual(verify_external_file(samples["validate_range"], "validate_range"),
+                         (True, "verified-fixtures"))
         with patch("subprocess.Popen", side_effect=AssertionError("Must not spawn")), \
              patch("builtins.exec", side_effect=AssertionError("Must not execute generated source")):
             for task, code in samples.items():
@@ -132,6 +135,33 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
                 self.assertFalse(verify_external_file(code, "validate_range")[0])
             self.assertFalse(verify_external_file(samples["validate_range"], "validate_range",
                                                   stop=lambda: True)[0])
+            self.assertFalse(verify_external_file(
+                "def run(values, target):\n    for i, v in enumerate(values):\n        if v == target:\n            return i + 0.0\n    return -1.0\n",
+                "binary_search")[0])
+            self.assertFalse(verify_external_file(
+                "def run(records, key):\n    for item in records:\n        item[key] = item[key]\n    return {}\n",
+                "group_records")[0])
+
+    def test_free_ai_wrong_algorithm_fails_over_without_local_inference(self):
+        from blackchpok_ide.web_ai import DreamApiPool
+        calls = []
+        correct = "def run(value, minimum, maximum):\n    return minimum <= value <= maximum\n"
+        def transport(host, path, payload, **kwargs):
+            if payload is None:
+                if host == "ai-gateway.kilo.ai":
+                    return {"data": [{"id": "fixture/model:free"}]}
+                return {"data": [{"id": "fixture/model", "billing_mode": "free",
+                                  "available": True, "categories": ["chat"]}]}
+            calls.append(host)
+            source = "def run(value, minimum, maximum):\n    return True\n" if host == "ai-gateway.kilo.ai" else correct
+            return {"model": payload["model"], "choices": [{"message": {"content": source}}]}
+        pool = DreamApiPool(transport=transport)
+        result, state = pool.consult("python", "validate_range", file_mode=True)
+        self.assertEqual(result, correct)
+        self.assertEqual(calls, ["ai-gateway.kilo.ai", "blockrun.ai"])
+        self.assertEqual(state["endpoint"], "https://blockrun.ai/api/v1")
+        self.assertNotIn("kilo", pool.consult_metrics)
+        self.assertEqual(pool.consult_metrics["blockrun"]["count"], 1)
 
     def test_free_ai_destination_is_create_only_and_protected(self):
         from blackchpok_ide.agent_tools import ToolRegistry

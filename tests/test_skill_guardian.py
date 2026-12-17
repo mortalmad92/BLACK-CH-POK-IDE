@@ -565,7 +565,8 @@ class GuardianTests(unittest.TestCase):
             tool.code = "def run(**kwargs):\n    return 2"
             return True
 
-        with patch("blackchpok_ide.guardian_sandbox.run", return_value=(True, "1")) as run:
+        with patch("blackchpok_ide.guardian_sandbox.native_data_available", return_value=False), \
+                patch("blackchpok_ide.guardian_sandbox.run", return_value=(True, "1")) as run:
             self.assertTrue(run_custom_tool(tool, review=approve)[0])
             self.assertEqual(json.loads(run.call_args.args[0])["code"], original)
 
@@ -631,6 +632,22 @@ class GuardianTests(unittest.TestCase):
             container.assert_not_called()
             spawn.assert_not_called()
             file_open.assert_not_called()
+
+    def test_clean_native_scan_uses_data_interpreter_without_container(self):
+        from blackchpok_ide.extensions import CustomTool, run_custom_tool
+        from blackchpok_ide import endpoint_security, guardian_sandbox
+        tool = CustomTool(name="fixture", code="def run(**kwargs):\n    return kwargs['x'] + 2")
+        with patch.object(guardian_sandbox, "_CONFIG", ("", "", "")), \
+                patch.object(guardian_sandbox, "_UNCERTAIN", False), \
+                patch.object(guardian_sandbox, "run") as container, \
+                patch("subprocess.Popen") as spawn:
+            with patch.object(endpoint_security, "scan_findings", return_value=()):
+                self.assertEqual(run_custom_tool(tool, {"x": 4}, review=lambda _: True), (True, "6"))
+                self.assertFalse(run_custom_tool(tool, {"x": 4}, review=lambda _: False)[0])
+            with patch.object(endpoint_security, "scan_findings", return_value=("native-policy-block",)):
+                self.assertFalse(run_custom_tool(tool, {"x": 4}, review=lambda _: True)[0])
+            container.assert_not_called()
+            spawn.assert_not_called()
 
     def test_native_data_rejects_unbounded_and_unsupported_grammar(self):
         from blackchpok_ide import guardian_sandbox

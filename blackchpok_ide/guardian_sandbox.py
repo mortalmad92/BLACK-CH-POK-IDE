@@ -330,8 +330,7 @@ def verify_external_file(code: str, task: str, *, stop=None) -> tuple[bool, str]
                 ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod}
     comparisons = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
                    ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge,
-                   ast.In: lambda a, b: a in b, ast.NotIn: lambda a, b: a not in b,
-                   ast.Is: operator.is_, ast.IsNot: operator.is_not}
+                   ast.In: lambda a, b: a in b, ast.NotIn: lambda a, b: a not in b}
 
     def expr(node, env, depth=0):
         tick()
@@ -420,6 +419,23 @@ def verify_external_file(code: str, task: str, *, stop=None) -> tuple[bool, str]
             raise ValueError("unsupported-expression")
         return bounded(result)
 
+    # Track mutable fixture containers and live iterables by identity. Do not
+    # permit temporary mutation of input objects or changes during iteration;
+    # the interpreter uses a bounded snapshot of the iteration sequence.
+    protected_inputs = set()
+    active_iterations = []
+
+    def protect(value):
+        tick()
+        if type(value) is dict:
+            protected_inputs.add(id(value))
+            for item in value.values():
+                protect(item)
+        elif type(value) in (list, tuple):
+            protected_inputs.add(id(value))
+            for item in value:
+                protect(item)
+
     def assign(node, value, env):
         tick()
         if type(node) is ast.Name:
@@ -432,7 +448,9 @@ def verify_external_file(code: str, task: str, *, stop=None) -> tuple[bool, str]
                 assign(part, item, env)
         elif type(node) is ast.Subscript and type(node.slice) is not ast.Slice:
             dest, key = expr(node.value, env), expr(node.slice, env)
-            if type(dest) not in (dict, list):
+            if (type(dest) is not dict or type(key) not in (str, int, bool)
+                    or id(dest) in protected_inputs
+                    or any(dest is item for item in active_iterations)):
                 raise ValueError("assignment")
             dest[key] = value
             bounded(dest)
@@ -454,17 +472,22 @@ def verify_external_file(code: str, task: str, *, stop=None) -> tuple[bool, str]
             elif kind is ast.If:
                 statements(node.body if expr(node.test, env) else node.orelse, env, depth + 1)
             elif kind is ast.For:
-                for value in sequence(expr(node.iter, env)):
-                    tick()
-                    assign(node.target, value, env)
-                    try:
-                        statements(node.body, env, depth + 1)
-                    except Continue:
-                        continue
-                    except Break:
-                        break
-                else:
-                    statements(node.orelse, env, depth + 1)
+                iterable = expr(node.iter, env)
+                active_iterations.append(iterable)
+                try:
+                    for value in sequence(iterable):
+                        tick()
+                        assign(node.target, value, env)
+                        try:
+                            statements(node.body, env, depth + 1)
+                        except Continue:
+                            continue
+                        except Break:
+                            break
+                    else:
+                        statements(node.orelse, env, depth + 1)
+                finally:
+                    active_iterations.pop()
             elif kind is ast.Break:
                 raise Break()
             elif kind is ast.Continue:
@@ -480,7 +503,9 @@ def verify_external_file(code: str, task: str, *, stop=None) -> tuple[bool, str]
         tick()
         if type(expected) is bool:
             return type(actual) is bool and actual == expected
-        if type(expected) in (int, float):
+        if type(expected) is int:
+            return type(actual) is int and actual == expected
+        if type(expected) is float:
             return type(actual) in (int, float) and math.isclose(actual, expected, rel_tol=1e-12, abs_tol=1e-12)
         if type(actual) is not type(expected):
             return False
@@ -515,6 +540,8 @@ def verify_external_file(code: str, task: str, *, stop=None) -> tuple[bool, str]
         for inputs, expected in _NATIVE_FILE_CASES[task]:
             tick()
             args = copy.deepcopy(inputs)
+            protected_inputs.clear()
+            protect(args)
             env = dict(zip(params, args))
             try:
                 statements(fn.body, env)

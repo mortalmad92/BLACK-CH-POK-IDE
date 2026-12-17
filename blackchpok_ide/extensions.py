@@ -554,9 +554,14 @@ def run_custom_tool(tool: CustomTool, arguments: dict[str, Any] | None = None,
     if findings:
         return False, "Guardian: custom tool blocked (" + ", ".join(findings) + ")."
     endpoint = endpoint_security.scan_findings(code)
-    restricted = endpoint == ("native-scan-unavailable",)
-    if endpoint and not restricted:
+    scan_unavailable = endpoint == ("native-scan-unavailable",)
+    if endpoint and not scan_unavailable:
         return False, "Guardian: custom tool blocked (" + ", ".join(endpoint) + ")."
+    # An unconfigured container is not a reason to spawn arbitrary host code.
+    # Clean scans can use the built-in data interpreter too, with the same
+    # restricted grammar and human review as the previous fallback.
+    native_data = guardian_sandbox.native_data_available()
+    restricted = scan_unavailable or native_data
     if restricted:
         findings = restricted_custom_code_findings(code)
         if findings:
@@ -572,9 +577,9 @@ def run_custom_tool(tool: CustomTool, arguments: dict[str, Any] | None = None,
     if len(raw) > MAX_SKILL_BYTES:
         return False, "Guardian: custom tool payload too large for review."
     digest = hashlib.sha256(raw).hexdigest()
-    native_data = restricted and guardian_sandbox.native_data_available()
     mode = ("Guardian Native restricted: native scan unavailable; static subset, not antivirus. / "
-            "Власний сканер недоступний; обмежений статичний аналіз, не антивірус.\n" if restricted else "")
+            "Власний сканер недоступний; обмежений статичний аналіз, не антивірус.\n" if scan_unavailable else
+            "Guardian Native restricted: data-only interpreter; no arbitrary Python execution.\n" if native_data else "")
     boundary = ("Native data-only interpreter: bounded numeric expressions; no Python execution, "
                 "filesystem, processes or network. / Лише обмежені числові вирази.\n\n" if native_data
                 else "Isolated container; no project mounts or network.\n\n")
