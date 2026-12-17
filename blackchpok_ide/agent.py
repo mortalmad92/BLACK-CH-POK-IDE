@@ -1005,7 +1005,8 @@ class AgentSession:
                 seen.clear()
                 calls.clear()
             elif role == "assistant":
-                for call in message.get("tool_calls") or ():
+                batch = message.get("tool_calls")
+                for call in batch if isinstance(batch, list) else ():
                     if not isinstance(call, dict):
                         continue
                     function = call.get("function")
@@ -1017,7 +1018,9 @@ class AgentSession:
                 name = message.get("name")
                 body = message.get("content")
                 call = calls.pop(call_id, None) if isinstance(call_id, str) else None
-                if (name in eligible and isinstance(body, str) and len(body) >= 320
+                if (isinstance(name, str) and name in eligible
+                        and isinstance(body, str) and len(body) >= 320
+                        and isinstance(call_id, str) and 0 < len(call_id) <= 128
                         and call is not None and call.get("name") == name):
                     payload = tool_protocol.decode(body)
                     if (payload is not None and payload.get("ok") is True
@@ -1026,7 +1029,9 @@ class AgentSession:
                             and payload.get("truncated") is False
                             and payload.get("rejected") is False
                             and payload.get("retryable") is False
-                            and payload.get("cached") is False
+                            and (payload.get("cached") is False
+                                 or (name in {"read_file", "search_text"}
+                                     and payload.get("cached") is True))
                             and payload.get("code") == "ok"):
                         try:
                             args = call.get("arguments")
@@ -1034,7 +1039,8 @@ class AgentSession:
                                 args = json.loads(args)
                             if not isinstance(args, dict):
                                 raise ValueError("Invalid read arguments")
-                            if name == "read_file" and not tool_protocol.historical_revision(payload):
+                            if name == "read_file" and not tool_protocol.historical_revision(
+                                    dict(payload, cached=False)):
                                 raise ValueError("Missing file revision")
                             identity = json.dumps(
                                 [name, args, payload["output"], payload.get("details")],
@@ -1046,14 +1052,17 @@ class AgentSession:
                             anchor = seen.get(key)
                             if anchor is None:
                                 seen[key] = call_id
-                            else:
+                            elif anchor != call_id:
                                 compact = dict(payload)
+                                outcome = ("Cached result; no fresh read was executed."
+                                           if payload["cached"] else "This call also succeeded.")
                                 compact["output"] = (
                                     "Exact same read evidence as earlier visible tool call "
-                                    + anchor + ". This call also succeeded; use the earlier "
-                                    "full output for content. This is not a new mutation.")
+                                    + anchor + ". " + outcome + " Use the earlier full output "
+                                    "for content. This is not a new mutation.")
                                 encoded = tool_protocol.encode(compact, len(body))
-                                if len(encoded) < len(body):
+                                if (len(encoded) < len(body)
+                                        and tool_protocol.decode(encoded).get("truncated") is False):
                                     projected.append(dict(message, content=encoded))
                                     continue
             projected.append(message)

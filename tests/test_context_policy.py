@@ -497,6 +497,34 @@ class ContextArchiveSafetyTests(unittest.TestCase):
         add("new-turn")
         self.assertEqual(tool_protocol.decode(session._model_history()[-1]["content"])["output"], output)
 
+    def test_cached_file_projection_keeps_replay_status_and_full_revision(self):
+        import json
+        from pathlib import Path
+        from types import SimpleNamespace
+        from blackchpok_ide.agent import AgentSession
+        from blackchpok_ide import tool_protocol
+        from blackchpok_ide.tool_orchestrator import Observation
+        session = AgentSession(SimpleNamespace(context_char_limit=24000), Path.cwd())
+        session.add_user("Read the file")
+        details = {"read_path": "sample.py", "read_sha256": "a" * 64}
+        output = "file contents " * 150
+        for call_id, duplicate in (("first", False), ("second", True)):
+            session.add_assistant({"role": "assistant", "content": "", "tool_calls": [
+                {"id": call_id, "function": {"name": "read_file",
+                    "arguments": json.dumps({"path": "sample.py"})}}]})
+            session.add_observation(Observation("read_file", True, output=output,
+                call_id=call_id, duplicate=duplicate, details=details))
+        projected = tool_protocol.decode(session._model_history()[-1]["content"])
+        self.assertTrue(projected["cached"])
+        self.assertIn("no fresh read", projected["output"])
+        self.assertEqual(projected["details"], details)
+        self.assertEqual(tool_protocol.decode(session.messages[-1]["content"])["output"], output)
+        session.on_evict = lambda rows: True
+        self.assertGreater(session._drop_oldest_block(), 0)
+        restored = tool_protocol.decode(session._model_history()[-1]["content"])
+        self.assertEqual(restored["output"], output)
+        self.assertTrue(restored["cached"])
+
     def test_projection_is_used_for_budget_and_wire_request_without_mutating_history(self):
         import json
         from pathlib import Path
