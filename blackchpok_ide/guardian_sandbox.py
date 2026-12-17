@@ -22,6 +22,86 @@ _CONFIG = (os.environ.get("BLACKCHPOK_GUARDIAN_DOCKER", ""),
 _LOCK = Lock()
 _BACKEND = None
 _UNCERTAIN = False
+# Separate operator opt-in: custom-tool approval is not project-test approval.
+_TESTS_APPROVED = os.environ.get("BLACKCHPOK_GUARDIAN_TESTS", "") == "1"
+_MAX_SNAPSHOT_BYTES = 64 * 1024
+_MAX_SNAPSHOT_FILES = 32
+
+
+def run_python_snapshot(root, files, test_file, *, stop=None):
+    """Run one explicit unittest module in a disposable, approved container.
+
+    No automatic discovery of host files, host imports, shell or dependency
+    installation. Returns evidence for the copied bytes, not the live tree.
+    """
+    import base64
+    import hashlib
+    import json
+    import re
+    from pathlib import Path
+    from . import secrets, skills
+    from .git_repo import looks_like_secret, tool_owned
+    from .skill_security import read_bounded_bytes
+
+    def refusal(message):
+        return False, message, {}
+
+    if not _TESTS_APPROVED or _CONFIG[2] != "1" or not all(_CONFIG[:2]) or _UNCERTAIN:
+        return refusal("Guardian: isolated project tests not approved or unavailable; no host fallback.")
+    if stop is not None and not callable(stop):
+        return refusal("Guardian: invalid cancellation callback.")
+    if (type(files) is not list or not 1 <= len(files) <= _MAX_SNAPSHOT_FILES
+            or type(test_file) is not str):
+        return refusal("Guardian: provide a bounded explicit Python file list.")
+    try:
+        root = Path(root).resolve(strict=True)
+        if not root.is_dir():
+            raise ValueError("root")
+        snapshot, revisions, seen = {}, {}, set()
+        total = 0
+        for name in files:
+            if stop is not None and stop():
+                return refusal("Guardian: isolated tests canceled before dispatch.")
+            if (type(name) is not str or len(name) > 240
+                    or re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*/)*[A-Za-z_][A-Za-z0-9_]*[.]py", name) is None
+                    or name.casefold() in seen or looks_like_secret(name) or tool_owned(name)
+                    or skills.is_skill_path(root, root / name)
+                    or any(part.casefold() in {"venv", "site_packages", "node_modules", "__pycache__"}
+                           for part in name.split("/")[:-1])):
+                raise ValueError("path")
+            raw = read_bounded_bytes(root / name, root, limit=_MAX_SNAPSHOT_BYTES - total)
+            source = raw.decode("utf-8")
+            if "\x00" in source or secrets.redact(source) != source:
+                raise ValueError("sensitive or binary source")
+            total += len(raw)
+            seen.add(name.casefold())
+            snapshot[name] = base64.b64encode(raw).decode("ascii")
+            revisions[name] = hashlib.sha256(raw).hexdigest()
+        if test_file not in snapshot or not Path(test_file).name.startswith("test_"):
+            raise ValueError("test selection")
+        payload = json.dumps({"protocol": "python-unittest-snapshot-v1",
+                              "files": snapshot, "test_file": test_file},
+                             ensure_ascii=True, sort_keys=True).encode("ascii")
+        if len(payload) > 128 * 1024:
+            raise ValueError("payload")
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return refusal("Guardian: snapshot refused (path, source, size or revision policy).")
+    ok, output = run(payload, timeout=60, stop=stop)
+    if not ok:
+        return refusal(output)
+    try:
+        result = json.loads(output)
+        if (type(result) is not dict or set(result) != {"protocol", "exit_code", "output"}
+                or result["protocol"] != "python-unittest-snapshot-v1"
+                or type(result["exit_code"]) is not int or not 0 <= result["exit_code"] <= 255
+                or type(result["output"]) is not str or len(result["output"]) > 8000):
+            raise ValueError("invalid response")
+    except (TypeError, ValueError):
+        return refusal("Guardian: isolated test result invalid; no success evidence.")
+    code = result["exit_code"]
+    details = {"isolated": True, "snapshot_sha256": revisions, "exit_code": code,
+               "test_file": test_file}
+    return code == 0, secrets.redact(result["output"]), details
 
 
 def native_data_available() -> bool:

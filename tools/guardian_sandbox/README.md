@@ -15,3 +15,21 @@ Custom tools receive reviewed JSON arguments, not the workspace or the host envi
 Windows skill approval and custom tool code also use the system AMSI interface. A provider error or blocked/suspicious result denies these paths; a clean result is not proof of safety. The OS/provider may have its own cloud protection policy. No equivalent platform scanner is implemented here for Linux/macOS.
 
 References: https://learn.microsoft.com/en-us/windows/win32/amsi/antimalware-scan-interface-portal and https://learn.microsoft.com/en-us/windows/win32/api/amsi/nf-amsi-amsiscanstring .
+
+
+## Bounded project unittest snapshots (host API)
+
+The separate `BLACKCHPOK_GUARDIAN_TESTS=1` setting is an explicit operator
+opt-in, in addition to the existing container approval. Rebuild and review
+the image after the harness change; old images cannot execute the new protocol.
+The host API `guardian_sandbox.run_python_snapshot(root, files, test_file)`
+accepts an explicit list of at most 32 UTF-8 Python files, with a combined
+64 KiB limit. It sends only those bytes, rejects linked/sensitive files and
+invalid paths, and runs a fixed unittest discovery command in the disposable
+container. No host execution, dependency installation, network, mounts or
+automatic file discovery is allowed. Results carry hashes of the copied files,
+not a claim that the live workspace or full project was tested.
+
+The current implementation is a bounded host API, not yet a model-facing
+tool. A successful child exit is not proof that untrusted test code is honest.
+Physical container isolation and end-to-end acceptance remain required.

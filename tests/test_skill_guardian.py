@@ -653,6 +653,60 @@ class GuardianTests(unittest.TestCase):
             spawn.assert_not_called()
 
 
+class GuardianSnapshotTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        (self.root / "calc.py").write_text("def add(a, b): return a + b\n", encoding="utf-8")
+        (self.root / "test_calc.py").write_text("import unittest\n", encoding="utf-8")
+
+    def test_project_tests_need_separate_approval(self):
+        from blackchpok_ide import guardian_sandbox as sandbox
+        with patch.object(sandbox, "_TESTS_APPROVED", False), patch.object(sandbox, "run") as run:
+            self.assertFalse(sandbox.run_python_snapshot(
+                self.root, ["calc.py", "test_calc.py"], "test_calc.py")[0])
+            run.assert_not_called()
+
+    def test_explicit_snapshot_and_result_are_bound_to_copied_bytes(self):
+        import base64
+        import hashlib
+        import json
+        from blackchpok_ide import guardian_sandbox as sandbox
+        response = json.dumps({"protocol": "python-unittest-snapshot-v1",
+                               "exit_code": 0, "output": "fixture result"})
+        with patch.object(sandbox, "_TESTS_APPROVED", True), \
+             patch.object(sandbox, "_CONFIG", ("docker", "image", "1")), \
+             patch.object(sandbox, "_UNCERTAIN", False), \
+             patch.object(sandbox, "run", return_value=(True, response)) as run:
+            ok, output, evidence = sandbox.run_python_snapshot(
+                self.root, ["calc.py", "test_calc.py"], "test_calc.py")
+            self.assertTrue(ok, output)
+            payload = json.loads(run.call_args.args[0])
+            raw = (self.root / "calc.py").read_bytes()
+            self.assertEqual(base64.b64decode(payload["files"]["calc.py"]), raw)
+            self.assertEqual(evidence["snapshot_sha256"]["calc.py"], hashlib.sha256(raw).hexdigest())
+            self.assertEqual(evidence["exit_code"], 0)
+            run.return_value = (True, response.replace('"exit_code": 0', '"exit_code": 1'))
+            self.assertFalse(sandbox.run_python_snapshot(
+                self.root, ["calc.py", "test_calc.py"], "test_calc.py")[0])
+            run.return_value = (True, "fake success")
+            self.assertFalse(sandbox.run_python_snapshot(
+                self.root, ["calc.py", "test_calc.py"], "test_calc.py")[0])
+
+    def test_snapshot_refuses_escape_duplicates_and_cancellation_before_dispatch(self):
+        from blackchpok_ide import guardian_sandbox as sandbox
+        with patch.object(sandbox, "_TESTS_APPROVED", True), \
+             patch.object(sandbox, "_CONFIG", ("docker", "image", "1")), \
+             patch.object(sandbox, "_UNCERTAIN", False), patch.object(sandbox, "run") as run:
+            for paths in (["../outside.py", "test_calc.py"], ["calc.py", "calc.py", "test_calc.py"],
+                          [".git/config.py", "test_calc.py"], ["calc.py"]):
+                self.assertFalse(sandbox.run_python_snapshot(self.root, paths, "test_calc.py")[0])
+            self.assertFalse(sandbox.run_python_snapshot(
+                self.root, ["test_calc.py"], "test_calc.py", stop=lambda: True)[0])
+            run.assert_not_called()
+
+
 class EndpointPolicyTests(unittest.TestCase):
     def test_windows_amsi_results_and_failure(self):
         from blackchpok_ide import endpoint_security as endpoint
