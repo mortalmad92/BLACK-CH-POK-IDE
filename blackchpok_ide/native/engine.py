@@ -45,7 +45,7 @@ from . import _abi, gguf, inspect as inspect_mod
 from .vision import MtmdVision
 from ._bindings import LlamaLibrary, NativeUnavailable, load_library
 from .kv import CacheManager
-from .embeddings import MAX_REQUEST_TEXTS, MAX_VECTOR_VALUES, model_revision
+from .embeddings import MAX_REQUEST_TEXTS, MAX_VECTOR_VALUES, model_revision, PRESERVE_GENERATION_KV
 from .sampling import (
     GrammarUnsupported,
     SamplerChain,
@@ -698,6 +698,7 @@ class NativeEngine:
             "loads": 0, "unloads": 0, "generations": 0,
             "tokens_generated": 0, "tokens_prompted": 0,
             "embedding_isolated_batches": 0, "embedding_shared_batches": 0,
+            "embedding_deferred_batches": 0,
         }
         self.last_error = ""
 
@@ -1606,9 +1607,12 @@ class NativeEngine:
                         isolated = None
                     LOG.debug("Isolated embedding allocation unavailable", exc_info=True)
         if isolated is None:
-            self._stats["embedding_shared_batches"] += 1
             if context.cache is not None and context.cache.length > 0:
+                if PRESERVE_GENERATION_KV.get():
+                    self._stats["embedding_deferred_batches"] += 1
+                    raise EngineError("Optional embeddings deferred to preserve generation KV")
                 LOG.info("Embeddings use shared KV: separate context budget unavailable")
+            self._stats["embedding_shared_batches"] += 1
             yield context
             return
         try:

@@ -446,7 +446,7 @@ class Retriever:
                 (expected_tag, stamp, stamp, MAX_VECTOR_BYTES, *args))
             if eligible is None:
                 return
-            query_vector, tag = encode_tagged_one(embedder, query)
+            query_vector, tag = encode_tagged_one(embedder, query, preserve_kv=True)
             if self.embedder is not embedder or tag != expected_tag:
                 return
         except Exception:                            # noqa: BLE001

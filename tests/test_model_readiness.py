@@ -1524,6 +1524,40 @@ class NativeLifetimeBoundaryTests(unittest.TestCase):
         isolated.cancel.assert_called_once()
         primary.cancel.assert_not_called()
 
+    def test_optional_embedding_falls_back_without_destroying_generation_kv(self):
+        from blackchpok_ide.native import engine, embeddings
+        rt = engine.NativeEngine()
+        primary = SimpleNamespace(cache=Mock(length=12))
+        rt.context = primary
+        with patch.object(rt, "_embedding_headroom", return_value=False):
+            with embeddings.preserve_generation_kv():
+                with self.assertRaisesRegex(engine.EngineError, "preserve generation KV"):
+                    with rt._embedding_scope(object(), primary, 0, None):
+                        self.fail("shared cache must not be admitted")
+            self.assertFalse(embeddings.PRESERVE_GENERATION_KV.get())
+            primary.cache.clear.assert_not_called()
+            self.assertEqual(rt._stats["embedding_deferred_batches"], 1)
+            self.assertEqual(rt._stats["embedding_shared_batches"], 0)
+            with rt._embedding_scope(object(), primary, 0, None) as chosen:
+                self.assertIs(chosen, primary)
+
+    def test_tagged_optional_embedding_uses_cached_vectors_and_restores_scope(self):
+        from blackchpok_ide.native import embeddings
+        def embed(texts, **kwargs):
+            self.assertTrue(embeddings.PRESERVE_GENERATION_KV.get())
+            return [[1.0, 0.0] for _ in texts]
+        fake = SimpleNamespace(loaded=True, embed=Mock(side_effect=embed))
+        with tempfile.TemporaryDirectory() as folder:
+            service = embeddings.EmbeddingService(fake, Path(folder) / "cache.db",
+                                                 model_tag="fixture")
+            self.assertEqual(embeddings.encode_tagged_one(service, "x", preserve_kv=True)[0],
+                             [1.0, 0.0])
+            fake.embed.side_effect = AssertionError("disk cache should answer")
+            self.assertEqual(embeddings.encode_tagged_batch(service, ["x"], preserve_kv=True)[0],
+                             [[1.0, 0.0]])
+            self.assertEqual(fake.embed.call_count, 1)
+            self.assertFalse(embeddings.PRESERVE_GENERATION_KV.get())
+
     def test_invalid_embedding_batch_does_not_clear_generation_cache(self):
         from blackchpok_ide.native import engine
         rt = engine.NativeEngine()

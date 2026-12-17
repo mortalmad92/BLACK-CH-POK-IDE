@@ -217,7 +217,7 @@ class Neuromesh:
         model_tag = ""
         if with_vector and self.embedder is not None:
             try:
-                vector, model_tag = encode_tagged_one(self.embedder, content)
+                vector, model_tag = encode_tagged_one(self.embedder, content, preserve_kv=True)
             except Exception:                        # noqa: BLE001
                 LOG.debug("Вектор для спогаду не пораховано", exc_info=True)
         outcome = self.repository.remember(
@@ -278,7 +278,7 @@ class Neuromesh:
             for start in range(0, len(texts), BATCH):
                 chunk = texts[start:start + BATCH]
                 try:
-                    vectors, tag = encode_tagged_batch(embedder, chunk)
+                    vectors, tag = encode_tagged_batch(embedder, chunk, preserve_kv=True)
                     if self.embedder is not embedder:
                         break
                     for content, vector in zip(chunk, vectors):
@@ -292,7 +292,7 @@ class Neuromesh:
         else:
             for content, memories in missing.items():
                 try:
-                    vector, tag = encode_tagged_one(embedder, content)
+                    vector, tag = encode_tagged_one(embedder, content, preserve_kv=True)
                     if self.embedder is not embedder:
                         break
                     for memory in memories:

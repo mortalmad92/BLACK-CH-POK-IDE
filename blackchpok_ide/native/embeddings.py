@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import contextlib
+from contextvars import ContextVar
 import hashlib
 import heapq
 import json
@@ -47,6 +48,19 @@ MAX_CACHE_ROWS = 4096
 MAX_CACHE_BYTES = 64 * 1024 * 1024
 MAX_CACHE_AGE = 30 * 86400
 MAX_VECTOR_JSON = 4_000_000
+
+# Optional memory work must not destroy reusable generation state merely
+# because the hardware cannot allocate an isolated embedding context.
+PRESERVE_GENERATION_KV = ContextVar("preserve_generation_kv", default=False)
+
+
+@contextlib.contextmanager
+def preserve_generation_kv():
+    token = PRESERVE_GENERATION_KV.set(True)
+    try:
+        yield
+    finally:
+        PRESERVE_GENERATION_KV.reset(token)
 
 
 def text_hash(text: str) -> str:
@@ -452,7 +466,8 @@ class EmbeddingUnavailable(RuntimeError):
 
 
 def encode_tagged_batch(embedder: EmbeddingService,
-                        texts: Sequence[str]) -> tuple[list[list[float]], str]:
+                        texts: Sequence[str], *, preserve_kv: bool = False
+                        ) -> tuple[list[list[float]], str]:
     """A bounded native batch with a single verified embedding namespace."""
     if not isinstance(embedder, EmbeddingService) or not 0 < len(texts) <= BATCH:
         raise EmbeddingUnavailable("Invalid tagged embedding batch")
@@ -461,7 +476,8 @@ def encode_tagged_batch(embedder: EmbeddingService,
         tag = embedder.model_tag
         if not isinstance(tag, str) or not tag or tag == "none":
             raise EmbeddingUnavailable("Embedding model identity is unavailable")
-        raw = embedder.encode(texts)
+        with preserve_generation_kv() if preserve_kv else contextlib.nullcontext():
+            raw = embedder.encode(texts)
         if not isinstance(raw, (list, tuple)) or len(raw) != len(texts):
             raise EmbeddingUnavailable("Invalid tagged embedding count")
         vectors = [_valid_vector(vector) for vector in raw]
@@ -473,14 +489,15 @@ def encode_tagged_batch(embedder: EmbeddingService,
         return vectors, tag
 
 
-def encode_tagged_one(embedder, text: str) -> tuple[list[float], str]:
+def encode_tagged_one(embedder, text: str, *, preserve_kv: bool = False) -> tuple[list[float], str]:
     """Return the vector and its namespace together, never a guessed owner."""
     guard = getattr(embedder.engine, "_lock", None) if isinstance(embedder, EmbeddingService) else None
     with (guard if guard is not None else contextlib.nullcontext()):
         tag = getattr(embedder, "model_tag", "")
         if not isinstance(tag, str) or not tag or tag == "none":
             raise EmbeddingUnavailable("Embedding model identity is unavailable")
-        vector = _valid_vector(embedder.encode_one(text))
+        with preserve_generation_kv() if preserve_kv else contextlib.nullcontext():
+            vector = _valid_vector(embedder.encode_one(text))
         if vector is None or getattr(embedder, "model_tag", "") != tag:
             raise EmbeddingUnavailable("Invalid vector or changed embedding model")
         return vector, tag
