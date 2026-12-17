@@ -224,6 +224,10 @@ class BudgetGovernor:
             label = f"{memory.kind}:{memory.id[-6:]}"
             source = f" ({memory.provenance or memory.source})" if (
                 memory.provenance or memory.source) else ""
+            if memory.source == "dream-web":
+                from datetime import datetime, timezone
+                checked = datetime.fromtimestamp(memory.updated_at, timezone.utc).isoformat()
+                source += f" (last checked {checked}; verify current facts)"
             critical = memory.kind in {"constraint", "preference"}
             payload = memory.to_dict()
             body = memory.content

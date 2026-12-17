@@ -677,8 +677,8 @@ class AgentSettings:
     # Local CPU-only associations during quiet idle periods; explicitly disable
     # independently of the normal memory retrieval and write path.
     memory_dream: bool = True
-    # Explicit opt-in: background public HTTPS metadata, independent of local Dream.
-    memory_dream_web: bool = False
+    # Enabled by default; user may disable all background public web refresh.
+    memory_dream_web: bool = True
     #: Будувати план кроків із розуміння наміру (без запиту до моделі).
     #:
     #: Вимкнений для тих, кому заважає смуга етапів над полем вводу.

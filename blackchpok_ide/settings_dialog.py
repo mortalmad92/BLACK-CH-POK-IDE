@@ -1059,7 +1059,7 @@ class SettingsDialog(tk.Toplevel):
                         variable=self.memory_dream_var).grid(
             row=23, column=0, columnspan=2, sticky="w", pady=2)
         self.memory_dream_web_var = tk.BooleanVar(
-            value=getattr(self.settings.agent, "memory_dream_web", False))
+            value=getattr(self.settings.agent, "memory_dream_web", True))
         ttk.Checkbutton(options, text=i18n.tr("settings.memory_dream_web"),
                         variable=self.memory_dream_web_var).grid(
             row=24, column=0, columnspan=2, sticky="w", pady=2)

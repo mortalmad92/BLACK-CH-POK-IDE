@@ -134,6 +134,9 @@ WEB_FACT_FRESH_HOURS = 12.0
 def _is_stale_web_fact(memory: Any, *, now: float | None = None) -> bool:
     source = str(getattr(memory, "source", "") or "").strip().lower()
     tags = [str(t).strip().lower() for t in (getattr(memory, "tags", ()) or ())]
+    if source == "dream-web":
+        # Last verified observation, not a claim of current live truth.
+        return False
     if source != "інтернет" and "інтернет" not in tags:
         return False
     updated = float(getattr(memory, "updated_at", 0) or getattr(memory, "created_at", 0) or 0)
@@ -385,7 +388,7 @@ class Neuromesh:
         if memory is None:
             return False
         if memory.source == "dream-web" or memory.task.startswith("dream-web:"):
-            return not mutate and memory.is_active
+            return not mutate and not memory.superseded_by and memory.valid_from <= time.time()
         archival = (_historical_archive(memory.content, memory.source)
                     or memory.task.startswith("chat-v1:"))
         return not archival or (not mutate and bool(scope) and memory.task == scope)
@@ -431,8 +434,8 @@ class Neuromesh:
             if memory is None or (_archive_record(memory) and
                     (not scope or memory.task != scope)):
                 return None
-            if memory.source == "dream-web" and not memory.is_active:
-                return {"error": "Public release metadata has expired; refresh from its official source."}
+            if memory.source == "dream-web" and (memory.superseded_by or memory.valid_from > time.time()):
+                return {"error": "Public release observation is no longer available."}
             digest = text_revision(memory.content)
             if revision and revision != digest:
                 return {"error": "Memory revision changed; search again."}
@@ -441,7 +444,8 @@ class Neuromesh:
             end = min(len(memory.content), offset + max_chars)
             return {"id": memory.id, "kind": memory.kind, "confidence": memory.confidence,
                     "text": memory.content[offset:end], "offset": offset, "end": end,
-                    "total": len(memory.content), "revision": digest}
+                    "total": len(memory.content), "revision": digest,
+                    **({"observed_at": memory.updated_at} if memory.source == "dream-web" else {})}
 
     def recall(self, memory_id: str) -> dict[str, Any] | None:
         memory = self.repository.get(memory_id)
@@ -616,7 +620,7 @@ class Neuromesh:
 
     # ── обслуговування ────────────────────────────────────────────────────
     def dream_web_step(self, *, should_stop=lambda: False, fetch=None) -> dict[str, Any]:
-        """Refresh one public release record per hour, with durable attempt limits."""
+        """Refresh one public source per work step, without time quotas."""
         from ..internet import DREAM_RELEASE_SOURCES, dream_release_metadata
         from datetime import datetime
         import re
@@ -637,18 +641,14 @@ class Neuromesh:
                     if generation != self._dream_generation:
                         status = "storage_changed"
                         return {"status": status}
-                    last = conn.execute("SELECT updated_at FROM stats WHERE key = ?",
-                                        ("dream-web:attempt",)).fetchone()
-                    if last is not None and now - last[0] < 3600:
-                        status = "cooldown"
-                        return {"status": status}
+                    # Persist attempts for fair rotation and restore fencing,
+                    # never as a time quota or a minimum refresh interval.
                     due = []
                     for label, repo in DREAM_RELEASE_SOURCES:
                         row = conn.execute("SELECT updated_at FROM stats WHERE key = ?",
                                            ("dream-web:attempt:" + repo,)).fetchone()
                         stamp = float(row[0]) if row else 0.0
-                        if now - stamp >= 6 * 3600:
-                            due.append((stamp, label, repo))
+                        due.append((stamp, label, repo))
                     if not due or should_stop():
                         status = "not_due"
                         return {"status": status}
@@ -676,9 +676,9 @@ class Neuromesh:
                 return {"status": status}
             url = "https://github.com/" + repo + "/releases/latest"
             ident = "dream-web:" + label
-            text = (f"Public release metadata (reference only): {label} latest stable "
+            text = (f"Public release metadata (reference only): {label} last observed stable "
                     f"release {tag}; published {published}; source {url}. "
-                    "Not a compatibility or upgrade recommendation.")
+                    "Recheck source for current version. Not an upgrade recommendation.")
             with self.store.idle_access() as admitted:
                 if not admitted or should_stop():
                     return {"status": "busy"}
@@ -717,12 +717,12 @@ class Neuromesh:
                             id=ident, content=text, kind="fact", source="dream-web",
                             provenance=url, task=ident, confidence=0.6,
                             tags=["інтернет", "release-metadata"],
-                            valid_to=stamp + 12 * 3600),
+                            valid_to=0),
                             check_duplicates=False, actor="dream-web")
                     if should_stop():
                         raise StoreError("Dream interrupted before publication")
                     conn.execute("UPDATE memories SET updated_at=?, valid_to=?, confidence=0.6 "
-                                 "WHERE id=?", (stamp, stamp + 12 * 3600, ident))
+                                 "WHERE id=?", (stamp, 0, ident))
             status = "refreshed"
             self._dream_web_status["refreshed"] += 1
             return {"status": status, "source": repo}

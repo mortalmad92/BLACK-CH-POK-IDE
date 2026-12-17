@@ -51,12 +51,12 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             for item in (foreign, archive, rule):
                 self.assertIsNotNone(service.repository.get(item.id))
 
-    def test_dream_web_strict_transport_and_default_opt_in(self):
+    def test_dream_web_strict_transport_and_default_enabled(self):
         from blackchpok_ide import internet
         from blackchpok_ide.config import AgentSettings
         from unittest.mock import MagicMock
         import json
-        self.assertFalse(AgentSettings().memory_dream_web)
+        self.assertTrue(AgentSettings().memory_dream_web)
         conn = MagicMock()
         reply = conn.getresponse.return_value.__enter__.return_value
         reply.status = 200
@@ -102,16 +102,18 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             first = service.dream_web_step(fetch=fetch)
             self.assertEqual(first["status"], "refreshed")
             fetch.assert_called_once_with("ggml-org/llama.cpp")
-            self.assertEqual(service.dream_web_step(fetch=fetch)["status"], "cooldown")
+            self.assertEqual(service.dream_web_step(fetch=fetch)["status"], "refreshed")
+            self.assertEqual(service.dream_web_step(fetch=fetch)["status"], "refreshed")
+            self.assertEqual(fetch.call_count, 3)
             old = service.repository.get("dream-web:llama.cpp")
             self.assertIn("b123", old.content)
             self.assertFalse(service.agent_memory_allowed(old.id, "", mutate=True))
-            self.assertGreater(old.valid_to, time.time())
+            self.assertEqual(old.valid_to, 0)
             self.assertFalse(old.embedding)
             with self.assertRaises(StoreError):
                 service.repository.save(Memory(content="fake", task=old.task))
-            with service.store.transaction() as conn:
-                conn.execute("UPDATE stats SET updated_at=0 WHERE key LIKE 'dream-web:%'")
+            # All three sources have just been checked. A fourth step may
+            # immediately return to the first, without resetting timestamps.
             fetch.return_value = ("b124", "2025-01-02T00:00:00Z")
             self.assertEqual(service.dream_web_step(fetch=fetch)["status"], "refreshed")
             new = service.repository.get(old.id)
@@ -133,8 +135,8 @@ class MemoryStoreDurabilityTests(unittest.TestCase):
             self.assertFalse(service.repository.feedback(old.id, useful=True))
             with service.store.transaction() as conn:
                 conn.execute("UPDATE memories SET valid_to=1 WHERE id=?", (old.id,))
-            self.assertFalse(service.agent_memory_allowed(old.id, ""))
-            self.assertIn("expired", service.agent_read_slice(old.id, "")["error"])
+            self.assertTrue(service.agent_memory_allowed(old.id, ""))
+            self.assertEqual(service.agent_read_slice(old.id, "")["observed_at"], new.updated_at)
 
     def test_dream_graph_rejects_foreign_scope_and_caps_legacy_weights(self):
         from blackchpok_ide.pcmm.service import Neuromesh

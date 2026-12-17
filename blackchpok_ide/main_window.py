@@ -5991,19 +5991,23 @@ class BlackChpokIDE(tk.Tk):
                     or getattr(self, "_idle_unload_busy", False))
 
         now = time.monotonic()
+        local_due = (now - getattr(self, "_dream_last_attempt", -DREAM_INTERVAL_SECONDS)
+                     >= DREAM_INTERVAL_SECONDS)
+        web_enabled = getattr(self.settings.agent, "memory_dream_web", True)
         if (stopped() or getattr(self, "_dream_busy", False)
-                or now - getattr(self, "_dream_last_attempt", -DREAM_INTERVAL_SECONDS)
-                < DREAM_INTERVAL_SECONDS):
+                or not (local_due or web_enabled)):
             return
-        self._dream_last_attempt = now
+        if local_due:
+            self._dream_last_attempt = now
         self._dream_busy = True
 
         def work():
             try:
                 if not stopped() and dream_resources_available() and not stopped():
-                    memory.dream_step(should_stop=stopped)
+                    if local_due:
+                        memory.dream_step(should_stop=stopped)
                     def web_stopped():
-                        return stopped() or not getattr(self.settings.agent, "memory_dream_web", False)
+                        return stopped() or not getattr(self.settings.agent, "memory_dream_web", True)
                     if (not web_stopped()
                             and callable(getattr(memory, "dream_web_step", None))
                             and dream_resources_available() and not web_stopped()):
