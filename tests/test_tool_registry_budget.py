@@ -103,6 +103,24 @@ class AgentContextNegotiationTests(unittest.TestCase):
             system=731, tools=589, history=9637)
         return runner
 
+    def test_unattended_catalog_does_not_enumerate_external_capabilities(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from blackchpok_ide import permissions
+        runner = self.runner()
+        runner._operation_context = SimpleNamespace(unattended=True)
+        runner.registry_memory_schemas = Mock(side_effect=AssertionError("memory catalog"))
+        runner.mcp_manager = Mock()
+        with patch("blackchpok_ide.agent.extensions_module.custom_tool_schemas",
+                   side_effect=AssertionError("custom catalog")), \
+             patch("blackchpok_ide.agent.skills_module.tool_schemas",
+                   side_effect=AssertionError("skill catalog")):
+            available = names(runner._available_schemas())
+        self.assertTrue({"read_file", "edit_file", "python_check"} <= available)
+        self.assertLessEqual(available, permissions.UNATTENDED_TOOLS)
+        runner.registry_memory_schemas.assert_not_called()
+        runner.mcp_manager.capture_turn_routes.assert_not_called()
+
     def test_history_reserve_uses_working_not_requested_window(self):
         runner = self.runner()
         self.assertEqual(runner._schema_budget(), 4608)

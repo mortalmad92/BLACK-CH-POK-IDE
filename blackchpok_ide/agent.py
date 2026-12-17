@@ -3254,6 +3254,11 @@ class AgentRunner:
     def _context_block(self) -> str:
         """Підказка моделі: мета, обмеження, згадки, профіль, формат виклику."""
         parts: list[str] = []
+        if getattr(getattr(self, "_operation_context", None), "unattended", False) is True:
+            parts.append("Unattended local development: use only the available scoped tools. "
+                         "Do not request interactive approval or repeat denied operations. "
+                         "Continue with an allowed alternative; report unmet requirements "
+                         "truthfully. Syntax checks are not executed tests.")
         intent = self.intent
         if intent is not None:
             try:
@@ -3671,6 +3676,11 @@ class AgentRunner:
         повною схемою.
         """
         schemas = list(TOOL_SCHEMAS)
+        if getattr(getattr(self, "_operation_context", None), "unattended", False) is True:
+            # Do not enumerate remote or user-defined capabilities for a local
+            # unattended turn. The dispatch gate remains authoritative.
+            return [schema for schema in schemas
+                    if schema["function"]["name"] in permissions.UNATTENDED_TOOLS]
         # Пам'ять NEUROMESH: інструменти додаються лише якщо її підключено.
         schemas.extend(self.registry_memory_schemas())
         schemas.extend(skills_module.tool_schemas())
@@ -4927,6 +4937,11 @@ class AgentRunner:
                 False,
                 f"«{target}» — службовий інструмент реєстру, його не можна "
                 f"викликати через {tool_lazy.CONTROL_RUN}.")
+        if (getattr(getattr(self, "_operation_context", None), "unattended", False) is True
+                and target not in permissions.UNATTENDED_TOOLS):
+            return ToolResult(False, "Unattended development: capability outside approved local scope.",
+                              tool_protocol.Code.PERMISSION_DENIED.value,
+                              details={"not_executed": True})
         if not router.knows(target):
             similar = router.find(target, limit=5)
             hint = ""

@@ -138,6 +138,19 @@ class OperationDispatchTests(unittest.TestCase):
         self.assertIn("local fixture", read.output)
         self.assertEqual(self.runner._operation_session.summary()["confirmed"], 0)
 
+    def test_unattended_wrapper_refuses_disallowed_target_before_router_lookup(self):
+        self.runner._operation_context = replace(self.context, unattended=True)
+        router = Mock()
+        self.runner.lazy_router = Mock(return_value=router)
+        result = self.runner.call_tool("run_tool", {
+            "name": "run_command", "arguments": {"command": "echo denied"}})
+        self.assertFalse(result.ok)
+        self.assertEqual(result.code, "permission_denied")
+        self.assertTrue(result.details["not_executed"])
+        router.knows.assert_not_called()
+        router.schema_for.assert_not_called()
+        self.assertEqual(self.runner._operation_session.summary()["confirmed"], 0)
+
     def test_unattended_full_alias_cannot_write_outside_workspace(self):
         self.runner._operation_context = replace(self.context, unattended=True)
         self.runner.permission_mode = "unrestricted"
