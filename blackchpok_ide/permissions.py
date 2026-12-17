@@ -229,7 +229,7 @@ def unattended_path_allowed(root: Path | str, path: str) -> bool:
 # Only scoped primitives; existing Guardian checks remain mandatory.
 UNATTENDED_TOOLS = frozenset({
     "read_file", "list_dir", "search_text", "find_files", "project_tree",
-    "git_branches", "git_read_revision", "git_prepare_commit", "github_review", "python_check", "isolated_python_tests",
+    "git_branches", "git_read_revision", "git_prepare_commit", "git_create_commit", "github_review", "python_check", "isolated_python_tests",
     "write_file", "edit_file", "append_file",
     "find_tools", "load_tools", "run_tool", "request_context",
 })
@@ -266,6 +266,12 @@ def check_tool(
         if active != FULL:
             return Decision(False, "Desktop Control requires full mode and explicit host grant.")
         return Decision(True)  # DesktopSession independently enforces human review.
+    if name == "git_create_commit":
+        from . import git_repo
+        if (active == READ_ONLY or type(args.get("branch")) is not str
+                or not git_repo.selected_commit_available(root, args["branch"])):
+            return Decision(False, "Git candidate creation needs exact host workspace/branch grant.")
+        return Decision(True)
     if name == "github_review":
         from . import git_repo
         if not git_repo.github_review_available(root):

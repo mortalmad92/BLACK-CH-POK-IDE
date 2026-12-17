@@ -263,6 +263,12 @@ _NOTES: dict[str, dict[str, Any]] = {
         "example": {"branch": "refs/heads/main", "expected_head": "<exact SHA>",
                     "files": [{"path": "calc.py", "sha256": "<exact SHA-256>"}]},
     },
+    "git_create_commit": {
+        "purpose": "створити перевірений Git commit object без переміщення гілки",
+        "category": "exec", "risk": RISK_LOCAL, "parallel_safe": False,
+        "side_effects": "локальні Git objects; без змін HEAD, індексу чи публікації",
+        "timeout": 180.0, "retries": 0,
+    },
     "github_review": {
         "purpose": "перевірити актуальний SHA гілки й статуси GitHub Actions дозволеного origin",
         "category": "exec", "risk": RISK_READ_ONLY, "parallel_safe": False,

@@ -215,15 +215,16 @@ _READ_FILES = frozenset({
     "read_file", "search_text", "find_files", "list_dir", "project_tree",
     "project_search", "review_code", "db_schema", "python_check", "rag_search",
     "git_status", "git_diff", "git_remote_info", "self_diagnose", "index_project",
-    "git_branches", "git_read_revision", "git_prepare_commit", "github_review",
+    "git_branches", "git_read_revision", "git_prepare_commit", "git_create_commit", "github_review",
     "isolated_python_tests",
 })
 _WRITE_FILES = frozenset({
     "write_file", "edit_file", "append_file", "delete_file", "create_file", "apply_patch",
     "self_repair", "create_skill", "create_tool", "index_project", "hub_download_model",
+    "git_create_commit",
 })
 _COMMANDS = frozenset({"run_command", "terminal_run", "app_start", "app_stop",
-                       "app_restart", "run_tests", "install_package", "isolated_python_tests"})
+                       "app_restart", "run_tests", "install_package", "isolated_python_tests", "git_create_commit"})
 _NETWORK = frozenset({
     "search_web", "fetch_url", "web_open", "web_api", "ask_free_ai", "internet_status",
     "hub_search_models", "hub_download_model", "publish_social", "git_publish", "github_review",

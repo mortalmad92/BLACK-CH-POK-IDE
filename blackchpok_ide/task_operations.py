@@ -365,6 +365,20 @@ class TaskOperationSession:
                     if before.state == "present":
                         details.update(after_sha256=before.digest, after_size=before.size)
                     return OperationPermit(True, details)
+                if name == "git_create_commit" and evidence["kind"] == "git_candidate" and evidence["ok"]:
+                    from . import git_repo
+                    try:
+                        record = evidence["postcondition"]
+                        verified = git_repo.verify_selected_commit(self.workspace, **normalized,
+                                                                   commit=record["git_commit"])
+                        if verified != record:
+                            raise ValueError("candidate receipt mismatch")
+                    except Exception:
+                        raise OperationBlocked("stale_evidence") from None
+                    return OperationPermit(True, dict(verified, operation_replayed=True,
+                        operation_postcondition_verified=True, operation_recorded_ok=True,
+                        operation_recorded_code=evidence["code"],
+                        operation_evidence_id=receipt.evidence_id))
                 # A historical command receipt has no generic current
                 # postcondition. Only a subsequent actual file change in this
                 # uninterrupted session can establish a new command attempt.
@@ -412,6 +426,7 @@ class TaskOperationSession:
                 code = Code.OK.value if ok is True else Code.EXECUTION_FAILED.value
             after = None
             changed = False
+            candidate = None
             known = type(ok) is bool and details.get("operation_exception") is not True
             exit_code = details.get("exit_code")
             exit_code = exit_code if type(exit_code) is int and 0 <= exit_code <= 2**32 - 1 else None
@@ -420,6 +435,24 @@ class TaskOperationSession:
                 known = known and after.state in {"present", "missing"} and after.path == permit._before.path
                 changed = after != permit._before
                 known = known and (ok is True or not changed)
+            elif permit._name == "git_create_commit":
+                if ok is True:
+                    keys = {"git_commit", "git_tree", "git_parent", "git_plan_sha256",
+                            "git_object_verified", "git_ref_updated"}
+                    candidate = {key: details.get(key) for key in keys}
+                    oid = candidate["git_commit"]
+                    known = (known and type(oid) is str
+                             and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", oid) is not None
+                             and all(type(candidate[key]) is str and len(candidate[key]) == len(oid)
+                                     and re.fullmatch(r"[0-9a-f]+", candidate[key])
+                                     for key in ("git_tree", "git_parent"))
+                             and type(candidate["git_plan_sha256"]) is str
+                             and _DIGEST.fullmatch(candidate["git_plan_sha256"]) is not None
+                             and candidate["git_object_verified"] is True
+                             and candidate["git_ref_updated"] is False)
+                else:
+                    known = (known and details.get("not_executed") is True
+                             and code in {Code.INVALID_ARGUMENTS.value, Code.PERMISSION_DENIED.value})
             elif ok is not True:
                 # An observed, completed failing validation command is a
                 # definite failed outcome, allowing repair in this session.
@@ -438,10 +471,11 @@ class TaskOperationSession:
                 raise OperationBlocked("unresolved_operation")
             evidence = {
                 "version": 1, "operation": permit._operation, "binding": permit._binding,
-                "kind": "file" if after is not None else "generic", "ok": ok, "code": code,
+                "kind": ("file" if after is not None else "git_candidate"
+                         if candidate is not None else "generic"), "ok": ok, "code": code,
                 "source_check": self._source_check(details), "changed": changed,
                 "before_state": permit._before.state if permit._before is not None else None,
-                "postcondition": self._postcondition(after) if after is not None else None,
+                "postcondition": self._postcondition(after) if after is not None else candidate,
                 "exit_code": exit_code if permit._name in COMMAND_TOOLS else None,
             }
             try:

@@ -47,6 +47,9 @@ _GITHUB_REVIEW_CONFIG = (os.environ.get("BLACKCHPOK_GITHUB_REVIEW_ROOT", ""),
                          os.environ.get("BLACKCHPOK_GITHUB_REVIEW_REPO", ""))
 _REPO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}\Z")
 _GITHUB_SHA = re.compile(r"[0-9a-f]{40}\Z")
+# Host-only startup grant. No token or model-selected identity; no ref movement.
+_GIT_COMMIT_CONFIG = tuple(os.environ.get("BLACKCHPOK_GIT_COMMIT_" + key, "")
+                           for key in ("ROOT", "BRANCH", "AUTHOR_NAME", "AUTHOR_EMAIL"))
 
 #: Файли, які НЕ можна комітити навіть випадково: там ключі й паролі.
 SECRET_NAMES: frozenset[str] = frozenset({
@@ -561,8 +564,8 @@ def read_revision_file(folder: Path | str, ref: str, path: str, *,
             f"total={len(lines)}\n{excerpt}")
 
 
-def prepare_selected_commit(folder: Path | str, branch: str, expected_head: str,
-                            files: list) -> str:
+def _selected_commit_plan(folder: Path | str, branch: str, expected_head: str,
+                          files: list) -> dict:
     """Prepare a bounded, non-mutating candidate for exact tracked file edits.
 
     No staging, filters, hooks, commit, network or ref movement. The plan
@@ -646,8 +649,197 @@ def prepare_selected_commit(folder: Path | str, branch: str, expected_head: str,
             "base_commit": expected_head, "files": sorted(selected, key=lambda row: row["path"])}
     canonical = json.dumps(plan, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
     plan["plan_sha256"] = hashlib.sha256(canonical.encode("ascii")).hexdigest()
+    return plan
+
+
+def prepare_selected_commit(folder: Path | str, branch: str, expected_head: str,
+                            files: list) -> str:
+    import json
+    plan = _selected_commit_plan(folder, branch, expected_head, files)
     return ("Read-only commit plan; raw UTF-8 bytes, no filters, no Git writes or publication.\n"
             + json.dumps(plan, ensure_ascii=False, sort_keys=True))
+
+
+class GitCommitRefused(GitError):
+    """Validation refused before any repository object write."""
+
+
+def selected_commit_available(folder, branch=None) -> bool:
+    configured_root, configured_branch, name, email = _GIT_COMMIT_CONFIG
+    try:
+        return bool(configured_root and configured_branch.startswith("refs/heads/")
+                    and 11 < len(configured_branch) <= 512
+                    and (branch is None or branch == configured_branch)
+                    and 1 <= len(name) <= 100 and all(c.isprintable() and c not in "<>" for c in name)
+                    and re.fullmatch(r"[A-Za-z0-9_.+%-]{1,100}@[A-Za-z0-9.-]{1,150}", email)
+                    and Path(configured_root).resolve(strict=True) == Path(folder).resolve(strict=True))
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return False
+
+
+def _candidate_message(message):
+    from . import secrets
+    if (type(message) is not str or not 1 <= len(message) <= 200
+            or message != message.strip() or not all(c.isprintable() for c in message)
+            or secrets.redact(message) != message
+            or re.search(r"\b(?:gh[pousr]_|github_pat_|glpat-)[A-Za-z0-9_-]{10,}", message)):
+        raise GitCommitRefused("Use a short, single-line, non-sensitive commit message.")
+    return (message + "\n").encode("utf-8")
+
+
+def _candidate_plan(folder, branch, expected_head, files, plan_sha256):
+    if type(plan_sha256) is not str or not re.fullmatch(r"[0-9a-f]{64}", plan_sha256):
+        raise GitCommitRefused("Expected exact prepared plan SHA-256.")
+    plan = _selected_commit_plan(folder, branch, expected_head, files)
+    if plan["plan_sha256"] != plan_sha256:
+        raise GitCommitRefused("Commit plan changed; prepare it again.")
+    return plan
+
+
+def _verify_commit_object(read, plan, commit, message):
+    """Verify the exact parent, tree, message and all changed paths from Git."""
+    if (type(commit) is not str or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit)
+            or len(commit) != len(plan["base_commit"])):
+        raise GitError("Invalid candidate commit ID.")
+    if read("cat-file", "-t", commit).strip() != b"commit":
+        raise GitError("Candidate is not a commit object.")
+    size = read("cat-file", "-s", commit).strip()
+    if not size.isdigit() or len(size) > 5 or int(size) > 16384:
+        raise GitError("Candidate commit metadata too large.")
+    raw = read("cat-file", "commit", commit)
+    header, sep, body = raw.partition(b"\n\n")
+    lines = header.splitlines()
+    parents = [line[7:].decode("ascii") for line in lines if line.startswith(b"parent ")]
+    trees = [line[5:].decode("ascii") for line in lines if line.startswith(b"tree ")]
+    if (not sep or len(raw) != int(size) or body != message
+            or parents != [plan["base_commit"]] or len(trees) != 1
+            or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", trees[0])):
+        raise GitError("Candidate parent, tree or message differs from the plan.")
+    changed = read("diff-tree", "--no-commit-id", "--name-only", "-r", "-z",
+                   "--no-renames", "--no-ext-diff", "--no-textconv", plan["base_commit"], commit, "--")
+    expected = sorted(row["path"].encode("utf-8") for row in plan["files"])
+    if sorted(changed.split(b"\0")[:-1]) != expected or not changed.endswith(b"\0"):
+        raise GitError("Candidate contains missing or unselected changes.")
+    for row in plan["files"]:
+        entry = (row["mode"] + " blob " + row["candidate_blob"] + "\t" + row["path"]).encode("utf-8") + b"\0"
+        if read("ls-tree", "-z", commit, "--", row["path"]) != entry:
+            raise GitError("Candidate file mode or blob differs from the plan.")
+    return {"git_commit": commit, "git_tree": trees[0], "git_parent": parents[0],
+            "git_plan_sha256": plan["plan_sha256"], "git_object_verified": True,
+            "git_ref_updated": False}
+
+
+def verify_selected_commit(folder, branch, expected_head, files, plan_sha256, message, commit):
+    """Read-only reconciliation; never recreate a lost or uncertain commit."""
+    plan = _candidate_plan(folder, branch, expected_head, files, plan_sha256)
+    return _verify_commit_object(_local_object_reader(folder), plan, commit, _candidate_message(message))
+
+
+def _candidate_metadata(root, read):
+    """Reject external config includes and linked object-store directories."""
+    import stat
+    metadata = _local_metadata(root)
+    config = read("config", "--local", "--no-includes", "--name-only", "-z", "--list")
+    keys = config.decode("utf-8", "strict").casefold().split("\0")
+    if any(key.startswith(("include.", "includeif.", "extensions."))
+           and key not in {"extensions.objectformat"} or key == "core.worktree"
+           or key.endswith(".promisor") for key in keys):
+        raise GitCommitRefused("Candidate writes require ordinary local Git configuration.")
+    for path in (metadata / "objects").iterdir():
+        info = path.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400):
+            raise GitCommitRefused("Unexpected or linked Git object-store entry.")
+    if os.path.lexists(metadata / "index.lock"):
+        raise GitCommitRefused("Git index is busy; no object write attempted.")
+
+
+def create_selected_commit(folder, branch, expected_head, files, plan_sha256, message, *, stop=None):
+    """Create an actual verified, unreferenced Git commit object.
+
+    A private temporary index isolates the selected bytes. No branch, HEAD,
+    real index, working file, hook, signing helper, filter, or network is
+    modified/invoked. Promotion is a separate future operation.
+    """
+    import hashlib
+    from .skill_security import read_bounded_bytes
+    if not selected_commit_available(folder, branch):
+        raise GitCommitRefused("No host grant for this exact commit workspace and branch.")
+    if stop is not None and not callable(stop):
+        raise GitCommitRefused("Invalid cancellation callback.")
+    try:
+        root = Path(folder).resolve(strict=True)
+        body = _candidate_message(message)
+        plan = _candidate_plan(root, branch, expected_head, files, plan_sha256)
+        read = _local_object_reader(root)
+        _candidate_metadata(root, read)
+        captured = {}
+        for row in plan["files"]:
+            raw = read_bounded_bytes(root / row["path"], root, limit=64 * 1024)
+            if hashlib.sha256(raw).hexdigest() != row["sha256"]:
+                raise GitCommitRefused("Selected source changed before object creation.")
+            captured[row["path"]] = raw
+        if stop is not None and stop():
+            raise GitCommitRefused("Canceled before Git object creation.")
+        executable = shutil.which("git")
+        if not executable:
+            raise GitCommitRefused("Git unavailable.")
+        executable = str(Path(executable).resolve(strict=True))
+    except GitCommitRefused:
+        raise
+    except (GitError, OSError, UnicodeError, ValueError, RuntimeError, TypeError):
+        raise GitCommitRefused("Commit preflight refused; refresh workspace and plan.") from None
+
+    with tempfile.TemporaryDirectory(prefix="chpok-commit-") as temporary:
+        private = Path(temporary)
+        hooks = private / "empty-hooks"
+        hooks.mkdir()
+        _, _, author, email = _GIT_COMMIT_CONFIG
+        env = {key: value for key, value in os.environ.items()
+               if key.upper() in {"PATH", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "LANG", "LC_ALL"}}
+        env.update(HOME=temporary, USERPROFILE=temporary, TEMP=temporary, TMP=temporary,
+                   TMPDIR=temporary, GIT_INDEX_FILE=str(private / "index"),
+                   GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0",
+                   GIT_OPTIONAL_LOCKS="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_AUTHOR_NAME=author, GIT_AUTHOR_EMAIL=email,
+                   GIT_COMMITTER_NAME=author, GIT_COMMITTER_EMAIL=email)
+        def run(*args, payload=None):
+            if stop is not None and stop():
+                raise GitError("Git candidate interrupted; no branch was moved by this tool.")
+            try:
+                result = subprocess.run([executable, "--no-replace-objects", "--literal-pathspecs",
+                    "-c", "core.hooksPath=" + str(hooks), "-c", "core.fsmonitor=false",
+                    "-c", "core.splitIndex=false", "-c", "core.sparseCheckout=false",
+                    "-c", "commit.gpgSign=false", *args],
+                    cwd=str(root), env=env, input=payload, capture_output=True,
+                    timeout=LOCAL_TIMEOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except (OSError, subprocess.TimeoutExpired):
+                raise GitError("Git candidate operation interrupted; inspect before retry.") from None
+            if result.returncode != 0:
+                raise GitError("Git candidate plumbing failed; inspect before retry.")
+            return result.stdout
+        run("read-tree", expected_head)
+        index_rows = []
+        for row in plan["files"]:
+            oid = run("hash-object", "-w", "--stdin", "--no-filters",
+                      payload=captured[row["path"]]).decode("ascii").strip()
+            if oid != row["candidate_blob"]:
+                raise GitError("Created blob differs from planned bytes.")
+            index_rows.append((row["mode"] + " " + oid + "\t" + row["path"]).encode("utf-8") + b"\0")
+        run("update-index", "-z", "--index-info", payload=b"".join(index_rows))
+        tree = run("write-tree").decode("ascii").strip()
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", tree):
+            raise GitError("Invalid candidate tree.")
+        commit = run("commit-tree", tree, "-p", expected_head, "--no-gpg-sign", "-F", "-",
+                     payload=body).decode("ascii").strip()
+        details = _verify_commit_object(_local_object_reader(root), plan, commit, body)
+        if details["git_tree"] != tree:
+            raise GitError("Candidate tree readback mismatch.")
+        # This checks that current branch, real index and selected file
+        # revisions still satisfy the original plan after object creation.
+        _candidate_plan(root, branch, expected_head, files, plan_sha256)
+        if stop is not None and stop():
+            raise GitError("Git candidate interrupted after object creation; no branch moved.")
+        return details
 
 
 def is_clean_enough(folder: Path | str) -> tuple[bool, str]:

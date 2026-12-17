@@ -232,6 +232,34 @@ class OperationDispatchTests(unittest.TestCase):
         self.assertEqual(secret.read_text(), "fixture")
         self.assertEqual(self.runner._operation_session.summary()["confirmed"], 0)
 
+    def test_git_candidate_replay_uses_verified_commit_without_new_write(self):
+        from blackchpok_ide import git_repo
+        args = {"branch": "refs/heads/main", "expected_head": "a" * 40,
+                "files": [{"path": "a.py", "sha256": "b" * 64}],
+                "plan_sha256": "c" * 64, "message": "fixture"}
+        details = {"git_commit": "d" * 40, "git_parent": "a" * 40, "git_tree": "e" * 40,
+                   "git_plan_sha256": "c" * 64, "git_object_verified": True, "git_ref_updated": False}
+        with patch.object(git_repo, "selected_commit_available", return_value=False), \
+             patch.object(git_repo, "create_selected_commit") as create:
+            self.assertFalse(self.runner.call_tool("git_create_commit", args).ok)
+            create.assert_not_called()
+        with patch.object(git_repo, "selected_commit_available", return_value=True), \
+             patch.object(git_repo, "create_selected_commit", return_value=details) as create, \
+             patch.object(git_repo, "verify_selected_commit", return_value=details) as verify:
+            first = self.runner.call_tool("git_create_commit", args)
+            self.assertTrue(first.ok, first.output)
+            self.assertEqual(self.runner._operation_session.summary()["confirmed"], 1)
+            self.reopen()
+            second = self.runner.call_tool("git_create_commit", args)
+            self.assertTrue(second.ok, second.output)
+            self.assertIn(details["git_commit"], second.output)
+            self.assertTrue(second.details["operation_postcondition_verified"])
+            create.assert_called_once()
+            verify.assert_called_once()
+            verify.side_effect = git_repo.GitError("stale")
+            self.assertFalse(self.runner.call_tool("git_create_commit", args).ok)
+            create.assert_called_once()
+
     def test_unattended_full_alias_cannot_write_outside_workspace(self):
         self.runner._operation_context = replace(self.context, unattended=True)
         self.runner.permission_mode = "unrestricted"

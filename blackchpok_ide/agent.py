@@ -3680,7 +3680,10 @@ class AgentRunner:
                    if (schema["function"]["name"] != "isolated_python_tests"
                        or guardian_sandbox.project_tests_available())
                    and (schema["function"]["name"] != "github_review"
-                        or git_repo.github_review_available(getattr(self, "workspace", None)))]
+                        or git_repo.github_review_available(getattr(self, "workspace", None)))
+                   and (schema["function"]["name"] != "git_create_commit"
+                        or (getattr(self, "_operation_context", None) is not None
+                            and git_repo.selected_commit_available(getattr(self, "workspace", None))))]
         if getattr(getattr(self, "_operation_context", None), "unattended", False) is True:
             # Do not enumerate remote or user-defined capabilities for a local
             # unattended turn. The dispatch gate remains authoritative.
@@ -4247,6 +4250,10 @@ class AgentRunner:
                 return ToolResult(False, "Guardian: unattended source path refused.",
                                   tool_protocol.Code.PERMISSION_DENIED.value,
                                   details={"not_executed": True, "guardian_blocked": True})
+        if name == "git_create_commit" and operation_context is None:
+            return ToolResult(False, "Git candidate creation requires a durable queued task.",
+                              tool_protocol.Code.PERMISSION_DENIED.value,
+                              details={"not_executed": True})
         if unattended and name not in permissions.UNATTENDED_TOOLS:
             return ToolResult(False,
                 "Unattended development: capability outside approved local scope. "
@@ -4413,8 +4420,11 @@ class AgentRunner:
             if (recorded_ok and details.get("operation_recorded_changed") is True
                     and isinstance(restored, str) and restored not in self._touched_files):
                 self._touched_files.append(restored)
-            result = ToolResult(recorded_ok, tr("operations.replayed" if recorded_ok
-                                                else "operations.replayed_failure"),
+            replay_text = (("Verified existing Git commit object " + details["git_commit"]
+                            + "; no branch movement or publication.")
+                           if recorded_ok and name == "git_create_commit" and "git_commit" in details
+                           else tr("operations.replayed" if recorded_ok else "operations.replayed_failure"))
+            result = ToolResult(recorded_ok, replay_text,
                                 str(details.get("operation_recorded_code") or ""),
                                 details=details)
             return self._project_result_for_tool(name, data, result)
@@ -4583,6 +4593,13 @@ class AgentRunner:
     def _dispatch_tool(self, name: str, data: dict[str, Any], *,
                        approved_command: str | None = None) -> ToolResult:
         """Dispatch an already permission-checked and, when needed, claimed action."""
+        if name == "git_create_commit":
+            if set(data) != {"branch", "expected_head", "files", "plan_sha256", "message"}:
+                return ToolResult(False, "Expected exact commit plan arguments.",
+                                  tool_protocol.Code.INVALID_ARGUMENTS.value,
+                                  details={"not_executed": True})
+            return self.registry.git_create_commit(**data,
+                stop=lambda: self._cancel.is_set() or not self._turn_runtime_current())
         if name == "isolated_python_tests":
             if set(data) != {"files", "test_file"}:
                 return ToolResult(False, "Guardian: expected explicit files and test_file only.",

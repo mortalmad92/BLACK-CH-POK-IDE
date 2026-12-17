@@ -342,6 +342,7 @@ class ToolRegistry:
             "git_branches": self.git_branches,
             "git_read_revision": self.git_read_revision,
             "git_prepare_commit": self.git_prepare_commit,
+            "git_create_commit": self.git_create_commit,
             "github_review": self.github_review,
             "git_remote_info": self.git_remote_info,
             "git_publish": self.git_publish,
@@ -1157,6 +1158,21 @@ class ToolRegistry:
             return git_repo.prepare_selected_commit(self.root, branch, expected_head, files)
         except (git_repo.GitError, OSError, UnicodeError, ValueError) as exc:
             raise ToolError("Commit preparation refused: " + str(exc)) from exc
+
+    def git_create_commit(self, branch: str, expected_head: str, files: list,
+                          plan_sha256: str, message: str, *, stop=None) -> ToolResult:
+        from . import git_repo
+        try:
+            details = git_repo.create_selected_commit(self.root, branch, expected_head, files,
+                                                       plan_sha256, message, stop=stop)
+        except git_repo.GitCommitRefused as exc:
+            return ToolResult(False, str(exc), Code.PERMISSION_DENIED.value,
+                              details={"not_executed": True})
+        except (git_repo.GitError, OSError, UnicodeError, ValueError, RuntimeError):
+            return ToolResult(False, "Git candidate outcome unconfirmed; inspect before retry.",
+                              Code.EXECUTION_FAILED.value, details={"operation_exception": True})
+        return ToolResult(True, "Verified Git commit object " + details["git_commit"] +
+                          "; no branch/index movement or publication.", details=details)
 
     def github_review(self, branch: str, expected_commit: str = "") -> str:
         from . import git_repo
@@ -2621,6 +2637,21 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "path": {"type": "string"}, "sha256": {"type": "string"}
                 }, "required": ["path", "sha256"], "additionalProperties": False}}
             }, "required": ["branch", "expected_head", "files"], "additionalProperties": False},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "git_create_commit",
+            "description": "Create a verified local Git commit object from an exact prepared plan. Requires host grant and durable task context. Does not advance any branch, alter the real index or publish. Return the candidate SHA for later promotion.",
+            "parameters": {"type": "object", "properties": {
+                "branch": {"type": "string"}, "expected_head": {"type": "string"},
+                "files": {"type": "array", "items": {"type": "object", "properties": {
+                    "path": {"type": "string"}, "sha256": {"type": "string"}
+                }, "required": ["path", "sha256"], "additionalProperties": False}},
+                "plan_sha256": {"type": "string"}, "message": {"type": "string"}
+            }, "required": ["branch", "expected_head", "files", "plan_sha256", "message"],
+                "additionalProperties": False},
         },
     },
     {

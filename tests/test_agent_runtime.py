@@ -294,6 +294,56 @@ class AgentRuntimeTests(unittest.TestCase):
             git_repo.prepare_selected_commit(self.root, "refs/heads/main", head, files)
         self.assertEqual(git("diff", "--cached", "--name-only"), "b.py")
 
+    def test_create_selected_commit_object_preserves_real_index_and_unrelated_changes(self):
+        import hashlib
+        import shutil
+        import subprocess
+        from unittest.mock import patch
+        from blackchpok_ide import git_repo
+        if not shutil.which("git"):
+            self.skipTest("git unavailable")
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.root,
+                                           stderr=subprocess.PIPE, text=True).strip()
+        git("init", "-b", "main")
+        git("config", "user.name", "Fixture")
+        git("config", "user.email", "fixture@example.invalid")
+        git("config", "core.autocrlf", "false")
+        self.write("a.py", "a = 1\n")
+        self.write("b.py", "b = 1\n")
+        git("add", "a.py", "b.py")
+        git("commit", "-m", "base")
+        head = git("rev-parse", "HEAD")
+        self.write("a.py", "a = 2\n")
+        self.write("b.py", "b = 2\n")
+        files = [{"path": "a.py", "sha256": hashlib.sha256((self.root / "a.py").read_bytes()).hexdigest()}]
+        branch = "refs/heads/main"
+        plan = json.loads(git_repo.prepare_selected_commit(self.root, branch, head, files).split("\n", 1)[1])
+        args = (self.root, branch, head, files, plan["plan_sha256"], "Candidate fixture")
+        index = (self.root / ".git" / "index").read_bytes()
+        with patch.object(git_repo, "_GIT_COMMIT_CONFIG", ("", "", "", "")):
+            with self.assertRaises(git_repo.GitCommitRefused):
+                git_repo.create_selected_commit(*args)
+        grant = (str(self.root), branch, "Fixture", "fixture@example.invalid")
+        with patch.object(git_repo, "_GIT_COMMIT_CONFIG", grant):
+            with self.assertRaises(git_repo.GitCommitRefused):
+                git_repo.create_selected_commit(*args, stop=lambda: True)
+            result = git_repo.create_selected_commit(*args)
+            commit = result["git_commit"]
+            self.assertEqual(git("rev-parse", commit + "^"), head)
+            self.assertEqual(git("show", commit + ":a.py"), "a = 2")
+            self.assertEqual(git("show", commit + ":b.py"), "b = 1")
+            self.assertEqual(git("rev-parse", "HEAD"), head)
+            self.assertEqual((self.root / ".git" / "index").read_bytes(), index)
+            self.assertEqual(git("diff", "--cached", "--name-only"), "")
+            self.assertFalse(result["git_ref_updated"])
+            self.assertEqual(git_repo.verify_selected_commit(*args, commit), result)
+            self.write("a.py", "a = 3\n")
+            with self.assertRaises(git_repo.GitError):
+                git_repo.verify_selected_commit(*args, commit)
+            with self.assertRaises(git_repo.GitCommitRefused):
+                git_repo.create_selected_commit(*args)
+
     def test_valid_sources_in_multiple_languages(self):
         self.write("main.py", "print('Привіт, 世界')\n")
         self.write("data.json", '{"message":"こんにちは"}')
