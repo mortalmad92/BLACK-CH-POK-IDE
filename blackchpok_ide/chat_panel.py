@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import difflib
 import logging
 import queue
@@ -2351,11 +2352,17 @@ class ChatPanel(tk.Frame):
         if not messages:
             self._welcome()
             return
-        items = list(messages)
-        skipped = 0
-        if len(items) > HISTORY_RENDER_LIMIT:
-            skipped = len(items) - HISTORY_RENDER_LIMIT
-            items = items[-HISTORY_RENDER_LIMIT:]
+        # Avoid copying the entire transcript just to render its last page.
+        if isinstance(messages, (list, tuple)):
+            skipped = max(0, len(messages) - HISTORY_RENDER_LIMIT)
+            items = messages[-HISTORY_RENDER_LIMIT:]
+        else:
+            items = deque(maxlen=HISTORY_RENDER_LIMIT)
+            count = 0
+            for message in messages:
+                items.append(message)
+                count += 1
+            skipped = count - len(items)
         self._replaying = True
         self._batch_fits = True
         try:

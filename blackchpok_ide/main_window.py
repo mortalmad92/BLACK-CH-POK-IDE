@@ -4946,7 +4946,9 @@ class BlackChpokIDE(tk.Tk):
         if chat is None:
             return []
         rows: list[dict] = []
-        for message in chat.messages:
+        # Scan newest-first and stop once the model's fallback window is full.
+        # Never construct a second copy of the entire transcript.
+        for message in reversed(chat.messages):
             role = getattr(message, "role", "")
             text = (getattr(message, "text", "") or "").strip()
             if not text:
@@ -4960,7 +4962,10 @@ class BlackChpokIDE(tk.Tk):
             # без відповідного tool_call.
         # Останні 40 реплік достатньо, щоб продовжити розмову: решту
         # однаково підріже ``AgentSession.trim`` під вікно моделі.
-        return rows[-40:]
+            if len(rows) >= 40:
+                break
+        rows.reverse()
+        return rows
 
     def _sync_chat_queue(self) -> None:
         """Показати в панелі чату чергу САМЕ цього чату.

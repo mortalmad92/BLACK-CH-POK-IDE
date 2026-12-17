@@ -939,6 +939,21 @@ class ChatStore:
                 return chat
         return None
 
+    def history_page(self, chat_id: str, *, before: int | None = None,
+                     limit: int = 100) -> tuple[list[ChatMessage], int]:
+        """Return a bounded chronological page and the cursor for older rows.
+
+        The cursor is an exclusive absolute message offset; appending new
+        messages does not shift it. This is an in-memory view, not disk paging.
+        """
+        chat = self.get(chat_id)
+        if chat is None:
+            return [], 0
+        count = max(1, min(200, int(limit)))
+        end = len(chat.messages) if before is None else max(0, min(len(chat.messages), int(before)))
+        start = max(0, end - count)
+        return chat.messages[start:end], start
+
     def active(self) -> Chat | None:
         """Поточна відкрита розмова (або ``None``)."""
         return self.get(self.active_id)

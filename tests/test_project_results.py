@@ -291,6 +291,45 @@ class ProjectResultTests(unittest.TestCase):
             self.assertEqual(writer.call_count, 2)
         self.assertEqual(ChatStore(store.path).active().title, "latest")
 
+    def test_history_pages_have_stable_cursor_on_append(self):
+        from blackchpok_ide.chat_store import ChatStore
+        store = ChatStore(self.root / "chats.json")
+        owner = store.create(title="paged")
+        store.append_many(owner.id, [("user", str(i)) for i in range(501)])
+        newest, cursor = store.history_page(owner.id, limit=10000)
+        self.assertEqual([m.text for m in newest], [str(i) for i in range(301, 501)])
+        store.append("assistant", "new")
+        earlier, cursor = store.history_page(owner.id, before=cursor, limit=200)
+        self.assertEqual([m.text for m in earlier], [str(i) for i in range(101, 301)])
+        oldest, cursor = store.history_page(owner.id, before=cursor)
+        self.assertEqual([m.text for m in oldest], [str(i) for i in range(1, 101)])
+        first, cursor = store.history_page(owner.id, before=cursor)
+        self.assertEqual([m.text for m in first], ["0"])
+        self.assertEqual(cursor, 0)
+        self.assertEqual(store.history_page(owner.id, before=0), ([], 0))
+        self.assertEqual(store.history_page("missing"), ([], 0))
+        self.assertTrue(store.flush())
+
+    def test_context_fallback_does_not_scan_cold_messages(self):
+        from blackchpok_ide.chat_store import ChatMessage
+        from blackchpok_ide.main_window import BlackChpokIDE
+
+        class GuardedList(list):
+            def __iter__(self):
+                raise AssertionError("unexpected full transcript scan")
+            def __reversed__(self):
+                for i in range(len(self) - 1, -1, -1):
+                    if i < 100:
+                        raise AssertionError("unexpected cold history scan")
+                    yield self[i]
+
+        rows = GuardedList([ChatMessage("user", str(i)) for i in range(140)])
+        rows.append(ChatMessage("tool", "not part of chat fallback"))
+        owner = SimpleNamespace(messages=rows)
+        host = SimpleNamespace(chat_store=SimpleNamespace(get=lambda _: owner))
+        result = BlackChpokIDE._context_from_messages(host, "fixture")
+        self.assertEqual([item["content"] for item in result], [str(i) for i in range(100, 140)])
+
     def test_checkpoint_stages_trust_context_and_digest_together(self):
         from blackchpok_ide.chat_store import ChatStore
 
