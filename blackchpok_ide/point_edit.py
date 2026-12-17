@@ -134,8 +134,14 @@ def append_text(base: bytes, value: str) -> bytes:
     for match in _EOL.finditer(base):
         style = match.group()
     raw = _EOL.sub(lambda _: style, raw)
+    # Bound the normalized payload; implicit separators are included in the
+    # final file limit, not the caller's payload limit.
+    text_bytes(raw, limit=MAX_REPLACEMENT)
     separator = style if base not in (b"", BOM) and not base.endswith((b"\r", b"\n")) else b""
-    return text_bytes(base + separator + raw + (b"" if raw.endswith(style) else style))
+    tail = b"" if raw.endswith(style) else style
+    if len(base) + len(separator) + len(raw) + len(tail) > MAX_FILE:
+        raise ValueError("Edited file exceeds size limit")
+    return text_bytes(b"".join((base, separator, raw, tail)))
 
 
 def apply_changes(base: bytes, changes) -> bytes:

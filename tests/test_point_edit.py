@@ -117,5 +117,25 @@ class PointEditTests(unittest.TestCase):
         self.assertEqual(pe.append_text(pe.BOM, "x"), pe.BOM + b"x\n")
 
 
+    def test_append_normalized_payload_bound(self):
+        base = b"old\r\n"
+        with self.assertRaisesRegex(ValueError, "Invalid bounded text bytes"):
+            pe.append_text(base, "x\n" * (pe.MAX_REPLACEMENT // 2))
+        exact = "x" * (pe.MAX_REPLACEMENT - 2) + "\n"
+        self.assertEqual(pe.append_text(base, exact),
+                         base + b"x" * (pe.MAX_REPLACEMENT - 2) + b"\r\n")
+        # Implicit final newline does not reduce the caller's payload limit.
+        self.assertEqual(pe.append_text(b"", "x" * pe.MAX_REPLACEMENT),
+                         b"x" * pe.MAX_REPLACEMENT + b"\n")
+
+    def test_append_projected_file_bound(self):
+        base = b"x" * (pe.MAX_FILE - 3)
+        self.assertEqual(pe.append_text(base, "y"), base + b"\ny\n")
+        with self.assertRaisesRegex(ValueError, "Edited file exceeds size limit"):
+            pe.append_text(base, "yy")
+        full = b"x" * (pe.MAX_FILE - 2) + b"\r\n"
+        with self.assertRaisesRegex(ValueError, "Edited file exceeds size limit"):
+            pe.append_text(full, "y")
+
 if __name__ == "__main__":
     unittest.main()
