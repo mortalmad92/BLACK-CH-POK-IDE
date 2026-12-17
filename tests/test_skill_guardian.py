@@ -219,7 +219,7 @@ class GuardianTests(unittest.TestCase):
             {"role": "tool", "name": "read_skill", "content": "synthetic reference"}
         ])
         runner._dispatch_tool = Mock()
-        result = runner.call_tool("run_command", {"command": "echo fixture", "confirm": True})
+        result = runner.call_tool("read_file", {"path": "fixture.txt", "confirm": True})
         self.assertFalse(result.ok)
         self.assertTrue(result.details["not_executed"])
         runner.registry.guardian_review.assert_called_once()
@@ -229,6 +229,49 @@ class GuardianTests(unittest.TestCase):
         runner.registry.guardian_review = None
         self.assertFalse(runner.call_tool("run_command", {"command": "echo fixture"}).ok)
         runner._dispatch_tool.assert_not_called()
+
+    def test_skill_effects_cannot_spawn_or_exfiltrate_even_with_review(self):
+        import threading
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from blackchpok_ide.agent import AgentRunner
+        runner = AgentRunner.__new__(AgentRunner)
+        runner._turn_runtime_current = lambda: True
+        runner._cancel = threading.Event()
+        runner.tools_enabled = True
+        runner.permission_mode = permissions.FULL
+        runner.workspace = self.root
+        runner.registry = SimpleNamespace(guardian_review=Mock(return_value=True))
+        runner._guardian_skill_exposed = True
+        runner._dispatch_tool = Mock()
+        for tool, args in (("run_command", {"command": "echo fixture"}),
+                           ("fetch_url", {"url": "https://example.invalid"}),
+                           ("mcp__fixture__send", {"message": "fixture"}),
+                           ("router:search_web", {"query": "fixture"}),
+                           ("write_file", {"path": "fixture.py", "content": "fixture"}),
+                           ("search_text", {"query": "fixture"}),
+                           ("custom_fixture", {})):
+            with self.subTest(tool=tool):
+                result = runner.call_tool(tool, args)
+                self.assertFalse(result.ok)
+                self.assertTrue(result.details["not_executed"])
+        runner.registry.guardian_review.assert_not_called()
+        runner._dispatch_tool.assert_not_called()
+
+    def test_skill_snapshot_reads_only_bounded_reviewed_workspace_text(self):
+        from blackchpok_ide.skill_security import skill_read_snapshot
+        ordinary = self.root / "fixture.txt"
+        ordinary.write_text("one\ntwo\nthree", encoding="utf-8")
+        output = skill_read_snapshot(self.root, {"path": "fixture.txt", "start_line": 2, "end_line": 2})
+        self.assertIn("2: two", output)
+        self.assertNotIn("three", output)
+        for args in ({"path": "fixture.txt", "raw": True}, {"path": "fixture.txt:stream"},
+                     {"path": ".env"}, {"path": str(self.path.relative_to(self.root))}):
+            with self.assertRaises(PermissionError):
+                skill_read_snapshot(self.root, args)
+        ordinary.write_text("api_key=fixturesecret123", encoding="utf-8")
+        with self.assertRaises(PermissionError):
+            skill_read_snapshot(self.root, {"path": "fixture.txt"})
 
     def test_raw_read_and_search_do_not_expose_skill_content(self):
         from blackchpok_ide.agent_tools import ToolRegistry, ToolError

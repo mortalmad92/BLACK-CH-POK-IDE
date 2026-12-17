@@ -4152,8 +4152,16 @@ class AgentRunner:
                             or content.startswith("Застосуй скіл «")))):
                     self._guardian_skill_exposed = True
                     break
-        if getattr(self, "_guardian_skill_exposed", False) and name not in {
-                "list_skills", "read_skill", "find_tools", "load_tools", "run_tool"}:
+        if getattr(self, "_guardian_skill_exposed", False):
+            from .guardian_launch import record_block
+            from .skill_security import skill_effect_findings
+            findings = skill_effect_findings(name)
+            if findings:
+                record_block("skill-action", findings)
+                return ToolResult(False, "Guardian: skill-influenced execution is restricted to reviewed local reads; this capability is not contained.",
+                                  tool_protocol.Code.PERMISSION_DENIED.value,
+                                  details={"not_executed": True, "guardian_blocked": True})
+        if getattr(self, "_guardian_skill_exposed", False) and name == "read_file":
             import json
             from .guardian_launch import record_block
             from .skill_security import skill_action_findings
@@ -4223,6 +4231,25 @@ class AgentRunner:
                               details={"not_executed": True, "runtime_blocked": "selection_changed"})
         if self._cancel.is_set():
             return ToolResult(False, "Скасовано.", tool_protocol.Code.CANCELLED.value)
+        if getattr(self, "_guardian_skill_exposed", False) and name == "read_file":
+            # Do not dispatch through the general registry or expose a workspace
+            # snapshot to a non-embedded model after a skill entered context.
+            from .guardian_launch import record_block
+            from .skill_security import skill_read_snapshot
+            selection = getattr(self, "_turn_runtime_selection", None)
+            if selection is None or not _is_embedded_base(str(selection.base_url or "")):
+                record_block("skill-action", ("native-skill-local-model-required",))
+                return ToolResult(False, "Guardian: reviewed skill file reads require the embedded local model.",
+                                  tool_protocol.Code.PERMISSION_DENIED.value,
+                                  details={"not_executed": True, "guardian_blocked": True})
+            try:
+                output = skill_read_snapshot(Path(self.workspace), data)
+            except (OSError, ValueError, RuntimeError):
+                record_block("skill-action", ("native-skill-read-refused",))
+                return ToolResult(False, "Guardian: bounded skill read refused.",
+                                  tool_protocol.Code.PERMISSION_DENIED.value,
+                                  details={"not_executed": True, "guardian_blocked": True})
+            return ToolResult(True, output)
         # Lazy wrappers and offline router aliases recurse into this gate with
         # the effective tool. They must not claim an outer and an inner action.
         journalled = (operation_context is not None

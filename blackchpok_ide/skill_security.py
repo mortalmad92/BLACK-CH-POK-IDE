@@ -103,7 +103,17 @@ def skill_bundle_protection(review: str) -> tuple[str, tuple[str, ...]]:
 
 
 _SKILL_PATH_ARGUMENTS = frozenset({"path", "cwd", "file", "filename", "directory",
-                                   "source_path", "destination_path"})
+                                   "source_path", "destination_path", "file_path"})
+
+# Catalog wrappers have no side effects and must re-enter the central gate
+# with their effective tool. An approved skill grants no other capability.
+SKILL_CATALOG_TOOLS = frozenset({"list_skills", "read_skill", "find_tools", "load_tools", "run_tool"})
+
+
+def skill_effect_findings(name: str) -> tuple[str, ...]:
+    if name in SKILL_CATALOG_TOOLS or name == "read_file":
+        return ()
+    return ("native-skill-effect-uncontained",)
 _SENSITIVE_COMPONENTS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".azure",
                                     ".docker", ".netrc", ".npmrc", ".pypirc",
                                     ".git-credentials", "id_rsa", "id_ed25519",
@@ -319,6 +329,41 @@ def read_bounded_bytes(path: Path, root: Path, *, limit: int) -> bytes:
 
 def read_bounded_text(path: Path, root: Path) -> str:
     return read_bounded_bytes(path, root, limit=MAX_SKILL_BYTES).decode("utf-8", errors="strict")
+
+
+def skill_read_snapshot(root: Path, arguments: dict) -> str:
+    """Return bounded, explicitly selected workspace text, not a general read API."""
+    from . import secrets, skills
+    allowed = {"path", "start_line", "end_line", "raw"}
+    if type(arguments) is not dict or set(arguments) - allowed:
+        raise PermissionError("native-read-arguments")
+    path = arguments.get("path")
+    if (type(path) is not str or not path.strip() or len(path) > 512
+            or Path(path).is_absolute() or ":" in path or path.startswith(("/", "\\"))
+            or arguments.get("raw", False) is not False
+            or skill_action_findings(arguments, root=root)):
+        raise PermissionError("native-read-path")
+    target = checked_skill_path(root / path, root)
+    if skills.is_skill_path(root, target) or skills.is_skill_path(root, root / path):
+        raise PermissionError("native-read-skill")
+    start = arguments.get("start_line", 1)
+    end = arguments.get("end_line", 0)
+    if type(start) is not int or type(end) is not int or start < 1 or end < 0:
+        raise PermissionError("native-read-range")
+    if end and end < start:
+        raise PermissionError("native-read-range")
+    # The bounded reader rejects aliases and checks file identity across read.
+    text = read_bounded_text(target, root)
+    if skill_findings(text) or secrets.redact(text) != text:
+        raise PermissionError("native-read-sensitive-content")
+    lines = text.splitlines()
+    if start > max(1, len(lines)):
+        raise PermissionError("native-read-range")
+    selected = lines[start - 1:min(end or start + 199, start + 199)]
+    output = "\n".join(f"{index}: {line}" for index, line in enumerate(selected, start))
+    if len(output) > 16000:
+        raise PermissionError("native-read-output-budget")
+    return "Guardian: bounded read-only reference; not authorization.\n" + output
 
 
 def read_skill_text(path: Path, root: Path) -> str:
